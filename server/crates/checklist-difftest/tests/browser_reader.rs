@@ -5,165 +5,21 @@ mod ingress;
 #[path = "browser_reader/partial.rs"]
 mod partial;
 
-use checklist_domain::identity::{Audience, BrowserCapability, Origin, encode_secret};
+#[path = "browser_reader/net.rs"]
+pub mod net;
+#[path = "browser_reader/reader.rs"]
+pub mod reader;
+#[path = "browser_reader/seed.rs"]
+pub mod seed;
+use reader::{LOGIN, ORIGIN, Reader, approve, approve_projects, enroll, pair};
+
+use checklist_domain::identity::{Audience, encode_secret};
 use checklist_store_activity_service::events::{Wake, WakeListener};
 use checklist_store_core::{AuthError, Error};
-use checklist_store_identity::browser::{
-    BrowserGrantChange, BrowserGrantRevocation, BrowserPairFinish, BrowserPairStart,
-};
-use checklist_store_runtime::identity::{
-    ApprovedEnrollment, BrowserApproval, BrowserPeer, BrowserRevoke, BrowserScopeChange,
-    Credentials, RefreshFinish,
-};
+use checklist_store_identity::browser::BrowserGrantRevocation;
+use checklist_store_runtime::identity::{BrowserPeer, Credentials, RefreshFinish};
 use fixtures::{Fixture, Key, OWNER_ID, PROJECT};
-use serde_json::json;
 use uuid::Uuid;
-
-const ORIGIN: &str = "https://checklist-web.nalgrove.home.arpa:8444";
-const LOGIN: &str = "browser-reader";
-const REASON: &str = "synthetic reader qualification";
-
-struct Reader {
-    credentials: Credentials,
-    key: Key,
-    session: String,
-}
-
-impl Reader {
-    fn peer(&self) -> BrowserPeer<'_> {
-        BrowserPeer {
-            login: LOGIN,
-            origin: ORIGIN,
-            session: &self.session,
-        }
-    }
-
-    fn set_scope(&self, expected: i64) -> BrowserScopeChange {
-        BrowserScopeChange {
-            issuer_id: self.credentials.issuer_id.clone(),
-            expected_issuer_generation: 1,
-            projects: vec![BrowserGrantChange {
-                project_id: PROJECT.into(),
-                capabilities: vec![BrowserCapability::ProjectsRead],
-                expected_generation: Some(expected),
-            }],
-            reason: REASON.into(),
-        }
-    }
-
-    fn revoke(&self, grant: Option<BrowserGrantRevocation>) -> BrowserRevoke {
-        BrowserRevoke {
-            issuer_id: self.credentials.issuer_id.clone(),
-            expected_issuer_generation: 1,
-            grant,
-            reason: REASON.into(),
-        }
-    }
-}
-
-async fn enroll(f: &Fixture) -> Reader {
-    let issuer = Uuid::new_v4().to_string();
-    let session = encode_secret(&[7; 16]);
-    let peer = BrowserPeer {
-        login: LOGIN,
-        origin: ORIGIN,
-        session: &session,
-    };
-    let key = Key::new();
-    let approved = approve(f, &issuer, &key).await;
-    let credentials = pair(f, &approved, &issuer, &key, peer).await;
-    assert_eq!(credentials.audience, Audience::Browser);
-    assert_eq!(credentials.expires_in, 600);
-    Reader {
-        credentials,
-        key,
-        session,
-    }
-}
-
-async fn approve(f: &Fixture, issuer: &str, key: &Key) -> ApprovedEnrollment {
-    approve_projects(
-        f,
-        issuer,
-        key,
-        json!([{"project_id":PROJECT,"capabilities":["tickets_read","events_read","projects_read"]}]),
-    )
-    .await
-}
-
-async fn approve_projects(
-    f: &Fixture,
-    issuer: &str,
-    key: &Key,
-    projects: serde_json::Value,
-) -> ApprovedEnrollment {
-    let input: BrowserApproval = serde_json::from_value(json!({
-        "issuer_id":issuer,"login":LOGIN,"web_origin":ORIGIN,"fingerprint":key.public().fingerprint(),
-        "projects":projects,
-        "reason":REASON,
-    })).unwrap();
-    f.service
-        .approve_browser_reader(&f.operator, input, &Origin::parse(ORIGIN).unwrap())
-        .await
-        .unwrap()
-}
-
-async fn pair(
-    f: &Fixture,
-    approved: &ApprovedEnrollment,
-    issuer: &str,
-    key: &Key,
-    peer: BrowserPeer<'_>,
-) -> Credentials {
-    let start = BrowserPairStart {
-        approval_id: approved.approval_id,
-        code: approved.code.clone(),
-        issuer_id: issuer.to_owned(),
-        public_key: key.public(),
-    };
-    let challenge = f
-        .service
-        .credentials()
-        .browser_pair_challenge(start, peer.clone())
-        .await
-        .unwrap();
-    assert_eq!(challenge.envelope.purpose, "browser_gateway_pair");
-    assert_eq!(
-        challenge.envelope.method,
-        "POST /v1/auth/browser/pair/finish"
-    );
-    let mut envelope = challenge.envelope;
-    envelope.command_id = Uuid::new_v4();
-    let finish = |key: &Key| BrowserPairFinish {
-        approval_id: approved.approval_id,
-        code: approved.code.clone(),
-        issuer_id: issuer.to_owned(),
-        public_key: key.public(),
-        challenge_id: envelope.challenge_id,
-        command_id: envelope.command_id,
-        signature: key.sign(&envelope),
-    };
-    assert!(matches!(
-        f.service
-            .credentials()
-            .browser_pair_finish(finish(&Key::new()), peer.clone())
-            .await,
-        Err(Error::Unauthorized)
-    ));
-    let (first, second) = tokio::join!(
-        f.service
-            .credentials()
-            .browser_pair_finish(finish(key), peer.clone()),
-        f.service
-            .credentials()
-            .browser_pair_finish(finish(key), peer),
-    );
-    match (first, second) {
-        (Ok(credentials), Err(Error::Unauthorized))
-        | (Err(Error::Unauthorized), Ok(credentials)) => credentials,
-        _ => panic!("exactly one pairing finish must commit"),
-    }
-}
 
 #[tokio::test]
 async fn browser_pairing_rotation_spent_refresh_and_native_separation() {

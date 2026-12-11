@@ -1,3 +1,6 @@
+use crate::browser_protocol::{
+    ReadKind, ReadPath, ReadQuery, TARGET_BYTES, cursor_valid, strong_etag,
+};
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use subtle::ConstantTimeEq;
 
@@ -13,17 +16,26 @@ pub(crate) enum Route {
     Session,
     Projects,
     Bootstrap,
-    Tickets,
+    Read(ReadKind),
     Events,
 }
 
 impl Route {
+    fn kind(self) -> ReadKind {
+        match self {
+            Self::Session | Self::Bootstrap => ReadKind::Bootstrap,
+            Self::Projects => ReadKind::Projects,
+            Self::Events => ReadKind::Events,
+            Self::Read(kind) => kind,
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Session => "session",
             Self::Projects => "projects",
             Self::Bootstrap => "bootstrap",
-            Self::Tickets => "tickets",
+            Self::Read(_) => "scoped-read",
             Self::Events => "events",
         }
     }
@@ -34,6 +46,9 @@ pub(crate) struct ReadRequest<'a> {
     pub(crate) path: &'a str,
     pub(crate) query: Vec<(String, String)>,
     pub(crate) cookie: Option<&'a str>,
+    pub(crate) byte_limit: usize,
+    pub(crate) received_text: bool,
+    pub(crate) validator: Option<&'a str>,
     pub(crate) last_event_id: Option<&'a str>,
 }
 
@@ -63,6 +78,16 @@ pub(crate) fn edge(headers: &HeaderMap, config: &Config, token: &[u8]) -> Result
 }
 
 fn browser(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
+    browser_peer(headers, config)?;
+    if singleton(headers, "sec-fetch-mode")? != Some("cors")
+        || singleton(headers, "sec-fetch-dest")? != Some("empty")
+    {
+        return Err(FORBIDDEN);
+    }
+    Ok(())
+}
+
+pub(crate) fn browser_peer(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
     let exact = [
         (
             "x-checklist-verified-origin",
@@ -70,8 +95,6 @@ fn browser(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
         ),
         ("x-checklist-verified-user", config.expected_login.as_str()),
         ("sec-fetch-site", "same-origin"),
-        ("sec-fetch-mode", "cors"),
-        ("sec-fetch-dest", "empty"),
     ];
     for (name, expected) in exact {
         if singleton(headers, name)? != Some(expected) {
@@ -87,11 +110,22 @@ fn browser(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
     Ok(())
 }
 
+pub(crate) fn session_cookie(headers: &HeaderMap) -> Result<Option<&str>, StatusCode> {
+    singleton(headers, header::COOKIE.as_str())?
+        .map(cookie_value)
+        .transpose()
+}
+
 pub(crate) fn target_valid(uri: &Uri) -> bool {
     let path = uri.path();
-    uri.scheme().is_none()
+    uri.path_and_query()
+        .is_some_and(|target| target.as_str().len() <= TARGET_BYTES)
+        && uri.scheme().is_none()
         && uri.authority().is_none()
-        && !path.contains(['%', '\\'])
+        && (!path.contains('%')
+            || ReadPath::recognize(path).is_some()
+            || path.starts_with("/v1/web/projects/"))
+        && !path.contains('\\')
         && (path == "/"
             || path
                 .split('/')
@@ -108,10 +142,23 @@ pub(crate) fn read<'a>(
     browser(headers, config)?;
     let path = uri.path();
     let route = route(method, path)?;
-    let query = query(route, uri.query())?;
-    let cookie = singleton(headers, header::COOKIE.as_str())?
-        .map(cookie_value)
-        .transpose()?;
+    let input = ReadQuery::parse(route.kind(), uri.query()).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let query: Vec<_> = input
+        .pairs()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+    let validator = route
+        .kind()
+        .cacheable(&input)
+        .then(|| {
+            singleton(headers, header::IF_NONE_MATCH.as_str())
+                .ok()
+                .flatten()
+        })
+        .flatten()
+        .filter(|tag| strong_etag(tag))
+        .filter(|_| !matches!(route, Route::Session));
+    let cookie = session_cookie(headers)?;
     let last_event_id = singleton(headers, "last-event-id")?;
     if last_event_id.is_some_and(|cursor| {
         !matches!(route, Route::Events) || !query.is_empty() || !cursor_valid(cursor)
@@ -124,6 +171,9 @@ pub(crate) fn read<'a>(
         query,
         cookie,
         last_event_id,
+        validator,
+        byte_limit: route.kind().byte_limit(&input),
+        received_text: input.has("message_id"),
     })
 }
 
@@ -141,83 +191,17 @@ fn has_override(headers: &HeaderMap) -> bool {
 }
 
 fn route(method: &Method, path: &str) -> Result<Route, StatusCode> {
-    if [
-        "/mcp",
-        "/v1/auth",
-        "/v1/command-admissions",
-        "/v1/agents",
-        "/v1/backups",
-    ]
-    .iter()
-    .any(|prefix| family(path, prefix))
-        || path == "/v1/workspace"
-        || (method == Method::POST && family(path, "/v1/commands"))
-    {
+    if method != Method::GET || path == "/mcp" || path.starts_with("/v1/auth/") {
         return Err(FORBIDDEN);
-    }
-    if method != Method::GET {
-        return Err(NOT_FOUND);
     }
     match path {
         "/v1/web/session" => Ok(Route::Session),
         "/v1/projects" => Ok(Route::Projects),
         "/v1/workspace/bootstrap" => Ok(Route::Bootstrap),
         "/v1/events" => Ok(Route::Events),
-        _ if path
-            .strip_prefix("/v1/projects/")
-            .and_then(|rest| rest.strip_suffix("/tickets"))
-            .is_some_and(project_id_valid) =>
-        {
-            Ok(Route::Tickets)
-        }
-        _ => Err(NOT_FOUND),
-    }
-}
-
-fn family(path: &str, prefix: &str) -> bool {
-    path == prefix
-        || path
-            .strip_prefix(prefix)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
-fn project_id_valid(value: &str) -> bool {
-    checklist_domain::browser_selector::valid(value)
-}
-
-fn urlsafe(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-}
-
-pub(crate) fn cursor_valid(value: &str) -> bool {
-    (1..=4096).contains(&value.len()) && value.bytes().all(urlsafe)
-}
-
-fn query(route: Route, raw: Option<&str>) -> Result<Vec<(String, String)>, StatusCode> {
-    let Some(raw) = raw else {
-        return Ok(Vec::new());
-    };
-    if raw.len() > 4128 {
-        return Err(FORBIDDEN);
-    }
-    let mut pairs = Vec::new();
-    for pair in raw.split('&') {
-        let (key, value) = pair.split_once('=').ok_or(FORBIDDEN)?;
-        if !query_value(route, key, value) || pairs.iter().any(|(name, _)| name == key) {
-            return Err(FORBIDDEN);
-        }
-        pairs.push((key.to_owned(), value.to_owned()));
-    }
-    Ok(pairs)
-}
-
-fn query_value(route: Route, key: &str, value: &str) -> bool {
-    match (route, key) {
-        (Route::Tickets | Route::Events, "cursor") => cursor_valid(value),
-        (Route::Tickets, "limit") => value
-            .parse::<u16>()
-            .is_ok_and(|limit| (1..=100).contains(&limit) && limit.to_string() == value),
-        _ => false,
+        _ => ReadPath::recognize(path)
+            .map(|read| Route::Read(read.kind))
+            .ok_or(NOT_FOUND),
     }
 }
 
@@ -230,7 +214,10 @@ fn cookie_value(header: &str) -> Result<&str, StatusCode> {
     Ok(value)
 }
 
-fn singleton<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, StatusCode> {
+pub(crate) fn singleton<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> Result<Option<&'a str>, StatusCode> {
     let mut values = headers.get_all(name).iter();
     let first = values
         .next()

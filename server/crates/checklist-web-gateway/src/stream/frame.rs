@@ -1,7 +1,7 @@
 use axum::body::Bytes;
 use reqwest::Response;
 
-use crate::admission::cursor_valid;
+use crate::browser_protocol::cursor_valid;
 
 const MAX_FRAME: usize = 8 * 1024;
 
@@ -110,19 +110,23 @@ fn parse_event(text: &str) -> bool {
 }
 
 fn event_fields_valid(event: Option<&str>, id: Option<&str>, data: Option<&str>) -> bool {
-    if data.is_some_and(|data| {
-        !matches!(
-            crate::wire::decode::<serde_json::Value>(data.as_bytes()),
-            Ok(serde_json::Value::Object(_))
-        )
-    }) {
-        return false;
-    }
-    match event {
-        Some("ready" | "change") => id.is_some_and(cursor_valid) && data.is_some(),
-        Some("reset") => id.is_none() && data.is_some(),
+    match (event, data) {
+        (Some("change"), Some(data)) => {
+            id.is_some_and(cursor_valid)
+                && crate::wire::decode::<crate::browser_protocol::dto::Change>(data.as_bytes())
+                    .is_ok_and(|change| change.valid())
+        }
+        (Some("ready"), Some(data)) => id.is_some_and(cursor_valid) && object(data),
+        (Some("reset"), Some(data)) => id.is_none() && object(data),
         _ => false,
     }
+}
+
+fn object(data: &str) -> bool {
+    matches!(
+        crate::wire::decode::<serde_json::Value>(data.as_bytes()),
+        Ok(serde_json::Value::Object(_))
+    )
 }
 
 #[cfg(test)]
@@ -134,7 +138,8 @@ mod tests {
         let accepted: &[&[u8]] = &[
             b": heartbeat\n\n",
             b"event: ready\r\nid: sealed_1\r\ndata: {}\r\n\r\n",
-            b"event: change\nid: sealed_2\ndata: {\"projection\":\"projects\"}\n\n",
+            b"event: change\nid: sealed_2\ndata: {\"project_id\":\"p\",\"projection\":\"projects\"}\n\n",
+            b"event: change\nid: sealed_3\ndata: {\"project_id\":\"p\",\"projection\":\"history\"}\n\n",
             b"event: reset\ndata: {\"reason\":\"CURSOR_RESET\"}\n\n",
         ];
         assert!(accepted.iter().all(|frame| valid_frame(frame)));

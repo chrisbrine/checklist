@@ -1,17 +1,26 @@
-use super::{Error, Family, Objects, Requirement, Status, checked_now, original_loss_valid};
-use crate::versions::{Authority, Issuer, attachment_changes, removing};
+mod record;
+
+use checklist_object_operations::versions::missing::{
+    Family, Requirement, Status, checked_now, original_loss_valid,
+};
+use checklist_object_operations::versions::{
+    Authority, Error, Issuer, Objects, attachment_changes, removing,
+};
+use record::{record, result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::time::Duration;
 
 const SELECTION_SQL: &str = concat!(
-    include_str!("capture-authority.sql"),
+    include_str!(
+        "../../../../checklist-object-operations/src/versions/missing/capture-authority.sql"
+    ),
     include_str!("selection.sql"),
 );
 
 #[derive(Clone)]
-pub struct Selection {
+pub(super) struct Selection {
     family: Family,
     record_id: String,
     relative_path: Option<String>,
@@ -37,26 +46,29 @@ struct StorageInput {
     expected_revision: Option<i64>,
 }
 
+fn parse_original(value: Value) -> Result<Selection, Error> {
+    let fields: OriginalInput = serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
+    if !attachment_changes::valid_id(&fields.attachment_id)
+        || fields
+            .expected_revision
+            .is_some_and(|revision| revision < 0)
+    {
+        return Err(Error::InvalidInput);
+    }
+    Ok(Selection {
+        family: Family::AttachmentOriginal,
+        record_id: fields.attachment_id,
+        relative_path: None,
+        authority_record_id: None,
+        expected_revision: fields.expected_revision,
+        original_only: true,
+    })
+}
+
 impl Selection {
-    pub fn parse(value: Value, original_only: bool) -> Result<Self, Error> {
+    pub(super) fn parse(value: Value, original_only: bool) -> Result<Self, Error> {
         if original_only {
-            let fields: OriginalInput =
-                serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
-            if !attachment_changes::valid_id(&fields.attachment_id)
-                || fields
-                    .expected_revision
-                    .is_some_and(|revision| revision < 0)
-            {
-                return Err(Error::InvalidInput);
-            }
-            return Ok(Self {
-                family: Family::AttachmentOriginal,
-                record_id: fields.attachment_id,
-                relative_path: None,
-                authority_record_id: None,
-                expected_revision: fields.expected_revision,
-                original_only: true,
-            });
+            return parse_original(value);
         }
         let fields: StorageInput =
             serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
@@ -115,14 +127,14 @@ fn valid_path(path: &str) -> bool {
 }
 
 #[derive(Clone)]
-pub struct Observation {
+pub(super) struct Observation {
     authority: Authority,
     inspected: Option<(Requirement, Status)>,
 }
 
-pub struct PreparedObservation(Option<Requirement>);
+pub(super) struct PreparedObservation(Option<Requirement>);
 
-pub async fn prepare_observation(
+pub(super) async fn prepare_observation(
     db: &mut PgConnection,
     project: &str,
     selector: &Selection,
@@ -137,7 +149,7 @@ pub async fn prepare_observation(
 }
 
 impl PreparedObservation {
-    pub async fn inspect(
+    pub(super) async fn inspect(
         self,
         objects: &Objects,
         project: &str,
@@ -159,7 +171,7 @@ impl PreparedObservation {
     }
 }
 
-pub async fn settle(
+pub(super) async fn settle(
     db: &mut PgConnection,
     project: &str,
     issuer: &Issuer<'_>,
@@ -176,6 +188,24 @@ pub async fn settle(
     let current = select(db, project, selector)
         .await?
         .ok_or_else(|| selector.refused())?;
+    let (target, object) = settle_target(project, selector, &current, observation)?;
+    let revision = lock_available_object(db, object).await?;
+    if Some(revision) != target.object_revision || removing(db, object).await? {
+        return Err(Error::Conflict);
+    }
+    let (loss, changed) = record(db, project, target, &authority.principal).await?;
+    Ok((
+        result(project, target, selector.original_only, loss, changed),
+        changed,
+    ))
+}
+
+fn settle_target<'a>(
+    project: &str,
+    selector: &Selection,
+    current: &Requirement,
+    observation: &'a Observation,
+) -> Result<(&'a Requirement, uuid::Uuid), Error> {
     if selector
         .expected_revision
         .is_some_and(|expected| expected != current.revision)
@@ -185,7 +215,7 @@ pub async fn settle(
     let Some((target, status)) = &observation.inspected else {
         return Err(selector.failed_inspection());
     };
-    if current != *target {
+    if current != target {
         return Err(Error::Conflict);
     }
     match status {
@@ -199,15 +229,7 @@ pub async fn settle(
     let object = target
         .object_id
         .ok_or_else(|| selector.failed_inspection())?;
-    let revision = lock_available_object(db, object).await?;
-    if Some(revision) != target.object_revision || removing(db, object).await? {
-        return Err(Error::Conflict);
-    }
-    let (loss, changed) = record(db, project, target, &authority.principal).await?;
-    Ok((
-        result(project, target, selector.original_only, loss, changed),
-        changed,
-    ))
+    Ok((target, object))
 }
 
 async fn select(
@@ -237,128 +259,4 @@ async fn lock_available_object(db: &mut PgConnection, object: uuid::Uuid) -> Res
         .fetch_optional(db)
         .await?
         .ok_or(Error::Conflict)
-}
-
-async fn record(
-    db: &mut PgConnection,
-    project: &str,
-    target: &Requirement,
-    principal: &str,
-) -> Result<(Value, bool), Error> {
-    if let Some(loss) = target.settled_loss.clone() {
-        return Ok((loss, false));
-    }
-    let prior = target
-        .original_loss
-        .as_ref()
-        .filter(|loss| original_loss_valid(loss, target));
-    let original = prior.cloned().unwrap_or_else(|| json!({
-        "found_at":checked_now(),"last_known_sha256":target.sha256,"last_known_size":target.size,
-    }));
-    let loss = storage_loss(project, target, &original);
-    if target.family == Family::AttachmentOriginal && prior.is_none() {
-        record_original(db, project, target, &original).await?;
-    } else if target.family == Family::SourceCapture && target.authority_record_id.is_none() {
-        mark_capture_incomplete(db, project, target).await?;
-    }
-    sqlx::query("UPDATE checklist.objects SET state='missing',revision=revision+1,updated_at=clock_timestamp()
-        WHERE id=$1 AND state='available'")
-        .bind(target.object_id).execute(&mut *db).await?;
-    save_loss(db, project, target, principal, &loss).await?;
-    Ok((loss, prior.is_none()))
-}
-
-fn storage_loss(project: &str, target: &Requirement, original: &Value) -> Value {
-    let mut loss = target.view(project, "settled");
-    let fields = loss.as_object_mut().expect("managed loss object");
-    fields.remove("revision");
-    fields.extend(json!({
-        "kind":"file","format":1,"found_at":original["found_at"],
-        "last_known_sha256":original["last_known_sha256"],"last_known_size":original["last_known_size"],
-    }).as_object_mut().expect("managed loss metadata").clone());
-    if target.family == Family::SourceCapture {
-        loss["capture_state"] = json!("incomplete");
-    }
-    loss
-}
-
-fn result(
-    project: &str,
-    target: &Requirement,
-    original_only: bool,
-    loss: Value,
-    changed: bool,
-) -> Value {
-    if original_only {
-        return json!({"project_id":project,"attachment_id":target.record_id,"task_id":target.task_id,
-            "revision":target.revision + i64::from(changed),"availability":"original_missing",
-            "original_loss":{
-                "found_at":loss["found_at"],"last_known_sha256":loss["last_known_sha256"],
-                "last_known_size":loss["last_known_size"]},
-        });
-    }
-    let mut view = target.view(project, "settled");
-    if changed
-        && (target.family == Family::AttachmentOriginal
-            || target.family == Family::SourceCapture && target.authority_record_id.is_none())
-    {
-        view["revision"] = json!(target.revision + 1);
-    }
-    if target.family == Family::SourceCapture {
-        view["capture_state"] = json!("incomplete");
-    }
-    view["loss"] = loss;
-    view
-}
-
-async fn record_original(
-    db: &mut PgConnection,
-    project: &str,
-    target: &Requirement,
-    loss: &Value,
-) -> Result<(), Error> {
-    let changed = sqlx::query(include_str!("record_original_loss.sql"))
-        .bind(project)
-        .bind(&target.record_id)
-        .bind(target.revision)
-        .bind(loss)
-        .execute(db)
-        .await?;
-    if changed.rows_affected() != 1 {
-        return Err(Error::Conflict);
-    }
-    Ok(())
-}
-
-async fn mark_capture_incomplete(
-    db: &mut PgConnection,
-    project: &str,
-    target: &Requirement,
-) -> Result<(), Error> {
-    let changed = sqlx::query(include_str!("record_capture_loss.sql"))
-        .bind(project)
-        .bind(&target.record_id)
-        .bind(target.revision)
-        .execute(db)
-        .await?;
-    if changed.rows_affected() != 1 {
-        return Err(Error::Conflict);
-    }
-    Ok(())
-}
-
-async fn save_loss(
-    db: &mut PgConnection,
-    project: &str,
-    target: &Requirement,
-    principal: &str,
-    loss: &Value,
-) -> Result<(), Error> {
-    sqlx::query(
-        include_str!("save_project_loss.sql"),
-    ).bind(target.loss_id(project)).bind(project).bind(&target.record_id).bind(json!({
-        "object_id":target.object_id,"family":target.family,"authority_record_id":target.authority_record_id,
-        "actor":principal,"loss":loss,
-    })).execute(db).await?;
-    Ok(())
 }

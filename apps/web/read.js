@@ -3,25 +3,73 @@ export const applicationFetch = {
 };
 
 const pageBytes = 4 * 1024 * 1024;
+const errorBytes = 64 * 1024;
+const corePaths = new Set(["/v1/web/session", "/v1/workspace/bootstrap", "/v1/projects", "/v1/events"]);
 
 export class AccessRequired extends Error {}
+export class CapabilityRefused extends Error {}
 export class CursorReset extends Error {}
 export class TemporaryReadFailure extends Error {}
-
-function pageBody(response) {
-  const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-  if (response.ok && type === "application/json" && response.body) return response.body;
-  void response.body?.cancel().catch(() => {});
-  if (response.status === 401 || response.status === 403) throw new AccessRequired();
-  if (response.status === 409) throw new CursorReset();
-  if (response.status === 429 || response.status >= 500) throw new TemporaryReadFailure();
-  throw new Error("Read failed");
+export class ReadRefused extends Error {
+  constructor(status, code) {
+    super(code ? `Checklist refused the read (${code})` : `Checklist refused the read (${status})`);
+    this.status = status;
+    this.code = code;
+  }
 }
 
-export async function readPage(path, signal) {
-  const response = await fetch(path, {...applicationFetch, signal});
-  const reader = pageBody(response).getReader();
-  const decoder = new TextDecoder("utf-8", {fatal: true});
+function mediaType(response) {
+  return response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+}
+
+const forbiddenBody = '{"error":{"code":"CAPABILITY_FORBIDDEN"}}';
+
+/**
+ * True only for the gateway's scoped refusal of one optional read: HTTP 403, exact `application/json`
+ * and exact UTF-8 body `{"error":{"code":"CAPABILITY_FORBIDDEN"}}`. Any other 403, including
+ * duplicate-key JSON, extra whitespace, an empty Authelia denial, or any 403 on Projects, Bootstrap,
+ * Events or the session ends the browser session.
+ */
+async function capabilityForbidden(response, path) {
+  if (corePaths.has(new URL(path, "https://checklist.invalid").pathname)) return false;
+  if (response.headers.get("content-type") !== "application/json" || !response.body) return false;
+  try {
+    return (await readBody(response.body, errorBytes, {ignoreBOM: true})).text === forbiddenBody;
+  } catch {
+    return false;
+  }
+}
+
+async function errorCode(response) {
+  if (mediaType(response) !== "application/json" || !response.body) return null;
+  try {
+    return JSON.parse((await readBody(response.body, errorBytes)).text)?.error?.code ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const coded = new Set([400, 404, 409, 413]);
+
+async function refuseCoded(response) {
+  const code = await errorCode(response);
+  if (response.status === 409 && code === "CURSOR_RESET") throw new CursorReset();
+  throw new ReadRefused(response.status, code);
+}
+
+async function refuse(response, path) {
+  const {status} = response;
+  if (coded.has(status)) await refuseCoded(response);
+  if (status === 403 && await capabilityForbidden(response, path)) throw new CapabilityRefused();
+  void response.body?.cancel().catch(() => {});
+  if (status === 401 || status === 403) throw new AccessRequired();
+  if (status === 429 || status >= 500) throw new TemporaryReadFailure();
+  throw new ReadRefused(status, null);
+}
+
+async function readBody(body, limit = pageBytes, {ignoreBOM = false} = {}) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM});
   const chunks = [];
   let bytes = 0;
   try {
@@ -29,17 +77,40 @@ export async function readPage(path, signal) {
       const {value, done} = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > pageBytes) throw new Error("Page exceeds byte limit");
+      if (bytes > limit) throw new Error("Page exceeds byte limit");
       chunks.push(decoder.decode(value, {stream: true}));
     }
     chunks.push(decoder.decode());
-    return chunks.join("");
+    return {text: chunks.join(""), bytes};
   } catch (error) {
     try { await reader.cancel(); } catch { /* The stream may already be closed or aborted. */ }
     throw error;
   } finally {
     reader.releaseLock();
   }
+}
+
+/** Read one GET response. Returns {status, text, bytes, etag}; status 304 carries no text. */
+export async function readResponse(path, signal, {headers = {}, type = "application/json"} = {}) {
+  const response = await fetch(path, {...applicationFetch, headers, signal});
+  const etag = response.headers.get("etag");
+  if (response.status === 304) {
+    void response.body?.cancel().catch(() => {});
+    return {status: 304, text: null, bytes: 0, etag};
+  }
+  if (!response.ok || mediaType(response) !== type || !response.body) {
+    if (response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error("Unexpected Checklist response type");
+    }
+    await refuse(response, path);
+  }
+  const {text, bytes} = await readBody(response.body);
+  return {status: response.status, text, bytes, etag};
+}
+
+export async function readPage(path, signal) {
+  return (await readResponse(path, signal)).text;
 }
 
 export function chooseProject(projects, current = null) {
@@ -67,7 +138,7 @@ export class BrowserSession {
       signal.throwIfAborted();
       return value;
     } catch (error) {
-      if (error instanceof AccessRequired && !signal.aborted) {
+      if (error instanceof AccessRequired) {
         this.clear();
         this.#onRefused();
       }

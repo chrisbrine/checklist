@@ -8,18 +8,44 @@ impl Registry {
     }
 
     pub fn browser_route_forbidden(method: &Method, path: &str) -> bool {
-        if Self::browser_route_allowed(method, path) {
-            return false;
-        }
-        Self::client_protected_route(method, path)
-            || (*method == Method::GET
-                && path
-                    .strip_prefix("/v1/projects/")
-                    .and_then(|rest| rest.strip_suffix("/tickets"))
-                    .is_some_and(|seg| !seg.is_empty() && !seg.contains('/')))
-            || (*method == Method::POST
-                && (path.starts_with("/v1/commands/")
-                    || (path.starts_with("/v1/auth/") && !path.starts_with("/v1/auth/browser/"))))
+        !Self::browser_route_allowed(method, path)
+            && (Self::client_protected_route(method, path)
+                || (*method == Method::GET && path.starts_with("/v1/projects/"))
+                || (*method == Method::POST
+                    && (path.starts_with("/v1/commands/")
+                        || (path.starts_with("/v1/auth/")
+                            && !path.starts_with("/v1/auth/browser/")))))
+    }
+
+    pub fn browser_api(
+        &self,
+        origin: &str,
+        wakes: tokio::sync::watch::Receiver<Option<u64>>,
+    ) -> (
+        checklist_api::browser::BrowserApi,
+        super::Events,
+        axum::Router,
+    ) {
+        let config = &self.0.config;
+        let draft_readiness = checklist_store_owner_service::owner_inbox::DRAFT_READINESS;
+        let api = checklist_api::browser::BrowserApi::new(
+            config.identity.clone(),
+            self.0.cursor.clone(),
+            self.0.respond,
+            draft_readiness,
+        )
+        .for_origin(origin);
+        let objects = config
+            .objects
+            .as_ref()
+            .map(|objects| objects.objects.clone());
+        let service = checklist_store_runtime::media_intake::BrowserMedia::new(
+            config.identity.access_handle(),
+            objects,
+            draft_readiness,
+        );
+        let media = checklist_api::browser_media::router(api.clone(), service, wakes);
+        (api, self.0.events.clone(), media)
     }
 }
 

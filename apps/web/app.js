@@ -1,0 +1,259 @@
+import {ProjectionCache} from "./cache.js";
+import {DetailPane} from "./detail-pane.js";
+import {MediaShelf, releaseMedia} from "./dom.js";
+import {announce, focusMain, renderRail, setHeadingIcon, setPager, setStatus, ui} from "./layout.js";
+import {Lane, Reader, interrupted} from "./loader.js";
+import {MainPane, defaultFilters} from "./main-pane.js";
+import {MediaInspector, projectIcon} from "./media-view.js";
+import {BrowserSession, readPage} from "./read.js";
+import {paths, scopedKey, scopedParts} from "./routes.js";
+
+const decoderVersion = "checklist-web-core/3";
+const probeInterval = 5000;
+
+export function initialState() {
+  return {
+    projects: [],
+    surface: "all",
+    project: null,
+    tab: "tickets",
+    filters: defaultFilters(),
+    inbox: {status: "open", project: "", text: ""},
+    cursors: [null],
+    selected: null,
+    expanded: new Set(),
+    sessions: new Map(),
+    icons: new Map(),
+  };
+}
+
+function quiet(promise) {
+  return promise?.catch(error => { if (!interrupted(error)) throw error; });
+}
+
+/** Page-memory application state shared by the list and detail panes. Nothing is persisted. */
+export class App {
+  constructor(core, onRefused) {
+    this.core = core;
+    this.cache = new ProjectionCache(decoderVersion);
+    this.reader = new Reader(this.cache, core);
+    this.session = new BrowserSession(onRefused);
+    this.state = initialState();
+    this.main = new MainPane(this);
+    this.detail = new DetailPane(this);
+    const probe = () => this.probeSession();
+    this.inspector = new MediaInspector(probe);
+    this.shelf = new MediaShelf(probe);
+    this.iconLane = new Lane();
+    this.probeLane = new Lane();
+    this.probedAt = -Infinity;
+  }
+
+  status(text, stale = false) { setStatus(text, stale); }
+  notify(text) { announce(text); }
+  markStale(stale) { ui.shell.classList.toggle("stale", stale); }
+
+  /** Run a read in a lane; an explicit auth refusal clears the session through BrowserSession. */
+  run(lane, operation) {
+    return lane.run(signal => this.session.protect(signal, () => operation(signal)));
+  }
+
+  abort() {
+    this.main.lane.abort();
+    this.main.machines.abort();
+    this.detail.abort();
+    this.iconLane.abort();
+    this.probeLane.abort();
+  }
+
+  /**
+   * Auth wipe: cancel reads, blank media, start a new session generation and clear every protected node.
+   * Synchronous, so no protected content stays visible while a later bootstrap is pending.
+   */
+  wipe(message) {
+    this.releaseMedia();
+    this.abort();
+    this.cache.clear();
+    this.reader.clear();
+    this.session.clear();
+    this.state = initialState();
+    this.detail.clear();
+    this.main.page = null;
+    this.main.next = null;
+    releaseMedia(ui.shell);
+    ui.shell.dataset.view = "list";
+    ui.mainHeading.textContent = "Checklist";
+    for (const node of [ui.workspaceNav, ui.projects, ui.tabs, ui.toolbar, ui.list]) node.replaceChildren();
+    setPager(false, false);
+    setStatus(message);
+  }
+
+  /** A media element failed to load. Its status is hidden from the page, so recheck the session: a bare
+   * Authelia 403 or a gateway 401 there wipes everything, while a scoped media refusal keeps the session. */
+  probeSession() {
+    if (!this.session.csrfToken || this.probeLane.busy || performance.now() - this.probedAt < probeInterval) return;
+    this.probedAt = performance.now();
+    void this.run(this.probeLane, signal => readPage("/v1/projects", signal)).catch(() => {});
+  }
+
+  /** Adopt the bootstrap project list; `preserve` keeps navigation when the project is still granted. */
+  adopt(projects, preserve) {
+    const {state} = this;
+    state.projects = projects;
+    const known = !state.project || projects.some(project => project.id === state.project);
+    if (!preserve || !known) {
+      Object.assign(state, initialState(), {projects});
+      setHeadingIcon(null);
+    }
+    this.paintRail();
+  }
+
+  /** Replace the project list after a live change; leave a project that is no longer granted. */
+  applyProjects(projects) {
+    const {state} = this;
+    const missing = state.surface === "project" && !projects.some(project => project.id === state.project);
+    state.projects = projects;
+    state.icons.clear();
+    if (missing) return this.go({surface: "all"});
+    this.paintRail();
+    return true;
+  }
+
+  /** Close the inspector and blank every protected media element, for auth refusal and pagehide. */
+  releaseMedia() {
+    this.inspector.teardown();
+    this.shelf.clear();
+    setHeadingIcon(null);
+  }
+
+  /** Media helpers for one project: its validated selector, the shared shelf and the inspector. */
+  media(projectId) {
+    const selector = this.state.projects.find(project => project.id === projectId)?.selector ?? null;
+    return {selector, shelf: this.shelf, open: (items, index, trigger, mode) => this.inspector.show(items, index, trigger, mode)};
+  }
+
+  /** The project icon for one place ("rail" or "heading"), or null until its exact metadata is known. */
+  icon(place, projectId) {
+    const project = this.state.projects.find(item => item.id === projectId);
+    return project ? projectIcon(this.shelf, place, project, this.state.icons.get(projectId)) : null;
+  }
+
+  paintRail() {
+    renderRail(this.state, next => this.go(next), id => this.icon("rail", id));
+  }
+
+  /** Learn a project's exact icon metadata once; failures leave the text-only header. */
+  async loadIcon(projectId) {
+    const {icons} = this.state;
+    if (icons.has(projectId)) return;
+    try {
+      const result = await this.run(this.iconLane, signal =>
+        this.reader.json(paths.project(projectId), "decodeProjectDetail", {project_id: projectId}, signal));
+      icons.set(projectId, result.data.item.icon ?? null);
+    } catch (error) {
+      if (interrupted(error)) return;
+      icons.set(projectId, null);
+    }
+    if (this.state.icons !== icons) return;
+    this.paintRail();
+    if (this.state.project === projectId) setHeadingIcon(this.icon("heading", projectId));
+  }
+
+  projectName(id) {
+    return this.state.projects.find(project => project.id === id)?.name ?? id ?? "";
+  }
+
+  /** A facet's display name, matched by project and ID together. */
+  facetName(kind, projectId, id) {
+    const facets = this.main.page?.data?.tickets_page?.facets?.[kind] ?? [];
+    return facets.find(facet => facet.project_id === projectId && facet.id === id)?.name ?? id;
+  }
+
+  /** Callbacks and display state for list renderers. */
+  listContext() {
+    const {state} = this;
+    return {
+      selected: state.selected,
+      expanded: state.expanded,
+      sessions: state.sessions,
+      group: state.filters.group,
+      showProject: state.surface !== "project",
+      projectName: id => this.projectName(id),
+      onSelect: (row, trigger) => this.select(row, trigger),
+      onToggle: (key, open) => this.toggle(key, open),
+      onTriage: triage => this.filter({...state.filters, triage: scopedKey(triage.project_id, triage.id)}),
+      onEpic: epic => this.go({surface: "project", project: state.project, tab: "tickets",
+        filters: {epic: scopedKey(epic.project_id, epic.id)}}),
+      onMachine: computer => quiet(this.main.toggleMachine(computer)),
+      onSession: (agent, trigger) => this.open({kind: "session", project: agent.project_id, id: agent.id, title: agent.label, row: agent}, trigger),
+    };
+  }
+
+  select(row, trigger) {
+    if (this.state.surface === "inbox") {
+      return this.open({kind: "request", project: row.project_id, id: row.id, title: row.title, row}, trigger);
+    }
+    return this.open({kind: "ticket", project: row.project_id, id: row.id, title: `${row.key} · ${row.title}`, row}, trigger);
+  }
+
+  open(view, trigger) {
+    const opening = this.detail.show(view, trigger.dataset.key);
+    this.main.render();
+    return quiet(opening);
+  }
+
+  toggle(key, open) {
+    if (open) this.state.expanded.add(key);
+    else this.state.expanded.delete(key);
+    this.main.render();
+    ui.list.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  /** Explicit navigation: reset paging and selection, then move focus to the new heading. */
+  go(nav) {
+    const {state} = this;
+    const moved = nav.surface !== state.surface || (nav.project ?? null) !== state.project;
+    state.surface = nav.surface;
+    state.project = nav.project ?? null;
+    state.tab = nav.tab ?? "tickets";
+    if (moved || nav.filters) state.filters = {...defaultFilters(), ...nav.filters};
+    if (moved) {
+      state.expanded.clear();
+      state.sessions.clear();
+    }
+    state.cursors = [null];
+    state.selected = null;
+    this.detail.clear();
+    ui.shell.dataset.view = "list";
+    this.paintRail();
+    setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
+    if (state.surface === "project") void this.loadIcon(state.project);
+    focusMain();
+    return quiet(this.main.load("enter"));
+  }
+
+  /** Apply ticket filters. A project-scoped status, tag, Epic or Triage chosen in All Tickets opens
+   * its own project, because the same ID can name a different item in another project. */
+  filter(filters) {
+    const facet = scopedParts(filters.epic) || scopedParts(filters.triage)
+      || scopedParts(filters.status) || scopedParts(filters.tag);
+    if (this.state.surface === "all" && facet) return this.go({surface: "project", project: facet[0], filters});
+    this.state.filters = filters;
+    this.state.cursors = [null];
+    return quiet(this.main.load("filter"));
+  }
+
+  filterInbox(filters) {
+    this.state.inbox = filters;
+    this.state.cursors = [null];
+    return quiet(this.main.load("filter"));
+  }
+
+  page(step) {
+    const {state} = this;
+    if (step > 0 && this.main.next) state.cursors.push(this.main.next);
+    else if (step < 0 && state.cursors.length > 1) state.cursors.pop();
+    else return null;
+    return quiet(this.main.load("page"));
+  }
+}

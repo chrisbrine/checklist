@@ -3,27 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Checklist</title>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="main.js"></script>
 </head>
 <body>
-  <header>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="topbar">
+    <button id="nav-toggle" class="nav-toggle" type="button" aria-controls="rail" aria-expanded="false">Projects</button>
     <h1>Checklist</h1>
+    <span class="badge read-only" data-tone="neutral">Read-only</span>
     <button id="refresh" type="button" disabled>Refresh</button>
   </header>
-  <div class="workspace">
-    <nav aria-labelledby="projects-heading">
-      <h2 id="projects-heading">Projects</h2>
-      <ul id="projects"></ul>
+  <p id="announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
+  <div id="shell" class="shell" data-view="list" data-nav="closed">
+    <nav id="rail" class="pane rail" aria-label="Workspace and projects">
+      <h2 class="rail-heading">Workspace</h2>
+      <ul id="workspace-nav" class="nav-list"></ul>
+      <h2 class="rail-heading" id="projects-heading">Projects</h2>
+      <ul id="projects" class="nav-list" aria-labelledby="projects-heading"></ul>
     </nav>
-    <main aria-labelledby="tickets-heading">
-      <h2 id="tickets-heading" tabindex="-1">Tickets</h2>
-      <p id="status" role="status">Checklist did not start. Reload this page to try again.</p>
-      <ul id="tickets"></ul>
-      <button id="previous" type="button" hidden>Previous page</button>
-      <button id="next" type="button" hidden>Next page</button>
+    <main id="main" class="pane list-pane" tabindex="-1" aria-labelledby="main-heading">
+      <div class="pane-head">
+        <span id="heading-icon" class="heading-icon" hidden></span>
+        <h2 id="main-heading" tabindex="-1">Checklist</h2>
+        <p id="status" class="status">Checklist did not start. Reload this page to try again.</p>
+      </div>
+      <nav id="tabs" class="tabs" aria-label="Project views" hidden></nav>
+      <div id="toolbar"></div>
+      <div id="list" class="list"></div>
+      <div class="pager">
+        <button id="previous" type="button" hidden>Previous page</button>
+        <button id="next" type="button" hidden>Next page</button>
+      </div>
     </main>
+    <aside id="detail" class="pane detail-pane" aria-labelledby="detail-heading">
+      <div class="pane-head">
+        <button id="back" class="back" type="button">Back</button>
+        <h2 id="detail-heading" tabindex="-1">Details</h2>
+      </div>
+      <div id="detail-body"><p class="hint">Select a ticket, request or agent to see its details.</p></div>
+    </aside>
   </div>
 </body>
 </html>

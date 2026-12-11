@@ -1,0 +1,196 @@
+use super::{MAX_ROWS, ReadKind, TARGET_BYTES, View, id_valid};
+use checklist_domain::{browser_selector, json_input};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+pub struct QueryError;
+
+#[derive(Default, Serialize)]
+pub struct ReadQuery(BTreeMap<String, String>);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketFilter {
+    pub view: View,
+}
+
+impl ReadQuery {
+    pub fn parse(kind: ReadKind, raw: Option<&str>) -> Result<Self, QueryError> {
+        let mut query = Self::default();
+        if let Some(raw) = raw {
+            query.parse_pairs(kind, raw)?;
+        }
+        query.cross_check(kind)?;
+        Ok(query)
+    }
+
+    fn parse_pairs(&mut self, kind: ReadKind, raw: &str) -> Result<(), QueryError> {
+        if raw.len() > TARGET_BYTES {
+            return Err(QueryError);
+        }
+        for pair in raw.split('&') {
+            self.insert(kind, pair)?;
+        }
+        Ok(())
+    }
+
+    fn insert(&mut self, kind: ReadKind, pair: &str) -> Result<(), QueryError> {
+        let (key, value) = pair.split_once('=').ok_or(QueryError)?;
+        let value = decode_component(value, true)?;
+        if !accepted(kind, key, &value) || self.0.insert(key.to_owned(), value).is_some() {
+            return Err(QueryError);
+        }
+        Ok(())
+    }
+
+    fn cross_check(&self, kind: ReadKind) -> Result<(), QueryError> {
+        use ReadKind::*;
+        match kind {
+            History if !self.has("task_id") => Err(QueryError),
+            NeedsYou if self.get("surface") != Some("requests") => Err(QueryError),
+            Received if !self.has("project_id") => Err(QueryError),
+            Received if self.has("message_id") && (self.has("limit") || self.has("cursor")) => {
+                Err(QueryError)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    pub fn limit(&self, default: usize) -> usize {
+        self.get("limit")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    }
+
+    pub fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    pub fn ticket_filter(&self) -> Option<TicketFilter> {
+        self.get("filter").and_then(filter)
+    }
+
+    pub fn without_cursor(&self) -> Self {
+        let mut query = Self(self.0.clone());
+        query.0.remove("cursor");
+        query
+    }
+}
+
+fn accepted(kind: ReadKind, key: &str, value: &str) -> bool {
+    use ReadKind::*;
+    match (kind, key) {
+        (_, "cursor") => (kind == Events || kind.paged()) && cursor_valid(value),
+        (_, "limit") => kind.paged() && limit_valid(value),
+        _ => selector(kind, key, value),
+    }
+}
+
+fn limit_valid(value: &str) -> bool {
+    value
+        .parse::<usize>()
+        .is_ok_and(|n| (1..=MAX_ROWS).contains(&n) && n.to_string() == value)
+}
+
+fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
+    use ReadKind::*;
+    match (kind, key) {
+        (Tickets | NeedsYou, "text") => value.len() <= 4000 && !value.contains('\0'),
+        (Tickets, "filter") => filter(value).is_some(),
+        (NeedsYou, "surface") => value == "requests",
+        (NeedsYou, "owner_inbox_status") => {
+            matches!(value, "all" | "open" | "snoozed" | "answered")
+        }
+        (NeedsYou | Roster | Agents | Received, "project_id") => browser_selector::valid(value),
+        (Roster, "include_quiet") | (Agents, "include_ended") => matches!(value, "true" | "false"),
+        (Agents, "machine_id")
+        | (Triages, "triage_id")
+        | (History, "task_id")
+        | (Received, "message_id") => id_valid(value),
+        _ => false,
+    }
+}
+
+pub fn cursor_valid(value: &str) -> bool {
+    (1..=4096).contains(&value.len()) && value.bytes().all(|byte| sextet(byte).is_some())
+}
+
+pub fn strong_etag(value: &str) -> bool {
+    value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .is_some_and(|tag| {
+            tag.bytes()
+                .all(|byte| byte == b'!' || (b'#'..=b'~').contains(&byte))
+        })
+}
+
+fn filter(value: &str) -> Option<TicketFilter> {
+    let bytes = base64url(value)?;
+    let result = json_input::decode(&bytes).ok()?;
+    let parsed: TicketFilter = serde_json::from_value(result).ok()?;
+    (matches!(parsed.view.surface.as_str(), "tickets" | "archived") && parsed.view.valid())
+        .then_some(parsed)
+}
+
+fn base64url(value: &str) -> Option<Vec<u8>> {
+    if value.len() % 4 == 1 || value.is_empty() {
+        return None;
+    }
+    let mut output = Vec::with_capacity(value.len() * 3 / 4);
+    let mut pending: u16 = 0;
+    let mut bits = 0;
+    for byte in value.bytes() {
+        pending = (pending << 6) | u16::from(sextet(byte)?);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((pending >> bits) as u8);
+            pending &= (1 << bits) - 1;
+        }
+    }
+    (pending == 0).then_some(output)
+}
+
+fn sextet(byte: u8) -> Option<u8> {
+    Some(match byte {
+        b'A'..=b'Z' => byte - b'A',
+        b'a'..=b'z' => byte - b'a' + 26,
+        b'0'..=b'9' => byte - b'0' + 52,
+        b'-' => 62,
+        b'_' => 63,
+        _ => return None,
+    })
+}
+
+pub(super) fn decode_component(value: &str, form: bool) -> Result<String, QueryError> {
+    let mut input = value.bytes();
+    let mut output = Vec::with_capacity(value.len());
+    while let Some(byte) = input.next() {
+        output.push(match byte {
+            b'+' if form => b' ',
+            b'%' => {
+                let high = input.next().and_then(hex).ok_or(QueryError)?;
+                let low = input.next().and_then(hex).ok_or(QueryError)?;
+                high * 16 + low
+            }
+            _ => byte,
+        });
+    }
+    String::from_utf8(output).map_err(|_| QueryError)
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    (byte as char).to_digit(16).map(|digit| digit as u8)
+}

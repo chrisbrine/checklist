@@ -1,21 +1,21 @@
 mod credentials;
+mod reads;
 mod routes;
 
 pub use routes::{BrowserReadRoute, BrowserRoute};
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, Request, State},
+    extract::{Request, State},
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use checklist_store_core::{AuthError, Error};
+use checklist_store_core::{AuthError, DraftReadiness, Error};
 use checklist_store_runtime::{
     activity::CursorKey,
     identity::{BrowserActivity, BrowserPeer, BrowserProjection, BrowserRequest, IdentityService},
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -26,15 +26,22 @@ pub struct BrowserApi {
     identity: Arc<IdentityService>,
     key: CursorKey,
     respond: ProjectResponse,
+    draft_readiness: DraftReadiness,
     origin: Option<String>,
 }
 
 impl BrowserApi {
-    pub fn new(identity: Arc<IdentityService>, key: CursorKey, respond: ProjectResponse) -> Self {
+    pub fn new(
+        identity: Arc<IdentityService>,
+        key: CursorKey,
+        respond: ProjectResponse,
+        draft_readiness: DraftReadiness,
+    ) -> Self {
         Self {
             identity,
             key,
             respond,
+            draft_readiness,
             origin: None,
         }
     }
@@ -45,10 +52,9 @@ impl BrowserApi {
     }
 
     pub fn reads(self) -> Router {
-        Router::new()
+        reads::routes(Router::new())
             .route("/v1/projects", get(simple_read))
             .route("/v1/workspace/bootstrap", get(simple_read))
-            .route("/v1/projects/{project_id}/tickets", get(tickets))
             .route(
                 "/v1/auth/browser/pair/challenge",
                 post(credentials::exchange),
@@ -91,11 +97,12 @@ impl BrowserApi {
         ))
     }
 
-    pub async fn reject_private_route(&self, headers: &HeaderMap) -> Response {
-        match self.reject_published_browser(headers).await {
-            Some(response) => response,
-            None => reject(Error::Unauthorized.into()),
-        }
+    pub fn reject_private_route(&self) -> Response {
+        refusal(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            json!({"reason":"browser_route_forbidden"}),
+        )
     }
 
     pub async fn reject_private_native_bearer(&self, headers: &HeaderMap) -> Option<Response> {
@@ -122,11 +129,16 @@ pub fn reject(error: AuthError) -> Response {
         AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
         AuthError::Store(Error::Unauthorized) => StatusCode::FORBIDDEN,
         AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
+        AuthError::Store(Error::ResultTooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
         AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
         AuthError::Store(Error::Conflict | Error::CursorReset) => StatusCode::CONFLICT,
         AuthError::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
-    let body = json!({"error":{"code":error.code(),"details":{}}});
+    refusal(status, error.code(), json!({}))
+}
+
+fn refusal(status: StatusCode, code: &str, details: Value) -> Response {
+    let body = json!({"error":{"code":code,"details":details}});
     let mut response = (status, Json(body)).into_response();
     response
         .extensions_mut()
@@ -161,7 +173,7 @@ impl BrowserApi {
         Ok(peer)
     }
 
-    fn reader(&self, headers: &HeaderMap) -> Result<BrowserRequest, AuthError> {
+    pub fn reader(&self, headers: &HeaderMap) -> Result<BrowserRequest, AuthError> {
         let access = bearer(headers)?;
         if !access.starts_with("browser.access.") {
             return Err(Error::Unauthorized.into());
@@ -187,37 +199,6 @@ async fn simple_read(State(api): State<BrowserApi>, request: Request) -> Respons
                 BrowserProjection::Bootstrap
             }
             _ => return Err(Error::NotFound.into()),
-        };
-        api.identity
-            .project_access()
-            .browser_read(auth, &api.key, projection)
-            .await
-    }
-    .await;
-    api.reply(&parts.extensions, result)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TicketQuery {
-    cursor: Option<String>,
-    limit: Option<i64>,
-}
-
-async fn tickets(
-    State(api): State<BrowserApi>,
-    Path(project): Path<String>,
-    input: Result<Query<TicketQuery>, axum::extract::rejection::QueryRejection>,
-    request: Request,
-) -> Response {
-    let (parts, _) = request.into_parts();
-    let result = async {
-        let query = input.map_err(|_| Error::InvalidInput)?.0;
-        let auth = api.reader(&parts.headers)?;
-        let projection = BrowserProjection::Tickets {
-            project: &project,
-            token: query.cursor.as_deref(),
-            limit: query.limit,
         };
         api.identity
             .project_access()

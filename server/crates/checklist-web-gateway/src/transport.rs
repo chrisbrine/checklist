@@ -2,7 +2,7 @@ use axum::{Router, serve::Listener};
 use std::{
     future::{Future, IntoFuture},
     io,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -14,6 +14,8 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     time::{Sleep, sleep},
 };
+
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     Failure, Result,
@@ -36,8 +38,8 @@ pub(crate) async fn serve(gateway: Gateway) -> Result<()> {
         .with_state(Arc::new(gateway));
     let mut terminate =
         signal(SignalKind::terminate()).map_err(|_| Failure("cannot watch SIGTERM"))?;
-    let server =
-        axum::serve(listener, app).with_graceful_shutdown(stopping.clone().cancelled_owned());
+    let server = axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())
+        .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
     tokio::select! {
         _result = &mut server => return _result.map_err(|_| Failure("private ingress failed")),
@@ -54,9 +56,20 @@ struct Ingress {
     peer: IpAddr,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Peer {
+    pub(crate) close: CancellationToken,
+}
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Ingress>> for Peer {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, Ingress>) -> Self {
+        stream.remote_addr().clone()
+    }
+}
+
 impl Listener for Ingress {
     type Io = DeadlineSocket;
-    type Addr = SocketAddr;
+    type Addr = Peer;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (mut socket, mut addr) = Listener::accept(&mut self.listener).await;
@@ -65,22 +78,28 @@ impl Listener for Ingress {
             (socket, addr) = Listener::accept(&mut self.listener).await;
         }
         let _ = socket.set_nodelay(true);
+        let close = CancellationToken::new();
         (
             DeadlineSocket {
+                closed: Box::pin(close.clone().cancelled_owned()),
                 socket,
                 writing: None,
             },
-            addr,
+            Peer { close },
         )
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.listener.local_addr()
+        self.listener.local_addr()?;
+        Ok(Peer {
+            close: CancellationToken::new(),
+        })
     }
 }
 
 struct DeadlineSocket {
     socket: TcpStream,
+    closed: Pin<Box<dyn Future<Output = ()> + Send>>,
     writing: Option<Pin<Box<Sleep>>>,
 }
 
@@ -110,6 +129,9 @@ impl AsyncRead for DeadlineSocket {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if self.closed.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         Pin::new(&mut self.socket).poll_read(cx, buf)
     }
 }
@@ -120,11 +142,17 @@ impl AsyncWrite for DeadlineSocket {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if self.closed.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         let output = Pin::new(&mut self.socket).poll_write(cx, bytes);
         self.write_deadline(cx, output)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.closed.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         let output = Pin::new(&mut self.socket).poll_flush(cx);
         self.write_deadline(cx, output)
     }

@@ -50,20 +50,14 @@ pub(super) fn layer(
     wakes: watch::Receiver<Option<u64>>,
     budget: FrameBudget,
 ) -> Router {
-    let api = registry
-        .browser_api()
-        .for_origin(&config.browser_web_origin);
+    let (api, events, media) = registry.browser_api(&config.browser_web_origin, wakes.clone());
     let private = config
         .web_server_addr
         .zip(config.web_gateway_peer)
         .map(|(server, gateway)| {
-            let streams = super::browser_ingress_events::router(
-                api.clone(),
-                registry.browser_events(),
-                wakes,
-            );
+            let streams = super::browser_ingress_events::router(api.clone(), events, wakes);
             let router = routing::application_ingress(
-                api.clone().reads(),
+                api.clone().reads().merge(media),
                 budget.clone(),
                 FrameKind::Ordinary,
             )
@@ -128,7 +122,7 @@ async fn private_request(
         return router.oneshot(request).await.expect("router is infallible");
     }
     if Registry::browser_route_forbidden(method, path) {
-        return api.reject_private_route(request.headers()).await;
+        return api.reject_private_route();
     }
     StatusCode::NOT_FOUND.into_response()
 }
@@ -181,16 +175,13 @@ pub async fn serve_browser_ingress_fixture(
     let mut settings = Settings::default();
     settings.web_gateway_peer = Some(gateway);
     settings.web_server_addr = Some(local.ip());
-    settings.authority = Some(
-        super::settings::AuthoritySetting::try_from("checklist.nalgrove.home.arpa:8443".to_owned())
-            .expect("fixture authority"),
-    );
-    let native = Router::new().fallback(|| async { StatusCode::IM_A_TEAPOT });
-    let native = routing::client_allowlist(native);
+    let authority: axum::http::uri::Authority =
+        format!("checklist.nalgrove.home.arpa:{}", local.port())
+            .parse()
+            .expect("fixture authority");
+    settings.authority = Some(super::settings::AuthoritySetting(authority.clone()));
+    let native = routing::client_allowlist(registry.routers().ordinary);
     let router = layer(native, registry, &settings, wakes, FrameBudget::default());
-    let authority = "checklist.nalgrove.home.arpa:8443"
-        .parse()
-        .expect("fixture authority");
     let router = routing::authority_ingress(router, authority);
     let listener = super::bounded_server(
         socket,

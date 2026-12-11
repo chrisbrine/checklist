@@ -7,10 +7,8 @@ use axum::{
     routing::{get, post},
 };
 use checklist_domain::identity::identifier_valid;
-use checklist_object_operations::versions::{
-    Authority, Error as ObjectsError, Issuer, Objects,
-    missing::{self, Census, Family},
-};
+use checklist_object_operations::versions::missing::{self, Census, Family};
+use checklist_object_operations::versions::{Authority, Error as ObjectsError, Issuer, Objects};
 use checklist_store_core::{AuthError, Error, Identity, Lane, check_identity};
 use checklist_store_runtime::identity::IdentityService;
 use serde::{Deserialize, Serialize};
@@ -19,6 +17,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 mod catalog_settlement;
 mod inventory;
 mod report;
+mod settlement;
 use report::{Lists, report};
 
 pub const ATTACHMENT_MISSING_LIST_PATH: &str = "/v1/queries/attachment_missing_list";
@@ -237,7 +236,7 @@ pub(super) struct Settlement(Selection);
 
 #[derive(Clone)]
 enum Selection {
-    Project(missing::Selection),
+    Project(settlement::Selection),
     Catalog(catalog_settlement::Selection),
 }
 
@@ -248,7 +247,7 @@ impl Settlement {
                 .map(Selection::Catalog)
                 .map(Self);
         }
-        missing::Selection::parse(args, original)
+        settlement::Selection::parse(args, original)
             .map(Selection::Project)
             .map(Self)
     }
@@ -259,7 +258,7 @@ pub(super) struct Inspected(Observation);
 
 #[derive(Clone)]
 enum Observation {
-    Project(Box<missing::Observation>),
+    Project(Box<settlement::Observation>),
     Catalog(catalog_settlement::Observation),
 }
 
@@ -283,7 +282,7 @@ pub(super) async fn observe(
             catalog_settlement::observe(db, selection, objects, authority).await?,
         ),
         Selection::Project(selection) => {
-            let target = missing::prepare_observation(&mut db, project, selection).await?;
+            let target = settlement::prepare_observation(&mut db, project, selection).await?;
             db.commit().await.map_err(Error::from)?;
             Observation::Project(Box::new(target.inspect(objects, project, authority).await))
         }
@@ -303,7 +302,7 @@ pub(super) async fn settle(
             catalog_settlement::settle(db, project, issuer, selection, observation).await
         }
         (Selection::Project(selection), Observation::Project(observation)) => {
-            missing::settle(db, project, issuer, selection, observation).await
+            settlement::settle(db, project, issuer, selection, observation).await
         }
         _ => Err(ObjectsError::Conflict),
     }

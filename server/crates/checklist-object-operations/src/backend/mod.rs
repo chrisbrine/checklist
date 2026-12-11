@@ -7,7 +7,8 @@ pub use keys::{BucketNames, Locator, ReadRange, Transfer};
 pub use maintenance::{Maintenance, MaintenanceEndpoint, ObjectProof};
 pub use signing::checksum;
 pub use signing::{
-    AgentScope, CHECKSUM_HEADER, GRANT_HEADER, GrantBinding, SignedTransfer, Signer,
+    AgentScope, BrowserParent, BrowserScope, CHECKSUM_HEADER, GRANT_HEADER, GrantBinding,
+    SignedTransfer, Signer,
 };
 
 use aws_sdk_s3::{

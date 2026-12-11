@@ -6,8 +6,8 @@ pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault
     if owner_view && !state.owner {
         return Err(Error::Unauthorized.into());
     }
-    if let Some(view) = view {
-        view.validate()?;
+    if view.is_some_and(|view| !view.valid()) {
+        return Err(Error::InvalidInput.into());
     }
     let locale = input.locale();
     if locale.len() > 64

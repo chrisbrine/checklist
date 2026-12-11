@@ -9,6 +9,7 @@ pub use checklist_store_media_intake::{
 };
 #[cfg(feature = "media-intake-test-support")]
 pub use checklist_store_media_intake::{FileVerifier, MediaFile, MediaInspection};
+pub use checklist_store_media_service::browser_media::BrowserMedia;
 pub use service::{MediaObjects, OperationInput, PreparedSelection};
 
 #[derive(Clone)]

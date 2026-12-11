@@ -16,6 +16,7 @@ pub enum Error {
     Fenced,
     ContinuityUnproved,
     CursorReset,
+    ResultTooLarge,
     RetentionUnproved,
     CleanupBackupRequired,
     LeaseLost,
@@ -60,15 +61,22 @@ impl Error {
             Self::AdmissionRequired => "COMMAND_ADMISSION_REQUIRED",
             Self::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
             Self::ResultExpired => "COMMAND_RESULT_EXPIRED",
+            Self::CursorReset => "CURSOR_RESET",
+            Self::ResultTooLarge => "RESULT_TOO_LARGE",
+            Self::Conflict => "CONFLICT",
+            other => other.store_code(),
+        }
+    }
+
+    fn store_code(&self) -> &'static str {
+        match self {
             Self::Fenced => "STORE_FENCED",
             Self::ContinuityUnproved => "STORE_CONTINUITY_UNPROVED",
-            Self::CursorReset => "CURSOR_RESET",
             Self::RetentionUnproved => "RETENTION_UNPROVED",
             Self::CleanupBackupRequired => "BACKUP_PROOF_REQUIRED",
             Self::LeaseLost => "LEASE_LOST",
             Self::EffectRequiresReconciliation => "EFFECT_REQUIRES_RECONCILIATION",
-            Self::Conflict => "CONFLICT",
-            Self::Database(_) | Self::Migration(_) => "STORE_UNAVAILABLE",
+            _ => "STORE_UNAVAILABLE",
         }
     }
 

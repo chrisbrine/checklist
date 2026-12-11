@@ -46,7 +46,13 @@ impl Grant {
         incarnation: Uuid,
         admission: Uuid,
     ) -> Result<(), Error> {
-        let (role, capability) = self.managed_role(self.binding.agent_scope.is_none())?;
+        let kind = if self.binding.agent_scope.is_some() {
+            super::IssuerKind::Agent
+        } else {
+            super::IssuerKind::Owner
+        };
+        let (role, capability) =
+            self.managed_role(kind, self.project.as_deref().ok_or(Error::Forbidden)?)?;
         let locator = &self.binding.locator;
         // This transaction holds locks and changes no durable state. Its commit
         // releases the fence without waiting to flush PostgreSQL row-lock WAL.

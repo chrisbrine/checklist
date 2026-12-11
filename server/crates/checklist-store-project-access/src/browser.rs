@@ -1,3 +1,7 @@
+mod rich;
+pub use checklist_store_project_service::browser_protocol;
+pub use rich::{BrowserBody, BrowserReadSpec, BrowserResponse};
+
 use super::ProjectAccess;
 use checklist_domain::identity::BrowserCapability;
 use checklist_store_core::{AuthError, Error};
@@ -71,17 +75,9 @@ async fn tickets(
     .await?)
 }
 
-const DEFAULT_LIMIT: i64 = 50;
-const MAX_LIMIT: i64 = 100;
-
-pub enum BrowserProjection<'a> {
+pub enum BrowserProjection {
     Projects,
     Bootstrap,
-    Tickets {
-        project: &'a str,
-        token: Option<&'a str>,
-        limit: Option<i64>,
-    },
 }
 
 impl ProjectAccess<'_> {
@@ -89,19 +85,11 @@ impl ProjectAccess<'_> {
         &self,
         request: BrowserRequest,
         key: &CursorKey,
-        projection: BrowserProjection<'_>,
+        projection: BrowserProjection,
     ) -> Result<Value, AuthError> {
         match projection {
             BrowserProjection::Projects => self.browser_projects(&request).await,
             BrowserProjection::Bootstrap => self.browser_bootstrap(request, key).await,
-            BrowserProjection::Tickets {
-                project,
-                token,
-                limit,
-            } => {
-                self.browser_tickets(&request, key, project, token, limit)
-                    .await
-            }
         }
     }
 
@@ -140,14 +128,14 @@ impl ProjectAccess<'_> {
         Ok(json!({"data":data,"events_covered":true,"event_cursor":cursor}))
     }
 
-    async fn browser_tickets(
+    pub async fn browser_compact(
         &self,
-        request: &BrowserRequest,
+        request: BrowserRequest,
         key: &CursorKey,
         selector: &str,
-        token: Option<&str>,
-        limit: Option<i64>,
-    ) -> Result<Value, AuthError> {
+        query: &browser_protocol::ReadQuery,
+        validator: Option<&str>,
+    ) -> Result<BrowserResponse, AuthError> {
         let (mut tx, reader) = self
             .identity
             .browser_snapshot(&request.access, request.peer())
@@ -155,27 +143,39 @@ impl ProjectAccess<'_> {
         let project =
             checklist_domain::browser_selector::decode(selector).ok_or(Error::InvalidInput)?;
         let (fence, window, now) = ticket_content(&mut tx, &reader, &project).await?;
-        let limit = limit.unwrap_or(DEFAULT_LIMIT);
-        if !(1..=MAX_LIMIT).contains(&limit) {
-            return Err(Error::InvalidInput.into());
-        }
+        let limit = query.limit(50) as i64;
         let binding = reader.binding(self.primary.identity());
         let selector = json!([&project, limit, fence, window]);
+        let bucket = now.div_euclid(3600);
         let cursor = Cursor::new(key, now, "browser-tickets-v1", &binding, &selector)?;
-        let offset = token
+        let offset = query
+            .get("cursor")
             .map(|value| cursor.open(value))
             .transpose()?
             .unwrap_or(0);
         let mut tasks = tickets(&mut tx, &reader, &project, offset, limit + 1).await?;
-        tx.commit().await?;
         let more = tasks.len() > limit as usize;
         tasks.truncate(limit as usize);
-        let next = more.then(|| cursor.seal(offset + limit)).transpose()?;
-        let previous = (offset != 0)
-            .then(|| cursor.seal((offset - limit).max(0)))
+        let next = more
+            .then(|| cursor.seal_stable(offset + limit))
             .transpose()?;
-        Ok(
-            json!({"data":{"tasks":tasks,"has_more":more,"next_cursor":next,"previous_cursor":previous}}),
-        )
+        let previous = (offset != 0)
+            .then(|| cursor.seal_stable((offset - limit).max(0)))
+            .transpose()?;
+        let body = json!({"data":{"tasks":tasks,"has_more":more,"next_cursor":next,"previous_cursor":previous}});
+        let scoped = json!([binding, request.session]);
+        let etag = rich::tag(
+            &scoped,
+            &json!(["compact_tickets", selector, query]),
+            &body,
+            bucket,
+        )?;
+        let not_modified = validator == Some(etag.as_str());
+        tx.commit().await?;
+        Ok(BrowserResponse {
+            body: BrowserBody::Json(body),
+            etag: Some(etag),
+            not_modified,
+        })
     }
 }

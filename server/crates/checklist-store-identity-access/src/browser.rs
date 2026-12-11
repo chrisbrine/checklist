@@ -29,6 +29,7 @@ pub struct BrowserRead {
     id: String,
     generation: i64,
     epoch: i64,
+    family_id: uuid::Uuid,
     grants: Vec<BrowserProjectGrant>,
 }
 
@@ -43,6 +44,10 @@ impl BrowserRead {
 
     pub fn epoch(&self) -> i64 {
         self.epoch
+    }
+
+    pub fn family_id(&self) -> uuid::Uuid {
+        self.family_id
     }
 
     pub fn grants(&self) -> &[BrowserProjectGrant] {
@@ -87,6 +92,42 @@ impl IdentityService {
         Ok((tx, reader))
     }
 
+    pub async fn browser_media_scope(
+        &self,
+        request: &BrowserRequest,
+    ) -> Result<(Transaction<'static, Postgres>, BrowserRead, Identity), AuthError> {
+        let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
+        let reader = self
+            .check_browser_access(
+                &mut tx,
+                &request.access,
+                request.peer(),
+                installation.authority_epoch,
+            )
+            .await?;
+        Ok((tx, reader, self.primary.identity()))
+    }
+
+    pub async fn browser_media_expiry(
+        &self,
+        db: &mut PgConnection,
+        request: &BrowserRequest,
+    ) -> Result<Instant, AuthError> {
+        let now = Instant::now();
+        let millis = self
+            .credentials
+            .browser_access_millis(db, &request.access)
+            .await?;
+        Ok(now + Duration::from_millis(millis))
+    }
+
+    pub async fn browser_release_transaction(
+        &self,
+    ) -> Result<(Transaction<'static, Postgres>, Identity), AuthError> {
+        let (tx, _) = self.primary.begin(Lane::Write).await?;
+        Ok((tx, self.primary.identity()))
+    }
+
     pub async fn inspect_bearer(&self, access: &str) -> Result<Audience, AuthError> {
         let (mut tx, installation) = self.primary.begin(Lane::Read).await?;
         let audience = self
@@ -104,7 +145,7 @@ impl IdentityService {
         peer: BrowserPeer<'_>,
         epoch: i64,
     ) -> Result<BrowserRead, AuthError> {
-        let identity = self
+        let (identity, family_id) = self
             .credentials
             .check_browser_credential(db, access, epoch)
             .await?;
@@ -116,6 +157,7 @@ impl IdentityService {
             id: identity.id,
             generation: identity.generation,
             epoch,
+            family_id,
             grants,
         })
     }

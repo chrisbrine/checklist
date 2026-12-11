@@ -588,6 +588,7 @@ REVOKE ALL ON FUNCTION checklist.object_authority(text,text,boolean,text,text,bo
 GRANT EXECUTE ON FUNCTION checklist.object_authority(text,text,boolean,text,text,boolean,uuid)
     TO :"api", :"edge";
 
+GRANT SELECT (id, archived), UPDATE (id) ON checklist.projects TO :"edge";
 GRANT SELECT (issuer_id), UPDATE (issuer_id)
     ON checklist.identity_browser_readers TO :"edge";
 GRANT SELECT (id, issuer_id, incarnation, authority_epoch, revoked_at), UPDATE (id)

@@ -74,6 +74,22 @@ impl StreamAuthority {
     }
 }
 
+pub fn unfold_body<S, Next, Step>(state: S, next: Next) -> Body
+where
+    S: Send + 'static,
+    Next: Fn(S) -> Step + Send + 'static,
+    Step: Future<Output = Option<(Bytes, S)>> + Send + 'static,
+{
+    Body::from_stream(futures_util::stream::unfold(
+        (state, next),
+        |(state, next)| async move {
+            next(state)
+                .await
+                .map(|(bytes, state)| (Ok::<_, Infallible>(bytes), (state, next)))
+        },
+    ))
+}
+
 pub fn sse_response<S, Next, Step>(state: S, next: Next, authority: StreamAuthority) -> Response
 where
     S: Send + 'static,

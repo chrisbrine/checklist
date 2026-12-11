@@ -28,7 +28,7 @@ impl CredentialsStore {
         if audience == Audience::Browser {
             return Err(Error::Unauthorized.into());
         }
-        self.verified_access(db, access, audience, epoch).await
+        Ok(self.verified_access(db, access, audience, epoch).await?.0)
     }
 
     pub async fn check_browser_credential(
@@ -36,7 +36,7 @@ impl CredentialsStore {
         db: &mut PgConnection,
         access: &str,
         epoch: i64,
-    ) -> Result<CredentialIdentity, AuthError> {
+    ) -> Result<(CredentialIdentity, uuid::Uuid), AuthError> {
         self.verified_access(db, access, Audience::Browser, epoch)
             .await
     }
@@ -69,10 +69,10 @@ impl CredentialsStore {
         access: &str,
         audience: Audience,
         epoch: i64,
-    ) -> Result<CredentialIdentity, AuthError> {
+    ) -> Result<(CredentialIdentity, uuid::Uuid), AuthError> {
         let token = Presented::parse(access, TokenKind::Access)?;
         let subject = self.verify_unexpired(db, &token, epoch).await?;
-        if subject.audience != audience {
+        if subject.0.audience != audience {
             return Err(Error::Unauthorized.into());
         }
         Ok(subject)
@@ -90,7 +90,7 @@ impl CredentialsStore {
             TokenKind::Access
         };
         let token = Presented::parse(wire, kind)?;
-        Ok(self.verify_unexpired(db, &token, epoch).await?.audience)
+        Ok(self.verify_unexpired(db, &token, epoch).await?.0.audience)
     }
 
     async fn verify_unexpired(
@@ -98,7 +98,7 @@ impl CredentialsStore {
         db: &mut PgConnection,
         token: &Presented,
         epoch: i64,
-    ) -> Result<CredentialIdentity, AuthError> {
+    ) -> Result<(CredentialIdentity, uuid::Uuid), AuthError> {
         let (first, issuer) = self.token_issuer(db, token).await?;
         if token.audience == Audience::Agent {
             crate::broker::verify_broker_session(db, &first.issuer_id, issuer.generation, None)
@@ -114,13 +114,16 @@ impl CredentialsStore {
         if token.audience == Audience::Browser {
             browser_key(db, &first.issuer_id, &issuer).await?;
         }
-        Ok(CredentialIdentity {
-            audience: token.audience,
-            id: first.issuer_id,
-            principal: issuer.principal,
-            generation: issuer.generation,
-            epoch,
-        })
+        Ok((
+            CredentialIdentity {
+                audience: token.audience,
+                id: first.issuer_id,
+                principal: issuer.principal,
+                generation: issuer.generation,
+                epoch,
+            },
+            first.family_id,
+        ))
     }
 }
 

@@ -24,6 +24,40 @@ pub struct AgentScope {
     pub capability: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserScope {
+    pub issuer_id: String,
+    pub family_id: Uuid,
+    pub project_id: String,
+    pub grant_generation: i64,
+    pub object_id: Uuid,
+    pub object_version: i64,
+    pub object_sha256: String,
+    pub hold_id: String,
+    pub parent_capability: BrowserParent,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrowserParent {
+    #[serde(rename = "projects_read")]
+    Projects,
+    #[serde(rename = "ticket_detail_read")]
+    Ticket,
+    #[serde(rename = "needs_you_read")]
+    NeedsYou,
+}
+
+impl BrowserParent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Projects => "projects_read",
+            Self::Ticket => "ticket_detail_read",
+            Self::NeedsYou => "needs_you_read",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Signer {
     client: Client,
@@ -36,11 +70,13 @@ pub struct Signer {
 #[serde(deny_unknown_fields)]
 pub struct GrantBinding {
     pub locator: Locator,
-    pub target_sha256: [u8; 32],
+    target_sha256: [u8; 32],
     pub authority_epoch: i64,
     /// Set by the API after checking the role and capability for an agent mint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_scope: Option<AgentScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_scope: Option<BrowserScope>,
 }
 
 impl GrantBinding {
@@ -187,6 +223,7 @@ impl Signer {
                     .expect("SHA-256"),
                 authority_epoch,
                 agent_scope: None,
+                browser_scope: None,
             },
         })
     }

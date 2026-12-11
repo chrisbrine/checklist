@@ -94,7 +94,7 @@ pub(super) async fn read(
         pattern,
     })
 }
-fn pattern(text: &str) -> String {
+pub(super) fn pattern(text: &str) -> String {
     let mut pattern = String::from("%");
     for ch in text.chars() {
         if matches!(ch, '%' | '_' | '\\') {

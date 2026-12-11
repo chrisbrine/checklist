@@ -34,11 +34,11 @@ export async function readEvents(cursor, signal, receive) {
       if (response.status === 409 && cursor !== null) receive({type: "reset"});
       return;
     }
-    await consumeEvents(response.body, frame => {
+    await consumeEvents(response.body, (frame, data) => {
       signal.throwIfAborted();
       idle.signal.throwIfAborted();
       heartbeat();
-      return !frame || receive(frame);
+      return !frame || receive(frame, data);
     });
   } finally {
     clearTimeout(timer);
@@ -62,10 +62,10 @@ async function consumeEvents(body, receive) {
         const blank = length - line === 1 || (length - line === 2 && buffer[line] === 13);
         line = length;
         if (!blank) continue;
-        const frame = eventFields(decoder.decode(buffer.subarray(0, length)));
+        const [frame, data] = eventFields(decoder.decode(buffer.subarray(0, length)));
         length = 0;
         line = 0;
-        if (!receive(frame)) return;
+        if (!receive(frame, data)) return;
       }
     }
   } finally {
@@ -77,12 +77,14 @@ async function consumeEvents(body, receive) {
 function eventFields(text) {
   let type;
   let cursor;
+  const data = [];
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith("event:")) type = line.slice(6).replace(/^ /, "");
     if (line.startsWith("id:")) cursor = line.slice(3).replace(/^ /, "");
+    if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
   }
-  if (type === "reset") return {type};
-  if (!["ready", "change", "checkpoint"].includes(type)) return null;
+  if (type === "reset") return [{type}, null];
+  if (!["ready", "change", "checkpoint"].includes(type)) return [null, null];
   if (!cursorFormat.test(cursor ?? "")) throw new Error("Invalid event cursor");
-  return {type, cursor};
+  return [{type, cursor}, data.length ? data.join("\n") : null];
 }

@@ -58,23 +58,25 @@ pub(super) async fn scan(
     head: i64,
     replaying: bool,
 ) -> Result<PageScan, Error> {
-    let projects: Vec<_> = scope
-        .projects
-        .iter()
-        .map(|(id, _, _)| id.as_str())
-        .collect();
-    let tickets: Vec<_> = scope
-        .projects
-        .iter()
-        .filter(|(_, _, caps)| caps.contains(&BrowserCapability::TicketsRead))
-        .map(|(id, _, _)| id.as_str())
-        .collect();
-    let mut rows = sqlx::query_as::<_, (i64, String, String)>(include_str!("browser_events.sql"))
+    let ids = |capability| {
+        scope
+            .projects
+            .iter()
+            .filter(|(_, _, caps)| caps.contains(&capability))
+            .map(|(id, _, _)| id.as_str())
+            .collect::<Vec<_>>()
+    };
+    use BrowserCapability::*;
+    let mut rows = sqlx::query_as::<_, (i64, String, Vec<String>)>(CHANGES)
         .bind(after)
         .bind(head)
         .bind(PAGE_ROWS)
-        .bind(projects)
-        .bind(tickets)
+        .bind(ids(ProjectsRead))
+        .bind(ids(TicketsRead))
+        .bind(ids(EpicsRead))
+        .bind(ids(TicketDetailRead))
+        .bind(ids(NeedsYouRead))
+        .bind(ids(AgentsRead))
         .fetch(db);
     let mut result = PageScan::new(after, true);
     let reserve = if replaying { 8192 } else { 0 };
@@ -85,3 +87,51 @@ pub(super) async fn scan(
     }
     Ok(result)
 }
+
+const CHANGES: &str = concat!(
+    "SELECT e.seq,e.project_id::text,classes.projections
+     FROM checklist.events e CROSS JOIN LATERAL (
+       SELECT array_agg(name ORDER BY ordinal) AS projections FROM (VALUES
+         (1,'projects',e.project_id::text=ANY($4) AND e.entity_kind='project'),
+         (2,'tickets',(e.project_id::text=ANY($5) AND e.entity_kind IN ('task','ticket','status','tag','triage','epic','group'))
+           OR (e.project_id::text=ANY($7) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation'))),
+         (3,'triages',e.project_id::text=ANY($5) AND (e.entity_kind IN ('triage','group','status')
+            OR (e.entity_kind IN ('task','ticket') AND EXISTS (SELECT FROM checklist.triage_memberships tm
+                WHERE tm.project_id=e.project_id AND tm.task_id=e.entity_id)))),
+         (4,'epics',e.project_id::text=ANY($6) AND e.entity_kind IN ('task','ticket','epic','group')),
+         (5,'policy',e.project_id::text=ANY($4) AND e.entity_kind IN ('policy','project')),
+         (6,'taxonomy',e.project_id::text=ANY($4) AND e.entity_kind IN ('status','tag','taxonomy')),
+         (7,'needs_you',e.project_id::text=ANY($8) AND e.entity_kind IN ('request','human_request','media_round','media_item','task','ticket')),
+         (8,'agents',e.project_id::text=ANY($9) AND e.entity_kind IN ('session','machine','project','task','ticket','delivery')),
+         (9,'received',e.project_id::text=ANY($9) AND (e.entity_kind IN ('task','ticket')
+           OR (e.entity_kind IN ('delivery','message') AND EXISTS (SELECT FROM checklist.agents_received_rows received
+             WHERE received.project_id=e.project_id AND received.visible
+               AND (received.message_id=e.entity_id OR received.sort_id='d:'||e.entity_id))))),
+         (10,'history',e.project_id::text=ANY($7) AND (
+           (e.entity_kind IN ('task','ticket') AND e.visibility IN ('project','owner') AND EXISTS (
+             SELECT FROM checklist.tickets t WHERE (t.project_id,t.id)=(e.project_id,e.entity_id)
+               AND NOT t.trashed AND NOT t.purged))
+           OR (e.entity_kind IN ('message','delivery') AND EXISTS (
+             SELECT FROM checklist.messages m
+             JOIN checklist.tickets t ON (t.project_id,t.id)=(m.project_id,m.task_id)
+               AND NOT t.trashed AND NOT t.purged
+             LEFT JOIN checklist.conversations c ON (c.project_id,c.id)=(m.project_id,m.conversation_id)
+             WHERE m.project_id=e.project_id AND m.id=CASE WHEN e.entity_kind='message' THEN e.entity_id
+               ELSE (SELECT d.message_id FROM checklist.deliveries d WHERE (d.project_id,d.id)=(e.project_id,e.entity_id)) END
+               AND ",
+    include_str!("../../../checklist-store-core/src/owner_visible_message.sql"),
+    " AND ",
+    include_str!("../../../checklist-store-core/src/browser_history_message.sql"),
+    "))))
+       ) AS candidate(ordinal,name,allowed) WHERE allowed
+     ) classes
+     WHERE e.seq>$1 AND e.seq<=$2 AND e.project_id::text=ANY($4) AND classes.projections IS NOT NULL
+       AND ('history'=ANY(classes.projections) OR e.visibility='project'
+          OR (e.visibility='owner' AND (e.project_id::text=ANY($7) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation')
+             OR e.project_id::text=ANY($8) AND e.entity_kind IN ('request','human_request','media_round','media_item')))
+          OR (e.project_id::text=ANY($9) AND e.entity_kind IN ('delivery','message')
+          AND EXISTS (SELECT FROM checklist.agents_received_rows received
+             WHERE received.project_id=e.project_id AND received.visible
+               AND (received.message_id=e.entity_id OR received.sort_id='d:'||e.entity_id))))
+     ORDER BY e.seq LIMIT $3"
+);

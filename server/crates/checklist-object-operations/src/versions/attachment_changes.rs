@@ -40,11 +40,11 @@ impl Update {
     }
 }
 
-pub(super) fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 300 && !id.chars().any(char::is_control)
 }
 
-pub(super) async fn edit_authority(
+pub async fn edit_authority(
     db: &mut PgConnection,
     project: &str,
     issuer: &Issuer<'_>,

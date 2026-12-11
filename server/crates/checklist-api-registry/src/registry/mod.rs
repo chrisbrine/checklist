@@ -133,20 +133,6 @@ fn raw_stream(value: String, permit: OwnedSemaphorePermit) -> Response {
 }
 
 impl Registry {
-    pub fn browser_api(&self) -> checklist_api::browser::BrowserApi {
-        checklist_api::browser::BrowserApi::new(
-            self.0.config.identity.clone(),
-            self.0.cursor.clone(),
-            self.0.respond,
-        )
-    }
-
-    pub fn browser_events(&self) -> Events {
-        self.0.events.clone()
-    }
-}
-
-impl Registry {
     pub fn new(
         config: Config,
         wakes: watch::Receiver<()>,

@@ -1,6 +1,5 @@
 //! Scope-bound inventory of exact live managed object locators.
 mod census;
-mod settlement;
 
 use super::{Error, Objects, timestamp};
 use crate::backend::Locator;
@@ -10,7 +9,6 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub use census::{Census, INVENTORY_SQL, InventoryPage, Seek, census_within, run_census};
-pub use settlement::{Observation, PreparedObservation, Selection, prepare_observation, settle};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]
@@ -48,31 +46,31 @@ impl Family {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-struct Requirement {
-    family: Family,
-    record_id: String,
-    task_id: Option<String>,
-    revision: i64,
-    authority_record_id: Option<String>,
-    object_id: Option<Uuid>,
-    object_revision: Option<i64>,
+pub struct Requirement {
+    pub family: Family,
+    pub record_id: String,
+    pub task_id: Option<String>,
+    pub revision: i64,
+    pub authority_record_id: Option<String>,
+    pub object_id: Option<Uuid>,
+    pub object_revision: Option<i64>,
     state: Option<String>,
     bucket: Option<String>,
     relative_path: Option<String>,
-    size: Option<i64>,
-    sha256: Option<String>,
-    original_loss: Option<Value>,
-    settled_loss: Option<Value>,
+    pub size: Option<i64>,
+    pub sha256: Option<String>,
+    pub original_loss: Option<Value>,
+    pub settled_loss: Option<Value>,
     catalog_key: Option<String>,
     catalog_loss_id: Option<String>,
 }
 
 impl Requirement {
-    fn decode(value: Value) -> Result<Self, Error> {
+    pub fn decode(value: Value) -> Result<Self, Error> {
         serde_json::from_value(value).map_err(|_| Error::Rule("MANAGED_FILE_INSPECTION_FAILED"))
     }
 
-    fn view(&self, project: &str, state: &str) -> Value {
+    pub fn view(&self, project: &str, state: &str) -> Value {
         let global = self.family == Family::HistoricalBackupCatalog;
         let path = self.locator(project).and(self.relative_path.as_deref());
         let catalog_eligible = self.catalog_loss_id.is_some() && path.is_some();
@@ -91,7 +89,7 @@ impl Requirement {
         view
     }
 
-    fn locator(&self, project: &str) -> Option<Locator> {
+    pub fn locator(&self, project: &str) -> Option<Locator> {
         let key = self.relative_path.as_deref()?;
         let bucket = self.bucket.as_deref()?;
         if self.family == Family::HistoricalBackupCatalog {
@@ -111,7 +109,7 @@ impl Requirement {
         Locator::new(bucket, key).ok()
     }
 
-    async fn status(&self, objects: &Objects, project: &str) -> Status {
+    pub async fn status(&self, objects: &Objects, project: &str) -> Status {
         let retained_loss = self
             .original_loss
             .as_ref()
@@ -133,7 +131,7 @@ impl Requirement {
         }
     }
 
-    fn loss_id(&self, project: &str) -> String {
+    pub fn loss_id(&self, project: &str) -> String {
         let basis = serde_json::to_vec(&(
             project,
             self.family,
@@ -175,13 +173,13 @@ pub async fn inspect_catalog(objects: &Objects, raw: Value) -> Result<(), &'stat
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status {
+pub enum Status {
     Present,
     Absent,
     Uncheckable,
 }
 
-fn original_loss_valid(loss: &Value, target: &Requirement) -> bool {
+pub fn original_loss_valid(loss: &Value, target: &Requirement) -> bool {
     loss["found_at"].as_str().is_some_and(|time| {
         OffsetDateTime::parse(time, &time::format_description::well_known::Rfc3339).is_ok()
     }) && target

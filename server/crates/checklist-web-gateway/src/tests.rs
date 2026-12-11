@@ -9,6 +9,10 @@ const EDGE: &str = "illustrative-non-secret-edge-token";
 
 fn config() -> Config {
     Config {
+        object_server_addr: None,
+        object_authority: None,
+        object_ca_path: None,
+        spool_dir: None,
         listen_addr: "172.24.0.2:8080".parse().unwrap(),
         caddy_peer_ip: "172.24.0.3".parse().unwrap(),
         edge_token_file: "/edge".into(),
@@ -102,10 +106,9 @@ fn closes_native_families_and_admits_only_exact_read_pairs() {
             "/v1/command-admissions",
             StatusCode::FORBIDDEN,
         ),
-        (Method::GET, "/v1/workspace", StatusCode::FORBIDDEN),
-        (Method::GET, "/v1/agents/roster", StatusCode::FORBIDDEN),
-        (Method::GET, "/v1/backups/state", StatusCode::FORBIDDEN),
-        (Method::POST, "/v1/projects", StatusCode::NOT_FOUND),
+        (Method::GET, "/v1/workspace", StatusCode::BAD_REQUEST),
+        (Method::GET, "/v1/backups/state", StatusCode::NOT_FOUND),
+        (Method::POST, "/v1/projects", StatusCode::FORBIDDEN),
         (Method::GET, "/v1/Projects", StatusCode::NOT_FOUND),
         (
             Method::GET,
@@ -120,22 +123,22 @@ fn closes_native_families_and_admits_only_exact_read_pairs() {
         (
             Method::GET,
             "/v1/projects?token=ignore",
-            StatusCode::FORBIDDEN,
+            StatusCode::BAD_REQUEST,
         ),
         (
             Method::GET,
             "/v1/projects/p1_6f6e65/tickets?limit=101",
-            StatusCode::FORBIDDEN,
+            StatusCode::BAD_REQUEST,
         ),
         (
             Method::GET,
             "/v1/projects/p1_6f6e65/tickets?limit=1&limit=2",
-            StatusCode::FORBIDDEN,
+            StatusCode::BAD_REQUEST,
         ),
         (
             Method::GET,
             "/v1/events?cursor=%2funsafe",
-            StatusCode::FORBIDDEN,
+            StatusCode::BAD_REQUEST,
         ),
     ];
     assert_read_denials(&config, &headers, results);
@@ -161,11 +164,11 @@ fn admits_exact_project_reads_and_bounded_ticket_and_replay_queries() {
     let config = config();
     let headers = headers();
     let dotted = checklist_domain::browser_selector::encode("project.dotted/v1").unwrap();
-    let dotted_path = format!("/v1/projects/{dotted}/tickets?limit=100&cursor=abc");
+    let dotted_path = format!("/v1/projects/{dotted}/tickets?limit=50&cursor=abc");
     for path in [
         "/v1/projects",
         "/v1/workspace/bootstrap",
-        "/v1/projects/p1_70726f6a5f31/tickets?limit=100&cursor=abc",
+        "/v1/projects/p1_70726f6a5f31/tickets?limit=50&cursor=abc",
         dotted_path.as_str(),
         "/v1/events?cursor=abc",
     ] {
@@ -260,3 +263,6 @@ fn validates_dedicated_port_browser_host_and_rejects_default_or_zero_port() {
         "checklist-web.nalgrove.home.arpa:08444"
     ));
 }
+
+#[path = "tests_m2.rs"]
+mod m2;

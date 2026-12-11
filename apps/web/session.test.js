@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {ProjectionCache} from "./cache.js";
+import {Workspace} from "./live.js";
+import {Lane} from "./loader.js";
+import {AccessRequired, BrowserSession, CapabilityRefused, ReadRefused, TemporaryReadFailure, readPage} from "./read.js";
+import {paths} from "./routes.js";
+
+const project = "project";
+const ticket = "ticket";
+const bootstrapBody = {data: {projects: [{id: project, name: "Project"}]}, events_covered: true, event_cursor: "frontier"};
+
+/** A scripted surface: `outcomes` lists results per load; "fail" is a temporary failure. */
+function surface(visible, outcomes = []) {
+  const loads = [];
+  return {
+    view: {kind: "ticket", project, id: ticket},
+    loads,
+    paths: visible,
+    clear() {},
+    async load(mode) {
+      loads.push(mode);
+      if (outcomes.shift() !== "fail") return true;
+      if (mode === "passive") throw new TemporaryReadFailure();
+      return false;
+    },
+  };
+}
+
+/** The Fetch API as the gateway answers it; `/v1/events` stays open until its request aborts. */
+function gateway(t, answer = () => null) {
+  const streams = [];
+  t.mock.method(globalThis, "fetch", async (path, request) => {
+    if (path === "/v1/web/session") return Response.json({data: {csrf_token: "A".repeat(43)}});
+    if (path === "/v1/workspace/bootstrap") return Response.json(bootstrapBody);
+    if (path !== "/v1/events") return answer(path);
+    const stream = {request, frames: null};
+    streams.push(stream);
+    const body = new ReadableStream({start(frames) {
+      stream.frames = frames;
+      request.signal.addEventListener("abort", () => frames.error(request.signal.reason));
+    }});
+    return new Response(body, {headers: {"Content-Type": "text/event-stream"}});
+  });
+  return streams;
+}
+
+function workspaceWith({main, detail}) {
+  const wipes = [];
+  const statuses = [];
+  const app = {
+    core: {
+      decodeBootstrap: text => JSON.stringify({...JSON.parse(text), projects: JSON.parse(text).data.projects}),
+      decodeChange: text => text,
+    },
+    cache: new ProjectionCache("v"),
+    state: {projects: []},
+    main,
+    detail,
+    abort() {},
+    adopt(projects) { app.state.projects = projects; },
+    status: (text, stale) => statuses.push([text, stale]),
+    notify() {},
+    markStale() {},
+    wipe: message => wipes.push(message),
+    run: (lane, operation) => lane.run(signal => app.session.protect(signal, () => operation(signal))),
+  };
+  const workspace = new Workspace(app);
+  app.session = new BrowserSession(() => workspace.revoke("Checklist access is required."));
+  return {app, workspace, wipes, statuses};
+}
+
+async function settle() {
+  for (let round = 0; round < 20; round += 1) await new Promise(resolve => setImmediate(resolve));
+}
+
+function send(stream, cursor, change) {
+  stream.frames.enqueue(new TextEncoder().encode(`event: change\nid: ${cursor}\ndata: ${JSON.stringify(change)}\n\n`));
+}
+
+test("bootstrap advances the applied frontier only after every visible read is current", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const streams = gateway(t);
+  const main = surface(() => [paths.allTickets({}, null)]);
+  const detail = surface(() => [paths.ticket(project, ticket)], ["fail", "fail"]);
+  const {workspace, statuses} = workspaceWith({main, detail});
+  void workspace.bootstrap(true);
+  await settle();
+  assert.deepEqual([main.loads, detail.loads], [["passive"], ["passive"]]);
+  assert.equal(workspace.frontier.applied, null, "a failed visible read keeps the frontier uninstalled");
+  assert.equal(streams.length, 0, "live updates wait for current visible data");
+  assert.deepEqual(statuses.at(-1)[1], true, "visible data stays marked stale");
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(detail.loads.length, 2);
+  assert.equal(workspace.frontier.applied, null);
+  t.mock.timers.tick(1999);
+  await settle();
+  assert.equal(detail.loads.length, 2, "the second retry waits two seconds");
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual([main.loads.length, detail.loads.length], [3, 3]);
+  assert.equal(workspace.frontier.applied, "frontier");
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].request.headers["Last-Event-ID"], "frontier");
+  workspace.stop();
+});
+
+test("history changes refresh the visible ticket History and forget hidden History pages", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const streams = gateway(t);
+  const visibleHistory = paths.history(project, ticket, null);
+  const hiddenHistory = paths.history(project, "other", null);
+  const hiddenEpics = paths.epics(project, null);
+  const main = surface(() => [paths.allTickets({}, null)]);
+  const detail = surface(() => [paths.ticket(project, ticket), visibleHistory]);
+  const {app, workspace} = workspaceWith({main, detail});
+  void workspace.bootstrap(true);
+  await settle();
+  for (const path of [hiddenHistory, hiddenEpics]) app.cache.put(path, '"t"', "{}", 2);
+  send(streams[0], "c1", {project_id: project, projection: "history"});
+  await settle();
+  assert.deepEqual([main.loads.length, detail.loads.length], [1, 2], "only the History-showing detail refreshes");
+  assert.equal(workspace.frontier.applied, "c1");
+  assert.equal(app.cache.get(hiddenHistory), null, "hidden History is fetched again on open");
+  assert.ok(app.cache.get(hiddenEpics), "unrelated hidden views stay cached");
+  send(streams[0], "c2", {project_id: project, projection: "tickets", projections: ["tickets", "history"]});
+  await settle();
+  assert.deepEqual([main.loads.length, detail.loads.length], [2, 3]);
+  assert.equal(workspace.frontier.applied, "c2");
+  workspace.stop();
+});
+
+test("a bare 403 revokes at once and stops live updates; a scoped CAPABILITY_FORBIDDEN does not", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  let refusal;
+  const streams = gateway(t, () => refusal());
+  const main = surface(() => []);
+  const {app, workspace, wipes} = workspaceWith({main, detail: surface(() => [])});
+  void workspace.bootstrap(false);
+  await settle();
+  const read = () => app.run(new Lane(), signal => readPage(paths.policy(project), signal));
+  refusal = () => new Response('{"error":{"code":"CAPABILITY_FORBIDDEN"}}', {status: 403, headers: {"Content-Type": "application/json"}});
+  await assert.rejects(read(), CapabilityRefused);
+  assert.deepEqual([wipes.length, streams[0].request.signal.aborted, workspace.frontier.applied], [0, false, "frontier"]);
+  refusal = () => new Response(null, {status: 403});
+  await assert.rejects(read(), AccessRequired);
+  assert.deepEqual(wipes, ["Checklist access is required."]);
+  assert.equal(streams[0].request.signal.aborted, true, "the open event stream is canceled");
+  assert.equal(app.session.csrfToken, null);
+  assert.equal(workspace.frontier.applied, null);
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(streams.length, 1, "no reconnect until reauthorization");
+});
+
+test("HTTP 413 ReadRefused does not advance the applied frontier on bootstrap or SSE change", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const streams = gateway(t);
+  let refused = true;
+  const main = {
+    paths: () => [paths.allTickets({}, null)],
+    clear() {},
+    async load(mode) {
+      if (!refused) return true;
+      const error = new ReadRefused(413, "RESULT_TOO_LARGE");
+      if (mode === "passive") throw error;
+      return error;
+    },
+  };
+  const {workspace, statuses} = workspaceWith({main, detail: {view: null, paths: () => [], clear() {}}});
+  void workspace.bootstrap(false);
+  await settle();
+  assert.equal(workspace.frontier.applied, null, "413 on initial read keeps frontier uninstalled");
+  assert.equal(streams.length, 0);
+  assert.match(statuses.at(-1)[0], /RESULT_TOO_LARGE/, "bootstrap status preserves RESULT_TOO_LARGE");
+  refused = false;
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(workspace.frontier.applied, "frontier");
+  refused = true;
+  send(streams[0], "c1", {project_id: project, projection: "tickets"});
+  await settle();
+  assert.equal(workspace.frontier.applied, "frontier", "413 on passive refresh keeps applied frontier");
+  assert.match(statuses.at(-1)[0], /RESULT_TOO_LARGE/);
+  workspace.stop();
+});

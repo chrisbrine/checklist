@@ -5,7 +5,7 @@ use axum::{
 use reqwest::{Certificate, Client, RequestBuilder, Response, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{fs, time::Duration};
+use std::{fs, net::SocketAddr, path::Path, time::Duration};
 
 use crate::{Failure, Result, config::Config, wire};
 
@@ -58,26 +58,11 @@ impl<T: DeserializeOwned> AuthResponse<T> {
 
 impl Upstream {
     pub(crate) fn new(config: &Config) -> Result<Self> {
-        let pem = fs::read(&config.api_ca_file).map_err(|_| Failure("cannot read Fleet CA"))?;
-        let fleet_ca =
-            Certificate::from_pem_bundle(&pem).map_err(|_| Failure("invalid Fleet CA"))?;
-        if fleet_ca.is_empty() {
-            return Err(Failure("missing Fleet CA roots"));
-        }
-        let client = Client::builder()
-            .tls_certs_only(fleet_ca)
-            .resolve(&config.api_sni_host, config.api_dial_addr)
-            .no_proxy()
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .http1_only()
-            .connect_timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|_| Failure("cannot initialize private HTTPS client"))?;
+        let client = pinned_client(
+            &config.api_ca_file,
+            &config.api_sni_host,
+            config.api_dial_addr,
+        )?;
         let origin_text = format!("https://{}", config.api_authority);
         let origin = Url::parse(&origin_text).map_err(|_| Failure("invalid API authority"))?;
         Ok(Self {
@@ -147,6 +132,28 @@ impl Upstream {
     }
 }
 
+pub(crate) fn pinned_client(ca: &Path, host: &str, address: SocketAddr) -> Result<Client> {
+    let pem = fs::read(ca).map_err(|_| Failure("cannot read Fleet CA"))?;
+    let fleet_ca = Certificate::from_pem_bundle(&pem).map_err(|_| Failure("invalid Fleet CA"))?;
+    if fleet_ca.is_empty() {
+        return Err(Failure("missing Fleet CA roots"));
+    }
+    Client::builder()
+        .tls_certs_only(fleet_ca)
+        .resolve(host, address)
+        .no_proxy()
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .http1_only()
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|_| Failure("cannot initialize private HTTPS client"))
+}
+
 pub(crate) fn content_type(headers: &HeaderMap, expected: &str) -> bool {
     let mut values = headers.get_all(header::CONTENT_TYPE).iter();
     let Some(value) = values.next().and_then(|value| value.to_str().ok()) else {
@@ -184,6 +191,19 @@ pub(crate) async fn read_body(mut response: Response, limit: usize) -> Result<By
         body.extend_from_slice(&chunk);
     }
     Ok(Bytes::from(body))
+}
+
+#[cfg(test)]
+pub(crate) fn fixture(address: SocketAddr) -> Upstream {
+    let origin_text = format!("http://{address}");
+    Upstream {
+        client: Client::builder().no_proxy().build().unwrap(),
+        origin: Url::parse(&origin_text).unwrap(),
+        origin_text,
+        authority: address.to_string(),
+        login: "fixture".to_owned(),
+        browser_origin: "https://fixture.test".to_owned(),
+    }
 }
 
 #[cfg(test)]

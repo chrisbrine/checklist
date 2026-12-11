@@ -3,6 +3,7 @@
 mod activity;
 mod admission;
 mod overview;
+mod readiness;
 mod request_search;
 mod ticket_history;
 mod workspace_page;
@@ -10,6 +11,8 @@ mod workspace_page;
 pub use activity::{WorkspaceActivityQuery, workspace_activity};
 pub use admission::{WorkspaceAdmissionQuery, workspace_admission};
 pub use overview::{WorkspaceOverviewQuery, overview_surface, workspace_overview};
+pub use readiness::DRAFT_READINESS;
+use readiness::retained_draft_ready;
 pub use request_search::{WorkspaceRequestSearch, workspace_request_search};
 pub use ticket_history::{TicketHistory, extend_ticket_history};
 
@@ -26,7 +29,6 @@ use checklist_store_activity_service::activity::{
     ActivityRequest, ActivitySubject, AuthorizeActivity,
 };
 use checklist_store_core::{AuthError, Error, Identity, Lane, Primary};
-use checklist_store_media_authoring as media;
 use checklist_store_projects::ReadError;
 use checklist_store_review_mutations::review::{
     Archives, DirectionProof, owner_context_with_archives, owner_direction_cursor,
@@ -207,7 +209,8 @@ async fn append_retained_drafts(
             break;
         }
         for entry in rows {
-            let ready = draft_ready(db, &entry).await?;
+            let round = entry.row.0["round_id"].as_str().ok_or(Error::Conflict)?;
+            let ready = retained_draft_ready(db, &entry.project, round, &entry.id).await?;
             position = (entry.kind, entry.project, entry.id);
             if !ready {
                 continue;
@@ -226,43 +229,6 @@ async fn append_retained_drafts(
         .0
         .sort_unstable_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
     Ok(())
-}
-
-async fn draft_ready(db: &mut PgConnection, entry: &Row) -> Result<bool, Error> {
-    let project = &entry.project;
-    let round = media::get_record(
-        db,
-        project,
-        media::ROUND,
-        entry.row.0["round_id"].as_str().ok_or(Error::Conflict)?,
-    )
-    .await
-    .map_err(media_error)?;
-    let (definition, context) = media::rounds::parts(db, &round)
-        .await
-        .map_err(media_error)?;
-    if definition.body["schema"]["layout"]["review_in_draft"] != true {
-        return Ok(false);
-    }
-    let item = media::get_record(db, project, media::ITEM, &entry.id)
-        .await
-        .map_err(media_error)?;
-    let target = media::rounds::draft_target(db, &item)
-        .await
-        .map_err(media_error)?;
-    Ok(
-        media::rounds::preview(db, &item, &target, &definition, &context)
-            .await
-            .map_err(media_error)?["publication_ready"]
-            == true,
-    )
-}
-
-fn media_error(fault: media::Fault) -> Error {
-    match fault {
-        media::Fault::Auth(error) => error.into(),
-        media::Fault::Rule(_, _) => Error::Conflict,
-    }
 }
 
 /// Select the canonical review context shape after owner project admission.

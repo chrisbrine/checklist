@@ -1,8 +1,9 @@
 use super::{project_list, taxonomy};
+use crate::browser_protocol::View;
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::{Fault, ReadState};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashSet};
@@ -15,67 +16,6 @@ struct Window {
     matched: i64,
     window: Value,
     search_fits: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct View {
-    surface: String,
-    status_filter: String,
-    tag_filter: String,
-    group_by: String,
-    order_by: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tag_ids: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tag_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    planned_assignee: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    actual_assignee: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    epic_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    triage_id: Option<String>,
-}
-
-impl View {
-    fn validate(&self) -> Result<(), Error> {
-        if !matches!(
-            self.surface.as_str(),
-            "tickets" | "overview" | "archived" | "trash"
-        ) || !matches!(self.group_by.as_str(), "status" | "epic" | "none")
-            || !matches!(
-                self.order_by.as_str(),
-                "manual" | "priority" | "updated_desc"
-            )
-            || self.status_filter.len() > 4000
-            || self.tag_filter.len() > 4000
-            || self
-                .tag_mode
-                .as_deref()
-                .is_some_and(|m| !matches!(m, "any" | "all" | "none"))
-            || [
-                &self.planned_assignee,
-                &self.actual_assignee,
-                &self.epic_id,
-                &self.triage_id,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|value| value.is_empty() || value.len() > 4000 || value.contains('\0'))
-            || self.tag_ids.as_ref().is_some_and(|ids| {
-                ids.len() > 100
-                    || ids.iter().collect::<HashSet<_>>().len() != ids.len()
-                    || ids
-                        .iter()
-                        .any(|id| id.is_empty() || id.len() > 4000 || id.contains('\0'))
-            })
-        {
-            return Err(Error::InvalidInput);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Default, Deserialize)]
@@ -94,6 +34,9 @@ struct Input {
     triage_id: Option<String>,
     http_summary: Option<String>,
 }
+
+mod browser;
+pub use browser::{BrowserUnits, browser_ticket_units, owner_visible_message};
 
 mod etag;
 mod projection;

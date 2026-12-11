@@ -135,7 +135,7 @@ async fn run(args: Args) -> Result<()> {
     }
     let edge = admission::edge_token(&config)?;
     let identity = Identity::load(volume, &config, &api)?;
-    transport::serve(proxy::Gateway::new(config, edge, api, identity)).await
+    transport::serve(proxy::Gateway::new(config, edge, api, identity)?).await
 }
 
 fn approval(file: Option<PathBuf>) -> Result<Approval> {
@@ -153,3 +153,7 @@ fn approval(file: Option<PathBuf>) -> Result<Approval> {
     };
     wire::decode(&bytes)
 }
+
+// Compile the browser contract directly so request admission has no server dependency.
+#[path = "../../checklist-web-core/src/protocol/mod.rs"]
+pub mod browser_protocol;

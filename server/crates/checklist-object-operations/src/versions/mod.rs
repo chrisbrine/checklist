@@ -2,11 +2,11 @@
 
 pub mod attachment_changes;
 pub mod missing;
+mod sign;
 
-use crate::backend::{self, BucketNames, Locator, Maintenance, SignedTransfer, Signer, Transfer};
+use crate::backend::{self, BucketNames, Locator, Maintenance, Signer, Transfer};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
-use std::time::Duration;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -218,7 +218,7 @@ impl Objects {
         &self.maintenance
     }
 
-    pub(crate) fn require_signer(&self) -> Result<&Signer, Error> {
+    pub fn require_signer(&self) -> Result<&Signer, Error> {
         self.signer
             .as_ref()
             .ok_or(Error::Backend(backend::Error::InvalidConfiguration))
@@ -244,93 +244,6 @@ impl Objects {
         let key = format!("{scope}/{}/{series}/v{version}/{name}", kind.as_str());
         Locator::new(self.buckets.managed(), &key).map_err(|_| Error::InvalidInput)
     }
-
-    /// Sign a transfer after its authority, object and reservation are locked.
-    pub async fn sign(
-        &self,
-        db: &mut PgConnection,
-        grant: Grant<'_>,
-    ) -> Result<Option<(SignedTransfer, String)>, Error> {
-        let id = Uuid::new_v4();
-        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut *db)
-            .await?;
-        let seconds = (grant.latest - now).whole_seconds().min(GRANT_SECONDS);
-        if seconds < 1 {
-            return Ok(None);
-        }
-        let mut signed = self
-            .require_signer()?
-            .sign(
-                id,
-                grant.authority.epoch,
-                grant.locator,
-                grant.transfer,
-                Duration::from_secs(seconds as u64),
-            )
-            .await?;
-        if !grant.issuer.owner {
-            // object_authority holds the broker attestation row FOR SHARE until
-            // this transaction ends. The role used for authorization therefore
-            // cannot change before it is bound into this transfer grant.
-            signed.binding.agent_scope = Some(backend::AgentScope {
-                role: grant.issuer.role(db).await?.into(),
-                capability: grant.issuer.capability.into(),
-            });
-        }
-        let expires = now + time::Duration::seconds(seconds);
-        let (method, from, to) = match grant.transfer {
-            Transfer::Get { range } => (
-                "GET",
-                range.map(|r| r.start() as i64),
-                range.map(|r| r.end() as i64),
-            ),
-            Transfer::Put { .. } => ("PUT", None, None),
-        };
-        let binding = serde_json::to_value(&signed.binding).expect("serializable grant binding");
-        let scope = grant_scope(
-            grant.authority,
-            grant.issuer.id,
-            grant.object,
-            (method, from, to),
-        );
-        sqlx::query(
-            "INSERT INTO checklist.transfer_grants
-             (id,object_id,method,source_scope,generation,locator,expected_bytes,range_from,range_to,
-              hold_id,upload_id,created_at,expires_at,issuer_id,issuer_generation)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
-        )
-        .bind(id).bind(grant.object).bind(method).bind(scope.as_ref())
-        .bind(grant.authority.grant_generation).bind(binding).bind(grant.bytes as i64)
-        .bind(from).bind(to).bind(grant.hold).bind(grant.upload)
-        .bind(now).bind(expires).bind(grant.issuer.id).bind(grant.authority.issuer_generation)
-        .execute(db).await?;
-        Ok(Some((signed, timestamp(expires))))
-    }
-}
-
-fn grant_scope(
-    authority: &Authority,
-    issuer: &str,
-    object: Uuid,
-    range: (&str, Option<i64>, Option<i64>),
-) -> ring::digest::Digest {
-    let (method, from, to) = range;
-    ring::digest::digest(
-        &ring::digest::SHA256,
-        &serde_json::to_vec(&(
-            authority.incarnation,
-            authority.epoch,
-            issuer,
-            authority.issuer_generation,
-            authority.grant_generation,
-            object,
-            method,
-            from,
-            to,
-        ))
-        .expect("serializable scope"),
-    )
 }
 
 pub struct Grant<'a> {
@@ -353,32 +266,45 @@ pub(crate) fn timestamp(value: OffsetDateTime) -> String {
 
 pub fn hash_text(digest: &[u8]) -> String {
     use std::fmt::Write;
-    digest.iter().fold(String::with_capacity(digest.len() * 2), |mut text, byte| {
-        write!(text, "{byte:02x}").expect("write to string");
-        text
-    })
+    digest
+        .iter()
+        .fold(String::with_capacity(digest.len() * 2), |mut text, byte| {
+            write!(text, "{byte:02x}").expect("write to string");
+            text
+        })
 }
 
 pub fn hash_bytes(digest: &str) -> Result<[u8; 32], Error> {
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err(Error::InvalidInput);
     }
     let mut bytes = [0; 32];
     for (i, value) in bytes.iter_mut().enumerate() {
-        *value = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).map_err(|_| Error::InvalidInput)?;
+        *value =
+            u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).map_err(|_| Error::InvalidInput)?;
     }
     Ok(bytes)
 }
 
 pub async fn lock_series(db: &mut PgConnection, series: Uuid) -> Result<(), Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 43404))")
-        .bind(series.to_string()).execute(db).await?;
+        .bind(series.to_string())
+        .execute(db)
+        .await?;
     Ok(())
 }
 
 pub async fn try_lock_series(db: &mut PgConnection, series: Uuid) -> Result<bool, Error> {
-    Ok(sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 43404))")
-        .bind(series.to_string()).fetch_one(db).await?)
+    Ok(
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 43404))")
+            .bind(series.to_string())
+            .fetch_one(db)
+            .await?,
+    )
 }
 
 /// Acquire the ticket side of the cleanup/read/publication fence first.
@@ -387,12 +313,18 @@ pub async fn lock_ticket(
     project: &str,
     ticket: Option<&str>,
 ) -> Result<Option<i64>, Error> {
-    let Some(ticket) = ticket else { return Ok(None); };
+    let Some(ticket) = ticket else {
+        return Ok(None);
+    };
     let revision = sqlx::query_scalar::<_, i64>(
         "SELECT revision::bigint FROM checklist.tickets
          WHERE project_id=$1 AND id=$2 AND NOT purged AND NOT trashed FOR SHARE",
     )
-    .bind(project).bind(ticket).fetch_optional(db).await?.ok_or(Error::Missing)?;
+    .bind(project)
+    .bind(ticket)
+    .fetch_optional(db)
+    .await?
+    .ok_or(Error::Missing)?;
     Ok(Some(revision))
 }
 

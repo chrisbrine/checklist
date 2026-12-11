@@ -3,6 +3,8 @@
 WEB_APP_ROOT = "apps/web"
 WEB_CORE_PACKAGE = "checklist-web-core"
 WEB_GATEWAY_PACKAGE = "checklist-web-gateway"
+TRANSFER_EDGE_PACKAGE = "checklist-transfer-edge"
+WEB_TESTS = ("events.test.js", "workspace.test.js", "core.test.js", "media.test.js")
 
 
 def cargo_command(command, flags):
@@ -13,9 +15,17 @@ def cargo_command(command, flags):
 
 
 def register_web_gates(assembled_packages, database_url, gate_packages, gate_paths, service_gates):
-    gate_packages["browser_reader"] = assembled_packages | {WEB_GATEWAY_PACKAGE}
-    gate_paths["browser_reader"] = ("crates/checklist-difftest/tests/identity_support/core.rs",)
-    service_gates["browser_reader"] = (database_url,)
+    shared_paths = (
+        "crates/checklist-difftest/tests/identity_support/core.rs",
+        "crates/checklist-difftest/tests/browser_reader/net.rs",
+        "crates/checklist-difftest/tests/browser_reader/reader.rs",
+        "crates/checklist-difftest/tests/browser_reader/seed.rs",
+    )
+    for gate in ("browser_reader", "browser_reader_m2", "browser_reader_m3"):
+        gate_packages[gate] = assembled_packages | {WEB_GATEWAY_PACKAGE}
+        gate_paths[gate] = shared_paths
+        service_gates[gate] = (database_url,)
+    gate_packages["browser_reader_m3"].add(TRANSFER_EDGE_PACKAGE)
 
 
 def add_web_paths(selection, routes, paths, within):
@@ -36,4 +46,4 @@ def web_commands(selection):
     if selection.mode in ("build", "check"):
         yield cargo_command("check", ["-p", WEB_CORE_PACKAGE, "--target", "wasm32-unknown-unknown"])
     if selection.mode in ("test", "check"):
-        yield ["node", "--test", "../apps/web/events.test.js"]
+        yield ["node", "--test", *(f"../{WEB_APP_ROOT}/{name}" for name in WEB_TESTS)]

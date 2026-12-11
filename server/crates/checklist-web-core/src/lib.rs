@@ -26,3 +26,12 @@ pub fn decode_bootstrap(response: &str) -> Result<String, JsError> {
 pub fn decode_tickets(response: &str, project_id: &str) -> Result<String, JsError> {
     reads::tickets(response, project_id).map_err(JsError::new)
 }
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod rich;
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub use rich::*;
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod protocol;

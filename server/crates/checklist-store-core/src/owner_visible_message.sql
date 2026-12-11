@@ -1,0 +1,10 @@
+(m.author_kind='owner' OR c.owner_participant OR m.audience='owner' OR
+      EXISTS (SELECT FROM checklist.events addressed WHERE addressed.project_id=m.project_id
+        AND addressed.entity_id=m.id AND addressed.entity_kind='message'
+        AND addressed.kind='message_saved' AND addressed.visibility='owner') OR
+      (m.conversation_id IS NULL AND m.effective_audience='all'
+       AND COALESCE(m.details->>'recipient_kind','') NOT IN ('session','principal')
+       AND NOT EXISTS (SELECT FROM checklist.events saved
+         WHERE saved.project_id=m.project_id AND saved.entity_id=m.id
+           AND saved.entity_kind='message' AND saved.kind='message_saved'
+           AND saved.visibility NOT IN ('owner','project'))))

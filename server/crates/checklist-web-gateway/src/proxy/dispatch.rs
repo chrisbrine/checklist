@@ -52,7 +52,7 @@ pub(crate) struct Receipt {
 }
 
 impl Receipt {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             correlation_id: uuid::Uuid::new_v4(),
             route: "refused",

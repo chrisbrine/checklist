@@ -55,6 +55,11 @@ impl<'a> Cursor<'a> {
         checklist_store_cursors::seal_page(sequence, &self.binding, self.now, &self.key.bytes)
     }
 
+    pub fn seal_stable(&self, sequence: i64) -> Result<String, Error> {
+        let bucket = self.now.div_euclid(3600) * 3600;
+        checklist_store_cursors::seal_stable_page(sequence, &self.binding, bucket, &self.key.bytes)
+    }
+
     pub fn open(&self, token: &str) -> Result<i64, Error> {
         checklist_store_cursors::open_page(token, &self.binding, self.now, &self.key.bytes)
     }

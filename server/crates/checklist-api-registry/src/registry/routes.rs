@@ -229,6 +229,7 @@ const GET_PATHS: &[&str] = &[
     "/v1/projects/{project_id}/tickets/{task_ref}",
     "/v1/projects/{project_id}/relations",
     "/v1/projects/{project_id}/tickets/{task_ref}/relations",
+    "/v1/projects/{project_id}/tickets/{task_id}/attachments",
     checklist_api::triages::LIST_PATH,
     checklist_api::owner_settings_slice::SETTINGS_PATH,
     checklist_api::communication::PROJECT_INBOX,

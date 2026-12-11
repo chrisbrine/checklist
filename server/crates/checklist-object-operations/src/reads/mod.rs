@@ -1,8 +1,15 @@
 //! Exact managed attachment reads and hold admission.
 
+mod attachment;
+pub mod browser;
+mod closure;
 mod selection;
 
 pub const LOCK_PROJECT_ICON_REFERENCE: &str = include_str!("lock_project_icon_reference.sql");
+
+pub use attachment::Attachment;
+use attachment::attachment;
+pub use closure::close_reader;
 
 use selection::{exact, initial_selection};
 
@@ -49,28 +56,6 @@ pub struct Read {
     pub length: Option<u64>,
     #[serde(skip)]
     pub stream_whole: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Attachment {
-    pub id: String,
-    pub project_id: String,
-    pub task_id: String,
-    artifact_id: Option<String>,
-    pub revision: i64,
-    pub name: String,
-    pub mode: String,
-    pub availability: String,
-    pub size: Option<u64>,
-    pub sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub author: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<String>,
-    keep_original: bool,
-    unlinked: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -261,7 +246,11 @@ impl Objects {
     /// Mint only the leased range and version. Calls after release, expiry
     /// or loss of the retained attachment link keep the safe lease receipt.
     pub async fn read_handle(
-        &self, db: &mut PgConnection, project: &str, issuer: &Issuer<'_>, lease: &Lease,
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        issuer: &Issuer<'_>,
+        lease: &Lease,
     ) -> Result<Option<(SignedTransfer, String, Locator)>, Error> {
         let authority = issuer.lock(db, project).await?;
         match lock_ticket(db, project, Some(&lease.attachment.task_id)).await {
@@ -276,33 +265,39 @@ impl Objects {
         if removing(db, object.id).await? {
             return Ok(None);
         }
-        let row = sqlx::query(
-            "SELECT expires_at,details::jsonb FROM checklist.storage_holds
-             WHERE project_id=$1 AND id=$2 AND kind='reader' AND state='active'
-               AND object_id=$3 AND owner_reference_id=$4 AND attachment_id=$5 AND expires_at>clock_timestamp()
-             FOR SHARE",
-        ).bind(project).bind(&lease.read_hold_id).bind(lease.object_id).bind(&authority.principal)
-        .bind(&lease.attachment.id).fetch_optional(&mut *db).await?;
-        let Some(row) = row else { return Ok(None) };
-        let basis: Basis =
-            serde_json::from_value(row.try_get("details")?).map_err(|_| Error::Conflict)?;
+        let Some((basis, hold_expiry)) = read_basis(db, project, lease, &authority).await? else {
+            return Ok(None);
+        };
         if basis.closed
             || !basis.matches(&authority, issuer)
             || !(active_link || basis.exact_version)
         {
             return Ok(None);
         }
-        let range = basis.range.map(|(start, end)| ReadRange::new(start, end)).transpose()?;
+        let range = basis
+            .range
+            .map(|(start, end)| ReadRange::new(start, end))
+            .transpose()?;
         let Some(bytes) = leased_bytes(issuer.owner, range, &object, lease) else {
             return Ok(None);
         };
-        let hold_expiry: OffsetDateTime = row.try_get("expires_at")?;
         let locator = object.locator.clone();
-        let signed = self.sign(db, Grant {
-            issuer, authority: &authority, object: object.id, hold: Some(&lease.read_hold_id),
-            upload: None, locator: object.locator, transfer: Transfer::Get { range },
-            bytes, latest: hold_expiry - time::Duration::seconds(HOLD_SECONDS - GRANT_SECONDS),
-        }).await?;
+        let signed = self
+            .sign(
+                db,
+                Grant {
+                    issuer,
+                    authority: &authority,
+                    object: object.id,
+                    hold: Some(&lease.read_hold_id),
+                    upload: None,
+                    locator: object.locator,
+                    transfer: Transfer::Get { range },
+                    bytes,
+                    latest: hold_expiry - time::Duration::seconds(HOLD_SECONDS - GRANT_SECONDS),
+                },
+            )
+            .await?;
         Ok(signed.map(|(transfer, expires)| (transfer, expires, locator)))
     }
 
@@ -337,71 +332,25 @@ impl Objects {
     }
 }
 
-/// End admissions for a reader hold after its caller has been authorized.
-pub async fn close_reader(
+async fn read_basis(
     db: &mut PgConnection,
-    id: &str,
-    object: Option<Uuid>,
-) -> Result<&'static str, Error> {
-    sqlx::query("SELECT 1 FROM checklist.objects WHERE id=$1 FOR UPDATE")
-        .bind(object)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("SELECT 1 FROM checklist.storage_holds WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query(
-        "UPDATE checklist.transfer_grants SET expires_at=created_at+interval '1 microsecond'
-         WHERE hold_id=$1 AND expires_at > created_at+interval '1 microsecond'",
-    )
-    .bind(id)
-    .execute(&mut *db)
-    .await?;
-    let active: bool = sqlx::query_scalar(include_str!("active_reader.sql"))
-        .bind(id)
-        .fetch_one(&mut *db)
-        .await?;
-    let state = if active { "active" } else { "released" };
-    sqlx::query(include_str!("close_reader.sql"))
-        .bind(id)
-        .bind(state)
-        .execute(db)
-        .await?;
-    Ok(state)
-}
-
-async fn attachment(db: &mut PgConnection, project: &str, id: &str) -> Result<Attachment, Error> {
+    project: &str,
+    lease: &Lease,
+    authority: &Authority,
+) -> Result<Option<(Basis, OffsetDateTime)>, Error> {
     let row = sqlx::query(
-        "SELECT a.id::text,a.task_id::text,a.artifact_id::text,a.revision::bigint,a.name,a.mode,
-                a.availability,a.size::bigint,encode(a.sha256,'hex') AS sha256,a.keep_original,a.unlinked,
-                a.details->>'description' AS description,a.details->>'author' AS author,a.details->>'origin' AS origin
-         FROM checklist.attachments a LEFT JOIN checklist.tickets t
-           ON t.project_id=a.project_id AND t.id=a.task_id
-         WHERE a.project_id=$1 AND a.id=$2 AND (a.task_id IS NULL OR (NOT t.purged AND NOT t.trashed))",
-    ).bind(project).bind(id).fetch_optional(db).await?.ok_or(Error::Missing)?;
-    let task_id = row
-        .try_get::<Option<String>, _>("task_id")?
-        .ok_or(Error::ReferenceRequired)?;
-    Ok(Attachment {
-        id: row.try_get("id")?,
-        project_id: project.to_owned(),
-        task_id,
-        artifact_id: row.try_get("artifact_id")?,
-        revision: row.try_get("revision")?,
-        name: row.try_get("name")?,
-        mode: row.try_get("mode")?,
-        availability: row.try_get("availability")?,
-        size: row
-            .try_get::<Option<i64>, _>("size")?
-            .map(|size| size as u64),
-        sha256: row.try_get("sha256")?,
-        description: row.try_get("description")?,
-        author: row.try_get("author")?,
-        origin: row.try_get("origin")?,
-        keep_original: row.try_get("keep_original")?,
-        unlinked: row.try_get("unlinked")?,
-    })
+            "SELECT expires_at,details::jsonb FROM checklist.storage_holds
+             WHERE project_id=$1 AND id=$2 AND kind='reader' AND state='active'
+               AND object_id=$3 AND owner_reference_id=$4 AND attachment_id=$5 AND expires_at>clock_timestamp()
+             FOR SHARE",
+        ).bind(project).bind(&lease.read_hold_id).bind(lease.object_id).bind(&authority.principal)
+        .bind(&lease.attachment.id).fetch_optional(&mut *db).await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let basis: Basis =
+        serde_json::from_value(row.try_get("details")?).map_err(|_| Error::Conflict)?;
+    Ok(Some((basis, row.try_get("expires_at")?)))
 }
 
 fn whole_limit(owner: bool, stream_whole: bool, limit: u64) -> Option<u64> {

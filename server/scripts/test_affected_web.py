@@ -9,32 +9,73 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from affected import WorkspaceRoutes, plan
 from test_affected import PACKAGES, ROOT, package
 
+WEB_TESTS = [
+    "node",
+    "--test",
+    "../apps/web/events.test.js",
+    "../apps/web/workspace.test.js",
+    "../apps/web/core.test.js",
+    "../apps/web/media.test.js",
+]
+
+
+def web_routes():
+    packages = [
+        *[p for p in PACKAGES if p["name"] != "checklist-difftest"],
+        package("checklist-web-core", ["checklist-domain"]),
+        package("checklist-web-gateway", ["checklist-domain"]),
+        package("checklist-transfer-edge", []),
+        package("checklist-difftest", ["checklist-server"], [
+            ("browser_reader", "tests/browser_reader.rs"),
+            ("browser_reader_m2", "tests/browser_reader_m2.rs"),
+            ("browser_reader_m3", "tests/browser_reader_m3.rs"),
+            ("identity", "tests/identity.rs"),
+        ]),
+    ]
+    return WorkspaceRoutes(ROOT, packages)
+
 
 class AffectedWebTests(unittest.TestCase):
     def test_apps_web_inputs_trigger_web_core_and_js_checks(self):
-        packages = [
-            *[p for p in PACKAGES if p["name"] != "checklist-difftest"],
-            package("checklist-web-core", ["checklist-domain"]),
-            package("checklist-web-gateway", ["checklist-domain"]),
-            package("checklist-difftest", ["checklist-server"], [
-                ("browser_reader", "tests/browser_reader.rs"),
-                ("identity", "tests/identity.rs"),
-            ]),
-        ]
-        routes = WorkspaceRoutes(ROOT, packages)
+        routes = web_routes()
         for path in ("apps/web/main.js", "apps/web/style.css", "apps/web/index.html"):
             _, commands, gates = plan(ROOT, {path}, "check", routes=routes)
             self.assertIn(
                 ["cargo", "check", "--locked", "-p", "checklist-web-core", "--target", "wasm32-unknown-unknown"],
                 commands,
             )
-            self.assertIn(["node", "--test", "../apps/web/events.test.js"], commands)
+            self.assertIn(WEB_TESTS, commands)
             self.assertEqual(gates, set())
+
+    def test_gateway_inputs_trigger_browser_reader_gates(self):
         _, commands, gates = plan(
-            ROOT, {"crates/checklist-web-gateway/src/proxy.rs"}, "test", routes=routes
+            ROOT, {"crates/checklist-web-gateway/src/proxy.rs"}, "test", routes=web_routes()
         )
         self.assertIn("browser_reader", gates)
+        self.assertIn("browser_reader_m2", gates)
+        self.assertIn("browser_reader_m3", gates)
         self.assertIn(["cargo", "test", "--locked", "-p", "checklist-web-gateway"], commands)
+
+    def test_transfer_edge_inputs_trigger_the_m3_gate(self):
+        _, commands, gates = plan(
+            ROOT, {"crates/checklist-transfer-edge/src/transfer_edge/db/grant.rs"},
+            "test", routes=web_routes(),
+        )
+        self.assertIn("browser_reader_m3", gates)
+        self.assertTrue(any(
+            "checklist-difftest" in command and "browser_reader_m3" in command
+            for command in commands
+        ))
+
+    def test_m2_reader_inputs_trigger_the_m2_gate(self):
+        _, commands, gates = plan(
+            ROOT, {"crates/checklist-difftest/tests/browser_reader_m2/bounds.rs"}, "test", routes=web_routes()
+        )
+        self.assertIn("browser_reader_m2", gates)
+        self.assertIn(
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "browser_reader_m2"],
+            commands,
+        )
 
 
 if __name__ == "__main__":

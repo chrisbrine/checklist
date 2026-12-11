@@ -1,0 +1,125 @@
+use super::*;
+
+fn read(validator: Option<&str>, limit: usize) -> ReadRequest<'_> {
+    ReadRequest {
+        validator,
+        byte_limit: limit,
+        path: "/v1/tickets",
+        route: Route::Read(crate::browser_protocol::ReadKind::Tickets),
+        query: vec![],
+        cookie: None,
+        received_text: false,
+        last_event_id: None,
+    }
+}
+
+#[tokio::test]
+async fn preserves_only_the_matching_304_and_keeps_scope_errors() {
+    let (_, session) = Sessions::default().establish(None, "test").unwrap();
+    let mut receipt = Receipt::new();
+    for (etag, status) in [
+        ("\"exact\"", Ok(StatusCode::NOT_MODIFIED)),
+        ("\"other\"", Err(BAD_GATEWAY)),
+    ] {
+        let reply = axum::http::Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .body(Vec::new())
+            .unwrap();
+        let projected = response(
+            &read(Some("\"exact\""), 256),
+            &session,
+            &mut receipt,
+            reply.into(),
+        )
+        .await;
+        assert_eq!(projected.map(|value| value.status()), status);
+    }
+    let reply = axum::http::Response::builder()
+        .status(StatusCode::CONFLICT)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"error":{"code":"CURSOR_RESET"}}"#)
+        .unwrap();
+    let projected = response(&read(None, 256), &session, &mut receipt, reply.into())
+        .await
+        .unwrap();
+    assert_eq!(projected.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn rejects_reply_above_its_projection_budget() {
+    let (_, session) = Sessions::default().establish(None, "test").unwrap();
+    let reply = axum::http::Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(vec![b' '; 256 * 1024 + 1])
+        .unwrap();
+    let result = response(
+        &read(None, 256 * 1024),
+        &session,
+        &mut Receipt::new(),
+        reply.into(),
+    )
+    .await;
+    assert_eq!(result.err(), Some(BAD_GATEWAY));
+}
+
+#[tokio::test]
+async fn scoped_capability_403_is_typed_and_preserves_session() {
+    let (_, session) = Sessions::default().establish(None, "test").unwrap();
+    let projected = response(
+        &read(None, 256),
+        &session,
+        &mut Receipt::new(),
+        refusal(StatusCode::FORBIDDEN),
+    )
+    .await
+    .unwrap();
+    assert_eq!(projected.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        projected.headers()[header::CONTENT_TYPE],
+        "application/json"
+    );
+    assert_eq!(
+        axum::body::to_bytes(projected.into_body(), 256)
+            .await
+            .unwrap(),
+        r#"{"error":{"code":"CAPABILITY_FORBIDDEN"}}"#
+    );
+    assert!(!session.revoked.is_cancelled());
+}
+
+#[tokio::test]
+async fn anchor_403_and_scoped_401_revoke_and_return_bare_status() {
+    for (route, status) in [
+        (Route::Projects, StatusCode::FORBIDDEN),
+        (Route::Bootstrap, StatusCode::FORBIDDEN),
+        (
+            Route::Read(crate::browser_protocol::ReadKind::Tickets),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let (_, session) = Sessions::default().establish(None, "test").unwrap();
+        let mut request = read(None, 256);
+        request.route = route;
+        let reply = response(&request, &session, &mut Receipt::new(), refusal(status))
+            .await
+            .unwrap_or_else(axum::response::IntoResponse::into_response);
+        assert_eq!(reply.status(), status);
+        assert!(reply.headers().get(header::CONTENT_TYPE).is_none());
+        assert!(
+            axum::body::to_bytes(reply.into_body(), 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(session.revoked.is_cancelled());
+    }
+}
+
+fn refusal(status: StatusCode) -> reqwest::Response {
+    axum::http::Response::builder()
+        .status(status)
+        .body("upstream refusal details")
+        .unwrap()
+        .into()
+}

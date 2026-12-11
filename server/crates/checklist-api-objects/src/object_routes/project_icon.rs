@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 mod grant;
 
-pub const PROJECT_ICON_LEASE_PATH: &str = "/v1/projects/{project_id}/icon/lease";
+pub const PROJECT_ICON_LEASE_PATH: &str = checklist_domain::browser_media::ICON_LEASE;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

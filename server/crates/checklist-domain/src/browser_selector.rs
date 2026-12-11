@@ -3,7 +3,7 @@
 const PREFIX: &str = "p1_";
 const MAX_IDENTIFIER_BYTES: usize = 512;
 
-fn identifier_valid(value: &str) -> bool {
+pub fn identifier_valid(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_IDENTIFIER_BYTES && !value.chars().any(char::is_control)
 }
 

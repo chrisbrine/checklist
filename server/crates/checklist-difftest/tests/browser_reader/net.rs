@@ -1,0 +1,154 @@
+use super::{Fixture, LOGIN, ORIGIN, Reader};
+use axum::http::StatusCode;
+use checklist_api_registry::registry::ObjectServices;
+use checklist_store_activity_service::events::{Wake, WakeListener};
+use reqwest::{Client, Method, RequestBuilder};
+use serde_json::Value;
+use std::{net::IpAddr, time::Duration};
+use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+
+const API_HOST: &str = "checklist.nalgrove.home.arpa";
+const SERVER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 77));
+const GATEWAY: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 78));
+
+pub async fn body(request: RequestBuilder) -> Value {
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
+}
+
+pub struct Http {
+    pub gateway: Client,
+    pub native: Client,
+    pub url: String,
+    pub endpoint: std::net::SocketAddr,
+    pub certificate: String,
+}
+
+pub struct Running {
+    server: JoinHandle<()>,
+    wake: JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.server.abort();
+        self.wake.abort();
+    }
+}
+
+impl Http {
+    pub async fn start(f: &Fixture) -> (Self, Running) {
+        Self::with_objects(f, None).await
+    }
+
+    pub async fn with_objects(f: &Fixture, objects: Option<ObjectServices>) -> (Self, Running) {
+        let socket = TcpListener::bind((SERVER, 0)).await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let certificate = rcgen::generate_simple_self_signed(vec![API_HOST.to_owned()]).unwrap();
+        let pem = certificate.cert.pem();
+        let key = certificate.signing_key.serialize_pem();
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+            pem.as_bytes().to_vec(),
+            key.into_bytes(),
+        )
+        .await
+        .unwrap();
+        let (notify, wakes) = watch::channel(Some(1));
+        let listener = WakeListener::connect_browser_pool(&f.pool).await.unwrap();
+        let wake = tokio::spawn(forward_wakes(listener, notify));
+        let registry = fixture_registry(f, objects);
+        let server = tokio::spawn(async move {
+            checklist_server::base::serve_browser_ingress_fixture(
+                socket, tls, registry, GATEWAY, wakes,
+            )
+            .await
+            .unwrap();
+        });
+        (
+            Self {
+                gateway: client(GATEWAY, address, &pem),
+                native: client(SERVER, address, &pem),
+                url: format!("https://{API_HOST}:{}", address.port()),
+                endpoint: address,
+                certificate: pem,
+            },
+            Running { server, wake },
+        )
+    }
+
+    pub fn browser_request(
+        &self,
+        client: &Client,
+        method: Method,
+        path: &str,
+        reader: &Reader,
+    ) -> RequestBuilder {
+        browser_headers(
+            client.request(method, format!("{}{path}", self.url)),
+            reader,
+        )
+    }
+}
+
+pub fn browser_headers(request: RequestBuilder, reader: &Reader) -> RequestBuilder {
+    request
+        .bearer_auth(&reader.credentials.access_token)
+        .header("X-Checklist-Web-User", LOGIN)
+        .header("X-Checklist-Web-Origin", ORIGIN)
+        .header("X-Checklist-Web-Session", &reader.session)
+        .header("X-Forwarded-For", GATEWAY.to_string())
+}
+
+fn client(ip: IpAddr, address: std::net::SocketAddr, pem: &str) -> Client {
+    Client::builder()
+        .no_proxy()
+        .http1_only()
+        .local_address(ip)
+        .resolve(API_HOST, address)
+        .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+}
+
+async fn forward_wakes(mut listener: WakeListener, notify: watch::Sender<Option<u64>>) {
+    while matches!(listener.next().await, Ok(Wake::BrowserAuthority)) {
+        notify.send_modify(|_| {});
+    }
+    notify.send_replace(None);
+}
+
+fn fixture_registry(
+    f: &Fixture,
+    objects: Option<ObjectServices>,
+) -> checklist_api_registry::registry::Registry {
+    use axum::{Json, response::IntoResponse};
+    use checklist_api_registry::registry::{Config, Registry};
+
+    let config = Config {
+        pool: f.pool.clone(),
+        store: f.store.clone(),
+        identity: f.service.clone(),
+        verifier: *super::fixtures::RECOVERY_TEST_KEY,
+        cursor_key: [73; 32],
+        key_version: 1,
+        origin: checklist_domain::identity::Origin::parse("https://identity.example").unwrap(),
+        transfer_origin: None,
+        objects,
+    };
+    let (_, wakes) = watch::channel(());
+    Registry::new(
+        config,
+        wakes,
+        |_, value| {
+            let mut response = Json(value).into_response();
+            response
+                .extensions_mut()
+                .insert(checklist_api::base::BoundedRawOutput);
+            response
+        },
+        |_, _| StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        |_, _| None,
+    )
+}

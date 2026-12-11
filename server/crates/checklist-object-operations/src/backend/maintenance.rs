@@ -1,4 +1,4 @@
-use super::{BucketNames, Error, Locator, ReadRange, keys::push_encoded_key, maintenance_client};
+use super::{BucketNames, Error, Locator, keys::push_encoded_key, maintenance_client};
 use aws_sdk_s3::Client;
 #[cfg(feature = "difftest-fixture")]
 use aws_sdk_s3::types::{
@@ -7,6 +7,8 @@ use aws_sdk_s3::types::{
 };
 use ring::digest;
 use sqlx::PgPool;
+
+mod ranges;
 
 #[cfg(feature = "difftest-fixture")]
 const RELEASED_TRASH: &str = "trash/expire/";
@@ -55,69 +57,6 @@ impl Maintenance {
             buckets,
             primary,
         })
-    }
-
-    async fn verified(&self, locator: &Locator, expected: &ObjectProof) -> Result<String, Error> {
-        self.verify_stream(locator, expected, |_| {}).await
-    }
-
-    async fn hash_stream(
-        &self, locator: &Locator, range: Option<(ReadRange, u64)>, expected_len: u64, mut accept: impl FnMut(&[u8]),
-    ) -> Result<(Option<String>, digest::Digest), Error> {
-        let mut req = self.client.get_object().bucket(locator.bucket()).key(locator.key());
-        if let Some((slice, _)) = range { req = req.range(slice.header()); }
-        let mut result = req.send().await.map_err(|e| {
-            if e.as_service_error().is_some_and(|e| e.is_no_such_key()) { Error::Missing } else { Error::Store }
-        })?;
-        let expected_cr = range.map(|(slice, size)| slice.content_range(size));
-        if result.content_length().and_then(|n| u64::try_from(n).ok()) != Some(expected_len)
-            || result.content_range() != expected_cr.as_deref()
-        { return Err(Error::Unverified); }
-        let tag = result.e_tag().map(str::to_owned);
-        let (mut hash, mut bytes) = (digest::Context::new(&digest::SHA256), 0u64);
-        while let Some(chunk) = result.body.try_next().await.map_err(|_| Error::Store)? {
-            bytes = bytes.checked_add(chunk.len() as u64).ok_or(Error::Unverified)?;
-            if bytes > expected_len { return Err(Error::Unverified); }
-            hash.update(&chunk);
-            accept(&chunk);
-        }
-        if bytes != expected_len { return Err(Error::Unverified); }
-        Ok((tag, hash.finish()))
-    }
-
-    async fn verify_stream(
-        &self, locator: &Locator, expected: &ObjectProof, accept: impl FnMut(&[u8]),
-    ) -> Result<String, Error> {
-        let (tag, digest) = self.hash_stream(locator, None, expected.bytes, accept).await?;
-        if digest.as_ref() != expected.sha256 { return Err(Error::Unverified); }
-        tag.ok_or(Error::Unverified)
-    }
-
-    /// Compute the SHA-256 hex digest of an exact byte range of an immutable managed object.
-    pub async fn range_sha256(
-        &self, locator: &Locator, range: ReadRange, object_size: u64,
-    ) -> Result<String, Error> {
-        if locator.bucket() != self.buckets.managed() || !locator.is_final_managed() {
-            return Err(Error::InvalidKey);
-        }
-        let len = range.end().checked_sub(range.start()).and_then(|d| d.checked_add(1))
-            .filter(|_| range.end() < object_size).ok_or(Error::InvalidTransfer)?;
-        let (_, digest) = self.hash_stream(locator, Some((range, object_size)), len, |_| {}).await?;
-        Ok(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect())
-    }
-
-    pub async fn verify(&self, locator: &Locator, expected: &ObjectProof) -> Result<(), Error> {
-        self.verified(locator, expected).await.map(|_| ())
-    }
-
-    pub async fn verify_with_head(
-        &self, locator: &Locator, expected: &ObjectProof, limit: usize,
-    ) -> Result<Vec<u8>, Error> {
-        let mut head = Vec::with_capacity(limit.min(expected.bytes as usize));
-        self.verify_stream(locator, expected, |chunk| {
-            head.extend_from_slice(&chunk[..limit.saturating_sub(head.len()).min(chunk.len())]);
-        }).await?;
-        Ok(head)
     }
 
     /// Observe an exact catalog, immutable managed, or staging key. An
@@ -241,24 +180,48 @@ impl Maintenance {
     /// An unknown dispatch consumes this key. Reconcile its exact bytes before publishing,
     /// or reserve a new version. Never set a dispatched upload back to copying.
     pub async fn finalize(
-        &self, staging: &Locator, final_key: &Locator, expected: &ObjectProof,
+        &self,
+        staging: &Locator,
+        final_key: &Locator,
+        expected: &ObjectProof,
     ) -> Result<(), Error> {
-        self.finalize_with_head(staging, final_key, expected, 0).await.map(|_| ())
+        self.finalize_with_head(staging, final_key, expected, 0)
+            .await
+            .map(|_| ())
     }
 
     pub async fn finalize_with_head(
-        &self, staging: &Locator, final_key: &Locator, expected: &ObjectProof, limit: usize,
+        &self,
+        staging: &Locator,
+        final_key: &Locator,
+        expected: &ObjectProof,
+        limit: usize,
     ) -> Result<Vec<u8>, Error> {
         let upload = self.copy_upload(staging, final_key)?;
-        self.dispatch_copy(upload, staging, final_key, expected, None).await?;
+        self.dispatch_copy(upload, staging, final_key, expected, None)
+            .await?;
         let tag = self.verified(staging, expected).await?;
-        match self.client.head_object().bucket(final_key.bucket()).key(final_key.key()).send().await {
+        match self
+            .client
+            .head_object()
+            .bucket(final_key.bucket())
+            .key(final_key.key())
+            .send()
+            .await
+        {
             Err(error) if error.as_service_error().is_some_and(|e| e.is_not_found()) => {}
             Ok(_) => return Err(Error::Conflict),
             Err(_) => return Err(Error::Store),
         }
-        self.client.copy_object().copy_source(staging_path(staging)).copy_source_if_match(tag)
-            .bucket(final_key.bucket()).key(final_key.key()).send().await.map_err(|_| Error::Store)?;
+        self.client
+            .copy_object()
+            .copy_source(staging_path(staging))
+            .copy_source_if_match(tag)
+            .bucket(final_key.bucket())
+            .key(final_key.key())
+            .send()
+            .await
+            .map_err(|_| Error::Store)?;
         self.verify_with_head(final_key, expected, limit).await
     }
 

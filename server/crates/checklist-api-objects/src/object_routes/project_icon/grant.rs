@@ -1,11 +1,11 @@
 use super::Selection;
 use checklist_object_operations::{
-    backend::{Locator, ReadRange, SignedTransfer, Transfer},
-    reads::LOCK_PROJECT_ICON_REFERENCE,
-    versions::{Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, Objects, removing},
+    backend::{ReadRange, SignedTransfer, Transfer},
+    reads::browser::{IconSelection, icon as lock_icon},
+    versions::{Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, Objects},
 };
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, types::time::OffsetDateTime};
 use uuid::Uuid;
 
 pub(super) async fn mint(
@@ -24,24 +24,19 @@ pub(super) async fn mint(
     sqlx::query("SELECT singleton FROM checklist.epic_reference_fence WHERE singleton FOR SHARE")
         .execute(&mut *db)
         .await?;
-    let (locator, size) = lock_icon(db, project, icon).await?;
-    let hold = Uuid::new_v4().to_string();
-    let latest = sqlx::query_scalar(
-        "INSERT INTO checklist.storage_holds
-         (id,project_id,object_id,revision,owner_reference_id,kind,state,expires_at,details)
-         VALUES ($1,$2,$3,1,$4,'project_icon_reader','active',
-                 clock_timestamp()+make_interval(secs=>$5),$6)
-         RETURNING expires_at - make_interval(secs=>$7)",
+    let observed = lock_icon(
+        db,
+        project,
+        IconSelection {
+            id: icon.object_id,
+            version: icon.object_version,
+            sha256: icon.sha256.as_bytes(),
+        },
     )
-    .bind(&hold)
-    .bind(project)
-    .bind(icon.object_id)
-    .bind(&authority.principal)
-    .bind(HOLD_SECONDS as f64)
-    .bind(json!({"object_version":icon.object_version,"sha256":icon.sha256}))
-    .bind((HOLD_SECONDS - GRANT_SECONDS) as f64)
-    .fetch_one(&mut *db)
     .await?;
+    let size = observed.size;
+    let hold = Uuid::new_v4().to_string();
+    let latest = reserve(db, (project, &hold, &authority.principal), icon).await?;
     let range = (!issuer.owner)
         .then(|| ReadRange::new(0, size - 1))
         .transpose()?;
@@ -54,7 +49,7 @@ pub(super) async fn mint(
                 object: icon.object_id,
                 hold: Some(&hold),
                 upload: None,
-                locator,
+                locator: observed.locator,
                 transfer: Transfer::Get { range },
                 bytes: size,
                 latest,
@@ -65,32 +60,26 @@ pub(super) async fn mint(
     Ok((size, signed))
 }
 
-async fn lock_icon(
+async fn reserve(
     db: &mut PgConnection,
-    project: &str,
+    (project, hold, principal): (&str, &str, &str),
     icon: &Selection,
-) -> Result<(Locator, u64), Error> {
-    let (bucket, key, size): (String, String, i64) = sqlx::query_as(
-        "SELECT bucket,object_key,size::bigint FROM checklist.objects
-         WHERE id=$1 AND project_id=$2 AND object_version=$3 AND sha256=$4
-           AND ticket_id IS NULL AND kind='project_icon' AND state='available'
-           AND bucket_role='managed' AND provider_version IS NULL AND size>0 FOR SHARE",
+) -> Result<OffsetDateTime, Error> {
+    sqlx::query_scalar(
+        "INSERT INTO checklist.storage_holds
+         (id,project_id,object_id,revision,owner_reference_id,kind,state,expires_at,details)
+         VALUES ($1,$2,$3,1,$4,'project_icon_reader','active',
+                 clock_timestamp()+make_interval(secs=>$5),$6)
+         RETURNING expires_at - make_interval(secs=>$7)",
     )
-    .bind(icon.object_id)
+    .bind(hold)
     .bind(project)
-    .bind(icon.object_version)
-    .bind(icon.sha256.as_bytes())
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(Error::Missing)?;
-    if removing(db, icon.object_id).await? {
-        return Err(Error::Missing);
-    }
-    sqlx::query_scalar::<_, i32>(LOCK_PROJECT_ICON_REFERENCE)
-        .bind(project)
-        .bind(icon.object_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::Missing)?;
-    Ok((Locator::new(&bucket, &key)?, size as u64))
+    .bind(icon.object_id)
+    .bind(principal)
+    .bind(HOLD_SECONDS as f64)
+    .bind(json!({"object_version":icon.object_version,"sha256":icon.sha256}))
+    .bind((HOLD_SECONDS - GRANT_SECONDS) as f64)
+    .fetch_one(db)
+    .await
+    .map_err(Error::from)
 }

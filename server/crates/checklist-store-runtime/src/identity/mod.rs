@@ -1,7 +1,9 @@
 //! Durable identity operations on the authoritative primary.
 
 mod assembly;
-pub use checklist_store_project_access::browser::BrowserProjection;
+pub use checklist_store_project_access::browser::{
+    BrowserBody, BrowserProjection, BrowserReadSpec, BrowserResponse, browser_protocol,
+};
 #[cfg(feature = "difftest-fixture")]
 pub mod fixture {
     use super::IdentityService;

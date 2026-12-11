@@ -22,3 +22,13 @@ pub mod cache;
 mod cutover_marks;
 
 pub use cutover_marks::{mark_external, mark_semantic};
+
+/// Evaluate a retained owner inbox draft inside the caller's snapshot.
+pub type DraftReadiness = for<'a> fn(
+    &'a mut sqlx::PgConnection,
+    &'a str,
+    &'a str,
+    &'a str,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<bool, Error>> + Send + 'a>,
+>;

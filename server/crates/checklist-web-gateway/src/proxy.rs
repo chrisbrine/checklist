@@ -1,5 +1,8 @@
 mod dispatch;
+mod media;
+mod page;
 pub(crate) use dispatch::{Receipt, dispatch};
+pub(crate) use media::OBJECT_AUTHORITY;
 
 use axum::{
     body::Body,
@@ -31,11 +34,18 @@ pub(crate) struct Gateway {
     identity: Arc<Identity>,
     sessions: Sessions,
     streams: Arc<Semaphore>,
+    media: Option<media::Proxy>,
 }
 
 impl Gateway {
-    pub(crate) fn new(config: Config, edge: Vec<u8>, api: Upstream, identity: Identity) -> Self {
-        Self {
+    pub(crate) fn new(
+        config: Config,
+        edge: Vec<u8>,
+        api: Upstream,
+        identity: Identity,
+    ) -> Result<Self> {
+        let media = media::Proxy::new(&config)?;
+        Ok(Self {
             config,
             edge,
             api: Arc::new(api),
@@ -43,7 +53,8 @@ impl Gateway {
             sessions: Sessions::default(),
             streams: Arc::new(Semaphore::new(16)),
             stopping: CancellationToken::new(),
-        }
+            media,
+        })
     }
 
     async fn handle(&self, request: &Parts, receipt: &mut Receipt) -> Result<Response, StatusCode> {
@@ -57,6 +68,10 @@ impl Gateway {
         if request.uri.path() == admission::HEALTH_PATH {
             receipt.route = "ready";
             return self.ready(request).await;
+        }
+        if request.uri.path().starts_with(media::PREFIX) {
+            receipt.route = "media";
+            return self.serve_media(request, receipt).await;
         }
         let read = admission::read(
             &request.method,
@@ -101,6 +116,9 @@ impl Gateway {
             query: Vec::new(),
             cookie: None,
             last_event_id: None,
+            validator: None,
+            byte_limit: upstream::PAGE_BYTES,
+            received_text: false,
         };
         let reply = self.send(&read, &probe_id, &access).await?;
         if reply.status() != StatusCode::OK
@@ -153,12 +171,7 @@ impl Gateway {
     ) -> Result<Response, StatusCode> {
         let access = self.access(session).await?;
         let reply = self.send(read, &session.upstream_id, &access).await?;
-        require_content(&reply, session, "application/json")?;
-        let body = upstream::read_body(reply, upstream::PAGE_BYTES)
-            .await
-            .map_err(|_| BAD_GATEWAY)?;
-        receipt.bytes = body.len();
-        Ok(typed_response("application/json", Body::from(body), false))
+        page::response(read, session, receipt, reply).await
     }
 
     async fn events(
@@ -236,12 +249,17 @@ impl Gateway {
                 header::ACCEPT,
                 if events {
                     "text/event-stream"
+                } else if read.received_text {
+                    "text/plain"
                 } else {
                     "application/json"
                 },
             );
         if let Some(cursor) = read.last_event_id {
             request = request.header("last-event-id", cursor);
+        }
+        if let Some(validator) = read.validator {
+            request = request.header(header::IF_NONE_MATCH, validator);
         }
         request.send().await.map_err(|_| BAD_GATEWAY)
     }

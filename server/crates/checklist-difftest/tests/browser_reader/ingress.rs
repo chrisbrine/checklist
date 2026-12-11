@@ -10,15 +10,10 @@ use super::{Fixture, Key, LOGIN, ORIGIN, PROJECT, Reader, approve, enroll};
 use axum::http::StatusCode;
 use checklist_api_registry::registry::{Access, deployment_routes};
 use checklist_domain::browser_selector;
-use checklist_store_activity_service::events::{Wake, WakeListener};
-use reqwest::{Client, Method, RequestBuilder};
+use reqwest::Method;
 use serde_json::{Value, json};
-use std::{net::IpAddr, time::Duration};
-use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
-const API_HOST: &str = "checklist.nalgrove.home.arpa";
-const SERVER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 77));
-const GATEWAY: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 78));
+pub(super) use super::net::{Http, body};
 
 #[tokio::test]
 async fn browser_tls_ingress_denies_native_dispatch_and_projects_only_its_scope() {
@@ -192,140 +187,4 @@ async fn assert_ticket_page(http: &Http, reader: &Reader, project_sel: &str) {
     assert_eq!(next["data"]["has_more"], false);
 }
 
-async fn seed_tickets(f: &Fixture) {
-    sqlx::raw_sql(
-        "INSERT INTO checklist.statuses (project_id,id,revision,name,category,sort_order)
-            SELECT id,'ready',1,'Ready','queued',1 FROM checklist.projects;
-         INSERT INTO checklist.epics (project_id,id,key,revision,name)
-            SELECT id,'epic','ID-E1',1,'Fixture Epic' FROM checklist.projects;
-         INSERT INTO checklist.tickets (project_id,id,key,revision,epic_id,status_id,title,readiness)
-          VALUES ('project-identity','ticket-one','ID-1',1,'epic','ready','First','ready'),
-                 ('other-project','outside','ID-1',1,'epic','ready','Private','ready'),
-                 ('project-identity','ticket-two','ID-2',1,'epic','ready','Second','ready');",
-    ).execute(&f.pool).await.unwrap();
-}
-
-pub(super) async fn body(request: RequestBuilder) -> Value {
-    let response = request.send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
-}
-
-pub(super) struct Http {
-    pub(super) gateway: Client,
-    native: Client,
-    url: String,
-}
-
-struct Running {
-    server: JoinHandle<()>,
-    wake: JoinHandle<()>,
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.server.abort();
-        self.wake.abort();
-    }
-}
-
-impl Http {
-    async fn start(f: &Fixture) -> (Self, Running) {
-        let socket = TcpListener::bind((SERVER, 8443)).await.unwrap();
-        let address = socket.local_addr().unwrap();
-        let certificate = rcgen::generate_simple_self_signed(vec![API_HOST.to_owned()]).unwrap();
-        let pem = certificate.cert.pem();
-        let key = certificate.signing_key.serialize_pem();
-        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
-            pem.as_bytes().to_vec(),
-            key.into_bytes(),
-        )
-        .await
-        .unwrap();
-        let (notify, wakes) = watch::channel(Some(1));
-        let listener = WakeListener::connect_browser_pool(&f.pool).await.unwrap();
-        let wake = tokio::spawn(forward_wakes(listener, notify));
-        let registry = fixture_registry(f);
-        let server = tokio::spawn(async move {
-            checklist_server::base::serve_browser_ingress_fixture(
-                socket, tls, registry, GATEWAY, wakes,
-            )
-            .await
-            .unwrap();
-        });
-        (
-            Self {
-                gateway: client(GATEWAY, address, &pem),
-                native: client(SERVER, address, &pem),
-                url: format!("https://{API_HOST}:8443"),
-            },
-            Running { server, wake },
-        )
-    }
-
-    pub(super) fn browser_request(
-        &self,
-        client: &Client,
-        method: Method,
-        path: &str,
-        reader: &Reader,
-    ) -> RequestBuilder {
-        client
-            .request(method, format!("{}{path}", self.url))
-            .bearer_auth(&reader.credentials.access_token)
-            .header("X-Checklist-Web-User", LOGIN)
-            .header("X-Checklist-Web-Origin", ORIGIN)
-            .header("X-Checklist-Web-Session", &reader.session)
-            .header("X-Forwarded-For", GATEWAY.to_string())
-    }
-}
-
-fn client(ip: IpAddr, address: std::net::SocketAddr, pem: &str) -> Client {
-    Client::builder()
-        .no_proxy()
-        .http1_only()
-        .local_address(ip)
-        .resolve(API_HOST, address)
-        .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap()
-}
-
-async fn forward_wakes(mut listener: WakeListener, notify: watch::Sender<Option<u64>>) {
-    while matches!(listener.next().await, Ok(Wake::BrowserAuthority)) {
-        notify.send_modify(|_| {});
-    }
-    notify.send_replace(None);
-}
-
-fn fixture_registry(f: &Fixture) -> checklist_api_registry::registry::Registry {
-    use axum::{Json, response::IntoResponse};
-    use checklist_api_registry::registry::{Config, Registry};
-
-    let config = Config {
-        pool: f.pool.clone(),
-        store: f.store.clone(),
-        identity: f.service.clone(),
-        verifier: *super::fixtures::RECOVERY_TEST_KEY,
-        cursor_key: [73; 32],
-        key_version: 1,
-        origin: checklist_domain::identity::Origin::parse("https://identity.example").unwrap(),
-        transfer_origin: None,
-        objects: None,
-    };
-    let (_, wakes) = watch::channel(());
-    Registry::new(
-        config,
-        wakes,
-        |_, value| {
-            let mut response = Json(value).into_response();
-            response
-                .extensions_mut()
-                .insert(checklist_api::base::BoundedRawOutput);
-            response
-        },
-        |_, _| StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        |_, _| None,
-    )
-}
+use super::seed::seed_tickets;

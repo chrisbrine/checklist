@@ -214,11 +214,15 @@ impl PageScan {
         sequence: i64,
         cursor: &Cursor<'_>,
         project: &str,
-        projection: &str,
+        projections: &[String],
         reserved_bytes: usize,
     ) -> Result<bool, Error> {
         self.scanned += 1;
-        let data = json!({"project_id":project,"projection":projection});
+        let mut data =
+            json!({"project_id":project,"projection":projections.first().ok_or(Error::Conflict)?});
+        if projections.len() > 1 {
+            data["projections"] = json!(projections);
+        }
         if !self.push_frame(sequence, cursor, &data, reserved_bytes)? {
             self.truncated = true;
             return Ok(false);

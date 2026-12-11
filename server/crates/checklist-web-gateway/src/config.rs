@@ -26,6 +26,10 @@ pub(crate) struct Config {
     pub(crate) api_ca_file: PathBuf,
     pub(crate) state_dir: PathBuf,
     pub(crate) issuer_id: String,
+    pub(crate) object_server_addr: Option<SocketAddr>,
+    pub(crate) object_authority: Option<String>,
+    pub(crate) object_ca_path: Option<PathBuf>,
+    pub(crate) spool_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -42,6 +46,7 @@ impl Config {
 
     fn validate(&self) -> Result<()> {
         self.validate_bridge()?;
+        self.objects()?;
         if !browser_host(&self.expected_browser_host)
             || !dns_host(&self.api_sni_host)
             || self.expected_browser_origin != format!("https://{}", self.expected_browser_host)
@@ -53,6 +58,24 @@ impl Config {
             return Err(Failure("invalid configured browser identity"));
         }
         Ok(())
+    }
+
+    pub(crate) fn objects(&self) -> Result<Option<(SocketAddr, &Path, &Path)>> {
+        use crate::proxy::OBJECT_AUTHORITY;
+        match (
+            self.object_server_addr,
+            self.object_authority.as_deref(),
+            self.object_ca_path.as_deref(),
+            self.spool_dir.as_deref(),
+        ) {
+            (None, None, None, None) => Ok(None),
+            (Some(address), Some(OBJECT_AUTHORITY), Some(ca), Some(spool))
+                if bridge_ip(address.ip()) && address.port() == 9443 && spool.is_absolute() =>
+            {
+                Ok(Some((address, ca, spool)))
+            }
+            _ => Err(Failure("invalid object transfer configuration")),
+        }
     }
 
     fn validate_bridge(&self) -> Result<()> {
