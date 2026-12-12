@@ -66,3 +66,13 @@ async fn backup_publication_and_prune_share_the_fence() {
 async fn large_restore_preview_preserves_the_owner_projection() {
     scenarios::large_restore_preview_preserves_the_owner_projection().await;
 }
+
+#[tokio::test]
+async fn operator_protect_upgrade_marks_verified_backup_and_refuses_invalid() {
+    scenarios::operator_protect_upgrade_marks_verified_backup_and_refuses_invalid().await;
+}
+
+#[tokio::test]
+async fn operator_protect_upgrade_serializes_with_publication_under_api_role() {
+    scenarios::operator_protect_upgrade_serializes_with_publication_under_api_role().await;
+}

@@ -11,6 +11,7 @@ mod listener;
 #[cfg(feature = "difftest-fixture")]
 pub mod parts;
 mod private_backup;
+mod protect_upgrade;
 mod routing;
 mod settings;
 mod tls;
@@ -26,6 +27,9 @@ pub use cutover_owner_grant::running::grant_owner_projects;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 use listener::{LimitedListener, Peer, TransportOutput};
+pub use protect_upgrade::protect_upgrade_backup;
+#[cfg(feature = "difftest-fixture")]
+pub use protect_upgrade::protect_upgrade_backup_for_fixture;
 use settings::Settings;
 use std::{error::Error, io::Write, time::Duration};
 use tokio::{net::TcpListener, signal, time::timeout};

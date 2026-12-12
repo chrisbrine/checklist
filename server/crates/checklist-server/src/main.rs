@@ -19,6 +19,7 @@ enum Mode {
     MoveOperator,
     CutoverOwnerGrant(PathBuf, OsString),
     OwnerProjectGrants(PathBuf, OsString),
+    ProtectUpgradeBackup(OsString),
     BrowserAdmin(PathBuf),
 }
 
@@ -58,10 +59,20 @@ fn take_btrfs_worker() -> Result<Mode, Box<dyn Error>> {
 }
 
 #[cfg(not(test))]
+fn parse_pair(mode: &OsStr, arg: &OsStr) -> Option<Mode> {
+    match mode.to_str()? {
+        "--protect-upgrade-backup" => Some(Mode::ProtectUpgradeBackup(arg.to_os_string())),
+        "--browser-admin-client" => Some(Mode::BrowserAdmin(PathBuf::from(arg))),
+        _ => None,
+    }
+}
+
+#[cfg(not(test))]
 fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
     match args {
         [] => Ok(Mode::Http),
         [mode] => parse_flag(mode).unwrap_or_else(invalid_args),
+        [mode, arg] => parse_pair(mode, arg).map(Ok).unwrap_or_else(invalid_args),
         [mode, plan, digest] if mode == "--post-promotion-owner-grant" => {
             Ok(Mode::CutoverOwnerGrant(PathBuf::from(plan), digest.clone()))
         }
@@ -69,9 +80,6 @@ fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
             PathBuf::from(plan),
             digest.clone(),
         )),
-        [mode, socket] if mode == "--browser-admin-client" => {
-            Ok(Mode::BrowserAdmin(PathBuf::from(socket)))
-        }
         [mode, ..] if mode == "move-import" || mode == "move-restore" => Ok(Mode::MoveOperator),
         _ => invalid_args(),
     }
@@ -90,7 +98,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{message}");
         return Ok(());
     }
-    let mut builder = if matches!(mode, Mode::MigrateOnly) {
+    let mut builder = if matches!(mode, Mode::MigrateOnly | Mode::ProtectUpgradeBackup(_)) {
         tokio::runtime::Builder::new_current_thread()
     } else {
         tokio::runtime::Builder::new_multi_thread()
@@ -117,6 +125,9 @@ fn run_mode(
         ),
         Mode::OwnerProjectGrants(plan, digest) => {
             runtime.block_on(checklist_server::base::grant_owner_projects(&plan, &digest))
+        }
+        Mode::ProtectUpgradeBackup(backup_id) => {
+            runtime.block_on(checklist_server::base::protect_upgrade_backup(&backup_id))
         }
         Mode::BrowserAdmin(socket) => {
             runtime.block_on(checklist_server::base::run_browser_admin_client(&socket))?;

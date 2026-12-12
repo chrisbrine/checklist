@@ -55,6 +55,12 @@ use consent::consent;
 #[path = "owner_proof.rs"]
 mod owner_proof;
 pub(crate) use owner_proof::owner_commands_refuse_invalid_proof_before_admission;
+#[path = "protect_upgrade.rs"]
+mod protect_upgrade;
+pub(crate) use protect_upgrade::{
+    operator_protect_upgrade_marks_verified_backup_and_refuses_invalid,
+    operator_protect_upgrade_serializes_with_publication_under_api_role,
+};
 
 struct Runner;
 

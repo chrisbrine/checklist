@@ -13,7 +13,7 @@ pub mod validation;
 
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -26,6 +26,31 @@ pub use publish::{
     RETENTION_JOB_KIND, VerifiedBackup, enqueue_retention, publish_verified_backup,
     retention_completed_event,
 };
+
+/// Mark a complete, verified, published backup generation from the current installation
+/// incarnation as `upgrade_protection = 'prepared'` under the backup record lock without
+/// recording a domain command or event. `NULL` and `'historical'` are promoted to
+/// `'prepared'` (bumping `revision`); `'prepared'` and `'current'` are preserved idempotently.
+pub async fn protect_upgrade(db: &mut PgConnection, backup_id: &str) -> Result<Value, Error> {
+    let valid = Uuid::parse_str(backup_id)
+        .ok()
+        .is_some_and(|parsed| !parsed.is_nil() && parsed.to_string() == backup_id);
+    if !valid {
+        return Err(Error::InvalidInput);
+    }
+    lock(db).await?;
+    let (id, protection, revision): (String, String, i64) =
+        sqlx::query_as(include_str!("protect_upgrade.sql"))
+            .bind(backup_id)
+            .fetch_optional(db)
+            .await?
+            .ok_or(Error::NotFound)?;
+    Ok(json!({
+        "backup_id": id,
+        "upgrade_protection": protection,
+        "revision": revision,
+    }))
+}
 /// Worker policy must also be rechecked at publication by the 4B worker
 /// policy, inside the terminal transaction.
 pub async fn require_worker_storage_policy(

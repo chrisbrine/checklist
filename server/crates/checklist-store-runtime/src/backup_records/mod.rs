@@ -6,8 +6,9 @@ pub use checklist_store_backup_records::reconcile_captured_backup_operations;
 pub use checklist_store_backup_records::validation::{prune_args, restore_args, validate};
 pub use checklist_store_backup_records::{
     PruneError, RETENTION_JOB_KIND, Retirement, Selection, VerifiedBackup, admit_prune,
-    complete_prune_member, finish_retirement, lock, next_prune_member, prune_preview,
-    require_worker_storage_policy, retiring, scan_prune_preview, stage_prune, stage_prune_batch,
+    complete_prune_member, finish_retirement, lock, next_prune_member, protect_upgrade,
+    prune_preview, require_worker_storage_policy, retiring, scan_prune_preview, stage_prune,
+    stage_prune_batch,
 };
 pub use records::{
     PreviewProject, PreviewSummary, RestoreResult, RestoreSelection, UnavailableContent,
