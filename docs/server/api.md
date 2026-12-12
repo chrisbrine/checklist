@@ -1135,7 +1135,10 @@ the supervisor's dispatch and lifecycle triggers.
 | `POST /v1/host/observations` with tagged `observation` | An exact Codex item observation, open evidence or [ticket handoff result](#codex-ticket-handoff), an exact Claude status or reply, or a closure observation. |
 
 On the verified conversation channel, `attachment_add` accepts a path or a
-`source.kind=workspace_file` path. `project_icon_import` accepts a path to a still PNG, JPEG or WebP up to 5 MiB and 2,048 pixels per edge.
+`source.kind=workspace_file` path. Brokers advertising
+[`source.kind=report_text`](../mcp-contract.md#managed-report-text) also accept
+a bounded literal report for managed upload. The HTTP command receives the
+ordinary staged reference. `project_icon_import` accepts a path to a still PNG, JPEG or WebP up to 5 MiB and 2,048 pixels per edge.
 Before decoding, the server reserves memory from a shared 48 MiB arena. The JPEG charge includes component sampling buffers and any retained coefficient planes. The WebP charge includes prefix tables, color caches and compressed alpha.
 A JPEG or WebP charge that exceeds the arena returns `FILE_TOO_LARGE`. A charge that fits but is temporarily unavailable returns `OBJECT_WORK_BUSY`.
 The signed Mac supervisor supplies the canonical enrolled workspace path on

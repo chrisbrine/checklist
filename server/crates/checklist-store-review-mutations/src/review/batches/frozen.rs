@@ -5,12 +5,26 @@ use super::*;
 use checklist_domain::authority::{Lane, Scopes};
 use ring::digest::{SHA256, digest};
 
+fn check_file_proof(
+    proof: Option<&VerifiedFiles>,
+    empty: bool,
+    stage: &str,
+    matches: impl FnOnce(&VerifiedFiles) -> bool,
+) -> Result<()> {
+    match proof {
+        None if !empty => Err(Fault::code("FILE_ACCESS_REQUIRED")),
+        Some(files) if !matches(files) => Err(Fault::Rule(
+            "FILE_ACCESS_REQUIRED",
+            json!({"reason":"file_scope_proof_invalid",
+                "next_step":format!("Request a fresh proof matching the {stage} batch file scopes.")}),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn digest_value(batch: &Value) -> Result<String> {
-    let mut value = batch.clone();
-    value
-        .as_object_mut()
-        .ok_or(Error::Conflict)?
-        .remove("digest");
+    let mut value = batch.as_object().ok_or(Error::Conflict)?.clone();
+    value.remove("digest");
     let bytes = serde_jcs::to_vec(&value).map_err(|_| Fault::Store(Error::Conflict))?;
     Ok(digest(&SHA256, &bytes)
         .as_ref()

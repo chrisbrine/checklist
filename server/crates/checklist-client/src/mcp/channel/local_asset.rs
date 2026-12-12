@@ -3,8 +3,9 @@ use super::source::{CaptureFailure, failure_reply, refusal, stage_failure};
 use super::source_upload::complete_upload;
 use super::{SourceCapture, StagedFile};
 use crate::commands::{BrokerBinding, Digest, Error, Session};
+use checklist_client_transport::mcp::asset::{AssetSource, attachment_stage_failure, take_source};
 use checklist_domain::identity::{capability_allows as allows, identifier_valid};
-use reqwest::StatusCode;
+use reqwest::{Body, StatusCode};
 use serde_json::{Map, Value, json};
 use std::{
     io::{self, Read, Seek},
@@ -149,7 +150,7 @@ async fn staged_args(
 }
 
 struct LocalInput {
-    path: String,
+    selection: AssetSource,
     project: String,
     task: Option<String>,
     name: String,
@@ -167,7 +168,7 @@ impl LocalInput {
         {
             return Err(invalid());
         }
-        let path = take_path(asset, &mut args)?;
+        let (selection, name) = take_source(&mut args, matches!(asset, Asset::Attachment))?;
         let project = parse_id(args.get("project_id"))
             .ok_or_else(invalid)?
             .to_owned();
@@ -182,7 +183,6 @@ impl LocalInput {
         {
             return Err(invalid());
         }
-        let name = take_name(&mut args, &path)?;
         let expected = args
             .remove("expected_sha256")
             .map(serde_json::from_value)
@@ -193,7 +193,7 @@ impl LocalInput {
             return Err(invalid());
         }
         Ok(Self {
-            path,
+            selection,
             project,
             task,
             name,
@@ -211,27 +211,13 @@ impl LocalInput {
         check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Value, CaptureFailure> {
         check.verify().await?;
-        let stage = Arc::clone(source);
         let limit = asset.max_bytes();
-        let path = std::mem::take(&mut self.path);
-        let (mut file, size, hash) =
-            tokio::task::spawn_blocking(move || stage.stage_file(&path, limit, deadline))
-                .await
-                .map_err(|_| refusal("FILE_ACCESS_REQUIRED"))?
-                .map_err(stage_failure)?;
-        let digest: Digest =
-            serde_json::from_value(json!(hash)).map_err(|_| refusal("SOURCE_CHANGED"))?;
-        if size > limit
-            || file.metadata().map_err(stage_failure)?.len() != size
-            || self.expected.is_some_and(|expected| expected != digest)
-        {
+        let (body, size, digest) = self.prepare(asset, source, deadline).await?;
+        if self.expected.is_some_and(|expected| expected != digest) {
             return Err(refusal("SOURCE_CHANGED"));
         }
-        if matches!(asset, Asset::Icon) {
-            check_icon_header(&mut file)?;
-        }
         let (upload, object) = self
-            .put(asset, session, (file, size, digest), check)
+            .put(asset, session, (body, size, digest), check)
             .await?;
         if matches!(asset, Asset::Icon) {
             let published =
@@ -250,6 +236,42 @@ impl LocalInput {
         Ok(staged_arguments(
             self.args, &self.name, asset, digest, &upload,
         ))
+    }
+
+    async fn prepare(
+        &mut self,
+        asset: Asset,
+        source: &Arc<dyn SourceCapture>,
+        deadline: Instant,
+    ) -> Result<(Body, u64, Digest), CaptureFailure> {
+        let path = match &mut self.selection {
+            AssetSource::Report(text) => {
+                let bytes = std::mem::take(text).into_bytes();
+                let digest = Digest::hash(&bytes);
+                let size = bytes.len() as u64;
+                return Ok((bytes.into(), size, digest));
+            }
+            AssetSource::Workspace(path) => std::mem::take(path),
+        };
+        let stage = Arc::clone(source);
+        let limit = asset.max_bytes();
+        let (mut file, size, hash) =
+            tokio::task::spawn_blocking(move || stage.stage_file(&path, limit, deadline))
+                .await
+                .map_err(|_| refusal("FILE_ACCESS_REQUIRED"))?
+                .map_err(match asset {
+                    Asset::Attachment => attachment_stage_failure,
+                    Asset::Icon => stage_failure,
+                })?;
+        let digest: Digest =
+            serde_json::from_value(json!(hash)).map_err(|_| refusal("SOURCE_CHANGED"))?;
+        if size > limit || file.metadata().map_err(stage_failure)?.len() != size {
+            return Err(refusal("SOURCE_CHANGED"));
+        }
+        if matches!(asset, Asset::Icon) {
+            check_icon_header(&mut file)?;
+        }
+        Ok((file.into_body(), size, digest))
     }
 
     fn check_forwarded_size(&self, asset: Asset, request: &Value) -> Result<(), CaptureFailure> {
@@ -295,62 +317,10 @@ fn icon_header(header: &[u8; 12]) -> bool {
         || (header.starts_with(b"RIFF") && &header[8..] == b"WEBP")
 }
 
-fn take_name(args: &mut Map<String, Value>, path: &str) -> Result<String, CaptureFailure> {
-    let name = args
-        .remove("name")
-        .map(input_string)
-        .transpose()?
-        .or_else(|| path.rsplit('/').next().map(str::to_owned))
-        .ok_or_else(|| refusal("INVALID_INPUT"))?;
-    if name.is_empty()
-        || name.len() > 255
-        || name.contains(['/', '\\', '%'])
-        || name.chars().any(char::is_control)
-    {
-        return Err(refusal("INVALID_INPUT"));
-    }
-    Ok(name)
-}
-
-fn input_string(value: Value) -> Result<String, CaptureFailure> {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| refusal("INVALID_INPUT"))
-}
-
 fn parse_id(value: Option<&Value>) -> Option<&str> {
     value
         .and_then(Value::as_str)
         .filter(|id| identifier_valid(id))
-}
-
-fn take_path(asset: Asset, args: &mut Map<String, Value>) -> Result<String, CaptureFailure> {
-    let path = args.remove("path").map(input_string).transpose()?;
-    let source = args.remove("source");
-    let path = match (asset, path, source) {
-        (_, Some(path), None) => path,
-        (Asset::Attachment, None, Some(Value::Object(mut source)))
-            if source
-                .keys()
-                .all(|key| matches!(key.as_str(), "kind" | "path"))
-                && source.get("kind").and_then(Value::as_str) == Some("workspace_file") =>
-        {
-            input_string(
-                source
-                    .remove("path")
-                    .ok_or_else(|| refusal("INVALID_INPUT"))?,
-            )?
-        }
-        _ => return Err(refusal("INVALID_INPUT")),
-    };
-    if args.remove("mode").is_some_and(|mode| mode != "managed") {
-        return Err(refusal("FILE_ACCESS_REQUIRED"));
-    }
-    if path.is_empty() || path.len() > 4000 || path.chars().any(char::is_control) {
-        return Err(refusal("INVALID_INPUT"));
-    }
-    Ok(path)
 }
 
 #[cfg(test)]

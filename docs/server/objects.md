@@ -444,6 +444,15 @@ under its receipt fence in the same transaction. A partial backup is never a
 verified proof. Test either ordering of removal or capture admission, a check
 racing cleanup, and crash between delete and receipt.
 
+### Managed text reports
+
+The [native report selector](../mcp-contract.md#managed-report-text) supplies
+a bounded in-memory body from the checking session. It needs the same verified
+channel as a workspace upload. The broker hashes the exact bytes, checks the
+supplied digest, reserves the ticket upload and transfers that same body.
+The replay cache keeps the intent digest and staged arguments. It grants no
+directory access. Private scratch paths remain outside workspace staging.
+
 ### Local file staging
 
 For managed imports, start from an owned verified directory descriptor. Open each

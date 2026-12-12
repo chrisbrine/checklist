@@ -71,21 +71,16 @@ impl Stores {
             .build()?;
         let Some(workspace) = &channel.workspace else {
             channel.recheck()?;
-            return runtime
-                .block_on(run_diagnostics_on(
-                    channel.requests.reader()?,
-                    channel.replies.writer()?,
-                ))
-                .map_err(Refusal::from);
+            let diagnostics =
+                run_diagnostics_on(channel.requests.reader()?, channel.replies.writer()?);
+            return runtime.block_on(diagnostics).map_err(Refusal::from);
         };
-        let store = match self.0.get(&channel.issuer) {
+        let issuer = &channel.issuer;
+        let store = match self.0.get(issuer) {
             Ok(Some(store)) => store,
             Ok(None) => return diagnostics(channel),
             Err(error) => {
-                eprintln!(
-                    "checklist-container-host: issuer {}: {error}",
-                    channel.issuer
-                );
+                eprintln!("checklist-container-host: issuer {issuer}: {error}");
                 return Err(Refusal::Unavailable);
             }
         };
@@ -160,13 +155,15 @@ impl Host for Sessions<'_> {
     }
 
     fn discovery_current(&self) -> bool {
-        self.workspace.shared.as_ref().is_none_or(|shared| {
-            let check = self.channel.recheck().and_then(|()| shared.current().map(|_| ()));
-            if let Err(refusal) = check {
-                eprintln!("checklist-container-host: discovery_current failed: {}", refusal.code());
-            }
-            check.is_ok()
-        })
+        let Some(shared) = &self.workspace.shared else {
+            return true;
+        };
+        let Err(refusal) = self.recheck().and_then(|()| shared.current()) else {
+            return true;
+        };
+        let code = refusal.code();
+        eprintln!("checklist-container-host: discovery_current failed: {code}");
+        false
     }
 
     fn stored_catalog(&self) -> Vec<Value> {
@@ -262,12 +259,15 @@ impl Sessions<'_> {
         if reenroll {
             return Err(io::Error::other("container conversation must enroll again"));
         }
-        let check = self.channel.recheck().and_then(|()| {
-            self.workspace.shared.as_ref().map_or(Ok(()), |s| s.check(thread))
-        });
+        let shared = self.workspace.shared.as_ref();
+        let check_thread = |()| shared.map_or(Ok(()), |s| s.check(thread));
+        let check = self.recheck().and_then(check_thread);
         check.map(|()| None).map_err(|refusal| {
-            eprintln!("checklist-container-host: native proof failed thread={thread} reason={}", refusal.code());
-            io::Error::other(refusal.code())
+            let code = refusal.code();
+            eprintln!(
+                "checklist-container-host: native proof failed thread={thread} reason={code}"
+            );
+            io::Error::other(code)
         })
     }
 }

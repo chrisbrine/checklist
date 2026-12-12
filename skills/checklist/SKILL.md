@@ -9,17 +9,14 @@ description: Coordinate tickets via Checklist MCP tools (claims, captures, notes
 2. Providers: Claude, Codex, Gemini (Antigravity). Use only discovered schemas.
 3. Omit `command_id` on new MCP writes; reuse an ID only for unknown-outcome retries.
 4. Claim before editing; reviews exclude contributors. Recover stale claims via `work_takeover`.
-5. Write ticket output outside the repo, attach cited files, and archive ticket-only threads on Done/Cancel.
+5. Keep output outside the repo. [Attach reports](references/reports.md). Archive ticket-only threads on Done/Cancel.
 
 ## Read next
 
-- [mcp-usage.md](references/mcp-usage.md): `work_submit`, `EVIDENCE_STALE`, `review_context`, `work_takeover`, keys, Nalgrove changes.
-- [setup.md](references/setup.md): setup, connection.
-- [work.md](references/work.md): claims, checkpoints, notes, evidence, requests.
-- [review.md](references/review.md): review, verdicts.
-- [coordinate.md](references/coordinate.md): grouping, routing, policies.
-- [orchestration.md](references/orchestration.md): Triage orchestration.
-- [administration.md](references/administration.md): rules, statuses, tags, archive.
-- [recommended-practices.md](references/recommended-practices.md): practices.
-- [driven-sessions.md](references/driven-sessions.md): driven sessions.
-- [checklist-workflow.md](../../docs/agents/checklist-workflow.md): full invariants.
+- [MCP usage](references/mcp-usage.md) and [setup](references/setup.md)
+- [Work and cleanup](references/work.md), [scope](references/start-work.md) and [claims](references/claims.md)
+- [Messages](references/messages.md) and [human requests](references/requests.md)
+- [Submission](references/submission.md) and [review](references/review.md)
+- [Coordination](references/coordinate.md), [orchestration](references/orchestration.md) and [driven sessions](references/driven-sessions.md)
+- [Administration](references/administration.md) and [recommended practices](references/recommended-practices.md)
+- [Full workflow](../../docs/agents/checklist-workflow.md)

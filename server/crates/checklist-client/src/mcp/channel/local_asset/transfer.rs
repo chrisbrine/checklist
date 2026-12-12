@@ -3,7 +3,7 @@ use super::super::{
     source::{CaptureFailure, receipt_failure, refusal},
     source_upload::{object_command, send_put, transfer_request},
 };
-use super::{Asset, LocalInput, StagedFile};
+use super::{Asset, LocalInput};
 use crate::commands::{Digest, Session, canonical_id};
 use reqwest::header;
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ impl LocalInput {
         &self,
         asset: Asset,
         session: &Session,
-        (file, size, digest): (StagedFile, u64, Digest),
+        (body, size, digest): (reqwest::Body, u64, Digest),
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(String, String), CaptureFailure> {
         let kind = match asset {
@@ -50,7 +50,7 @@ impl LocalInput {
         };
         let request = transfer_request(session, &data["transfer"], size, digest, None)?
             .header(header::CONTENT_LENGTH, size)
-            .body(file.into_body());
+            .body(body);
         send_put(request, "ASSET_UPLOAD_REFUSED", check).await?;
         Ok((upload.into(), object.into()))
     }

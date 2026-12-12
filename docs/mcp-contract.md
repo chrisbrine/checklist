@@ -327,6 +327,8 @@ A container channel serves `tools/list`, `tools/call` and `ping` without `initia
 - A reply that the earlier host wrote in part joins the first reply of the new host in one line that the client cannot parse, so that request also times out. Replies after it are whole lines.
 - Requests that the provider writes while the host is away wait in the pipe, and the new host dispatches them when it reads them. If the client timed a write out and the model sent it again with a new `command_id`, both writes can run. This needs an outage longer than the client's tool timeout (60 s in Codex).
 
+For temporary reports see [managed report text](#managed-report-text).
+
 Local files: `attachment_add` (a `path`, or `source` of kind `workspace_file`) and `project_icon_import` with a `path` stage one file from the provider's approved workspace, as on a Mac or Linux machine. The host opens that workspace inside the container's root through `/proc/<pid>/root` without following symlinks or magic links; a directory with another device or inode than the workspace that admission matched gives `ROOT_MISMATCH`. The provider's real and effective user and group IDs must match the host configuration at admission and staging. A helper drops to the configured UID and GID to read one regular file beneath the workspace; it refuses with `FILE_ACCESS_REQUIRED` unless its permitted, effective and ambient capability sets are empty and its only supplementary group is the configured GID after the drop; `..`, symlinks, other file types, hard-linked files and files over the size limit are refused, and a file whose size, link count, mode, modification or change time changes during the copy gives `SOURCE_CHANGED`. A helper that passes the request's time limit is killed and the call gives `SOURCE_CAPTURE_TIMEOUT`. The channel recheck runs before and after each copy. Eligible container workers see `work_source_capture` when the host can run trusted Git under Landlock with the required unit capabilities. The host checks the pinned workspace root's owner against the provider UID; a mismatch gives `SOURCE_PATH_OUTSIDE_SCOPE`. The server records `binding_scope` and `proof_level` `container_host` for the signed capture. What it does not prove: one container is one trust domain. Any process with the container user can start its own provider, write transcript files and use the shim, so the proof cannot tell sessions in one container apart against a hostile process in that container. It does not isolate workspaces, and it does not pin the provider executable hash.
 
 The host reserves one source archive slot and two staged file slots across all channels. The slots last until the files close, including through upload. A full set of slots gives `SOURCE_CAPTURE_IN_PROGRESS`. An attachment may be up to 500 MiB and a project icon up to 5 MiB. The source helper and each Git subprocess run with a 2 GiB address-space ceiling. A source helper that aborts without a report gives `SOURCE_CAPTURE_HELPER_ABORTED`.
@@ -581,7 +583,7 @@ The plan wording reflects the existing helper-claim removal rule; it never inven
 
 Synthetic example: a Triage contains BUG-12 at revision 4 and BUG-18 at revision 7. Call `triage_transition` with its current group revision, both task IDs/revisions and `action:"defer"`. Both move to their permitted Parked destination together and retain Triage membership. If either revision changed or its transition is blocked, neither moves. Calling an individual ticket transition keeps that ticket in the Triage under the CL-269 contract. Calling `action:"complete"` on the group checks both tickets' actual completion requirements and removes each completed ticket from the Triage only if the whole command succeeds.
 
-`source` is exactly one of `{kind:"workspace_file",root_id,path}`, `{kind:"file_grant",grant_id}` or `{kind:"artifact",artifact_id}`. Workspace sources must be in explicitly readable enrolled grants; grant/artifact tokens are permission-checked, symlinks cannot escape grants. New attachment bytes always create a new immutable candidate ID. Current single-Mac release copies authorized local files or references permitted external originals; remote/chunk upload is deferred.
+In the local Mac design, `source` is exactly one of `{kind:"workspace_file",root_id,path}`, `{kind:"file_grant",grant_id}` or `{kind:"artifact",artifact_id}`. Workspace sources must be in explicitly readable enrolled grants; grant/artifact tokens are permission-checked, symlinks cannot escape grants. New attachment bytes always create a new immutable candidate ID. Current single-Mac release copies authorized local files or references permitted external originals; remote/chunk upload is deferred.
 
 Before `human_request_create` creates a request, it checks recorded owner answers in the same project. A new approval question is covered by an earlier answered approval question on the same ticket. A normalized title or question prompt matching any earlier answered request title or question prompt in the project also covers the request. Normalization lowercases, collapses whitespace runs to one space and trims. Coverage requires a substantive answer in the response's form revision: nonblank text, a selected choice or permitted custom text, Approve/Needs changes, Passed/Failed, or an explicit No (`declined`) for approval/check questions. Title matches use substantively answered questions; prompt and same-ticket approval matches require that question's substantive answer, so omitted answers, Not checked and cancellation or withdrawal without an answer do not count. `COVERED_BY_EARLIER_ANSWER` lists every matching request/answer ID, ticket ID/key, title, matching question text, answer value/summary and answer date in `details.matches` and the message. Creation can continue only with `supersedes_answer_id` naming a matched answer ID or its request ID, plus non-empty `supersede_reason` explaining what changed. An unrelated ID or missing/blank reason returns `INVALID_INPUT`. Both fields stay on the new request and appear in request reads; they are create-only, not revision patch fields.
 
@@ -1154,6 +1156,26 @@ Except for the pre-enrollment own-workspace creation flow, enrolled workers may 
 | `relation_import` | Project revision, bounded `relations,aliases` arrays (at most 200 each through MCP); existing same-project, identity, alias and cycle checks apply. Agent imports overwrite claimed human origin/author and record `imported_by/import_origin`. |
 | `human_request_snooze` | `request_id,snoozed`, request revision; changes inbox visibility only, with attributed event, never answers or unblocks it. |
 | `diagnostics_summary` | Project-scoped aggregates only; no file destination or global receipt counts. An agent can save the returned JSON using its own workspace file tools. The native diagnostics exporter is app presentation, not a service file-export command. |
+
+### Managed report text
+
+On verified server-mode native channels that advertise `report_text`, an enrolled
+worker may call `attachment_add` with `project_id`, `task_id`, `name`,
+`expected_sha256` and exactly `source: {"kind":"report_text","text":"…"}`.
+Only managed mode is supported (default). The broker accepts 1–65,536 UTF-8
+bytes without NUL and hashes the decoded string exactly, including CR and LF.
+It refuses a missing digest or name, conflicting selectors, extra source
+fields or invalid input with `INVALID_INPUT`, excess bytes with `FILE_TOO_LARGE`
+and a mismatched digest with `SOURCE_CHANGED` before reserving an upload.
+The usual message envelope limits also apply.
+
+The broker requires the existing worker capability, verified workspace and
+live session. It treats the text as caller-supplied bytes. It never opens a
+path from the text or forwards the literal in command arguments. The ordinary
+project and ticket checks, upload, command replay and receipt rules apply.
+A workspace path refusal keeps `SOURCE_PATH_OUTSIDE_SCOPE` and explains how to
+recover the original report without repeating the check. See the
+[example and readback steps](../skills/checklist/references/reports.md).
 
 A managed `attachment_add` can supply a `check_runner_report` for `work_submit`.
 The service resolves the independent author from the published upload for the

@@ -6,6 +6,15 @@ use crate::commands::mcp::{
 };
 use std::{fs::File, time::Duration};
 
+fn worker_binding() -> BrokerBinding {
+    serde_json::from_value(json!({
+        "provider":"codex","native_installation":"fixture","conversation":"fixture",
+        "workspace_id":"workspace","root_ref":"root","root_fingerprint":"ab".repeat(32),
+        "binding_scope":"codex_container","roles":["worker"],"capabilities":["attachment_add"],
+    }))
+    .unwrap()
+}
+
 struct WorkspaceFile;
 
 impl SourceCapture for WorkspaceFile {
@@ -38,12 +47,7 @@ async fn unavailable_reservation_reaches_managed_attachment_caller_before_dispat
     .await;
     let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
         "name":"attachment_add","arguments":{"project_id":"project","task_id":"ticket","path":"review.patch"}}});
-    let binding = serde_json::from_value(json!({
-        "provider":"codex","native_installation":"fixture","conversation":"fixture",
-        "workspace_id":"workspace","root_ref":"root","root_fingerprint":"ab".repeat(32),
-        "binding_scope":"codex_container","roles":["worker"],"capabilities":["attachment_add"],
-    }))
-    .unwrap();
+    let binding = worker_binding();
     let source: Arc<dyn SourceCapture> = Arc::new(WorkspaceFile);
     let mut verify = async |_| Ok(None);
     let mut live = LiveBinding::new(Some(&source), &mut verify);
@@ -89,7 +93,10 @@ fn local_asset_only_accepts_owned_path_selectors() {
     let parsed = LocalInput::new(Asset::Attachment, input.as_object().unwrap().clone())
         .ok()
         .unwrap();
-    assert_eq!(parsed.path, "release.txt");
+    assert_eq!(
+        parsed.selection,
+        AssetSource::Workspace("release.txt".into())
+    );
     assert!(parsed.args.get("source").is_none());
     for extra in [
         json!({"path":"other.txt"}),
@@ -118,7 +125,11 @@ async fn local_asset_replay_receipt_retains_its_checkout() {
     mcp.stages.remember(Some(command), basis, args.clone());
     assert!(!mcp.can_release_checkout());
     assert_eq!(mcp.stages.restore(command, basis).ok(), Some(args));
-    assert!(mcp.stages.restore(command, Digest::hash(b"changed")).is_err());
+    assert!(
+        mcp.stages
+            .restore(command, Digest::hash(b"changed"))
+            .is_err()
+    );
     assert!(requests.await.unwrap().is_empty());
 }
 #[test]
@@ -149,7 +160,10 @@ fn both_brokers_route_each_local_selector_through_the_same_asset_parser() {
         let parsed = LocalInput::new(asset, arguments.as_object().unwrap().clone())
             .ok()
             .unwrap();
-        assert_eq!(parsed.path, expected_path);
+        assert_eq!(
+            parsed.selection,
+            AssetSource::Workspace(expected_path.into())
+        );
     }
     for name in ["attachment_add", "project_icon_import"] {
         let staged = json!({"method":"tools/call","params":{"name":name,"arguments":{"staged_upload":Uuid::new_v4()}}});
@@ -195,4 +209,118 @@ fn local_icon_header_accepts_png_jpeg_webp_and_refuses_other_content() {
     for header in [b"RIFF1234WAVE", b"<svg>payload", b"GIF89asample"] {
         assert!(!icon_header(header));
     }
+}
+
+fn report_args(text: &str) -> Value {
+    json!({
+        "project_id":"project", "task_id":"ticket", "name":"result.txt",
+        "description":"Independent check of build 135", "mode":"managed",
+        "source":{"kind":"report_text","text":text},
+        "expected_sha256":Digest::hash(text.as_bytes()),
+    })
+}
+
+#[test]
+fn report_requires_one_bounded_literal_and_never_takes_authority_fields() {
+    let at_limit = "é".repeat(32768);
+    let args = report_args(&at_limit);
+    let parse =
+        |value: &Value| LocalInput::new(Asset::Attachment, value.as_object().unwrap().clone());
+    let parsed = parse(&args).ok().unwrap();
+    assert!(matches!(parsed.selection, AssetSource::Report(text) if text == at_limit));
+    assert_eq!(parsed.args["description"], args["description"]);
+    assert!(parsed.args.get("source").is_none());
+    for missing in ["name", "expected_sha256", "task_id", "project_id"] {
+        let mut bad = args.clone();
+        bad.as_object_mut().unwrap().remove(missing);
+        assert!(parse(&bad).is_err(), "{missing}");
+    }
+    for extra in [
+        json!({"mode":"external_reference"}),
+        json!({"expected_sha256":null}),
+        json!({"expected_sha256":"bogus"}),
+        json!({"name":"../outside.txt"}),
+        json!({"author":"checker"}),
+        json!({"staged_upload":"other"}),
+        json!({"path":"some-file"}),
+        json!({"source":{"kind":"report_text","text":"ok","path":"file"}}),
+        json!({"source":{"kind":"report_text","text":12}}),
+        json!({"source":{"kind":"report_text","text":"","root_id":"other"}}),
+    ] {
+        let mut bad = args.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert!(parse(&bad).is_err(), "{extra}");
+    }
+    for bad in [
+        report_args(""),
+        report_args("a\0b"),
+        report_args(&(at_limit + "x")),
+    ] {
+        assert!(parse(&bad).is_err());
+    }
+    assert!(LocalInput::new(Asset::Icon, args.as_object().unwrap().clone()).is_err());
+}
+
+#[tokio::test]
+async fn report_needs_live_granted_workspace_and_correct_bytes_before_reservation() {
+    let source: Arc<dyn SourceCapture> = Arc::new(WorkspaceFile);
+    let (session, requests) = fake_server(Vec::new()).await;
+    let mut mcp = Mcp::new(session);
+    for (workspace, allowed, current, code) in [
+        (false, true, true, "FILE_ACCESS_REQUIRED"),
+        (true, false, true, "FORBIDDEN"),
+        (true, true, false, "FILE_ACCESS_REQUIRED"),
+        (true, true, true, "SOURCE_CHANGED"),
+    ] {
+        check_report_refusal(
+            &mut mcp,
+            workspace.then_some(&source),
+            allowed,
+            current,
+            code,
+        )
+        .await;
+    }
+    assert!(requests.await.unwrap().is_empty());
+}
+
+async fn check_report_refusal(
+    mcp: &mut Mcp,
+    source: Option<&Arc<dyn SourceCapture>>,
+    allowed: bool,
+    current: bool,
+    code: &str,
+) {
+    let mut args = report_args("original\n");
+    args["source"]["text"] = json!("original");
+    let request = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{
+            "name":"attachment_add","arguments":args}});
+    let mut binding = worker_binding();
+    if !allowed {
+        binding.capabilities.clear();
+    }
+    let mut verify = async |_| {
+        current
+            .then_some(None)
+            .ok_or_else(|| io::Error::other("revoked"))
+    };
+    let mut live = LiveBinding::new(source, &mut verify);
+    let reply = Asset::local_call(&request)
+        .unwrap()
+        .exchange(
+            mcp,
+            &binding,
+            &mut live,
+            request,
+            (Instant::now() + Duration::from_secs(5), async |_| {
+                panic!("unexpected dispatch")
+            }),
+        )
+        .await;
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(data["error"]["code"], code);
+    assert!(data.get("command_id").is_none());
+    assert!(!reply.to_string().contains("original"));
 }

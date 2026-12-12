@@ -167,32 +167,18 @@ impl Snapshot<'_> {
     }
 }
 fn member_scopes(member: &Value, proof: Option<&VerifiedFiles>) -> Result<Scopes> {
-    let supplied_files = member
+    let empty = json!([]);
+    let files = member
         .get("file_scopes")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    let supplied_files = supplied_files
+        .unwrap_or(&empty)
         .as_array()
         .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-    if !supplied_files.is_empty() && proof.is_none() {
-        return Err(Fault::code("FILE_ACCESS_REQUIRED"));
-    }
-    if proof.is_some_and(|proof| proof.files().len() != supplied_files.len()) {
-        return Err(Fault::Rule(
-            "FILE_ACCESS_REQUIRED",
-            json!({
-                "reason": "file_scope_proof_invalid",
-                "next_step": "Request a fresh proof matching the requested batch file scopes."
-            }),
-        ));
-    }
-    let lanes: Vec<Lane> = serde_json::from_value(
-        member
-            .get("lane_scopes")
-            .cloned()
-            .unwrap_or_else(|| json!([])),
-    )
-    .map_err(|_| Fault::code("INVALID_INPUT"))?;
+    check_file_proof(proof, files.is_empty(), "requested", |proof| {
+        proof.files().len() == files.len()
+    })?;
+    let lanes: Vec<Lane> =
+        serde_json::from_value(member.get("lane_scopes").unwrap_or(&empty).clone())
+            .map_err(|_| Fault::code("INVALID_INPUT"))?;
     let scopes = Scopes {
         files: proof.map_or_else(Vec::new, |proof| proof.files().to_vec()),
         lanes,

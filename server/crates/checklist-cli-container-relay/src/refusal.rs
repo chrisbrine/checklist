@@ -80,7 +80,9 @@ const EXTRA_HOLDER_BACKOFF_MS: [u64; 3] = [15, 35, 75];
 
 /// Retry a channel descriptor-holder check only on `Refusal::ExtraHolder`, bounded by
 /// both retry count and an outer 400 ms wall-clock deadline.
-pub fn retry_transient_holder(mut check: impl FnMut() -> Result<(), Refusal>) -> Result<(), Refusal> {
+pub fn retry_transient_holder(
+    mut check: impl FnMut() -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
     let mut result = check();
     for delay in EXTRA_HOLDER_BACKOFF_MS {
@@ -104,7 +106,7 @@ mod tests {
         let result = retry_transient_holder(|| {
             let n = calls.get() + 1;
             calls.set(n);
-            if n <= 2 { Err(Refusal::ExtraHolder) } else { Ok(()) }
+            (n > 2).then_some(()).ok_or(Refusal::ExtraHolder)
         });
         assert_eq!(result, Ok(()));
         assert_eq!(calls.get(), 3);

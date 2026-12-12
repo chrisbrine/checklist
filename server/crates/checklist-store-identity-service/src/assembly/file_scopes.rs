@@ -112,7 +112,7 @@ pub async fn verify_if_present(
         .fetch_optional(&mut *db)
         .await?;
     let Some(binding) = binding else {
-        return Ok(batch::classify_missing_binding(db, subject, request.project).await?);
+        return batch::classify_missing_binding(db, subject, request.project).await;
     };
     Ok(
         match binding.authenticate(subject, request, proof, groups) {

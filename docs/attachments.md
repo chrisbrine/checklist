@@ -61,6 +61,16 @@ Release checks include both human/agent local image and file imports, changing/i
 
 A worker's managed-original range returns its file error from the reader. The service admits the availability observation separately and checks the same attachment revision, path, hash and worker registration before recording it. Multiple failures for that revision can produce one availability update. The pending observation lives in the current service process.
 
+### Temporary checker reports
+
+Check the native `attachment_add` description for `report_text`. The original
+checker can publish its own small UTF-8 report from private scratch using the
+exact text and SHA-256. No temporary directory grant is needed. An older
+broker can use a temporary transfer copy in a permitted project output area.
+Keep the original until the managed receipt and any required readback match.
+See the [worker procedure](../skills/checklist/references/reports.md) and
+[managed report contract](mcp-contract.md#managed-report-text).
+
 ### Missing managed attachment files
 
 Use `storage_missing_list` to check both originals and previews by project. It reports counts and exact paths without opening file contents. It marks unsafe or uncertain observations uncheckable. Keep the family, record ID, path and revision of any absent file that needs recovery. [Managed file commands](mcp-contract.md#missing-managed-files-and-settlement)
