@@ -314,4 +314,5 @@ fn streams_multi_chunk_appends_in_check_appended() {
     );
 }
 
+mod concurrency;
 mod scopes;

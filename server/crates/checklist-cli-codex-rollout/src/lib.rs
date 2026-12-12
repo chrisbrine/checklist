@@ -21,7 +21,7 @@ const HEADER: u64 = 1024 * 1024;
 const CHUNK: u64 = 512 * 1024;
 const MAX_SCAN: u64 = 128 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
-const RECHECK_TRIES: usize = 3;
+const RECHECK_TRIES: usize = 8;
 const TURN_MARKER: &[u8] = b"turn_context";
 const UNPROVEN: Refusal = Refusal::Unproven;
 const MISMATCH: Refusal = Refusal::WorkspaceMismatch;
@@ -171,7 +171,9 @@ fn candidate(
     let Some(named) = rollout_thread(&path) else {
         return Ok(None);
     };
-    let (file, metadata) = open_rollout(open, &path, &held)?;
+    let Some((file, metadata)) = open_candidate(open, &path, &held, named == thread)? else {
+        return Ok(None);
+    };
     let record = header(&file)?;
     if record.id != thread && named != thread {
         return Ok(None);
@@ -179,28 +181,40 @@ fn candidate(
     if record.id != thread || named != thread {
         return Err(UNPROVEN);
     }
-    Ok(Some(Candidate {
-        held,
-        path,
-        file,
-        metadata,
-        cwd: record.cwd,
-    }))
+    Ok(Some(Candidate { held, path, file, metadata, cwd: record.cwd }))
+}
+
+fn open_candidate(
+    open: &impl Fn(&str) -> std::io::Result<File>,
+    path: &str,
+    held: &Path,
+    is_target: bool,
+) -> Result<Option<(File, Metadata)>, Refusal> {
+    let (file, metadata) = match open_rollout(open, path, held) {
+        Ok(opened) => opened,
+        Err(true) if !is_target => return Ok(None),
+        Err(_) => return Err(UNPROVEN),
+    };
+    if !is_target && metadata.len() == 0 {
+        return Ok(None);
+    }
+    Ok(Some((file, metadata)))
 }
 
 fn open_rollout(
     open: &impl Fn(&str) -> std::io::Result<File>,
     path: &str,
     held: &Path,
-) -> Result<(File, Metadata), Refusal> {
+) -> Result<(File, Metadata), bool> {
     if !clean_absolute(path) {
-        return Err(UNPROVEN);
+        return Err(false);
     }
-    let file = open(path).map_err(|_| UNPROVEN)?;
-    let fresh = file.metadata().map_err(|_| UNPROVEN)?;
-    let open = fs::metadata(held).map_err(|_| UNPROVEN)?;
+    let not_found = |err: std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    let file = open(path).map_err(not_found)?;
+    let fresh = file.metadata().map_err(not_found)?;
+    let open = fs::metadata(held).map_err(not_found)?;
     if !fresh.is_file() || !open.is_file() || identity(&fresh) != identity(&open) {
-        return Err(UNPROVEN);
+        return Err(false);
     }
     Ok((file, fresh))
 }
@@ -210,7 +224,7 @@ impl Candidate {
         &self,
         open: &impl Fn(&str) -> std::io::Result<File>,
     ) -> Result<(File, Metadata), Refusal> {
-        let (file, now) = open_rollout(open, &self.path, &self.held)?;
+        let (file, now) = open_rollout(open, &self.path, &self.held).map_err(|_| UNPROVEN)?;
         let target = fs::read_link(&self.held).map_err(|_| UNPROVEN)?;
         if target != Path::new(&self.path) || identity(&now) != identity(&self.metadata) {
             return Err(UNPROVEN);

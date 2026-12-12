@@ -74,3 +74,61 @@ impl From<std::io::Error> for Refusal {
         Self::Unavailable
     }
 }
+
+/// Bounded rechecks for a transient `O_CLOEXEC` holder between `fork` and `execve`.
+const EXTRA_HOLDER_BACKOFF_MS: [u64; 3] = [15, 35, 75];
+
+/// Retry a channel descriptor-holder check only on `Refusal::ExtraHolder`, bounded by
+/// both retry count and an outer 400 ms wall-clock deadline.
+pub fn retry_transient_holder(mut check: impl FnMut() -> Result<(), Refusal>) -> Result<(), Refusal> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    let mut result = check();
+    for delay in EXTRA_HOLDER_BACKOFF_MS {
+        if !matches!(result, Err(Refusal::ExtraHolder)) || std::time::Instant::now() >= deadline {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        result = check();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EXTRA_HOLDER_BACKOFF_MS, Refusal, retry_transient_holder};
+    use std::cell::Cell;
+
+    #[test]
+    fn transient_extra_holder_retries_and_succeeds() {
+        let calls = Cell::new(0usize);
+        let result = retry_transient_holder(|| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            if n <= 2 { Err(Refusal::ExtraHolder) } else { Ok(()) }
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn persistent_extra_holder_still_refuses_after_bounded_retries() {
+        let calls = Cell::new(0usize);
+        let result = retry_transient_holder(|| {
+            calls.set(calls.get() + 1);
+            Err(Refusal::ExtraHolder)
+        });
+        assert_eq!(result, Err(Refusal::ExtraHolder));
+        assert_eq!(calls.get(), 1 + EXTRA_HOLDER_BACKOFF_MS.len());
+    }
+
+    #[test]
+    fn non_holder_refusal_does_not_retry() {
+        let calls = Cell::new(0usize);
+        let result = retry_transient_holder(|| {
+            calls.set(calls.get() + 1);
+            Err(Refusal::UnknownProcess)
+        });
+        assert_eq!(result, Err(Refusal::UnknownProcess));
+        assert_eq!(calls.get(), 1);
+    }
+}

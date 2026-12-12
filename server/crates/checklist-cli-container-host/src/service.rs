@@ -18,7 +18,7 @@ use crate::{
 };
 use crate::shim::{answer, answer_with_pin};
 use checklist_cli_container_relay::{
-    Gate, Permit, accept_loop, read_only_socket_path, spawn_accept,
+    Gate, Permit, accept_loop, read_only_socket_path, retry_transient_holder, spawn_accept,
 };
 use std::{
     io,
@@ -81,10 +81,12 @@ impl Channel {
             parent: self.parent,
         };
         let host = std::process::id().cast_signed();
-        let mut scope = members(&self.proc, Path::new(CGROUPS), &self.container)?;
-        scope.push(host);
         let net = self.net.as_fd();
-        peer::verify_ends(&self.ends, &admission, (&self.proc, &scope), host, net)
+        retry_transient_holder(|| {
+            let mut scope = members(&self.proc, Path::new(CGROUPS), &self.container)?;
+            scope.push(host);
+            peer::verify_ends(&self.ends, &admission, (&self.proc, &scope), host, net)
+        })
     }
 }
 

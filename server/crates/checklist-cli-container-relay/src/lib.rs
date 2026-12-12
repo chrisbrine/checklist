@@ -29,7 +29,7 @@ mod t3;
 pub use catalog::{Catalogs, write_private};
 pub use consumer::{MachineSource, spawn};
 pub use gate::{Gate, Permit};
-pub use refusal::Refusal;
+pub use refusal::{Refusal, retry_transient_holder};
 pub use registry::{Provider, Registration, Registry, Serving};
 pub use session_cache::{ConversationTarget, SessionCache, SessionKey};
 pub use session_reuse::{
