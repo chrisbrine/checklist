@@ -2,7 +2,7 @@ const encoder = new TextEncoder();
 const textLimit = 4000;
 const pathSafe = /^[A-Za-z0-9_~!$&'()+,;=:@.-]$/;
 
-const pageLimit = "25";
+const pageLimit = "50";
 
 /** Canonical browser project selector: `p1_` and the lowercase hex of the UTF-8 ID. */
 export function projectSelector(id) {
@@ -224,4 +224,97 @@ export function cacheable(path) {
   if (["/v1/web/session", "/v1/events", "/v1/projects", "/v1/workspace/bootstrap"].includes(url.pathname)) return false;
   if (/^\/v1\/projects\/[^/]+\/requests\//.test(url.pathname)) return false;
   return !url.searchParams.has("message_id") && describe(path) !== null;
+}
+
+const validSurfaces = new Set(["all", "inbox", "agents", "project"]);
+const validTabs = new Set(["tickets", "epics", "info"]);
+const validGroups = new Set(["status", "epic", "none"]);
+const validOrders = new Set(["manual", "priority", "updated_desc"]);
+const validStatuses = new Set(["all", "active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"]);
+const validInboxStatuses = new Set(["open", "snoozed", "answered", "all"]);
+
+export function defaultFilters() {
+  return {text: "", assignee: "", status: "all", tag: "", epic: "", triage: "", group: "status", order: "manual", archived: false};
+}
+
+export function isUnfilteredTickets(filters) {
+  const active = [filters.text, filters.assignee, filters.tag, filters.epic, filters.triage, filters.archived];
+  return (!filters.status || filters.status === "all") && active.every(value => !value);
+}
+
+function allow(set, value, fallback) {
+  return set.has(value) ? value : fallback;
+}
+
+function setNonDefault(target, entries) {
+  for (const [key, value, fallback] of entries) {
+    if (value && value !== fallback) target[key] = value;
+  }
+}
+
+/** Extract only non-sensitive UI navigation coordinates (never credentials, page data, cursors or search text). */
+export function extractNav(state) {
+  const nav = {surface: state.surface};
+  if (state.surface === "project" && state.project) {
+    nav.project = state.project;
+    setNonDefault(nav, [["tab", state.tab, "tickets"]]);
+  }
+  if (state.surface === "all" || state.surface === "project") {
+    const status = allow(validStatuses, state.filters.status, "all");
+    setNonDefault(nav, [["group", state.filters.group, "status"], ["order", state.filters.order, "manual"], ["status", status, "all"]]);
+    if (state.filters.archived) nav.archived = true;
+  }
+  if (state.surface === "inbox") {
+    setNonDefault(nav, [["inbox_status", state.inbox.status, "open"], ["inbox_project", state.inbox.project, ""]]);
+  }
+  return nav;
+}
+
+export function navToHash(nav) {
+  const params = new URLSearchParams();
+  const pairs = nav.surface === "project" && nav.project
+    ? [["project", nav.project], ["tab", nav.tab]]
+    : [["surface", nav.surface !== "all" ? nav.surface : null]];
+  pairs.push(["group", nav.group], ["order", nav.order], ["status", nav.status],
+    ["archived", nav.archived ? "1" : null], ["inbox_status", nav.inbox_status], ["inbox_project", nav.inbox_project]);
+  for (const [key, value] of pairs) if (value) params.set(key, value);
+  const text = params.toString();
+  return text ? `#${text}` : "";
+}
+
+export function parseNavHash(hash) {
+  const raw = typeof hash === "string" ? hash.replace(/^#/, "") : "";
+  if (!raw) return null;
+  const params = new URLSearchParams(raw);
+  const pick = (key, fallback) => params.get(key) ?? fallback;
+  const project = params.get("project") || null;
+  return {
+    surface: project ? "project" : pick("surface", "all"),
+    project,
+    tab: pick("tab", "tickets"),
+    group: pick("group", "status"),
+    order: pick("order", "manual"),
+    status: pick("status", "all"),
+    archived: params.get("archived") === "1",
+    inbox_status: pick("inbox_status", "open"),
+    inbox_project: pick("inbox_project", ""),
+  };
+}
+
+export function applySavedNav(state, saved, projects) {
+  if (!saved || typeof saved !== "object") return false;
+  const granted = id => typeof id === "string" && projects.some(project => project.id === id);
+  const project = saved.surface === "project" && granted(saved.project) ? saved.project : null;
+  state.surface = saved.surface === "project" ? (project ? "project" : "all") : allow(validSurfaces, saved.surface, "all");
+  state.project = project;
+  state.tab = project ? allow(validTabs, saved.tab, "tickets") : "tickets";
+  state.filters = {
+    ...defaultFilters(),
+    group: allow(validGroups, saved.group, "status"),
+    order: allow(validOrders, saved.order, "manual"),
+    status: allow(validStatuses, saved.status, "all"),
+    archived: saved.archived === true,
+  };
+  state.inbox = {status: allow(validInboxStatuses, saved.inbox_status, "open"), project: granted(saved.inbox_project) ? saved.inbox_project : "", text: ""};
+  return true;
 }

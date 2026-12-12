@@ -5,20 +5,23 @@ import {deadlineMilliseconds} from "./loader.js";
 import {loadWebCore} from "./read.js";
 
 let workspace;
+let app;
 
-/** Explicit authorization refusal: clear all protected page memory and stop reconnecting. */
+/** Explicit authorization refusal: clear saved navigation, protected page memory and stop reconnecting. */
 function clearAccess() {
+  app?.forgetNav();
   workspace.revoke("Checklist access is required. Use Refresh after signing in.");
   announce("Checklist access ended.");
 }
 
-function wire(app) {
+function wire(current) {
   ui.refresh.disabled = false;
   ui.refresh.addEventListener("click", () => void workspace.bootstrap(true));
-  ui.back.addEventListener("click", () => app.detail.close());
+  ui.back.addEventListener("click", () => current.detail.close());
   ui.navToggle.addEventListener("click", () => setNav(ui.shell.dataset.nav !== "open"));
-  ui.next.addEventListener("click", () => app.page(1));
-  ui.previous.addEventListener("click", () => app.page(-1));
+  ui.loadMore.addEventListener("click", () => current.loadMore(true));
+  current.main.observeScroll();
+  window.addEventListener("hashchange", () => current.syncFromHash());
   window.addEventListener("pagehide", () => workspace.revoke("Checklist closed this page's data. Reload to continue."));
   window.addEventListener("pageshow", event => { if (event.persisted) void workspace.bootstrap(false); });
   document.addEventListener("visibilitychange", () => {
@@ -29,7 +32,7 @@ function wire(app) {
 try {
   setStatus("Loading Checklist…");
   const core = await loadWebCore(deadlineMilliseconds);
-  const app = new App(core, clearAccess);
+  app = new App(core, clearAccess);
   workspace = new Workspace(app);
   wire(app);
   void workspace.bootstrap(false);

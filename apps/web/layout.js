@@ -1,4 +1,7 @@
 import {el} from "./dom.js";
+import {navToHash, parseNavHash} from "./routes.js";
+
+const navStorageKey = "checklist.nav.v1";
 
 const byId = id => document.getElementById(id);
 
@@ -13,8 +16,9 @@ export const ui = {
   toolbar: byId("toolbar"),
   list: byId("list"),
   status: byId("status"),
-  previous: byId("previous"),
-  next: byId("next"),
+  pager: byId("pager"),
+  pagerStatus: byId("pager-status"),
+  loadMore: byId("load-more"),
   detailHeading: byId("detail-heading"),
   detailBody: byId("detail-body"),
   back: byId("back"),
@@ -110,7 +114,79 @@ export function renderTabs(state, go) {
   })));
 }
 
-export function setPager(previous, next) {
-  ui.previous.hidden = !previous;
-  ui.next.hidden = !next;
+function pagerSummary(state) {
+  if (state.error) return state.error;
+  if (state.loading) return state.total ? `Loading more (${state.loaded ?? 0} of ${state.total} loaded)…` : "Loading more…";
+  if (state.hasMore) return state.total ? `Showing ${state.loaded ?? 0} of ${state.total}` : "";
+  return "";
+}
+
+export function setPager(state = {}) {
+  const showButton = Boolean(state.error) || (Boolean(state.hasMore) && !state.loading);
+  ui.pagerStatus.textContent = pagerSummary(state);
+  ui.loadMore.textContent = state.error ? "Retry loading more" : "Load more";
+  ui.loadMore.disabled = false;
+  ui.loadMore.hidden = !showButton;
+}
+
+export function readStoredNav() {
+  const fromHash = parseNavHash(globalThis.window?.location?.hash ?? "");
+  if (fromHash) return fromHash;
+  try {
+    const raw = globalThis.window?.localStorage?.getItem(navStorageKey);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredNav(nav) {
+  try { globalThis.window?.localStorage?.setItem(navStorageKey, JSON.stringify(nav)); } catch {}
+  try {
+    const loc = globalThis.window?.location;
+    const hash = navToHash(nav);
+    if (loc && typeof globalThis.window?.history?.replaceState === "function" && loc.hash !== hash) {
+      globalThis.window.history.replaceState(null, "", `${loc.pathname ?? "/"}${loc.search ?? ""}${hash}`);
+    }
+  } catch {}
+}
+
+export function clearStoredNav() {
+  try { globalThis.window?.localStorage?.removeItem(navStorageKey); } catch {}
+  try {
+    const loc = globalThis.window?.location;
+    if (loc?.hash && typeof globalThis.window?.history?.replaceState === "function") {
+      globalThis.window.history.replaceState(null, "", `${loc.pathname ?? "/"}${loc.search ?? ""}`);
+    }
+  } catch {}
+}
+
+function scrollRoot() {
+  return wide.matches ? document.getElementById("main") : null;
+}
+
+export function pagerNearBottom(marginPx) {
+  if (typeof ui.pager?.getBoundingClientRect !== "function") return false;
+  const rect = ui.pager.getBoundingClientRect();
+  if (!rect.width && !rect.height && !rect.top) return false;
+  const limit = scrollRoot()?.getBoundingClientRect?.()?.bottom ?? (window.innerHeight || 0);
+  return limit > 0 && rect.top <= limit + marginPx;
+}
+
+/** Attach IntersectionObserver and scroll listeners on the active list container for live pagination. */
+export function observePager(marginPx, onIntersect, onScroll) {
+  if (typeof window === "undefined") return;
+  window.addEventListener?.("scroll", onScroll, {passive: true});
+  document.getElementById?.("main")?.addEventListener?.("scroll", onScroll, {passive: true});
+  if (typeof IntersectionObserver !== "function" || !ui.pager) return;
+  let observer = null;
+  const attach = () => {
+    observer?.disconnect();
+    observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) onIntersect();
+    }, {root: scrollRoot(), rootMargin: `0px 0px ${marginPx}px 0px`});
+    observer.observe(ui.pager);
+  };
+  attach();
+  wide.addEventListener?.("change", attach);
 }

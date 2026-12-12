@@ -128,15 +128,24 @@ test("exact revisions stay decimal strings and ticket text stays plain text", {s
   assert.equal(first.title, "<b>Title</b>");
 });
 
-test("arranges decoded units into status sections with one inline Triage per section", {skip}, () => {
-  const decoded = JSON.parse(core.decodeRichTickets(wrap(tickets(project)), JSON.stringify(local)));
-  const {sections, empty} = arrange(decoded.tickets_page, "status");
-  assert.deepEqual(sections.map(section => section.key), ["active", "queued"]);
-  assert.equal(sections[1].entries[0].triage.orchestrator.label, "Codex");
-  assert.deepEqual(sections[1].entries[0].members.map(member => member.id), ["ticket"]);
-  assert.deepEqual(sections[0].entries.map(entry => entry.ticket.id), ["loose"]);
-  assert.deepEqual(empty, []);
-  const occurrences = sections.flatMap(section => section.entries.flatMap(entry => entry.members ?? [entry.ticket]));
+test("arranges decoded units into top-level Triages with per-status members and ordinary status sections", {skip}, () => {
+  const mixed = {...ticket, id: "t2", key: "CL-3", status_category: "active", status_name: "Active"};
+  const pageData = tickets(project);
+  pageData.tickets_page.units.splice(2, 0, {kind: "ticket", ticket: mixed});
+  const decoded = JSON.parse(core.decodeRichTickets(wrap(pageData), JSON.stringify(local)));
+  const {triages, sections} = arrange(decoded.tickets_page, "status");
+  assert.equal(triages.length, 1, "mixed-status Triage appears once at top");
+  assert.equal(triages[0].triage.orchestrator.label, "Codex");
+  assert.deepEqual(triages[0].statusGroups.map(g => [g.category, g.tickets.map(t => t.id)]), [
+    ["active", ["t2"]],
+    ["queued", ["ticket"]],
+  ]);
+  assert.deepEqual(sections.map(section => section.key), ["active"]);
+  assert.deepEqual(sections[0].entries.map(item => item.id), ["loose"]);
+  const occurrences = [
+    ...triages.flatMap(entry => entry.members),
+    ...sections.flatMap(section => section.entries),
+  ];
   assert.equal(new Set(occurrences.map(item => item.id)).size, occurrences.length, "each ticket appears once");
 });
 
@@ -227,11 +236,13 @@ function listContext(expanded, group = "status") {
 
 test("All Tickets keeps equal Triage, Epic and ticket IDs from two projects apart", {skip}, () => {
   const decoded = twoProjects();
-  const queued = arrange(decoded.tickets_page, "status").sections[0];
-  assert.equal(queued.entries.length, 2, "one Triage header per project");
-  const [one, two] = queued.entries;
+  const arranged = arrange(decoded.tickets_page, "status");
+  assert.equal(arranged.triages.length, 2, "one Triage header per project");
+  const [one, two] = arranged.triages;
   assert.deepEqual([one.triage.project_id, two.triage.project_id], [project, "second"]);
-  const toggles = ticketSections(decoded, listContext(new Set())).flatMap(node => node.querySelectorAll("button"));
+  const toggles = ticketSections(decoded, listContext(new Set()))
+    .flatMap(node => node.querySelectorAll("button"))
+    .filter(node => node.dataset.key?.startsWith("triage:"));
   const keys = toggles.map(node => node.dataset.key);
   assert.equal(new Set(keys).size, 2);
   const expanded = new Set([keys[1]]);
@@ -243,7 +254,15 @@ test("All Tickets keeps equal Triage, Epic and ticket IDs from two projects apar
   assert.doesNotMatch(blocks[1].textContent, /Epic project|Lead project/);
   const rows = blocks[1].querySelectorAll("button").filter(node => node.dataset.key?.startsWith("ticket:"));
   assert.deepEqual(rows.map(node => node.dataset.key), ['ticket:["second","ticket"]']);
-  const epics = arrange(decoded.tickets_page, "epic").sections;
+  const withLoose = {
+    ...decoded.tickets_page,
+    units: [
+      ...decoded.tickets_page.units,
+      {kind: "ticket", ticket: {...loose, project_id: project, epic_id: "epic"}},
+      {kind: "ticket", ticket: {...loose, project_id: "second", epic_id: "epic"}},
+    ],
+  };
+  const epics = arrange(withLoose, "epic").sections;
   assert.deepEqual(epics.map(section => section.label), ["Epic project", "Epic second"]);
   const toolbar = ticketToolbar({}, decoded.tickets_page.facets, () => {}, id => `Name ${id}`);
   const options = name => toolbar.querySelectorAll("SELECT").find(node => node.getAttribute("name") === name)

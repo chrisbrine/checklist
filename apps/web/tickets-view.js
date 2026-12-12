@@ -13,6 +13,11 @@ export function displayCategory(ticket) {
   return ticket.readiness === "draft" && category === "queued" ? "draft" : category;
 }
 
+function categoryOrder(category) {
+  const order = rank.indexOf(category);
+  return order < 0 ? 99 : order;
+}
+
 /** The facet with this project and ID; IDs alone repeat across projects in All Tickets. */
 export function facetOf(items, projectId, id) {
   return id ? items.find(item => item.project_id === projectId && item.id === id) ?? null : null;
@@ -26,48 +31,93 @@ function sectionOf(ticket, group, facets) {
   }
   if (group === "none") return {key: "all", label: "Tickets", order: 0};
   const category = displayCategory(ticket);
-  const order = rank.indexOf(category);
-  return {key: category, label: categoryLabels[category] ?? category, order: order < 0 ? 99 : order};
+  return {key: category, label: categoryLabels[category] ?? category, order: categoryOrder(category)};
 }
 
-function triageEntry(section, ticket, triages, facets) {
+function groupByStatus(tickets) {
+  const groups = new Map();
+  for (const ticket of tickets) {
+    const category = displayCategory(ticket);
+    let group = groups.get(category);
+    if (!group) {
+      group = {category, label: categoryLabels[category] ?? category, order: categoryOrder(category), tickets: []};
+      groups.set(category, group);
+    }
+    group.tickets.push(ticket);
+  }
+  return [...groups.values()].sort((a, b) => a.order - b.order);
+}
+
+function ensureTriage(triages, ticket, facets) {
   const key = scopedKey(ticket.project_id, ticket.triage_id);
-  let entry = section.groups.get(key);
+  let entry = triages.get(key);
   if (!entry) {
     const name = facetOf(facets.triages, ticket.project_id, ticket.triage_id)?.name ?? "Triage";
-    const triage = triages.get(key) ?? {id: ticket.triage_id, project_id: ticket.project_id, name, partial: true};
-    entry = {triage, members: []};
-    section.groups.set(key, entry);
-    section.entries.push(entry);
+    entry = {triage: {id: ticket.triage_id, project_id: ticket.project_id, name, partial: true}, members: [], seen: new Set()};
+    triages.set(key, entry);
   }
   return entry;
 }
 
+function indexTriages(units) {
+  const triages = new Map();
+  for (const unit of units) {
+    if (unit.kind !== "triage") continue;
+    const key = scopedKey(unit.triage.project_id, unit.triage.id);
+    if (!triages.has(key)) triages.set(key, {triage: unit.triage, members: [], seen: new Set()});
+    else triages.get(key).triage = unit.triage;
+  }
+  return triages;
+}
+
+function appendExtraMembers(triages, extraMembers, seenTickets) {
+  if (!extraMembers) return;
+  for (const [key, entry] of triages) {
+    for (const ticket of extraMembers.get(key)?.rows ?? []) {
+      const idKey = scopedKey(ticket.project_id, ticket.id);
+      if (entry.seen.has(idKey)) continue;
+      entry.seen.add(idKey);
+      seenTickets.add(idKey);
+      entry.members.push(ticket);
+    }
+  }
+}
+
 /**
- * Arrange page units into sections; Triage members group inline within their own section. Triages are
- * keyed by (project, ID), so equal IDs from two projects never share a header.
+ * Arrange accumulated units into unified top-level Triages (each shown once, matching the Mac app)
+ * followed by ordinary ungrouped tickets in their status/Epic/flat sections.
  */
-export function arrange(window, group) {
-  const triages = new Map(window.units.filter(unit => unit.kind === "triage")
-    .map(unit => [scopedKey(unit.triage.project_id, unit.triage.id), unit.triage]));
+export function arrange(window, group, extraMembers = null) {
+  const triages = indexTriages(window.units);
   const sections = new Map();
+  const seenTickets = new Set();
   for (const unit of window.units) {
     if (unit.kind !== "ticket") continue;
     const {ticket} = unit;
+    const idKey = scopedKey(ticket.project_id, ticket.id);
+    if (seenTickets.has(idKey)) continue;
+    seenTickets.add(idKey);
+    if (ticket.triage_id) {
+      const entry = ensureTriage(triages, ticket, window.facets);
+      entry.seen.add(idKey);
+      entry.members.push(ticket);
+      continue;
+    }
     const meta = sectionOf(ticket, group, window.facets);
-    const section = sections.get(meta.key) ?? {...meta, entries: [], groups: new Map()};
+    const section = sections.get(meta.key) ?? {...meta, entries: []};
     sections.set(meta.key, section);
-    if (ticket.triage_id) triageEntry(section, ticket, triages, window.facets).members.push(ticket);
-    else section.entries.push({ticket});
+    section.entries.push(ticket);
   }
-  const grouped = new Set([...sections.values()].flatMap(section => [...section.groups.keys()]));
-  const empty = [...triages].filter(([key]) => !grouped.has(key)).map(([, triage]) => triage);
-  return {sections: [...sections.values()].sort((a, b) => a.order - b.order), empty};
+  appendExtraMembers(triages, extraMembers, seenTickets);
+  return {
+    triages: [...triages.values()].map(({triage, members}) => ({triage, members, statusGroups: groupByStatus(members)})),
+    sections: [...sections.values()].sort((a, b) => a.order - b.order),
+    loadedTickets: seenTickets.size,
+  };
 }
 
-function sectionCount(window, section, group) {
-  if (group !== "status") return String(section.entries.reduce((n, entry) => n + (entry.members?.length ?? 1), 0));
-  return window.counts.categories.find(item => (aliases[item.category] ?? item.category) === section.key)?.count ?? "0";
+export function triageDisclosureKey(triage) {
+  return `triage:${scopedKey(triage.project_id, triage.id)}`;
 }
 
 function ticketKey(ticket) {
@@ -104,45 +154,118 @@ function orchestratorBadge(triage) {
   return badge(`Orchestrator: ${actual.label} · ${actual.provider}${state}`, "orchestrator");
 }
 
-function triageState(triage) {
-  if (triage.partial) return "";
-  if (triage.status_state === "uniform") return triage.status_name;
-  return triage.status_state === "mixed" ? "Mixed statuses" : "Empty";
+function triageCountLabel(triage, shown, filtered) {
+  if (triage.partial) return `${shown} loaded`;
+  const total = Number(triage.member_count ?? shown);
+  if (total === shown) return total === 1 ? "1 ticket" : `${total} tickets`;
+  return filtered ? `${shown} of ${total}` : `${shown} of ${total} loaded`;
 }
 
-function triageBlock(entry, sectionKey, ctx) {
-  const {triage, members} = entry;
-  const key = `triage:${scopedKey(triage.project_id, triage.id)}:${sectionKey}`;
+function triageStatusBadges(triage, statusGroups) {
+  if (statusGroups.length) return statusGroups.map(group => badge(`${group.label} ${group.tickets.length}`, group.category));
+  if (!triage.partial && triage.status_state === "uniform" && triage.status_name) return [badge(triage.status_name, "neutral")];
+  if (!triage.partial && triage.status_state === "mixed") return [badge("Mixed statuses", "neutral")];
+  return [];
+}
+
+function triageListNode(statusGroups, loadState, total, ctx, label) {
+  if (statusGroups.length) {
+    return el("div", {className: "triage-members"}, ...statusGroups.flatMap(group => [
+      el("h4", {className: "triage-status-head", text: `${group.label} · ${group.tickets.length}`}),
+      el("ul", {className: "rows members", attrs: {"aria-label": `${group.label} members of ${label}`}},
+        ...group.tickets.map(ticket => ticketRow(ticket, ctx))),
+    ]));
+  }
+  if (loadState?.status === "loading") return note("Loading member tickets…", "hint");
+  if (loadState?.error) return null;
+  return note(total === 0 ? "No current tickets." : "Member tickets not loaded yet.", "hint");
+}
+
+function triageLoadControl(triage, membersCount, total, loadState, ctx) {
+  if (loadState?.status === "loading") return membersCount ? [note("Loading remaining member tickets…", "hint")] : [];
+  if (loadState?.error) {
+    const retry = ctx.onLoadTriage ? button("Retry loading Triage tickets", () => ctx.onLoadTriage(triage), {className: "link"}) : null;
+    return [note(loadState.error, "warning"), retry].filter(Boolean);
+  }
+  if (!triage.partial && membersCount < total && ctx.onLoadTriage) {
+    return [button(`Load all ${total} tickets in this Triage`, () => ctx.onLoadTriage(triage), {className: "link"})];
+  }
+  return [];
+}
+
+function triageMembersBody(entry, loadState, ctx, label) {
+  const {triage, members, statusGroups} = entry;
+  const total = triage.partial ? members.length : Number(triage.member_count ?? members.length);
+  return [
+    triage.purpose ? note(triage.purpose) : null,
+    triageListNode(statusGroups, loadState, total, ctx, label),
+    ...triageLoadControl(triage, members.length, total, loadState, ctx),
+    ctx.onTriage ? button("Show only this Triage", () => ctx.onTriage(triage), {className: "link"}) : null,
+  ].filter(Boolean);
+}
+
+function triageBlock(entry, ctx) {
+  const {triage, members, statusGroups} = entry;
+  const scoped = scopedKey(triage.project_id, triage.id);
+  const key = triageDisclosureKey(triage);
   const project = ctx.showProject ? ctx.projectName(triage.project_id) : null;
   const label = [triage.key, triage.name, project].filter(Boolean).join(" · ");
-  const counts = triage.partial ? `${members.length} here` : `${members.length} here of ${triage.member_count}`;
+  const loadState = ctx.triageLoads?.get(scoped) ?? null;
   return el("li", {className: "triage"}, disclosure({
-    label: `Triage ${label}`, key, expanded: ctx.expanded.has(key), onToggle: ctx.onToggle,
-    extra: el("span", {className: "triage-meta"}, badge(counts, "neutral"), triageState(triage) && badge(triageState(triage), "neutral"), orchestratorBadge(triage)),
-    content: () => [
-      triage.purpose ? note(triage.purpose) : null,
-      el("ul", {className: "rows members", attrs: {"aria-label": `Members of ${label}`}}, ...members.map(ticket => ticketRow(ticket, ctx))),
-      ctx.onTriage ? button("Show only this Triage", () => ctx.onTriage(triage), {className: "link"}) : null,
-    ],
+    label, key, expanded: ctx.expanded.has(key), onToggle: (id, open) => ctx.onToggle(id, open, triage),
+    extra: el("span", {className: "triage-meta"},
+      badge(triageCountLabel(triage, members.length, !ctx.onLoadTriage), "neutral"),
+      ...triageStatusBadges(triage, statusGroups),
+      orchestratorBadge(triage)),
+    content: () => triageMembersBody(entry, loadState, ctx, label),
   }));
 }
 
-/** Render a rich ticket page as status sections with inline Triage disclosures. */
+function summaryBar(window, loadedTickets, ctx) {
+  const matched = window.counts.matched;
+  const scoped = window.counts.scoped;
+  const base = matched === scoped ? `${matched} tickets` : `${matched} of ${scoped} tickets match`;
+  const progress = window.has_more ? ` · ${loadedTickets} loaded` : "";
+  const categories = [...(window.counts.categories ?? [])]
+    .map(item => ({category: aliases[item.category] ?? item.category, count: item.count}))
+    .sort((a, b) => categoryOrder(a.category) - categoryOrder(b.category));
+  const chips = categories.map(({category, count}) => {
+    const active = ctx.statusFilter === category;
+    const label = `${categoryLabels[category] ?? category} ${count}`;
+    if (!ctx.onCategory) return badge(label, category);
+    return el("button", {
+      className: "badge chip",
+      text: label,
+      attrs: {type: "button", "aria-pressed": active ? "true" : "false"},
+      data: {tone: category, key: `chip:${category}`},
+      on: {click: () => ctx.onCategory(active ? "all" : category)},
+    });
+  });
+  return el("div", {className: "summary-bar"},
+    note(`${base}${progress}`, "summary"),
+    chips.length ? el("div", {className: "summary-chips", attrs: {role: "group", "aria-label": "Status totals"}}, ...chips) : null);
+}
+
+/** Render accumulated ticket units as top-level Triages plus ungrouped status/Epic sections. */
 export function ticketSections(page, ctx) {
   const window = page.tickets_page;
   ctx = {...ctx, facets: window.facets};
-  const {sections, empty} = arrange(window, ctx.group);
-  const blocks = sections.map(section => el("section", {className: "status-section", data: {section: section.key}},
-    heading(3, `${section.label} · ${sectionCount(window, section, ctx.group)}`, `section:${section.key}`),
-    el("ul", {className: "rows"}, ...section.entries.map(entry =>
-      entry.ticket ? ticketRow(entry.ticket, ctx) : triageBlock(entry, section.key, ctx)))));
-  if (empty.length) {
-    blocks.unshift(el("section", {className: "status-section"}, heading(3, "Triages", "section:triages"),
-      el("ul", {className: "rows"}, ...empty.map(triage => triageBlock({triage, members: []}, "none", ctx)))));
+  const {triages, sections, loadedTickets} = arrange(window, ctx.group, ctx.triageLoads);
+  const blocks = [];
+  if (triages.length) {
+    const label = window.has_more ? `Triages · ${triages.length}+` : `Triages · ${triages.length}`;
+    blocks.push(el("section", {className: "status-section triages-section", data: {section: "triages"}},
+      heading(3, label, "section:triages"),
+      el("ul", {className: "rows"}, ...triages.map(entry => triageBlock(entry, ctx)))));
+  }
+  if (triages.length && sections.length) blocks.push(el("hr", {className: "section-divider"}));
+  for (const section of sections) {
+    blocks.push(el("section", {className: "status-section", data: {section: section.key}},
+      heading(3, `${section.label} · ${section.entries.length}`, `section:${section.key}`),
+      el("ul", {className: "rows"}, ...section.entries.map(ticket => ticketRow(ticket, ctx)))));
   }
   if (!blocks.length) blocks.push(note("No tickets match this view."));
-  const summary = `${window.counts.matched} of ${window.counts.scoped} tickets match`;
-  return [note(summary, "summary"), ...blocks];
+  return [summaryBar(window, loadedTickets, ctx), ...blocks];
 }
 
 /** Epic rows for the Epics tab. Selecting one filters Tickets by its exact ID. */

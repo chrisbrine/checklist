@@ -1,6 +1,6 @@
 import {cachedRead} from "./cache.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
-import {describe} from "./routes.js";
+import {describe, scopedKey} from "./routes.js";
 
 export const deadlineMilliseconds = 15000;
 
@@ -136,4 +136,93 @@ export function failureText(error) {
   if (error instanceof ReadRefused && error.status === 404) return "This item is no longer available.";
   if (error instanceof ReadRefused && error.code) return `Checklist could not load this view (${error.code}).`;
   return "Checklist could not load this view. Try Refresh.";
+}
+
+/** Merge two pages of a ticket window without duplicating Triages or tickets. */
+export function mergeTickets(base, addition) {
+  const units = [];
+  const triageIndex = new Map();
+  const seenTickets = new Set();
+  for (const unit of [...base.tickets_page.units, ...addition.tickets_page.units]) {
+    if (unit.kind === "triage") {
+      const key = scopedKey(unit.triage.project_id, unit.triage.id);
+      if (triageIndex.has(key)) units[triageIndex.get(key)] = unit;
+      else { triageIndex.set(key, units.length); units.push(unit); }
+      continue;
+    }
+    const key = scopedKey(unit.ticket.project_id, unit.ticket.id);
+    if (seenTickets.has(key)) continue;
+    seenTickets.add(key);
+    units.push(unit);
+  }
+  return {...addition, tickets_page: {...addition.tickets_page, units}};
+}
+
+/** Merge two row-based pages without duplicating project-scoped rows. */
+export function mergeRows(base, addition) {
+  const rows = [];
+  const seen = new Set();
+  for (const row of [...base.rows, ...addition.rows]) {
+    const key = scopedKey(row.project_id, row.id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push(row);
+  }
+  return {...addition, rows};
+}
+
+export function mergePage(kind, base, addition) {
+  return kind === "tickets" ? mergeTickets(base, addition) : mergeRows(base, addition);
+}
+
+export function nextCursor(kind, data) {
+  const source = kind === "tickets" ? data.tickets_page : data;
+  return source.has_more ? source.next_cursor : null;
+}
+
+export function pageCounts(kind, data) {
+  if (kind === "tickets") {
+    const loaded = data.tickets_page.units.filter(unit => unit.kind === "ticket").length;
+    return {loaded, total: Number(data.tickets_page.counts.matched)};
+  }
+  return {loaded: data.rows.length, total: null};
+}
+
+/** Fetch all pages of a Triage member list (up to `maxPages`) and deduplicate rows. */
+export async function fetchAllRows(reader, build, decoder, scope, signal, maxPages = 10) {
+  let merged = null;
+  let cursor = null;
+  for (let page = 0; page < maxPages; page += 1) {
+    const result = await reader.page(build, cursor, decoder, scope, signal);
+    merged = merged ? mergeRows(merged, result.data) : result.data;
+    cursor = nextCursor("rows", merged);
+    if (!cursor) break;
+  }
+  return merged?.rows ?? [];
+}
+
+export function makePage(kind, data, pagesLoaded, loadedPaths) {
+  return {kind, data, pagesLoaded, loadedPaths, next: nextCursor(kind, data)};
+}
+
+/** Read and accumulate `targetPages` pages for one surface, restarting once if a mid-stream cursor resets. */
+export async function fetchPages(reader, current, targetPages, signal) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let merged = null;
+    let cursor = null;
+    const loadedPaths = [];
+    let restarted = false;
+    while (loadedPaths.length < targetPages) {
+      const path = current.build(cursor);
+      const result = await reader.page(current.build, cursor, current.decoder, current.scope, signal);
+      if (result.reset && loadedPaths.length > 0) { restarted = true; break; }
+      loadedPaths.push(path);
+      merged = merged ? mergePage(current.kind, merged, result.data) : result.data;
+      cursor = nextCursor(current.kind, merged);
+      if (!cursor) break;
+    }
+    if (!restarted) return makePage(current.kind, merged, loadedPaths.length, loadedPaths);
+  }
+  const first = await reader.page(current.build, null, current.decoder, current.scope, signal);
+  return makePage(current.kind, first.data, 1, [current.build(null)]);
 }

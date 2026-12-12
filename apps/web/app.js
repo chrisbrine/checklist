@@ -1,12 +1,18 @@
 import {ProjectionCache} from "./cache.js";
 import {DetailPane} from "./detail-pane.js";
 import {MediaShelf, releaseMedia} from "./dom.js";
-import {announce, focusMain, renderRail, setHeadingIcon, setMode, setPager, setStatus, ui} from "./layout.js";
+import {
+  announce, clearStoredNav, focusMain, readStoredNav, renderRail,
+  setHeadingIcon, setMode, setPager, setStatus, ui, writeStoredNav,
+} from "./layout.js";
 import {Lane, Reader, interrupted} from "./loader.js";
-import {MainPane, defaultFilters} from "./main-pane.js";
+import {MainPane} from "./main-pane.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
 import {BrowserSession, readPage} from "./read.js";
-import {paths, scopedKey, scopedParts} from "./routes.js";
+import {
+  applySavedNav, defaultFilters, extractNav, isUnfilteredTickets,
+  parseNavHash, paths, scopedKey, scopedParts,
+} from "./routes.js";
 import {OwnerWrites} from "./write-view.js";
 
 const decoderVersion = "checklist-web-core/3";
@@ -20,7 +26,6 @@ export function initialState() {
     tab: "tickets",
     filters: defaultFilters(),
     inbox: {status: "open", project: "", text: ""},
-    cursors: [null],
     selected: null,
     expanded: new Set(),
     sessions: new Map(),
@@ -32,7 +37,7 @@ function quiet(promise) {
   return promise?.catch(error => { if (!interrupted(error)) throw error; });
 }
 
-/** Page-memory application state shared by the list and detail panes. Nothing is persisted. */
+/** Page-memory application state shared by the list and detail panes. Only non-sensitive UI nav coordinates persist. */
 export class App {
   constructor(core, onRefused) {
     this.core = core;
@@ -61,11 +66,25 @@ export class App {
   }
 
   abort() {
-    this.main.lane.abort();
-    this.main.machines.abort();
+    this.main.abort();
     this.detail.abort();
     this.iconLane.abort();
     this.probeLane.abort();
+  }
+
+  persistNav() { writeStoredNav(extractNav(this.state)); }
+  forgetNav() { clearStoredNav(); }
+
+  /** Respond to a browser hash change (Back/Forward or edited URL fragment). */
+  syncFromHash() {
+    const parsed = parseNavHash(globalThis.window?.location?.hash ?? "");
+    if (!parsed || !this.state.projects.length) return;
+    const prev = JSON.stringify(extractNav(this.state));
+    const next = initialState();
+    applySavedNav(next, parsed, this.state.projects);
+    if (JSON.stringify(extractNav(next)) === prev) return;
+    this.state.inbox = next.inbox;
+    void this.go({surface: next.surface, project: next.project, tab: next.tab, filters: next.filters});
   }
 
   /**
@@ -81,13 +100,12 @@ export class App {
     this.writes.clear();
     this.state = initialState();
     this.detail.clear();
-    this.main.page = null;
-    this.main.next = null;
+    this.main.clear();
     releaseMedia(ui.shell);
     ui.shell.dataset.view = "list";
     ui.mainHeading.textContent = "Checklist";
     for (const node of [ui.workspaceNav, ui.projects, ui.tabs, ui.toolbar, ui.list]) node.replaceChildren();
-    setPager(false, false);
+    setPager({hasMore: false});
     setStatus(message);
   }
 
@@ -99,7 +117,7 @@ export class App {
     void this.run(this.probeLane, signal => readPage("/v1/projects", signal)).catch(() => {});
   }
 
-  /** Adopt the bootstrap project list; `preserve` keeps navigation when the project is still granted. */
+  /** Adopt the bootstrap project list; restores last UI location on initial boot when still granted. */
   adopt(projects, preserve) {
     const {state} = this;
     state.projects = projects;
@@ -107,8 +125,14 @@ export class App {
     if (!preserve || !known) {
       Object.assign(state, initialState(), {projects});
       setHeadingIcon(null);
+      if (!preserve) applySavedNav(state, readStoredNav(), projects);
+      this.persistNav();
     }
     this.paintRail();
+    if (state.surface === "project" && state.project) {
+      setHeadingIcon(this.icon("heading", state.project));
+      void this.loadIcon(state.project);
+    }
   }
 
   /** Replace the project list after a live change; leave a project that is no longer granted. */
@@ -176,16 +200,21 @@ export class App {
   /** Callbacks and display state for list renderers. */
   listContext() {
     const {state} = this;
+    const unfiltered = isUnfilteredTickets(state.filters);
     return {
       selected: state.selected,
       expanded: state.expanded,
       sessions: state.sessions,
+      triageLoads: this.main.triageLoads,
       group: state.filters.group,
+      statusFilter: state.filters.status || "all",
       showProject: state.surface !== "project",
       projectName: id => this.projectName(id),
       onSelect: (row, trigger) => this.select(row, trigger),
-      onToggle: (key, open) => this.toggle(key, open),
+      onToggle: (key, open, triage) => this.toggle(key, open, triage),
       onTriage: triage => this.filter({...state.filters, triage: scopedKey(triage.project_id, triage.id)}),
+      onLoadTriage: unfiltered ? triage => quiet(this.main.loadTriageMembers(triage)) : null,
+      onCategory: category => this.filter({...state.filters, status: category}),
       onEpic: epic => this.go({surface: "project", project: state.project, tab: "tickets",
         filters: {epic: scopedKey(epic.project_id, epic.id)}}),
       onMachine: computer => quiet(this.main.toggleMachine(computer)),
@@ -206,14 +235,26 @@ export class App {
     return quiet(opening);
   }
 
-  toggle(key, open) {
+  #maybeLoadTriage(triage) {
+    if (!triage || triage.partial || !isUnfilteredTickets(this.state.filters)) return;
+    const units = this.main.page?.data?.tickets_page?.units ?? [];
+    const loaded = units.filter(u => u.kind === "ticket" && u.ticket.project_id === triage.project_id
+      && u.ticket.triage_id === triage.id).length;
+    const scoped = scopedKey(triage.project_id, triage.id);
+    if (loaded < Number(triage.member_count ?? 0) && !this.main.triageLoads.has(scoped)) {
+      void quiet(this.main.loadTriageMembers(triage));
+    }
+  }
+
+  toggle(key, open, triage = null) {
     if (open) this.state.expanded.add(key);
     else this.state.expanded.delete(key);
     this.main.render();
     ui.list.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus();
+    if (open) this.#maybeLoadTriage(triage);
   }
 
-  /** Explicit navigation: reset paging and selection, then move focus to the new heading. */
+  /** Explicit navigation: reset paging and selection, persist nav, then move focus to the new heading. */
   go(nav) {
     const {state} = this;
     const moved = nav.surface !== state.surface || (nav.project ?? null) !== state.project;
@@ -225,9 +266,9 @@ export class App {
       state.expanded.clear();
       state.sessions.clear();
     }
-    state.cursors = [null];
     state.selected = null;
     this.detail.clear();
+    this.persistNav();
     ui.shell.dataset.view = "list";
     this.paintRail();
     setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
@@ -243,21 +284,17 @@ export class App {
       || scopedParts(filters.status) || scopedParts(filters.tag);
     if (this.state.surface === "all" && facet) return this.go({surface: "project", project: facet[0], filters});
     this.state.filters = filters;
-    this.state.cursors = [null];
+    this.persistNav();
     return quiet(this.main.load("filter"));
   }
 
   filterInbox(filters) {
     this.state.inbox = filters;
-    this.state.cursors = [null];
+    this.persistNav();
     return quiet(this.main.load("filter"));
   }
 
-  page(step) {
-    const {state} = this;
-    if (step > 0 && this.main.next) state.cursors.push(this.main.next);
-    else if (step < 0 && state.cursors.length > 1) state.cursors.pop();
-    else return null;
-    return quiet(this.main.load("page"));
+  loadMore(manual = false) {
+    return quiet(this.main.loadMore(manual));
   }
 }
