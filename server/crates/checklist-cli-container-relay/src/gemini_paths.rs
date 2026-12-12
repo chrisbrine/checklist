@@ -1,10 +1,20 @@
 //! Pure path helpers for Antigravity (Gemini) conversation database lookup.
 
-use std::path::Path;
+use std::{path::Path, time::SystemTime};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 /// Resolve Antigravity's `conversations/` directory from its command-line flags and `HOME`.
 pub fn conversations_dir(args: &[String], home: &str) -> String {
+    format!("{}/conversations/", app_data_dir(args, home))
+}
+
+/// Resolve Antigravity's brain logs using the same app data as the conversation DBs.
+pub fn brain_dir(args: &[String], home: &str) -> String {
+    format!("{}/brain/", app_data_dir(args, home))
+}
+
+fn app_data_dir(args: &[String], home: &str) -> String {
     let home = home.trim_end_matches('/');
     let gemini_dir = flag_value(args, "--gemini-dir", "--gemini_dir").map_or_else(
         || format!("{home}/.gemini"),
@@ -14,7 +24,12 @@ pub fn conversations_dir(args: &[String], home: &str) -> String {
         || format!("{}/antigravity-cli", gemini_dir.trim_end_matches('/')),
         |value| resolve_under(&gemini_dir, value),
     );
-    format!("{}/conversations/", app_data.trim_end_matches('/'))
+    app_data.trim_end_matches('/').to_owned()
+}
+
+/// Parse a timestamp recorded on an Antigravity transcript entry.
+pub fn transcript_timestamp(value: &str) -> Option<SystemTime> {
+    OffsetDateTime::parse(value, &Rfc3339).ok().map(Into::into)
 }
 
 /// Extract the unique Antigravity conversation UUID from a `<uuid>.db` descriptor path
@@ -89,6 +104,30 @@ mod tests {
             conversations_dir(&default_args, "/home/agent"),
             "/home/agent/.gemini/antigravity-cli/conversations/"
         );
+    }
+
+    #[test]
+    fn brain_dir_tracks_default_relative_and_absolute_app_data() {
+        let home = "/home/agent";
+        assert_eq!(
+            brain_dir(&[], home),
+            "/home/agent/.gemini/antigravity-cli/brain/"
+        );
+        let relative = [
+            "agy",
+            "acp",
+            "--gemini_dir=.t3/gemini",
+            "--app-data-dir",
+            "acp/",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            brain_dir(&relative, home),
+            "/home/agent/.t3/gemini/acp/brain/"
+        );
+        let absolute =
+            ["agy", "--gemini-dir", "unused", "--app_data_dir=/tmp/agy"].map(str::to_owned);
+        assert_eq!(brain_dir(&absolute, home), "/tmp/agy/brain/");
     }
 
     #[test]

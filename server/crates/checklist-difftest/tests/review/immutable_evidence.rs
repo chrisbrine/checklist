@@ -190,11 +190,13 @@ pub(crate) async fn reviewer_report_uses_exact_finalized_upload() {
     assert_eq!(case.attach_report(1, &args, right).await.unwrap(), bound);
     changed["body"] = args["body"].clone();
     changed["title"] = json!("Different attribution");
-    assert_eq!(
-        denied(case.attach_report(1, &changed, right).await),
-        "REVIEW_TARGET_MISMATCH"
-    );
-    let mut bad = verdict(&claim, "reject");
+    let mismatch = denied(case.attach_report(1, &changed, right).await);
+    assert_eq!(mismatch, "REVIEW_TARGET_MISMATCH");
+    assert_bound_report_findings(&case, &claim, &bound).await;
+}
+
+async fn assert_bound_report_findings(case: &Case, claim: &Value, bound: &Value) {
+    let mut bad = verdict(claim, "reject");
     bad["findings"] = json!([{"client_ref":"f-bad","description":"Bad ref","evidence_refs":[{"artifact_id":"no-such-artifact","sha256":bound["sha256"]}]}]);
     let err = case.command(1, "review_record", bad).await.unwrap_err();
     assert!(
@@ -202,7 +204,7 @@ pub(crate) async fn reviewer_report_uses_exact_finalized_upload() {
             if details["artifact_id"] == "no-such-artifact"),
         "{err:?}"
     );
-    let mut ok = verdict(&claim, "reject");
+    let mut ok = verdict(claim, "reject");
     ok["findings"] = json!([{"client_ref":"f-report","description":"Cited reviewer report","evidence_refs":[{"artifact_id":bound["artifact_id"],"sha256":bound["sha256"]}]}]);
     let recorded = case.command(1, "review_record", ok).await.unwrap();
     assert_eq!(recorded["findings"].as_array().unwrap().len(), 1);

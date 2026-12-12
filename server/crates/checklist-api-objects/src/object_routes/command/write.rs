@@ -1,14 +1,16 @@
+mod reservation;
+
+pub(super) use super::submission::Submission;
 use super::{
     super::missing::{self, Inspected},
-    Failure, Intent, wire::write_failure,
+    Failure, Intent,
     interrupted::InterruptedUpload,
     submission::resolve_object_task_id,
+    wire::write_failure,
 };
-pub(super) use super::submission::Submission;
 use checklist_domain::identity::{Permission, identifier_valid};
-use checklist_object_operations::{
-    uploads::Reserve,
-    versions::{Error as ObjectsError, Issuer, Objects, attachment_changes},
+use checklist_object_operations::versions::{
+    Error as ObjectsError, Issuer, Objects, attachment_changes,
 };
 use checklist_object_recovery::cleanup::UploadQuotaCleanup;
 use checklist_store_admission::{
@@ -18,7 +20,7 @@ use checklist_store_core::Error;
 use checklist_store_runtime::events::EventDraft;
 use checklist_store_runtime::identity::{AgentAction, AgentCommand, Mutation, OwnerCommand};
 use serde_json::{Value, json};
-use sqlx::{Acquire, PgConnection};
+use sqlx::PgConnection;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -93,11 +95,14 @@ async fn apply_intent(
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     let data = match intent {
         Intent::Reserve(args) => {
-            if let Some(cleanup) = cleanup {
-                let scope = (&**objects, project, issuer);
-                return reserve_with_cleanup(db, scope, (intent, args), interrupted, cleanup).await;
-            }
-            reserve(db, (objects, project, issuer), args, interrupted.as_ref()).await
+            return reservation::apply(
+                db,
+                (objects, project, issuer),
+                (intent, args),
+                interrupted,
+                cleanup,
+            )
+            .await;
         }
         Intent::Lease(args) => objects
             .lease(db, project, issuer, args)
@@ -124,56 +129,6 @@ async fn apply_intent(
         }
     };
     finish_write(intent, data)
-}
-
-async fn reserve_with_cleanup(
-    db: &mut PgConnection,
-    scope: (&Objects, &str, &Issuer<'_>),
-    (intent, args): (&Intent, &Reserve),
-    interrupted: Option<InterruptedUpload>,
-    cleanup: UploadQuotaCleanup,
-) -> Result<TransactionWork<CommandOutcome>, Error> {
-    let (_, project, issuer) = scope;
-    let reclaimed = match cleanup
-        .reclaim(db, project, issuer, args.task_id.as_deref())
-        .await
-    {
-        Ok(reclaimed) => reclaimed,
-        Err(error) => return finish_write(intent, Err(error)),
-    };
-    let mut attempt = db.begin().await?;
-    let data = reserve(&mut attempt, scope, args, interrupted.as_ref()).await;
-    if data.is_ok() {
-        attempt.commit().await?;
-    } else {
-        attempt.rollback().await?;
-    }
-    match data {
-        Err(error @ ObjectsError::UploadQuota(..)) if reclaimed => {
-            let (code, body) = write_failure(error);
-            Ok(TransactionWork::new(
-                CommandOutcome::RejectAfterMaintenance { code, body },
-            ))
-        }
-        result => finish_write(intent, result),
-    }
-}
-
-async fn reserve(
-    db: &mut PgConnection,
-    (objects, project, issuer): (&Objects, &str, &Issuer<'_>),
-    args: &Reserve,
-    interrupted: Option<&InterruptedUpload>,
-) -> Result<Value, ObjectsError> {
-    let first = objects.reserve(db, project, issuer, args).await;
-    match (first, interrupted) {
-        (Err(quota @ ObjectsError::UploadQuota(..)), Some(interrupted)) => {
-            interrupted
-                .resolve(db, (project, issuer), args, quota)
-                .await
-        }
-        (result, _) => result.map(|upload| json!(upload)),
-    }
 }
 
 async fn queue_upload(
@@ -289,11 +244,7 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
         },
     };
     let agent_action = caller.action(input.identity, project, agent_action).await?;
-    let cleanup = if matches!(intent, Intent::Reserve(_)) {
-        UploadQuotaCleanup::inspect(objects, project, &issuer).await?
-    } else {
-        None
-    };
+    let (cleanup, interrupted) = reservation::inspect_reserve(&input, &issuer).await?;
     let missing = input.observe_missing(&issuer).await?;
     let work = Write {
         objects: (*objects).clone(),
@@ -305,7 +256,7 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
         intent: (*intent).clone(),
         proof_digest: proof_digest.clone(),
         missing,
-        interrupted: input.observe_interrupted(&issuer).await,
+        interrupted,
         cleanup,
     };
     let receipt = write_receipt(&input, issuer.owner, agent_action, work)

@@ -3,10 +3,11 @@
 UPDATE checklist.attempts a SET authorization_generation=$3
 FROM checklist.sessions s
 JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
-JOIN checklist.workspace_grants w ON w.id=b.workspace_id
+CROSS JOIN LATERAL checklist.broker_project_access(s.id,NULL) access
+JOIN checklist.workspace_grants w ON w.id=COALESCE(access.workspace_id,b.workspace_id)
 JOIN checklist.issuer_bindings worker ON worker.id=s.id AND worker.principal=s.principal
 CROSS JOIN checklist.installation i
-WHERE s.id=$1 AND a.session_id=s.id AND a.principal=s.principal AND a.project_id=$4
+WHERE s.id=$1 AND a.session_id=s.id AND a.principal=s.principal AND a.project_id=access.project_id
   AND s.state='active' AND s.ended_at IS NULL AND s.authorization_generation=$2
   AND worker.kind='agent_session' AND worker.generation=$2 AND worker.revoked_at IS NULL
   AND a.state='active' AND a.authorization_generation=$2

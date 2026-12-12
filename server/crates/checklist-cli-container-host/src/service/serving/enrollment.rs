@@ -1,0 +1,171 @@
+//! Enroll a proved container conversation, establishing its parent first when needed.
+
+use super::{Channel, MachineStore, Sessions, Stager, Workspace, proof::register_live};
+use checklist_cli_container_relay::{
+    ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey, resume_or_enroll,
+};
+use checklist_cli_native_proof::desktop::NativeRecipient;
+use checklist_client::commands::{Machine, mcp::channel::SourceCapture};
+use serde_json::Value;
+use std::{fmt, sync::Arc};
+use uuid::Uuid;
+
+type Enrolled = (ActiveSession, Vec<Value>);
+
+struct EnrollError(String, bool);
+
+impl EnrollError {
+    fn other(error: impl fmt::Display) -> Self {
+        Self(error.to_string(), false)
+    }
+
+    fn from_enrollment(error: EnrollmentFailure) -> Self {
+        Self(error.to_string(), error.may_be_stale_parent())
+    }
+
+    fn may_be_stale_parent(&self) -> bool {
+        self.1
+    }
+}
+
+impl fmt::Display for EnrollError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Sessions<'_> {
+    pub(super) async fn enroll_target(
+        &self,
+        machine: Machine,
+        target: &ConversationTarget,
+    ) -> Result<Enrolled, Box<dyn fmt::Display>> {
+        self.enroll_target_inner(machine, target)
+            .await
+            .map_err(|error| Box::new(error) as Box<dyn fmt::Display>)
+    }
+
+    async fn enroll_target_inner(
+        &self,
+        machine: Machine,
+        target: &ConversationTarget,
+    ) -> Result<Enrolled, EnrollError> {
+        let key = self.key(target.clone());
+        if self.channel.read_only {
+            return self.enroll_agent(machine, key, None).await;
+        }
+        let sessions = &self.store.sessions;
+        if target.subagent.is_none() {
+            let _lease = sessions.acquire_parent_lease(&key).await;
+            return self.enroll_agent(machine, key, None).await;
+        }
+        let root_key = self.key(ConversationTarget::root(target.conversation));
+        let mut first_machine = Some(machine);
+        sessions
+            .enroll_child(
+                &root_key,
+                async || {
+                    let machine = self.store.machine().await.map_err(EnrollError::other)?;
+                    let (root, _) = self.enroll_agent(machine, root_key.clone(), None).await?;
+                    drop(root);
+                    sessions
+                        .parent_session(&root_key)
+                        .ok_or_else(|| EnrollError::other("unverified parent enrollment"))
+                },
+                async |parent| {
+                    let machine = match first_machine.take() {
+                        Some(machine) => machine,
+                        None => self.store.machine().await.map_err(EnrollError::other)?,
+                    };
+                    self.enroll_agent(machine, key.clone(), Some(parent)).await
+                },
+                EnrollError::may_be_stale_parent,
+            )
+            .await
+    }
+
+    fn key(&self, target: ConversationTarget) -> SessionKey {
+        let scope = self.channel.provider.container_scope();
+        let scope = if self.channel.read_only {
+            format!("{scope}:ro")
+        } else {
+            scope.to_owned()
+        };
+        (self.workspace.path.clone(), scope, target)
+    }
+
+    async fn enroll_agent(
+        &self,
+        machine: Machine,
+        key: SessionKey,
+        parent: Option<Uuid>,
+    ) -> Result<Enrolled, EnrollError> {
+        let conversation = key.2.conversation;
+        let parent = parent.map(|id| id.to_string());
+        let binding = self
+            .store
+            .binding(
+                &key.0,
+                self.channel.provider.container_scope(),
+                conversation,
+                key.2.subagent.as_deref(),
+                parent.as_deref(),
+            )
+            .ok_or_else(|| EnrollError::other("workspace_binding"))?;
+        let verify = async |reenroll| self.current(conversation, reenroll);
+        let make_source = || stager(self.channel, self.workspace, self.store, conversation);
+        let target = ReuseTarget {
+            sessions: Arc::clone(&self.store.sessions),
+            catalogs: &self.store.catalogs,
+            key,
+        };
+        let (mut active, schemas) =
+            resume_or_enroll(target, machine, &binding, verify, make_source, |session| {
+                register_live(self.channel, self.registry, session)
+            })
+            .await
+            .map_err(EnrollError::from_enrollment)?;
+        let recipient = active
+            .parts()
+            .and_then(|(_, _, session)| NativeRecipient::enrolled(&session.enrolled));
+        if let Some(recipient) = recipient {
+            active.record_parent(recipient.session, recipient.generation);
+        } else {
+            active.revoke();
+            return Err(EnrollError::other("unverified enrollment identity"));
+        }
+        Ok((active, schemas))
+    }
+}
+
+fn stager(
+    channel: &Arc<Channel>,
+    workspace: &Workspace,
+    store: &Arc<MachineStore>,
+    thread: Uuid,
+) -> Option<Arc<dyn SourceCapture>> {
+    if channel.read_only {
+        return None;
+    }
+    let root = workspace.capture_root()?;
+    let stager = Stager::new(
+        channel.proc.clone(),
+        channel.parent,
+        &channel.container.name,
+        root,
+        channel.user,
+        Arc::clone(store),
+    );
+    match stager {
+        Ok(stager) => Some(Arc::new(stager.with_channel(
+            channel,
+            workspace.shared.clone(),
+            thread,
+            workspace.git_capture_allowed(),
+        ))),
+        Err(error) => {
+            eprintln!("checklist-container-host: no file staging: {error}");
+            None
+        }
+    }
+}

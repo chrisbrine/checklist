@@ -2,7 +2,7 @@
 //! machine performs OS and provider verification before it signs.
 
 use axum::http::HeaderMap;
-use checklist_domain::identity::{BrokerBinding, MachineHost};
+use checklist_domain::identity::{BrokerBinding, MachineHost, identifier_valid};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_identity::{Challenge, Credentials, RefreshFinish};
 use checklist_store_runtime::identity::{AgentEnroll, IdentityService};
@@ -77,15 +77,24 @@ fn check_scope(binding: &BrokerBinding) -> Result<(), Error> {
         "gemini_container" => "gemini",
         _ => return Ok(()),
     };
-    if binding.provider != provider
-        || binding.subagent.is_some()
-        || binding.parent_session.is_some()
-        || !Uuid::parse_str(&binding.conversation)
-            .is_ok_and(|id| !id.is_nil() && id.hyphenated().to_string() == binding.conversation)
-    {
+    let lineage_valid = match (
+        binding.subagent.as_deref(),
+        binding.parent_session.as_deref(),
+    ) {
+        (None, None) => true,
+        (Some(subagent), Some(parent)) => {
+            binding.is_container() && identifier_valid(subagent) && canonical_uuid(parent)
+        }
+        _ => false,
+    };
+    if binding.provider != provider || !lineage_valid || !canonical_uuid(&binding.conversation) {
         return Err(Error::InvalidInput);
     }
     Ok(())
+}
+
+fn canonical_uuid(value: &str) -> bool {
+    Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.hyphenated().to_string() == value)
 }
 
 #[cfg(test)]

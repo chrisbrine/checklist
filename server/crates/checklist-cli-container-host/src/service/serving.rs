@@ -4,8 +4,9 @@
 //! the other end of a socket pair. An issuer without stored machine state stays in
 //! diagnostics mode.
 
+mod enrollment;
 mod proof;
-use proof::{claude, codex, register_live, required_thread};
+use proof::{claude, codex, required_thread};
 
 use super::{Channel, diagnostics, workspace::Workspace};
 use crate::{
@@ -18,21 +19,20 @@ use crate::{
     relay,
     staging::Stager,
 };
-use checklist_cli_container_relay::{
-    ActiveSession, EnrollmentFailure, Registry, ReuseTarget, resume_or_enroll,
-};
+use checklist_cli_container_relay::{ActiveSession, ConversationTarget, Registry};
 use checklist_cli_host::shim::{
     self,
     container::{run_diagnostics_on, run_on},
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
-use checklist_client::commands::{
-    BrokerBinding, Machine,
-    mcp::channel::{BeforeDispatch, BrokerIo, BrokerReply, SourceCapture},
-};
+use checklist_client::commands::mcp::channel::{BeforeDispatch, BrokerIo, BrokerReply};
 use serde_json::Value;
 use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc};
-use tokio::{io::{AsyncBufRead, AsyncWrite, BufReader}, net::UnixStream, time::Instant};
+use tokio::{
+    io::{AsyncBufRead, AsyncWrite, BufReader},
+    net::UnixStream,
+    time::Instant,
+};
 use uuid::Uuid;
 
 /// The directory that holds one machine state directory for each issuer.
@@ -135,27 +135,23 @@ impl Host for Sessions<'_> {
     /// The registration drops with the session, when the channel ends or revokes it.
     type Session = ActiveSession;
 
-    fn conversation(&self, request: &Value) -> Result<Uuid, Refusal> {
+    fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
         if self.channel.read_only {
-            return Ok(super::read_only::conversation_id(
+            return Ok(ConversationTarget::root(super::read_only::conversation_id(
                 &self.channel.container.name,
                 &self.workspace.path,
-            ));
+            )));
         }
         if let Some(shared) = &self.workspace.shared {
             let thread = required_thread(request)?;
-            shared.check(thread, &self.workspace.path, self.workspace.identity)?;
-            return Ok(thread);
+            shared.check(thread)?;
+            return Ok(ConversationTarget::root(thread));
         }
         let process = Process::new(&self.channel.proc, self.channel.parent.0);
         match self.channel.provider {
-            ProviderKind::Claude => {
-                let id = claude(&process, request, self.pinned_claude.get())?;
-                self.pinned_claude.set(Some(id));
-                Ok(id)
-            }
-            ProviderKind::Codex => codex(&process, request),
-            ProviderKind::Gemini => conversation::gemini::prove(&process),
+            ProviderKind::Claude => self.prove_claude(&process, request),
+            ProviderKind::Codex => codex(&process, request).map(ConversationTarget::root),
+            ProviderKind::Gemini => conversation::gemini::prove(&process, request),
         }
     }
 
@@ -164,10 +160,10 @@ impl Host for Sessions<'_> {
     }
 
     fn discovery_current(&self) -> bool {
-        self.workspace.shared.as_ref().is_none_or(|shared| {
-            self.channel.recheck().is_ok()
-                && shared.current(&self.workspace.path, self.workspace.identity).is_ok()
-        })
+        self.workspace
+            .shared
+            .as_ref()
+            .is_none_or(|shared| self.channel.recheck().is_ok() && shared.current().is_ok())
     }
 
     fn stored_catalog(&self) -> Vec<Value> {
@@ -175,7 +171,9 @@ impl Host for Sessions<'_> {
     }
 
     fn git_capture_available(&self) -> bool {
-        !self.channel.read_only && Stager::host_can_capture()
+        !self.channel.read_only
+            && self.workspace.git_capture_allowed()
+            && Stager::host_can_capture()
     }
 
     fn read_only(&self) -> bool {
@@ -183,37 +181,27 @@ impl Host for Sessions<'_> {
     }
 
     fn held_conversations(&self, deadline: Instant) -> Option<BTreeSet<Uuid>> {
-        self.workspace.shared.as_ref()?.held_threads(
-            &self.workspace.path,
-            self.workspace.identity,
-            deadline.into_std(),
-        )
+        self.workspace
+            .shared
+            .as_ref()?
+            .held_threads(deadline.into_std())
     }
 
     fn can_release_checkout(&self, session: &mut Self::Session) -> bool {
-        session.parts().is_some_and(|(_, _, session)| session.can_release_checkout())
+        session
+            .parts()
+            .is_some_and(|(_, _, session)| session.can_release_checkout())
     }
 
     async fn enroll(
         &mut self,
-        conversation: Uuid,
+        conversation: &ConversationTarget,
         io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
         (id, deadline): (&Value, Instant),
     ) -> io::Result<Enrollment<Self::Session>> {
-        let scope = self.channel.provider.container_scope();
-        let Some(binding) = self
-            .store
-            .binding(&self.workspace.path, scope, conversation)
-        else {
-            return Ok(BeforeDispatch::Finished(Err(Box::new("workspace_binding"))));
-        };
-        // Let the host finish issuer credential rotation before observing call cancellation.
+        // Finish issuer credential rotation before observing call cancellation.
         let machine = self.store.machine().await?;
-        let pending = async {
-            self.enroll_agent(machine, &binding, conversation)
-                .await
-                .map_err(|failure| Box::new(failure) as Box<dyn std::fmt::Display>)
-        };
+        let pending = self.enroll_target(machine, conversation);
         if self.workspace.shared.is_some() {
             io.before_dispatch(id, deadline, pending).await
         } else {
@@ -254,38 +242,16 @@ impl Host for Sessions<'_> {
 }
 
 impl Sessions<'_> {
-    async fn enroll_agent(
+    fn prove_claude(
         &self,
-        machine: Machine,
-        binding: &BrokerBinding,
-        conversation: Uuid,
-    ) -> Result<(ActiveSession, Vec<Value>), EnrollmentFailure> {
-        let scope = if self.channel.read_only {
-            format!("{}:ro", self.channel.provider.container_scope())
-        } else {
-            self.channel.provider.container_scope().to_owned()
-        };
-        let key = (self.workspace.path.clone(), scope, conversation);
-        let verify = async |reenroll| self.current(conversation, reenroll);
-        let make_source = || {
-            (!self.channel.read_only)
-                .then(|| stager(self.channel, self.workspace, self.store, conversation))
-                .flatten()
-        };
-        let target = ReuseTarget {
-            sessions: Arc::clone(&self.store.sessions),
-            catalogs: &self.store.catalogs,
-            key,
-        };
-        resume_or_enroll(
-            target,
-            machine,
-            binding,
-            verify,
-            make_source,
-            |session| register_live(self.channel, self.registry, session),
-        )
-        .await
+        process: &Process,
+        request: &Value,
+    ) -> Result<ConversationTarget, Refusal> {
+        let target = claude(process, request, self.pinned_claude.get())?;
+        if target.subagent.is_none() {
+            self.pinned_claude.set(Some(target.conversation));
+        }
+        Ok(target)
     }
 
     /// Recheck the same thread and root before each server request and dispatch.
@@ -298,40 +264,10 @@ impl Sessions<'_> {
             .map_err(|refusal| io::Error::other(refusal.code()))?;
         if let Some(shared) = &self.workspace.shared {
             shared
-                .check(thread, &self.workspace.path, self.workspace.identity)
+                .check(thread)
                 .map_err(|refusal| io::Error::other(refusal.code()))?;
         }
         Ok(None)
-    }
-}
-
-/// The file stager for `attachment_add` and `project_icon_import` with a `path`. Without
-/// it (the provider ended or runs as root) such a call returns `FILE_ACCESS_REQUIRED`.
-fn stager(
-    channel: &Arc<Channel>,
-    workspace: &Workspace,
-    store: &Arc<MachineStore>,
-    thread: Uuid,
-) -> Option<Arc<dyn SourceCapture>> {
-    let container = channel.container.name.as_str();
-    let stager = Stager::new(
-        channel.proc.clone(),
-        channel.parent,
-        container,
-        (&workspace.path, workspace.identity),
-        channel.user,
-        Arc::clone(store),
-    );
-    match stager {
-        Ok(stager) => Some(Arc::new(stager.with_channel(
-            channel,
-            workspace.shared.clone(),
-            thread,
-        ))),
-        Err(error) => {
-            eprintln!("checklist-container-host: no file staging: {error}");
-            None
-        }
     }
 }
 

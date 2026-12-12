@@ -281,6 +281,7 @@ async fn edit_capabilities(c: &Case) {
             signed.mutation(),
             issuer,
             ["full".to_owned()].into(),
+            None,
         )
         .await
         .unwrap();

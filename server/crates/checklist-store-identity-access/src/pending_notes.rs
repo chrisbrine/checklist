@@ -8,7 +8,7 @@ use checklist_store_communication_service::communication::{
     pending_notes_unavailable,
 };
 use checklist_store_identity_service::assembly::{
-    AgentAction, audience, live_actions::live_agent_actions,
+    AgentAction, audience, live_actions::live_agent_actions_all,
 };
 use checklist_store_projects::ReadError;
 use serde_json::Value;
@@ -40,7 +40,9 @@ impl IdentityService {
         access: &str,
         project: Option<&str>,
     ) -> Result<Option<Value>, ReadError> {
-        let mut snapshot = self.inbox_snapshot(access, Audience::Agent).await?;
+        let mut snapshot = self
+            .inbox_snapshot(access, Audience::Agent, project)
+            .await?;
         if snapshot.carry_deferred {
             return Ok(Some(pending_notes_unavailable()));
         }
@@ -59,11 +61,11 @@ async fn observe(
         role,
         permission: Permission::Read,
     });
-    let eligible: Vec<String> = live_agent_actions(db, subject.issuer_id(), None)
+    let eligible: Vec<String> = live_agent_actions_all(db, subject.issuer_id())
         .await?
+        .into_iter()
         .filter(|live| pickup.iter().any(|action| live.permits(*action)))
         .map(|live| live.project)
-        .into_iter()
         .collect();
     if eligible.is_empty() {
         return Ok(None);

@@ -1,20 +1,13 @@
 //! Read-only container CLI channel helpers: socket path, workspace resolution and
 //! deterministic per-workspace conversation ID.
 
-use super::{
-    peer,
-    workspace::{self, Workspace},
-};
+use super::workspace::{Cwd, Workspace};
 use crate::{
     Refusal,
     config::{Config, Issuer},
-    contained,
     procfs::Process,
 };
-use std::{
-    os::fd::{AsFd, AsRawFd},
-    path::Path,
-};
+use std::path::Path;
 use uuid::Uuid;
 
 /// Deterministic conversation UUID for read-only CLI calls in one container and workspace.
@@ -43,10 +36,18 @@ pub(super) fn select_issuer_workspace<'a>(
         .iter()
         .filter(|issuer| issuer.container == container)
         .collect();
-    if let Some(found) = first_unique(&issuers, |issuer| workspace::matching(&shim, issuer))? {
-        return Ok(found);
+    let cwd = Cwd::read(&shim)?;
+    for resolve in [Cwd::exact, workspace_by_prefix, Cwd::linked] {
+        if let Some(found) = first_unique(&issuers, |issuer| resolve(&cwd, issuer))? {
+            return Ok(found);
+        }
     }
-    first_unique(&issuers, |issuer| workspace_by_prefix(&shim, issuer))?
+    let issuer = issuers
+        .into_iter()
+        .find(|issuer| !issuer.workspaces.is_empty())
+        .ok_or(Refusal::NoWorkspace)?;
+    cwd.fallback(issuer)?
+        .map(|workspace| (issuer, workspace))
         .ok_or(Refusal::NoWorkspace)
 }
 
@@ -59,9 +60,9 @@ fn first_unique<'a>(
         let Some(ws) = find(issuer)? else {
             continue;
         };
-        let same = chosen
-            .as_ref()
-            .is_some_and(|(_, existing)| existing.path == ws.path && existing.identity == ws.identity);
+        let same = chosen.as_ref().is_some_and(|(_, existing)| {
+            existing.path == ws.path && existing.identity == ws.identity
+        });
         if chosen.is_some() && !same {
             return Err(Refusal::NoWorkspace);
         }
@@ -76,37 +77,8 @@ fn first_unique<'a>(
 /// workspace root with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV` and
 /// matches `process.cwd_identity()`.
 pub(super) fn workspace_by_prefix(
-    process: &Process,
+    cwd: &Cwd,
     issuer: &Issuer,
 ) -> Result<Option<Workspace>, Refusal> {
-    let (cwd, cwd_id, root) = (process.cwd()?, process.cwd_identity()?, process.root());
-    let mut matches = issuer
-        .workspaces
-        .iter()
-        .filter_map(|path| match_subdir(&root, &cwd, cwd_id, path));
-    match (matches.next(), matches.next()) {
-        (Some(workspace), None) => Ok(Some(workspace)),
-        (None, _) => Ok(None),
-        _ => Err(Refusal::NoWorkspace),
-    }
-}
-
-fn match_subdir(root: &Path, cwd: &str, cwd_id: (u64, u64), path: &str) -> Option<Workspace> {
-    let rest = cwd.strip_prefix(path)?.strip_prefix('/')?;
-    if rest.is_empty() {
-        return None;
-    }
-    let resolve = libc::RESOLVE_BENEATH
-        | libc::RESOLVE_NO_SYMLINKS
-        | libc::RESOLVE_NO_MAGICLINKS
-        | libc::RESOLVE_NO_XDEV;
-    let dir = contained::open_dir(root, path).ok()?;
-    let sub = contained::open_at(dir.as_fd(), rest, libc::O_RDONLY | libc::O_DIRECTORY, resolve).ok()?;
-    (peer::identity(sub.as_raw_fd()).ok()? == cwd_id).then(|| {
-        Some(Workspace {
-            path: path.to_owned(),
-            identity: peer::identity(dir.as_raw_fd()).ok()?,
-            shared: None,
-        })
-    })?
+    cwd.subdir(issuer)
 }

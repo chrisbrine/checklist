@@ -13,7 +13,7 @@ use uuid::Uuid;
 /// Active conversation session on one admitted channel. Returns its verified
 /// enrollment to `SessionCache` on normal drop unless revoked.
 pub struct ActiveSession {
-    conversation: Uuid,
+    parent_identity: Option<(Uuid, i64)>,
     machine: Machine,
     session: Option<SharedEnrollment>,
     _registration: Option<Registration>,
@@ -28,13 +28,29 @@ impl ActiveSession {
     /// Mark this session revoked so its dropped enrollment is not returned to the cache.
     pub fn revoke(&mut self) {
         self.revoked = true;
+        if let Some(identity) = self.parent_identity.take() {
+            self.sessions.forget_parent(&self.key, identity);
+        }
         self.session = None;
         self._registration = None;
     }
 
+    /// Remember the verified root issued by a successful enrollment or resume.
+    pub fn record_parent(&mut self, session: Uuid, generation: i64) {
+        if self.key.2.subagent.is_none() && !self.key.1.ends_with(":ro") {
+            let identity = (session, generation);
+            self.sessions.remember_parent(&self.key, identity);
+            self.parent_identity = Some(identity);
+        }
+    }
+
     /// Borrow the conversation ID, machine handle, and live enrollment for one exchange.
     pub fn parts(&mut self) -> Option<(Uuid, &mut Machine, &mut SharedEnrollment)> {
-        Some((self.conversation, &mut self.machine, self.session.as_mut()?))
+        Some((
+            self.key.2.conversation,
+            &mut self.machine,
+            self.session.as_mut()?,
+        ))
     }
 }
 
@@ -43,7 +59,8 @@ impl Drop for ActiveSession {
         if !self.revoked
             && let Some(session) = self.session.take()
         {
-            self.sessions.put(self.key.clone(), session.enrolled);
+            self.sessions
+                .put(&self.key, session.enrolled, self.parent_identity);
         }
     }
 }
@@ -54,7 +71,7 @@ pub struct ReuseTarget<'a> {
     pub sessions: Arc<SessionCache>,
     /// Stored workspace tool catalogs for this issuer.
     pub catalogs: &'a Catalogs,
-    /// Cache key `(workspace, scope, conversation)`.
+    /// Cache key `(workspace, scope, target)`.
     pub key: SessionKey,
 }
 
@@ -78,6 +95,17 @@ impl std::fmt::Display for EnrollmentStep {
 pub struct EnrollmentFailure {
     cached: Option<EnrollmentStep>,
     fresh: EnrollmentStep,
+}
+
+impl EnrollmentFailure {
+    /// Whether the fresh enrollment failed with an agent-enrollment auth refusal
+    /// that can indicate a revoked or stale parent session.
+    pub fn may_be_stale_parent(&self) -> bool {
+        matches!(
+            &self.fresh,
+            EnrollmentStep::Enroll(Error::Http(status)) if matches!(status.as_u16(), 401 | 403)
+        )
+    }
 }
 
 impl std::fmt::Display for EnrollmentFailure {
@@ -105,8 +133,15 @@ pub async fn resume_or_enroll(
         key,
     } = target;
     let ro_lease = sessions.acquire_read_only_lease(&key).await;
-    let (workspace, _, conversation) = key.clone();
-    let cached = try_resume(&machine, &sessions, &key, binding, &mut verify, &make_source).await;
+    let cached = try_resume(
+        &machine,
+        &sessions,
+        &key,
+        binding,
+        &mut verify,
+        &make_source,
+    )
+    .await;
     let (session, schemas) = match cached {
         Ok(Some(resumed)) => resumed,
         fallback => enroll_fresh(&machine, binding, &mut verify, make_source())
@@ -116,10 +151,10 @@ pub async fn resume_or_enroll(
                 fresh,
             })?,
     };
-    catalogs.remember(&workspace, &schemas);
+    catalogs.remember(&key.0, &schemas);
     let registration = register(&session);
     let active = ActiveSession {
-        conversation,
+        parent_identity: None,
         machine,
         _registration: registration,
         session: Some(session),
@@ -210,4 +245,42 @@ async fn try_resume(
         .await
         .map_err(EnrollmentStep::Catalog)?;
     Ok(Some((session, schemas)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn only_enrollment_auth_refusals_can_invalidate_a_cached_parent() {
+        let failure = |fresh| EnrollmentFailure {
+            cached: None,
+            fresh,
+        };
+        assert!(
+            failure(EnrollmentStep::Enroll(Error::Http(
+                StatusCode::UNAUTHORIZED
+            )))
+            .may_be_stale_parent()
+        );
+        assert!(
+            failure(EnrollmentStep::Enroll(Error::Http(StatusCode::FORBIDDEN)))
+                .may_be_stale_parent()
+        );
+        assert!(
+            !failure(EnrollmentStep::Enroll(Error::Http(
+                StatusCode::SERVICE_UNAVAILABLE
+            )))
+            .may_be_stale_parent()
+        );
+        assert!(!failure(EnrollmentStep::Enroll(Error::Network)).may_be_stale_parent());
+        assert!(
+            !failure(EnrollmentStep::Catalog(Error::Http(
+                StatusCode::UNAUTHORIZED
+            )))
+            .may_be_stale_parent()
+        );
+        assert!(!failure(EnrollmentStep::Catalog(Error::Network)).may_be_stale_parent());
+    }
 }

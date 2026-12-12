@@ -1,6 +1,6 @@
 use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, EnrollmentPurpose, EnrollmentTarget, Envelope, KeyPurpose,
-    MachineApproval, Permission, PublicKey, Signature, WorkspaceApproval, encode_secret,
+    MachineApproval, Permission, PublicKey, Signature, encode_secret,
 };
 use checklist_store_admission::Admission;
 use checklist_store_admission::proof::AdmissionKey;
@@ -17,7 +17,7 @@ use ring::{
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use serde_json::{Value, json};
-use sqlx::{PgPool, postgres::PgConnectOptions};
+use sqlx::{Connection, PgPool, postgres::PgConnectOptions};
 use std::{
     env,
     io::{self, Write},
@@ -29,6 +29,10 @@ use std::{
     },
 };
 use uuid::Uuid;
+
+#[path = "approval.rs"]
+mod approval;
+pub use approval::{approve_bound_workspace, machine_approval};
 
 pub const OWNER_ID: &str = "owner-device";
 pub const OWNER_PRINCIPAL: &str = "fixture-owner";
@@ -192,23 +196,21 @@ pub fn disposable_endpoint() -> PgConnectOptions {
 }
 
 pub async fn create_disposable_database(endpoint: &PgConnectOptions) -> String {
-    let control = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(endpoint.clone())
+    let mut control = sqlx::PgConnection::connect_with(endpoint)
         .await
         .expect("disposable database connection");
     let version: String = sqlx::query_scalar("SHOW server_version_num")
-        .fetch_one(&control)
+        .fetch_one(&mut control)
         .await
         .expect("PostgreSQL version");
     assert!((190000..200000).contains(&version.parse::<u32>().expect("numeric server version")));
     let database = format!("identity_{}", Uuid::new_v4().simple());
     // Both the prefix and the UUID hexadecimal suffix are generated here.
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
-        .execute(&control)
+        .execute(&mut control)
         .await
         .expect("create synthetic database");
-    control.close().await;
+
     database
 }
 
@@ -256,8 +258,7 @@ async fn seed_owner_scope(pool: &PgPool) {
 
 pub async fn grant_owner_project(pool: &PgPool, id: &str) {
     sqlx::query(
-        "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities)
-             VALUES ($1,$2,1,'[]')",
+        "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities) VALUES ($1,$2,1,'[]')",
     )
     .bind(id)
     .bind(OWNER_ID)
@@ -335,12 +336,11 @@ impl Key {
     }
 
     pub fn sign_bytes(&self, bytes: &[u8]) -> String {
-        encode_secret(
-            self.0
-                .sign(&SystemRandom::new(), bytes)
-                .expect("synthetic key signature")
-                .as_ref(),
-        )
+        let signature = self
+            .0
+            .sign(&SystemRandom::new(), bytes)
+            .expect("synthetic key signature");
+        encode_secret(signature.as_ref())
     }
 }
 
@@ -474,22 +474,5 @@ pub fn native_binding() -> BrokerBinding {
             .into_iter()
             .map(str::to_owned)
             .collect(),
-    }
-}
-
-pub fn machine_approval(permission: Permission) -> MachineApproval {
-    let binding = native_binding();
-    MachineApproval {
-        host: None,
-        providers: ["codex".to_owned()].into(),
-        workspaces: vec![WorkspaceApproval {
-            id: binding.workspace_id,
-            project_id: PROJECT.to_owned(),
-            root_ref: binding.root_ref,
-            root_fingerprint: binding.root_fingerprint,
-            binding_scope: binding.binding_scope,
-            permission,
-            capabilities: ["settings_read".to_owned(), "settings_write".to_owned()].into(),
-        }],
     }
 }

@@ -119,29 +119,31 @@ fn binding_comes_only_from_a_matching_root_conversation_template() {
     let store = MachineStore::open(&state.0).unwrap();
     let conversation = Uuid::new_v4();
 
-    let binding = store.binding(WORKSPACE, SCOPE, conversation).unwrap();
+    let binding = store
+        .binding(WORKSPACE, SCOPE, conversation, None, None)
+        .unwrap();
     assert_eq!(binding.conversation, conversation.hyphenated().to_string());
     assert_eq!(binding.binding_scope, SCOPE);
     assert!(binding.subagent.is_none() && binding.parent_session.is_none());
 
     assert!(
         store
-            .binding(WORKSPACE, "claude_container", conversation)
+            .binding(WORKSPACE, "claude_container", conversation, None, None)
             .is_none()
     );
     assert!(
         store
-            .binding("/workspaces/other", SCOPE, conversation)
+            .binding("/workspaces/other", SCOPE, conversation, None, None)
             .is_none()
     );
     assert!(
         store
-            .binding("/workspaces/subagent", SCOPE, conversation)
+            .binding("/workspaces/subagent", SCOPE, conversation, None, None)
             .is_none()
     );
     assert!(
         store
-            .binding("/workspaces/parent", SCOPE, conversation)
+            .binding("/workspaces/parent", SCOPE, conversation, None, None)
             .is_none()
     );
 }
@@ -200,4 +202,39 @@ fn issuer_state_opens_at_first_use_after_pairing() {
     assert!(no_folder && unpaired && cached);
     assert_eq!(paired.origin(), "https://checklist.example.test");
     assert!(std::sync::Arc::ptr_eq(&paired, &again));
+}
+
+#[test]
+fn child_binding_copies_full_root_authority_and_requires_parent_identity() {
+    let state = State::new(&one_workspace());
+    let store = state.open();
+    let conversation = Uuid::new_v4();
+    let parent = Uuid::new_v4().to_string();
+    let root = store
+        .binding(WORKSPACE, SCOPE, conversation, None, None)
+        .unwrap();
+    let child = store
+        .binding(
+            WORKSPACE,
+            SCOPE,
+            conversation,
+            Some("agent-one"),
+            Some(&parent),
+        )
+        .unwrap();
+    assert_eq!(child.conversation, root.conversation);
+    assert_eq!(child.roles, root.roles);
+    assert_eq!(child.capabilities, root.capabilities);
+    assert_eq!(child.subagent.as_deref(), Some("agent-one"));
+    assert_eq!(child.parent_session.as_deref(), Some(parent.as_str()));
+    assert!(
+        store
+            .binding(WORKSPACE, SCOPE, conversation, Some("agent-one"), None)
+            .is_none()
+    );
+    assert!(
+        store
+            .binding(WORKSPACE, SCOPE, conversation, None, Some(&parent))
+            .is_none()
+    );
 }

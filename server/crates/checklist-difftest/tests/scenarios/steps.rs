@@ -70,20 +70,8 @@ pub(super) async fn approve_binding(
     label: &str,
     binding: &checklist_domain::identity::BrokerBinding,
 ) -> Credentials {
-    use checklist_domain::identity::{MachineApproval, Permission, WorkspaceApproval};
-    let approval = MachineApproval {
-        host: None,
-        providers: [binding.provider.clone()].into(),
-        workspaces: vec![WorkspaceApproval {
-            id: binding.workspace_id.clone(),
-            project_id: PROJECT.into(),
-            root_ref: binding.root_ref.clone(),
-            root_fingerprint: binding.root_fingerprint,
-            binding_scope: binding.binding_scope.clone(),
-            permission: Permission::Write,
-            capabilities: binding.capabilities.clone(),
-        }],
-    };
+    use checklist_domain::identity::Permission;
+    let approval = crate::identity_fixture::approve_bound_workspace(binding, Permission::Write);
     server
         .db
         .enroll_approved_machine(label, key, approval)

@@ -1,6 +1,10 @@
 //! Streaming backward scan and concurrent-append checks for Codex rollouts.
 
-use crate::{CHUNK, MAX_SCAN, MISMATCH, Refusal, TURN_MARKER, UNPROVEN, payload, record_type};
+use crate::{CHUNK, MAX_SCAN, MISMATCH, Refusal, TURN_MARKER, UNPROVEN};
+use crate::{
+    records::{payload, record_type},
+    scope::{WorkspaceScope, in_scope},
+};
 use serde::Deserialize;
 use std::{
     fs::File,
@@ -12,7 +16,7 @@ pub(crate) fn match_workspace(
     file: &mut File,
     length: u64,
     session_cwd: &str,
-    workspace: &str,
+    scope: WorkspaceScope<'_>,
     deadline: Instant,
 ) -> Result<(), Refusal> {
     if length == 0 {
@@ -28,7 +32,7 @@ pub(crate) fn match_workspace(
         }
         let start = cursor.saturating_sub(CHUNK).max(floor);
         let chunk = read_range(file, start, cursor - start)?;
-        if let Some(result) = scan_chunk(&chunk, &mut carry, &mut seen_newline, start == 0, workspace) {
+        if let Some(result) = scan_chunk(&chunk, &mut carry, &mut seen_newline, start == 0, scope) {
             return result;
         }
         cursor = start;
@@ -36,14 +40,14 @@ pub(crate) fn match_workspace(
     if !seen_newline || floor != 0 {
         return Err(UNPROVEN);
     }
-    (session_cwd == workspace).then_some(()).ok_or(MISMATCH)
+    (in_scope(session_cwd, scope)).then_some(()).ok_or(MISMATCH)
 }
 
 pub(crate) fn check_appended(
     file: &mut File,
     old_len: u64,
     new_len: u64,
-    workspace: &str,
+    scope: WorkspaceScope<'_>,
     deadline: Instant,
 ) -> Result<(), Refusal> {
     if new_len - old_len > MAX_SCAN {
@@ -63,7 +67,7 @@ pub(crate) fn check_appended(
         let start = cursor.saturating_sub(CHUNK).max(floor);
         let chunk = read_range(file, start, cursor - start)?;
         if let Some(result) =
-            scan_appended_chunk(&chunk, start, old_len, &mut carry, &mut seen_newline, workspace)
+            scan_appended_chunk(&chunk, start, old_len, &mut carry, &mut seen_newline, scope)
         {
             return result;
         }
@@ -90,12 +94,12 @@ fn scan_chunk(
     carry: &mut Vec<u8>,
     seen_newline: &mut bool,
     at_start: bool,
-    workspace: &str,
+    scope: WorkspaceScope<'_>,
 ) -> Option<Result<(), Refusal>> {
     let mut end = chunk.len();
     while let Some(pos) = chunk[..end].iter().rposition(|&byte| byte == b'\n') {
         let piece = &chunk[pos + 1..end];
-        if *seen_newline && let Some(result) = check_line(piece, carry, workspace) {
+        if *seen_newline && let Some(result) = check_line(piece, carry, scope) {
             return Some(result);
         }
         if !*seen_newline {
@@ -106,7 +110,7 @@ fn scan_chunk(
         end = pos;
     }
     if at_start && *seen_newline {
-        return check_line(&chunk[..end], carry, workspace);
+        return check_line(&chunk[..end], carry, scope);
     }
     if *seen_newline {
         return prepend_carry(carry, &chunk[..end]);
@@ -120,7 +124,7 @@ fn scan_appended_chunk(
     old_len: u64,
     carry: &mut Vec<u8>,
     seen_newline: &mut bool,
-    workspace: &str,
+    scope: WorkspaceScope<'_>,
 ) -> Option<Result<(), Refusal>> {
     let mut end = chunk.len();
     while let Some(pos) = chunk[..end].iter().rposition(|&byte| byte == b'\n') {
@@ -131,14 +135,14 @@ fn scan_appended_chunk(
             old_len,
             carry,
             seen_newline,
-            workspace,
+            scope,
         ) {
             return Some(done);
         }
         end = pos;
     }
     if start == 0 && *seen_newline {
-        return Some(check_line(&chunk[..end], carry, workspace).unwrap_or(Ok(())));
+        return Some(check_line(&chunk[..end], carry, scope).unwrap_or(Ok(())));
     }
     if *seen_newline {
         return prepend_carry(carry, &chunk[..end]);
@@ -152,7 +156,7 @@ fn handle_appended_nl(
     old_len: u64,
     carry: &mut Vec<u8>,
     seen_newline: &mut bool,
-    workspace: &str,
+    scope: WorkspaceScope<'_>,
 ) -> Option<Result<(), Refusal>> {
     if !*seen_newline {
         if abs_pos < old_len {
@@ -162,21 +166,25 @@ fn handle_appended_nl(
         carry.clear();
         return None;
     }
-    if let Some(result) = check_line(piece, carry, workspace) {
+    if let Some(result) = check_line(piece, carry, scope) {
         return Some(result);
     }
     (abs_pos < old_len).then_some(Ok(()))
 }
 
-fn check_line(head: &[u8], carry: &mut Vec<u8>, workspace: &str) -> Option<Result<(), Refusal>> {
+fn check_line(
+    head: &[u8],
+    carry: &mut Vec<u8>,
+    scope: WorkspaceScope<'_>,
+) -> Option<Result<(), Refusal>> {
     if carry.is_empty() {
-        return inspect_line(head, workspace);
+        return inspect_line(head, scope);
     }
     let mut full = Vec::with_capacity(head.len() + carry.len());
     full.extend_from_slice(head);
     full.extend_from_slice(carry);
     carry.clear();
-    inspect_line(&full, workspace)
+    inspect_line(&full, scope)
 }
 
 fn prepend_carry(carry: &mut Vec<u8>, prefix: &[u8]) -> Option<Result<(), Refusal>> {
@@ -190,19 +198,21 @@ fn prepend_carry(carry: &mut Vec<u8>, prefix: &[u8]) -> Option<Result<(), Refusa
     None
 }
 
-fn inspect_line(line: &[u8], workspace: &str) -> Option<Result<(), Refusal>> {
+fn inspect_line(line: &[u8], scope: WorkspaceScope<'_>) -> Option<Result<(), Refusal>> {
     if line.is_empty() || !contains_bytes(line, TURN_MARKER) {
         return None;
     }
     match record_type(line) {
-        Ok("turn_context") => Some(turn_matches(line, workspace)),
+        Ok("turn_context") => Some(turn_matches(line, scope)),
         Ok(_) => None,
         Err(error) => Some(Err(error)),
     }
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 #[derive(Deserialize)]
@@ -210,7 +220,7 @@ struct Turn {
     cwd: String,
 }
 
-fn turn_matches(line: &[u8], workspace: &str) -> Result<(), Refusal> {
+fn turn_matches(line: &[u8], scope: WorkspaceScope<'_>) -> Result<(), Refusal> {
     let turn: Turn = payload(line)?;
-    (turn.cwd == workspace).then_some(()).ok_or(MISMATCH)
+    (in_scope(&turn.cwd, scope)).then_some(()).ok_or(MISMATCH)
 }

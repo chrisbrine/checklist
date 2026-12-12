@@ -141,14 +141,18 @@ pub async fn grant_setup_project(
     let capabilities = json(&binding.capabilities)?;
     sqlx::query("INSERT INTO checklist.identity_workspace_capabilities(workspace_id,capabilities) VALUES ($1,$2)")
             .bind(&binding.workspace_id).bind(&capabilities).execute(&mut *db).await?;
-    sqlx::query(
-        "UPDATE checklist.project_grants SET capabilities=$3 WHERE project_id=$1 AND issuer_id=$2",
-    )
-    .bind(project_id)
-    .bind(machine)
-    .bind(&capabilities)
-    .execute(&mut *db)
-    .await?;
+    sqlx::query(include_str!("setup_grants.sql"))
+        .bind(project_id)
+        .bind(machine)
+        .bind(&binding.workspace_id)
+        .bind(&capabilities)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("SELECT checklist.add_container_session_projects($1,$2,NULL,false)")
+        .bind(machine)
+        .bind(project_id)
+        .execute(&mut *db)
+        .await?;
     // New projects are visible to the installation's one owner principal.
     sqlx::query(
         "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)

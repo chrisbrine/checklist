@@ -1,6 +1,7 @@
 //! Conversation-proof helpers for non-shared Claude and Codex container channels.
 
 use crate::{Refusal, contained, conversation, procfs::Process};
+use checklist_cli_container_relay::ConversationTarget;
 use checklist_client::commands::mcp::host_thread;
 use serde_json::Value;
 use std::time::Duration;
@@ -13,7 +14,7 @@ pub(super) fn claude(
     process: &Process,
     request: &Value,
     pinned: Option<Uuid>,
-) -> Result<Uuid, Refusal> {
+) -> Result<ConversationTarget, Refusal> {
     let tool_use = request["params"]["_meta"]["claudecode/toolUseId"]
         .as_str()
         .ok_or(Refusal::NoSessionId)?;

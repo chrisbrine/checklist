@@ -26,7 +26,7 @@ use checklist_domain::{
     authority::{Lane, VerifiedFiles},
     triages::WorkEvent,
 };
-use checklist_store_core::Error;
+use checklist_store_core::{BROKER_PROJECT_BINDING, Error};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -86,37 +86,14 @@ struct Binding {
 
 async fn binding(db: &mut PgConnection, project: &str, session: &str) -> Result<Binding> {
     // Pin the enrolled issuer, session, scoped grant and broker workspace.
-    sqlx::query_as(
-        r#"SELECT s.id::text AS session, s.principal::text, s.authorization_generation::bigint AS generation,
-         s.provider, s.native_installation::text AS installation, w.binding_scope::text AS domain,
-         w.id::text AS workspace, w.revision::bigint AS workspace_revision, w.root_fingerprint::bytea,
-         -- Owner decision, 6 December 2026: a full worker session holds every agent role.
-         CASE WHEN b.attestation->'roles' ? 'worker'
-           AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='["full"]'::jsonb
-           AND g.capabilities='["full"]'::jsonb AND wc.capabilities='["full"]'::jsonb
-           THEN (b.attestation->'roles')||'["reviewer","orchestrator"]'::jsonb
-           ELSE b.attestation->'roles' END AS roles
-         FROM checklist.sessions s
-         JOIN checklist.issuer_bindings i ON i.id=s.id
-         JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=$1
-         JOIN checklist.project_grants g ON g.issuer_id=s.id AND g.project_id=sp.project_id
-         JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
-         JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=g.workspace_id
-           AND w.id=b.workspace_id AND w.project_id=sp.project_id
-         JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
-         JOIN checklist.issuer_bindings m ON m.id=s.machine_id AND m.id=w.machine_id
-         JOIN checklist.project_grants mg ON mg.project_id=w.project_id AND mg.issuer_id=m.id
-         WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL
-           AND s.native_installation IS NOT NULL AND s.native_conversation_id IS NOT NULL
-           AND i.kind='agent_session' AND i.generation=s.authorization_generation AND i.principal=s.principal
-           AND sp.status='active' AND sp.generation=s.authorization_generation
-           AND m.generation=b.machine_generation AND w.revision=b.workspace_revision
-           AND mg.generation=b.machine_grant_generation
-           AND i.revoked_at IS NULL AND m.revoked_at IS NULL AND g.revoked_at IS NULL
-           AND w.revoked_at IS NULL AND mg.revoked_at IS NULL AND w.permission='write'
-         FOR SHARE OF s,i,sp,g,w,wc,b,m,mg"#,
-    )
-    .bind(project).bind(session).fetch_optional(db).await?
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        include_str!("work/binding.sql"),
+        binding = BROKER_PROJECT_BINDING
+    )))
+    .bind(project)
+    .bind(session)
+    .fetch_optional(db)
+    .await?
     .ok_or_else(|| Fault::code("UNVERIFIED_SESSION"))
 }
 

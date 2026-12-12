@@ -1,9 +1,6 @@
 use super::identity_fixture::{Fixture, Key, MACHINE_ID, PROJECT, RECOVERY_TEST_KEY};
 use super::source_capture;
-use checklist_domain::identity::{
-    Audience, BrokerBinding, Digest, Envelope, MachineApproval, Origin, Permission,
-    WorkspaceApproval,
-};
+use checklist_domain::identity::{Audience, BrokerBinding, Digest, Envelope, Origin, Permission};
 use checklist_object_operations::backend::Maintenance;
 use checklist_store_admission::{
     Access, Admission, Authorize, Caller, Command, CommandDigest, IssuerKind, Operation,
@@ -302,19 +299,7 @@ async fn enroll(
     let mut binding: BrokerBinding = serde_json::from_value(capture["binding"].clone()).unwrap();
     binding.capabilities = CAPABILITIES.iter().map(|name| (*name).into()).collect();
     binding.roles.insert("reviewer".into());
-    let approval = MachineApproval {
-        host: None,
-        providers: [binding.provider.clone()].into(),
-        workspaces: vec![WorkspaceApproval {
-            id: binding.workspace_id.clone(),
-            project_id: PROJECT.into(),
-            root_ref: binding.root_ref.clone(),
-            root_fingerprint: binding.root_fingerprint,
-            binding_scope: binding.binding_scope.clone(),
-            permission: Permission::Write,
-            capabilities: binding.capabilities.clone(),
-        }],
-    };
+    let approval = crate::identity_fixture::approve_bound_workspace(&binding, Permission::Write);
     let machine = fixture
         .enroll_approved_machine(MACHINE_ID, &key, approval)
         .await;

@@ -1,24 +1,88 @@
-//! Select an approved root by kernel directory identity.
+//! Resolve a container cwd to an approved workspace and retain its observed identity.
 
-use super::peer;
+mod worktree;
+
+use super::{peer, read_only};
 use crate::{
     Refusal,
     admission::{Admission, ProviderKind},
     config::Issuer,
     contained,
-    conversation::codex_workspace::SharedHost,
+    conversation::codex_workspace::{Directory, SharedHost},
     procfs::Process,
 };
-use std::{os::fd::AsRawFd, path::Path};
+use std::{
+    os::fd::{AsFd, AsRawFd, BorrowedFd},
+    path::{Path, PathBuf},
+};
 
-pub(super) struct Workspace {
+type Identity = (u64, u64);
+const WORKSPACE_BENEATH: u64 = libc::RESOLVE_BENEATH
+    | libc::RESOLVE_NO_SYMLINKS
+    | libc::RESOLVE_NO_MAGICLINKS
+    | libc::RESOLVE_NO_XDEV;
+
+pub(crate) struct Workspace {
     pub(super) path: String,
-    pub(super) identity: (u64, u64),
+    pub(super) identity: Identity,
+    pub(super) observed_path: String,
+    pub(super) observed_identity: Identity,
+    pub(super) repo_bound: bool,
     pub(super) shared: Option<SharedHost>,
+    cwd: Directory,
 }
 
-/// No workspace means credential-free discovery. Only the configured app-server
-/// launch can admit this kind of channel.
+impl Workspace {
+    fn new(
+        cwd: &Cwd,
+        approved: (&str, Identity),
+        observed: Option<Directory>,
+        repo_bound: bool,
+    ) -> Self {
+        let observed = observed.unwrap_or_else(|| cwd.dir.clone());
+        Self {
+            path: approved.0.to_owned(),
+            identity: approved.1,
+            observed_path: observed.path,
+            observed_identity: observed.identity,
+            repo_bound,
+            shared: None,
+            cwd: cwd.dir.clone(),
+        }
+    }
+
+    pub(crate) fn directory_pins(&self) -> [Directory; 3] {
+        [
+            Directory {
+                path: self.path.clone(),
+                identity: self.identity,
+            },
+            Directory {
+                path: self.observed_path.clone(),
+                identity: self.observed_identity,
+            },
+            self.cwd.clone(),
+        ]
+    }
+
+    pub(super) fn capture_root(&self) -> Option<(&str, Identity)> {
+        if !self.repo_bound {
+            return None;
+        }
+        if self.observed_identity == self.identity
+            || child_path(&self.path, &self.observed_path).is_some()
+        {
+            return Some((&self.path, self.identity));
+        }
+        Some((&self.observed_path, self.observed_identity))
+    }
+
+    pub(super) fn git_capture_allowed(&self) -> bool {
+        self.capture_root()
+            .is_some_and(|(path, _)| path == self.path || path.starts_with("/workspaces/"))
+    }
+}
+
 pub(super) fn select(
     proc: &Path,
     admission: &Admission<'_>,
@@ -37,27 +101,143 @@ pub(super) fn select(
     let Some(mut workspace) = matching(&shim, issuer)? else {
         return Ok(None);
     };
-    workspace.shared = Some(SharedHost::new(proc, admission)?);
+    let excluded = excluded_workspaces(&workspace, issuer);
+    workspace.shared = Some(SharedHost::new(
+        proc,
+        admission,
+        workspace.directory_pins(),
+        workspace.repo_bound,
+        excluded,
+    )?);
     Ok(Some(workspace))
 }
 
 pub(super) fn matching(process: &Process, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
-    let identity = process.cwd_identity()?;
-    let root = process.root();
-    let mut matches = issuer.workspaces.iter().filter(|path| {
-        contained::open_dir(&root, path)
-            .and_then(|dir| peer::identity(dir.as_raw_fd()))
-            .is_ok_and(|id| id == identity)
-    });
-    match (matches.next(), matches.next()) {
-        (Some(path), None) => Ok(Some(Workspace {
-            path: path.clone(),
-            identity,
-            shared: None,
-        })),
-        (None, _) => Ok(None),
-        _ => Err(Refusal::NoWorkspace),
+    if issuer.workspaces.is_empty() {
+        return Ok(None);
     }
+    let cwd = Cwd::read(process)?;
+    for resolve in [
+        Cwd::exact,
+        read_only::workspace_by_prefix,
+        Cwd::linked,
+        Cwd::fallback,
+    ] {
+        if let Some(workspace) = resolve(&cwd, issuer)? {
+            return Ok(Some(workspace));
+        }
+    }
+    Err(Refusal::NoWorkspace)
+}
+
+pub(super) struct Cwd {
+    root: PathBuf,
+    dir: Directory,
+}
+
+impl Cwd {
+    pub(super) fn read(process: &Process) -> Result<Self, Refusal> {
+        Ok(Self {
+            root: process.root(),
+            dir: Directory {
+                path: process.cwd()?,
+                identity: process.cwd_identity()?,
+            },
+        })
+    }
+
+    pub(super) fn exact(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
+        let identity = self.dir.identity;
+        Self::unique(issuer, |path| {
+            (dir_identity(&self.root, path) == Some(identity))
+                .then(|| Workspace::new(self, (path, identity), None, true))
+        })
+    }
+
+    pub(super) fn subdir(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
+        Self::unique(issuer, |path| {
+            let relative = child_path(path, &self.dir.path)?;
+            let identity = self.verify_child(path, relative)?;
+            Some(Workspace::new(self, (path, identity), None, true))
+        })
+    }
+
+    pub(super) fn linked(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
+        Ok(worktree::resolve(self, issuer))
+    }
+
+    pub(super) fn fallback(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
+        let Some(path) = issuer.workspaces.first() else {
+            return Ok(None);
+        };
+        let identity = dir_identity(&self.root, path).ok_or(Refusal::NoWorkspace)?;
+        if dir_identity(&self.root, &self.dir.path) != Some(self.dir.identity) {
+            return Err(Refusal::NoWorkspace);
+        }
+        Ok(Some(Workspace::new(self, (path, identity), None, false)))
+    }
+
+    fn unique(
+        issuer: &Issuer,
+        match_path: impl Fn(&str) -> Option<Workspace>,
+    ) -> Result<Option<Workspace>, Refusal> {
+        let mut matches = issuer.workspaces.iter().filter_map(|path| match_path(path));
+        let first = matches.next();
+        if matches.next().is_some() {
+            return Err(Refusal::NoWorkspace);
+        }
+        Ok(first)
+    }
+
+    fn verify_child(&self, path: &str, relative: &str) -> Option<Identity> {
+        let root = contained::open_dir(&self.root, path).ok()?;
+        self.verify_cwd(root.as_fd(), relative)?;
+        peer::identity(root.as_raw_fd()).ok()
+    }
+
+    fn verify_cwd(&self, checkout: BorrowedFd<'_>, relative: &str) -> Option<()> {
+        let sub = contained::open_at(
+            checkout,
+            relative,
+            libc::O_RDONLY | libc::O_DIRECTORY,
+            WORKSPACE_BENEATH,
+        )
+        .ok()?;
+        (peer::identity(sub.as_raw_fd()).ok()? == self.dir.identity).then_some(())
+    }
+}
+
+fn excluded_workspaces(workspace: &Workspace, issuer: &Issuer) -> Vec<String> {
+    if !workspace.repo_bound {
+        return issuer.workspaces.clone();
+    }
+    issuer
+        .workspaces
+        .iter()
+        .filter(|path| {
+            let covers_selected = path.as_str() == workspace.path
+                || path.as_str() == workspace.observed_path
+                || child_path(path, &workspace.path).is_some()
+                || child_path(path, &workspace.observed_path).is_some();
+            !covers_selected
+                && (child_path(&workspace.path, path).is_some()
+                    || child_path(&workspace.observed_path, path).is_some())
+        })
+        .cloned()
+        .collect()
+}
+
+fn child_path<'a>(root: &str, path: &'a str) -> Option<&'a str> {
+    if root == "/" {
+        return path.strip_prefix('/').filter(|rest| !rest.is_empty());
+    }
+    path.strip_prefix(root)?
+        .strip_prefix('/')
+        .filter(|rest| !rest.is_empty())
+}
+
+fn dir_identity(root: &Path, path: &str) -> Option<Identity> {
+    peer::identity(contained::open_dir(root, path).ok()?.as_raw_fd()).ok()
 }
 
 #[cfg(test)]

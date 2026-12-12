@@ -5,6 +5,7 @@
 use super::persist::queue;
 use super::*;
 use checklist_store_events::EventDraft;
+use std::collections::BTreeMap;
 
 /// Receipts carried in one enrollment or one authenticated read.
 const CARRY_LIMIT: i64 = 200;
@@ -13,6 +14,7 @@ const SOURCES: &str = include_str!("carry_sources.sql");
 
 #[derive(sqlx::FromRow)]
 struct Source {
+    project: String,
     id: String,
     message_id: String,
     source_generation: i64,
@@ -28,25 +30,33 @@ pub async fn carry_pending(
     db: &mut PgConnection,
     session: &str,
     generation: i64,
+    project: Option<&str>,
 ) -> Result<Option<String>, Error> {
     if generation <= 1 {
         return Ok(None);
     }
-    let query = format!("SELECT d.project_id::text {SOURCES} LIMIT 1");
+    let query = format!(
+        "SELECT d.project_id::text {SOURCES} AND ($3::text IS NULL OR d.project_id=$3)
+         ORDER BY d.created_at,d.storage_order LIMIT 1"
+    );
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(session)
         .bind(generation)
+        .bind(project)
         .fetch_optional(db)
         .await?)
 }
 
 /// Enrollments and authenticated inbox readers each carry one batch.
+/// The caller holds the work fence for the selected project, or for all of
+/// the session's active projects when no project is supplied.
 pub async fn carry_generation(
     db: &mut PgConnection,
     session: &str,
     generation: i64,
+    project: Option<&str>,
 ) -> Result<Vec<EventDraft>, Error> {
-    carry(db, session, generation)
+    carry(db, session, generation, project)
         .await
         .map_err(|fault| match fault {
             Fault::Store(error) => error,
@@ -58,51 +68,53 @@ async fn carry(
     db: &mut PgConnection,
     session: &str,
     generation: i64,
+    project: Option<&str>,
 ) -> Result<Vec<EventDraft>, Fault> {
-    let Some((project, target)) = live_target(db, session, generation).await? else {
-        return Ok(Vec::new());
-    };
     let query = format!(
-        "{FIELDS} {SOURCES} ORDER BY d.created_at,d.storage_order LIMIT $3 FOR UPDATE OF d"
+        "{FIELDS} {SOURCES} AND ($4::text IS NULL OR d.project_id=$4)
+         ORDER BY d.created_at,d.storage_order LIMIT $3 FOR UPDATE OF d"
     );
     let sources: Vec<Source> = sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(session)
         .bind(generation)
         .bind(CARRY_LIMIT)
+        .bind(project)
         .fetch_all(&mut *db)
         .await?;
-    let mut write = Write {
-        project: &project,
-        actor: Actor::system(),
-        events: Vec::new(),
-    };
+    let mut targets = BTreeMap::new();
+    let mut events = Vec::new();
     for source in sources {
-        carry_one(db, &mut write, &source, target.clone()).await?;
+        let Some(target) =
+            live_target(db, &mut targets, &source.project, (session, generation)).await?
+        else {
+            continue;
+        };
+        let mut write = Write {
+            project: &source.project,
+            actor: Actor::system(),
+            events,
+        };
+        carry_one(db, &mut write, &source, target).await?;
+        events = write.events;
     }
-    Ok(write.events)
+    Ok(events)
 }
 
 async fn live_target(
     db: &mut PgConnection,
-    session: &str,
-    generation: i64,
-) -> Result<Option<(String, routing::Target)>, Fault> {
-    let project: Option<String> = sqlx::query_scalar(
-        "SELECT w.project_id::text FROM checklist.identity_broker_sessions b
-         JOIN checklist.workspace_grants w ON w.id=b.workspace_id WHERE b.session_id=$1",
-    )
-    .bind(session)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some(project) = project else {
-        return Ok(None);
-    };
-    Ok(
-        routing::live_session(db, &project, session, Some("session_inbox"))
-            .await?
-            .filter(|live| live.generation == generation)
-            .map(|live| (project, live.target("resumed_conversation", None))),
-    )
+    targets: &mut BTreeMap<String, Option<routing::Target>>,
+    project: &str,
+    (session, generation): (&str, i64),
+) -> Result<Option<routing::Target>, Fault> {
+    if let Some(target) = targets.get(project) {
+        return Ok(target.clone());
+    }
+    let target = routing::live_session(db, project, session, Some("session_inbox"))
+        .await?
+        .filter(|live| live.generation == generation)
+        .map(|live| live.target("resumed_conversation", None));
+    targets.insert(project.to_owned(), target.clone());
+    Ok(target)
 }
 
 async fn carry_one(

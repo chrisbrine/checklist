@@ -1,5 +1,5 @@
 use checklist_domain::communication::Audience;
-use checklist_store_core::Error;
+use checklist_store_core::{BROKER_PROJECT_BINDING, Error};
 use checklist_store_projects::Fault;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,38 +39,16 @@ pub async fn live_session(
     capability: Option<&str>,
 ) -> Result<Option<LiveSession>, Fault> {
     // Capability is either inbox pickup or the admitted designated worker action.
-    Ok(sqlx::query_as(
-        "SELECT s.id::text AS session_id,s.principal::text,s.authorization_generation::bigint AS generation,
-            g.generation::bigint AS grant_generation,
-            initcap(s.provider) || ' · ' || left(s.id::text,8) AS label
-         FROM checklist.sessions s
-         JOIN checklist.issuer_bindings i ON i.id=s.id AND i.kind='agent_session'
-         JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=$1
-         JOIN checklist.project_grants g ON g.issuer_id=s.id AND g.project_id=sp.project_id
-         JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
-         JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=g.workspace_id
-           AND w.id=b.workspace_id AND w.project_id=sp.project_id
-         JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
-         JOIN checklist.issuer_bindings m ON m.id=s.machine_id AND m.id=w.machine_id
-         JOIN checklist.project_grants mg ON mg.project_id=w.project_id AND mg.issuer_id=m.id
-         CROSS JOIN LATERAL (SELECT b.attestation->'roles' ? 'worker' AS worker) roles
-         WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL
-           AND i.generation=s.authorization_generation AND i.principal=s.principal
-           AND sp.status='active' AND sp.generation=s.authorization_generation
-           AND m.generation=b.machine_generation AND w.revision=b.workspace_revision
-           AND mg.generation=b.machine_grant_generation
-           AND i.revoked_at IS NULL AND m.revoked_at IS NULL AND g.revoked_at IS NULL
-           AND w.revoked_at IS NULL AND mg.revoked_at IS NULL
-           AND ($3::text IS DISTINCT FROM 'session_inbox'
-                OR (s.state='active' AND (b.attestation->'roles') ?| $4))
-           AND ($3::text IS NULL OR (
-               checklist.capability_allows(g.capabilities, $3, roles.worker)
-               AND checklist.capability_allows(wc.capabilities, $3, roles.worker)
-               AND checklist.broker_capability_allows(b.attestation->'capabilities',
-                   b.owner_capabilities, $3, roles.worker)
-               AND checklist.capability_allows(mg.capabilities, $3, true)))
-         FOR SHARE OF s,i,sp,g,b,w,wc,m,mg",
-    ).bind(project).bind(session).bind(capability).bind(&PICKUP_ROLES[..]).fetch_optional(db).await?)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        include_str!("routing/live_session.sql"),
+        binding = BROKER_PROJECT_BINDING
+    )))
+    .bind(project)
+    .bind(session)
+    .bind(capability)
+    .bind(&PICKUP_ROLES[..])
+    .fetch_optional(db)
+    .await?)
 }
 
 #[derive(Clone, Debug)]

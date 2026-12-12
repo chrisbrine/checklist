@@ -10,17 +10,25 @@ use checklist_store_projects::{
 use serde_json::Value;
 use sqlx::PgConnection;
 
-pub async fn authorize_and_resolve_deliveries(
+pub async fn authorized_deliveries(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
     project: &str,
-    task: Option<&str>,
-    triage: Option<&str>,
-) -> Result<(Option<String>, Option<String>), ReadError> {
+    message: &str,
+    (task, triage): (Option<&str>, Option<&str>),
+) -> Result<Value, ReadError> {
     authorize_deliveries(db, subject, project).await?;
     let task = resolve_opt(db, project, KeyKind::Task, "task_id", task).await?;
     let triage = resolve_opt(db, project, KeyKind::Triage, "triage_id", triage).await?;
-    Ok((task, triage))
+    checklist_store_communication_service::communication::delivery_list(
+        db,
+        project,
+        message,
+        task.as_deref(),
+        triage.as_deref(),
+        subject,
+    )
+    .await
 }
 
 pub async fn authorize_and_resolve_workflow_read(

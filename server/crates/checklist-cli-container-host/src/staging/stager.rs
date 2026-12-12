@@ -24,7 +24,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 mod availability;
+mod git;
 use availability::check_host;
+use git::check_owner;
 
 const ATTACHMENT_DIR: &str = "/tmp/checklist-attachments";
 
@@ -39,6 +41,7 @@ pub(crate) struct Stager {
     staging: Mutex<()>,
     store: Arc<MachineStore>,
     thread: Option<(SharedHost, Uuid)>,
+    git_capture: bool,
     // A detached stage must not keep the admitted channel descriptors open.
     channel: Weak<Channel>,
 }
@@ -66,6 +69,7 @@ impl Stager {
             staging: Mutex::new(()),
             store,
             thread: None,
+            git_capture: true,
             channel: Weak::new(),
         };
         stager.check_user()?;
@@ -81,7 +85,9 @@ impl Stager {
         channel: &Arc<Channel>,
         host: Option<SharedHost>,
         thread: Uuid,
+        git_capture: bool,
     ) -> Self {
+        self.git_capture = git_capture;
         self.channel = Arc::downgrade(channel);
         self.thread = host.map(|host| (host, thread));
         self
@@ -89,7 +95,7 @@ impl Stager {
 
     fn check_thread(&self) -> io::Result<()> {
         if let Some((host, thread)) = &self.thread {
-            host.check(*thread, &self.workspace, self.identity)
+            host.check(*thread)
                 .map_err(|refusal| refused(refusal.code()))?;
         }
         Ok(())
@@ -173,13 +179,12 @@ impl SourceCapture for Stager {
         let _staging = self.begin()?;
         let _workspace = self.open_workspace()?;
         let tmp = self.open_tmp()?;
-        let (stream, name) =
-            helper::open_attachment(&tmp, self.user, length, budget_ms(deadline))?;
+        let (stream, name) = helper::open_attachment(&tmp, self.user, length, budget_ms(deadline))?;
         Ok((stream, format!("{ATTACHMENT_DIR}/{name}")))
     }
 
     fn git_capture_available(&self) -> bool {
-        Self::host_can_capture()
+        self.git_capture && Self::host_can_capture()
     }
 
     fn verify_capture(&self) -> io::Result<()> {
@@ -196,18 +201,7 @@ impl SourceCapture for Stager {
     fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(StagedFile, Value)> {
         let reservation = helper::reserve_source()?;
         let _staging = self.begin()?;
-        check_host()?;
-        let contained = self.open_workspace()?;
-        let (path, host) =
-            host_path::resolve(&self.container, &self.workspace, &contained, self.identity)?;
-        check_owner(&host, self.user.0)?;
-        let request = helper::SourceRequest {
-            user: self.user,
-            workspace_path: path,
-            pin: self.identity,
-            additional_paths: paths.to_vec(),
-            budget_ms: budget_ms(deadline),
-        };
+        let (request, host) = self.git_request(paths, deadline)?;
         let (file, capture) = helper::invoke_source(request, reservation)?;
         self.check_user()?;
         self.open_workspace()?;
@@ -234,13 +228,20 @@ impl SourceCapture for Stager {
         self.verify_capture()?;
         let _staging = self.begin()?;
         let contained = self.open_workspace()?;
-        let (root, host) = host_path::resolve(&self.container, &self.workspace, &contained, self.identity)?;
+        let (root, host) =
+            host_path::resolve(&self.container, &self.workspace, &contained, self.identity)?;
         let mountinfo = self.process()?.root().with_file_name("mountinfo");
         let coordinates = file_scopes::resolve(
             file_scopes::Roots {
-                host: &host, provider: &contained, host_path: &root,
-                provider_path: &self.workspace, provider_mountinfo: &mountinfo,
-            }, files, command.method == "batch_claim", command.deadline.into_std(),
+                host: &host,
+                provider: &contained,
+                host_path: &root,
+                provider_path: &self.workspace,
+                provider_mountinfo: &mountinfo,
+            },
+            files,
+            command.method == "batch_claim",
+            command.deadline.into_std(),
         )?;
         self.verify_capture()?;
         self.open_workspace()?;
@@ -249,7 +250,9 @@ impl SourceCapture for Stager {
         }
         let report = FileScopeReport {
             binding: command.binding.clone(),
-            root: coordinates.root, storage: coordinates.storage, files: coordinates.files,
+            root: coordinates.root,
+            storage: coordinates.storage,
+            files: coordinates.files,
         };
         self.store.source_signer()?.file_scopes(command, report)
     }
@@ -274,13 +277,6 @@ impl SourceCapture for Stager {
         self.check_thread()?;
         Ok(staged)
     }
-}
-
-fn check_owner(root: &File, provider_uid: u32) -> io::Result<()> {
-    if root.metadata()?.uid() != provider_uid {
-        return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

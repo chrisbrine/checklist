@@ -112,11 +112,7 @@ impl Drop for Fixture {
 }
 
 fn check(workspace: &Workspace, thread: Uuid) -> Result<(), Refusal> {
-    workspace
-        .shared
-        .as_ref()
-        .unwrap()
-        .check(thread, &workspace.path, workspace.identity)
+    workspace.shared.as_ref().unwrap().check(thread)
 }
 
 #[test]
@@ -186,12 +182,12 @@ fn a_truncated_command_cannot_take_the_direct_route() {
 }
 
 #[test]
-fn outside_shim_has_only_diagnostics_and_direct_commands_keep_the_provider_cwd() {
+fn outside_shim_uses_fallback_and_direct_commands_keep_the_provider_cwd() {
     let mut fixture = Fixture::new();
     point(&fixture.dir.join("41/cwd"), &fixture.dir.join("codex"));
-    assert!(fixture.route(41).unwrap().is_none());
+    assert!(!fixture.route(41).unwrap().unwrap().repo_bound);
     fs::write(fixture.dir.join("40/cmdline"), b"codex\0exec\0").unwrap();
-    assert_eq!(fixture.route(41).err(), Some(Refusal::NoWorkspace));
+    assert!(!fixture.route(41).unwrap().unwrap().repo_bound);
     point(
         &fixture.dir.join("40/cwd"),
         &fixture.dir.join("workspaces/a"),
@@ -219,7 +215,7 @@ fn claude_uses_the_provider_cwd_without_codex_classification() {
     let mut fixture = Fixture::new();
     fixture.issuer.provider = ProviderKind::Claude;
     fixture.issuer.codex_shared_app_server = false;
-    assert_eq!(fixture.route(41).err(), Some(Refusal::NoWorkspace));
+    assert!(!fixture.route(41).unwrap().unwrap().repo_bound);
     point(
         &fixture.dir.join("40/cwd"),
         &fixture.dir.join("workspaces/a"),
@@ -237,7 +233,7 @@ fn symlink_roots_cannot_grant_access_and_replacement_fences_the_binding() {
     let root = fixture.dir.join("workspaces/a");
     symlink(&root, &alias).unwrap();
     fixture.issuer.workspaces = vec![alias.to_str().unwrap().to_owned()];
-    assert!(fixture.route(41).unwrap().is_none());
+    assert_eq!(fixture.route(41).err(), Some(Refusal::NoWorkspace));
     fixture.issuer.workspaces = vec![root.to_str().unwrap().to_owned()];
     let workspace = fixture.route(41).unwrap().unwrap();
     let moved = fixture.dir.join("workspaces/moved");
@@ -320,13 +316,13 @@ fn contained_path_and_held_descriptor_must_agree() {
     fs::copy(&path, &replica).unwrap();
     point(&fixture.dir.join("40/root"), &other_root);
     assert_eq!(
-        crate::conversation::codex_workspace::prove(&parent, thread, workspace),
+        crate::conversation::codex_workspace::prove(&parent, thread, &[workspace]),
         Err(Refusal::CodexRolloutUnproven)
     );
     fs::remove_file(&replica).unwrap();
     symlink(&path, &replica).unwrap();
     assert_eq!(
-        crate::conversation::codex_workspace::prove(&parent, thread, workspace),
+        crate::conversation::codex_workspace::prove(&parent, thread, &[workspace]),
         Err(Refusal::CodexRolloutUnproven)
     );
 }
@@ -338,27 +334,28 @@ fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() 
     fs::create_dir_all(&subdir).unwrap();
     point(&fixture.dir.join("41/cwd"), &subdir);
     let shim = Process::new(&fixture.dir, 41);
-    let matched = super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
-        .unwrap()
-        .unwrap();
+    let matched =
+        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
+            .unwrap()
+            .unwrap();
     assert_eq!(matched.path, fixture.issuer.workspaces[0]);
     // Symlinked leaf subdirectory inside the workspace is refused by RESOLVE_NO_SYMLINKS.
     let link_sub = fixture.dir.join("workspaces/a/linked-sub");
     symlink(&subdir, &link_sub).unwrap();
     point(&fixture.dir.join("41/cwd"), &link_sub);
     assert!(
-        super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
+        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
             .unwrap()
             .is_none()
     );
     // Deleted directory path text (simulated) cannot pass open_at + identity match.
     let deleted = fixture.dir.join("workspaces/a/tools/gone (deleted)");
     point(&fixture.dir.join("41/cwd"), &deleted);
-    assert!(super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer).is_err());
+    assert!(Cwd::read(&shim).is_err());
     // Outside directory is rejected.
     point(&fixture.dir.join("41/cwd"), &fixture.dir.join("codex"));
     assert!(
-        super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
+        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
             .unwrap()
             .is_none()
     );
@@ -368,7 +365,7 @@ fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() 
     fixture.issuer.workspaces = vec![alias.to_str().unwrap().to_owned()];
     point(&fixture.dir.join("41/cwd"), &subdir);
     assert!(
-        super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
+        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
             .unwrap()
             .is_none()
     );
@@ -389,3 +386,5 @@ fn turn(path: &Path, cwd: Value) {
     )
     .unwrap();
 }
+
+mod routes;

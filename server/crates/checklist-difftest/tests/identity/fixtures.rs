@@ -14,13 +14,21 @@ impl Fixture {
         &self,
         origin: checklist_domain::identity::Origin,
     ) -> checklist_api_registry::registry::Registry {
+        self.registry_with_identity(origin, self.service.clone())
+    }
+
+    pub fn registry_with_identity(
+        &self,
+        origin: checklist_domain::identity::Origin,
+        identity: std::sync::Arc<checklist_store_runtime::identity::IdentityService>,
+    ) -> checklist_api_registry::registry::Registry {
         use axum::{Json, response::IntoResponse};
         use checklist_api_registry::registry::{Config, Registry};
 
         let config = Config {
             pool: self.pool.clone(),
             store: self.store.clone(),
-            identity: self.service.clone(),
+            identity,
             verifier: *RECOVERY_TEST_KEY,
             cursor_key: [73; 32],
             key_version: 1,

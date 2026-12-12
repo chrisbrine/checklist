@@ -125,6 +125,9 @@ impl IdentityService {
         machine: &Subject,
         request: &SetupFinish,
     ) -> Result<Uuid, Error> {
+        sqlx::query("SELECT checklist.lock_container_project_grants()")
+            .execute(&mut *db)
+            .await?;
         // The machine row serializes two setup attempts before either can
         // claim an unused workspace. Ordinary enrollments use existing grants.
         let _: String = sqlx::query_scalar(

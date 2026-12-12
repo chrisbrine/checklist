@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 #[serde(deny_unknown_fields)]
 struct Replacement {
     capabilities: Vec<String>,
+    all_projects: Option<bool>,
 }
 
 pub(super) async fn replace(
@@ -33,6 +34,7 @@ pub(super) async fn replace(
             signed,
             issuer.ok_or(Error::InvalidInput)?,
             capabilities,
+            request.all_projects,
         )
         .await?;
     receipt_json(receipt, None)

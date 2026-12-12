@@ -1,11 +1,11 @@
-use super::live_actions::implied_by_full;
+use super::live_actions::project_actions;
 use super::*;
 use checklist_store_admission::Scope;
 use checklist_store_admission::authority::{
     CommandScope, DesignatedProject, designated_request_method,
 };
 
-const MAX_PROJECTS: i64 = 2048;
+pub(super) const MAX_PROJECTS: i64 = 2048;
 
 /// A route-declared operation. The HTTP/MCP method registry supplies these
 /// values. Clients never nominate another capability or role for a route.
@@ -68,6 +68,13 @@ pub async fn agent_scope(
     project: &str,
     action: AgentAction,
 ) -> Result<AgentScope, Error> {
+    checklist_store_identity::broker::verify_broker_session(
+        db,
+        &subject.id,
+        subject.generation,
+        None,
+    )
+    .await?;
     match project_generation(db, subject, project).await {
         Ok(generation) => return Ok(AgentScope::Project(generation)),
         Err(Error::Unauthorized) => (),
@@ -112,51 +119,17 @@ pub async fn check_agent_project(
     else {
         return Err(Error::Unauthorized);
     };
-    let binding = checklist_store_identity::broker::verify_broker_session(
+    checklist_store_identity::broker::verify_broker_session(
         db,
         &subject.id,
         subject.generation,
         None,
     )
     .await?;
-    let attested = binding.roles.contains(action.role);
-    // A full worker session acts with its worker grants in every role.
-    let full_role = implied_by_full(action.role) && binding.roles.contains("worker");
-    if !attested && !full_role {
-        return Err(Error::Unauthorized);
-    }
-    // The machine ceiling covers all approved workspaces. The session's own
-    // attestation and grants enforce the requested role.
-    let permission = sqlx::query_scalar::<_, String>(
-        r#"SELECT w.permission
-         FROM checklist.project_grants g
-         JOIN checklist.workspace_grants w ON w.id=g.workspace_id AND w.project_id=g.project_id
-         JOIN checklist.identity_workspace_capabilities a ON a.workspace_id=w.id
-         JOIN checklist.project_grants m ON m.project_id=w.project_id AND m.issuer_id=w.machine_id
-         JOIN checklist.identity_broker_sessions b ON b.session_id=g.issuer_id AND b.workspace_id=w.id
-         WHERE g.project_id=$1 AND g.issuer_id=$2 AND g.generation=$3 AND g.workspace_id=$4
-           AND g.revoked_at IS NULL AND w.revoked_at IS NULL AND m.revoked_at IS NULL
-           AND (($7 AND checklist.broker_capability_allows(b.attestation->'capabilities',b.owner_capabilities,$5,$6)
-                AND checklist.capability_allows(g.capabilities,$5,$6)
-                AND checklist.capability_allows(a.capabilities,$5,$6))
-             OR ($8 AND $5<>'full'
-                AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='["full"]'::jsonb
-                AND g.capabilities='["full"]'::jsonb AND a.capabilities='["full"]'::jsonb))
-           AND checklist.capability_allows(m.capabilities,$5,true)
-         FOR SHARE OF g,w,a,m,b"#,
-    )
-    .bind(id)
-    .bind(&subject.id)
-    .bind(grant_generation)
-    .bind(&binding.workspace_id)
-    .bind(action.capability)
-    .bind(action.role == "worker")
-    .bind(attested)
-    .bind(full_role)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Unauthorized)?;
-    if !checklist_store_identity::broker::workspace_permits(&permission, action.permission) {
+    let live = project_actions(db, &subject.id, id, grant_generation)
+        .await?
+        .ok_or(Error::Unauthorized)?;
+    if !live.permits(action) {
         return Err(Error::Unauthorized);
     }
     Ok(())

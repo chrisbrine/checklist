@@ -15,7 +15,7 @@ use crate::{
 };
 use checklist_domain::identity::Audience;
 pub(super) use checklist_store_identity_access::bound_grants as grants;
-use checklist_store_identity_service::assembly::live_actions::{self, LiveAgentActions};
+use checklist_store_identity_service::assembly::live_actions;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::sync::Arc;
@@ -29,9 +29,7 @@ impl IdentityService {
         access: &str,
     ) -> Result<impl Eq + Send + Sync + use<>, AuthError> {
         let (mut tx, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
-        // The bare service entry also works for authenticated agents with no
-        // projected tool grants. Absence still participates in equality.
-        let home = live_agent_actions(&mut tx, &subject, None).await?;
+        let projects = live_actions::live_agent_actions_all(&mut tx, subject.issuer_id()).await?;
         let designation = crate::communication::current_designation(&mut tx, &subject)
             .await
             .map_err(|error| match error {
@@ -45,18 +43,10 @@ impl IdentityService {
             subject.principal().to_owned(),
             subject.generation(),
             subject.authority_epoch(),
-            home,
+            projects,
             designation,
         ))
     }
-}
-
-async fn live_agent_actions(
-    db: &mut PgConnection,
-    subject: &Subject,
-    project: Option<&str>,
-) -> Result<Option<LiveAgentActions>, Error> {
-    live_actions::live_agent_actions(db, subject.issuer_id(), project).await
 }
 
 pub enum CommunicationRead<'a> {

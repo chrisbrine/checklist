@@ -1,3 +1,5 @@
+mod source_attempt;
+
 use super::*;
 
 struct ReadGrants {
@@ -13,10 +15,15 @@ fn ticket_read_error(error: Error) -> ReadError {
 }
 
 async fn owner_project_grants(
-    db: &mut sqlx::PgConnection, subject: &Subject, project: Option<&str>,
+    db: &mut sqlx::PgConnection,
+    subject: &Subject,
+    project: Option<&str>,
 ) -> Result<Vec<(String, i64)>, ReadError> {
     if let Some(project) = project {
-        return Ok(vec![(project.to_owned(), project_generation(db, subject, project).await?)]);
+        return Ok(vec![(
+            project.to_owned(),
+            project_generation(db, subject, project).await?,
+        )]);
     }
     Ok(authorization::grants(db, &credential_identity(subject), None, None).await?)
 }
@@ -90,7 +97,8 @@ impl ProjectAccess<'_> {
         let result = match read {
             Read::Ticket(project, task) => {
                 let mut data = projects::cache::cached_ticket(self.primary, db, project, task)
-                    .await.map_err(ticket_read_error)?;
+                    .await
+                    .map_err(ticket_read_error)?;
                 projects::project_ticket(
                     db,
                     project,
@@ -102,6 +110,9 @@ impl ProjectAccess<'_> {
                     self.hooks,
                 )
                 .await?;
+                if args["source_attempt"] == "true" {
+                    source_attempt::project(db, project, &mut data).await?;
+                }
                 (data, None)
             }
             Read::Tickets(project) => {

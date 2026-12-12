@@ -107,7 +107,7 @@ fn pinned_app_server_proves_materialized_threads() {
     assert!(process.codex_shared_parent().unwrap());
     for (thread, root) in threads.into_iter().zip(&roots) {
         assert_eq!(
-            prove(&process, thread, root),
+            prove(&process, thread, &[root]),
             Err(Refusal::CodexRolloutMissing)
         );
         app.rpc(
@@ -117,11 +117,11 @@ fn pinned_app_server_proves_materialized_threads() {
         wait_for_rollout(&process, thread, root);
     }
     assert_eq!(
-        prove(&process, threads[0], &roots[1]),
+        prove(&process, threads[0], &[&roots[1]]),
         Err(Refusal::CodexWorkspaceMismatch)
     );
     assert_eq!(
-        prove(&process, threads[1], &roots[0]),
+        prove(&process, threads[1], &[&roots[0]]),
         Err(Refusal::CodexWorkspaceMismatch)
     );
 }
@@ -129,7 +129,7 @@ fn pinned_app_server_proves_materialized_threads() {
 fn wait_for_rollout(process: &Process, thread: Uuid, root: &str) {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
-        let observed = prove(process, thread, root);
+        let observed = prove(process, thread, &[root]);
         if observed == Ok(()) {
             return;
         }

@@ -32,3 +32,7 @@ pub type DraftReadiness = for<'a> fn(
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<bool, Error>> + Send + 'a>,
 >;
+
+/// Join a broker session's primary binding and its target project grant ($1).
+/// Queries check the returned workspace or the signed container-wide approval.
+pub const BROKER_PROJECT_BINDING: &str = include_str!("broker_project_binding.sql");

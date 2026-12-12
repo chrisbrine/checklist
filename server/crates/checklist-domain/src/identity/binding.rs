@@ -1,3 +1,4 @@
+mod approval;
 mod workspace_setup;
 use super::{Digest, Envelope, InvalidIdentity, decode_secret, encode_secret};
 use ring::{
@@ -174,40 +175,8 @@ pub struct MachineApproval {
     pub workspaces: Vec<WorkspaceApproval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<MachineHost>,
-}
-
-impl MachineApproval {
-    pub fn validate(&self) -> Result<(), InvalidIdentity> {
-        if let Some(host) = &self.host {
-            host.validate()?;
-        }
-        if self.providers.is_empty()
-            || self.providers.len() > 16
-            || !self.providers.iter().all(|name| capability_valid(name))
-            || self.workspaces.len() > 32
-        {
-            return Err(InvalidIdentity);
-        }
-        let mut ids = BTreeSet::new();
-        let mut roots = BTreeSet::new();
-        for workspace in &self.workspaces {
-            if ![
-                &workspace.id,
-                &workspace.project_id,
-                &workspace.root_ref,
-                &workspace.binding_scope,
-            ]
-            .into_iter()
-            .all(|it| identifier_valid(it))
-                || !ids.insert(&workspace.id)
-                || !roots.insert(&workspace.root_ref)
-                || !capabilities_valid(&workspace.capabilities)
-            {
-                return Err(InvalidIdentity);
-            }
-        }
-        Ok(())
-    }
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_projects: bool,
 }
 
 /// The trusted host signs all these fields. An unverified binding derives no authority.
@@ -229,6 +198,15 @@ pub struct BrokerBinding {
 }
 
 impl BrokerBinding {
+    pub fn is_container(&self) -> bool {
+        matches!(
+            (self.provider.as_str(), self.binding_scope.as_str()),
+            ("claude", "claude_container")
+                | ("codex", "codex_container")
+                | ("gemini", "gemini_container")
+        )
+    }
+
     /// The protected Claude worker owns the session across shim reconnects.
     pub fn claude_desktop_worker_generation(
         installation: &str,

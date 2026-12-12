@@ -1,4 +1,5 @@
 //! Role and capability selection for authenticated read snapshots.
+use super::authorization::MAX_PROJECTS;
 use super::{
     AgentAction, Audience, CredentialIdentity, Error, Permission, PgConnection, Value, grants,
 };
@@ -38,7 +39,7 @@ fn allows(values: &Value, name: &str, worker: bool) -> bool {
 /// Owner decision, 6 December 2026: a `full` grant covers every agent role.
 /// A worker session whose own grant layers are all exactly `full` therefore
 /// also acts as a reviewer and an orchestrator, with the worker's grants.
-pub(crate) fn implied_by_full(role: &str) -> bool {
+fn implied_by_full(role: &str) -> bool {
     matches!(role, "reviewer" | "orchestrator")
 }
 
@@ -79,41 +80,87 @@ pub async fn live_agent_actions(
     issuer: &str,
     project: Option<&str>,
 ) -> Result<Option<LiveAgentActions>, Error> {
-    #[derive(sqlx::FromRow)]
-    struct Grants {
-        project: String,
-        generation: i64,
-        permission: String,
-        roles: Value,
-        attested: Value,
-        owner_capabilities: Option<Value>,
-        agent: Value,
-        workspace: Value,
-        machine: Value,
+    fetch_actions(db, issuer, project).await
+}
+
+pub(super) async fn project_actions(
+    db: &mut PgConnection,
+    issuer: &str,
+    project: &str,
+    generation: i64,
+) -> Result<Option<LiveAgentActions>, Error> {
+    let locked = sqlx::query(include_str!("project_actions_lock.sql"))
+        .bind(issuer)
+        .bind(project)
+        .bind(generation)
+        .fetch_optional(&mut *db)
+        .await?;
+    if locked.is_none() {
+        return Ok(None);
     }
-    let row: Option<Grants> = sqlx::query_as(
-        "SELECT w.project_id::text AS project,g.generation::bigint,w.permission,b.attestation->'roles' AS roles,
-            b.attestation->'capabilities' AS attested,b.owner_capabilities,g.capabilities AS agent,
-            wc.capabilities AS workspace,m.capabilities AS machine
-         FROM checklist.identity_broker_sessions b JOIN checklist.workspace_grants w ON w.id=b.workspace_id
-         JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
-         JOIN checklist.project_grants g ON g.project_id=w.project_id AND g.workspace_id=w.id
-         JOIN checklist.project_grants m ON m.project_id=w.project_id AND m.issuer_id=w.machine_id
-         WHERE b.session_id=$1 AND g.issuer_id=b.session_id AND ($2::text IS NULL OR w.project_id=$2)
-           AND g.revoked_at IS NULL AND w.revoked_at IS NULL AND m.revoked_at IS NULL",
-    )
-    .bind(issuer)
-    .bind(project)
-    .fetch_optional(db)
-    .await?;
-    Ok(row.map(|row| LiveAgentActions {
-        project: row.project,
-        generation: row.generation,
-        permission: row.permission,
-        roles: row.roles,
-        capabilities: [row.attested, row.agent, row.workspace, row.machine],
-        owner_capabilities: row.owner_capabilities,
-    }))
+    fetch_actions(db, issuer, Some(project)).await
+}
+
+async fn fetch_actions(
+    db: &mut PgConnection,
+    issuer: &str,
+    project: Option<&str>,
+) -> Result<Option<LiveAgentActions>, Error> {
+    let statement = format!("{LIVE_ACTIONS_SELECT} WHERE project_id=COALESCE($2,primary_project)");
+    let row: Option<Grants> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
+        .bind(issuer)
+        .bind(project)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(Into::into))
+}
+
+const LIVE_ACTIONS_SELECT: &str =
+    "SELECT project_id::text AS project,generation::bigint,permission,roles,
+            attested,owner_capabilities,agent,workspace,machine
+     FROM checklist.broker_project_access($1,NULL)";
+
+#[derive(sqlx::FromRow)]
+struct Grants {
+    project: String,
+    generation: i64,
+    permission: String,
+    roles: Value,
+    attested: Value,
+    owner_capabilities: Option<Value>,
+    agent: Value,
+    workspace: Value,
+    machine: Value,
+}
+
+impl From<Grants> for LiveAgentActions {
+    fn from(row: Grants) -> Self {
+        Self {
+            project: row.project,
+            generation: row.generation,
+            permission: row.permission,
+            roles: row.roles,
+            capabilities: [row.attested, row.agent, row.workspace, row.machine],
+            owner_capabilities: row.owner_capabilities,
+        }
+    }
+}
+
+/// Read the live broker capability intersection for every accessible project.
+pub async fn live_agent_actions_all(
+    db: &mut PgConnection,
+    issuer: &str,
+) -> Result<Vec<LiveAgentActions>, Error> {
+    let statement = format!("{LIVE_ACTIONS_SELECT} ORDER BY project_id LIMIT $2");
+    let rows: Vec<Grants> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
+        .bind(issuer)
+        .bind(MAX_PROJECTS + 1)
+        .fetch_all(db)
+        .await?;
+    if rows.len() > MAX_PROJECTS as usize {
+        return Err(Error::Conflict);
+    }
+    Ok(rows.into_iter().map(Into::into).collect())
 }
 
 pub fn read_action(method: &'static str) -> AgentAction {

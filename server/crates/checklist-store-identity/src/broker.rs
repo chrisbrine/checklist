@@ -15,8 +15,7 @@ use super::{
     stored,
 };
 use checklist_domain::identity::{
-    Audience, BrokerBinding, Envelope, FULL_AGENT_CAPABILITY, KeyPurpose, MachineApproval,
-    Permission, Signature, capability_is_full,
+    Audience, BrokerBinding, Envelope, KeyPurpose, MachineApproval, Permission, Signature,
 };
 use checklist_store_core::Error;
 use serde_json::Value;
@@ -46,45 +45,47 @@ pub(super) async fn install_machine(
     id: &str,
     approval: &MachineApproval,
 ) -> Result<(), Error> {
-    sqlx::query!(
-        "INSERT INTO checklist.identity_machines (issuer_id,providers) VALUES ($1,$2)",
-        id,
-        json(&approval.providers)?,
-    )
-    .execute(&mut *db)
-    .await?;
-    if let Some(host) = &approval.host {
-        physical_host::record(db, id, host).await?;
-    }
-    let mut projects = std::collections::BTreeMap::<&str, BTreeSet<&str>>::new();
+    install_machine_record(db, id, approval).await?;
     for workspace in &approval.workspaces {
         insert_machine_workspace(db, id, workspace).await?;
-        // Several approved physical roots may point at the same project.
-        merge_project_capabilities(
-            projects.entry(&workspace.project_id).or_default(),
-            &workspace.capabilities,
-        );
         sqlx::query!(
             "INSERT INTO checklist.identity_workspace_capabilities(workspace_id, capabilities) VALUES ($1,$2)",
             &workspace.id, json(&workspace.capabilities)?,
         ).execute(&mut *db).await?;
     }
-    for (project, capabilities) in projects {
-        grant_machine_project(db, id, project, &capabilities).await?;
+    sqlx::query(include_str!("broker/approved_projects.sql"))
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    if approval.all_projects {
+        sqlx::query("SELECT checklist.add_all_project_machine_grants($1,NULL,false)")
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
     }
     Ok(())
 }
 
-fn merge_project_capabilities<'a>(
-    combined: &mut BTreeSet<&'a str>,
-    workspace: &'a BTreeSet<String>,
-) {
-    if capability_is_full(workspace) {
-        combined.clear();
-        combined.insert(FULL_AGENT_CAPABILITY);
-    } else if !combined.contains(FULL_AGENT_CAPABILITY) {
-        combined.extend(workspace.iter().map(String::as_str));
+async fn install_machine_record(
+    db: &mut PgConnection,
+    id: &str,
+    approval: &MachineApproval,
+) -> Result<(), Error> {
+    if approval.all_projects {
+        sqlx::query("SELECT checklist.lock_container_project_grants()")
+            .execute(&mut *db)
+            .await?;
     }
+    sqlx::query("INSERT INTO checklist.identity_machines (issuer_id,providers,all_projects) VALUES ($1,$2,$3)")
+    .bind(id)
+    .bind(json(&approval.providers)?)
+    .bind(approval.all_projects)
+    .execute(&mut *db)
+    .await?;
+    if let Some(host) = &approval.host {
+        physical_host::record(db, id, host).await?;
+    }
+    Ok(())
 }
 
 pub async fn machine_workspace(
@@ -245,41 +246,4 @@ async fn insert_machine_workspace(
     .execute(&mut *db)
     .await?;
     Ok(())
-}
-
-async fn grant_machine_project(
-    db: &mut PgConnection,
-    id: &str,
-    project: &str,
-    capabilities: &BTreeSet<&str>,
-) -> Result<(), Error> {
-    sqlx::query!(
-        "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities)
-             VALUES ($1,$2,1,$3)",
-        project,
-        id,
-        json(capabilities)?,
-    )
-    .execute(&mut *db)
-    .await?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn machine_ceiling_is_one_full_marker_when_any_workspace_is_full() {
-        let first = BTreeSet::from(["project_list".into()]);
-        let second = BTreeSet::from(["session_inbox".into()]);
-        let full = BTreeSet::from([FULL_AGENT_CAPABILITY.into()]);
-        let mut combined = BTreeSet::new();
-        merge_project_capabilities(&mut combined, &first);
-        merge_project_capabilities(&mut combined, &second);
-        assert_eq!(combined, BTreeSet::from(["project_list", "session_inbox"]));
-        merge_project_capabilities(&mut combined, &full);
-        merge_project_capabilities(&mut combined, &second);
-        assert_eq!(combined, BTreeSet::from([FULL_AGENT_CAPABILITY]));
-    }
 }

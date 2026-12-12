@@ -262,11 +262,9 @@ fn approved_bindings(
     if reporter && scope == "codex_desktop" {
         binding.capabilities.insert("codex_handoff_report".into());
     }
-    let approval = MachineApproval {
-        host: None,
-        providers: [binding.provider.clone()].into(),
-        workspaces: vec![starter_workspace, approved_workspace(&other_workspace)],
-    };
+    let mut approval =
+        crate::identity_fixture::approve_bound_workspace(&binding, Permission::Write);
+    approval.workspaces = vec![starter_workspace, approved_workspace(&other_workspace)];
     (binding, other_workspace, approval)
 }
 

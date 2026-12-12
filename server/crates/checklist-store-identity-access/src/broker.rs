@@ -2,7 +2,7 @@ mod conversation_proof;
 mod session;
 mod setup;
 use conversation_proof::{admit_report, lock_reported_uuid, record_location};
-use session::bind_session;
+use session::{EnrollmentDiscovery, bind_session, discover_enrollment};
 
 use super::{AuthError, Challenge, Credentials, IdentityService};
 use checklist_domain::identity::{
@@ -23,6 +23,15 @@ use checklist_store_identity::{json, now};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+async fn challenge_workspace(
+    db: &mut PgConnection,
+    machine: &str,
+    binding: &BrokerBinding,
+) -> Result<Workspace, Error> {
+    verify_parent(db, machine, binding).await?;
+    machine_workspace(db, machine, binding).await
+}
 
 fn machine_identity(subject: &super::Subject) -> MachineIdentity<'_> {
     MachineIdentity {
@@ -69,7 +78,7 @@ impl IdentityService {
         let machine = self
             .check_access(&mut tx, machine_access, Audience::Machine, epoch)
             .await?;
-        let workspace = machine_workspace(&mut tx, machine.issuer_id(), binding).await?;
+        let workspace = challenge_workspace(&mut tx, machine.issuer_id(), binding).await?;
         let mut spec = agent_spec(
             machine.issuer_id(),
             machine.generation(),
@@ -146,6 +155,11 @@ impl IdentityService {
         let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
         let epoch = installation.authority_epoch;
         let binding = &request.binding;
+        if binding.is_container() {
+            sqlx::query("SELECT checklist.lock_container_project_grants()")
+                .execute(&mut *tx)
+                .await?;
+        }
         lock_reported_uuid(&mut tx, proof).await?;
         let discovery = discover_enrollment(&mut tx, machine_id, binding).await?;
         let (machine, workspace) = self
@@ -318,30 +332,6 @@ async fn finish_broker_host(
     mark_semantic(db).await
 }
 
-struct EnrollmentDiscovery {
-    project: String,
-    discovered: Option<String>,
-    fences: Option<checklist_store_triage::SessionWorkFences>,
-}
-
-async fn discover_enrollment(
-    db: &mut PgConnection,
-    machine: &str,
-    binding: &BrokerBinding,
-) -> Result<EnrollmentDiscovery, Error> {
-    let (project, discovered) = enrollment_target(db, machine, binding).await?;
-    let fences = if let Some(session) = discovered.as_deref() {
-        Some(checklist_store_triage::lock_session_work(db, session, Some(&project)).await?)
-    } else {
-        None
-    };
-    Ok(EnrollmentDiscovery {
-        project,
-        discovered,
-        fences,
-    })
-}
-
 async fn reconcile_enrollment(
     db: &mut PgConnection,
     fences: Option<checklist_store_triage::SessionWorkFences>,
@@ -369,7 +359,7 @@ async fn reconcile_enrollment(
             if rotated {
                 // Same native conversation, new generation: queued notes follow it.
                 let (id, generation) = session;
-                events.extend(carry_generation(db, id, generation).await?);
+                events.extend(carry_generation(db, id, generation, None).await?);
             }
             Ok(events)
         }

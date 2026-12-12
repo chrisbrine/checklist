@@ -1,13 +1,11 @@
 use super::{CAPS, PRIVATE_HOOKS, append_tools, compare_swift_catalog, modern_catalog, rpc};
 use crate::assembly::{Assembly, binding};
-use crate::identity_fixture::{Key, pair, sign_command};
+use crate::identity_fixture::Key;
 use checklist_client::commands::{
     Attestor, FRAME_BYTES, Installation, Machine,
     mcp::{Mcp, channel::serve_with_workspace},
 };
-use checklist_domain::identity::{
-    Audience, BrokerBinding, Digest, EnrollmentPurpose, Envelope, KeyPurpose, MachineApproval,
-};
+use checklist_domain::identity::{BrokerBinding, Digest, Envelope};
 use checklist_store_identity::Credentials;
 use reqwest::{Method, RequestBuilder, StatusCode, header::CONTENT_TYPE};
 use ring::{
@@ -427,48 +425,18 @@ async fn setup_machine(server: &Assembly) -> Machine {
             .unwrap();
     let fixture_key = Key::from_pkcs8(material.as_ref());
     let attestor = Attestor::from_pkcs8(material.as_ref()).unwrap();
-    let target = fixture_key.target("stdio-setup-machine", KeyPurpose::MachineAttestation);
-    let machine = MachineApproval {
-        host: None,
-        providers: ["codex".into()].into(),
-        workspaces: Vec::new(),
-    };
-    let purpose = EnrollmentPurpose::MachineEnroll;
-    let arguments = json!({"purpose":purpose,"target":target,"machine":machine});
-    let owner = &server.db.owner;
-    let signed = sign_command(
-        &server.db,
-        "POST /v1/auth/machines/enrollments",
-        None,
-        &arguments,
-    )
-    .await;
-    let approval = server
+    let mut machine =
+        crate::identity_fixture::machine_approval(checklist_domain::identity::Permission::Write);
+    machine.workspaces.clear();
+    let credential = server
         .db
-        .service
-        .approve_enrollment(
-            &owner.access_token,
-            signed.mutation(),
-            target,
-            Some(machine),
-            purpose,
-        )
-        .await
-        .unwrap()
-        .1
-        .unwrap();
+        .enroll_approved_machine("stdio-setup-machine", &fixture_key, machine)
+        .await;
     let identity = server.db.store.identity();
     let installation = Installation {
         server_id: identity.server_id,
         incarnation: identity.incarnation,
     };
-    let credential = pair(
-        &server.db.service,
-        Audience::Machine,
-        &approval,
-        &fixture_key,
-    )
-    .await;
     Machine::resume(
         server.command_client(),
         &server.origin,

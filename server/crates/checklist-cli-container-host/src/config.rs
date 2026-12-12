@@ -12,7 +12,7 @@ use std::{
 };
 
 const MAX_ISSUERS: usize = 16;
-const MAX_WORKSPACES: usize = 32;
+pub(crate) const MAX_WORKSPACES: usize = 128;
 const WORKSPACE_ROOT: &str = "/workspaces/";
 
 /// The host configuration file.
@@ -150,7 +150,7 @@ impl Issuer {
         path_component(&self.name)
             && !self.container.is_empty()
             && (!self.codex_shared_app_server || self.provider == ProviderKind::Codex)
-            && (1..=MAX_WORKSPACES).contains(&self.workspaces.len())
+            && self.workspaces.len() <= MAX_WORKSPACES
             && self.workspaces.iter().all(|path| workspace_path(path))
     }
 }

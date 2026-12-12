@@ -1,5 +1,5 @@
 //! Current review attempt bindings, claim tokens and claim transitions.
-use checklist_store_core::Error;
+use checklist_store_core::{BROKER_PROJECT_BINDING, Error};
 use checklist_store_projects::{Actor, Fault, id};
 use ring::hmac;
 use serde_json::{Value, json};
@@ -51,37 +51,12 @@ async fn lookup(
     session: &str,
     lock: bool,
 ) -> Result<Option<Binding>> {
-    let mut query = String::from(
-        r#"SELECT s.principal::text,s.authorization_generation::bigint AS generation,s.provider,
-            s.native_installation::text AS installation,w.binding_scope::text AS domain,w.id::text AS workspace,
-            w.revision::bigint AS workspace_revision,
-            -- Owner decision, 6 December 2026: a full worker session holds every agent role.
-            CASE WHEN b.attestation->'roles' ? 'worker'
-              AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='["full"]'::jsonb
-              AND g.capabilities='["full"]'::jsonb AND wc.capabilities='["full"]'::jsonb
-            THEN (b.attestation->'roles')||'["reviewer","orchestrator"]'::jsonb
-            ELSE b.attestation->'roles' END AS roles
-         FROM checklist.sessions s
-         JOIN checklist.issuer_bindings i ON i.id=s.id
-         JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=$1
-         JOIN checklist.project_grants g ON g.issuer_id=s.id AND g.project_id=sp.project_id
-         JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
-         JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=g.workspace_id
-            AND w.id=b.workspace_id AND w.project_id=sp.project_id
-         JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
-         JOIN checklist.issuer_bindings machine ON machine.id=s.machine_id AND machine.id=w.machine_id
-         JOIN checklist.project_grants mg ON mg.project_id=w.project_id AND mg.issuer_id=machine.id
-         WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL
-            AND s.native_installation IS NOT NULL AND s.native_conversation_id IS NOT NULL
-            AND i.kind='agent_session' AND i.principal=s.principal AND i.generation=s.authorization_generation
-            AND sp.generation=s.authorization_generation AND sp.status='active'
-            AND machine.generation=b.machine_generation AND w.revision=b.workspace_revision
-            AND mg.generation=b.machine_grant_generation
-            AND i.revoked_at IS NULL AND machine.revoked_at IS NULL AND g.revoked_at IS NULL
-            AND mg.revoked_at IS NULL AND w.revoked_at IS NULL AND w.permission='write'"#,
+    let mut query = format!(
+        include_str!("claim_binding.sql"),
+        binding = BROKER_PROJECT_BINDING
     );
     if lock {
-        query.push_str(" FOR SHARE OF s,i,sp,g,w,wc,b,machine,mg");
+        query.push_str(" FOR SHARE OF s,i,b,sp,g,bw,bwc,machine,im,pg_primary,mg_primary,mg");
     }
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(p)

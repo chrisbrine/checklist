@@ -24,8 +24,9 @@ impl Fixture {
     }
 
     fn rollout_path(&self, thread: Uuid) -> PathBuf {
-        self.home
-            .join(format!("sessions/2026/12/09/rollout-2026-12-09T12-00-00-{thread}.jsonl"))
+        self.home.join(format!(
+            "sessions/2026/12/09/rollout-2026-12-09T12-00-00-{thread}.jsonl"
+        ))
     }
 
     fn attach(&self, name: &str, target: &Path) {
@@ -42,7 +43,7 @@ impl Fixture {
             fs::read_dir(&self.fds).unwrap(),
             self.home.to_str().unwrap(),
             thread,
-            workspace,
+            &[workspace],
             open,
         )
     }
@@ -161,7 +162,10 @@ fn proves_large_rollout_past_old_four_mib_tail_limit() {
     file.sync_all().unwrap();
     fixture.attach("18", &path);
 
-    assert_eq!(fixture.prove_default(thread, "/workspaces/darklord"), Ok(()));
+    assert_eq!(
+        fixture.prove_default(thread, "/workspaces/darklord"),
+        Ok(())
+    );
     assert_eq!(
         fixture.prove_default(thread, "/workspaces/checklist"),
         Err(Refusal::WorkspaceMismatch)
@@ -216,7 +220,10 @@ fn handles_trailing_incomplete_line_during_active_write() {
     )
     .unwrap();
     fixture.attach("18", &path);
-    assert_eq!(fixture.prove_default(thread, "/workspaces/darklord"), Ok(()));
+    assert_eq!(
+        fixture.prove_default(thread, "/workspaces/darklord"),
+        Ok(())
+    );
 }
 
 #[test]
@@ -227,7 +234,10 @@ fn rejects_truncation_during_recheck_and_falls_back_to_session_meta_cwd() {
     fs::write(&path, meta_line(thread, "/workspaces/darklord")).unwrap();
     fixture.attach("18", &path);
 
-    assert_eq!(fixture.prove_default(thread, "/workspaces/darklord"), Ok(()));
+    assert_eq!(
+        fixture.prove_default(thread, "/workspaces/darklord"),
+        Ok(())
+    );
     let truncated = on_second_open(&fixture, thread, "/workspaces/darklord", |p| {
         fs::write(p, "{}\n")
     });
@@ -245,7 +255,7 @@ fn rejects_short_read_if_file_truncated_before_check_appended() {
         &mut file,
         10,
         1024,
-        "/workspaces/darklord",
+        WorkspaceScope::allow(&["/workspaces/darklord"]),
         Instant::now() + BUDGET,
     );
     assert_eq!(err, Err(Refusal::Unproven));
@@ -281,7 +291,7 @@ fn streams_multi_chunk_appends_in_check_appended() {
             &mut file,
             old_len,
             new_len,
-            "/workspaces/darklord",
+            WorkspaceScope::allow(&["/workspaces/darklord"]),
             Instant::now() + BUDGET,
         ),
         Ok(())
@@ -297,9 +307,11 @@ fn streams_multi_chunk_appends_in_check_appended() {
             &mut file,
             old_len,
             moved_len,
-            "/workspaces/darklord",
+            WorkspaceScope::allow(&["/workspaces/darklord"]),
             Instant::now() + BUDGET,
         ),
         Err(Refusal::WorkspaceMismatch)
     );
 }
+
+mod scopes;

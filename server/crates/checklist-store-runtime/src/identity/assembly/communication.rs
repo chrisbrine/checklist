@@ -1,6 +1,6 @@
 use super::*;
 use crate::identity::owner::credential_identity;
-use checklist_store_identity_service::assembly::keys::authorize_and_resolve_deliveries;
+use checklist_store_identity_service::assembly::keys::authorized_deliveries;
 
 impl IdentityService {
     pub async fn communication_read(
@@ -19,8 +19,8 @@ impl IdentityService {
     ) -> Result<CommunicationProjection, ReadError> {
         use crate::communication as comm;
         let audience = audience(access)?;
-        let (mut tx, subject, carry_deferred) = if matches!(&query, CommunicationRead::Inbox(_)) {
-            let inbox = self.inbox_snapshot(access, audience).await?;
+        let (mut tx, subject, carry_deferred) = if let CommunicationRead::Inbox(project) = &query {
+            let inbox = self.inbox_snapshot(access, audience, *project).await?;
             (inbox.tx, inbox.caller, inbox.carry_deferred)
         } else {
             let (tx, subject) = self.scoped_snapshot(access, audience).await?;
@@ -37,12 +37,11 @@ impl IdentityService {
                 task,
                 triage,
             } => {
-                let (task, triage) = authorize_and_resolve_deliveries(
-                    &mut tx, &credential_identity(&subject), project, task, triage,
-                ).await?;
-                CommunicationProjection::Json(
-                    comm::delivery_list(&mut tx, project, message, task.as_deref(), triage.as_deref(), &subject).await?,
-                )
+                let caller = credential_identity(&subject);
+                let data =
+                    authorized_deliveries(&mut tx, &caller, project, message, (task, triage))
+                        .await?;
+                CommunicationProjection::Json(data)
             }
             CommunicationRead::Request { project, request } => {
                 grants(&mut tx, &subject, Some(project), None).await?;
@@ -94,15 +93,15 @@ impl IdentityService {
         if subject.audience() != Audience::Agent {
             return Err(Error::Unauthorized.into());
         }
-        let eligible: Vec<_> = live_agent_actions(db, subject, None)
+        let eligible: Vec<_> = live_actions::live_agent_actions_all(db, subject.issuer_id())
             .await?
+            .into_iter()
             .filter(|live| {
                 comm::pickup_actions("session_inbox")
                     .into_iter()
                     .any(|action| live.permits(action))
             })
             .map(|live| live.project)
-            .into_iter()
             .collect();
         let current = if !eligible.is_empty() {
             comm::current_designation(db, subject).await?

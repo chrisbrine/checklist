@@ -4,7 +4,7 @@
 -- that shows pickup, acknowledgment or a relay write with no host notice
 -- (CL-398). A write on a closed generation counts only when it is more than
 -- 30 seconds before the closure; missing timing permits replay (CL-403).
-SELECT d.id::text AS id, d.message_id::text AS message_id,
+SELECT d.project_id::text AS project, d.id::text AS id, d.message_id::text AS message_id,
        d.recipient_generation::bigint AS source_generation, d.recipient_attempt_id::text AS attempt,
        d.details->>'label' AS label, d.details->>'triage_id' AS triage,
        CASE WHEN s.details->>'native_closure_old_generation'=d.recipient_generation::text

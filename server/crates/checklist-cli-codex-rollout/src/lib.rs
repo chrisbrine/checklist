@@ -1,12 +1,15 @@
 //! Check the file and workspace evidence for one Codex app-server thread.
 
+mod records;
 mod scan;
+mod scope;
 
-use serde::Deserialize;
+pub use scope::{WorkspaceScope, clean_absolute};
+
+use records::header;
 use std::{
     collections::BTreeSet,
     fs::{self, File, Metadata},
-    io::{BufRead, BufReader, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -42,7 +45,24 @@ pub fn prove(
     descriptors: fs::ReadDir,
     home: &str,
     thread: Uuid,
-    workspace: &str,
+    workspace: &[&str],
+    open: impl Fn(&str) -> std::io::Result<File>,
+) -> Result<(), Refusal> {
+    prove_scoped(
+        descriptors,
+        home,
+        thread,
+        WorkspaceScope::allow(workspace),
+        open,
+    )
+}
+
+/// Prove a thread against explicit allowed and excluded lexical workspace roots.
+pub fn prove_scoped(
+    descriptors: fs::ReadDir,
+    home: &str,
+    thread: Uuid,
+    scope: WorkspaceScope<'_>,
     open: impl Fn(&str) -> std::io::Result<File>,
 ) -> Result<(), Refusal> {
     let deadline = Instant::now() + BUDGET;
@@ -65,13 +85,13 @@ pub fn prove(
         &mut selected.file,
         selected.metadata.len(),
         &selected.cwd,
-        workspace,
+        scope,
         deadline,
     )?;
     if Instant::now() >= deadline {
         return Err(UNPROVEN);
     }
-    recheck(&mut selected, &open, workspace, deadline)
+    recheck(&mut selected, &open, scope, deadline)
 }
 
 /// List threads with rollout names still held by the provider, including deleted
@@ -100,7 +120,7 @@ fn visit_rollouts(
     mut visit: impl FnMut(PathBuf, String) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let home = home.trim_end_matches('/');
-    if !absolute(home) {
+    if !clean_absolute(home) {
         return Err(UNPROVEN);
     }
     let prefix = format!("{home}/sessions/");
@@ -173,7 +193,7 @@ fn open_rollout(
     path: &str,
     held: &Path,
 ) -> Result<(File, Metadata), Refusal> {
-    if !absolute(path) {
+    if !clean_absolute(path) {
         return Err(UNPROVEN);
     }
     let file = open(path).map_err(|_| UNPROVEN)?;
@@ -186,7 +206,10 @@ fn open_rollout(
 }
 
 impl Candidate {
-    fn open_same(&self, open: &impl Fn(&str) -> std::io::Result<File>) -> Result<(File, Metadata), Refusal> {
+    fn open_same(
+        &self,
+        open: &impl Fn(&str) -> std::io::Result<File>,
+    ) -> Result<(File, Metadata), Refusal> {
         let (file, now) = open_rollout(open, &self.path, &self.held)?;
         let target = fs::read_link(&self.held).map_err(|_| UNPROVEN)?;
         if target != Path::new(&self.path) || identity(&now) != identity(&self.metadata) {
@@ -198,7 +221,7 @@ impl Candidate {
     fn recheck_growth(
         &mut self,
         open: &impl Fn(&str) -> std::io::Result<File>,
-        workspace: &str,
+        scope: WorkspaceScope<'_>,
         deadline: Instant,
     ) -> Result<bool, Refusal> {
         if Instant::now() >= deadline {
@@ -213,7 +236,7 @@ impl Candidate {
                 .then_some(true)
                 .ok_or(UNPROVEN);
         }
-        scan::check_appended(&mut file, self.metadata.len(), now.len(), workspace, deadline)?;
+        scan::check_appended(&mut file, self.metadata.len(), now.len(), scope, deadline)?;
         self.metadata = now;
         self.file = file;
         Ok(false)
@@ -223,11 +246,11 @@ impl Candidate {
 fn recheck(
     candidate: &mut Candidate,
     open: &impl Fn(&str) -> std::io::Result<File>,
-    workspace: &str,
+    scope: WorkspaceScope<'_>,
     deadline: Instant,
 ) -> Result<(), Refusal> {
     for _ in 0..RECHECK_TRIES {
-        if candidate.recheck_growth(open, workspace, deadline)? {
+        if candidate.recheck_growth(open, scope, deadline)? {
             return Ok(());
         }
     }
@@ -237,51 +260,8 @@ fn recheck(
         .ok_or(UNPROVEN)
 }
 
-#[derive(Deserialize)]
-struct RecordType<'a> {
-    #[serde(rename = "type")]
-    kind: &'a str,
-}
-
-#[derive(Deserialize)]
-struct Payload<T> {
-    payload: T,
-}
-
-#[derive(Deserialize)]
-struct SessionMeta {
-    id: Uuid,
-    cwd: String,
-}
-
-fn header(file: &File) -> Result<SessionMeta, Refusal> {
-    let mut line = Vec::new();
-    BufReader::new(file.take(HEADER))
-        .read_until(b'\n', &mut line)
-        .map_err(|_| UNPROVEN)?;
-    if !line.ends_with(b"\n") || record_type(&line)? != "session_meta" {
-        return Err(UNPROVEN);
-    }
-    payload(&line)
-}
-
 #[cfg(test)]
 mod tests;
-
-pub(crate) fn record_type(line: &[u8]) -> Result<&str, Refusal> {
-    let record: RecordType<'_> = serde_json::from_slice(line).map_err(|_| UNPROVEN)?;
-    Ok(record.kind)
-}
-
-pub(crate) fn payload<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, Refusal> {
-    let record: Payload<T> = serde_json::from_slice(line).map_err(|_| UNPROVEN)?;
-    Ok(record.payload)
-}
-
-fn absolute(path: &str) -> bool {
-    path.strip_prefix('/')
-        .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
-}
 
 fn identity(meta: &Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())

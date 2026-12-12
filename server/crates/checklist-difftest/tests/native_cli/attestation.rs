@@ -1,10 +1,9 @@
 use crate::{
     host_attestation,
-    identity_fixture::{Fixture, Key, PROJECT, native_binding, pair, sign_command},
+    identity_fixture::{Fixture, Key, native_binding, pair, sign_command},
 };
 use checklist_domain::identity::{
-    Audience, BrokerBinding, EnrollmentPurpose, EnrollmentTarget, KeyPurpose, MachineApproval,
-    Permission, Signature, WorkspaceApproval,
+    Audience, BrokerBinding, EnrollmentPurpose, EnrollmentTarget, KeyPurpose, Permission, Signature,
 };
 use checklist_store_identity::{ApprovedEnrollment, Credentials};
 use checklist_store_runtime::identity::AgentEnroll;
@@ -30,19 +29,7 @@ pub(super) async fn approve_machine_target(
     binding: &BrokerBinding,
     target: EnrollmentTarget,
 ) -> ApprovedEnrollment {
-    let approval = MachineApproval {
-        host: None,
-        providers: [binding.provider.clone()].into(),
-        workspaces: vec![WorkspaceApproval {
-            id: binding.workspace_id.clone(),
-            project_id: PROJECT.to_owned(),
-            root_ref: binding.root_ref.clone(),
-            root_fingerprint: binding.root_fingerprint,
-            binding_scope: binding.binding_scope.clone(),
-            permission: Permission::Write,
-            capabilities: binding.capabilities.clone(),
-        }],
-    };
+    let approval = crate::identity_fixture::approve_bound_workspace(binding, Permission::Write);
     let purpose = EnrollmentPurpose::MachineEnroll;
     let args = json!({"purpose":purpose,"target":target,"machine":approval});
     let signed = sign_command(fixture, "POST /v1/auth/machines/enrollments", None, &args).await;

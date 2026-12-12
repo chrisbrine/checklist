@@ -31,6 +31,20 @@ Reply listener start and cleanup never chmod, rename or remove a reply file (CL-
 
 Released claims identify `attempt_id,task_id,key,title,released_at,reason,recovery_step`. Orchestrations identify `triage_id,key,title,orchestration_id,expected_revision,orchestration_connection:recovery_required,recovery_required_at,recovery_step`; fetch the current revision before a later mutation. Fenced notices include the old `delivery_id,message_id,created_at,subject,body,state:fenced`. The summary is informational; current ticket eligibility and revisions still control ordinary claims. Other conversations cannot read these recovery facts or receive the notices.
 
+For a verified worker, `session_inbox` with a `project_id` reads that authorized
+project. Without a project selector it includes all projects where the caller
+has inbox permission, including separately approved container workspaces and
+grants from a machine's signed `all_projects` approval. Queued receipts carry
+over within their own project when the original and current grants share the
+same generation lineage. Revoking the primary session grant fences cross-project
+routing and native delivery hints. Restoring a wildcard grant after revocation
+starts a new delivery lineage.
+
+The native source-capture client checks the active attempt and its workspace
+before requesting command admission. Agent archive uploads require the ticket
+project to own the broker's attested workspace. A cross-project capture fails
+with `SOURCE_ATTESTATION_REFUSED` before upload reservation.
+
 Verified native resumption creates distinct current-generation receipts for unacknowledged notices on the same message, linked by `resumed_from_delivery_id` and `resumed_native_closure_ref`. The server carries at most 200 receipts at enrollment and continues in batches on the caller's inbox and pending-note reads. Unread receipts have no age limit. Carry-over requires the proven direct project grant lineage. Receipts pinned to an earlier designation or fenced by a separate grant change stay fenced. Owner-disconnected, restore-quarantined, acknowledged and addressed deliveries are not revived. A new receipt has `push_state` `relay_skipped` and `relay_skipped_for_delivery_id` when an earlier receipt of that note to the same session, in any generation, shows a pickup, an acknowledgment or a relay write with no host notice (CL-398). The relay sends only `unavailable` receipts, so it does not send that note again; the receipt stays in `session_inbox` and in the recovery summary. A held, refused, expired, failed or uncertain write is not evidence, so the relay can still send that note. For a receipt whose generation has a qualified native closure, a write suppresses replay only when its `updated_at` is more than 30 seconds before that generation's closure observation (`fenced_at`). Missing or invalid timing, a write within that window, or a write recorded after closure permits replay (CL-403). Pickup or acknowledgment still suppresses replay without timing. The 30-second window is a conservative heuristic that accepts an extra copy; a socket write never proves a model read, and a closure observation may follow actual process death by more than 30 seconds. A system work health note (`kind` `work_health`, `origin` `system`) gets no new receipt at resumption (CL-405). It belongs to the authorization generation of its health target, a health delivery refuses any other generation, and the closure released that claim; a check of current work makes a new note. Its fenced original receipt stays in history and in the first recovery summary. Without this rule, each resumption added one row for each unanswered work health note (1,012 such rows in a backup of 2 Nov 2026). Reading the summary or a new inbox receipt is neither acknowledgment nor work authority. An explicit `message_ack` must name the new current-generation delivery. See [closure and resumption](work-authority.md#confirmed-native-conversation-closure).
 
 ### Bounded Tickets pages

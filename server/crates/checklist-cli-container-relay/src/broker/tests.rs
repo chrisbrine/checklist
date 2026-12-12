@@ -19,19 +19,25 @@ struct Fake {
     stored: Vec<Value>,
     inventories: RefCell<VecDeque<BTreeSet<Uuid>>>,
     replay: BTreeSet<Uuid>,
-    enrolls: Vec<Uuid>,
+    enrolls: Vec<ConversationTarget>,
     revoked: Vec<Uuid>,
     exchanges: usize,
 }
 
 impl Host for Fake {
-    type Session = Uuid;
+    type Session = ConversationTarget;
 
-    fn conversation(&self, request: &Value) -> Result<Uuid, Refusal> {
-        request["params"]["_meta"]["conversation"]
+    fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
+        let meta = &request["params"]["_meta"];
+        let conversation = meta["conversation"]
             .as_str()
             .and_then(|id| Uuid::parse_str(id).ok())
-            .ok_or(Refusal::NoSessionId)
+            .ok_or(Refusal::NoSessionId)?;
+        let subagent = meta["subagent"].as_str().map(str::to_owned);
+        Ok(ConversationTarget {
+            conversation,
+            subagent,
+        })
     }
 
     fn recheck(&self) -> Result<(), Refusal> {
@@ -62,20 +68,20 @@ impl Host for Fake {
         self.inventories.borrow_mut().pop_front()
     }
 
-    fn can_release_checkout(&self, session: &mut Uuid) -> bool {
-        !self.replay.contains(session)
+    fn can_release_checkout(&self, session: &mut ConversationTarget) -> bool {
+        !self.replay.contains(&session.conversation)
     }
 
     async fn enroll(
         &mut self,
-        conversation: Uuid,
+        conversation: &ConversationTarget,
         _io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
         _window: (&Value, Instant),
-    ) -> io::Result<Enrollment<Uuid>> {
+    ) -> io::Result<Enrollment<ConversationTarget>> {
         if self.cancel_enroll {
             return Ok(BeforeDispatch::Cancelled);
         }
-        self.enrolls.push(conversation);
+        self.enrolls.push(conversation.clone());
         if self.fail_enroll {
             return Ok(BeforeDispatch::Finished(Err(Box::new("test_enrollment"))));
         }
@@ -89,18 +95,18 @@ impl Host for Fake {
                 .filter(|tool| tool["name"] == "work_source_capture")
                 .cloned(),
         );
-        Ok(BeforeDispatch::Finished(Ok((conversation, tools))))
+        Ok(BeforeDispatch::Finished(Ok((conversation.clone(), tools))))
     }
 
     async fn exchange(
         &mut self,
-        session: &mut Uuid,
+        session: &mut ConversationTarget,
         _io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
         request: Value,
         _deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         self.exchanges += 1;
-        let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session}});
+        let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session.conversation,"subagent":session.subagent}});
         let disposition = if self.revoke_exchange {
             Disposition::Revoked
         } else {
@@ -109,8 +115,8 @@ impl Host for Fake {
         Ok(Some((reply, disposition)))
     }
 
-    fn revoke(&mut self, session: &mut Uuid) {
-        self.revoked.push(*session);
+    fn revoke(&mut self, session: &mut ConversationTarget) {
+        self.revoked.push(session.conversation);
     }
 }
 
@@ -222,74 +228,14 @@ async fn each_conversation_enrolls_once_and_the_catalog_grows_after_the_first_ca
     assert_eq!(names(&replies[0]), ["service_info"]);
     assert_eq!(replies[1]["result"]["conversation"], A);
     assert_eq!(replies[3]["result"]["conversation"], B);
-    assert_eq!(names(&replies[4]), ["service_info", "task_create", "ticket_get"]);
+    assert_eq!(
+        names(&replies[4]),
+        ["service_info", "task_create", "ticket_get"]
+    );
     assert!(replies[5].to_string().contains("NO_SESSION_ID"));
-    let expected = [A, B].map(|id| Uuid::parse_str(id).unwrap());
+    let expected = [A, B].map(|id| ConversationTarget::root(Uuid::parse_str(id).unwrap()));
     assert_eq!(host.enrolls, expected);
     assert_eq!(host.exchanges, 3);
-}
-
-#[tokio::test]
-async fn full_channel_reports_an_enrollment_diagnostic_and_keeps_serving_existing_threads() {
-    let mut requests = full_channel_requests();
-    requests.push(conversation_call(99, 1));
-    let mut host = Fake::default();
-    let replies = drive(&mut host, requests).await;
-
-    let refused = &replies[CONVERSATION_LIMIT];
-    assert_enrollment_diagnostic(refused);
-    assert_eq!(host.enrolls.len(), CONVERSATION_LIMIT);
-    assert_eq!(host.exchanges, CONVERSATION_LIMIT + 1);
-}
-
-#[tokio::test]
-async fn full_shared_channel_preserves_live_and_replay_entries_and_allows_resume() {
-    let last = CONVERSATION_LIMIT + 1;
-    let mut requests = full_channel_requests();
-    requests.extend([
-        conversation_call(101, last),
-        conversation_call(102, last),
-        conversation_call(103, 3),
-        conversation_call(104, 1),
-        conversation_call(105, 2),
-    ]);
-    let held = |detached: &[usize]| {
-        (1..=last)
-            .filter(|n| !detached.contains(n))
-            .map(|n| Uuid::from_u128(n as u128))
-            .collect()
-    };
-    let mut host = Fake {
-        inventories: RefCell::new([held(&[]), held(&[1]), held(&[1, 2]), held(&[3])].into()),
-        replay: [Uuid::from_u128(1)].into(),
-        ..Fake::default()
-    };
-    let replies = drive(&mut host, requests).await;
-    assert_eq!(replies.len(), last + 5);
-    assert_enrollment_diagnostic(&replies[CONVERSATION_LIMIT]);
-    assert_enrollment_diagnostic(&replies[last]);
-    let resumed = [last, 3, 1, 2].map(|n| Uuid::from_u128(n as u128));
-    for (reply, thread) in replies[last + 1..].iter().zip(resumed) {
-        assert_eq!(reply["result"]["conversation"], thread.to_string());
-    }
-    assert_eq!(
-        &host.enrolls[CONVERSATION_LIMIT..],
-        &[resumed[0], resumed[3]]
-    );
-    assert!(host.revoked.is_empty());
-    assert!(host.inventories.borrow().is_empty());
-    assert_eq!(host.exchanges, CONVERSATION_LIMIT + 4);
-}
-
-fn full_channel_requests() -> Vec<Value> {
-    (1..=CONVERSATION_LIMIT + 1)
-        .map(|n| conversation_call(n as u64, n))
-        .collect()
-}
-
-fn conversation_call(id: u64, number: usize) -> Value {
-    let thread = Uuid::from_u128(number as u128).to_string();
-    request(id, "tools/call", Some(&thread))
 }
 
 #[tokio::test]
@@ -341,17 +287,12 @@ async fn the_stored_catalog_lists_before_the_first_enrollment_only() {
         ],
         ..Fake::default()
     };
-    let replies = drive(
-        &mut host,
-        vec![
-            request(1, "tools/list", None),
-            request(2, "tools/call", Some(A)),
-            request(3, "tools/list", None),
-        ],
-    )
-    .await;
+    let replies = list_around_enrollment(&mut host).await;
     assert_eq!(names(&replies[0]), ["service_info", "ticket_list"]);
-    assert_eq!(names(&replies[2]), ["service_info", "task_create", "ticket_get"]);
+    assert_eq!(
+        names(&replies[2]),
+        ["service_info", "task_create", "ticket_get"]
+    );
     assert!(host.enrolls.len() == 1 && host.exchanges == 1);
 }
 
@@ -363,18 +304,22 @@ async fn both_container_catalogs_follow_host_git_availability() {
             stored: vec![json!({"name":"work_source_capture"})],
             ..Fake::default()
         };
-        let replies = drive(
-            &mut host,
-            vec![
-                request(1, "tools/list", None),
-                request(2, "tools/call", Some(A)),
-                request(3, "tools/list", None),
-            ],
-        )
-        .await;
+        let replies = list_around_enrollment(&mut host).await;
         assert_eq!(names(&replies[0]).contains(&"work_source_capture"), git);
         assert_eq!(names(&replies[2]).contains(&"work_source_capture"), git);
     }
+}
+
+async fn list_around_enrollment(host: &mut Fake) -> Vec<Value> {
+    drive(
+        host,
+        vec![
+            request(1, "tools/list", None),
+            request(2, "tools/call", Some(A)),
+            request(3, "tools/list", None),
+        ],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -412,3 +357,5 @@ async fn read_only_channel_filters_catalog_and_refuses_mutations() {
     assert_eq!(names(&replies[4]), ["service_info", "ticket_get"]);
     assert_eq!(host.exchanges, 1);
 }
+
+mod targets;

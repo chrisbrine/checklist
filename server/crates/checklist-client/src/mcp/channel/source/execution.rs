@@ -1,7 +1,6 @@
 use super::super::LiveBinding;
 use super::super::source_upload::{StagedCapture, prepare_source_upload, send_put};
 use super::*;
-use reqwest::Method;
 
 impl SourceSelection {
     pub(in crate::commands::mcp::channel) async fn read_ticket(
@@ -10,11 +9,12 @@ impl SourceSelection {
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Value, CaptureFailure> {
         let path = ["v1", "projects", &self.project_id, "tickets", &self.task_id];
-        let ticket: Value = check
-            .send(crate::commands::read_success(
-                session.request(Method::GET, &path),
-            ))
-            .await?;
+        let request = session.request_with_query(
+            reqwest::Method::GET,
+            &path,
+            &[("source_attempt".into(), "true".into())],
+        );
+        let ticket: Value = check.send(crate::commands::read_success(request)).await?;
         if ticket["id"] != self.task_id || ticket["project_id"] != self.project_id {
             return Err(refusal("INVALID_INPUT"));
         }
@@ -24,6 +24,7 @@ impl SourceSelection {
     pub(super) async fn check_attempt(
         &self,
         session: &Session,
+        binding: &BrokerBinding,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(), CaptureFailure> {
         let ticket = self.read_ticket(session, check).await?;
@@ -32,6 +33,14 @@ impl SourceSelection {
         }
         if ticket["revision"] != self.ticket_revision {
             return Err(refusal("REVISION_CONFLICT"));
+        }
+        let attempt = &ticket["source_attempt"];
+        if attempt["id"] != self.attempt_id
+            || attempt["workspace_id"] != binding.workspace_id
+            || attempt["project_id"] != self.project_id
+            || attempt["workspace_project_id"] != self.project_id
+        {
+            return Err(refusal("SOURCE_ATTESTATION_REFUSED"));
         }
         Ok(())
     }

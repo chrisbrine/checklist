@@ -1,4 +1,5 @@
 mod round_two;
+mod source_scope;
 
 use super::*;
 use crate::commands::Digest;
@@ -15,62 +16,12 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{fs::File, sync::atomic::Ordering, time::Duration};
 use tokio::io::{BufReader, duplex, split};
 
-struct Host(bool);
-
-impl SourceCapture for Host {
-    fn git_capture_available(&self) -> bool {
-        self.0
-    }
-
-    fn sign(&self, _: &str, _: Uuid, _: &str, report: Value) -> io::Result<Value> {
-        Ok(report)
-    }
-}
-
-fn binding(provider: &str, scope: &str) -> BrokerBinding {
+pub(super) fn binding(provider: &str, scope: &str) -> BrokerBinding {
     serde_json::from_value(json!({
         "provider": provider, "native_installation": "fixture-machine", "conversation": "fixture-conversation",
         "workspace_id": "fixture-workspace", "root_ref": "fixture-root", "root_fingerprint": "ab".repeat(32),
         "binding_scope": scope, "roles": ["worker"], "capabilities": ["work_submit", "attachment_add", "task_get"],
     })).unwrap()
-}
-
-#[test]
-fn native_and_container_workers_need_a_matching_scope_and_available_git() {
-    for (provider, scope) in [
-        ("codex", "codex_cli"),
-        ("claude", "claude_cli"),
-        ("claude", "claude_container"),
-        ("codex", "codex_container"),
-    ] {
-        let binding = binding(provider, scope);
-        assert!(source_enabled(&binding, &Host(true)));
-        assert!(!source_enabled(&binding, &Host(false)));
-    }
-    assert!(!source_enabled(
-        &binding("claude", "codex_container"),
-        &Host(true)
-    ));
-    assert!(!source_enabled(
-        &binding("claude", "claude_desktop"),
-        &Host(true)
-    ));
-}
-
-#[test]
-fn child_sessions_and_workers_without_both_grants_cannot_capture() {
-    let root = binding("codex", "codex_container");
-    let mut binding = root.clone();
-    binding.subagent = Some("fixture-child".into());
-    assert!(!source_enabled(&binding, &Host(true)));
-    let mut binding = root.clone();
-    binding.parent_session = Some("fixture-parent".into());
-    assert!(!source_enabled(&binding, &Host(true)));
-    for missing in ["work_submit", "attachment_add", "task_get"] {
-        let mut binding = root.clone();
-        binding.capabilities.remove(missing);
-        assert!(!source_enabled(&binding, &Host(true)));
-    }
 }
 
 #[test]
@@ -91,7 +42,10 @@ async fn noncurrent_attempt_is_refused_before_capture() {
     assert_eq!(structured(&reply)["error"]["code"], "STALE_CLAIM");
     assert!(announced.is_none());
     let requests = requests.await.unwrap();
-    assert_eq!(requests[0].path, "/v1/projects/project/tickets/task");
+    assert_eq!(
+        requests[0].path,
+        "/v1/projects/project/tickets/task?source_attempt=true"
+    );
 }
 
 #[tokio::test]
@@ -689,6 +643,8 @@ fn capture_ticket(attempt: Uuid) -> Reply {
         "200 OK",
         json!({"data":{
             "id":"task","project_id":"project","active_attempt_id":attempt,"revision":1,
+            "source_attempt":{"id":attempt,"project_id":"project","workspace_id":"fixture-workspace",
+                              "workspace_project_id":"project"},
         }}),
     )
 }

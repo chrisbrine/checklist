@@ -8,9 +8,7 @@ use checklist_api::{
     communication,
     desktop_observations::{self as api, DesktopProvider, Target},
 };
-use checklist_domain::identity::{
-    Audience, BrokerBinding, MachineApproval, Permission, WorkspaceApproval,
-};
+use checklist_domain::identity::{Audience, BrokerBinding, Permission};
 use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_identity::Credentials;
 use checklist_store_runtime::identity::{CommunicationProjection, CommunicationRead, Mutation};
@@ -305,18 +303,6 @@ pub(super) async fn approve_machine(
     key: &Key,
     binding: &BrokerBinding,
 ) -> Credentials {
-    let approval = MachineApproval {
-        host: None,
-        providers: [binding.provider.clone()].into(),
-        workspaces: vec![WorkspaceApproval {
-            id: binding.workspace_id.clone(),
-            project_id: PROJECT.to_owned(),
-            root_ref: binding.root_ref.clone(),
-            root_fingerprint: binding.root_fingerprint,
-            binding_scope: binding.binding_scope.clone(),
-            permission: Permission::Write,
-            capabilities: binding.capabilities.clone(),
-        }],
-    };
+    let approval = crate::identity_fixture::approve_bound_workspace(binding, Permission::Write);
     fixture.enroll_approved_machine(id, key, approval).await
 }

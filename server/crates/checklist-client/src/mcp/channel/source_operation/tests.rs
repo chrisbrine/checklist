@@ -11,7 +11,10 @@ fn operation_request(id: Uuid, method: &str) -> Value {
 
 fn revoked_scope() -> Reply {
     Reply::Check(Box::new(|request| {
-        assert_eq!(request.path, "/v1/projects/project/tickets/task");
+        assert_eq!(
+            request.path,
+            "/v1/projects/project/tickets/task?source_attempt=true"
+        );
         ("403 Forbidden", json!({"error":{"code":"NOT_AUTHORIZED"}}))
     }))
 }

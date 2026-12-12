@@ -5,6 +5,7 @@
 //! approved workspace. The host is the only user of the credential. It rotates the
 //! machine access itself and writes each rotation back before it uses the result.
 
+use crate::config::MAX_WORKSPACES;
 use checklist_cli_capture::{MachineProof, SourceSigner};
 use checklist_cli_container_relay::{Catalogs, SessionCache, write_private};
 use checklist_client::{
@@ -25,7 +26,6 @@ use uuid::Uuid;
 
 const FILE: &str = "machine.json";
 const ROTATE_AFTER: Duration = Duration::from_secs(240);
-const MAX_WORKSPACES: usize = 32;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -191,6 +191,8 @@ impl MachineStore {
         workspace: &str,
         scope: &str,
         conversation: Uuid,
+        subagent: Option<&str>,
+        parent_session: Option<&str>,
     ) -> Option<BrokerBinding> {
         let template = self
             .record
@@ -198,13 +200,16 @@ impl MachineStore {
             .iter()
             .find(|entry| entry.path == workspace)?;
         let mut binding = template.binding.clone();
-        if binding.binding_scope != scope
+        if subagent.is_some() != parent_session.is_some()
+            || binding.binding_scope != scope
             || binding.subagent.is_some()
             || binding.parent_session.is_some()
         {
             return None;
         }
         binding.conversation = conversation.hyphenated().to_string();
+        binding.subagent = subagent.map(str::to_owned);
+        binding.parent_session = parent_session.map(str::to_owned);
         binding.validate().is_ok().then_some(binding)
     }
 

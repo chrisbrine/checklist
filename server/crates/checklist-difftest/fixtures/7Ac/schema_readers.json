@@ -1,17 +1,22 @@
 {
   "agents_received_rows": [
+    "checklist-store-activity-service/src/activity/browser.rs",
     "checklist-store-agent-service/src/agents/evidence.sql",
-    "checklist-store-agent-service/src/agents/received_page.sql"
+    "checklist-store-agent-service/src/agents/received_page.sql",
+    "checklist-store-project-access/src/browser/rich/agents.rs"
   ],
   "agents_roster_computers": [
-    "checklist-store-agent-service/src/agents/roster.sql"
+    "checklist-store-agent-service/src/agents/roster.sql",
+    "checklist-store-project-access/src/browser/rich/agents.rs"
   ],
   "agents_roster_sessions": [
     "checklist-store-agent-service/src/agents/mod.rs",
-    "checklist-store-agent-service/src/agents/roster.sql"
+    "checklist-store-agent-service/src/agents/roster.sql",
+    "checklist-store-project-access/src/browser/rich/agents.rs"
   ],
   "agents_scope_revision": [
     "checklist-store-agent-service/src/agents/scope_revision.sql",
+    "checklist-store-project-access/src/browser/rich/pages.rs",
     "checklist-store-records/src/importer/project/indexes.sql"
   ],
   "agents_ticket_recipients": [],

@@ -23,6 +23,21 @@ Re-enrollment cannot expand a narrowed grant or reinstate a revoked one. Only th
 trusted owner channel can answer or approve for the owner, use owner-only
 routes, or change `agent_rule_changes`.
 
+## Container project grants
+
+An enrolled Claude, Codex or Gemini container conversation and its verified
+subagents can act in another project when the machine has a live workspace
+approval for that project with the same container scope. A signed machine
+approval with `all_projects` also supplies grants for current and newly created
+unarchived projects without such a workspace. The service verifies the original
+broker binding, its primary project grant and the target project's current
+grants on each call. Work claims use the target workspace when one is approved
+and otherwise use the original workspace for their binding. Setup converts
+existing wildcard grants for the matching scope to that physical workspace.
+Those grants stay live when the owner disables `all_projects`. Source capture
+requires the attempt to use the broker's actual workspace within its own project.
+The service checks that project again when it reserves the managed archive.
+
 ## Checklist orchestrator (CL-532)
 
 The owner answers a request from the connected native worker in Checklist. That conversation applies the owner's latest complete answer to the current form with `orchestrator_designation_apply_answer`. The answer or selected option label must itself name the grantee and affirmatively grant access to all projects or every project. A scope-only answer refuses regardless of the question. The service designates that conversation and records the owner answer, its IDs and time. The command itself has agent provenance. Settings → General → Checklist orchestrator shows the session, the answer and its time, with a Revoke access action. The existing answer is the confirmation. [MCP contract](mcp-contract.md#checklist-orchestrator-cl-532)

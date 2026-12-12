@@ -85,46 +85,22 @@ pub(crate) async fn require_scoped_target(
     scopes: &[String],
 ) -> Result<Recipient, Error> {
     let machine_grant = require_machine_grant(db, machine, authority_epoch, target).await?;
-    let (principal, grant_generation): (String, i64) = sqlx::query_as(
-        "SELECT i.principal::text,g.generation::bigint
-         FROM checklist.sessions s
-         JOIN checklist.issuer_bindings i ON i.id=s.id AND i.kind='agent_session'
-         JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
-         JOIN checklist.identity_machines m ON m.issuer_id=s.machine_id
-         JOIN checklist.session_projects p ON p.session_id=s.id AND p.project_id=$1
-         JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.id=p.workspace_id
-            AND w.machine_id=m.issuer_id AND w.project_id=p.project_id
-         JOIN checklist.project_grants g ON g.issuer_id=s.id AND g.project_id=p.project_id
-            AND g.workspace_id=w.id
-         WHERE s.id=$2 AND s.machine_id=$3 AND b.machine_generation=$4
-            AND b.machine_grant_generation=$5 AND s.provider=$6
-            AND s.native_installation=$7 AND s.native_conversation_id=$8
-            AND s.native_subagent_id IS NULL AND s.parent_session_id IS NULL
-            AND w.binding_scope=ANY($9) AND b.attestation->>'binding_scope'=w.binding_scope
-            AND w.revision=b.workspace_revision AND w.revoked_at IS NULL
-            AND g.revoked_at IS NULL AND checklist.capability_allows(g.capabilities, 'session_inbox', true)
-            AND b.attestation->'roles' ? 'worker' AND m.providers ? $6
-            AND i.generation=s.authorization_generation AND i.principal=s.principal AND i.revoked_at IS NULL
-            AND p.generation=$10 AND
-              ((s.authorization_generation=$10 AND s.state IN ('active','connected')
-                  AND s.ended_at IS NULL AND p.status='active')
-               OR ($11 AND s.state='ended' AND s.details->>'native_closure_old_generation'=$10::bigint::text))
-         FOR UPDATE OF s FOR SHARE OF i,b,m,p,w,g",
-    )
-    .bind(&target.project_id)
-    .bind(&target.session_id)
-    .bind(machine.issuer_id())
-    .bind(machine.generation())
-    .bind(machine_grant)
-    .bind(target.provider.name())
-    .bind(&target.installation)
-    .bind(target.conversation.to_string())
-    .bind(scopes)
-    .bind(target.recipient_generation)
-    .bind(allow_ended)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Unauthorized)?;
+    let (principal, grant_generation): (String, i64) =
+        sqlx::query_as(include_str!("scoped_target.sql"))
+            .bind(&target.project_id)
+            .bind(&target.session_id)
+            .bind(machine.issuer_id())
+            .bind(machine.generation())
+            .bind(machine_grant)
+            .bind(target.provider.name())
+            .bind(&target.installation)
+            .bind(target.conversation.to_string())
+            .bind(scopes)
+            .bind(target.recipient_generation)
+            .bind(allow_ended)
+            .fetch_optional(db)
+            .await?
+            .ok_or(Error::Unauthorized)?;
     Ok(Recipient {
         subject: CallerSnapshot {
             id: target.session_id.clone(),

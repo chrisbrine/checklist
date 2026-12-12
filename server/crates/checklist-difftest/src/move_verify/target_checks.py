@@ -315,9 +315,9 @@ EMPTY_RELATIONS = {
 for reason, names in (
     ("Fresh native identity and authority only.", """
         auth_challenges auth_enrollments auth_tokens identity_broker_sessions identity_challenge_bindings
-        identity_machines identity_owner_recoveries identity_owner_state identity_token_families
-        identity_workspace_capabilities issuer_bindings issuer_keys legacy_principal_bindings
-        native_conversations orchestrator_designations owner_proofs project_grants workspace_grants"""),
+        identity_browser_read_holds identity_browser_readers identity_machines identity_owner_recoveries
+        identity_owner_state identity_token_families identity_workspace_capabilities issuer_bindings issuer_keys
+        legacy_principal_bindings native_conversations orchestrator_designations owner_proofs project_grants workspace_grants"""),
     ("Owner-approved workspace and local file references are bound to the destination.", """
         owner_file_references owner_workspaces"""),
     ("Destination workers supply roster role statements after enrollment.", """

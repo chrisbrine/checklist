@@ -33,8 +33,8 @@ pub(super) async fn bind_session(
         preserve_binding, ..
     }) = &mut result.2
     {
-        let can_orchestrate =
-            binding.roles.contains("orchestrator") || (binding.roles.contains("worker") && full_worker);
+        let can_orchestrate = binding.roles.contains("orchestrator")
+            || (binding.roles.contains("worker") && full_worker);
         *preserve_binding = *preserve_binding && can_orchestrate;
     }
     Ok(result)
@@ -103,7 +103,6 @@ async fn reenroll_session(
             .bind(&session)
             .bind(issuer.generation)
             .bind(generation)
-            .bind(&workspace.project_id)
             .execute(&mut *db)
             .await?;
     }
@@ -168,7 +167,6 @@ async fn persist_binding(
     workspace: &Workspace,
     session: &str,
 ) -> Result<bool, Error> {
-    let project = &workspace.project_id;
     let effective: Option<Value> = sqlx::query_scalar(
         "INSERT INTO checklist.identity_broker_sessions
          (session_id,machine_generation,workspace_id,workspace_revision,machine_grant_generation,attestation)
@@ -195,13 +193,37 @@ async fn persist_binding(
     let full = serde_json::json!(["full"]);
     let session_full = capabilities == full && workspace.capabilities == full;
     let grant_full = persist_project_grant(db, binding, workspace, session, capabilities).await?;
-    sqlx::query!(
+    persist_session_projects(db, binding, workspace, session).await?;
+    Ok(session_full && grant_full)
+}
+
+async fn persist_session_projects(
+    db: &mut PgConnection,
+    binding: &BrokerBinding,
+    workspace: &Workspace,
+    session: &str,
+) -> Result<(), Error> {
+    sqlx::query(
         "INSERT INTO checklist.session_projects(project_id,session_id,workspace_id,generation,status,inbox_ordinal)
          VALUES ($1,$2,$3,1,'active',0) ON CONFLICT(project_id,session_id) DO UPDATE
-            SET generation=checklist.session_projects.generation+1, status='active'",
-        project, &session, &binding.workspace_id,
-    ).execute(db).await?;
-    Ok(session_full && grant_full)
+            SET generation=checklist.session_projects.generation+1, workspace_id=excluded.workspace_id, status='active'",
+    )
+    .bind(&workspace.project_id)
+    .bind(session)
+    .bind(&binding.workspace_id)
+    .execute(&mut *db).await?;
+    if binding.is_container() {
+        sqlx::query(include_str!("advance_container_grants.sql"))
+            .bind(session)
+            .bind(&workspace.project_id)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("SELECT checklist.add_container_session_projects(NULL,NULL,$1,false)")
+            .bind(session)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn insert_native_conversation(
@@ -252,4 +274,28 @@ async fn persist_project_grant(
     .fetch_optional(db)
     .await?;
     full.ok_or(Error::Unauthorized)
+}
+
+pub(super) struct EnrollmentDiscovery {
+    pub(super) project: String,
+    pub(super) discovered: Option<String>,
+    pub(super) fences: Option<checklist_store_triage::SessionWorkFences>,
+}
+
+pub(super) async fn discover_enrollment(
+    db: &mut PgConnection,
+    machine: &str,
+    binding: &BrokerBinding,
+) -> Result<EnrollmentDiscovery, Error> {
+    let (project, discovered) = enrollment_target(db, machine, binding).await?;
+    let fences = if let Some(session) = discovered.as_deref() {
+        Some(checklist_store_triage::lock_session_work(db, session, Some(&project)).await?)
+    } else {
+        None
+    };
+    Ok(EnrollmentDiscovery {
+        project,
+        discovered,
+        fences,
+    })
 }

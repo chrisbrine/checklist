@@ -184,7 +184,7 @@ pub struct SessionWorkFences {
 }
 
 /// Use after publication/removal fences and before locking target issuer or domain rows.
-/// Re-enrollment includes the project whose grant it will update, even if it has no Triage.
+/// Re-enrollment includes active project grants so queued notes can be carried safely.
 pub async fn lock_session_work(
     db: &mut PgConnection,
     session: &str,
@@ -192,9 +192,12 @@ pub async fn lock_session_work(
 ) -> Result<SessionWorkFences, Error> {
     let mut projects: BTreeSet<String> = sqlx::query_scalar(
         "SELECT project_id::text FROM checklist.triage_orchestrations
-         WHERE session_id=$1 AND ended_at IS NULL",
+         WHERE session_id=$1 AND ended_at IS NULL
+         UNION SELECT project_id::text FROM checklist.session_projects
+         WHERE $2 AND session_id=$1 AND status='active'",
     )
     .bind(session)
+    .bind(enrollment_project.is_some())
     .fetch_all(&mut *db)
     .await?
     .into_iter()

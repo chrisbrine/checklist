@@ -16,13 +16,14 @@ impl IdentityService {
         &self,
         access: &str,
         audience: Audience,
+        project: Option<&str>,
     ) -> Result<InboxSnapshot, AuthError> {
         let (mut tx, installation) = self.primary.begin(Lane::Snapshot).await?;
         let caller = self
             .check_access(&mut tx, access, audience, installation.authority_epoch)
             .await?;
         let project = if audience == Audience::Agent && installation.writable {
-            carry_pending(&mut tx, caller.issuer_id(), caller.generation()).await?
+            carry_pending(&mut tx, caller.issuer_id(), caller.generation(), project).await?
         } else {
             None
         };
@@ -59,7 +60,13 @@ impl IdentityService {
                 installation.authority_epoch,
             )
             .await?;
-        let events = carry_generation(&mut tx, caller.issuer_id(), caller.generation()).await?;
+        let events = carry_generation(
+            &mut tx,
+            caller.issuer_id(),
+            caller.generation(),
+            Some(project),
+        )
+        .await?;
         if !events.is_empty() {
             mark_semantic(&mut tx).await?;
         }

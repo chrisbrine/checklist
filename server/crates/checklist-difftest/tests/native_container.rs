@@ -1,5 +1,7 @@
 //! 10A container host proof level. All grants and conversations are fixture data.
 
+#[path = "native_container/cross_project.rs"]
+mod cross_project;
 #[path = "identity/fixtures.rs"]
 pub mod fixtures;
 

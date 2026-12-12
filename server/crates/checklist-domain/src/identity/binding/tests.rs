@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn all_projects_opt_in_preserves_the_legacy_machine_approval_digest() {
+    let mut wire = json!({"providers":["codex"],"workspaces":[]});
+    let legacy = Digest::canonical(&wire).unwrap();
+    for value in [None, Some(false), Some(true)] {
+        if let Some(enabled) = value {
+            wire["all_projects"] = json!(enabled);
+        }
+        let approval: MachineApproval = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(approval.all_projects, value.unwrap_or(false));
+        assert_eq!(
+            Digest::canonical(&approval).unwrap() == legacy,
+            !approval.all_projects
+        );
+        assert_eq!(
+            json!(approval)["all_projects"].as_bool(),
+            value.filter(|enabled| *enabled)
+        );
+    }
+}
+
+#[test]
 fn machine_host_metadata_has_closed_values_and_preserves_legacy_approval() {
     let legacy = json!({"providers":["codex"],"workspaces":[]});
     let mut approval: MachineApproval = serde_json::from_value(legacy.clone()).unwrap();

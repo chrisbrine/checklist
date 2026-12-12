@@ -1,3 +1,4 @@
+mod availability;
 use super::super::{Mcp, rpc_error, tool_error};
 use super::{
     local_asset::Asset,
@@ -6,8 +7,9 @@ use super::{
     source_upload::{SourceObject, UploadedSource},
 };
 use crate::commands::{Admission, BrokerBinding, CommandRequest, Error, Session, known_outcome};
+pub(super) use availability::source_enabled;
 use checklist_client_transport::mcp::setup_result;
-use checklist_domain::identity::{capability_allows, identifier_valid};
+use checklist_domain::identity::identifier_valid;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,22 +27,6 @@ pub use checklist_client_transport::source::{ChannelOptions, FileScopeCommand, S
 use checklist_client_transport::mcp::SOURCE_TOOL;
 pub(super) use checklist_client_transport::mcp::source_tool;
 pub(super) const REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
-
-pub(super) fn source_enabled(binding: &BrokerBinding, source: &dyn SourceCapture) -> bool {
-    binding.subagent.is_none()
-        && binding.parent_session.is_none()
-        && binding.roles.contains("worker")
-        && ["work_submit", "attachment_add", "task_get"]
-            .into_iter()
-            .all(|capability| capability_allows(&binding.capabilities, capability, true))
-        && matches!(
-            (binding.provider.as_str(), binding.binding_scope.as_str()),
-            ("codex", "codex_cli" | "codex_container")
-                | ("claude", "claude_cli" | "claude_container")
-                | ("gemini", "gemini_container")
-        )
-        && source.git_capture_available()
-}
 
 pub(super) fn source_refresh_needed(request: &Value, refresh_at: Instant) -> bool {
     request["method"] == "tools/call"
@@ -104,12 +90,11 @@ pub(super) async fn broker_exchange(
 }
 
 fn remote_denial(reply: &Value) -> bool {
-    let denied = reply["result"]["structuredContent"]["error"]["code"] == "NOT_AUTHORIZED";
-    let rpc_denial = reply["error"]["code"] == -32000
-        && [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN]
-            .iter()
-            .any(|status| reply["error"]["message"] == Error::Http(*status).to_string());
-    denied || rpc_denial
+    reply["result"]["structuredContent"]["error"]["code"] == "NOT_AUTHORIZED"
+        || (reply["error"]["code"] == -32000
+            && [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN]
+                .iter()
+                .any(|status| reply["error"]["message"] == Error::Http(*status).to_string()))
 }
 
 async fn source_exchange(
@@ -171,16 +156,6 @@ fn parse_selection(request: &Value, id: &Value) -> Result<(SourceSelection, Opti
     if replay.is_none() && meta.get(super::super::COMMAND_ID).is_some() {
         return Err(invalid_input("Invalid command ID."));
     }
-    let attempt = params["arguments"]["attempt_id"].as_str().and_then(|id| {
-        crate::commands::canonical_id(id)
-            .ok()
-            .filter(|id| !id.is_nil())
-    });
-    if attempt.is_none() {
-        return Err(invalid_input(
-            "Invalid attempt ID. Use the UUID from the claim.",
-        ));
-    }
     serde_json::from_value::<SourceSelection>(params["arguments"].clone())
         .ok()
         .filter(SourceSelection::valid)
@@ -202,7 +177,8 @@ pub(super) struct SourceSelection {
 
 impl SourceSelection {
     fn valid(&self) -> bool {
-        self.ticket_revision > 0
+        crate::commands::canonical_id(&self.attempt_id).is_ok_and(|id| !id.is_nil())
+            && self.ticket_revision > 0
             && self.attempt_revision > 0
             && [&self.project_id, &self.task_id]
                 .into_iter()
@@ -325,7 +301,9 @@ async fn begin_source(
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
 ) -> Result<Value, CaptureFailure> {
-    selection.check_attempt(&mcp.session, check).await?;
+    selection
+        .check_attempt(&mcp.session, binding, check)
+        .await?;
     mcp.source_operations.prune(&mut mcp.source_stages);
     if mcp.source_operations.busy() {
         return Err(refusal("SOURCE_CAPTURE_IN_PROGRESS"));

@@ -21,26 +21,7 @@ pub async fn create(
     }
     let id = new_id();
     let (details, policy) = project_defaults(args)?;
-    sqlx::query("INSERT INTO checklist.projects
-        (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,settings_revision,context_revision,
-         closed_days,next_ticket_number,next_epic_number,next_triage_number,created_at,updated_at,details)
-        VALUES ($1,1,$2,$3,'allowed',1,1,1,1,30,1,1,1,statement_timestamp(),statement_timestamp(),$4)")
-        .bind(&id).bind(name).bind(prefix).bind(details).execute(&mut *db).await?;
-    for query in [
-        "INSERT INTO checklist.project_work_fences VALUES ($1)",
-        "INSERT INTO checklist.project_removal_fences(project_id) VALUES ($1)",
-    ] {
-        sqlx::query(query).bind(&id).execute(&mut *db).await?;
-    }
-    sqlx::query(
-        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
-        VALUES ($1,$2,$3,'{}')",
-    )
-    .bind(&id)
-    .bind(&effects.actor.issuer)
-    .bind(effects.actor.generation)
-    .execute(&mut *db)
-    .await?;
+    insert_project(db, &id, (name, &prefix), details, effects.actor).await?;
     for (order, (name, category, color)) in DEFAULT_STATUSES.into_iter().enumerate() {
         sqlx::query(
             "INSERT INTO checklist.statuses(project_id,id,revision,name,category,color,sort_order)
@@ -66,6 +47,48 @@ pub async fn create(
         json!({"name":name,"origin":effects.actor.origin()}),
     ));
     Ok(project(db, &id).await?)
+}
+
+async fn insert_project(
+    db: &mut PgConnection,
+    id: &str,
+    (name, prefix): (&str, &str),
+    details: Value,
+    actor: &Actor,
+) -> Result<(), Fault> {
+    sqlx::query("SELECT checklist.lock_container_project_grants()")
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("INSERT INTO checklist.projects
+        (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,settings_revision,context_revision,
+         closed_days,next_ticket_number,next_epic_number,next_triage_number,created_at,updated_at,details)
+        VALUES ($1,1,$2,$3,'allowed',1,1,1,1,30,1,1,1,statement_timestamp(),statement_timestamp(),$4)")
+        .bind(id).bind(name).bind(prefix).bind(details).execute(&mut *db).await?;
+    for query in [
+        "INSERT INTO checklist.project_work_fences VALUES ($1)",
+        "INSERT INTO checklist.project_removal_fences(project_id) VALUES ($1)",
+    ] {
+        sqlx::query(query).bind(id).execute(&mut *db).await?;
+    }
+    sqlx::query(
+        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
+        SELECT $1,$2,$3,'{}'
+        WHERE NOT EXISTS (SELECT FROM checklist.identity_machines WHERE issuer_id=$2 AND all_projects)",
+    )
+    .bind(id)
+    .bind(&actor.issuer)
+    .bind(actor.generation)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("SELECT checklist.add_all_project_machine_grants(NULL,$1,false)")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("SELECT checklist.add_container_session_projects(NULL,$1,NULL,false)")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 async fn require_no_active_work(db: &mut PgConnection, pid: &str) -> Result<(), Fault> {
