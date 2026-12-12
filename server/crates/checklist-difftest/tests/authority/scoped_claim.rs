@@ -52,10 +52,11 @@ pub(crate) async fn signed_scope_expires_during_ticket_lock() {
         ),
         expire_while_waiting(&case.fixture.pool, blocker, pid, expires),
     );
-    assert_eq!(
-        denied(result.map(|work| work.outcome)),
-        "FILE_ACCESS_REQUIRED"
-    );
+    let Err(checklist_store_projects::ReadError::Rule(code, details)) = result else {
+        panic!("expected expired proof refusal");
+    };
+    assert_eq!(code, "FILE_ACCESS_REQUIRED");
+    assert_eq!(details["reason"], "file_scope_proof_expired");
     tx.commit().await.unwrap();
     let attempts: i64 =
         sqlx::query_scalar("SELECT count(*) FROM checklist.attempts WHERE task_id='held'")
@@ -167,7 +168,7 @@ pub(crate) async fn signed_scope_batch() {
     let batch = success(command(&case, 0, "batch_prepare", prepare, &files).await);
     let claim = json!({"batch_id":batch["id"],"expected_revision":batch["revision"],"policy_revision":batch["policy_revision"]});
     let missing = command(&case, 0, "batch_claim", claim.clone(), &["shared.rs"]).await;
-    assert_eq!(failure(missing), "FILE_ACCESS_REQUIRED");
+    assert_invalid(missing);
     let swapped = command(
         &case,
         0,
@@ -176,7 +177,7 @@ pub(crate) async fn signed_scope_batch() {
         &["unique.rs", "shared.rs", "shared.rs"],
     )
     .await;
-    assert_eq!(failure(swapped), "FILE_ACCESS_REQUIRED");
+    assert_invalid(swapped);
     mcp::claim_frozen_batch(&case, claim, &files).await;
 }
 
@@ -295,4 +296,16 @@ fn failure(receipt: Receipt) -> String {
         ReceiptOutcome::Terminal(Terminal::Failure { code, .. }) => code,
         _ => panic!("expected a scoped claim refusal"),
     }
+}
+
+fn assert_invalid(receipt: Receipt) {
+    let ReceiptOutcome::Terminal(Terminal::Failure {
+        code,
+        body: Some(ReceiptBody::Inline(details)),
+    }) = receipt.outcome
+    else {
+        panic!("expected a structured scoped claim refusal");
+    };
+    assert_eq!(code, "FILE_ACCESS_REQUIRED");
+    assert_eq!(details["reason"], "file_scope_proof_invalid");
 }

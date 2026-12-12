@@ -155,9 +155,7 @@ impl IdentityService {
         tx.commit().await.map_err(Error::from)?;
         Ok(capability)
     }
-}
 
-impl IdentityService {
     pub async fn approval_attachment(
         &self,
         access: &str,
@@ -216,26 +214,28 @@ impl IdentityService {
         access: &str,
         action: AgentAction,
     ) -> Result<bool, AuthError> {
-        Ok(self
+        let (_, permissions) = self
             .agent_catalog_permissions(access, &[vec![action]])
-            .await?[0])
+            .await?;
+        Ok(permissions[0])
     }
 
     pub async fn agent_catalog_permissions(
         &self,
         access: &str,
         tools: &[Vec<AgentAction>],
-    ) -> Result<Vec<bool>, AuthError> {
+    ) -> Result<(Option<String>, Vec<bool>), AuthError> {
         let (mut tx, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
         let live = live_actions::live_agent_actions(&mut tx, subject.issuer_id(), None).await?;
         tx.commit().await?;
-        Ok(tools
+        let permissions = tools
             .iter()
             .map(|actions| {
                 live.as_ref()
                     .is_some_and(|live| actions.iter().any(|action| live.permits(*action)))
             })
-            .collect())
+            .collect();
+        Ok((live.map(|actions| actions.project), permissions))
     }
 
     /// Resolve only the caller's canonical journal row. The resulting
@@ -258,8 +258,7 @@ impl IdentityService {
             .receipt_response_coverage(access, address, actions)
             .await
     }
-}
-impl IdentityService {
+
     pub async fn hydrate_bound_receipt(
         &self,
         access: &str,

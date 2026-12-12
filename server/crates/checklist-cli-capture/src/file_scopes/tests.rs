@@ -34,7 +34,43 @@ fn file_scope_resolver_compares_both_namespace_entries() {
             .open_pair("Cargo.toml", libc::O_PATH)
             .is_err()
     );
-    assert!(relative(root, &format!("{root}/../Cargo.toml")).is_err());
+    let mut expired = context(&same);
+    expired.deadline = Instant::now();
+    assert_eq!(
+        expired
+            .open_pair("Cargo.toml", libc::O_PATH)
+            .unwrap_err()
+            .to_string(),
+        "FILE_SCOPE_TIMEOUT"
+    );
+}
+
+#[test]
+fn file_scope_selectors_distinguish_outside_paths_from_invalid_segments() {
+    let root = "/approved";
+    assert_eq!(
+        relative(root, "/approved/src/lib.rs").unwrap(),
+        "src/lib.rs"
+    );
+    for path in ["/other/file", "/approved-copy/file"] {
+        assert_eq!(
+            relative(root, path).unwrap_err().to_string(),
+            "FILE_SCOPE_OUTSIDE_WORKSPACE"
+        );
+    }
+    for path in [
+        "../file",
+        "/approved/../file",
+        ".",
+        "src/./lib.rs",
+        "src//file",
+        "src/",
+    ] {
+        assert_eq!(
+            relative(root, path).unwrap_err().to_string(),
+            "FILE_SCOPE_INVALID_PATH"
+        );
+    }
     assert_eq!(relative("/", "/src/lib.rs").unwrap(), "src/lib.rs");
     assert_eq!(relative("/", "/").unwrap(), ".");
 }

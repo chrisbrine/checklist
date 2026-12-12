@@ -74,6 +74,10 @@ impl Mcp {
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
     ) -> Result<Value, Error> {
         let mut reply = self.http(id, "tools/list", params, deadline, check).await?;
+        let project = reply["result"]["_meta"]["checklist/workspace-project"]
+            .as_str()
+            .filter(|id| checklist_domain::identity::identifier_valid(id))
+            .map(str::to_owned);
         let Some(tools) = reply["result"]["tools"].as_array_mut() else {
             return Ok(reply);
         };
@@ -82,6 +86,7 @@ impl Mcp {
         }
         if params.get("cursor").is_none() {
             self.catalog.clear();
+            self.bound_project = project;
         }
         for tool in tools {
             let name = tool["name"]

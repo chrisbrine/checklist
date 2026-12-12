@@ -148,6 +148,20 @@ async fn verified_worker(
 
     Ok(worker)
 }
+fn file_refusal(reason: &'static str) -> Fault {
+    let next = match reason {
+        "file_scope_proof_expired" => "Retry immediately with a fresh broker admission and proof.",
+        "workspace_binding_mismatch" => {
+            "Reconnect from the approved workspace and request a new proof."
+        }
+        _ => "Request a fresh proof from the broker in the approved workspace.",
+    };
+    Fault::Rule(
+        "FILE_ACCESS_REQUIRED",
+        serde_json::json!({"reason":reason,"next_step":next}),
+    )
+}
+
 fn verify_files(
     args: &Value,
     proof: Option<&VerifiedFiles>,
@@ -164,25 +178,25 @@ fn verify_files(
         .is_some_and(|scopes| !scopes.is_empty())
         && proof.is_none()
     {
-        return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        return Err(file_refusal("file_scope_proof_required"));
     }
     if let Some(proof) = proof {
         if args["file_scopes"]
             .as_array()
             .is_some_and(|files| files.len() != proof.files().len())
         {
-            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+            return Err(file_refusal("file_scope_proof_invalid"));
         }
         let b = worker
             .as_ref()
-            .ok_or_else(|| Fault::code("FILE_ACCESS_REQUIRED"))?;
+            .ok_or_else(|| file_refusal("workspace_binding_mismatch"))?;
         if proof.session != b.session
             || proof.generation != b.generation
             || proof.workspace != b.workspace
             || proof.workspace_revision != b.workspace_revision
             || proof.root_fingerprint.as_slice() != b.root_fingerprint
         {
-            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+            return Err(file_refusal("workspace_binding_mismatch"));
         }
     }
 
@@ -199,7 +213,7 @@ async fn confirm_file_scope_time(
             .fetch_one(db)
             .await?;
         if !fresh {
-            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+            return Err(file_refusal("file_scope_proof_expired"));
         }
     }
     Ok(())

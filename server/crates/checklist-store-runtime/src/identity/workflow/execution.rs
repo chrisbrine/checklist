@@ -29,7 +29,9 @@ impl Execution {
         };
         let mut work = match result {
             Ok(work) => work,
-            Err(ReadError::Rule(code, details)) => return Ok(refusal(code, details)),
+            Err(ReadError::Rule(code, details)) => {
+                return Ok(refusal(code, self.prep.refusal_details(code, details)));
+            }
             Err(ReadError::Auth(AuthError::Store(Error::InvalidInput))) => {
                 return Ok(refusal("INVALID_INPUT", json!({})));
             }
@@ -93,14 +95,9 @@ impl Execution {
 
         let review = args["phase"] == "review" && method == "work_claim";
         if review {
-            review::validate_claim_target_with_archives(
-                db,
-                project,
-                args,
-                &subject,
-                self.prep.archives(),
-            )
-            .await?;
+            let archives = self.prep.archives();
+            review::validate_claim_target_with_archives(db, project, args, &subject, archives)
+                .await?;
         }
         let mut work =
             authority::apply(db, &prepared, method, args, subject, self.prep.files()).await?;

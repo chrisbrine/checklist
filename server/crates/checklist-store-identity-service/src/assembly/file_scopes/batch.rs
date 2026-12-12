@@ -61,3 +61,28 @@ pub async fn claim_requests(
         })
         .collect())
 }
+
+// Diagnostic only. Never derive a binding or authorize files from this query.
+pub(super) async fn classify_missing_binding(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    project: &str,
+) -> Result<Verification, Error> {
+    let mismatch: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM checklist.sessions s
+         JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
+         JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.machine_id=s.machine_id
+         WHERE s.id=$1 AND s.authorization_generation=$2 AND w.project_id<>$3
+           AND w.revoked_at IS NULL AND w.revision=b.workspace_revision)",
+    )
+    .bind(&subject.id)
+    .bind(subject.generation)
+    .bind(project)
+    .fetch_one(db)
+    .await?;
+    Ok(if mismatch {
+        Verification::refused("workspace_project_mismatch")
+    } else {
+        Verification::invalid()
+    })
+}

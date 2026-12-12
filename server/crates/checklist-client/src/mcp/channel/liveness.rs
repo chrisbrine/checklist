@@ -1,12 +1,19 @@
-use super::{FRAME_WRITE_BUDGET, SourceCapture};
+use super::{Enrollment, FRAME_WRITE_BUDGET, Mcp, SourceCapture};
 use crate::commands::Error;
 use reqwest::StatusCode;
 use serde_json::Value;
 use std::{io, sync::Arc};
 use tokio::time::timeout;
 
+pub(super) fn update_session(mcp: &mut Mcp, enrolled: &Enrollment) {
+    mcp.session = enrolled.session.clone();
+    mcp.catalog.clear();
+    mcp.bound_project = None;
+}
+
 pub(crate) struct LiveBinding<'a, V> {
     pub(in crate::commands::mcp) source: Option<&'a Arc<dyn SourceCapture>>,
+    pub(in crate::commands::mcp) bound_project: Option<&'a str>,
     pub(super) lost: bool,
     supervisor: &'a mut V,
     local_failure: Option<&'static str>,
@@ -19,10 +26,16 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
     ) -> Self {
         Self {
             source,
+            bound_project: None,
             lost: false,
             supervisor,
             local_failure: None,
         }
+    }
+
+    pub(in crate::commands::mcp) fn with_bound_project(mut self, project: Option<&'a str>) -> Self {
+        self.bound_project = project;
+        self
     }
 
     pub(crate) async fn verify(&mut self) -> Result<(), Error> {

@@ -1,5 +1,7 @@
 #[path = "edge.rs"]
 mod edge;
+#[path = "file_scopes.rs"]
+mod file_scopes;
 #[path = "http.rs"]
 mod http;
 #[path = "notes.rs"]
@@ -142,15 +144,11 @@ impl Case {
 }
 
 fn assert_project_ids(body: &Value, expected: &[&str]) {
-    let rows = body["data"]["projects"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{body}"));
+    let rows = body["data"]["projects"].as_array().expect("project list");
     assert_eq!(rows.len(), expected.len(), "{body}");
     for project in expected {
-        assert!(
-            rows.iter().any(|row| row["id"] == *project),
-            "{project}: {rows:?}"
-        );
+        let present = rows.iter().any(|row| row["id"] == *project);
+        assert!(present, "{project}: {rows:?}");
     }
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use checklist_domain::authority::BatchClaimScope;
+use checklist_domain::authority::{BatchClaimScope, RequestedFile};
 
 impl Mcp {
     pub(super) async fn tool<D, V>(
@@ -7,17 +7,23 @@ impl Mcp {
         (id, params): (&Value, &mut Value),
         deadline: Option<Instant>,
         dispatch: D,
-        check: &mut channel::LiveBinding<'_, V>,
+        check: &mut LiveBinding<'_, V>,
     ) -> Result<Value, Error>
     where
         D: AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-        V: AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
     {
         if attachment_metadata_call(params) {
             dispatch(None).await?;
             return self.http(id, "tools/call", params, deadline, check).await;
         }
         let intent = ToolIntent::parse(params)?;
+        let source = check.source.is_some();
+        let requests = match file_scopes::preflight_intent(id, &intent, source, check.bound_project)
+        {
+            Ok(files) => files,
+            Err(reply) => return Ok(reply),
+        };
         let Some(tool) = self
             .write_spec(&intent.name, intent.prior_id, deadline, check)
             .await?
@@ -35,7 +41,8 @@ impl Mcp {
                 .replay_retained((id, params, deadline), command, (dispatch, check))
                 .await;
         }
-        self.admit_tool((id, params, deadline), tool, intent, dispatch, check)
+        let request = (id, params, deadline);
+        self.admit_tool(request, tool, (intent, requests), dispatch, check)
             .await
     }
 
@@ -43,12 +50,12 @@ impl Mcp {
         &mut self,
         (id, params, deadline): (&Value, &mut Value, Option<Instant>),
         tool: Tool,
-        intent: ToolIntent,
+        (intent, requests): (ToolIntent, Vec<RequestedFile>),
         dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-        check: &mut channel::LiveBinding<'_, V>,
+        check: &mut LiveBinding<'_, V>,
     ) -> Result<Value, Error>
     where
-        V: AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
     {
         let ToolIntent {
             name,
@@ -57,45 +64,40 @@ impl Mcp {
             prior_id,
         } = intent;
 
-        let verify_files = prior_id.is_none() && check.source.is_some();
-        let batch = batch_scope(&name, &logical_args, verify_files)?;
-        let requests = if prior_id.is_none() {
-            match file_scopes::requested(&name, &logical_args) {
-                Ok(requests) => requests,
-                Err(code) => return Ok(tool_error(id.clone(), code, "Invalid file scopes", None)),
-            }
-        } else {
-            Vec::new()
-        };
+        let batch = file_scopes::batch_scope(&name, &logical_args, prior_id.is_none())?;
+        // A cold catalog lookup can supply the binding after the local preflight.
+        let bound = check.bound_project.or(self.bound_project.as_deref());
+        if !requests.is_empty()
+            && check.bound_project.is_none()
+            && let Err(err) =
+                file_scopes::preflight(&name, &logical_args, check.source.is_some(), bound, true)
+        {
+            return Ok(err.reply(id));
+        }
         let intent = intent_digest(&name, &logical_args)?;
         let scope = (tool, !requests.is_empty(), batch.as_ref());
         let (command, mut new_pending) =
             self.admission(prior_id, name, intent, scope, check).await?;
-        let proof_failure =
-            |code| tool_error(id.clone(), code, "File scope verification failed", None);
         if let Some(pending) = &mut new_pending {
             pending.file_scope_proof = match file_scopes::prepare(
                 (&pending.name, logical_args),
                 &mut pending.admission,
                 check.source,
+                bound,
                 requests,
                 deadline.unwrap_or_else(|| Instant::now() + REQUEST_TIME),
             )
             .await
             {
                 Ok(proof) => proof,
-                Err(code) => return Ok(proof_failure(code)),
+                Err(err) => return Ok(err.reply(id)),
             };
         }
 
         place_id(params, tool.id_in_arguments, arg_field, command);
-        self.dispatch_admitted(
-            (id, params, deadline),
-            command,
-            new_pending,
-            (dispatch, check),
-        )
-        .await
+        let request = (id, params, deadline);
+        self.dispatch_admitted(request, command, new_pending, (dispatch, check))
+            .await
     }
 
     async fn dispatch_admitted<V>(
@@ -105,11 +107,11 @@ impl Mcp {
         new_pending: Option<Pending>,
         (dispatch, check): (
             impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-            &mut channel::LiveBinding<'_, V>,
+            &mut LiveBinding<'_, V>,
         ),
     ) -> Result<Value, Error>
     where
-        V: AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
     {
         let replay = new_pending.is_none();
         let prior = replay.then_some(command);
@@ -145,11 +147,11 @@ impl Mcp {
         &self,
         (id, params, deadline): (&Value, &Value, Option<Instant>),
         command: Uuid,
-        (dispatch, check): (D, &mut channel::LiveBinding<'_, V>),
+        (dispatch, check): (D, &mut LiveBinding<'_, V>),
     ) -> Result<Value, Error>
     where
         D: AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-        V: AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
     {
         // A caller-selected ID may recover a receipt. Fresh execution requires
         // an admission minted by the server.
@@ -166,10 +168,7 @@ impl Mcp {
         name: &str,
         prior_id: Option<Uuid>,
         deadline: Option<Instant>,
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Option<Tool>, Error> {
         let prior = prior_id.and_then(|command| self.pending.get(&command));
         if let Some(pending) = prior.filter(|pending| pending.name == name) {
@@ -193,10 +192,7 @@ impl Mcp {
         name: String,
         intent: Digest,
         (tool, scoped, batch): (Tool, bool, Option<&BatchClaimScope>),
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(Uuid, Option<Pending>), Error> {
         if let Some(command) = prior_id {
             return (self.pending[&command].intent == intent)
@@ -237,19 +233,4 @@ impl Mcp {
             }),
         ))
     }
-}
-
-fn batch_scope(
-    method: &str,
-    args: &Map<String, Value>,
-    verify_files: bool,
-) -> Result<Option<BatchClaimScope>, Error> {
-    if method != "batch_claim" || !verify_files {
-        return Ok(None);
-    }
-    let get = |field| args.get(field).and_then(Value::as_str).map(str::to_owned);
-    Ok(Some(BatchClaimScope {
-        project_id: get("project_id").ok_or(Error::Invalid("missing project_id"))?,
-        batch_id: get("batch_id").ok_or(Error::Invalid("missing batch_id"))?,
-    }))
 }

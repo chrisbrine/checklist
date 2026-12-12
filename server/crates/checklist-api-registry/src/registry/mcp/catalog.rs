@@ -20,10 +20,10 @@ pub(in crate::registry) fn known_agent_capability(name: &str) -> bool {
 }
 
 impl Registry {
-    pub(super) async fn catalog(&self, access: &str) -> Result<Vec<Value>, AuthError> {
+    pub(super) async fn catalog(&self, access: &str) -> Result<Value, AuthError> {
         let mut catalog = Vec::new();
         let actions: Vec<_> = tools().iter().map(|tool| tool.actions.clone()).collect();
-        let permitted = self
+        let (project, permitted) = self
             .0
             .config
             .identity
@@ -34,7 +34,11 @@ impl Registry {
                 catalog.push(tool.definition());
             }
         }
-        Ok(catalog)
+        let mut result = json!({"tools": catalog});
+        if let Some(project) = project {
+            result["_meta"]["checklist/workspace-project"] = json!(project);
+        }
+        Ok(result)
     }
 
     pub(super) async fn permitted_tool(
@@ -45,12 +49,13 @@ impl Registry {
         if tool.name == "service_info" {
             return Ok(true);
         }
-        Ok(self
+        let (_, permissions) = self
             .0
             .config
             .identity
             .agent_catalog_permissions(access, std::slice::from_ref(&tool.actions))
-            .await?[0])
+            .await?;
+        Ok(permissions[0])
     }
 }
 

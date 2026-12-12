@@ -56,27 +56,62 @@ fn file_scope_signature_binds_live_session_revision_and_exact_arguments() {
                 proof,
                 vec![vec![Access::Write]],
             )
-            .is_some()
+            .map(|_| ())
     };
-    assert!(authenticates(&binding, 3, &args));
-    assert!(!authenticates(&binding, 4, &args));
+    assert!(authenticates(&binding, 3, &args).is_ok());
+    assert_eq!(
+        authenticates(&binding, 4, &args),
+        Err("file_scope_proof_invalid")
+    );
 
     let mut changed = args.clone();
     changed["task_id"] = json!("other-ticket");
-    assert!(!authenticates(&binding, 3, &changed));
-
-    let proof = signed(&binding, request(&args), &key, &random);
-    binding.now += Duration::seconds(35);
-    assert!(
-        binding
-            .authenticate(
-                &subject(3),
-                request(&args),
-                proof,
-                vec![vec![Access::Write]]
-            )
-            .is_none()
+    assert_eq!(
+        authenticates(&binding, 3, &changed),
+        Err("file_scope_proof_invalid")
     );
+    assert_expiry_rules(&mut binding, &request(&args), &key, &random);
+}
+
+fn assert_expiry_rules(
+    binding: &mut Binding,
+    req: &Request<'_>,
+    key: &EcdsaKeyPair,
+    random: &SystemRandom,
+) {
+    let check = |binding: &Binding, proof| {
+        let req = Request {
+            project: req.project,
+            method: req.method,
+            args: req.args,
+            admission: req.admission,
+            origin: req.origin,
+            proof: req.proof,
+        };
+        binding
+            .authenticate(&subject(3), req, proof, vec![vec![Access::Write]])
+            .map(|_| ())
+    };
+    let fresh = |binding: &Binding| {
+        let req = Request {
+            project: req.project,
+            method: req.method,
+            args: req.args,
+            admission: req.admission,
+            origin: req.origin,
+            proof: req.proof,
+        };
+        signed(binding, req, key, random)
+    };
+    let proof = fresh(binding);
+    let mut forged = fresh(binding);
+    forged.signature = Signature::parse(&encode_secret(&[9; 64])).unwrap();
+    binding.now += Duration::seconds(35);
+    assert_eq!(check(binding, proof), Err("file_scope_proof_expired"));
+    assert_eq!(check(binding, forged), Err("file_scope_proof_invalid"));
+    binding.now = OffsetDateTime::UNIX_EPOCH - Duration::seconds(40);
+    let far_future = fresh(binding);
+    assert_eq!(check(binding, far_future), Err("file_scope_proof_invalid"));
 }
 
 fn subject(generation: i64) -> CredentialIdentity {

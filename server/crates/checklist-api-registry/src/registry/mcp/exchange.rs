@@ -191,12 +191,7 @@ impl Exchange<'_> {
     }
 
     async fn list_tools(&self, id: &Value, params: &Value) -> Result<Value, Response> {
-        let Self {
-            registry,
-            ext,
-            access,
-            ..
-        } = *self;
+        let (registry, ext, access) = (self.registry, self.ext, self.access);
         if params.get("cursor").is_some() {
             return Err(rpc_error(
                 registry,
@@ -207,10 +202,10 @@ impl Exchange<'_> {
                 StatusCode::BAD_REQUEST,
             ));
         }
-        match registry.catalog(access).await {
-            Ok(tools) => Ok(json!({"tools":tools})),
-            Err(error) => Err(registry.reject(ext, error)),
-        }
+        registry
+            .catalog(access)
+            .await
+            .map_err(|error| registry.reject(ext, error))
     }
 
     async fn invoke_tool(
@@ -337,7 +332,10 @@ mod review_size_tests {
             assert_eq!(mcp_tool_body_limit(name), ORDINARY_FRAME_BYTES);
         }
         assert_eq!(mcp_tool_body_limit("work_submit"), 1024 * 1024);
-        assert_eq!(mcp_tool_body_limit("message_send"), 2 * 1024 * 1024 + 4 * 1024);
+        assert_eq!(
+            mcp_tool_body_limit("message_send"),
+            2 * 1024 * 1024 + 4 * 1024
+        );
     }
 
     #[test]

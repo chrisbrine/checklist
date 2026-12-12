@@ -46,6 +46,7 @@ pub use checklist_domain::authority::{
     SignedFileScopes,
 };
 pub(crate) use liveness::LiveBinding;
+use liveness::update_session;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
 pub use source::FileScopeCommand;
@@ -192,11 +193,6 @@ async fn serve_requests(
     Ok(())
 }
 
-fn update_session(mcp: &mut Mcp, enrolled: &Enrollment) {
-    mcp.session = enrolled.session.clone();
-    mcp.catalog.clear();
-}
-
 struct Renewal<'a, V> {
     machine: &'a mut Machine,
     enrolled: &'a mut Enrollment,
@@ -276,7 +272,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
         };
         let deadline = window.deadline;
         let exchange = async {
-            let mut check = LiveBinding::new(source, verify);
+            let project = mcp.bound_project.clone();
+            let mut check = LiveBinding::new(source, verify).with_bound_project(project.as_deref());
             let response =
                 broker_exchange(mcp, binding, &mut check, request, deadline, dispatch).await;
             (response, Disposition::from_revocation(check.lost))

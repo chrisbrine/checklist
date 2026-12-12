@@ -169,7 +169,7 @@ impl Resolution<'_> {
         resolve: u64,
     ) -> io::Result<(io::Result<OwnedFd>, io::Result<OwnedFd>)> {
         if Instant::now() >= self.deadline {
-            return Err(refused());
+            return Err(io::Error::other("FILE_SCOPE_TIMEOUT"));
         }
         let host = open_at(self.roots.host.as_fd(), selector, flags, resolve);
         let provider = open_at(self.roots.provider.as_fd(), selector, flags, resolve);
@@ -233,14 +233,14 @@ fn match_entries(host: OwnedFd, provider: OwnedFd) -> io::Result<File> {
 
 fn relative<'a>(workspace: &str, path: &'a str) -> io::Result<&'a str> {
     let relative = workspace_relative(workspace, path)?;
-    if relative == "."
+    if path == workspace
         || relative
             .split('/')
             .all(|part| !matches!(part, "" | "." | ".."))
     {
         Ok(relative)
     } else {
-        Err(refused())
+        Err(io::Error::other("FILE_SCOPE_INVALID_PATH"))
     }
 }
 
@@ -251,11 +251,12 @@ fn workspace_relative<'a>(workspace: &str, path: &'a str) -> io::Result<&'a str>
     if !path.starts_with('/') {
         return Ok(path);
     }
-    let suffix = path.strip_prefix(workspace).ok_or_else(refused)?;
+    let outside = || io::Error::other("FILE_SCOPE_OUTSIDE_WORKSPACE");
+    let suffix = path.strip_prefix(workspace).ok_or_else(outside)?;
     if workspace == "/" {
         return Ok(suffix);
     }
-    suffix.strip_prefix('/').ok_or_else(refused)
+    suffix.strip_prefix('/').ok_or_else(outside)
 }
 
 fn resolved_target(

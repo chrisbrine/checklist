@@ -174,10 +174,17 @@ fn member_scopes(member: &Value, proof: Option<&VerifiedFiles>) -> Result<Scopes
     let supplied_files = supplied_files
         .as_array()
         .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-    if (!supplied_files.is_empty() && proof.is_none())
-        || proof.is_some_and(|proof| proof.files().len() != supplied_files.len())
-    {
+    if !supplied_files.is_empty() && proof.is_none() {
         return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+    }
+    if proof.is_some_and(|proof| proof.files().len() != supplied_files.len()) {
+        return Err(Fault::Rule(
+            "FILE_ACCESS_REQUIRED",
+            json!({
+                "reason": "file_scope_proof_invalid",
+                "next_step": "Request a fresh proof matching the requested batch file scopes."
+            }),
+        ));
     }
     let lanes: Vec<Lane> = serde_json::from_value(
         member

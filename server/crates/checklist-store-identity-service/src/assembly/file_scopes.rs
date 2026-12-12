@@ -55,47 +55,53 @@ struct Binding {
     key: Vec<u8>,
 }
 
+#[derive(Default)]
+pub struct Verification {
+    pub(super) files: Vec<Option<VerifiedFiles>>,
+    pub(super) refusal: Option<&'static str>,
+}
+
+impl Verification {
+    fn refused(reason: &'static str) -> Self {
+        Self {
+            files: Vec::new(),
+            refusal: Some(reason),
+        }
+    }
+    fn invalid() -> Self {
+        Self::refused("file_scope_proof_invalid")
+    }
+}
+
 pub async fn verify_if_present(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
     (project, method, args): (&str, &'static str, &Value),
     admission: (&str, Option<&str>),
     files: Option<(&Origin, &Value)>,
-) -> Result<Vec<Option<VerifiedFiles>>, Error> {
+) -> Result<Verification, Error> {
     let Some((origin, proof)) = files else {
-        return Ok(Vec::new());
+        return Ok(Verification::default());
     };
-    verify(
-        db,
-        subject,
-        Request {
-            project,
-            method,
-            args,
-            admission,
-            origin,
-            proof,
-        },
-    )
-    .await
-}
-
-async fn verify(
-    db: &mut PgConnection,
-    subject: &CredentialIdentity,
-    request: Request<'_>,
-) -> Result<Vec<Option<VerifiedFiles>>, Error> {
+    let request = Request {
+        project,
+        method,
+        args,
+        admission,
+        origin,
+        proof,
+    };
     if subject.audience != Audience::Agent || !request.supported() {
-        return Ok(Vec::new());
+        return Ok(Verification::invalid());
     }
     let Ok(proof) = SignedFileScopes::parse(request.proof) else {
-        return Ok(Vec::new());
+        return Ok(Verification::invalid());
     };
     let Some(groups) = request.groups(db).await? else {
-        return Ok(Vec::new());
+        return Ok(Verification::invalid());
     };
     if !matches(&groups, &proof) {
-        return Ok(Vec::new());
+        return Ok(Verification::invalid());
     }
     let binding: Option<Binding> = sqlx::query_as(include_str!("file_scope_binding.sql"))
         .bind(subject.id.as_str())
@@ -103,11 +109,20 @@ async fn verify(
         .bind(request.project)
         .bind(&proof.report.binding.workspace_id)
         .bind(proof.report.binding.root_fingerprint.as_bytes())
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await?;
-    Ok(binding
-        .and_then(|binding| binding.authenticate(subject, request, proof, groups))
-        .unwrap_or_default())
+    let Some(binding) = binding else {
+        return Ok(batch::classify_missing_binding(db, subject, request.project).await?);
+    };
+    Ok(
+        match binding.authenticate(subject, request, proof, groups) {
+            Ok(files) => Verification {
+                files,
+                refusal: None,
+            },
+            Err(reason) => Verification::refused(reason),
+        },
+    )
 }
 
 impl Request<'_> {
@@ -185,23 +200,34 @@ impl Binding {
         request: Request<'_>,
         proof: SignedFileScopes,
         groups: Vec<Vec<Access>>,
-    ) -> Option<Vec<Option<VerifiedFiles>>> {
+    ) -> Result<Vec<Option<VerifiedFiles>>, &'static str> {
+        let invalid = || "file_scope_proof_invalid";
         let reported = &proof.report.binding;
         if reported.session_id != subject.id.as_str()
             || reported.session_generation != subject.generation
             || reported.workspace_revision != self.workspace_revision
         {
-            return None;
+            return Err(invalid());
         }
-        let envelope = self.envelope(&request, &proof)?;
+        let envelope = self.envelope(&request, &proof).ok_or_else(invalid)?;
         PublicKey::from_sec1(&self.key)
             .and_then(|key| key.verify(&envelope, &proof.signature))
-            .ok()?;
-        let expires = OffsetDateTime::parse(&proof.expires_at, &Rfc3339)
-            .ok()?
-            .unix_timestamp();
+            .map_err(|_| invalid())?;
+        let expiry = OffsetDateTime::parse(&proof.expires_at, &Rfc3339).map_err(|_| invalid())?;
+        if expiry <= self.now {
+            return Err("file_scope_proof_expired");
+        }
+        if expiry > self.now + Duration::seconds(60) {
+            return Err(invalid());
+        }
+        let expires = expiry.unix_timestamp();
         let report = proof.report;
-        let root_fingerprint = report.binding.root_fingerprint.as_bytes().try_into().ok()?;
+        let root_fingerprint = report
+            .binding
+            .root_fingerprint
+            .as_bytes()
+            .try_into()
+            .map_err(|_| invalid())?;
         let mut files = report.files.into_iter();
         groups
             .into_iter()
@@ -220,14 +246,12 @@ impl Binding {
                     expires,
                 )
             })
-            .collect()
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(invalid)
     }
 
     fn envelope(&self, request: &Request<'_>, proof: &SignedFileScopes) -> Option<Envelope> {
-        let expiry = OffsetDateTime::parse(&proof.expires_at, &Rfc3339).ok()?;
-        if expiry <= self.now || expiry > self.now + Duration::seconds(60) {
-            return None;
-        }
+        let _ = OffsetDateTime::parse(&proof.expires_at, &Rfc3339).ok()?;
         let command: Uuid = request.admission.0.parse().ok()?;
         let nonce = request.admission.1?.strip_prefix("v1.")?;
         decode_secret::<32>(nonce).ok()?;

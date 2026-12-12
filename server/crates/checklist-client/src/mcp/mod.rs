@@ -15,6 +15,7 @@ use checklist_client_transport::transfer_commit::{self, proven_reply, write_repl
 pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
 
 use crate::commands::{Admission, Digest, Error, REQUEST_TIME, Session, known_outcome};
+use channel::LiveBinding;
 use checklist_client_transport::{
     command::COMMAND_ADMISSION,
     file_scopes,
@@ -22,15 +23,17 @@ use checklist_client_transport::{
 };
 use http::post;
 use reqwest::StatusCode;
-use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use serde_json::{Value, json};
+use std::{collections::HashMap, io};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 pub use checklist_client_transport::mcp::PROTOCOL;
 const MAX_PENDING: usize = 32;
 
-pub use checklist_client_transport::mcp::{rpc_error, tool_error, tool_error_details, unknown_outcome};
+pub use checklist_client_transport::mcp::{
+    rpc_error, tool_error, tool_error_details, unknown_outcome,
+};
 
 #[derive(Clone, Copy)]
 struct Tool {
@@ -51,6 +54,7 @@ struct Pending {
 pub struct Mcp {
     session: Session,
     catalog: HashMap<String, Tool>,
+    bound_project: Option<String>,
     pending: HashMap<Uuid, Pending>,
     stages: channel::StageReceipts,
     source_stages: HashMap<Uuid, channel::PendingCapture>,
@@ -62,6 +66,7 @@ impl Mcp {
         Self {
             session,
             catalog: HashMap::new(),
+            bound_project: None,
             pending: HashMap::new(),
             stages: channel::StageReceipts::default(),
             source_stages: HashMap::new(),
@@ -85,10 +90,7 @@ impl Mcp {
         request: Value,
         deadline: Option<Instant>,
         dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Value {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request["method"].as_str().unwrap_or("");
@@ -133,10 +135,7 @@ impl Mcp {
         params: &Value,
         command: Uuid,
         (deadline, replay): (Option<Instant>, bool),
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Value, Error> {
         let first = self
             .pending_reply(id, params, command, deadline, check)
@@ -179,10 +178,7 @@ impl Mcp {
         method: &str,
         params: &Value,
         deadline: Option<Instant>,
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Value, Error> {
         let request = post(&self.session, id, method, params, REQUEST_TIME, deadline);
         if method == "tools/call" {

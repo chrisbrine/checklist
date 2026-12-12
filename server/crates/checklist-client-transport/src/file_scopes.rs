@@ -1,16 +1,29 @@
+mod failure;
+use failure::project_id;
+pub use failure::{FileScopeFailure, preflight};
+
 use crate::{
     Error,
     command::{Admission, COMMAND_ADMISSION},
-    mcp::request_body,
+    mcp::{intent::ToolIntent, request_body, tool_error},
     source::{FileScopeCommand, SourceCapture},
 };
 use checklist_domain::{
-    authority::{FILE_SCOPE_PROOF_META, RequestedFile},
+    authority::{BatchClaimScope, FILE_SCOPE_PROOF_META, RequestedFile},
     json_input::mcp::MAX_MCP_REQUEST_BYTES,
 };
 use serde_json::{Map, Value};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
+
+const PROOF_REPLY_MARGIN: Duration = Duration::from_millis(250);
+
+fn proof_deadline(deadline: Instant) -> Instant {
+    let now = Instant::now();
+    let remaining = deadline.saturating_duration_since(now);
+    let margin = (remaining / 4).min(PROOF_REPLY_MARGIN);
+    deadline.checked_sub(margin).unwrap_or(now)
+}
 
 pub fn add_metadata(
     id: &Value,
@@ -28,34 +41,74 @@ pub fn add_metadata(
     Ok(bytes.len() <= MAX_MCP_REQUEST_BYTES)
 }
 
+pub fn preflight_intent(
+    id: &Value,
+    intent: &ToolIntent,
+    source: bool,
+    bound: Option<&str>,
+) -> Result<Vec<RequestedFile>, Value> {
+    if intent.prior_id.is_some() {
+        return Ok(Vec::new());
+    }
+    let files = requested(&intent.name, &intent.logical_args)
+        .map_err(|code| tool_error(id.clone(), code, "Invalid file scopes", None))?;
+    preflight(
+        &intent.name,
+        &intent.logical_args,
+        source,
+        bound,
+        !files.is_empty(),
+    )
+    .map_err(|err| err.reply(id))?;
+    Ok(files)
+}
+
+pub fn batch_scope(
+    method: &str,
+    args: &Map<String, Value>,
+    verify_files: bool,
+) -> Result<Option<BatchClaimScope>, Error> {
+    if method != "batch_claim" || !verify_files {
+        return Ok(None);
+    }
+    let get = |field| args.get(field).and_then(Value::as_str).map(str::to_owned);
+    Ok(Some(BatchClaimScope {
+        project_id: get("project_id").ok_or(Error::Invalid("missing project_id"))?,
+        batch_id: get("batch_id").ok_or(Error::Invalid("missing batch_id"))?,
+    }))
+}
+
 pub async fn prepare(
     (method, mut arguments): (&str, Map<String, Value>),
     admission: &mut Admission,
     source: Option<&Arc<dyn SourceCapture>>,
+    bound_project: Option<&str>,
     mut files: Vec<RequestedFile>,
     deadline: Instant,
-) -> Result<Option<Value>, &'static str> {
-    if method == "batch_claim" && source.is_some() {
+) -> Result<Option<Value>, FileScopeFailure> {
+    if method == "batch_claim" {
         files = admission
             .frozen_file_scopes
             .take()
-            .ok_or("FILE_ACCESS_REQUIRED")?;
+            .ok_or_else(FileScopeFailure::binding)?;
     }
     if files.is_empty() {
         return Ok(None);
     }
-    let source = source.cloned().ok_or("FILE_ACCESS_REQUIRED")?;
-    let project = arguments.remove("project_id").ok_or("INVALID_INPUT")?;
-    let project = project.as_str().ok_or("INVALID_INPUT")?.to_owned();
+    preflight(method, &arguments, source.is_some(), bound_project, true)?;
+    let source = source.cloned().ok_or_else(FileScopeFailure::verification)?;
+    let project = project_id(&arguments)?.to_owned();
+    arguments.remove("project_id");
     let method = method.to_owned();
     let command = admission.command_id;
     let binding = admission
         .file_scope_binding
         .clone()
-        .ok_or("FILE_ACCESS_REQUIRED")?;
+        .ok_or_else(FileScopeFailure::binding)?;
     let admission = admission.proof().to_owned();
+    let verify_deadline = proof_deadline(deadline);
     let result = timeout_at(
-        deadline,
+        verify_deadline,
         tokio::task::spawn_blocking(move || {
             source.prove_file_scopes(
                 FileScopeCommand {
@@ -65,25 +118,23 @@ pub async fn prepare(
                     admission: &admission,
                     arguments: &arguments,
                     binding: &binding,
-                    deadline,
+                    deadline: verify_deadline,
                 },
                 &files,
             )
         }),
     )
     .await;
-    let Ok(Ok(Ok(proof))) = result else {
-        return Err("FILE_ACCESS_REQUIRED");
-    };
-    Ok(Some(
-        serde_json::to_value(proof).map_err(|_| "FILE_ACCESS_REQUIRED")?,
-    ))
+    let proof = result
+        .map_err(|_| FileScopeFailure::timeout())?
+        .map_err(|_| FileScopeFailure::verification())?
+        .map_err(|error| FileScopeFailure::local(&error.to_string()))?;
+    serde_json::to_value(proof)
+        .map(Some)
+        .map_err(|_| FileScopeFailure::verification())
 }
 
-pub fn requested(
-    method: &str,
-    args: &Map<String, Value>,
-) -> Result<Vec<RequestedFile>, &'static str> {
+fn requested(method: &str, args: &Map<String, Value>) -> Result<Vec<RequestedFile>, &'static str> {
     match method {
         "batch_prepare" => args
             .get("tasks")
@@ -121,4 +172,123 @@ fn file_scope_wire_budget_includes_resolved_paths() {
 
     let proof = json!("a".repeat(MAX_MCP_REQUEST_BYTES));
     assert!(!add_metadata(&json!(1), &mut params, &admission, Some(&proof)).unwrap());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use checklist_domain::{authority::SignedFileScopes, identity::Digest};
+    use serde_json::json;
+    use std::{io, time::Duration};
+
+    struct Refuse(&'static str, Duration);
+
+    impl SourceCapture for Refuse {
+        fn prove_file_scopes(
+            &self,
+            _: FileScopeCommand<'_>,
+            _: &[RequestedFile],
+        ) -> io::Result<SignedFileScopes> {
+            std::thread::sleep(self.1);
+            Err(io::Error::other(self.0))
+        }
+    }
+
+    fn admission() -> Admission {
+        serde_json::from_value(json!({
+            "command_id":uuid::Uuid::new_v4(), "command_admission":"fixture",
+            "file_scope_binding":{"session_id":"session","session_generation":1,
+            "workspace_id":"workspace","workspace_revision":2,"root_fingerprint":Digest::hash(b"fixture")}
+        })).unwrap()
+    }
+
+    fn arguments() -> Map<String, Value> {
+        json!({"project_id":"primary","file_scopes":[{"path":"src","access":"write"}]})
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    async fn refused(code: &'static str, admission: &mut Admission) -> FileScopeFailure {
+        let (budget, delay) = if code == "slow" { (5, 50) } else { (2000, 0) };
+        let source: Arc<dyn SourceCapture> = Arc::new(Refuse(code, Duration::from_millis(delay)));
+        let files = requested("work_claim", &arguments()).unwrap();
+        prepare(
+            ("work_claim", arguments()),
+            admission,
+            Some(&source),
+            Some("primary"),
+            files,
+            Instant::now() + Duration::from_millis(budget),
+        )
+        .await
+        .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn local_refusals_only_expose_recognized_reasons() {
+        check_refusals().await;
+    }
+
+    async fn check_refusals() {
+        for (code, reason) in [
+            ("FILE_SCOPE_OUTSIDE_WORKSPACE", "path_outside_workspace"),
+            ("FILE_SCOPE_INVALID_PATH", "invalid_scope_path"),
+            ("ROOT_MISMATCH", "workspace_root_mismatch"),
+            ("CODEX_ROLLOUT_MISSING", "provider_thread_binding_changed"),
+            (
+                "SOURCE_SIGNER_ROTATING",
+                "machine_credential_rotation_in_flight",
+            ),
+            (
+                "SOURCE_SIGNER_CREDENTIALS_MISSING",
+                "machine_credentials_missing",
+            ),
+            ("FILE_SCOPE_TIMEOUT", "verification_timed_out"),
+            ("slow", "verification_timed_out"),
+            ("os error at /private/host", "verification_failed"),
+        ] {
+            let failure = refused(code, &mut admission()).await;
+            assert_eq!(failure.code, "FILE_ACCESS_REQUIRED");
+            assert_eq!(failure.details["reason"], reason);
+            assert!(failure.details["next_step"].is_string());
+            assert!(!format!("{failure:?}").contains("/private/host"));
+        }
+    }
+
+    #[tokio::test]
+    async fn admissions_must_include_binding_and_frozen_requests() {
+        let mut admission = admission();
+        admission.file_scope_binding = None;
+        let error = refused("unused", &mut admission).await;
+        assert_eq!(error.details["reason"], "binding_unavailable");
+        check_frozen(&mut admission, "binding_unavailable").await;
+        admission.frozen_file_scopes = Some(requested("work_claim", &arguments()).unwrap());
+        check_frozen(&mut admission, "workspace_not_bound").await;
+    }
+
+    async fn check_frozen(admission: &mut Admission, reason: &str) {
+        let error = prepare(
+            ("batch_claim", arguments()),
+            admission,
+            None,
+            None,
+            vec![],
+            Instant::now(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.details["reason"], reason);
+    }
+
+    #[test]
+    fn preflight_validates_project_only_for_reservations_or_batch_lookup() {
+        let mut args = Map::new();
+        assert!(preflight("work_claim", &args, false, None, false).is_ok());
+        for value in [Value::Null, json!(1), json!("")] {
+            args.insert("project_id".into(), value);
+            let err = preflight("work_claim", &args, true, Some("primary"), true).unwrap_err();
+            assert_eq!(err.code, "INVALID_INPUT");
+        }
+    }
 }

@@ -1,7 +1,7 @@
 mod inputs;
 mod routing;
 
-use checklist_domain::authority::VerifiedFiles;
+use super::file_scopes::Verification;
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_authority as authority;
 pub use checklist_store_authority::CONNECTION_ACCESS;
@@ -112,7 +112,7 @@ pub struct Preparation {
     archives: review::Archives,
     resolution_rule: Option<(&'static str, Value)>,
     prepared: Mutex<Option<Result<Prepared, ReadError>>>,
-    files: Vec<Option<VerifiedFiles>>,
+    files: Verification,
 }
 
 impl Preparation {
@@ -206,9 +206,9 @@ impl Preparation {
             ));
         }
         Ok(match family(method) {
-            Family::Authority => {
-                Prepared::Authority(authority::prepare(db, method, project, args, self.files()).await?)
-            }
+            Family::Authority => Prepared::Authority(
+                authority::prepare(db, method, project, args, self.files()).await?,
+            ),
             Family::Batch => Prepared::Batch(
                 batches::prepare_with_files(db, project, method, args, &self.batch_files())
                     .await?
@@ -225,15 +225,6 @@ impl Preparation {
 }
 
 impl Preparation {
-    pub fn method(&self) -> &'static str {
-        self.method
-    }
-    pub fn project(&self) -> &str {
-        &self.project
-    }
-    pub fn args(&self) -> &Value {
-        &self.args
-    }
     pub fn take(&self) -> Result<Result<Prepared, ReadError>, Error> {
         self.prepared
             .lock()
@@ -269,10 +260,7 @@ pub fn claim_projection_error(error: ReadError) -> AuthError {
 }
 
 impl Preparation {
-    async fn discover_triage(
-        &self,
-        db: &mut PgConnection,
-    ) -> Result<Prepared, ReadError> {
+    async fn discover_triage(&self, db: &mut PgConnection) -> Result<Prepared, ReadError> {
         let project = self.project.as_str();
         let method = self.method;
         let args = &self.args;

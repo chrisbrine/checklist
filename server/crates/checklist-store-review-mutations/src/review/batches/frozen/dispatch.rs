@@ -9,12 +9,19 @@ impl Dispatch<'_> {
     fn input(&self, member: &Value, proof: Option<&VerifiedFiles>) -> Result<Value> {
         let batch = self.batch;
         let frozen_files = member["file_scopes"].as_array().ok_or(Error::Conflict)?;
-        if (!frozen_files.is_empty() && proof.is_none())
-            || proof.is_some_and(|proof| {
-                serde_json::to_value(proof.files()).ok().as_ref() != Some(&member["file_scopes"])
-            })
-        {
+        if !frozen_files.is_empty() && proof.is_none() {
             return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        }
+        if proof.is_some_and(|proof| {
+            serde_json::to_value(proof.files()).ok().as_ref() != Some(&member["file_scopes"])
+        }) {
+            return Err(Fault::Rule(
+                "FILE_ACCESS_REQUIRED",
+                json!({
+                    "reason": "file_scope_proof_invalid",
+                    "next_step": "Request a fresh proof matching the frozen batch file scopes."
+                }),
+            ));
         }
         let mut input = json!({"task_id":member["task_id"],"expected_revision":member["task_revision"],
             "phase":batch["phase"],"policy_revision":batch["policy_revision"],
