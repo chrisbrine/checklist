@@ -2,7 +2,10 @@ use checklist_store_admission::queues::Lease;
 use checklist_store_admission::{
     AdmissionStore, Authorize, Caller, OperationRun, Scope, Terminal, TransactionWork,
 };
-use checklist_store_backup_records::{restore::reconcile_restore_holds, retention_completed_event};
+use checklist_store_backup_records::{
+    attention::record_generation_failure, lock as lock_backups, restore::reconcile_restore_holds,
+    retention_completed_event,
+};
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_operations::{maintenance::private_binding, routing::PRIVATE_METHODS};
 use sqlx::PgConnection;
@@ -144,6 +147,62 @@ pub async fn reconcile_private_restore_holds(primary: &Primary) -> Result<(), Er
     reconcile_restore_holds(&mut tx).await?;
     tx.commit().await?;
     Ok(())
+}
+
+pub async fn next_exhausted_backup_create(
+    admission: &AdmissionStore,
+) -> Result<Option<Uuid>, Error> {
+    admission.next_exhausted_operation("backup_create").await
+}
+
+pub async fn finish_exhausted_backup_create(
+    admission: &AdmissionStore,
+    operation: Uuid,
+) -> Result<bool, Error> {
+    admission
+        .finish_exhausted_operation(operation, "backup_create", async move |db| {
+            lock_backups(db).await?;
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers
+                               WHERE backup_id = $1 AND state IN ('draining', 'capturing'))",
+            )
+            .bind(operation.to_string())
+            .fetch_one(&mut *db)
+            .await?;
+            if active {
+                return Err(Error::EffectRequiresReconciliation);
+            }
+            let event =
+                record_generation_failure(db, operation, "WORKER_ATTEMPTS_EXHAUSTED", None).await?;
+            Ok(event.into_iter().collect())
+        })
+        .await
+}
+
+pub async fn terminal_backup_create_ids(
+    primary: &Primary,
+    ids: &[Uuid],
+) -> Result<Vec<Uuid>, Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (mut tx, _) = primary.begin(Lane::Read).await?;
+    let rows: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT o.id
+         FROM checklist.operations o
+         WHERE o.id = ANY($1)
+           AND o.method = 'backup_create'
+           AND o.state IN ('succeeded', 'failed')
+           AND NOT EXISTS (
+               SELECT 1 FROM checklist.backup_capture_barriers b
+               WHERE b.backup_id = o.id::text AND b.state IN ('draining', 'capturing')
+           )",
+    )
+    .bind(ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
 }
 
 pub async fn backup_retention_step<T>(

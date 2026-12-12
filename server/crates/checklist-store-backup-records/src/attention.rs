@@ -27,12 +27,12 @@ pub fn changed() -> EventDraft {
     )
 }
 
-pub async fn record_capture_failure(
+pub async fn record_generation_failure(
     db: &mut PgConnection,
     operation: Uuid,
-    code: &'static str,
+    code: &str,
     failed_source: Option<Uuid>,
-) -> Result<TransactionWork<Terminal>, Error> {
+) -> Result<Option<EventDraft>, Error> {
     lock(db).await?;
     let changed_rows = sqlx::query(include_str!("record_failure.sql"))
         .bind(operation.to_string())
@@ -41,12 +41,22 @@ pub async fn record_capture_failure(
         .execute(db)
         .await?
         .rows_affected();
+    Ok((changed_rows != 0).then(changed))
+}
+
+pub async fn record_capture_failure(
+    db: &mut PgConnection,
+    operation: Uuid,
+    code: &'static str,
+    failed_source: Option<Uuid>,
+) -> Result<TransactionWork<Terminal>, Error> {
+    let attention_event = record_generation_failure(db, operation, code, failed_source).await?;
     let mut work = TransactionWork::new(Terminal::Failure {
         code: code.into(),
         body: Some(ReceiptBody::Inline(json!({"failure_id":operation}))),
     });
-    if changed_rows != 0 {
-        work.events.push(changed());
+    if let Some(event) = attention_event {
+        work.events.push(event);
     }
     Ok(work)
 }

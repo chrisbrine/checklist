@@ -8,6 +8,7 @@ pub mod generations;
 mod production_prune;
 mod publish;
 pub mod restore;
+pub mod scratch;
 pub mod validation;
 
 use checklist_store_core::Error;

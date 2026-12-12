@@ -27,6 +27,15 @@ impl Store {
     pub async fn reconcile_private_restore_holds(&self) -> Result<(), Error> {
         service::reconcile_private_restore_holds(&self.primary).await
     }
+    pub async fn next_exhausted_backup_create(&self) -> Result<Option<Uuid>, Error> {
+        service::next_exhausted_backup_create(&self.admission).await
+    }
+    pub async fn finish_exhausted_backup_create(&self, operation: Uuid) -> Result<bool, Error> {
+        service::finish_exhausted_backup_create(&self.admission, operation).await
+    }
+    pub async fn terminal_backup_create_ids(&self, ids: &[Uuid]) -> Result<Vec<Uuid>, Error> {
+        service::terminal_backup_create_ids(&self.primary, ids).await
+    }
     pub async fn backup_retention_step<T>(
         &self,
         lease: &Lease,

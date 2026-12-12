@@ -63,7 +63,7 @@ async fn schedule_admits_one_service_backup_and_waits_after_a_failure() {
 }
 
 /// Stage a synthetic capture, as the private worker leaves it before publication.
-async fn stage_capture(pool: &PgPool, operation: Uuid) -> VerifiedBackup {
+pub(super) async fn stage_capture(pool: &PgPool, operation: Uuid) -> VerifiedBackup {
     let id = operation.to_string();
     let manifest = Uuid::new_v4();
     let digest = Digest::hash(id.as_bytes());
@@ -105,10 +105,7 @@ async fn stage_capture(pool: &PgPool, operation: Uuid) -> VerifiedBackup {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL 19"]
-async fn a_published_service_backup_records_origin_service() {
-    let fixture = Fixture::ordinary().await;
+pub(super) async fn publish_scheduled_backup(fixture: &Fixture) -> Uuid {
     let store = &fixture.store;
     store.prepare_event_window().await.unwrap();
     let daily = BackupSchedule::every_hours(24).unwrap();
@@ -123,6 +120,14 @@ async fn a_published_service_backup_records_origin_service() {
         .finish(async |db| publish_verified_backup(db, started.operation, verified).await)
         .await
         .unwrap();
+    started.operation
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19"]
+async fn a_published_service_backup_records_origin_service() {
+    let fixture = Fixture::ordinary().await;
+    let operation = publish_scheduled_backup(&fixture).await;
     let (actor, project, payload): (String, Option<String>, Value) = sqlx::query_as(
         "SELECT e.actor, e.project_id, e.payload::jsonb FROM checklist.events e
          JOIN checklist.backup_generations g ON g.id = e.payload->>'operation_id'
@@ -135,6 +140,6 @@ async fn a_published_service_backup_records_origin_service() {
     assert_eq!(payload["origin"], "service");
     assert_eq!(payload["session_id"], "");
     assert_eq!(payload["project_ids"], json!([PROJECT]));
-    assert_eq!(payload["operation_id"], json!(started.operation));
+    assert_eq!(payload["operation_id"], json!(operation));
     assert_eq!(payload["reason"], "Scheduled verified backup");
 }

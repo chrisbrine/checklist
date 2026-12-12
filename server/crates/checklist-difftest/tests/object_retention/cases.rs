@@ -22,7 +22,7 @@ use schedule::retirement_order;
 pub(crate) use schedule::{large_schedule, schedule_page_bytes};
 #[path = "private_capture.rs"]
 mod private_capture;
-pub(crate) use private_capture::{private_worker_keeps_capture_ciphertext_only, real_pg_dump};
+pub(crate) use private_capture::*;
 
 use crate::identity_fixture::{
     Fixture, OTHER_PROJECT, OWNER_ID, OWNER_PRINCIPAL, PROJECT, sign_command,

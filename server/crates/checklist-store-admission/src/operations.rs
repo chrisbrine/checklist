@@ -18,7 +18,7 @@ mod start;
 mod terminal;
 
 pub(super) use projection::project;
-use terminal::{retire_publication, save_failure, set_succeeded};
+pub(crate) use terminal::{retire_publication, save_failure, set_succeeded};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Interruption {
@@ -57,11 +57,11 @@ impl OperationRun {
     }
 }
 
-pub(super) struct OperationRow {
-    id: Uuid,
+pub(crate) struct OperationRow {
+    pub(crate) id: Uuid,
     revision: i64,
-    incarnation: Uuid,
-    state: String,
+    pub(crate) incarnation: Uuid,
+    pub(crate) state: String,
     recoverable: bool,
     outcome_unknown: bool,
     error_command_id: Option<String>,
@@ -70,10 +70,10 @@ pub(super) struct OperationRow {
     intent: Option<Value>,
     intent_payload_id: Option<Uuid>,
     grant_generation: Option<i64>,
-    captured_removal_epoch: Option<i64>,
+    pub(crate) captured_removal_epoch: Option<i64>,
 }
 
-pub(super) async fn row_by_command(
+pub(crate) async fn row_by_command(
     db: &mut PgConnection,
     principal: &str,
     command_id: &str,

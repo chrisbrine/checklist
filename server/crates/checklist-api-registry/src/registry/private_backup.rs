@@ -27,14 +27,17 @@ use checklist_store_runtime::{
     },
     production::PrivateOperation,
 };
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::PathBuf, time::Duration};
 use uuid::Uuid;
 
 use checklist_object_operations::{StorageError, backups::ExactStorage};
-use checklist_store_backup_records::attention::record_capture_failure;
+use checklist_store_backup_records::{
+    attention::record_capture_failure,
+    scratch::{
+        create_generation_dir, pending_generation_scratch_ids, require_scratch,
+        retire_generation_scratch, retire_terminal_scratch,
+    },
+};
 
 pub struct WorkerStorage {
     pub managed: ExactStorage,
@@ -97,33 +100,48 @@ impl BackupWorker {
 
     pub async fn turn(&mut self, store: &Store) -> Result<bool, Error> {
         self.periodic_cleanup(store).await?;
-        let Some(mut operation) = store.claim_private_operation(self.owner).await? else {
-            if self.automatic_retention(store).await? {
-                return Ok(true);
-            }
-            let scheduled = self
-                .cleanup_turn(store, checklist_api::object_retention::CLEAR_JOB)
-                .await;
-            let exact = self.cleanup_turn(store, "retention_bytes").await;
-            return Ok(scheduled? || exact?);
-        };
-        match operation.method() {
-            "backup_export" => {
-                self.export(&mut operation).await?;
-                return Ok(true);
-            }
-            "restore_preview" | "restore_create" => {
-                self.restore(store, &mut operation).await?;
-                return Ok(true);
-            }
-            _ => (),
-        }
-        if operation.method() != "backup_create" {
-            self.prune(&mut operation).await?;
+        if self.reconcile_exhausted_capture(store).await? {
             return Ok(true);
         }
-        self.capture(store, &mut operation).await?;
+        let Some(mut operation) = store.claim_private_operation(self.owner).await? else {
+            return self.idle_turn(store).await;
+        };
+        match operation.method() {
+            "backup_export" => self.export(&mut operation).await?,
+            "restore_preview" | "restore_create" => self.restore(store, &mut operation).await?,
+            "backup_create" => self.capture(store, &mut operation).await?,
+            _ => self.prune(&mut operation).await?,
+        }
         Ok(true)
+    }
+
+    async fn reconcile_exhausted_capture(&self, store: &Store) -> Result<bool, Error> {
+        let Some(id) = store.next_exhausted_backup_create().await? else {
+            return Ok(false);
+        };
+        match self.captures.abort(id).await {
+            Ok(()) | Err(StorageError::Changed) => (),
+            Err(_) => return Err(Error::EffectRequiresReconciliation),
+        }
+        if let Err(error) = retire_generation_scratch(&self.scratch, id).await {
+            eprintln!("private exhausted capture scratch deferred [{error:?}]");
+        }
+        let finished = store.finish_exhausted_backup_create(id).await?;
+        if finished {
+            store.rearm_backup_waiters().await?;
+        }
+        Ok(finished)
+    }
+
+    async fn idle_turn(&mut self, store: &Store) -> Result<bool, Error> {
+        if self.automatic_retention(store).await? {
+            return Ok(true);
+        }
+        let scheduled = self
+            .cleanup_turn(store, checklist_api::object_retention::CLEAR_JOB)
+            .await;
+        let exact = self.cleanup_turn(store, "retention_bytes").await;
+        Ok(scheduled? || exact?)
     }
 
     async fn capture(
@@ -207,18 +225,28 @@ impl BackupWorker {
 
     async fn periodic_cleanup(&mut self, store: &Store) -> Result<(), Error> {
         let now = tokio::time::Instant::now();
-        if now >= self.next_cleanup_sweep {
-            self.next_cleanup_sweep = now + Duration::from_secs(30);
-            store.reconcile_private_restore_holds().await?;
-            if let Err(error) = self.cleanup.sweep(&mut self.cleanup_sweep).await {
-                eprintln!("private object sweep deferred [{}]", error.code());
+        if now < self.next_cleanup_sweep {
+            return Ok(());
+        }
+        self.next_cleanup_sweep = now + Duration::from_secs(30);
+        store.reconcile_private_restore_holds().await?;
+        for batch in pending_generation_scratch_ids(&self.scratch).chunks(64) {
+            match store.terminal_backup_create_ids(batch).await {
+                Ok(terminal) => retire_terminal_scratch(&self.scratch, &terminal).await,
+                Err(error) => {
+                    eprintln!("private scratch sweep deferred [{error:?}]");
+                    break;
+                }
             }
-            if let Err(error) = store
-                .automatic_clear_turn(&mut self.automatic_clear_after)
-                .await
-            {
-                eprintln!("private clear schedule deferred [{}]", error.code());
-            }
+        }
+        if let Err(error) = self.cleanup.sweep(&mut self.cleanup_sweep).await {
+            eprintln!("private object sweep deferred [{}]", error.code());
+        }
+        if let Err(error) = store
+            .automatic_clear_turn(&mut self.automatic_clear_after)
+            .await
+        {
+            eprintln!("private clear schedule deferred [{}]", error.code());
         }
         Ok(())
     }
@@ -236,35 +264,6 @@ fn restore_failure(code: &str) -> Terminal {
     Terminal::Failure {
         code: code.into(),
         body: None,
-    }
-}
-
-fn require_scratch(path: &Path) -> Result<(), Error> {
-    let data = std::fs::symlink_metadata(path).map_err(|_| Error::Fenced)?;
-    if !path.is_absolute() || !data.is_dir() || data.file_type().is_symlink() {
-        return Err(Error::Fenced);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if data.permissions().mode() & 0o077 != 0 {
-            return Err(Error::Fenced);
-        }
-    }
-    Ok(())
-}
-
-fn create_generation_dir(path: &Path) -> Result<(), Error> {
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => require_scratch(path),
-        Err(_) => Err(Error::Fenced),
     }
 }
 

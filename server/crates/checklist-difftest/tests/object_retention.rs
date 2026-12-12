@@ -118,3 +118,24 @@ async fn successful_and_aborted_private_worker_leave_no_plaintext_backup() {
         cases::private_worker_keeps_capture_ciphertext_only().await;
     }
 }
+
+#[tokio::test]
+async fn exhausted_capture_worker_aborts_barrier_and_unblocks_next_backup() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::exhausted_capture_recovers_and_unblocks_next_backup().await;
+    }
+}
+
+#[tokio::test]
+async fn exhausted_capture_with_invalid_scratch_preserves_check_and_unblocks_worker() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::exhausted_capture_invalid_scratch_preserves_check_and_unblocks_worker().await;
+    }
+}
+
+#[tokio::test]
+async fn exhausted_capture_transient_unlink_retries_after_terminalization() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::exhausted_capture_transient_unlink_retries_after_terminalization().await;
+    }
+}

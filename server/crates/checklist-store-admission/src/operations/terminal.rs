@@ -5,7 +5,7 @@ use crate::commands::CommandRow;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(super) async fn set_succeeded(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
+pub(crate) async fn set_succeeded(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
     sqlx::query!(
         "UPDATE checklist.operations SET state = 'succeeded', revision = revision + 1,
              recoverable = false, outcome_unknown = false, interruption_code = NULL,
@@ -18,7 +18,7 @@ pub(super) async fn set_succeeded(db: &mut PgConnection, id: Uuid) -> Result<(),
     Ok(())
 }
 
-pub(super) async fn save_failure(
+pub(crate) async fn save_failure(
     db: &mut PgConnection,
     canonical: &CommandRow,
     operation: &OperationRow,
@@ -79,7 +79,7 @@ async fn save_error_receipt(
     Ok(())
 }
 
-pub(super) async fn retire_publication(
+pub(crate) async fn retire_publication(
     db: &mut PgConnection,
     canonical: &CommandRow,
     operation: Uuid,

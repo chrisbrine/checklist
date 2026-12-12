@@ -1,3 +1,7 @@
+#[path = "exhausted_capture.rs"]
+mod exhausted_capture;
+pub(crate) use exhausted_capture::*;
+
 use super::*;
 use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};
 use checklist_object_recovery::backups::PgDump;
@@ -158,7 +162,7 @@ async fn assert_restored_snapshot(fixture: &Fixture, isolated: &PgPool) {
     assert_eq!(scope, 2);
 }
 
-async fn private_worker_scratch(g: &Gear) -> (PathBuf, PathBuf, PathBuf) {
+pub(super) async fn private_worker_scratch(g: &Gear) -> (PathBuf, PathBuf, PathBuf) {
     let connect =
         PgConnectOptions::from_str(&env::var("CHECKLIST_TEST_DATABASE_URL").unwrap()).unwrap();
     assert_eq!(connect.get_host(), "127.0.0.1");
@@ -211,19 +215,7 @@ async fn check_private_worker_result(
     let ReceiptOutcome::Operation(operation) = &accepted.outcome else {
         panic!("expected the private backup operation");
     };
-    let mut worker = BackupWorker::new(
-        g.f.pool.clone(),
-        g.f.store.identity().incarnation,
-        WorkerStorage {
-            managed: g.managed.clone(),
-            recovery: g.recovery.clone(),
-            export: g.exports.clone(),
-        },
-        program,
-        conf.to_path_buf(),
-        work.to_path_buf(),
-    )
-    .unwrap();
+    let mut worker = backup_worker(g, program, conf, work);
     assert!(worker.turn(&g.f.store).await.unwrap());
     let actual: String =
         sqlx::query_scalar("SELECT state FROM checklist.backup_generations WHERE id=$1")
@@ -262,4 +254,20 @@ async fn assert_private_artifacts_encrypted(root: &Path, payload: &[u8]) {
         artifacts, 3,
         "only the finished generation's exact artifacts"
     );
+}
+
+pub(super) fn backup_worker(g: &Gear, program: PathBuf, conf: &Path, work: &Path) -> BackupWorker {
+    BackupWorker::new(
+        g.f.pool.clone(),
+        g.f.store.identity().incarnation,
+        WorkerStorage {
+            managed: g.managed.clone(),
+            recovery: g.recovery.clone(),
+            export: g.exports.clone(),
+        },
+        program,
+        conf.to_path_buf(),
+        work.to_path_buf(),
+    )
+    .unwrap()
 }

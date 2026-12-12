@@ -32,6 +32,19 @@ pub async fn repair_semantic_commits(
            AND (o.state IN ('queued','running') OR (o.state = 'failed' AND (o.recoverable OR o.method = 'backup_create')))",
         id
     )
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE checklist.worker_jobs j
+         SET state = 'complete', lease_owner = NULL, lease_until = NULL,
+             lease_epoch = j.lease_epoch + 1
+         FROM checklist.operations o
+         JOIN checklist.operation_semantic_commits proof ON proof.operation_id = o.id
+         WHERE j.kind = 'operation' AND j.target_id = o.id::text AND j.dedupe_key = o.id::text
+           AND ($1::uuid IS NULL OR o.id = $1)
+           AND o.state = 'succeeded' AND j.state <> 'complete'",
+    )
+    .bind(id)
     .execute(db)
     .await?;
     Ok(repaired.rows_affected())
@@ -86,6 +99,7 @@ pub mod proof;
 
 mod command_store;
 mod commands;
+mod exhausted;
 mod operation_binding;
 mod operations;
 pub mod queues;

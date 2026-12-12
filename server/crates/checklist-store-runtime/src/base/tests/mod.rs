@@ -8,6 +8,7 @@ mod promotion;
 mod receipts;
 mod regressions;
 mod service_backup;
+mod service_backup_exhausted;
 
 use crate::admission::{
     Access, Admission, AdmissionKey, Authorize, Caller, Command, CommandDigest, CommandOutcome,
