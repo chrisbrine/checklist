@@ -34,15 +34,12 @@ impl SourceSelection {
         if ticket["revision"] != self.ticket_revision {
             return Err(refusal("REVISION_CONFLICT"));
         }
-        let attempt = &ticket["source_attempt"];
-        if attempt["id"] != self.attempt_id
-            || attempt["workspace_id"] != binding.workspace_id
-            || attempt["project_id"] != self.project_id
-            || attempt["workspace_project_id"] != self.project_id
-        {
-            return Err(refusal("SOURCE_ATTESTATION_REFUSED"));
-        }
-        Ok(())
+        check_source_attempt(
+            &ticket,
+            &self.attempt_id,
+            &self.project_id,
+            &binding.workspace_id,
+        )
     }
 }
 

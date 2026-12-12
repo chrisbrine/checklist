@@ -18,9 +18,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) mod execution;
-use checklist_client_transport::source::failure::RESTART_REQUIRED;
 pub(super) use checklist_client_transport::source::failure::{
-    CaptureFailure, failure_reply, receipt_failure, refusal, stage_failure,
+    CaptureFailure, RESTART_REQUIRED, check_source_attempt, failure_reply, receipt_failure,
+    refusal, sign_refusal, stage_failure,
 };
 pub use checklist_client_transport::source::{ChannelOptions, FileScopeCommand, SourceCapture};
 
@@ -382,7 +382,7 @@ fn sign_registration(
             registration.proof(),
             report,
         )
-        .map_err(|_| refusal("SOURCE_ATTESTATION_REFUSED"))?;
+        .map_err(sign_refusal)?;
     args["project_id"] = json!(project);
     Ok(CommandRequest::new(args, false))
 }

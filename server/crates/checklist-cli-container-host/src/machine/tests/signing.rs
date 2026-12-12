@@ -63,3 +63,28 @@ fn source_signer_uses_the_issuer_key_and_current_rotated_generation() {
     let (_, other_key) = issuer();
     assert!(other_key.verify(&envelope, &signature).is_err());
 }
+
+#[test]
+fn source_signer_reports_rotation_and_missing_credentials_separately() {
+    let (state, _) = issuer();
+    let store = state.open();
+    let guard = store.rotation.try_lock().unwrap();
+    assert_eq!(
+        store.source_signer().err().unwrap().to_string(),
+        "SOURCE_SIGNER_ROTATING"
+    );
+    drop(guard);
+
+    store
+        .rotation
+        .try_lock()
+        .unwrap()
+        .credentials
+        .as_object_mut()
+        .unwrap()
+        .remove("issuer_generation");
+    assert_eq!(
+        store.source_signer().err().unwrap().to_string(),
+        "SOURCE_SIGNER_CREDENTIALS_MISSING"
+    );
+}

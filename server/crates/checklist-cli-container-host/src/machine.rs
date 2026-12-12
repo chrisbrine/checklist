@@ -138,17 +138,20 @@ impl MachineStore {
 
     /// Use the current issuer credential. If rotation is in flight, refuse the proof.
     pub(crate) fn source_signer(&self) -> io::Result<SourceSigner> {
-        let refused = || io::Error::other("SOURCE_ATTESTATION_REFUSED");
-        let rotation = self.rotation.try_lock().map_err(|_| refused())?;
+        let rotation = self
+            .rotation
+            .try_lock()
+            .map_err(|_| io::Error::other("SOURCE_SIGNER_ROTATING"))?;
         let credentials = &rotation.credentials;
+        let missing = || io::Error::other("SOURCE_SIGNER_CREDENTIALS_MISSING");
         SourceSigner::new(
             MachineProof {
                 origin: &self.record.origin,
                 installation: self.record.installation,
-                machine_id: credentials["issuer_id"].as_str().ok_or_else(refused)?,
+                machine_id: credentials["issuer_id"].as_str().ok_or_else(missing)?,
                 machine_generation: credentials["issuer_generation"]
                     .as_str()
-                    .ok_or_else(refused)?,
+                    .ok_or_else(missing)?,
             },
             &self.record.attestor_pkcs8,
         )
