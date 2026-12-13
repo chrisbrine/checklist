@@ -68,12 +68,13 @@ pub struct Channel {
     ends: [peer::End; 2],
     net: OwnedFd,
     proc: PathBuf,
+    entry: Issuer,
 }
 
 impl Channel {
-    /// The shim and provider still run with the same start time, and only they and the
-    /// host hold both stdio objects (see `peer::verify_ends`). The holder pass reads only
-    /// the container's processes and the host: see `container::members`.
+    /// The shim and provider still run with the same start time, and only they and the host hold both stdio objects
+    /// (see `peer::verify_ends`; the holder pass reads only the container's processes and the host: `container::members`).
+    /// The cwd must still select the admitted route (`workspace::matching`): a directory never acts for two projects (CL-586).
     pub fn recheck(&self) -> Result<(), Refusal> {
         let admission = Admission {
             container: &self.container,
@@ -87,7 +88,11 @@ impl Channel {
             let mut scope = members(&self.proc, Path::new(CGROUPS), &self.container)?;
             scope.push(host);
             peer::verify_ends(&self.ends, &admission, (&self.proc, &scope), host, net)
-        })
+        })?;
+        let Some(ws) = self.workspace.as_ref().filter(|_| !self.read_only) else { return Ok(()) };
+        let pid = if ws.shared.is_some() { self.shim.0 } else { self.parent.0 };
+        let same = |f: workspace::Workspace| f.path == ws.path && f.identity == ws.identity && f.observed_path == ws.observed_path && f.observed_identity == ws.observed_identity && f.repo_bound == ws.repo_bound;
+        workspace::matching(&Process::new(&self.proc, pid), &self.entry).ok().flatten().is_some_and(same).then_some(()).ok_or(Refusal::FolderRouteChanged)
     }
 }
 
@@ -234,7 +239,7 @@ impl Host {
             configured: self.configured_workspaces(&admission.container.name),
             requests, replies,
             shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
-            ends, net, proc: self.proc.clone(),
+            ends, net, proc: self.proc.clone(), entry: issuer.clone(),
         };
         channel.recheck()?;
         if !read_only { channel.workspace = workspace::select(&self.proc, admission, issuer)?; }

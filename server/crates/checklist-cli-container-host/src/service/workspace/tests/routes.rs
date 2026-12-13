@@ -383,3 +383,44 @@ fn repaired_worktree_link_makes_a_bound_folder_unbindable_for_the_per_request_ch
         Some(Refusal::WorkspaceAlreadyApproved)
     );
 }
+
+fn route_key(workspace: &Workspace) -> (String, Identity, String, Identity, bool) {
+    let w = workspace;
+    let observed = (w.observed_path.clone(), w.observed_identity);
+    (
+        w.path.clone(),
+        w.identity,
+        observed.0,
+        observed.1,
+        w.repo_bound,
+    )
+}
+
+/// Every request reruns this selection and requires the admitted route
+/// (service.rs `route_unchanged`, CL-586): a subdirectory of a linked worktree
+/// changes route when the link goes stale, and again when it is relinked to
+/// another approved repository.
+#[test]
+fn linked_subdirectory_route_changes_when_the_link_goes_stale_or_moves() {
+    let fixture = Fixture::new();
+    let (worktree, backlink) = create_worktree(&fixture);
+    point(&fixture.dir.join("41/cwd"), &worktree.join("server/crates"));
+    let admitted = route_key(&fixture.route(41).unwrap().unwrap());
+    assert!(admitted.4 && admitted.0 == fixture.issuer.workspaces[1]);
+    assert_eq!(route_key(&fixture.route(41).unwrap().unwrap()), admitted);
+    fs::write(&backlink, "/elsewhere/.git\n").unwrap();
+    let stale = route_key(&fixture.route(41).unwrap().unwrap());
+    assert!(!stale.4, "a stale link falls back");
+    let other = Path::new(&fixture.issuer.workspaces[0]).join(".git/worktrees/linked");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", other.display()),
+    )
+    .unwrap();
+    let dotgit = worktree.join(".git");
+    fs::write(other.join("gitdir"), format!("{}\n", dotgit.display())).unwrap();
+    let moved = route_key(&fixture.route(41).unwrap().unwrap());
+    assert!(moved.4 && moved.0 == fixture.issuer.workspaces[0]);
+    assert_ne!(moved, admitted);
+}

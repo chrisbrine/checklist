@@ -705,22 +705,24 @@ also refuses conflicting dynamic bindings and revoked folders. Existing
 conversations keep their original enrollment. New conversations in eligible
 folders check the server before using the fallback.
 
-A channel routed by its top-level folder rechecks that route before every
-request, so one directory never acts for two projects at once:
+Before every request, a channel reruns the route selection a fresh
+conversation would get (exact workspace, approved prefix, linked checkout, then
+fallback) and requires the route it was admitted with: the same approved
+workspace, the same observed checkout and the same repo binding. So one
+directory never acts for two projects at once. This catches:
 
-- A channel enrolled through a dynamic binding stops once the folder becomes an
-  approved workspace or a verified linked checkout of one, for example after
-  `git worktree repair`.
-- A channel routed to an approved workspace or linked checkout in a top-level
-  folder stops once that link no longer verifies and the folder has become
-  bindable.
+- a dynamically bound folder that has become an approved workspace or linked
+  checkout, for example after `git worktree repair`;
+- an approved or linked route whose link went stale, including a conversation
+  opened in a subdirectory of the checkout;
+- a checkout relinked from one approved repository to another.
 
-The request fails with `FOLDER_ROUTE_CHANGED`, while new conversations take
-the folder's current route. The flag is per channel. In a shared Codex
-app-server channel, conversations that share it are stopped too, even one on
-the fallback binding. Recover by starting a new conversation in the folder.
-Restarting the Checklist MCP server alone does not move an existing
-conversation to another workspace.
+The request fails with `FOLDER_ROUTE_CHANGED`, and new conversations take the
+current route. The check is per channel. In a shared Codex app-server channel,
+conversations that share it are stopped together. Recover by starting a new
+conversation in the folder. Restarting the Checklist MCP server alone does not
+move an existing conversation to another workspace. A request that passed its
+last check can still finish against the old route; the next request fails.
 
 To revoke a dynamic folder, use the signed owner command
 `POST /v1/auth/container-workspaces/{id}/revoke` with the binding's

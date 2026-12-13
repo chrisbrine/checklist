@@ -59,7 +59,7 @@ pub struct ProviderPath {
 }
 
 /// One machine issuer: a container and provider with its approved workspaces.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Issuer {
     /// The issuer name, for example `agent-claude-1-claude`.
