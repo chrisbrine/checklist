@@ -19,8 +19,8 @@ pub(super) async fn verify(fx: &Fixture) -> f64 {
     .fetch_one(&fx.pool)
     .await
     .unwrap();
-    // 60 s plus one second per 256 KiB, far below the 15-minute cap.
-    assert!((63.9..=64.1).contains(&lifetime), "{lifetime}");
+    // 60 s plus one second per 64 KiB (CL-625), far below the 15-minute cap.
+    assert!((75.9..=76.1).contains(&lifetime), "{lifetime}");
     drop(client);
     fx.wait_admissions(0).await;
     lifetime

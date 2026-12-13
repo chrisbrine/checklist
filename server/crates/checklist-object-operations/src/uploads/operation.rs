@@ -55,8 +55,14 @@ impl Objects {
         if proof_digest != pending.proof_digest {
             return Err(Error::AdmissionRequired);
         }
+        // Each drive stamps its start on the unleased job. Reclaim (CL-625) settles an
+        // operation whose last drive started longer ago than any copy takes.
         sqlx::query(
-            "UPDATE checklist.operations SET state='running',revision=revision+1,started_at=clock_timestamp()
+            "WITH drive AS (
+                 UPDATE checklist.worker_jobs SET available_at=clock_timestamp()
+                 WHERE kind='operation' AND dedupe_key=$1::text AND target_id=$1::text
+                     AND state='ready')
+             UPDATE checklist.operations SET state='running',revision=revision+1,started_at=clock_timestamp()
              WHERE id=$1 AND state='queued'",
         )
         .bind(operation.id)

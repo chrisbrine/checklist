@@ -131,7 +131,7 @@ the broker returns the code, command ID and unknown outcome. In the same
 broker, replay with the original arguments and the returned command ID in
 `_meta["checklist/command-id"]` to reuse the uploaded data. The code is never
 permanent: it lasts at most until the upload's admission deadline (60 s plus
-1 s per 256 KiB, at most 15 min). A replay after that deadline publishes the
+1 s per 64 KiB, at most 15 min). A replay after that deadline publishes the
 verified bytes or returns a terminal error such as `SOURCE_CHANGED` or
 `OBJECT_UNAVAILABLE`; after a terminal error, upload again with a new command ID.
 
@@ -204,8 +204,13 @@ match the grant.
 
 A grant allows admission for at most 5 min. An admitted transfer has a hard deadline from
 admission across both Caddy and the object edge. A download has 15 min. An upload has
-60 s plus 1 s per 256 KiB of the grant's size, at most 15 min (CL-618): a 64 KiB report
-gets 61 s and a 1 MiB file 64 s. Enforce total time and abort both directions at its
+60 s plus 1 s per 64 KiB of the grant's size, at most 15 min (CL-618, CL-625): a 64 KiB
+report gets 61 s, a 1 MiB file 76 s, a 15 MiB file 300 s, and a file of 52 MiB or more
+the full 15 min. CL-625 measured 910 completed live uploads: the slowest took 42.5 s
+(740 MiB), the slowest sustained rate was 801 KiB/s (24 MiB) and the slowest small upload
+took 10.9 s. The slowest transfer path seen, an 8 MiB container download, ran at
+193 KiB/s. The 64 KiB/s floor is 12 times below the slowest upload rate and 3 times below
+that path, and the 60 s base is 5.5 times the slowest small upload. Enforce total time and abort both directions at its
 deadline. A commit returns `OBJECT_TRANSFER_IN_FLIGHT` only while an admission for the
 upload is unfinished and before this deadline. An aborted or stalled upload therefore
 blocks its commit for at most that time, even when the edge could not record the end

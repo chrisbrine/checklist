@@ -5,9 +5,12 @@ use checklist_store_core::{Error, Lane};
 use sqlx::PgConnection;
 use std::time::Duration;
 
-/// A client may replay the same command for this long after its driver's lease
-/// or deferral ends; the replay resumes the operation in place.
-const REPORT_RECLAIM_GRACE: Duration = Duration::from_secs(60);
+/// A client may replay a report or batch verdict for this long after its driver's
+/// lease or deferral ends; the replay resumes the operation in place.
+const LEASED_RECLAIM_GRACE: Duration = Duration::from_secs(60);
+/// An upload commit drive has no lease. Its copy took at most 7.7 s in the CL-625
+/// live sample (704 MiB), so a drive started this long ago has stopped.
+const UPLOAD_DRIVE_GRACE: Duration = Duration::from_secs(300);
 
 impl AdmissionStore {
     /// Use during startup after draining/fencing the previous worker runtime.
@@ -45,25 +48,31 @@ impl AdmissionStore {
             .execute(&mut *tx)
             .await?;
         // The previous HTTP drivers have stopped, so every ended lease is orphaned.
-        reclaim_reports(&mut tx, Duration::ZERO).await?;
+        reclaim_requests(&mut tx, Duration::ZERO, Duration::ZERO).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// Settle report operations whose request driver stopped. Each one fails as
+    /// Settle operations that only a request drives (reports, batch verdicts and
+    /// upload commits) once that driver stopped. Each one fails as
     /// OPERATION_INTERRUPTED; a same-command replay readmits it.
-    pub async fn reclaim_report_operations(&self) -> Result<u64, Error> {
+    pub async fn reclaim_request_operations(&self) -> Result<u64, Error> {
         let (mut tx, _) = self.begin(Lane::Write).await?;
-        let settled = reclaim_reports(&mut tx, REPORT_RECLAIM_GRACE).await?;
+        let settled = reclaim_requests(&mut tx, LEASED_RECLAIM_GRACE, UPLOAD_DRIVE_GRACE).await?;
         tx.commit().await?;
         Ok(settled)
     }
 }
 
-async fn reclaim_reports(db: &mut PgConnection, grace: Duration) -> Result<u64, Error> {
+async fn reclaim_requests(
+    db: &mut PgConnection,
+    leased: Duration,
+    upload: Duration,
+) -> Result<u64, Error> {
     crate::repair_semantic_commits(db, None).await?;
-    let settled = sqlx::query(include_str!("reclaim_orphaned_reports.sql"))
-        .bind(grace.as_secs_f64())
+    let settled = sqlx::query(include_str!("reclaim_orphaned_requests.sql"))
+        .bind(leased.as_secs_f64())
+        .bind(upload.as_secs_f64())
         .execute(db)
         .await?;
     Ok(settled.rows_affected())

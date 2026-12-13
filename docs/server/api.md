@@ -411,11 +411,18 @@ The inline worker renews its 30 s job lease between steps, and each object
 step has its own deadline (12 s to stage the bytes, 18 s for the copy). A
 step that misses its deadline defers the job and returns the accepted receipt.
 If the request ends early (the client disconnects, the handler fails, or the
-service stops), the job keeps an ended lease. Reclaim (CL-618): each operation
-worker turn settles a `review_evidence_add` operation whose job lease, or
-deferral, ended more than 60 s ago. Startup settles every such job whose lease
-or deferral has ended, without the 60 s grace, because the previous drivers
-have stopped. A live driver holds its row locks and is skipped. The operation fails with
+service stops), the job keeps an ended lease. Reclaim (CL-618, CL-625): each
+operation worker turn settles a `review_evidence_add` or `batch_review_record`
+operation whose job lease or deferral ended, or whose job was never leased,
+more than 60 s ago; both requests claim the job right after admission.
+`attachment_add` and `upload_commit`
+never lease their job; each drive stamps the job's `available_at`, and the turn
+settles one whose last drive started more than 5 min ago (the slowest live
+commit copy took 7.7 s for 704 MiB). Every other queued method has a service
+worker that reclaims its own expired leases. Startup settles every such job
+whose lease or deferral has ended, without the grace, because the previous
+drivers have stopped. A live driver holds its row locks, or for an upload
+commit has stamped a recent drive, and is skipped. The operation fails with
 `OPERATION_INTERRUPTED`, keeps its ID, and is recoverable for 30 days; a
 running one also reports an unknown outcome. The job becomes `suspended` with
 `last_error_code="OPERATION_LEASE_EXPIRED"` and a new lease epoch, so the old
