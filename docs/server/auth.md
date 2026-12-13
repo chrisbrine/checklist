@@ -711,8 +711,10 @@ fresh conversation would get (exact workspace, approved prefix, linked
 checkout, then fallback). It requires the route it was admitted with: the same
 approved workspace, the same observed checkout and the same repo binding. A
 dynamically bound channel also requires its folder to stay bindable under every
-provider configuration in the container. So one directory never acts for two
-projects at once. This catches:
+provider configuration in the container. So a route change stops a channel at
+its next executable call instead of letting it keep acting for its old project,
+and a dynamic binding never shares a directory with an approved route. This
+catches:
 
 - a dynamically bound folder that has become an approved workspace or linked
   checkout for any provider in the container, for example after
@@ -725,8 +727,20 @@ The request fails with `FOLDER_ROUTE_CHANGED`, and new conversations take the
 current route. The check is per channel. In a shared Codex app-server channel,
 conversations that share it are stopped together. Recover by starting a new
 conversation in the folder. Restarting the Checklist MCP server alone does not
-move an existing conversation to another workspace. A request that passed its
-last check can still finish against the old route; the next request fails.
+move an existing conversation to another workspace.
+
+Limits:
+
+- A request that passed its last check can still finish against the old route.
+  The check runs before each call, not during it, so the next request fails.
+- Owner-approved routes for different providers can still route one directory
+  to two projects at once. For example, one provider approves the directory
+  exactly while another's approved repository has it as a linked worktree. Both
+  routes come from the owner's own approvals and predate dynamic binding.
+  CL-606 decides how the host reports or resolves that conflict. A dynamic
+  binding is never one of those routes: the bind is refused, and a live dynamic
+  channel stops, once any provider approves or links the folder.
+- A cached `tools/list` reply is not rechecked. Only executable calls are.
 
 To revoke a dynamic folder, use the signed owner command
 `POST /v1/auth/container-workspaces/{id}/revoke` with the binding's
