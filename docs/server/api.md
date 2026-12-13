@@ -1031,7 +1031,7 @@ Acknowledgment retains its separate recipient receipt.
 | `import_commit` | `POST /v1/commands/import_commit` with the scoped staged upload. The verified broker accepts a workspace file path and stages it before calling this route. | Catalog |
 | `import_preview` | POST /v1/commands/import_preview. Preview over staged opaque upload. The verified broker accepts a workspace file path and stages it before calling this route. | Catalog |
 | `import_receipt_get` | `GET /v1/queries/import_receipt_get` | Catalog |
-| `import_rollback` | `POST /v1/commands/import_rollback` | Catalog |
+| `import_rollback` | `POST /v1/commands/import_rollback` | Catalog. The positive `expected_revision` is the import receipt's `revision` from `import_receipt_get`. |
 | `restore_create` | `POST /v1/commands/restore_create`. Signed owner request over `backup_id` and the preview's `manifest_sha256`. | App |
 | `restore_preview` | `POST /v1/commands/restore_preview`. Signed owner request over `backup_id`. | App |
 | `source_execution_get` | `GET /v1/queries/source_execution_get` | Catalog |
