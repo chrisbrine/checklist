@@ -4,6 +4,8 @@ use super::{
 };
 
 mod communication;
+#[cfg(test)]
+mod evidence_refs_tests;
 mod host;
 mod projects;
 mod storage;
