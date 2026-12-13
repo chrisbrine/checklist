@@ -9,7 +9,7 @@ use checklist_store_identity_service::assembly::{
 use checklist_store_owner_service::owner_inbox::{
     OwnerReviewRead, TicketHistory, extend_ticket_history, review_projection,
 };
-use checklist_store_review_mutations::review::{open_requests, required_field};
+use checklist_store_review_mutations::review::{required_field, task_context_extras};
 
 impl IdentityService {
     pub async fn workflow_read(
@@ -124,8 +124,8 @@ impl IdentityService {
                 .await?
         };
         crate::native_handoff::project_ticket(db, project, &mut ticket).await?;
-        let open = open_requests(db, project, &ticket).await?;
-        let mut result = json!({"task":ticket,"direction_cursor":cursor,"project_id":project,"open_review_requests":open});
+        let (open, measures) = task_context_extras(db, project, &ticket).await?;
+        let mut result = json!({"task":ticket,"direction_cursor":cursor,"project_id":project,"open_review_requests":open,"evidence_measures":measures});
         if input.owner {
             result["owner_note_destination"] =
                 crate::communication::owner_note_destination(db, project, &id, true).await?;

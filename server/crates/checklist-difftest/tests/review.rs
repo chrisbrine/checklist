@@ -136,3 +136,23 @@ async fn future_rubric_changes_preserve_the_active_review_requirement() {
 async fn required_source_evidence_matches_the_verified_capture() {
     scenarios::source_reference_names_the_exact_verified_capture().await;
 }
+
+#[tokio::test]
+async fn playtest_schema_retains_only_cited_bundle_files() {
+    scenarios::playtest_cited_files().await;
+}
+
+#[tokio::test]
+async fn playtest_draft_saved_before_upgrade_still_publishes() {
+    scenarios::immutable_evidence::legacy_playtest_draft().await;
+}
+
+#[tokio::test]
+async fn assessment_schema_accepts_blocked_rows_and_exact_decision_digests() {
+    scenarios::assessment_references_and_reason().await;
+}
+
+#[tokio::test]
+async fn review_draft_schema_accepts_and_publishes_a_pass_reason() {
+    scenarios::review_draft_with_reason().await;
+}

@@ -207,7 +207,7 @@ impl Submission {
         let report = review::report_input(&self.args).map_err(store_error)?;
         Ok(TransactionWork::new(CommandOutcome::Queue {
             intent: ReceiptBody::Inline(
-                json!({"task_id":target,"size":report.bytes.len(),"sha256":report.digest}),
+                json!({"task_id":target,"size":report.bytes.len(),"sha256":report.digest,"measure_format":1}),
             ),
         }))
     }

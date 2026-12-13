@@ -109,12 +109,7 @@ async fn prepare<'a>(
     args: &'a Value,
     target: &Target,
 ) -> Result<PreparedReview<'a>> {
-    let (attempt, request, manifest, submitted_by) = (
-        &target.attempt,
-        &target.request,
-        &target.manifest,
-        &target.submitted_by,
-    );
+    let Target { attempt, request, manifest, submitted_by } = target;
     let verdict = input(validation::verdict(args))?;
     let (rubric, _) = crate::review::requirements::applied(work, Some(attempt))?;
     let checks = normalize_checks(db, work, args).await?;
@@ -127,6 +122,7 @@ async fn prepare<'a>(
             args,
             verdict,
             checks: &checks,
+            publishing_saved_draft: submitted_by.is_some(),
         },
     )
     .await?;
@@ -134,15 +130,7 @@ async fn prepare<'a>(
     let review = new_id();
     let policy = pinned_policy(db, work, attempt, manifest).await?;
     let release_hold = release_hold(work, args, manifest, verdict, &review, &policy)?;
-    let supersedes = args.get("supersedes_verdict_id").map(id).transpose()?;
-    if let Some(previous) = supersedes {
-        let right: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM checklist.reviews WHERE project_id=$1 AND task_id=$2 AND id=$3 AND gate=$4)",
-        ).bind(work.project).bind(work.task).bind(previous).bind(&request.gate).fetch_one(&mut *db).await?;
-        if !right {
-            return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
-        }
-    }
+    let supersedes = checklist_store_review::completion::superseded_verdict(db, work.project, work.task, args, &request.gate).await?;
     let (new_findings, resolutions) = findings::apply(
         db,
         work,
@@ -155,10 +143,18 @@ async fn prepare<'a>(
         },
     )
     .await?;
-    let details = json!({"actor_session_id":work.actor.issuer,"review_attempt_id":attempt.id,
+    let mut details = json!({"actor_session_id":work.actor.issuer,"review_attempt_id":attempt.id,
         "review_assessment":assessment,"checks":checks,"findings":new_findings,
         "finding_resolutions":resolutions,"reason":args["reason"],"check":args["check"],"review_requirement_snapshot":rubric,
         "blocked_on":verdict.blocked_on(),"submitted_by":submitted_by,"inspected_images":images});
+
+    let scope = checklist_store_review::evidence_attachment::AttachmentScope {
+        project: work.project, task: work.task, write: work.write,
+    };
+    let bundle = &manifest.details["evidence"]["playtest_bundle"];
+    if let Some(retained) = checklist_store_review::playtest::retain(db, scope, bundle, args, &details, verdict).await? {
+        details["retained_artifact_refs"] = json!(retained);
+    }
 
     Ok(PreparedReview {
         verdict,

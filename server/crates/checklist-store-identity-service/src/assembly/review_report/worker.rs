@@ -1,3 +1,6 @@
+mod intent;
+use intent::{ReportIntent, report_args, report_intent};
+
 use super::*;
 use checklist_object_operations::uploads::{
     Commit, ReportCommit, ReportReservation, ReportStage, VerifiedReportStage,
@@ -5,12 +8,6 @@ use checklist_object_operations::uploads::{
 use checklist_object_recovery::cleanup::UploadQuotaCleanup;
 use checklist_store_admission::{OperationRun, queues::Lease};
 
-struct ReportIntent<'a> {
-    report: review::Report<'a>,
-    target: &'a str,
-    command: Uuid,
-    binding: String,
-}
 struct ReportCopy<'a> {
     upload: Uuid,
     command: Uuid,
@@ -73,6 +70,8 @@ impl ReportService<'_> {
         operation: Uuid,
         receipt: &Receipt,
     ) -> Result<ReportProgress, ReadError> {
+        let args = report_args(run, input.args);
+        let input = &ReportRun { args: &args, ..*input };
         let intent = report_intent(run, receipt, operation, input.args)?;
         let (upload, staged) = self
             .stage_report_upload(input, run, lease, operation, &intent)
@@ -82,7 +81,7 @@ impl ReportService<'_> {
             input.objects,
             lease,
             staged,
-            intent.report.bytes,
+            &intent.report.bytes,
         )
         .await?
         {
@@ -287,32 +286,6 @@ impl ReportRun<'_> {
             args: self.args,
         }
     }
-}
-
-fn report_intent<'a>(
-    run: &'a OperationRun,
-    receipt: &Receipt,
-    operation: Uuid,
-    args: &'a Value,
-) -> Result<ReportIntent<'a>, ReadError> {
-    let ReceiptBody::Inline(intent) = &run.intent else {
-        return Err(Error::Conflict.into());
-    };
-    let report = review::report_input(args)?;
-    let target = intent["task_id"].as_str().ok_or(Error::Conflict)?;
-    if intent["size"].as_u64() != Some(report.bytes.len() as u64)
-        || intent["sha256"].as_str() != Some(&report.digest.to_string())
-    {
-        return Err(Error::Conflict.into());
-    }
-    let command = receipt.command_id.parse::<CommandId>()?.as_uuid();
-    let binding = format!("review-report:{}", operation);
-    Ok(ReportIntent {
-        report,
-        target,
-        command,
-        binding,
-    })
 }
 
 async fn stage_report_bytes(

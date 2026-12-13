@@ -64,3 +64,13 @@ fn uncovered_items_keep_recorded_numbering() {
         [json!({"item":2,"text":"Second result","reason":"a check-runner report is required"})]
     );
 }
+
+#[test]
+fn verdict_reasons_follow_the_outcome() {
+    for (label, expected) in [("pass", Verdict::Pass), ("reject", Verdict::Reject)] {
+        assert_eq!(verdict(&json!({"verdict":label})), Ok(expected));
+        assert_eq!(verdict(&json!({"verdict":label,"reason":"Reviewed evidence"})), Ok(expected));
+        assert_eq!(verdict(&json!({"verdict":label,"reason":false})), Err("INVALID_INPUT"));
+    }
+    assert_eq!(verdict(&json!({"verdict":"evidence_missing"})), Err("INVALID_INPUT"));
+}

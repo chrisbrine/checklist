@@ -79,15 +79,13 @@ async fn evidence(
     let target = &manifest.details["evidence"];
     let artifacts = input(array(target, "artifact_refs", 1_000))?;
     for reference in refs {
-        if let Some(capture) = reference["source_capture_id"].as_str() {
+        if reference.get("decision_sha256").is_some() {
+            checklist_store_review::evidence_target::check_decision_ref(target, &manifest.id, reference)?;
+        } else if let Some(capture) = reference["source_capture_id"].as_str() {
             if target["source_capture"]["capture_id"] != capture
                 || target["source_capture"]["sha256"] != reference["sha256"]
             {
                 return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","source_capture_id":capture,"manifest_id":manifest.id})));
-            }
-        } else if let Some(hash) = reference["decision_sha256"].as_str() {
-            if target["decision"]["sha256"] != hash {
-                return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","decision_sha256":hash,"manifest_id":manifest.id})));
             }
         } else {
             validate_artifact_reference(db, work, manifest, reference, artifacts).await?;
@@ -122,12 +120,14 @@ async fn validate_artifact_reference(
     Ok(())
 }
 
-fn severity<'a>(value: Option<&'a Value>, field: &str) -> Result<&'a str> {
-    match value {
-        None => Ok("blocking"),
-        Some(value) => value.as_str().filter(|s| matches!(*s, "blocking" | "advice")).ok_or_else(|| {
-            Fault::Rule("INVALID_INPUT", json!({"field":field,"expected":"blocking or advice"}))
-        }),
+fn severity(value: Option<&Value>, field: &str) -> Result<&'static str> {
+    match value.and_then(Value::as_str) {
+        Some("advice") => Ok("advice"),
+        Some("blocking" | "critical" | "high" | "normal" | "low" | "info" | "blocker" | "major" | "minor") => Ok("blocking"),
+        None if value.is_none() => Ok("blocking"),
+        _ => Err(Fault::Rule("INVALID_INPUT", json!({
+            "field":field, "expected":"blocking, advice or a legacy blocking severity"
+        }))),
     }
 }
 

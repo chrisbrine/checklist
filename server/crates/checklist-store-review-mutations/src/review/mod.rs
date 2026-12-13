@@ -30,10 +30,9 @@ use serde_json::Value;
 use sqlx::{Acquire, PgConnection};
 use std::collections::BTreeSet;
 
-pub use checklist_store_review::preparation::{open_requests, prepare_review_reply, required_field};
-pub use directions::mint_direction_cursor;
-pub use directions::owner_direction_cursor;
-pub use evidence::{Report, report_input};
+pub use checklist_store_review::preparation::{open_requests, prepare_review_reply, required_field, task_context_extras};
+pub use directions::{mint_direction_cursor, owner_direction_cursor};
+pub use checklist_store_review::report_body::{Report, report_input};
 pub use human::{
     HumanAnswerContext, apply_human_answer_with_context, bind_human_gate_with_archives,
 };

@@ -101,6 +101,17 @@ pub fn prepare_review_reply(
     Ok(result)
 }
 
+pub async fn task_context_extras(
+    db: &mut PgConnection,
+    project: &str,
+    ticket: &Value,
+) -> Result<(Vec<Value>, Value), ReadError> {
+    let task = required_field(ticket, "id")?;
+    let requests = open_requests(db, project, ticket).await?;
+    let measures = super::evidence_measures::read(db, project, task).await?;
+    Ok((requests, measures))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

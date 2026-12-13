@@ -43,7 +43,7 @@ pub fn check_ref_object(row: &Value) -> Result<(), Fault> {
         "INVALID_INPUT",
         json!({
             "field": "evidence_refs",
-            "expected": "array of {artifact_id, sha256} or {source_capture_id, sha256} objects"
+            "expected": "array of {artifact_id, sha256}, {source_capture_id, sha256} or {decision_sha256} objects"
         }),
     ))
 }

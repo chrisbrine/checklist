@@ -11,7 +11,8 @@ use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use checklist_store_review::evidence_attachment::{self, Attachment, AttachmentScope};
-use checklist_store_review::manifest;
+use checklist_store_review::{evidence_target::check_decision_ref, manifest};
+use checklist_store_review::report_body::{Report, parse_report};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -59,8 +60,13 @@ pub(super) async fn selected_refs(
     let mut owned = false;
     for row in rows {
         checklist_store_review::helpers::check_ref_object(row)?;
-        if row.get("source_capture_id").is_some() { check_source_ref(manifest, row)?; }
-        else { owned |= refs(db, work, std::slice::from_ref(row)).await?; }
+        if row.get("decision_sha256").is_some() {
+            check_decision_ref(&manifest.details["evidence"], &manifest.id, row)?;
+        } else if row.get("source_capture_id").is_some() {
+            check_source_ref(manifest, row)?;
+        } else {
+            owned |= refs(db, work, std::slice::from_ref(row)).await?;
+        }
     }
     Ok(owned)
 }
@@ -104,7 +110,7 @@ pub(super) async fn submission(
         verify_coverage(db, work, &evidence, &normalized, contributors).await?;
         evidence["acceptance_evidence"] = json!(normalized);
     }
-    manifest::measures(&evidence).map_err(invalid)?;
+    manifest::measures(&evidence, "evidence_manifest.measures").map_err(invalid)?;
     kind::normalize(db, work, &mut evidence, attempt, policy).await?;
     if evidence.get("playtest_bundle").is_some() {
         let scope = AttachmentScope {
@@ -178,34 +184,6 @@ fn source_capture_fault(error: checklist_store_projects::ReadError) -> Fault {
     }
 }
 
-/// Validated report bytes for the 4A preparation phase. Only the object store
-/// receives these bytes; PostgreSQL records its finalized object and digest.
-pub struct Report<'a> {
-    pub title: &'a str,
-    pub bytes: &'a [u8],
-    pub digest: Digest,
-}
-
-pub fn report_input(
-    args: &Value,
-) -> std::result::Result<Report<'_>, checklist_store_projects::ReadError> {
-    Ok(parse_report(args)?)
-}
-
-fn parse_report(args: &Value) -> Result<Report<'_>> {
-    let title = text(args, "title", 4_000)?;
-    let bytes = args["body"]
-        .as_str()
-        .filter(|body| body.len() <= 64_000 && !body.trim().is_empty())
-        .ok_or_else(|| Fault::code("INVALID_INPUT"))?
-        .as_bytes();
-    Ok(Report {
-        title,
-        bytes,
-        digest: Digest::hash(bytes),
-    })
-}
-
 pub(super) async fn add_report(
     db: &mut PgConnection,
     work: &mut Review<'_>,
@@ -217,45 +195,27 @@ pub(super) async fn add_report(
         title,
         bytes,
         digest: hash,
+        measures,
     } = parse_report(args)?;
     let binding = attempts::authorized(db, work.project, &work.actor)
         .await?
         .ok_or_else(|| Fault::code("HUMAN_CHANNEL_REQUIRED"))?;
-    let (attachment, object, before): (String, Uuid, Value) = sqlx::query_as(
-        "SELECT a.id::text,o.id,a.details FROM checklist.uploads u
-           JOIN checklist.objects o ON o.id=u.object_id
-           JOIN checklist.object_references r ON r.object_id=o.id AND r.ref_kind='attachment'
-              AND r.representation='original' AND r.active AND r.project_id=o.project_id AND r.ticket_id=o.ticket_id
-           JOIN checklist.attachments a ON a.project_id=r.project_id AND a.id=r.ref_id AND a.task_id=r.ticket_id
-           JOIN checklist.installation i ON i.singleton
-         WHERE u.id=$1 AND o.project_id=$2 AND o.ticket_id=$3 AND u.principal=$4
-           AND u.issuer_id=$5 AND u.issuer_generation=$6 AND u.incarnation=i.incarnation
-           AND u.authority_epoch=i.authority_epoch AND u.state='published' AND u.previous_object_id IS NULL
-           AND o.state='available' AND o.bucket_role='managed' AND o.sha256=$7 AND o.size=$8
-           AND a.sha256=o.sha256 AND a.size=o.size AND a.mode='managed' AND a.availability='available'
-           AND NOT a.unlinked AND a.details->>'author'=$4
-         FOR UPDATE OF a FOR SHARE OF u,o,r",
-    ).bind(upload).bind(work.project).bind(work.task).bind(&work.actor.principal).bind(&work.actor.issuer)
-      .bind(work.actor.generation).bind(hash.as_bytes()).bind(i64::try_from(bytes.len()).map_err(|_| Error::InvalidInput)?)
-      .fetch_optional(&mut *db).await?.ok_or_else(|| Fault::stale_evidence(
-          "report_upload_unavailable", json!({"upload_id":upload,"sha256":hash,"state":"published"}),
-          json!({"state":"published_original_not_matched"}),
-          "Upload and commit the report again for this review attempt.",
-      ))?;
-    if let Some(previous) = before["review_attempt_id"].as_str()
-        && (previous != attempt.id
-            || before["target_manifest_id"] != manifest.id
-            || before["review_object_id"] != json!(object)
-            || before["description"] != title)
-    {
-        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
-    }
-    let output = json!({"id":attachment,"artifact_id":attachment,"sha256":hash,"title":title,
+    let scope = AttachmentScope { project: work.project, task: work.task, write: true };
+    let (attachment, object, before) =
+        evidence_attachment::published_upload(db, scope, &work.actor, upload, hash, bytes.len()).await?;
+    evidence_attachment::ensure_report_binding(&before, &attempt.id, &manifest.id, object, title, measures)?;
+    let mut output = json!({"id":attachment,"artifact_id":attachment,"sha256":hash,"title":title,
         "mode":"managed","availability":"available","target_manifest_id":manifest.id});
+    if let Some(measures) = measures {
+        output["measures"] = measures.clone();
+    }
     if before["review_attempt_id"].is_null() {
-        let details = json!({"author_session_id":work.actor.issuer,"author_installation":binding.installation,
+        let mut details = json!({"author_session_id":work.actor.issuer,"author_installation":binding.installation,
             "review_attempt_id":attempt.id,"review_request_id":request.id,"target_manifest_id":manifest.id,
             "evidence_class":"reviewer_report","review_object_id":object,"review_report_title":title,"description":title});
+        if let Some(measures) = measures {
+            details["measures"] = measures.clone();
+        }
         sqlx::query(
             "UPDATE checklist.attachments SET revision=revision+1,details=details || $4::jsonb
              WHERE project_id=$1 AND task_id=$2 AND id=$3",

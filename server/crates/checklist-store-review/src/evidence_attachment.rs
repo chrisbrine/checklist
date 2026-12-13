@@ -149,6 +149,56 @@ fn identifier_character(character: char) -> bool {
     character.is_alphanumeric() || matches!(character, '-' | '_' | '+')
 }
 
+pub async fn published_upload(
+    db: &mut PgConnection,
+    scope: AttachmentScope<'_>,
+    actor: &checklist_store_projects::Actor,
+    upload: sqlx::types::Uuid,
+    hash: checklist_domain::identity::Digest,
+    bytes: usize,
+) -> Result<(String, sqlx::types::Uuid, Value), Fault> {
+    sqlx::query_as(include_str!("report_upload.sql"))
+        .bind(upload)
+        .bind(scope.project)
+        .bind(scope.task)
+        .bind(&actor.principal)
+        .bind(&actor.issuer)
+        .bind(actor.generation)
+        .bind(hash.as_bytes())
+        .bind(i64::try_from(bytes).map_err(|_| checklist_store_core::Error::InvalidInput)?)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| {
+            Fault::stale_evidence(
+                "report_upload_unavailable",
+                json!({"upload_id":upload,"sha256":hash,"state":"published"}),
+                json!({"state":"published_original_not_matched"}),
+                "Upload and commit the report again for this review attempt.",
+            )
+        })
+}
+
+
+pub fn ensure_report_binding(
+    current: &Value,
+    attempt: &str,
+    manifest: &str,
+    object: sqlx::types::Uuid,
+    title: &str,
+    measures: Option<&Value>,
+) -> Result<(), Fault> {
+    if let Some(previous) = current["review_attempt_id"].as_str()
+        && (previous != attempt
+            || current["target_manifest_id"] != manifest
+            || current["review_object_id"] != json!(object)
+            || current["description"] != title
+            || current.get("measures") != measures)
+    {
+        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::names_build;

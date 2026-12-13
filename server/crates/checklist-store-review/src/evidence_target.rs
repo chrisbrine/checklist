@@ -88,6 +88,35 @@ pub fn acceptance_revision_changed(current: i64, supplied: Option<i64>) -> Fault
     )
 }
 
+/// Check one `{decision_sha256}` reference against the reviewed decision.
+///
+/// The published schemas make a decision reference exclusive: it carries no
+/// attachment or source-capture field, so a mixed reference is refused before
+/// any digest comparison.
+pub fn check_decision_ref(evidence: &Value, manifest: &str, row: &Value) -> Result<(), Fault> {
+    let extra: Vec<&str> = row
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.keys())
+        .map(String::as_str)
+        .filter(|key| *key != "decision_sha256")
+        .collect();
+    if !extra.is_empty() {
+        return Err(Fault::Rule("INVALID_INPUT", json!({
+            "field":"evidence_refs[].decision_sha256",
+            "expected":"a decision reference holds only decision_sha256; cite an attachment or source capture in its own reference",
+            "unexpected_fields":extra
+        })));
+    }
+    let hash = crate::validation::exact_sha(&row["decision_sha256"]).map_err(Fault::code)?;
+    if evidence["decision"]["sha256"] != hash {
+        return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({
+            "field":"evidence_refs","decision_sha256":hash,"manifest_id":manifest
+        })));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +127,20 @@ mod tests {
         let valid = Digest::canonical(&evidence).unwrap();
         assert_fault(&evidence, Digest::hash(b"old"), "digest_mismatch");
         assert_fault(&evidence, valid, "manifest_target_invalid");
+    }
+
+    #[test]
+    fn decision_ref_refuses_attachment_fields() {
+        let hash = Digest::hash(b"decision").to_string();
+        let evidence = json!({"decision":{"sha256":hash}});
+        assert!(check_decision_ref(&evidence, "m", &json!({"decision_sha256":hash})).is_ok());
+        let mixed = json!({"decision_sha256":hash,"artifact_id":"missing","sha256":"0".repeat(64)});
+        let Err(Fault::Rule("INVALID_INPUT", details)) = check_decision_ref(&evidence, "m", &mixed)
+        else {
+            panic!("a mixed decision reference must be refused");
+        };
+        assert_eq!(details["field"], "evidence_refs[].decision_sha256");
+        assert_eq!(details["unexpected_fields"], json!(["artifact_id", "sha256"]));
     }
 
     fn assert_fault(evidence: &Value, digest: Digest, reason: &str) {

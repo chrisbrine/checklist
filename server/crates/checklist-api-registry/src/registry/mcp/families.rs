@@ -217,6 +217,53 @@ mod lifted_tests {
     }
 
     #[test]
+    fn published_release_set_schema_accepts_cursor_map_without_revisions() {
+        let tool = super::find_tool("release_set_complete").unwrap().definition();
+        let schema = &tool["inputSchema"];
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.contains(&"release_set".into()));
+        assert!(!required.contains(&"expected_task_revisions".into()));
+        assert_eq!(schema["properties"]["direction_cursors"]["additionalProperties"]["type"], "string");
+    }
+
+    #[test]
+    fn published_review_report_body_matches_the_server_byte_limit() {
+        let tool = super::find_tool("review_evidence_add").unwrap().definition();
+        let body = &tool["inputSchema"]["properties"]["body"];
+        assert_eq!(body["maxLength"], 64_000);
+        assert!(body["description"].as_str().unwrap().contains("64,000 UTF-8 bytes"));
+        assert!(tool["description"].as_str().unwrap().contains("64,000 UTF-8 bytes"));
+    }
+
+    #[test]
+    fn published_verdict_schemas_include_blocked_rows_and_decision_digests() {
+        for method in ["review_record", "review_draft_save"] {
+            let tool = super::find_tool(method).unwrap().definition();
+            let schema = &tool["inputSchema"];
+            assert_assessment_contract(schema);
+            assert!(schema["properties"].get("reason").is_some());
+            assert!(!schema["required"].as_array().unwrap().contains(&"reason".into()));
+        }
+    }
+
+    fn assert_assessment_contract(schema: &Value) {
+        let assessment = &schema["properties"]["review_assessment"]["properties"];
+        for field in ["acceptance", "project_requirements", "additional_requirements"] {
+            let row = &assessment[field]["items"]["properties"];
+            assert!(row["result"]["enum"].as_array().unwrap().contains(&"blocked".into()));
+            assert_eq!(row["rationale"]["maxLength"], 8_000);
+            assert!(
+                row["rationale"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("8,000 UTF-8 bytes")
+            );
+            let refs = row["evidence_refs"]["items"]["oneOf"].as_array().unwrap();
+            assert!(refs.iter().any(|r| r["properties"].get("decision_sha256").is_some()));
+        }
+    }
+
+    #[test]
     fn published_catalog_has_no_top_level_combinator() {
         let combined: BTreeSet<_> = tools()
             .iter()
