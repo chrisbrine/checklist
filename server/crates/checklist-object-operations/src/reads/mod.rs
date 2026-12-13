@@ -3,7 +3,6 @@
 mod attachment;
 pub mod browser;
 mod closure;
-mod range;
 mod selection;
 
 pub const LOCK_PROJECT_ICON_REFERENCE: &str = include_str!("lock_project_icon_reference.sql");
@@ -12,8 +11,7 @@ pub use attachment::Attachment;
 use attachment::attachment;
 pub use closure::close_reader;
 
-use range::{leased_bytes, range, unleased_reason};
-use selection::{exact, initial_selection};
+use selection::{exact, initial_selection, leased_bytes, range, unleased_reason};
 
 use crate::{
     backend::{Locator, ReadRange, SignedTransfer, Transfer},

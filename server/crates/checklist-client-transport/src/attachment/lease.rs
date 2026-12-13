@@ -279,6 +279,32 @@ fn grant_header(fields: &Map<String, Value>) -> Result<header::HeaderValue> {
     Ok(grant)
 }
 
+impl Download {
+    pub(super) async fn acquire(
+        &self,
+        broker: &mut impl Broker,
+        (offset, length): (u64, u64),
+        exact: &Lease,
+        deadline: tokio::time::Instant,
+    ) -> Result<Value> {
+        let args = json!({
+            "project_id":self.project, "attachment_id":self.attachment,
+            "representation":exact.representation, "offset":offset, "length":length,
+            "object_version":exact.object_version
+        });
+        let mut reply = range_lease::send(broker, &args, deadline).await?;
+        // A refused lease is never lease data.
+        if reply["command_outcome"] != "succeeded" || reply.get("error").is_some() {
+            return Err(Refusal {
+                code: LEASE_REFUSED,
+                details: json!({"server_error":reply["error"]["code"],
+                    "command_id":reply["command_id"]}),
+            });
+        }
+        Ok(std::mem::take(&mut reply["data"]))
+    }
+}
+
 #[path = "range_lease.rs"]
 mod range_lease;
 
