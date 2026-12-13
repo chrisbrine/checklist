@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod catalog_probe;
 mod exceptions;
+mod inbox_paging;
 mod live;
+mod live_policy;
 mod mutations;
 mod operations;
 mod samples;
@@ -24,7 +26,7 @@ pub(super) async fn run() {
     };
     let worker = fixture.agent(WORKER, "worker", &["full"]).await;
     // A second enrolled worker is the target of a handoff or delegation.
-    fixture.agent(REVIEWER, "worker", &["full"]).await;
+    let sender = fixture.agent(REVIEWER, "worker", &["full"]).await;
     let catalog = catalog(&fixture, &worker).await;
     assert_eq!(
         catalog.keys().map(String::as_str).collect::<BTreeSet<_>>(),
@@ -39,6 +41,7 @@ pub(super) async fn run() {
     };
     lists(&mcp).await;
     notes(&mcp).await;
+    inbox_paging::check(&mcp, &sender).await;
     requests(&mcp).await;
     policy_epic_cleanup(&mcp).await;
     imports(&mcp).await;

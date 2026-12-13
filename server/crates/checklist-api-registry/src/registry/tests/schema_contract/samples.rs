@@ -3,6 +3,10 @@ use std::sync::OnceLock;
 
 type FieldSamples = &'static [(&'static str, &'static str)];
 
+/// A policy proposal ID and digest placeholder that the probe replaces with a
+/// new live proposal before the call.
+pub(super) const LIVE_PROPOSAL: &str = "live-policy-proposal";
+
 const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
     (&["agent_resolve"], &[("name", "Fixture")]),
     (&["epic_edit"], &[("epic_id", EPIC)]),
@@ -15,6 +19,9 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
         ],
     ),
     (&["history_list"], &[("entity", "project")]),
+    // Without `archived`, project_archive archives the fixture project.
+    (&["project_archive"], &[("archived", "")]),
+    (&["policy_apply"], &[("policy", "")]),
     (&["media_intake_preview"], &[("text", "Example")]),
     (&["media_round_publish"], &[("items", "")]),
     (&["human_request_create"], &[("questions", "")]),
@@ -31,42 +38,8 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
     ),
 ];
 
-// Keep exercising optional fields after checking the actual minimum on
-// routes with gaps recorded in CL-600 and CL-603.
-const LEGACY_FIXTURES: &[(&[&str], FieldSamples)] = &[
-    (
-        &["policy_acknowledge"],
-        &[
-            ("attempt_id", ""),
-            ("claim_token", ""),
-            ("reason", "Fixture"),
-        ],
-    ),
-    (
-        &["task_edit"],
-        &[
-            ("task_id", TICKET),
-            ("patch", ""),
-            ("expected_revision", ""),
-        ],
-    ),
-    (
-        &[
-            "project_archive",
-            "project_edit",
-            "project_settings_save",
-            "policy_apply",
-        ],
-        &[("expected_revision", "")],
-    ),
-];
-
 pub(super) fn alternatives(name: &str) -> FieldSamples {
     fields_for(name, ALTERNATIVES)
-}
-
-pub(super) fn legacy_fixture(name: &str) -> FieldSamples {
-    fields_for(name, LEGACY_FIXTURES)
 }
 
 fn fields_for(name: &str, samples: &[(&[&str], FieldSamples)]) -> FieldSamples {
@@ -92,8 +65,11 @@ pub(super) fn example(name: &str, field: &str, schema: &Value) -> Value {
     if let Some(value) = schema.get("const").or_else(|| schema["enum"].get(0)) {
         return value.clone();
     }
+    // project_edit and project_settings_save share the project settings fields.
+    let group = matches!(name, "project_edit" | "project_settings_save").then_some("project_settings");
     if let Some(value) = samples[name]
         .get(field)
+        .or_else(|| group.and_then(|group| samples[group].get(field)))
         .or_else(|| samples["shared"].get(field))
     {
         return value.clone();
@@ -140,6 +116,19 @@ pub(super) fn add_optional(name: &str, field: &str, schema: &Value, args: &mut V
         ("attachment_read", "object_version" | "expected_revision") => {
             args["representation"] = json!("original");
         }
+        ("policy_apply", "proposal_id" | "digest") => {
+            args["proposal_id"] = json!(LIVE_PROPOSAL);
+            args["digest"] = json!(LIVE_PROPOSAL);
+        }
+        // An agent policy change through project settings needs its reason.
+        ("project_settings_save", "policy_proposal_id" | "policy_digest") => {
+            args["policy_proposal_id"] = json!(LIVE_PROPOSAL);
+            args["policy_digest"] = json!(LIVE_PROPOSAL);
+            args["reason"] = json!("Fixture policy");
+        }
+        ("project_edit" | "project_settings_save", "policy") => {
+            args["reason"] = json!("Fixture policy");
+        }
         ("ticket_cleanup_receipts", "section") => args["receipt_id"] = json!(Uuid::new_v4()),
         ("storage_missing_settle", "authority_record_id") => {
             args["family"] = json!("source_capture")
@@ -150,6 +139,7 @@ pub(super) fn add_optional(name: &str, field: &str, schema: &Value, args: &mut V
 }
 
 const REPLACED: &[(&str, &[&str], &str)] = &[
+    ("policy_apply", &["proposal_id", "digest"], "policy"),
     ("agent_resolve", &["agent_profile_id"], "name"),
     ("epic_edit", &["group_id"], "epic_id"),
     ("task_get", &["key"], "task_id"),
@@ -180,6 +170,14 @@ const SAMPLE_JSON: &str = r#"{
         "target_session_id":"core-a-reviewer","child_session_id":"core-a-reviewer"
     },
     "batch_prepare":{"triage_id":"schema-triage","tasks":[{"task_id":"schema-other-ticket","expected_revision":1}]},
+    "project_settings":{"accent":"teal","icon":"checklist","alert_override":"inherit","key_prefix":"CORE",
+        "brief":"","pinned_decisions":[],"default_view":{"group_by":"status","order_by":"manual"},
+        "capture_defaults":{"enabled_kinds":["work","bug"],"default_kind":"work","starter_overrides":[]},
+        "work_health_settings":{"enabled":true,"inactivity_minutes":20,"response_grace_minutes":20},
+        "ticket_cleanup":{"closed_days":15,"closed_purge_enabled":true,"done_evidence_enabled":true},
+        "mode":"future_attempts"},
+    "project_settings_save":{"policy_proposal_id":"live-policy-proposal","policy_digest":"live-policy-proposal"},
+    "policy_apply":{"mode":"future_attempts","proposal_id":"live-policy-proposal","digest":"live-policy-proposal"},
     "status_retire":{"remap_target_status_id":"schema-ready"},
     "status_edit":{"category":"queued"},
     "attachment_add":{"mode":"managed"},
@@ -208,6 +206,5 @@ const SAMPLE_JSON: &str = r#"{
     "triage_transition":{"action":"queue","group_id":"schema-triage","target_status_id":"schema-ready"},
     "work_recover":{"action":"mark_uncertain"},
     "policy_propose":{"mode":"future_attempts"},
-    "policy_preview":{"mode":"future_attempts"},
-    "policy_apply":{"mode":"future_attempts"}
+    "policy_preview":{"mode":"future_attempts"}
 }"#;

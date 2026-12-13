@@ -27,7 +27,11 @@ const DROPPED: &[(&str, &str)] = &[
     ("media_round_finish", "manifest_digest"),
     ("triage_transition", "expected_member_revisions"),
     ("work_recover", "action"),
-    ("release_set_complete", "expected_task_revisions"),
+    ("work_handoff", "reason"),
+    ("policy_acknowledge", "reason"),
+    ("project_settings_save", "expected_revision"),
+    ("task_edit", "patch"),
+    ("release_set_complete", "release_set"),
 ];
 
 pub(super) async fn check(mcp: &Mcp<'_>) {

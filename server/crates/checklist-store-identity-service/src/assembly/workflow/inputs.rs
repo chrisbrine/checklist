@@ -78,10 +78,15 @@ impl Preparation {
     }
 }
 
-/// The arguments each review, batch or Triage command needs. `discover` checks
-/// them before the store loads the record that names the ticket or Triage, so
-/// a call without one is refused as input rather than by that lookup.
+/// The arguments each review, batch, Triage or handoff withdrawal command needs.
+/// `discover` checks them before the store loads the record that names the
+/// ticket or Triage, so a call without one is refused as input rather than by
+/// that lookup.
 const REQUIRED_ARGUMENTS: &[(&[&str], &[&str])] = &[
+    (
+        &["work_handoff"],
+        &["action", "offer_id", "expected_revision", "reason"],
+    ),
     (
         &["work_submit"],
         &["attempt_id", "claim_token", "evidence_manifest"],
@@ -109,10 +114,7 @@ const REQUIRED_ARGUMENTS: &[(&[&str], &[&str])] = &[
         &["finding_severity_set"],
         &["finding_id", "expected_revision", "reason", "severity"],
     ),
-    (
-        &["release_set_complete"],
-        &["release_set", "expected_task_revisions"],
-    ),
+    (&["release_set_complete"], &["release_set"]),
     (
         &["review_request"],
         &["task_id", "expected_revision", "target_manifest_id", "gate"],
