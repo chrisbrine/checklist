@@ -137,6 +137,17 @@ impl FieldScenario {
     }
 }
 
+impl FieldScenario {
+    /// A foreign ticket's direction is refused; the claimed ticket's is recorded.
+    async fn cite(&self, fields: &mut Value, foreign: &Value, direction: &Value) -> Value {
+        fields["direction_ids"] = json!([foreign["id"]]);
+        let code = self.code(&self.worker, "work_checkpoint", fields).await;
+        assert_eq!(code, "INVALID_INPUT");
+        fields["direction_ids"] = json!([direction["id"]]);
+        self.ok(&self.worker, "work_checkpoint", fields).await
+    }
+}
+
 fn credentials(claim: &Value) -> Value {
     json!({"attempt_id":claim["id"],"claim_token":claim["claim_token"]})
 }
@@ -152,11 +163,10 @@ async fn checkpoint_checks_direction_scope_and_returns_context() {
     let foreign = s.owner_direction(&foreign).await;
     let mut fields = credentials(&claim);
     fields["progress"] = json!("Followed the updated direction");
-    fields["direction_ids"] = json!([direction["id"]]);
-    assert_eq!(
-        s.code(&s.worker, "work_checkpoint", &fields).await,
-        "DIRECTION_CURSOR_REQUIRED"
-    );
+    // Current clients cite a direction without a cursor; its ticket is still checked.
+    let uncursored = s.cite(&mut fields, &foreign, &direction).await;
+    assert!(uncursored["checkpoint_id"].is_string());
+    assert_eq!(uncursored["context"]["task"]["id"], ticket);
     fields["direction_cursor"] = stale["direction_cursor"].clone();
     assert_eq!(
         s.code(&s.worker, "work_checkpoint", &fields).await,
@@ -168,13 +178,7 @@ async fn checkpoint_checks_direction_scope_and_returns_context() {
         "CURSOR_RESET"
     );
     fields["direction_cursor"] = s.context(&s.worker, &ticket).await["direction_cursor"].clone();
-    fields["direction_ids"] = json!([foreign["id"]]);
-    assert_eq!(
-        s.code(&s.worker, "work_checkpoint", &fields).await,
-        "INVALID_INPUT"
-    );
-    fields["direction_ids"] = json!([direction["id"]]);
-    let checkpoint = s.ok(&s.worker, "work_checkpoint", &fields).await;
+    let checkpoint = s.cite(&mut fields, &foreign, &direction).await;
     assert!(checkpoint["checkpoint_id"].is_string());
     assert_eq!(checkpoint["context"]["task"]["id"], ticket);
     assert_eq!(checkpoint["context"]["open_review_requests"], json!([]));
@@ -188,6 +192,43 @@ async fn checkpoint_checks_direction_scope_and_returns_context() {
     .bind(PROJECT).bind(checkpoint["checkpoint_id"].as_str().unwrap())
     .fetch_one(&s.server.fixture.pool).await.unwrap();
     assert_eq!(ids, fields["direction_ids"]);
+}
+
+#[tokio::test]
+async fn checkpoint_context_carries_the_codex_handoff_fallback() {
+    let s = FieldScenario::start(&[]).await;
+    let ticket = s.ticket("Failed native start").await;
+    let claim = s.claim(&ticket).await;
+    let attempt = format!("codex-handoff-attempt:{}", Uuid::new_v4());
+    let current =
+        checklist_domain::identity::Digest::canonical(&(PROJECT, ticket.as_str())).unwrap();
+    for (id, family, parent, state, details) in [
+        (
+            attempt.clone(),
+            "codex_handoff_attempt",
+            None,
+            "failed",
+            json!({"attempt_id":claim["id"]}),
+        ),
+        (
+            format!("codex-handoff-current:{current}"),
+            "codex_handoff_current",
+            Some(attempt.clone()),
+            "current",
+            json!({}),
+        ),
+    ] {
+        sqlx::query("INSERT INTO checklist.workflow_records(id,project_id,task_id,family,revision,parent_id,state,created_at,details)
+            VALUES($1,$2,$3,$4,1,$5,$6,clock_timestamp(),$7)")
+            .bind(id).bind(PROJECT).bind(&ticket).bind(family).bind(parent).bind(state).bind(details)
+            .execute(&s.server.fixture.pool).await.unwrap();
+    }
+    let expected = s.context(&s.worker, &ticket).await["task"]["codex_handoff"].clone();
+    assert_eq!(expected["state"], "failed");
+    let mut fields = credentials(&claim);
+    fields["progress"] = json!("Continuing after the failed native start");
+    let checkpoint = s.ok(&s.worker, "work_checkpoint", &fields).await;
+    assert_eq!(checkpoint["context"]["task"]["codex_handoff"], expected);
 }
 
 #[tokio::test]

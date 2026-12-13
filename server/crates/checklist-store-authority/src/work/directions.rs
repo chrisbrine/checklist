@@ -177,11 +177,12 @@ pub(in crate::work) async fn validate_checkpoint(
         .iter()
         .map(|value| checklist_store_projects::id(value).map(str::to_owned))
         .collect::<Result<Vec<_>>>()?;
-    let cursor = args
-        .get("direction_cursor")
-        .ok_or_else(|| Fault::code("DIRECTION_CURSOR_REQUIRED"))?;
     let snapshot = current_with_ids(db, work, &ids).await?;
-    verify(store, db, work, &snapshot, cursor).await?;
+    // Current clients send direction IDs without a cursor; a supplied cursor
+    // must still be current for this caller and ticket.
+    if let Some(cursor) = args.get("direction_cursor") {
+        verify(store, db, work, &snapshot, cursor).await?;
+    }
     if snapshot.selected != ids.len() as i64 {
         return Err(Fault::code("INVALID_INPUT"));
     }
