@@ -3,10 +3,18 @@
 A server deploy is a coordinated rollout. It is finished only when Checklist web is open again.
 
 1. Deploy only a reviewed `origin/main` tip, as the release owner or with the owner's go-ahead.
-2. `/shared/bin/checklist-deploy <40-char sha> --wait` builds and switches the native server. Every switch also closes the browser gate. The tool still reports `succeeded` while Checklist web shows only the maintenance site.
-3. Check the web as root on Nalgrove: `cd /opt/fleet && bash stacks/checklist/manage.sh web-status`. The deploy is done only at `web=open release=<sha> readiness=ready`.
-4. Reopen with `manage.sh web-open <web_release_sha256>`, taking the SHA from `checklist-deploy status`. It needs a root-owned 0400 qualification record at `/srv/appdata/checklist/web-qualification/<sha>.json`, with each evidence file stored by its SHA-256 in `evidence/` (0400).
+2. Run `/shared/bin/checklist-deploy <40-char sha> --wait`. It builds and switches the native server, and every switch closes the browser gate. Its last stage, `web_reopen` (Fleet CL-589), reopens the web by itself when two things hold:
+   - The deploy applied no migration.
+   - The staged web release equals the open one except for the native switch.
+
+   In that case the run ends `state=succeeded`.
+3. Otherwise the run ends `state=succeeded_web_closed`, and the command prints `WEB CLOSED: …` and exits 3. `web_action` names the web release to qualify. The web is closed until you reopen it (step 5). Never report such a deploy as done.
+4. Check as root on Nalgrove with `cd /opt/fleet && bash stacks/checklist/manage.sh web-status`. Done means `web=open release=<sha> readiness=ready`.
+   - A bare `curl` to `:8444/` answers 404 by design.
+   - Probe with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`. That gives a 303 to the sign-in page.
+5. To reopen by hand, run `manage.sh web-open <web_release_sha256>`. It needs a root-owned 0400 qualification record at `/srv/appdata/checklist/web-qualification/<sha>.json`, with each evidence file stored by its SHA-256 in `evidence/` (0400).
    - Carry earlier evidence only for parts that are byte-identical. Compare the gateway, assets, Caddy files, gateway settings, profiles and edge image in `web-releases/<sha>/`.
    - Record fresh `native_controls` and `protected_copy` evidence for the new native build. State what you did not run. Never copy a native check you did not run.
-5. Each deploy re-points the gateway image tag, so the release that was open before cannot be reopened afterwards. Qualify and open the newly staged release.
-6. Record the rollout and the web state in `/evidence/nalgrove/`. References: Fleet `stacks/checklist/README.md`, `/evidence/nalgrove/2026-12-13-nalgrove-cl-581-rollout.md` and `/evidence/nalgrove/2026-12-13-nalgrove-checklist-web-reopen-after-cl585-deploy.md`.
+   - A changed frontend or gateway needs fresh web checks; nothing carries.
+6. A web release's record pins its native slot, so after a switch only the newly staged release can open. The open release's gateway image stays tagged `checklist-web-gateway:open-retained` until the next release opens.
+7. Record the rollout and the web state in `/evidence/nalgrove/`. References: Fleet `stacks/checklist/README.md` and `/evidence/nalgrove/2026-12-13-nalgrove-checklist-web-reopen-after-cl585-deploy.md`.
