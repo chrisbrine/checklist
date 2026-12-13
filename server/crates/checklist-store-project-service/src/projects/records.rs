@@ -5,6 +5,7 @@ mod icon;
 mod settings;
 use super::*;
 use agent::create_by_agent;
+use checklist_domain::identity::BrowserCapability;
 pub(super) use edit::edit;
 pub(super) use icon::save_icon;
 pub use icon::{ProjectIcon, icon_upload};
@@ -113,6 +114,7 @@ async fn insert_project(
         sqlx::query(query).bind(id).execute(&mut *db).await?;
     }
     grant_creator(db, id, actor, creator).await?;
+    grant_browser_readers(db, id).await?;
     sqlx::query("SELECT checklist.add_all_project_machine_grants(NULL,$1,false)")
         .bind(id)
         .execute(&mut *db)
@@ -149,6 +151,23 @@ async fn grant_creator(
         .bind(id),
     };
     query.execute(db).await?;
+    Ok(())
+}
+
+/// Checklist web sees every project the Mac app sees (owner direction, 13
+/// December 2026): each live browser reader gets every browser capability.
+async fn grant_browser_readers(db: &mut PgConnection, id: &str) -> Result<(), Error> {
+    let capabilities = serde_json::to_value(BrowserCapability::ALL).map_err(|_| Error::Conflict)?;
+    sqlx::query(
+        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities)
+        SELECT $1,r.issuer_id,1,NULL,$2 FROM checklist.identity_browser_readers r
+        JOIN checklist.issuer_bindings i ON i.id=r.issuer_id AND i.revoked_at IS NULL
+        ON CONFLICT (project_id,issuer_id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(capabilities)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

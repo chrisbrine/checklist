@@ -65,8 +65,5 @@ pub(super) async fn activate_reader(
     .bind(approval.approval_id)
     .execute(&mut *db)
     .await?;
-    for grant in &request.projects {
-        scope::apply_grant(db, id, grant, 1).await?;
-    }
-    Ok(())
+    scope::grant_all_projects(db, id).await
 }

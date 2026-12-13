@@ -4,6 +4,8 @@
 mod cross_project;
 #[path = "identity/fixtures.rs"]
 pub mod fixtures;
+#[path = "browser_reader/reader.rs"]
+pub mod reader;
 
 use checklist_api::host_attestation;
 use checklist_domain::identity::{

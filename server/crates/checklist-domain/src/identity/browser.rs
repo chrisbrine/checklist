@@ -21,6 +21,24 @@ pub enum BrowserCapability {
 }
 
 impl BrowserCapability {
+    /// Every browser capability, in canonical order. Checklist web holds all of
+    /// them on every project, as the Mac app does (owner direction, 13 December
+    /// 2026: "I want the browser to see the same things as the Mac app").
+    pub const ALL: [Self; 12] = [
+        Self::AgentsRead,
+        Self::EpicsRead,
+        Self::EventsRead,
+        Self::HumanRequestAnswer,
+        Self::HumanRequestCancel,
+        Self::HumanRequestSnooze,
+        Self::MediaRead,
+        Self::MessageSend,
+        Self::NeedsYouRead,
+        Self::ProjectsRead,
+        Self::TicketDetailRead,
+        Self::TicketsRead,
+    ];
+
     fn for_write(action: BrowserAction) -> Self {
         match action {
             BrowserAction::HumanRequestAnswer => Self::HumanRequestAnswer,
@@ -73,5 +91,7 @@ mod tests {
         for bad in [r#""full""#, r#""*""#] {
             assert!(serde_json::from_str::<BrowserCapability>(bad).is_err());
         }
+        assert!(browser_capabilities_valid(&BrowserCapability::ALL));
+        assert!(BrowserCapability::ALL.is_sorted());
     }
 }

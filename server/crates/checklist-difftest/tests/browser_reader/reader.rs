@@ -54,6 +54,15 @@ impl Reader {
 }
 
 pub async fn enroll(f: &Fixture) -> Reader {
+    enroll_with(f, true).await
+}
+
+/// A reader exactly as pairing leaves it: every project, every capability.
+pub async fn enroll_all(f: &Fixture) -> Reader {
+    enroll_with(f, false).await
+}
+
+async fn enroll_with(f: &Fixture, narrow: bool) -> Reader {
     let issuer = Uuid::new_v4().to_string();
     let session = encode_secret(&[7; 16]);
     let peer = BrowserPeer {
@@ -63,7 +72,10 @@ pub async fn enroll(f: &Fixture) -> Reader {
     };
     let key = Key::new();
     let approved = approve(f, &issuer, &key).await;
-    let credentials = pair(f, &approved, &issuer, &key, peer).await;
+    let credentials = match narrow {
+        true => pair(f, &approved, &issuer, &key, peer).await,
+        false => pair_all(f, &approved, &issuer, &key, peer).await,
+    };
     assert_eq!(credentials.audience, Audience::Browser);
     assert_eq!(credentials.expires_in, 600);
     Reader {
@@ -100,7 +112,35 @@ pub async fn approve_projects(
         .unwrap()
 }
 
+/// Pair, then narrow the reader to exactly its approval, as an operator can with
+/// reader-set-scope. Scope enforcement tests use this narrowed reader.
 pub async fn pair(
+    f: &Fixture,
+    approved: &ApprovedEnrollment,
+    issuer: &str,
+    key: &Key,
+    peer: BrowserPeer<'_>,
+) -> Credentials {
+    let credentials = pair_all(f, approved, issuer, key, peer).await;
+    sqlx::query(
+        "WITH approved AS (SELECT g->>'project_id' AS project_id, g->'capabilities' AS caps
+           FROM checklist.auth_enrollments e,
+                jsonb_array_elements(e.authorized_scope->'request'->'projects') g WHERE e.id=$1),
+         dropped AS (DELETE FROM checklist.project_grants WHERE issuer_id=$2
+           AND project_id::text NOT IN (SELECT project_id FROM approved))
+         UPDATE checklist.project_grants g SET capabilities=a.caps FROM approved a
+         WHERE g.issuer_id=$2 AND g.project_id::text=a.project_id",
+    )
+    .bind(approved.approval_id)
+    .bind(issuer)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    credentials
+}
+
+/// Pair a reader; CL-591 grants it every project with every capability.
+async fn pair_all(
     f: &Fixture,
     approved: &ApprovedEnrollment,
     issuer: &str,

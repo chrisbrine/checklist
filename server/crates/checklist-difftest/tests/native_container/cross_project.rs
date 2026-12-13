@@ -1,3 +1,5 @@
+#[path = "browser.rs"]
+mod browser;
 #[path = "create.rs"]
 mod create;
 #[path = "edge.rs"]

@@ -1,23 +1,5 @@
 use super::*;
 
-const OWNER_CAPABILITIES: [BrowserCapability; 12] = {
-    use BrowserCapability::*;
-    [
-        AgentsRead,
-        EpicsRead,
-        EventsRead,
-        HumanRequestAnswer,
-        HumanRequestCancel,
-        HumanRequestSnooze,
-        MediaRead,
-        MessageSend,
-        NeedsYouRead,
-        ProjectsRead,
-        TicketDetailRead,
-        TicketsRead,
-    ]
-};
-
 impl IdentityService {
     pub async fn owner_web_snapshot(
         &self,
@@ -40,7 +22,7 @@ impl IdentityService {
             .map(|(project_id, generation)| BrowserProjectGrant {
                 project_id,
                 generation,
-                capabilities: OWNER_CAPABILITIES.to_vec(),
+                capabilities: BrowserCapability::ALL.to_vec(),
             })
             .collect();
         Ok((

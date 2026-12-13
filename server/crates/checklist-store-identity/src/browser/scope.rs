@@ -9,8 +9,6 @@ use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeSet;
 
-const MAX_PROJECTS: usize = 32;
-
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserGrant {
@@ -81,7 +79,7 @@ pub(super) fn sort_grants(grants: &mut [BrowserGrant]) -> Result<(), Error> {
 fn check_project_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Result<(), Error> {
     let mut unique = BTreeSet::new();
     for id in ids {
-        if !identifier_valid(id) || !unique.insert(id) || unique.len() > MAX_PROJECTS {
+        if !identifier_valid(id) || !unique.insert(id) {
             return Err(Error::InvalidInput);
         }
     }
@@ -130,6 +128,22 @@ pub(super) async fn apply_grant(
     Ok(())
 }
 
+/// A paired reader sees every project, archived ones included for when they
+/// return, with every browser capability, as the Mac app does (owner
+/// direction, 13 December 2026). Later projects join it at creation.
+pub(super) async fn grant_all_projects(db: &mut PgConnection, issuer: &str) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,workspace_id,capabilities)
+         SELECT p.id,$1,1,NULL,$2 FROM checklist.projects p ORDER BY p.id
+         ON CONFLICT (project_id,issuer_id) DO NOTHING",
+    )
+    .bind(issuer)
+    .bind(json(&BrowserCapability::ALL)?)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 impl CredentialsStore {
     /// The runtime commits this transaction together with its operator audit event.
     pub async fn prepare_browser_reader_scope(
@@ -173,7 +187,6 @@ impl CredentialsStore {
                 "generation":generation,
             }));
         }
-        limit_project_count(&mut tx, &request.issuer_id).await?;
         checklist_store_core::mark_semantic(&mut tx).await?;
         Ok((tx, json(&changed)?))
     }
@@ -223,19 +236,6 @@ async fn lock_reader(db: &mut PgConnection, id: &str, expected: i64) -> Result<(
     }
     if issuer.generation != expected {
         return Err(Error::Conflict);
-    }
-    Ok(())
-}
-
-async fn limit_project_count(db: &mut PgConnection, issuer: &str) -> Result<(), Error> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1 AND revoked_at IS NULL",
-    )
-    .bind(issuer)
-    .fetch_one(db)
-    .await?;
-    if count > MAX_PROJECTS as i64 {
-        return Err(Error::InvalidInput);
     }
     Ok(())
 }
