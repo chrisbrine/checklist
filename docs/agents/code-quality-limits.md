@@ -1,6 +1,6 @@
 # Code quality limits (owner direction, 2 December 2026)
 
-Full text of the rules that the [project instructions](../AGENTS.md) summarize under Code quality limits. CL-620 moved this text from AGENTS.md word for word; only link paths changed.
+Full text of the rules that the [project instructions](../../AGENTS.md) summarize under Code quality limits. CL-620 moved this text from AGENTS.md word for word; only link paths changed.
 
 Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse code where can while keeping things modular ... make them strict
 for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".

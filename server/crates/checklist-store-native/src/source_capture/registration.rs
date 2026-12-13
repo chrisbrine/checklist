@@ -369,7 +369,7 @@ fn normalize_instructions(input: &Value, object: Uuid, source_sha: Digest) -> Re
     for item in refs {
         let path = relative(&item["path"])?;
         if previous.is_some_and(|previous| path <= previous)
-            || !matches!(path.rsplit('/').next(), Some("AGENTS.md" | "CLAUDE.md"))
+            || !checklist_domain::source_instructions::is_project_instruction(path)
         {
             return Err(Error::InvalidInput);
         }

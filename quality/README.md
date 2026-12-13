@@ -1,6 +1,6 @@
 # Checklist code quality
 
-`AGENTS.md` and its [code quality limits](../docs/code-quality-limits.md) define the limits for `server/` and `apps/macos/`. The legacy Swift package at the repository root remains frozen until 10B. The checker compares the root package inputs to their recorded SHA-256 digest.
+`AGENTS.md` and its [code quality limits](../docs/agents/code-quality-limits.md) define the limits for `server/` and `apps/macos/`. The legacy Swift package at the repository root remains frozen until 10B. The checker compares the root package inputs to their recorded SHA-256 digest.
 
 ## Limits and enforcement
 

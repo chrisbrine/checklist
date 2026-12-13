@@ -71,7 +71,7 @@ store or routes the action to a different server.
 | checklist-cli-native-claude | Claude CLI and desktop observations and relay transport | checklist-cli-native-proof, checklist-client |
 | checklist-cli-native-codex | Codex CLI and desktop observations and capability checks | checklist-cli-native-claude, checklist-cli-native-proof, checklist-client |
 | checklist-cli-native-proof | Shared desktop lifecycle proof, macOS and procfs process observations, descriptor holder scan and Linux Unix socket peer query | checklist-client |
-| checklist-cli-capture | Source capture, contained path opens and machine-signed registration | checklist-client, dev:checklist-client |
+| checklist-cli-capture | Source capture, contained path opens and machine-signed registration | checklist-client, checklist-domain, dev:checklist-client |
 | checklist-cli-move | Offline legacy store export, owner archive conversion and migration import. | checklist-move-json |
 | checklist-move-json | Exact numeric JSON for legacy move export, staging and projection. |  |
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |

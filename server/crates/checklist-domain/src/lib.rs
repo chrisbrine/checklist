@@ -50,4 +50,6 @@ pub mod retention_records;
 #[cfg(feature = "native")]
 pub mod review;
 #[cfg(feature = "native")]
+pub mod source_instructions;
+#[cfg(feature = "native")]
 pub mod triages;
