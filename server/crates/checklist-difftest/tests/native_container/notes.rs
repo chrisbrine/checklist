@@ -134,6 +134,7 @@ async fn assert_pending_note(case: &Case, agent: &Credentials, note: &Note) {
             &agent.access_token,
             &json!({"project_id":note.project}),
             json!({"isError":false,"structuredContent":{}}),
+            true,
         )
         .await;
     let items = &decorated["structuredContent"]["_checklist"]["pending_notes"]["items"];

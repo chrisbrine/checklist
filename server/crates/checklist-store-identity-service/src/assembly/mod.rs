@@ -9,8 +9,8 @@ pub mod live_actions;
 mod messages;
 mod projection;
 mod receipts;
+pub mod reenrollment;
 pub mod session_views;
-pub mod service_recovery;
 pub mod source_archives;
 pub mod workflow;
 

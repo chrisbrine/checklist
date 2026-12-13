@@ -52,12 +52,12 @@ pub(super) async fn authenticate<'a>(
     if !access.starts_with("agent.access.") {
         return Err(AuthError::Unauthenticated);
     }
-    let subject = registry
-        .0
-        .config
-        .identity
-        .authenticate(access, Audience::Agent)
-        .await?;
+    let identity = &registry.0.config.identity;
+    let subject = if status_request(headers) {
+        identity.snapshot(access, Audience::Agent, true).await?.1
+    } else {
+        identity.authenticate(access, Audience::Agent).await?
+    };
     Ok((access, subject))
 }
 
@@ -99,7 +99,10 @@ async fn legacy_stream(State(registry): State<Registry>, request: Request) -> Re
         Ok(binding) => binding.authority(registry.clone()),
         Err(error) => return registry.reject(&parts.extensions, error.into()),
     };
-    let authority = match registry.mcp_response_authority(access).await {
+    let authority = match registry
+        .mcp_response_authority(access, &parts.headers)
+        .await
+    {
         Ok(authority) => authority,
         Err(error) => return registry.reject(&parts.extensions, error),
     };

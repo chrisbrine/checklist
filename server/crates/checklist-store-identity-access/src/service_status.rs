@@ -1,9 +1,8 @@
 use crate::{AgentAction, AuthError, IdentityService};
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
+use checklist_store_communication_service::communication::native_recovery;
 use checklist_store_core::Error;
-use checklist_store_identity_service::assembly::{
-    live_actions::live_agent_actions, service_recovery::recovery,
-};
+use checklist_store_identity_service::assembly::live_actions::live_agent_actions;
 use checklist_store_projects::Actor;
 use serde_json::{Value, json};
 
@@ -20,7 +19,7 @@ impl IdentityService {
         if project.is_some_and(|project| !identifier_valid(project)) {
             return Err(Error::InvalidInput.into());
         }
-        let (mut db, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
+        let (mut db, subject) = self.snapshot(access, Audience::Agent, true).await?;
         let live = live_agent_actions(&mut db, subject.issuer_id(), project).await?;
         if project.is_some() && live.is_none() {
             return Err(Error::Unauthorized.into());
@@ -51,8 +50,9 @@ impl IdentityService {
                 can_resume,
             )
             .await?;
+            let caller = (subject.issuer_id(), subject.generation());
             result["native_recovery"] =
-                json!(recovery(&mut db, &live.project, &actor, &triage).await?);
+                json!(native_recovery(&mut db, &live.project, caller, &triage).await?);
             result["caller"]["project_id"] = json!(live.project);
             result["caller"]["project_grant_generation"] = json!(live.generation);
             result["caller"]["orchestrated_triage"] = triage;

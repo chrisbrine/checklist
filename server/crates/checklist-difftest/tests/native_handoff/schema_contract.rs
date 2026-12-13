@@ -77,12 +77,7 @@ async fn scoped_service_status_shows_writer_and_rejects_foreign_scope() {
     );
     assert_eq!(info["native_recovery"], json!([]));
     assert_eq!(info["native_reply_listener"]["state"], "disabled");
-    let holds = info["busy_periods"]["active"].as_array().unwrap();
-    assert!(
-        holds
-            .iter()
-            .any(|h| h["resource"] == "writer" && h["duration_ms"].as_f64().unwrap() > 1000.0)
-    );
+    assert_writer_hold(&info);
     writer.rollback().await.unwrap();
     let clear = service_info(&url, &case, json!({})).await;
     assert_eq!(clear["busy_periods"]["active"], json!([]), "{clear}");
@@ -91,7 +86,18 @@ async fn scoped_service_status_shows_writer_and_rejects_foreign_scope() {
     server.abort();
 }
 
-async fn seed_triage(case: &Case) {
+/// The status reply reports an active writer hold longer than one second.
+pub(super) fn assert_writer_hold(info: &Value) {
+    let holds = info["busy_periods"]["active"].as_array().unwrap();
+    assert!(
+        holds
+            .iter()
+            .any(|h| h["resource"] == "writer" && h["duration_ms"].as_f64().unwrap() > 1000.0),
+        "{info}"
+    );
+}
+
+pub(super) async fn seed_triage(case: &Case) {
     sqlx::query(
         "WITH triage AS (
             INSERT INTO checklist.triages(project_id,id,key,revision,name)
@@ -106,7 +112,7 @@ async fn seed_triage(case: &Case) {
     ).bind(PROJECT).bind(TASK).bind(&case.starter.issuer_id).execute(&case.db.pool).await.unwrap();
 }
 
-async fn serve(case: &Case) -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn serve(case: &Case) -> (String, tokio::task::JoinHandle<()>) {
     let registry = case
         .db
         .registry(Origin::parse("https://identity.example").unwrap());
@@ -123,7 +129,11 @@ async fn serve(case: &Case) -> (String, tokio::task::JoinHandle<()>) {
     )
 }
 
-async fn service_info(url: &str, case: &Case, args: Value) -> Value {
+pub(super) async fn service_info(url: &str, case: &Case, args: Value) -> Value {
+    service_info_as(url, &case.starter.access_token, args).await
+}
+
+pub(super) async fn service_info_as(url: &str, token: &str, args: Value) -> Value {
     let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
         "name":"service_info","arguments":args,"_meta":{
             "io.modelcontextprotocol/protocolVersion":PROTOCOL,
@@ -131,7 +141,7 @@ async fn service_info(url: &str, case: &Case, args: Value) -> Value {
             "io.modelcontextprotocol/clientCapabilities":{}}}});
     let reply = reqwest::Client::new()
         .post(url)
-        .bearer_auth(&case.starter.access_token)
+        .bearer_auth(token)
         .header("Mcp-Protocol-Version", PROTOCOL)
         .header("Mcp-Method", "tools/call")
         .header("Mcp-Name", "service_info")

@@ -1,5 +1,5 @@
 use super::{Registry, Routers, Services, commands, host, mcp, objects, reads};
-use axum::{Extension, Router};
+use axum::{Extension, Router, http::HeaderMap};
 use checklist_api::activity::StreamAuthority;
 use checklist_api::base::QueryReserve;
 use checklist_store_core::AuthError;
@@ -10,15 +10,17 @@ impl Registry {
     pub(super) async fn mcp_response_authority(
         &self,
         access: &str,
+        headers: &HeaderMap,
     ) -> Result<StreamAuthority, AuthError> {
+        let observation = checklist_api::base::mcp::status_request(headers);
         let identity = self.0.config.identity.clone();
-        let expected = Arc::new(identity.mcp_response_coverage(access).await?);
+        let expected = Arc::new(identity.mcp_response_coverage(access, observation).await?);
         let access = Arc::<str>::from(access);
         Ok(StreamAuthority::new(move || {
             let (identity, expected, access) = (identity.clone(), expected.clone(), access.clone());
             async move {
                 identity
-                    .mcp_response_coverage(&access)
+                    .mcp_response_coverage(&access, observation)
                     .await
                     .is_ok_and(|current| current == *expected)
             }

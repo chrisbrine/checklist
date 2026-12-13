@@ -20,7 +20,9 @@ impl IdentityService {
         use crate::communication as comm;
         let audience = audience(access)?;
         let (mut tx, subject, carry_deferred) = if let CommunicationRead::Inbox(project) = &query {
-            let inbox = self.inbox_snapshot(access, audience, *project).await?;
+            let inbox = self
+                .inbox_snapshot(access, audience, *project, true)
+                .await?;
             (inbox.tx, inbox.caller, inbox.carry_deferred)
         } else {
             let (tx, subject) = self.scoped_snapshot(access, audience).await?;

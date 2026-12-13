@@ -111,7 +111,7 @@ impl Case {
         let result = json!({"isError":false,"content":[{"type":"text","text":text}],"structuredContent":data});
         let identity = self.f.service.access_handle();
         identity
-            .with_pending_notes(token, &json!({"project_id":PROJECT}), result)
+            .with_pending_notes(token, &json!({"project_id":PROJECT}), result, true)
             .await
     }
 }

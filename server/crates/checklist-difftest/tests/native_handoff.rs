@@ -9,3 +9,6 @@ mod schema_contract;
 #[cfg(feature = "assembled-3i")]
 #[path = "native_handoff/service.rs"]
 mod service;
+#[cfg(feature = "assembled-3i")]
+#[path = "native_handoff/status_contract.rs"]
+mod status_contract;

@@ -66,7 +66,7 @@ async fn check_pending_answer(c: &Case, request: &Value, message: &Value) {
     let args = json!({"project_id":PROJECT});
     let result = json!({"isError":false,"structuredContent":{}});
     let observed = identity
-        .with_pending_notes(&c.agents[OTHER].access_token, &args, result.clone())
+        .with_pending_notes(&c.agents[OTHER].access_token, &args, result.clone(), true)
         .await;
     let notes = &observed["structuredContent"]["_checklist"]["pending_notes"];
     let items = notes["items"].as_array().unwrap();
@@ -81,7 +81,7 @@ async fn check_pending_answer(c: &Case, request: &Value, message: &Value) {
     assert!(item.get("body").is_none());
     assert!(!observed.to_string().contains("Continue?"));
     let other = identity
-        .with_pending_notes(&c.agents[HOLDER].access_token, &args, result)
+        .with_pending_notes(&c.agents[HOLDER].access_token, &args, result, true)
         .await;
     assert!(other["structuredContent"]["_checklist"]["pending_notes"].is_null());
 }

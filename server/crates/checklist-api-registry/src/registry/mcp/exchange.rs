@@ -27,7 +27,7 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         Ok(input) => input,
         Err(response) => return response,
     };
-    let authority = match registry.mcp_response_authority(access).await {
+    let authority = match registry.mcp_response_authority(access, headers).await {
         Ok(authority) => authority,
         Err(error) => return registry.reject(ext, error),
     };
@@ -250,7 +250,7 @@ impl Exchange<'_> {
         // CL-410 refreshes structured replies on replay. Raw handlers pass null here.
         let identity = registry.0.config.identity.access_handle();
         Ok(identity
-            .with_pending_notes(access, &params["arguments"], result)
+            .with_pending_notes(access, &params["arguments"], result, name != "service_info")
             .await)
     }
 

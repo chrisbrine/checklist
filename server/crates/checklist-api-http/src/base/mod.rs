@@ -7,7 +7,7 @@ mod named_query;
 pub use named_query::{matches_query_field, named_query};
 
 pub use checklist_api_base::{
-    BoundedRawOutput, JsonSyntax, ReserveOutput, limits, receipt_unavailable_response,
+    BoundedRawOutput, JsonSyntax, ReserveOutput, limits, mcp, receipt_unavailable_response,
     unavailable_receipt,
 };
 

@@ -45,14 +45,37 @@ pub async fn begin_shared(
     snapshot: bool,
     metrics: &PoolBeginMetrics,
 ) -> Result<Transaction<'static, Postgres>, Error> {
+    admit_shared(begin_bounded(pool, snapshot, Some(metrics)).await?).await
+}
+
+/// Take shared admission only when no maintenance writer holds the fence now.
+/// A held fence refuses at once with SQLSTATE 55P03 (lock_not_available).
+pub(super) async fn begin_shared_now(
+    pool: &PgPool,
+    snapshot: bool,
+    metrics: &PoolBeginMetrics,
+) -> Result<Transaction<'static, Postgres>, Error> {
     let mut tx = begin_bounded(pool, snapshot, Some(metrics)).await?;
+    sqlx::raw_sql("SET LOCAL lock_timeout = '1ms'")
+        .execute(&mut *tx)
+        .await?;
+    let mut tx = admit_shared(tx).await?;
+    sqlx::raw_sql("SET LOCAL lock_timeout = '1500ms'")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+async fn admit_shared(
+    mut tx: Transaction<'static, Postgres>,
+) -> Result<Transaction<'static, Postgres>, Error> {
     sqlx::query!("SELECT pg_advisory_xact_lock_shared($1)", ADMISSION_LOCK)
         .execute(&mut *tx)
         .await?;
     Ok(tx)
 }
 
-async fn begin_bounded(
+pub(super) async fn begin_bounded(
     pool: &PgPool,
     snapshot: bool,
     metrics: Option<&PoolBeginMetrics>,

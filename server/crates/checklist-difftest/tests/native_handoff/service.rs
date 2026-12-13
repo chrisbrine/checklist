@@ -17,8 +17,8 @@ pub(super) const TASK: &str = "handoff-fixture-task";
 
 pub(super) struct Case {
     pub(super) db: Fixture,
-    key: Key,
-    machine: Credentials,
+    pub(super) key: Key,
+    pub(super) machine: Credentials,
     pub(super) binding: BrokerBinding,
     other_workspace: BrokerBinding,
     pub(super) starter: Credentials,
@@ -30,7 +30,7 @@ impl Case {
         Self::with_reporter(scope, true).await
     }
 
-    async fn with_reporter(scope: &str, reporter: bool) -> Self {
+    pub(super) async fn with_reporter(scope: &str, reporter: bool) -> Self {
         let db = Fixture::new().await;
         seed_ticket(&db).await;
         let (binding, other_workspace, approval) = approved_bindings(scope, reporter);
@@ -51,7 +51,7 @@ impl Case {
         }
     }
 
-    async fn enroll(&self, conversation: Uuid) -> (Credentials, Target) {
+    pub(super) async fn enroll(&self, conversation: Uuid) -> (Credentials, Target) {
         self.enroll_in(&self.binding, conversation).await
     }
 
