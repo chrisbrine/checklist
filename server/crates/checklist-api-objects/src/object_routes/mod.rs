@@ -2,10 +2,13 @@
 
 mod authority;
 mod command;
+mod failure;
 mod metadata;
 mod missing;
 mod project_icon;
 mod reissue;
+pub use failure::AttachmentCommandFailure;
+type Failure = AttachmentCommandFailure;
 pub use command::{Admitted, AttachmentCommand, admit_commit};
 pub use missing::{
     ATTACHMENT_MISSING_LIST_PATH, ATTACHMENT_MISSING_SETTLE_PATH, STORAGE_MISSING_LIST_PATH,
@@ -261,11 +264,10 @@ impl Routes {
                 (status, body, location)
             }
             Err(fault) => {
-                if fault.code == "RECEIPT_UNAVAILABLE"
-                    && let Some((id, _)) = &fault.command
-                {
-                    return crate::base::receipt_unavailable_response(id);
-                }
+                let fault = match fault.receipt_response() {
+                    Ok(refusal) => return refusal,
+                    Err(fault) => fault,
+                };
                 let mut body = json!({ "error": { "code": fault.code, "message": fault.code, "details": fault.details } });
                 if let Some((id, outcome)) = fault.command {
                     body["command_id"] = json!(id);
@@ -317,99 +319,4 @@ fn scalar_header<'a>(headers: &'a HeaderMap, field: &str) -> Result<Option<&'a s
         return Err(Failure::invalid());
     }
     Ok(value)
-}
-
-#[derive(Debug)]
-pub struct AttachmentCommandFailure {
-    pub status: StatusCode,
-    pub code: String,
-    pub details: Value,
-    pub command: Option<(String, &'static str)>,
-}
-
-type Failure = AttachmentCommandFailure;
-
-impl Failure {
-    fn new(status: StatusCode, code: impl Into<String>) -> Self {
-        Self {
-            status,
-            code: code.into(),
-            details: json!({}),
-            command: None,
-        }
-    }
-
-    fn invalid() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "INVALID_INPUT")
-    }
-
-    fn with_command(mut self, id: String, outcome: &'static str) -> Self {
-        self.command = Some((id, outcome));
-        self
-    }
-}
-
-impl From<Error> for Failure {
-    fn from(error: Error) -> Self {
-        let status = match error {
-            Error::InvalidInput => StatusCode::BAD_REQUEST,
-            Error::Forbidden | Error::ReferenceRequired => StatusCode::FORBIDDEN,
-            Error::Missing => StatusCode::NOT_FOUND,
-            Error::Unavailable | Error::OriginalUnavailable(_) => StatusCode::GONE,
-            Error::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
-            Error::Conflict => StatusCode::PRECONDITION_FAILED,
-            Error::Rule("OBJECT_WORK_BUSY") => StatusCode::SERVICE_UNAVAILABLE,
-            Error::Rule("HUMAN_CHANNEL_REQUIRED") => StatusCode::FORBIDDEN,
-            Error::Rule(_)
-            | Error::InFlight
-            | Error::SourceChanged
-            | Error::AdmissionRequired
-            | Error::UploadQuota(..) => StatusCode::CONFLICT,
-            Error::Store(_) | Error::Backend(_) => StatusCode::SERVICE_UNAVAILABLE,
-        };
-        let mut fault = Self::new(status, error.code());
-        fault.details = match error {
-            Error::TooLarge { size, limit } => json!({ "size_bytes": size, "limit_bytes": limit }),
-            Error::UploadQuota(pending, bytes, requested) => json!({
-                "pending_uploads": pending, "pending_bytes": bytes,
-                "limit_bytes": MAX_PENDING_BYTES, "requested_bytes": requested
-            }),
-            Error::OriginalUnavailable(availability) => json!({ "availability": availability }),
-            _ => fault.details,
-        };
-        fault
-    }
-}
-
-impl From<checklist_store_core::Error> for Failure {
-    fn from(error: checklist_store_core::Error) -> Self {
-        use checklist_store_core::Error;
-        if matches!(error, Error::LeaseLost) {
-            return Self::new(StatusCode::CONFLICT, "OBJECT_TRANSFER_IN_FLIGHT");
-        }
-        if let Error::ReceiptUnavailable { command_id, .. } = error {
-            return Self::new(StatusCode::CONFLICT, "RECEIPT_UNAVAILABLE")
-                .with_command(command_id, "unknown");
-        }
-        let status = match error {
-            Error::InvalidInput => StatusCode::BAD_REQUEST,
-            Error::Unauthorized | Error::OwnerProofRefused => StatusCode::FORBIDDEN,
-            Error::NotFound => StatusCode::NOT_FOUND,
-            Error::ResultExpired => StatusCode::GONE,
-            Error::Conflict | Error::IdempotencyConflict | Error::AdmissionRequired => {
-                StatusCode::CONFLICT
-            }
-            _ => StatusCode::SERVICE_UNAVAILABLE,
-        };
-        Self::new(status, error.code())
-    }
-}
-
-impl From<AuthError> for Failure {
-    fn from(error: AuthError) -> Self {
-        match error {
-            AuthError::Unauthenticated => Self::new(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
-            AuthError::Store(error) => error.into(),
-        }
-    }
 }

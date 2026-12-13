@@ -19,7 +19,7 @@ pub use mcp::catalog_capabilities;
 #[cfg(feature = "difftest-fixture")]
 pub use routes::{Access, Route, deployment_routes};
 
-use checklist_api::base::{BoundedRawOutput, ReserveOutput, explained_receipt_response};
+use checklist_api::base::{BoundedRawOutput, ReserveOutput};
 use checklist_domain::identity::Origin;
 use checklist_object_operations::{backend::Maintenance, versions::Objects};
 
@@ -258,7 +258,7 @@ impl Registry {
 
     fn reject(&self, extensions: &Extensions, error: AuthError) -> Response {
         if let AuthError::Store(Error::ReceiptUnavailable { command_id, cause }) = &error {
-            return explained_receipt_response(command_id, commands::receipt_fault(cause));
+            return commands::receipt_refusal(command_id, cause);
         }
         let status = match &error {
             AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,

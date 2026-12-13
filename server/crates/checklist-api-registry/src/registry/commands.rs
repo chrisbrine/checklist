@@ -18,17 +18,11 @@ use axum::{
     routing::{get, post},
 };
 use checklist_api::base::limits::{check_review_input, command_body_limit};
-use checklist_api::base::receipt::ReceiptFault;
+use checklist_api::base::receipt::ReceiptKind;
 
-/// Classify why a committed command's receipt could not be projected.
-pub(super) fn receipt_fault(cause: &Error) -> ReceiptFault {
-    match cause {
-        Error::Unauthorized | Error::OwnerProofRefused => ReceiptFault::AuthorityChanged,
-        Error::Database(_) | Error::Migration(_) | Error::Fenced | Error::ContinuityUnproved => {
-            ReceiptFault::ReadFailed
-        }
-        _ => ReceiptFault::Unreadable,
-    }
+/// The explained refusal for a receipt the store could not read.
+pub(super) fn receipt_refusal(id: &str, cause: &Error) -> Response {
+    checklist_api::base::store_receipt_response(id, cause, ReceiptKind::Command)
 }
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
@@ -99,9 +93,11 @@ async fn command(
     }
     .await;
     match (result, command_id) {
-        (Ok((receipt, Some(raw))), _) => {
-            registry.raw_receipt(&parts.extensions, raw, &receipt.command_id)
-        }
+        (Ok((receipt, Some(raw))), _) => registry.raw_receipt(
+            &parts.extensions,
+            raw,
+            (&receipt.command_id, ReceiptKind::Command),
+        ),
         (Ok((receipt, None)), _) => {
             registry.receipt_response(&parts.extensions, receipt, true, None)
         }
@@ -249,9 +245,11 @@ async fn observe(
         Err(error) => (Err(error), None),
     };
     let mut response = match result {
-        Ok((receipt, Some(raw), _, _)) => {
-            registry.raw_receipt(&parts.extensions, raw, &receipt.command_id)
-        }
+        Ok((receipt, Some(raw), _, _)) => registry.raw_receipt(
+            &parts.extensions,
+            raw,
+            (&receipt.command_id, ReceiptKind::Command),
+        ),
         Ok((receipt, None, finished, waiting_reason)) => {
             registry.receipt_with_wait(&parts.extensions, receipt, false, finished, waiting_reason)
         }

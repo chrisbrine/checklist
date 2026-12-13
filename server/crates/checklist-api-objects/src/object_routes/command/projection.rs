@@ -247,6 +247,20 @@ async fn attach_chunk_sha256(
     Ok(())
 }
 
+/// [`project_result`] whose `RECEIPT_UNAVAILABLE` carries its explanation, so
+/// the HTTP route and the MCP attachment tools send the same details (CL-622).
+pub(super) async fn project_explained(
+    routes: &ObjectCommands,
+    caller: &Caller<'_>,
+    issuer: &Issuer<'_>,
+    project: &str,
+    intent: &Intent,
+    receipt: Receipt,
+) -> Result<Value, Failure> {
+    let result = project_result(routes, caller, issuer, project, intent, receipt).await;
+    result.map_err(Failure::explained)
+}
+
 fn lease_data(lease: Lease) -> Result<Value, Failure> {
     let mut data = serde_json::to_value(lease).map_err(|_| Error::Conflict)?;
     let mut fields = data

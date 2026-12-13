@@ -1,7 +1,9 @@
 //! Registration fragment for project_settings_get and the owner switch save.
 
 mod read;
+mod reply;
 
+use crate::base::receipt::ReceiptKind;
 use crate::identity::{ProjectResponse, owner_headers};
 use crate::identity::{bearer, field};
 use axum::{
@@ -12,10 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use checklist_domain::{
-    identity::identifier_valid,
-    owner_settings_slice::{Policy, REVISION_CONFLICT},
-};
+use checklist_domain::{identity::identifier_valid, owner_settings_slice::Policy};
 use checklist_store_admission::{CommandId, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_owner_service::owner_settings_slice::{ContextPatch, Decision, SettingsPatch};
@@ -24,6 +23,7 @@ use checklist_store_runtime::{
     owner_settings_slice as settings,
     owner_settings_slice::Save,
 };
+use reply::{auth_error, cache_control, refusal, save_receipt, tag_revision};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -112,7 +112,7 @@ async fn save_owner(routes: Routes, request: Request) -> Response {
             Ok(bytes) => bytes,
             Err(_) => {
                 return Ok(refusal(
-                    &routes,
+                    routes.project,
                     &parts.extensions,
                     StatusCode::PAYLOAD_TOO_LARGE,
                     ("PAYLOAD_TOO_LARGE", json!({})),
@@ -127,7 +127,7 @@ async fn save_owner(routes: Routes, request: Request) -> Response {
         let if_match = field(&parts.headers, "if-match")?.map(|tag| tag.trim_matches([' ', '\t']));
         let Some(expected_revision) = save_revision(args.expected_revision, if_match)? else {
             return Ok(refusal(
-                &routes,
+                routes.project,
                 &parts.extensions,
                 StatusCode::PRECONDITION_REQUIRED,
                 ("REVISION_REQUIRED", json!({})),
@@ -143,10 +143,12 @@ async fn save_owner(routes: Routes, request: Request) -> Response {
             (wire_id, expected_revision, if_match),
         )
         .await?;
-        save_receipt(&routes, &parts.extensions, receipt, command_id)
+        save_receipt(routes.project, &parts.extensions, receipt, command_id)
     }
     .await;
-    result.unwrap_or_else(|error| auth_error(&routes, &parts.extensions, error, command_id, true))
+    result.unwrap_or_else(|error| {
+        auth_error(routes.project, &parts.extensions, error, command_id, true)
+    })
 }
 
 fn save_command_id<'a>(
@@ -226,118 +228,5 @@ async fn submit_save(
     .await
 }
 
-fn save_receipt(
-    routes: &Routes,
-    extensions: &Extensions,
-    receipt: checklist_store_admission::Receipt,
-    command_id: Option<CommandId>,
-) -> Result<Response, AuthError> {
-    match receipt.outcome {
-        ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data))) => {
-            let mut response = (routes.project)(
-                extensions,
-                &json!({
-                    "data":data,"command_id":receipt.command_id,"command_outcome":"succeeded",
-                }),
-            );
-            if !response.status().is_success() {
-                return Ok(crate::base::receipt_unavailable_response(
-                    &receipt.command_id,
-                ));
-            }
-            cache_control(&mut response, "no-store");
-            Ok(response)
-        }
-        ReceiptOutcome::Terminal(Terminal::Failure {
-            code,
-            body: Some(ReceiptBody::Inline(details)),
-        }) if code == REVISION_CONFLICT => Ok(refusal(
-            routes,
-            extensions,
-            StatusCode::PRECONDITION_FAILED,
-            (REVISION_CONFLICT, details),
-            command_id,
-            "rejected",
-        )),
-        _ => Err(Error::receipt_unavailable(&receipt.command_id, Error::Conflict).into()),
-    }
-}
-fn tag_revision(tag: &str) -> Result<i64, Error> {
-    let (number, digest) = tag
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .and_then(|s| s.split_once('-'))
-        .ok_or(Error::InvalidInput)?;
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(Error::InvalidInput);
-    }
-    number.parse().map_err(|_| Error::InvalidInput)
-}
-
-fn auth_error(
-    routes: &Routes,
-    extensions: &Extensions,
-    error: AuthError,
-    id: Option<CommandId>,
-    owner: bool,
-) -> Response {
-    if let AuthError::Store(Error::ReceiptUnavailable { command_id, .. }) = &error {
-        return crate::base::receipt_unavailable_response(command_id);
-    }
-    let status = match &error {
-        AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-        AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
-        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => StatusCode::FORBIDDEN,
-        AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
-        AuthError::Store(
-            Error::AdmissionRequired | Error::Conflict | Error::IdempotencyConflict,
-        ) => StatusCode::CONFLICT,
-        AuthError::Store(Error::ResultExpired) => StatusCode::GONE,
-        _ => StatusCode::SERVICE_UNAVAILABLE,
-    };
-    let code = if owner && matches!(error, AuthError::Store(Error::Unauthorized)) {
-        "HUMAN_CHANNEL_REQUIRED"
-    } else {
-        error.code()
-    };
-    // A pre-admission failure proves nothing about earlier transport attempts.
-    let id = id.filter(|_| !matches!(error, AuthError::Store(Error::OwnerProofRefused)));
-    refusal(routes, extensions, status, (code, json!({})), id, "unknown")
-}
-
-fn refusal(
-    routes: &Routes,
-    extensions: &Extensions,
-    status: StatusCode,
-    (code, details): (&str, Value),
-    id: Option<CommandId>,
-    outcome: &str,
-) -> Response {
-    let mut reply =
-        json!({"error":{"code":code,"message":code,"details":details},"request_id":Uuid::new_v4()});
-    if let Some(id) = id {
-        reply["command_id"] = json!(id.as_uuid());
-        reply["command_outcome"] = json!(outcome);
-    }
-    let mut response = (routes.project)(extensions, &reply);
-    if response.status().is_success() {
-        *response.status_mut() = status;
-    } else if outcome == "rejected"
-        && code == REVISION_CONFLICT
-        && let Some(id) = id
-    {
-        return crate::base::receipt_unavailable_response(&id.to_string());
-    }
-    cache_control(&mut response, "no-store");
-    response
-}
-
-fn cache_control(response: &mut Response, value: &'static str) {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
-}
+#[cfg(test)]
+mod receipt_tests;

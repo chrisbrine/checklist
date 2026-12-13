@@ -1,15 +1,19 @@
 use super::*;
-use checklist_api::base::receipt::{self, ReceiptFault, explained_receipt};
+use checklist_api::base::receipt::{self, ReceiptFault, ReceiptKind, explained_receipt};
 
 pub(super) fn rpc_result(id: &Value, result: &str, sse: bool) -> String {
     let id = id.to_string();
     let (prefix, suffix) = if sse {
-        ("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":", "}\n\n")
+        (
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":",
+            "}\n\n",
+        )
     } else {
         ("{\"jsonrpc\":\"2.0\",\"id\":", "}")
     };
     let mid = ",\"result\":";
-    let mut out = String::with_capacity(prefix.len() + id.len() + mid.len() + result.len() + suffix.len());
+    let mut out =
+        String::with_capacity(prefix.len() + id.len() + mid.len() + result.len() + suffix.len());
     out.push_str(prefix);
     out.push_str(&id);
     out.push_str(mid);
@@ -97,7 +101,8 @@ pub(super) fn projection_refusal(
     });
     if let Some(id) = receipt_id {
         let fault = ReceiptFault::from_status(status);
-        return Some(tool_result(true, explained_receipt(id, fault)));
+        let kind = ReceiptKind::of_receipt(structured);
+        return Some(tool_result(true, explained_receipt(id, fault, kind)));
     }
     (code == Some("RESULT_TOO_LARGE"))
         .then(|| tool_failure(ReadError::Rule("RESULT_TOO_LARGE", json!({}))))
@@ -116,7 +121,8 @@ pub(super) fn settled_reply(
     }
     if !receipt::bound_receipt(&mut value) {
         let id = value["command_id"].as_str().unwrap_or_default();
-        return tool_result(true, explained_receipt(id, ReceiptFault::TooLarge));
+        let kind = ReceiptKind::of_receipt(&value);
+        return tool_result(true, explained_receipt(id, ReceiptFault::TooLarge, kind));
     }
     tool_result(!status.is_success(), value)
 }
@@ -124,8 +130,9 @@ pub(super) fn settled_reply(
 pub(super) fn tool_failure(error: ReadError) -> Value {
     let (code, details) = match error {
         ReadError::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
-            let fault = commands::receipt_fault(&cause);
-            return tool_result(true, explained_receipt(&command_id, fault));
+            let fault = ReceiptFault::from_cause(cause.code(), cause.sqlstate());
+            let refusal = explained_receipt(&command_id, fault, ReceiptKind::Command);
+            return tool_result(true, refusal);
         }
         ReadError::Auth(error) => (error.code(), json!({})),
         ReadError::Rule(code, details) => (code, details),

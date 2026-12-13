@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::marker::PhantomData;
 
 pub type ReserveOutput =
@@ -57,18 +57,37 @@ pub fn conditional_read(
     response
 }
 
-pub fn unavailable_receipt(command_id: &str) -> Value {
-    json!({"command_id":command_id,"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}})
-}
-
-/// A fixed-size refusal that can be sent even when the projection budget is full.
-pub fn receipt_unavailable_response(id: &str) -> Response {
-    bounded_refusal(unavailable_receipt(id))
-}
-
 /// The bounded refusal with its reason, sent outside the projection budget.
-pub fn explained_receipt_response(id: &str, fault: receipt::ReceiptFault) -> Response {
-    bounded_refusal(receipt::explained_receipt(id, fault))
+pub fn explained_receipt_response(
+    id: &str,
+    fault: receipt::ReceiptFault,
+    kind: receipt::ReceiptKind,
+) -> Response {
+    bounded_refusal(receipt::explained_receipt(id, fault, kind))
+}
+
+/// The bounded refusal for a reply that its output projection refused.
+pub fn projected_receipt_response(
+    id: &str,
+    status: StatusCode,
+    kind: receipt::ReceiptKind,
+) -> Response {
+    explained_receipt_response(id, receipt::ReceiptFault::from_status(status), kind)
+}
+
+/// The bounded refusal for a receipt the store could not read, classified by
+/// the store cause's code and SQLSTATE.
+pub fn store_receipt_response(
+    id: &str,
+    (code, sqlstate): (&str, Option<&str>),
+    kind: receipt::ReceiptKind,
+) -> Response {
+    explained_receipt_response(id, receipt::ReceiptFault::from_cause(code, sqlstate), kind)
+}
+
+/// The bounded refusal with details that already carry their explanation.
+pub fn receipt_refusal_response(id: &str, details: Value) -> Response {
+    bounded_refusal(receipt::receipt_refusal(id, details))
 }
 
 fn bounded_refusal(refusal: Value) -> Response {

@@ -423,8 +423,8 @@ fn fault(
     command_id: Option<CommandId>,
 ) -> Response {
     match error {
-        Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) => {
-            crate::base::receipt_unavailable_response(&command_id)
+        Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
+            crate::base::media_receipt_response(&command_id, &cause)
         }
         Fault::Auth(AuthError::Unauthenticated) => refuse(
             routes,

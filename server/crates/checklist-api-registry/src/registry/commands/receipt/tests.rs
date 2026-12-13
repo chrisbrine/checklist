@@ -1,6 +1,6 @@
 use super::*;
 use crate::registry::ReceiptWaitState;
-use checklist_store_admission::Operation;
+use checklist_store_admission::{Operation, ReceiptBody};
 use sqlx::error::{DatabaseError, ErrorKind};
 use std::{
     borrow::Cow,

@@ -298,35 +298,80 @@ pub(super) async fn large_batch_receipt_is_bounded_on_every_route() {
         assert!(reply.to_string().len() <= BATCH_RECEIPT_BYTES, "{label}");
         let results = assert_settled(label, &reply, 10);
         for row in results {
-            let omitted = row["omitted_fields"].as_array().expect("omitted fields");
-            assert!(omitted.contains(&json!("review_assessment")), "{label}");
-            assert!(row.get("review_assessment").is_none(), "{label}");
+            assert_eq!(row["omitted_fields"], json!(OMITTED), "{label}");
+            assert!(
+                OMITTED.iter().all(|field| row.get(field).is_none()),
+                "{label}"
+            );
         }
         let marker = &reply["data"]["result_bounded"];
         assert_eq!(marker["reason"], "result_too_large", "{label}");
+        assert_eq!(marker["omitted_fields"], json!(OMITTED), "{label}");
         assert_eq!(marker["read_with"], batch_read_with(), "{label}");
     }
-    // Each named read still returns what the bounded reply omitted.
+    assert_omitted_fields_read_back(&case, &batch).await;
+}
+
+/// The member fields a bounded batch_review_record receipt leaves out.
+const OMITTED: [&str; 2] = ["review_assessment", "review_requirement_snapshot"];
+
+/// The submitted assessment fields that the recorded verdict keeps verbatim.
+const SUBMITTED: [&str; 8] = [
+    "contract_sha256",
+    "target_manifest_id",
+    "acceptance",
+    "project_requirements",
+    "evidence_refs",
+    "instruction_coverage",
+    "additional_requirements",
+    "all_applicable_project_requirements_assessed",
+];
+
+/// Each read named in `read_with` returns what the bounded reply omitted:
+/// batch_get each member's outcome, and task_context (detail_level full)
+/// each omitted field of that member's recorded verdict.
+async fn assert_omitted_fields_read_back(case: &Case, batch: &Batch) {
+    let args = json!({"project_id":PROJECT,"batch_id":batch.args["batch_id"]});
     let read = case
         .http
-        .mcp(
-            &batch.reviewer,
-            "batch_get",
-            &json!({"project_id":PROJECT,"batch_id":batch.args["batch_id"]}),
-            json!({}),
-        )
+        .mcp(&batch.reviewer, "batch_get", &args, json!({}))
         .await;
-    assert_eq!(
-        read["outcomes"].as_array().map(Vec::len),
-        Some(10),
-        "{}",
-        trim(&read)
-    );
-    let args = json!({"project_id":PROJECT,"task_id":"batch-receipt-0","detail_level":"full"});
+    let outcomes = read["outcomes"].as_array().expect("member outcomes");
+    let results = batch.reply["data"]["results"].as_array().unwrap();
+    assert_eq!(outcomes.len(), results.len(), "{}", trim(&read));
+    for row in results {
+        let outcome = outcomes.iter().find(|o| o["task_id"] == row["task_id"]);
+        let outcome = outcome.expect("outcome of every member");
+        assert_eq!(outcome["accepted"], true, "{}", trim(outcome));
+        assert_eq!(outcome["completed"], true, "{}", trim(outcome));
+        assert_eq!(outcome["accepted_verdict_ids"], json!([row["id"]]));
+        assert_recorded_verdict(case, batch, row).await;
+    }
+}
+
+async fn assert_recorded_verdict(case: &Case, batch: &Batch, row: &Value) {
+    let members = batch.args["members"].as_array().unwrap();
+    let member = members
+        .iter()
+        .find(|m| m["review_request_id"] == row["review_request_id"])
+        .expect("submitted member");
+    let args = json!({"project_id":PROJECT,"task_id":row["task_id"],"detail_level":"full"});
     let read = case
         .http
         .mcp(&batch.reviewer, "task_context", &args, json!({}))
         .await;
-    let text = read.to_string();
-    assert!(text.contains("review_assessment") && text.contains("review_requirement_snapshot"));
+    let records = read["records"].as_array().expect("recorded verdicts");
+    let record = records.iter().find(|r| r["id"] == row["id"]);
+    let record = record.expect("the member's recorded verdict");
+    let assessment = &record["review_assessment"];
+    for field in SUBMITTED {
+        let submitted = &member["review_assessment"][field];
+        assert_eq!(&assessment[field], submitted, "{}: {field}", row["task_id"]);
+    }
+    let contract = assessment["contract"].as_object().expect("full contract");
+    assert!(contract.values().any(|v| v.to_string().len() > 512 * 1024));
+    let snapshot = &record["review_requirement_snapshot"];
+    assert_eq!(snapshot["project_id"], PROJECT);
+    assert!(snapshot["sha256"].as_str().is_some_and(|s| s.len() == 64));
+    assert!(!snapshot["requirement"].is_null());
 }

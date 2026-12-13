@@ -9,10 +9,10 @@ use axum::{
 };
 use checklist_api::activity::StreamAuthority;
 use checklist_api::base::{
-    explained_receipt_response,
-    receipt::{ReceiptFault, bound_receipt, explained_receipt},
+    explained_receipt_response, projected_receipt_response,
+    receipt::{ReceiptFault, ReceiptKind, bound_receipt},
 };
-use checklist_store_admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::identity::{AgentAction, ReceiptAddress, ReceiptLocator};
@@ -24,6 +24,7 @@ use std::{
     task::Poll,
     time::Duration,
 };
+use terminal::wire_terminal;
 use tokio::time::{Instant, sleep_until};
 
 impl Registry {
@@ -192,15 +193,17 @@ impl Registry {
             .as_str()
             .expect("wire receipt command ID")
             .to_owned();
+        let kind = ReceiptKind::of_receipt(&value);
         if is_bulk_receipt(&value) {
-            return self.raw_receipt(ext, bulk_wire(value, super::super::BOUNDED_RAW_BYTES), &id);
+            let raw = bulk_wire(value, super::super::BOUNDED_RAW_BYTES);
+            return self.raw_receipt(ext, raw, (&id, kind));
         }
         if !bound_receipt(&mut value) {
-            return explained_receipt_response(&id, ReceiptFault::TooLarge);
+            return explained_receipt_response(&id, ReceiptFault::TooLarge, kind);
         }
         let mut response = (self.0.respond)(ext, &value);
         if !response.status().is_success() {
-            return explained_receipt_response(&id, ReceiptFault::from_status(response.status()));
+            return projected_receipt_response(&id, response.status(), kind);
         }
         *response.status_mut() = status;
         super::super::no_store(&mut response);
@@ -214,16 +217,17 @@ impl Registry {
         response
     }
 
-    pub(super) fn raw_receipt(&self, ext: &Extensions, raw: String, id: &str) -> Response {
+    pub(super) fn raw_receipt(&self, ext: &Extensions, raw: String, to: Target<'_>) -> Response {
         let response = self.raw(ext, raw);
         if response.status().is_success() {
             response
         } else {
-            explained_receipt_response(id, ReceiptFault::from_status(response.status()))
+            projected_receipt_response(to.0, response.status(), to.1)
         }
     }
 }
 
+type Target<'a> = (&'a str, ReceiptKind);
 type BoundReceipt = (Receipt, Option<String>, Option<&'static str>);
 type WaitedReceipt = (Receipt, Option<String>, Option<bool>, Option<&'static str>);
 
@@ -419,47 +423,6 @@ pub(in crate::registry) fn wire_receipt(
     (status, value)
 }
 
-fn wire_terminal(id: &str, terminal: Terminal) -> (StatusCode, Value) {
-    match terminal {
-        Terminal::Success(ReceiptBody::Inline(data)) => (
-            StatusCode::OK,
-            json!({
-                "data":data,"command_id":id,"command_outcome":"succeeded"
-            }),
-        ),
-        Terminal::Failure { code, body } => {
-            let details = if let Some(ReceiptBody::Inline(data)) = body {
-                data
-            } else {
-                json!({})
-            };
-            let status = match code.as_str() {
-                "INVALID_INPUT" => StatusCode::BAD_REQUEST,
-                "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "POLICY_DENIED" => StatusCode::FORBIDDEN,
-                "NOT_FOUND" => StatusCode::NOT_FOUND,
-                "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
-                "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
-                "COMMAND_RESULT_EXPIRED" => StatusCode::GONE,
-                "RESULT_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
-                _ => StatusCode::CONFLICT,
-            };
-            let outcome = if code == "BATCH_REVIEW_RETRY" {
-                "not_committed"
-            } else {
-                "rejected"
-            };
-            (
-                status,
-                json!({"error":{"code":code,"details":details},"command_id":id,"command_outcome":outcome}),
-            )
-        }
-        Terminal::Success(ReceiptBody::Payload(_)) => {
-            // Only hydrated receipt reads carry a stored payload body.
-            let refusal = explained_receipt(id, ReceiptFault::ReadFailed);
-            (StatusCode::SERVICE_UNAVAILABLE, refusal)
-        }
-    }
-}
-
+mod terminal;
 #[cfg(test)]
 mod tests;
