@@ -12,8 +12,13 @@ const CAPACITY_LOCK: i64 = 0x434c_5452_414e_5346;
 const PUT_RETRY_PAUSE: Duration = Duration::from_millis(50);
 // An upload has this base time plus one second per PUT_FLOOR_RATE bytes, within the
 // configured lifetime. A stalled small upload then stops blocking its commit early.
+// CL-625 measured 910 completed live uploads: the slowest took 42.5 s (740 MiB), the slowest
+// sustained rate was 801 KiB/s (24 MiB), and the slowest transfer path seen, an 8 MiB
+// container download, ran at 193 KiB/s. The base is 5.5 times the slowest small upload
+// (10.9 s). The floor rate is 12 times below the slowest upload rate and 3 times below
+// that path, so only a dead transfer reaches the deadline. From 52 MiB the cap applies.
 const PUT_BASE: Duration = Duration::from_secs(60);
-const PUT_FLOOR_RATE: u64 = 256 * 1024;
+const PUT_FLOOR_RATE: u64 = 64 * 1024;
 
 /// The bounded deadline of one transfer. Downloads keep the configured lifetime.
 fn transfer_lifetime(put: bool, bytes: u64, configured: Duration) -> Duration {
@@ -182,17 +187,42 @@ async fn check_capacity(
 mod tests {
     use super::{Duration, transfer_lifetime};
 
+    const CAP: Duration = Duration::from_secs(15 * 60);
+    const MIB: u64 = 1024 * 1024;
+
     #[test]
     fn small_uploads_get_a_short_bounded_deadline() {
-        let cap = Duration::from_secs(15 * 60);
         assert_eq!(
-            transfer_lifetime(true, 64 * 1024, cap),
+            transfer_lifetime(true, 64 * 1024, CAP),
             Duration::from_secs(61)
         );
-        assert_eq!(transfer_lifetime(true, 0, cap), Duration::from_secs(60));
-        assert_eq!(transfer_lifetime(true, 500 * 1024 * 1024, cap), cap);
-        assert_eq!(transfer_lifetime(false, 64 * 1024, cap), cap);
+        assert_eq!(transfer_lifetime(true, 0, CAP), Duration::from_secs(60));
+        assert_eq!(transfer_lifetime(true, MIB, CAP), Duration::from_secs(76));
+        assert_eq!(transfer_lifetime(true, 500 * MIB, CAP), CAP);
+        assert_eq!(transfer_lifetime(false, 64 * 1024, CAP), CAP);
         let short = Duration::from_secs(2);
         assert_eq!(transfer_lifetime(true, 64 * 1024, short), short);
+    }
+
+    /// CL-625: the floor clears every measured legitimate upload with a wide margin,
+    /// while a dead transfer of a typical file still expires within a few minutes.
+    #[test]
+    fn upload_floor_clears_measured_throughput_and_bounds_dead_transfers() {
+        // (bytes, seconds): the slowest live uploads by size class and the slowest path.
+        let measured = [
+            (3_891, 10.9),
+            (24 * MIB, 30.7),
+            (740 * MIB, 42.5),
+            (8 * MIB, 8.0 * 1024.0 / 193.0),
+        ];
+        for (bytes, seconds) in measured {
+            let deadline = transfer_lifetime(true, bytes, CAP).as_secs_f64();
+            assert!(deadline >= 3.0 * seconds, "{bytes} bytes: {deadline} s");
+        }
+        // The CL-618 review case: a 100 MiB upload keeps the full 15 minutes again.
+        assert_eq!(transfer_lifetime(true, 100 * MIB, CAP), CAP);
+        assert!(transfer_lifetime(true, 51 * MIB, CAP) < CAP);
+        // About 90% of live uploads are at most 15 MiB; a dead one expires in 5 minutes.
+        assert!(transfer_lifetime(true, 15 * MIB, CAP) <= Duration::from_secs(300));
     }
 }

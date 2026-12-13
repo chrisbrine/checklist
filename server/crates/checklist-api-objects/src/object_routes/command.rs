@@ -428,7 +428,7 @@ async fn drive_upload_commit(
         .objects
         .start_commit_operation(&mut db, project, issuer, operation, proof_digest)
         .await?;
-    db.commit().await.map_err(Error::from)?;
+    checklist_store_admission::commit_upload_drive(db, operation.id).await?;
     if let Some(plan) = plan {
         let result = routes
             .objects

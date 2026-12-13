@@ -22,8 +22,9 @@ pub async fn production_operation_turn(
     let (ordinary, deletion, reclaimed) = tokio::join!(
         run_operation_jobs(admission, owner, &methods, 1, runner),
         run_operation_jobs(admission, owner, &[DELETION], 2, runner),
-        // Only requests drive report operations; settle any whose driver stopped.
-        admission.reclaim_report_operations(),
+        // Only requests drive reports, batch verdicts and upload commits; settle
+        // any whose driver stopped.
+        admission.reclaim_request_operations(),
     );
     ordinary.and(deletion).and(reclaimed.map(drop))
 }
