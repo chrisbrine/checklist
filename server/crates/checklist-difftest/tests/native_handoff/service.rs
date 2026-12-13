@@ -13,20 +13,20 @@ use checklist_store_runtime::native_handoff::{ATTACH, PREPARE, START};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const TASK: &str = "handoff-fixture-task";
+pub(super) const TASK: &str = "handoff-fixture-task";
 
-struct Case {
-    db: Fixture,
+pub(super) struct Case {
+    pub(super) db: Fixture,
     key: Key,
     machine: Credentials,
-    binding: BrokerBinding,
+    pub(super) binding: BrokerBinding,
     other_workspace: BrokerBinding,
-    starter: Credentials,
+    pub(super) starter: Credentials,
     starter_target: Target,
 }
 
 impl Case {
-    async fn new(scope: &str) -> Self {
+    pub(super) async fn new(scope: &str) -> Self {
         Self::with_reporter(scope, true).await
     }
 
@@ -67,7 +67,7 @@ impl Case {
         (credentials, target)
     }
 
-    async fn worker(
+    pub(super) async fn worker(
         &self,
         agent: &Credentials,
         method: &str,
@@ -185,7 +185,7 @@ fn target_for(binding: &BrokerBinding, credentials: &Credentials) -> Target {
     }
 }
 
-fn success(receipt: Receipt) -> Value {
+pub(super) fn success(receipt: Receipt) -> Value {
     let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data))) = receipt.outcome
     else {
         panic!("expected an inline success, got {:?}", receipt.outcome);
@@ -193,7 +193,7 @@ fn success(receipt: Receipt) -> Value {
     data
 }
 
-fn rejected(receipt: Receipt, expected: &str) {
+pub(super) fn rejected(receipt: Receipt, expected: &str) {
     assert!(
         matches!(&receipt.outcome, ReceiptOutcome::Terminal(Terminal::Failure {code,..}) if code == expected),
         "expected {expected}, got {:?}",

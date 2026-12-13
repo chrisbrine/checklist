@@ -78,6 +78,35 @@ impl Primary {
         self.admit(tx, lane).await
     }
 
+    /// Status uses committed reads while the normal writer admission fence is held.
+    async fn begin_observation(
+        &self,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        self.require_primary()?;
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        sqlx::raw_sql("SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='1500ms';")
+            .execute(&mut *tx)
+            .await?;
+        self.admit(tx, Lane::Snapshot).await
+    }
+
+    pub async fn service_diagnostics(&self) -> Result<serde_json::Value, Error> {
+        let (mut db, installation) = self.begin_observation().await?;
+        let active = crate::fence::active_writer_holds(&mut db).await?;
+        db.commit().await?;
+        Ok(
+            serde_json::json!({"server_id":self.identity.server_id,"incarnation":self.identity.incarnation,
+            "authority_epoch":installation.authority_epoch,
+            "capabilities":["command_admissions","events","mcp","owner_reauth"],
+            "busy_periods":{"active":active,"recent":[]},
+            "native_reply_listener":{"state":"disabled","claude_relay":"stopped","codex_queue_relay":"off",
+                "message":"The Rust service uses authenticated broker routes for native observations."}}),
+        )
+    }
+
     /// Take exclusive admission on the current writable primary.
     #[cfg(feature = "difftest-fixture")]
     pub async fn begin_exclusive_write(

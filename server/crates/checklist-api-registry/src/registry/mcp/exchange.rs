@@ -284,7 +284,7 @@ impl Exchange<'_> {
             ..
         } = *self;
         let data = match params["uri"].as_str() {
-            Some(STATUS_URI) => registry.service_info().await.map_err(ReadError::from),
+            Some(STATUS_URI) => registry.service_info(Some(access), None).await,
             Some(PROJECTS_URI) => {
                 registry
                     .read_named(access, "project_list", &json!({}))

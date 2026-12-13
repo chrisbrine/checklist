@@ -768,6 +768,14 @@ includes each gated role and setup state. The [modern transport](https://modelco
 and [legacy transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 were checked 1 December 2026.
 
+Scoped MCP `service_info` checks the explicit project against the live broker grant
+and uses the actual enrolled workspace project when the selector is omitted.
+`GET /v1/service` remains an unscoped installation diagnostic. The Rust diagnostic
+observes writer transaction age from PostgreSQL and does not collect completed holds.
+The Rust Codex preparation checks an optional ticket revision and returns the
+opaque verified workspace binding under `host_request.workspace`. The desktop
+broker resolves that binding locally and reports its observed result separately.
+
 ## Route manifest
 
 **Catalog** marks a model-visible source catalog or shim tool, including gated entries.

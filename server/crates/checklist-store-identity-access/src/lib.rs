@@ -11,6 +11,7 @@ pub mod native_handoff;
 pub mod owner;
 mod pending_notes;
 mod projections;
+mod service_status;
 pub mod source_capture;
 
 use std::sync::Arc;

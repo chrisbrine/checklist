@@ -208,9 +208,9 @@ async fn service(State(registry): State<Registry>, request: Request) -> Response
     if parts.uri.query().is_some() {
         return registry.reject(&parts.extensions, Error::InvalidInput.into());
     }
-    match registry.service_info().await {
+    match registry.service_info(None, None).await {
         Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.reject(&parts.extensions, error.into()),
+        Err(error) => read_result(&registry, &parts.extensions, Err(error)),
     }
 }
 

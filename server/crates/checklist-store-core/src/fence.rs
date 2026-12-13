@@ -8,6 +8,15 @@ use crate::Error;
 // admission fence must use this key for writes that enter through other lanes.
 const ADMISSION_LOCK: i64 = 0x434c_4144_4d49_5401;
 
+pub(super) async fn active_writer_holds(
+    db: &mut PgConnection,
+) -> Result<Vec<serde_json::Value>, Error> {
+    Ok(sqlx::query_scalar(include_str!("writer_holds.sql"))
+        .bind(ADMISSION_LOCK)
+        .fetch_all(db)
+        .await?)
+}
+
 #[derive(Default)]
 pub struct PoolBeginMetrics {
     count: AtomicU64,

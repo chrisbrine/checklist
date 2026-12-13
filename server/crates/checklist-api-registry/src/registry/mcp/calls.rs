@@ -75,7 +75,7 @@ impl Registry {
             };
         }
         let result = match tool.name {
-            "service_info" => self.service_info().await.map_err(ReadError::from),
+            "service_info" => self.service_info(Some(access), args["project_id"].as_str()).await,
             "command_status" | "operation_get" | "operation_wait" => {
                 return self
                     .receipt_tool(access, tool.name, args, call.transport, output)
