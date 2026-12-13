@@ -1,5 +1,17 @@
 use super::*;
 
+pub(super) fn group_kind_matches(args: &Value, kind: &str) -> bool {
+    args.get("kind").is_none_or(|value| value == kind)
+}
+
+pub(super) fn triage_save_method(args: &Value) -> &'static str {
+    if args.get("group_id").is_some() || args.get("triage_id").is_some() {
+        "triage_edit"
+    } else {
+        "triage_create"
+    }
+}
+
 impl Preparation {
     pub async fn capability(&self, db: &mut PgConnection) -> Result<&'static str, Error> {
         Ok(match self.method {

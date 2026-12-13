@@ -4,7 +4,7 @@ use super::{
     attempts::{self, Attempt},
 };
 use checklist_domain::authority::{
-    Access, FileScope, Scopes, contains, fleet_workspace_storage, overlaps,
+    Access, FileScope, Lane, Scopes, VerifiedFiles, contains, fleet_workspace_storage, overlaps,
 };
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
@@ -254,4 +254,30 @@ pub(super) async fn replace(
         ).bind(work.project).bind(&attempt.id).bind(start).execute(db).await?;
     }
     Ok(())
+}
+
+pub(super) fn scope_input(
+    args: &Value,
+    proof: Option<&VerifiedFiles>,
+    previous: Scopes,
+) -> Result<Scopes> {
+    let files = match proof {
+        Some(proof) => proof.files().to_vec(),
+        None if args.get("file_scopes").is_some() => Vec::new(),
+        None => previous.files,
+    };
+    let scopes = Scopes {
+        files,
+        lanes: lane_input(args)?.unwrap_or(previous.lanes),
+    };
+    scopes.validate().map_err(Fault::code)?;
+    Ok(scopes)
+}
+
+fn lane_input(args: &Value) -> Result<Option<Vec<Lane>>> {
+    args.get("lane_scopes")
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|_| Fault::code("INVALID_INPUT"))
+        })
+        .transpose()
 }

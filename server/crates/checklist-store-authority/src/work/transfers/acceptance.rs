@@ -1,5 +1,10 @@
 use super::*;
-pub(super) fn validate_target(offer: &Offer, target: &Binding) -> Result<()> {
+pub(super) fn validate_target(
+    offer: &Offer,
+    target: &Binding,
+    method: &str,
+    args: &Value,
+) -> Result<()> {
     if offer.state != "offered"
         || target.session != offer.target
         || target.generation != offer.generation
@@ -11,6 +16,9 @@ pub(super) fn validate_target(offer: &Offer, target: &Binding) -> Result<()> {
         return Err(Fault::code("STALE_CLAIM"));
     }
 
+    if method == "work_handoff_accept" && args.get("expected_revision").is_some() {
+        checklist_store_projects::revision(args, offer.revision)?;
+    }
     Ok(())
 }
 pub(super) async fn scopes(
@@ -48,7 +56,11 @@ pub(super) fn attempt(work: &Work<'_>, source: &Attempt, offer: &Offer, child: b
         source.parent.clone()
     };
     let mut details = json!({"policy_snapshot":source.details["policy_snapshot"]});
-    if !child {
+    if child {
+        if let Some(brief) = offer.details.get("brief") {
+            details["brief"] = brief.clone();
+        }
+    } else {
         details["handoff_from_attempt_id"] = json!(source.id);
         details["handoff_context"] = offer.details["summary"].clone();
     }

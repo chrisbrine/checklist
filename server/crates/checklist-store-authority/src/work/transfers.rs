@@ -6,7 +6,7 @@ use super::{
     attempts::{self, Attempt},
     claims, required_text, reservations, scope_input,
 };
-use crate::projects::{Fault, id, new_id};
+use crate::projects::{Fault, id};
 use checklist_domain::{
     authority::{Scopes, VerifiedFiles},
     communication::{TRANSFER_NOTICE_KEY, TransferKind, TransferNotice, TransferRecipient},
@@ -27,6 +27,7 @@ pub(super) struct Offer {
     generation: i64,
     domain: String,
     state: String,
+    revision: i64,
     details: Value,
     payload_id: Option<Uuid>,
 }
@@ -40,10 +41,10 @@ pub(super) async fn offer(
     let (sql, key) = if method == "work_child_accept" {
         ("SELECT id::text,task_id::text AS task,parent_id::text AS source,details->>'target_session_id' AS target,
          (details->>'target_generation')::bigint AS generation,details->>'target_domain' AS domain,
-          state,details::jsonb,payload_id FROM checklist.workflow_records WHERE project_id=$1 AND id=$2 AND family='delegation'", "delegation_id")
+          state,revision::bigint,details::jsonb,payload_id FROM checklist.workflow_records WHERE project_id=$1 AND id=$2 AND family='delegation'", "delegation_id")
     } else {
         ("SELECT id::text,task_id::text AS task,from_attempt_id::text AS source,target_session_id::text AS target,
-         target_generation::bigint AS generation,target_domain::text AS domain,state,details::jsonb,
+         target_generation::bigint AS generation,target_domain::text AS domain,state,revision::bigint,details::jsonb,
          NULL::uuid AS payload_id FROM checklist.handoffs WHERE project_id=$1 AND id=$2", "offer_id")
     };
     sqlx::query_as(sql)
@@ -52,91 +53,6 @@ pub(super) async fn offer(
         .fetch_optional(db)
         .await?
         .ok_or_else(|| Fault::code("NOT_FOUND"))
-}
-
-pub(super) async fn create_offer(
-    db: &mut PgConnection,
-    work: &mut Work<'_>,
-    method: &str,
-    args: &Value,
-    proof: Option<&VerifiedFiles>,
-) -> Result<Value> {
-    let source = attempts::authenticate(db, work, args).await?;
-    if source.phase != "implementation" {
-        return Err(Fault::code("INVALID_TRANSITION"));
-    }
-    attempts::live_for_transfer(db, work, &source).await?;
-    let ancestors = attempts::live_ancestors(db, work, &source).await?;
-    let child = method == "work_delegate";
-    let target_id = id(&args[if child {
-        "child_session_id"
-    } else {
-        "target_session_id"
-    }])?;
-    if source.session.as_deref() == Some(target_id) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    let target = super::binding(db, work.project, target_id).await?;
-    claims::eligible(work, &target, "implementation")?;
-    let offer = new_id();
-    let mut details = json!({"target_workspace_id":target.workspace,
-        "target_workspace_revision":target.workspace_revision,"target_installation":target.installation});
-    if child {
-        require_child_capacity(db, work, &source, &ancestors).await?;
-        let scopes = scope_input(args, proof, Scopes::default())?;
-        let bound = attempts::scopes(db, work.project, &source.id, false).await?;
-        if !bound.encloses(&scopes) {
-            return Err(Fault::code("SCOPE_CONFLICT"));
-        }
-        details["target_session_id"] = json!(target_id);
-        details["target_generation"] = json!(target.generation);
-        details["target_domain"] = json!(target.domain);
-        offers::delegation(db, work, &source, &scopes, &offer, &mut details).await?;
-    } else {
-        attempts::require_no_writable_children(db, work.project, &source).await?;
-        attempts::require_no_source(db, work.project, &source).await?;
-        details["summary"] = json!(required_text(args, "summary", 32000)?);
-        sqlx::query(
-            "INSERT INTO checklist.handoffs (project_id,id,revision,task_id,from_attempt_id,target_session_id,target_generation,target_domain,state,created_at,details)
-             VALUES ($1,$2,1,$3,$4,$5,$6,$7,'offered',statement_timestamp(),$8)",
-        ).bind(work.project).bind(&offer).bind(work.task).bind(&source.id).bind(target_id).bind(target.generation)
-          .bind(&target.domain).bind(&details).execute(&mut *db).await?;
-    }
-    work.event(
-        method,
-        work.ticket["revision"].as_i64().ok_or(Error::Conflict)?,
-        json!({"offer_id":offer}),
-    );
-    details["id"] = json!(offer);
-    details["attempt_id"] = json!(source.id);
-    details["task_id"] = json!(work.task);
-    details["project_id"] = json!(work.project);
-    details["target_session_id"] = json!(target.session);
-    details["state"] = json!("offered");
-    if !child {
-        details[TRANSFER_NOTICE_KEY] = offer_notice(db, work, &target, &details).await?;
-    }
-    Ok(details)
-}
-
-async fn offer_notice(
-    db: &mut PgConnection,
-    work: &Work<'_>,
-    target: &Binding,
-    offer: &Value,
-) -> Result<Value> {
-    let label = work.actor.display(db, work.project).await?;
-    let body = format!(
-        "{label} offered you the handoff of this ticket's implementation claim (offer {}). Summary: {}\nAccept it with work_handoff_accept to take over the claim.",
-        offer["id"].as_str().unwrap_or_default(),
-        offer["summary"].as_str().unwrap_or_default()
-    );
-    let recipient = TransferRecipient {
-        session_id: target.session.clone(),
-        generation: target.generation,
-        attempt_id: None,
-    };
-    notice(work, TransferKind::HandoffOffer, vec![recipient], body)
 }
 
 async fn require_child_capacity(
@@ -187,7 +103,7 @@ pub(super) async fn accept(
 ) -> Result<Value> {
     let offer = offer(db, work.project, method, args).await?;
     let target = work.worker()?;
-    acceptance::validate_target(&offer, target)?;
+    acceptance::validate_target(&offer, target, method, args)?;
     claims::validate_selection(work, args, "implementation")?;
     let source = attempts::load(db, work.project, &offer.source).await?;
     attempts::live_for_transfer(db, work, &source).await?;
@@ -217,6 +133,24 @@ pub(super) async fn accept(
         )?;
     }
     Ok(value)
+}
+
+pub(super) async fn command(
+    db: &mut PgConnection,
+    work: &mut Work<'_>,
+    method: &str,
+    args: &Value,
+    proof: Option<&VerifiedFiles>,
+) -> Result<Value> {
+    match method {
+        "work_takeover" => takeover(db, work, args, proof).await,
+        "work_delegate" | "work_handoff_offer" => {
+            offers::create_offer(db, work, method, args, proof).await
+        }
+        "work_child_accept" | "work_handoff_accept" => accept(db, work, method, args, proof).await,
+        "work_handoff" => offers::withdraw(db, work, args).await,
+        _ => Err(Fault::code("UNSUPPORTED_METHOD")),
+    }
 }
 
 pub(super) async fn takeover(

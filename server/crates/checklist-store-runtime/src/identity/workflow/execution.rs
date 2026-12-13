@@ -1,3 +1,4 @@
+mod pickup;
 mod triage_completion;
 use triage_completion::ReviewCompletion;
 
@@ -99,8 +100,11 @@ impl Execution {
             review::validate_claim_target_with_archives(db, project, args, &subject, archives)
                 .await?;
         }
-        let mut work =
-            authority::apply(db, &prepared, method, args, subject, self.prep.files()).await?;
+        let proofs = authority::WorkProofs {
+            files: self.prep.files(),
+            directions: Some(review::direction_proof(&self.store)),
+        };
+        let mut work = authority::apply(db, &prepared, method, args, subject, proofs).await?;
         self.pin_authority_review(db, owner, &work, review).await?;
         self.pickup_authority(db, owner, &mut work).await?;
         Ok(work)
@@ -235,69 +239,6 @@ impl Execution {
         }
         Ok(())
     }
-    async fn pickup_authority(
-        &self,
-        db: &mut PgConnection,
-        owner: Option<&VerifiedOwner>,
-        work: &mut TransactionWork<Value>,
-    ) -> Result<(), ReadError> {
-        let project = self.prep.project();
-        let method = self.prep.method();
-        let args = self.prep.args();
-        if owner.is_none()
-            && matches!(
-                method,
-                "work_claim" | "work_takeover" | "work_checkpoint" | "work_handoff_accept"
-            )
-        {
-            let task = work.outcome["task_id"]
-                .as_str()
-                .or_else(|| args["task_id"].as_str())
-                .map(str::to_owned);
-            if let Some(task) = task {
-                add_pickup(
-                    db,
-                    project,
-                    Some(&task),
-                    None,
-                    self.subject.issuer_id(),
-                    work,
-                )
-                .await?;
-            }
-        }
-        Ok(())
-    }
-    async fn pickup_triage(
-        &self,
-        db: &mut PgConnection,
-        owner: Option<&VerifiedOwner>,
-        result: &mut TransactionWork<Value>,
-    ) -> Result<(), ReadError> {
-        let project = self.prep.project();
-        let method = self.prep.method();
-        let args = self.prep.args();
-        if method == "triage_orchestrate"
-            && owner.is_none()
-            && matches!(
-                args["action"].as_str(),
-                Some("start" | "takeover" | "resume" | "checkpoint")
-            )
-            && let Some(triage) = result.outcome["id"].as_str()
-        {
-            let triage = triage.to_owned();
-            add_pickup(
-                db,
-                project,
-                None,
-                Some(&triage),
-                self.subject.issuer_id(),
-                result,
-            )
-            .await?;
-        }
-        Ok(())
-    }
     fn actor(&self, owner: Option<&VerifiedOwner>) -> Actor {
         Actor {
             principal: self.subject.principal().to_owned(),
@@ -308,29 +249,6 @@ impl Execution {
             command_id: self.command_id.clone(),
         }
     }
-}
-
-async fn add_pickup(
-    db: &mut PgConnection,
-    project: &str,
-    task: Option<&str>,
-    triage: Option<&str>,
-    session: &str,
-    work: &mut TransactionWork<Value>,
-) -> Result<(), ReadError> {
-    let mut pickup_tx = db.begin().await?;
-    match communication::pickup(&mut pickup_tx, project, task, triage, session).await {
-        Ok(pickup) => {
-            pickup_tx.commit().await?;
-            work.events.extend(pickup.events);
-            work.wake_jobs |= pickup.wake_jobs;
-        }
-        // Pickup can return this before any delivery is written if the
-        // current actor lacks an inbox grant or is not an eligible recipient.
-        Err(ReadError::Auth(AuthError::Store(Error::Unauthorized))) => pickup_tx.rollback().await?,
-        Err(error) => return Err(error),
-    }
-    Ok(())
 }
 
 fn refusal(code: &str, details: Value) -> TransactionWork<CommandOutcome> {

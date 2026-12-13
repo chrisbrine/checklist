@@ -64,10 +64,11 @@ pub(super) async fn details(
         details
     } else {
         attempts::require_no_source(db, work.project, attempt).await?;
-        let mut details = json!({"reason":reason});
+        let mut details =
+            json!({"reason":reason,"continuation":continuation(&attempt.phase, args)?});
         if args.get("final_report").is_some() {
             work.worker()?;
-            let report = required_text(args, "final_report", 32000)?;
+            let report = required_text(args, "final_report", 64000)?;
             details["final_report"] = json!(report);
             details["final_report_author"] = json!(work.actor.principal);
             details["final_report_origin"] = json!("agent");
@@ -78,4 +79,50 @@ pub(super) async fn details(
     };
 
     Ok(details)
+}
+
+fn continuation<'a>(phase: &str, args: &'a Value) -> Result<&'a str> {
+    let review = phase == "review";
+    match args.get("continuation") {
+        None => Ok(if review { "review" } else { "queue" }),
+        Some(value) => match (review, value.as_str()) {
+            (true, Some("review")) => Ok("review"),
+            (false, Some(next @ ("queue" | "changes_requested" | "blocked"))) => Ok(next),
+            (_, Some("queue" | "changes_requested" | "blocked" | "review")) => {
+                Err(Fault::code("INVALID_TRANSITION"))
+            }
+            _ => Err(Fault::code("INVALID_INPUT")),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omitted_continuation_preserves_phase_defaults() {
+        let args = json!({});
+        assert_eq!(continuation("implementation", &args).unwrap(), "queue");
+        assert_eq!(continuation("review", &args).unwrap(), "review");
+    }
+
+    #[test]
+    fn explicit_continuation_must_match_phase() {
+        let queue = json!({"continuation":"queue"});
+        let changes = json!({"continuation":"changes_requested"});
+        let review = json!({"continuation":"review"});
+        assert_eq!(
+            continuation("implementation", &changes).unwrap(),
+            "changes_requested"
+        );
+        assert!(matches!(
+            continuation("review", &queue),
+            Err(Fault::Rule("INVALID_TRANSITION", _))
+        ));
+        assert!(matches!(
+            continuation("implementation", &review),
+            Err(Fault::Rule("INVALID_TRANSITION", _))
+        ));
+    }
 }

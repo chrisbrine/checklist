@@ -1357,7 +1357,7 @@ provider enrollment can still work when T3-specific identity is unavailable.
 | `work_claim` | `POST /v1/commands/work_claim` | Catalog, App |
 | `work_claim_recover` | `POST /v1/commands/work_claim_recover`. Rotate the credential of the current owner claim from its original signed receipt. | App |
 | `work_delegate` | `POST /v1/commands/work_delegate` | Catalog |
-| `work_handoff` | Docs umbrella. Use work_handoff_offer or work_handoff_accept. Withdraw uses guarded work_recover if supported by the baseline; otherwise refuse as the baseline. |  |
+| `work_handoff` | `POST /v1/commands/work_handoff` with `action=withdraw`, `offer_id`, `expected_revision` and `reason` | Catalog |
 | `work_handoff_accept` | `POST /v1/commands/work_handoff_accept` | Catalog |
 | `work_handoff_offer` | `POST /v1/commands/work_handoff_offer` | Catalog |
 | `work_health_get` | `GET /v1/projects/{project_id}/tickets/{task_id}/health` | Catalog |

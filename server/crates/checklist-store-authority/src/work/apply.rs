@@ -1,6 +1,7 @@
 use super::{
     Binding, Prepared, Result as WorkResult, StoreGeneration, Subject, Work, add_proof_storage,
-    binding, claims, namespaces, retry_discovery, task_for_command, tickets, transfers,
+    binding, claims, directions::DirectionProof, namespaces, retry_discovery, task_for_command,
+    tickets, transfers,
 };
 use checklist_domain::authority::VerifiedFiles;
 use checklist_store_admission::TransactionWork;
@@ -12,6 +13,21 @@ pub struct FrozenClaim<'a> {
     pub batch: &'a str,
     pub digest: &'a str,
     pub attempt: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub struct WorkProofs<'a> {
+    pub files: Option<&'a VerifiedFiles>,
+    pub directions: Option<DirectionProof<'a>>,
+}
+
+impl<'a> From<Option<&'a VerifiedFiles>> for WorkProofs<'a> {
+    fn from(files: Option<&'a VerifiedFiles>) -> Self {
+        Self {
+            files,
+            directions: None,
+        }
+    }
 }
 
 pub async fn apply_frozen_claim(
@@ -29,20 +45,20 @@ pub async fn apply_frozen_claim(
         args,
         Application {
             subject,
-            proof,
+            proofs: proof.into(),
             frozen: Some(frozen),
         },
     )
     .await
 }
 
-pub async fn apply(
+pub async fn apply<'a>(
     db: &mut PgConnection,
     prepared: &Prepared,
     method: &str,
     args: &Value,
     subject: Subject<'_>,
-    proof: Option<&VerifiedFiles>,
+    proofs: impl Into<WorkProofs<'a>>,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
     apply_atomic(
         db,
@@ -51,7 +67,7 @@ pub async fn apply(
         args,
         Application {
             subject,
-            proof,
+            proofs: proofs.into(),
             frozen: None,
         },
     )
@@ -87,9 +103,10 @@ async fn apply_inner(
 ) -> WorkResult<TransactionWork<Value>> {
     let Application {
         subject,
-        proof,
+        proofs,
         frozen,
     } = application;
+    let proof = proofs.files;
     let p = &prepared.project;
     let task = task_for_command(db, method, p, args).await?;
     let mut storage = namespaces(db, p, &task).await?;
@@ -105,25 +122,19 @@ async fn apply_inner(
         "work_claim_recover" => claims::recover_credential(db, &work, args).await?,
         "work_release" | "work_recover" => claims::end(db, &mut work, method, args, proof).await?,
         "work_checkpoint" | "work_scope_adjust" => {
-            claims::checkpoint(db, &mut work, method, args, proof).await?
+            claims::checkpoint(db, &mut work, method, args, proofs).await?
         }
-        "work_takeover" => transfers::takeover(db, &mut work, args, proof).await?,
-        "work_delegate" | "work_handoff_offer" => {
-            transfers::create_offer(db, &mut work, method, args, proof).await?
-        }
-        "work_child_accept" | "work_handoff_accept" => {
-            transfers::accept(db, &mut work, method, args, proof).await?
-        }
-        _ => return Err(Fault::code("UNSUPPORTED_METHOD")),
+        _ => transfers::command(db, &mut work, method, args, proof).await?,
     };
-    let mut result = TransactionWork::new(output);
-    result.events = work.events;
-    Ok(result)
+    Ok(TransactionWork {
+        events: work.events,
+        ..TransactionWork::new(output)
+    })
 }
 
 struct Application<'a> {
     subject: Subject<'a>,
-    proof: Option<&'a VerifiedFiles>,
+    proofs: WorkProofs<'a>,
     frozen: Option<&'a FrozenClaim<'a>>,
 }
 async fn verified_worker(

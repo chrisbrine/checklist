@@ -12,6 +12,7 @@ const WORK_TOOLS: &[(&str, bool, bool)] = &[
     ("work_recover", true, true),
     ("work_scope_adjust", true, true),
     ("work_handoff_offer", true, false),
+    ("work_handoff", true, false),
     ("work_delegate", true, false),
     ("work_handoff_accept", true, false),
     ("work_child_accept", true, false),

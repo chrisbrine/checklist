@@ -1,6 +1,11 @@
 //! Signed owner policy acknowledgement and release of retained owner review claims.
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "owner_attempt_policy/tickets.rs"]
+mod tickets;
+use tickets::seed_tickets;
+#[path = "owner_attempt_policy/published_fields.rs"]
+mod published_fields;
 #[path = "owner_attempt_policy/recovery.rs"]
 mod recovery;
 
@@ -229,6 +234,18 @@ fn refused((status, body): (StatusCode, Value), code: &str) {
     assert_eq!(body["error"]["code"], code);
 }
 
+async fn submit(request: reqwest::RequestBuilder, args: &Value) -> (StatusCode, Value) {
+    let response = request
+        .header("content-type", "application/json")
+        .body(args.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    (status, body)
+}
+
 struct Scenario {
     fixture: Fixture,
     origin: String,
@@ -270,7 +287,7 @@ impl Scenario {
         let signed = sign_command(&self.fixture, method, Some(project), &args).await;
         let mutation = signed.mutation();
         args["project_id"] = json!(project);
-        let response = self
+        let request = self
             .client
             .post(format!("{}/v1/commands/{method}", self.origin))
             .bearer_auth(&self.fixture.owner.access_token)
@@ -284,15 +301,8 @@ impl Scenario {
             .header(
                 "checklist-signature",
                 encode_secret(signed.headers.signature.as_bytes()),
-            )
-            .header("content-type", "application/json")
-            .body(args.to_string())
-            .send()
-            .await
-            .unwrap();
-        let status = response.status();
-        let body = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
-        (status, body)
+            );
+        submit(request, &args).await
     }
 
     async fn start_work(&self) -> Value {
@@ -396,30 +406,6 @@ fn registry(fixture: &Fixture) -> Registry {
                 .ok()
         },
     )
-}
-
-async fn seed_tickets(db: &mut PgConnection) {
-    sqlx::query(
-        "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
-        VALUES($1,'queued',1,'Queued','queued',0),($1,'active',1,'Active','active',1),
-              ($1,'review',1,'Review','review',2)",
-    )
-    .bind(PROJECT)
-    .execute(&mut *db)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO checklist.epics(project_id,id,key,revision,name)
-        VALUES($1,'epic','ID-E1',1,'Fixture')",
-    )
-    .bind(PROJECT)
-    .execute(&mut *db)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,kind,readiness,assigned_owner)
-        VALUES($1,$2,'ID-1',1,'epic','queued','Owner work','work','ready',true),
-              ($1,$3,'ID-2',1,'epic','review','Prior review','work','ready',false)")
-        .bind(PROJECT).bind(WORK).bind(REVIEW).execute(db).await.unwrap();
 }
 
 async fn seed_review_target(db: &mut PgConnection) {

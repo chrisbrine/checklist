@@ -30,7 +30,9 @@ use serde_json::Value;
 use sqlx::{Acquire, PgConnection};
 use std::collections::BTreeSet;
 
-pub use checklist_store_review::preparation::{open_requests, prepare_review_reply, required_field};
+pub use checklist_store_review::preparation::{
+    open_requests, prepare_review_reply, required_field,
+};
 pub use directions::mint_direction_cursor;
 pub use directions::owner_direction_cursor;
 pub use evidence::{Report, report_input};
@@ -48,11 +50,7 @@ pub use targets::{
     validate_claim_target_with_archives,
 };
 
-#[derive(Clone, Copy)]
-pub struct DirectionProof<'a> {
-    pub identity: checklist_store_core::Identity,
-    pub admission_key: &'a checklist_store_admission::proof::AdmissionKey,
-}
+pub use checklist_store_authority::directions::DirectionProof;
 
 pub use checklist_store_identity::owner::VerifiedOwner;
 
