@@ -5,14 +5,12 @@ use super::{
 
 use crate::identity_fixture::{Key, machine_approval, native_binding};
 use checklist_domain::identity::{Audience, Digest, Permission};
-use checklist_object_operations::{
-    backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
-    reads::{Read, Representation},
-    versions::{Issuer, Objects},
-};
+#[path = "inspection_revision.rs"]
+mod inspection_revision;
 use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_identity::Credentials;
 use checklist_store_runtime::identity::{AgentAction, AgentCommand, Mutation};
+use inspection_revision::assert_lease;
 
 const ORIGINAL: &str = "f7bb7e22-ce3c-4d2e-91d3-0208ae60b501";
 
@@ -126,59 +124,6 @@ async fn add_competing_version(fixture: &Fixture) {
         "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
          VALUES('f7bb7e22-ce3c-4d2e-91d3-0208ae60b504','attachment','image','original',$1,$2,false)",
     ).bind(PROJECT).bind(TASK).execute(&fixture.pool).await.unwrap();
-}
-
-async fn assert_lease(fixture: &Fixture, prior: &Value) {
-    let buckets = BucketNames::new("managed", "exports").unwrap();
-    let maintenance = Maintenance::new(
-        MaintenanceEndpoint {
-            url: "http://127.0.0.1:1",
-            region: "fixture",
-            key: "fixture",
-            secret: "fixture",
-            ca: None,
-        },
-        buckets.clone(),
-        fixture.pool.clone(),
-    )
-    .unwrap();
-    let signer = Signer::new(
-        "https://edge.example",
-        "fixture",
-        "fixture",
-        "fixture",
-        buckets.clone(),
-    )
-    .unwrap();
-    let objects = Objects::new(buckets, maintenance, Some(signer));
-    let issuer = Issuer {
-        id: super::OWNER_ID,
-        owner: true,
-        capability: "attachment_read",
-        write: false,
-    };
-    let args = Read {
-        attachment_id: prior["attachment_id"].as_str().unwrap().to_owned(),
-        representation: Representation::Original,
-        object_version: prior["object_version"].as_i64(),
-        offset: None,
-        length: None, stream_whole: false,
-    };
-    let mut db = fixture.pool.begin().await.unwrap();
-    let lease = objects
-        .lease(&mut db, PROJECT, &issuer, &args)
-        .await
-        .unwrap();
-    assert_eq!(lease.object_id.to_string(), ORIGINAL);
-    assert_eq!(lease.object_version, 1);
-    assert_eq!(lease.sha256, prior["sha256"]);
-    assert!(
-        objects
-            .lease(&mut db, OTHER_PROJECT, &issuer, &args)
-            .await
-            .is_err()
-    );
-    db.rollback().await.unwrap();
 }
 
 async fn read(client: &Client, url: &Url, owner: &str, path: &str) -> (StatusCode, Value) {

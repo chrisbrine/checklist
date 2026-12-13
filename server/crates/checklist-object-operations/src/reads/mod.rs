@@ -44,10 +44,12 @@ impl Representation {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
     pub attachment_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<i64>,
     #[serde(default)]
     pub representation: Representation,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,15 +161,8 @@ impl Objects {
         issuer: &Issuer<'_>,
         args: &Read,
     ) -> Result<Lease, Error> {
-        if args.representation == Representation::Metadata
-            || (args.offset.is_some() != args.length.is_some())
-            || args.object_version.is_some_and(|version| version <= 0)
-        {
-            return Err(Error::InvalidInput);
-        }
-        let authority = issuer.lock(db, project).await?;
-        let attachment = attachment(db, project, &args.attachment_id).await?;
-        lock_ticket(db, project, Some(&attachment.task_id)).await?;
+        let (authority, attachment) =
+            selection::fenced_attachment(db, project, issuer, args).await?;
         if attachment.unlinked || attachment.mode != "managed" {
             return Err(Error::OriginalUnavailable(attachment.availability));
         }
@@ -175,7 +170,7 @@ impl Objects {
         if removing(db, object.id).await? {
             return Err(Error::OriginalUnavailable(attachment.availability));
         }
-        let limit = whole_limit(issuer.owner, args.stream_whole, object.limit);
+        let limit = (issuer.owner || args.stream_whole).then_some(object.limit);
         let (offset, length, range) = range(limit, object.size, args.offset.zip(args.length))?;
         if length > 0 || issuer.owner {
             self.require_signer()?;
@@ -351,10 +346,6 @@ async fn read_basis(
     let basis: Basis =
         serde_json::from_value(row.try_get("details")?).map_err(|_| Error::Conflict)?;
     Ok(Some((basis, row.try_get("expires_at")?)))
-}
-
-fn whole_limit(owner: bool, stream_whole: bool, limit: u64) -> Option<u64> {
-    (owner || stream_whole).then_some(limit)
 }
 
 fn leased_bytes(

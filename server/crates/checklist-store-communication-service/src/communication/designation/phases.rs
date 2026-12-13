@@ -131,7 +131,7 @@ pub(super) async fn owner_change(
             None,
         )
         .await?;
-        let view = json!({"session_id":session,"project_id":home.project,"active":true});
+        let view = home.view(session);
         let event = actor.event(
             &home.project,
             session,
@@ -184,4 +184,36 @@ pub(super) async fn already_applied(
     .fetch_one(&mut *db)
     .await?;
     Ok(already_applied)
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Home {
+    pub(super) project: String,
+    pub(super) scope: String,
+    pub(super) generation: i64,
+    label: String,
+}
+
+impl Home {
+    pub(super) fn view(&self, session: &str) -> Value {
+        json!({"session_id":session,"project_id":self.project,"label":self.label,"active":true})
+    }
+}
+
+pub(super) async fn home(db: &mut PgConnection, session: &str) -> Result<Home, Fault> {
+    let home: Home = sqlx::query_as(
+        "SELECT w.project_id::text AS project,w.binding_scope::text AS scope,s.authorization_generation::bigint AS generation,
+                COALESCE(NULLIF(s.details->>'label',''),s.id::text) AS label
+         FROM checklist.identity_broker_sessions b JOIN checklist.workspace_grants w ON w.id=b.workspace_id
+         JOIN checklist.sessions s ON s.id=b.session_id
+         WHERE s.id=$1 AND s.provider IN ('codex','claude','gemini','t3') AND s.native_conversation_id IS NOT NULL
+         AND (b.attestation->'roles') ? 'worker' AND w.permission='write'",
+    ).bind(session).fetch_optional(&mut *db).await?.ok_or_else(|| Fault::code("UNVERIFIED_SESSION"))?;
+    if super::routing::live_session(db, &home.project, session, None)
+        .await?
+        .is_none_or(|candidate| candidate.generation != home.generation)
+    {
+        return Err(Fault::code("UNVERIFIED_SESSION"));
+    }
+    Ok(home)
 }

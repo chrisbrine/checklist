@@ -211,15 +211,15 @@ def check() -> dict:
         errors.append('checklist-orchestrator: Settings must show the designated session from the reply')
     for name in ('work-authority-operation', 'batch-review-operation'):
         operation = examples[name]
-        if operation['command_id'] != operation['data']['command_id']:
-            errors.append(f'{name}: acceptance must preserve the original command_id')
+        if operation['operation_id'] != operation['data']['id']:
+            errors.append(f'{name}: acceptance must preserve the operation ID')
         for field in ('result', 'claim_token'):
             invalid = copy.deepcopy(operation)
             invalid['data'][field] = 'premature result'
             reject(name, invalid, 'accepted operation with ' + field)
-    wrong_method = copy.deepcopy(examples['batch-review-operation'])
-    wrong_method['data']['method'] = 'review_record'
-    reject('batch-review-operation', wrong_method, 'individual verdict method')
+    invalid_revision = copy.deepcopy(examples['batch-review-operation'])
+    invalid_revision['data']['revision'] = 0
+    reject('batch-review-operation', invalid_revision, 'zero operation revision')
 
     holds = examples['service-hold-status']
     boundary = copy.deepcopy(holds)

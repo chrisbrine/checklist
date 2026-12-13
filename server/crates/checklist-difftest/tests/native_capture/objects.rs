@@ -4,7 +4,7 @@ use checklist_domain::identity::Digest;
 use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint, SignedTransfer, Signer},
     backups::ExactStorage,
-    reads::{Read, Representation},
+    reads::Read,
     uploads::{CommitOutcome, Reserve, Upload},
     versions::{Issuer, Kind, Objects},
 };
@@ -303,11 +303,10 @@ impl Gateway {
                 PROJECT,
                 &issuer,
                 &Read {
-                    attachment_id: source["archive_attachment_id"].as_str().unwrap().into(),
-                    representation: Representation::Original,
                     object_version: source["archive_object_version"].as_i64(),
                     offset: Some(0),
-                    length: source["bytes"].as_u64(), stream_whole: false,
+                    length: source["bytes"].as_u64(),
+                    ..Read::original(source["archive_attachment_id"].as_str().unwrap().into())
                 },
             )
             .await

@@ -209,11 +209,9 @@ impl Fixture {
                 &self.project,
                 &issuer(owner),
                 &Read {
-                    attachment_id: upload.object_series_id.to_string(),
-                    representation: Representation::Original,
-                    object_version: None,
                     offset: Some(offset),
                     length: Some(length),
+                    ..Read::original(upload.object_series_id.to_string())
                 },
             )
             .await

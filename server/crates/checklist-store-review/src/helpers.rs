@@ -191,6 +191,36 @@ pub async fn active_review_conflict(
     .into())
 }
 
+pub fn owner_approval_verdict(
+    question: &str,
+    payload: &Value,
+    sha: &Value,
+) -> Result<checklist_domain::review::Verdict, Fault> {
+    let answers = validation::array(payload, "answers", 100).map_err(Fault::code)?;
+    let mut matching = answers
+        .iter()
+        .filter(|answer| answer["question_id"] == question);
+    let selected = matching
+        .next()
+        .ok_or_else(|| Fault::code("ANSWER_INCOMPLETE"))?;
+    if matching.next().is_some() {
+        return Err(Fault::code("ANSWER_INCOMPLETE"));
+    }
+    let verdict = match selected["result"]
+        .as_str()
+        .or_else(|| selected["value"].as_str())
+    {
+        Some("approved") => checklist_domain::review::Verdict::Pass,
+        Some("changes_requested" | "declined") => checklist_domain::review::Verdict::Reject,
+        _ => return Err(Fault::code("ANSWER_INCOMPLETE")),
+    };
+    if payload["target_sha256"] != *sha {
+        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
+    }
+
+    Ok(verdict)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

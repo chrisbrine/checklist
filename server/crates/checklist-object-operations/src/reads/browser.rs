@@ -69,6 +69,7 @@ async fn exact_attachment(
     (version, sha256): (i64, &str),
 ) -> Result<(super::selection::Object, Representation), Error> {
     let mut read = Read {
+        expected_revision: None,
         attachment_id: attachment.id.clone(),
         representation,
         object_version: Some(version),

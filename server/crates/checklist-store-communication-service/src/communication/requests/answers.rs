@@ -1,6 +1,7 @@
 mod validation;
 use validation::AnswerInput;
 mod files;
+mod inspection;
 use super::forms::{answer_text, entry_array, validated_answers};
 use super::*;
 use files::validated_files;

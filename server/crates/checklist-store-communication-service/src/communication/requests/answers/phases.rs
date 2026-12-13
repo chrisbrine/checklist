@@ -64,9 +64,10 @@ pub(super) async fn save_response(
     let answers = &input.answers;
     let current_identity = &input.current_identity;
     let response = Uuid::new_v4().to_string();
+    let images = super::inspection::marks(context, verified_digest)?;
     let payload = json!({"source_session_id":"human","source_authorization_generation":"human","author_display":"You",
         "form_identity":current_identity,"answers":answers,"files":files,"explanation":explanation,
-        "action":action,"complete":complete,"target_sha256":verified_digest});
+        "action":action,"complete":complete,"target_sha256":verified_digest,"inspected_images":images});
     sqlx::query(
         "INSERT INTO checklist.request_responses(project_id,id,request_id,revision,form_revision,
                     origin,proof_id,created_at,payload)
