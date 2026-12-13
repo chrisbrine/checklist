@@ -201,7 +201,7 @@ impl Preparation {
         }
         let project = self.project.as_str();
         let method = self.method;
-        let args = &self.args;
+        let args = self.required_args()?;
         if CONNECTION_ACCESS.contains(&method) {
             return Ok(Prepared::Connection(
                 authority::prepare_connection(db, project, args).await?,

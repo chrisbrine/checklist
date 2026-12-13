@@ -35,6 +35,12 @@ impl Preparation {
         self
     }
 
+    /// The command arguments, once each one [`required_arguments`] names is given.
+    pub(super) fn required_args(&self) -> Result<&Value, ReadError> {
+        checklist_store_projects::require_arguments(&self.args, required_arguments(self.method))?;
+        Ok(&self.args)
+    }
+
     pub fn files(&self) -> Option<&VerifiedFiles> {
         self.files.files.first().and_then(Option::as_ref)
     }
@@ -70,4 +76,62 @@ impl Preparation {
         self.resolution_rule = Some((code, details));
         self
     }
+}
+
+/// The arguments each review, batch, Triage or handoff withdrawal command needs.
+/// `discover` checks them before the store loads the record that names the
+/// ticket or Triage, so a call without one is refused as input rather than by
+/// that lookup.
+const REQUIRED_ARGUMENTS: &[(&[&str], &[&str])] = &[
+    (
+        &["work_handoff"],
+        &["action", "offer_id", "expected_revision", "reason"],
+    ),
+    (
+        &["work_submit"],
+        &["attempt_id", "claim_token", "evidence_manifest"],
+    ),
+    (
+        &["review_record", "review_draft_save"],
+        &[
+            "attempt_id",
+            "claim_token",
+            "review_request_id",
+            "target_manifest_id",
+            "gate",
+            "verdict",
+        ],
+    ),
+    (
+        &["review_evidence_add"],
+        &["attempt_id", "claim_token", "title", "body"],
+    ),
+    (
+        &["finding_waive"],
+        &["finding_id", "expected_revision", "reason"],
+    ),
+    (
+        &["finding_severity_set"],
+        &["finding_id", "expected_revision", "reason", "severity"],
+    ),
+    (&["release_set_complete"], &["release_set"]),
+    (
+        &["review_request"],
+        &["task_id", "expected_revision", "target_manifest_id", "gate"],
+    ),
+    (&["batch_claim"], &["policy_revision"]),
+    (&["batch_discard"], &["expected_revision", "reason"]),
+    (&["batch_release"], &["members", "reason"]),
+    (&["batch_submit", "batch_review_record"], &["members"]),
+    (
+        &["triage_transition"],
+        &["expected_revision", "expected_member_revisions"],
+    ),
+];
+
+pub(super) fn required_arguments(method: &str) -> &'static [&'static str] {
+    REQUIRED_ARGUMENTS
+        .iter()
+        .find_map(|(methods, fields)| methods.contains(&method).then_some(*fields))
+        .unwrap_or_default()
 }

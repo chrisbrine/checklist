@@ -166,7 +166,7 @@ async fn dispatch_write(
         "message_mentions_prepare" => mentions::prepare(db, write, args).await,
         "message_send" => messages::send(db, write, args).await,
         "message_ack" => messages::ack(db, write, args).await,
-        "direction_waive" => messages::waive(db, write, args).await,
+        "direction_waive" => waive(db, write, args).await,
         "human_request_create"
         | "human_request_revise"
         | "human_request_cancel"
@@ -221,4 +221,10 @@ async fn rich_result(
         (result, _, _) => result,
     };
     Ok(result)
+}
+
+/// A waiver needs its revision and reason before the direction is loaded.
+async fn waive(db: &mut PgConnection, write: &mut Write<'_>, args: &Value) -> Result<Value, Fault> {
+    checklist_store_projects::require_arguments(args, &["expected_revision", "reason"])?;
+    messages::waive(db, write, args).await
 }

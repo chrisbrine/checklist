@@ -3,6 +3,7 @@
 
 pub mod archive;
 pub mod bytes;
+mod inputs;
 pub mod lifecycle;
 pub mod passes;
 mod preview_payloads;
@@ -43,19 +44,26 @@ fn digest(value: &impl Serialize) -> Result<String, Fault> {
     Ok(Digest::canonical(value).map_err(Error::from)?.to_string())
 }
 
+/// Refuse a missing `expected_revision` before the record is loaded, with the
+/// refusal `revision` gives after the load.
+fn revision_given(args: &Value) -> Result<(), Fault> {
+    if args.get("expected_revision").is_some() {
+        return Ok(());
+    }
+    Err(Fault::Rule(
+        "REVISION_REQUIRED",
+        json!({
+            "field": "expected_revision",
+            "next_step": "Read the current record and pass its revision as expected_revision."
+        }),
+    ))
+}
+
 fn revision(args: &Value, current: i64) -> Result<(), Fault> {
-    match args.get("expected_revision") {
-        None => Err(Fault::Rule(
-            "REVISION_REQUIRED",
-            json!({
-                "field": "expected_revision",
-                "next_step": "Read the current record and pass its revision as expected_revision."
-            }),
-        )),
-        Some(value) if value.as_i64() == Some(current) => Ok(()),
-        Some(value) if value.as_i64().is_some_and(|value| value > 0) => {
-            Err(Fault::code("REVISION_CONFLICT"))
-        }
+    revision_given(args)?;
+    match args["expected_revision"].as_i64() {
+        Some(value) if value == current => Ok(()),
+        Some(value) if value > 0 => Err(Fault::code("REVISION_CONFLICT")),
         _ => Err(Fault::code("INVALID_INPUT")),
     }
 }

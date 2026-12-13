@@ -9,7 +9,7 @@ use uuid::Uuid;
 pub mod inspection_snapshot;
 mod revision;
 pub mod workspace;
-pub use revision::{revision, revision_required};
+pub use revision::{guard_required, require_arguments, revision, revision_required};
 
 macro_rules! project_fields {
     () => {

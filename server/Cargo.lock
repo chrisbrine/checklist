@@ -958,6 +958,7 @@ dependencies = [
  "checklist-store-projects",
  "checklist-store-runtime",
  "futures-util",
+ "object_store",
  "serde",
  "serde_json",
  "sqlx",

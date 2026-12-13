@@ -3,6 +3,9 @@
 //! description; the handlers keep enforcing it (docs/server/api.md, "Top-level
 //! schema rules in the published catalog").
 
+mod contract;
+pub use contract::{ignored_revision, normalize_read, publish_input_contract};
+
 use crate::{
     authority::{FILE_SCOPE_LIMIT, PATH_BYTE_LIMIT},
     identity::identifier_valid,
@@ -32,6 +35,16 @@ fn file_scope_array() -> Value {
                 "access":{"type":"string","enum":["read","write"]}
             }}
     })
+}
+
+/// The first of `fields` that `args` omits. A handler checks its required
+/// arguments with this before it loads a record, so a call without one is
+/// refused as input rather than by an earlier lookup.
+pub fn missing_argument<'a>(args: &Value, fields: &[&'a str]) -> Option<&'a str> {
+    fields
+        .iter()
+        .copied()
+        .find(|field| args.get(field).is_none())
 }
 
 pub fn validate_arguments(schema: &Value, args: &Value) -> Result<(), Value> {

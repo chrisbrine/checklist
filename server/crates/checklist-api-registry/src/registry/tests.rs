@@ -9,6 +9,7 @@ use checklist_domain::identity::{Audience, Digest, Origin, encode_secret};
 use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::{Identity, InitialMode};
 use checklist_store_runtime::{Store, identity::IdentityService};
+use object_store::memory::InMemory;
 use serde_json::{Value, json};
 use sqlx::{
     PgPool,
@@ -53,6 +54,7 @@ fn raw(ext: &Extensions, data: &str) -> Response {
 
 struct Fixture {
     pool: PgPool,
+    registry: Registry,
     service: Arc<IdentityService>,
     identity: Identity,
     port: u16,
@@ -71,6 +73,10 @@ impl Fixture {
     }
 
     async fn start_with(public_mcp: bool) -> Option<Self> {
+        Self::start_with_objects(public_mcp, false).await
+    }
+
+    async fn start_with_objects(public_mcp: bool, objects: bool) -> Option<Self> {
         let Ok(dsn) = std::env::var("CHECKLIST_TEST_DATABASE_URL") else {
             eprintln!("registry test skipped: CHECKLIST_TEST_DATABASE_URL unset");
             return None;
@@ -105,11 +111,12 @@ impl Fixture {
             AdmissionKey::new(&[3; 32]),
         ));
         store.prepare_event_window().await.unwrap();
-        let (service, registry) = Self::registry(&pool, store);
-        let (port, server) = Self::serve(registry, public_mcp).await;
+        let (service, registry) = Self::registry(&pool, store, objects);
+        let (port, server) = Self::serve(registry.clone(), public_mcp).await;
         Self::seed_project(&pool).await;
         Some(Self {
             pool,
+            registry,
             service,
             identity,
             port,
@@ -117,7 +124,11 @@ impl Fixture {
         })
     }
 
-    fn registry(pool: &PgPool, store: Arc<Store>) -> (Arc<IdentityService>, Registry) {
+    fn registry(
+        pool: &PgPool,
+        store: Arc<Store>,
+        objects: bool,
+    ) -> (Arc<IdentityService>, Registry) {
         let origin = Origin::parse("https://checklist.test").unwrap();
         let (service, _) =
             IdentityService::new(store.clone(), origin.clone(), &VERIFIER, 1).unwrap();
@@ -133,7 +144,7 @@ impl Fixture {
                 cursor_key: [5; 32],
                 key_version: 1,
                 transfer_origin: None,
-                objects: None,
+                objects: objects.then(|| schema_contract::object_services(pool)),
             },
             wakes,
             |ext, value| raw(ext, &value.to_string()),
@@ -390,5 +401,6 @@ assembled_cases! {
     durable => assembled_mcp_keeps_durable_ids_when_json_and_sse_projections_fail,
     project_create => assembled_agent_project_create_needs_no_owner_proof,
     policy => assembled_policy_and_session_methods_dispatch_and_enforce_scope,
+    schema_contract => assembled_published_schema_forms_reach_their_handlers,
     session_roles => session_roles_require_current_caller_claims,
 }
