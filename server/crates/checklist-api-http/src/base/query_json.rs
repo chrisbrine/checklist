@@ -1,6 +1,6 @@
 use super::{
     ReserveOutput,
-    limits::{ORDINARY_FRAME_BYTES, TRANSIENT_BYTES, decoded_json_charge},
+    limits::{QUERY_JSON_CHARGE, TRANSIENT_BYTES, decoded_json_charge},
 };
 use crate::identity::StrictJson;
 use axum::{
@@ -47,7 +47,7 @@ impl<'a> QueryJson<'a> {
 
     pub fn decode(&mut self, bytes: &[u8]) -> Result<Value, ReadError> {
         let charge =
-            decoded_json_charge(bytes, ORDINARY_FRAME_BYTES).map_err(|_| Error::InvalidInput)?;
+            decoded_json_charge(bytes, QUERY_JSON_CHARGE).map_err(|_| Error::InvalidInput)?;
         let permit = self.reserve(charge)?;
         let StrictJson(value) = serde_json::from_slice(bytes).map_err(|_| Error::InvalidInput)?;
         self.permits.push(permit);
@@ -105,7 +105,7 @@ mod tests {
     #[test]
     fn query_arena_reserves_before_parse_and_releases_invalid_json() {
         let bytes = br#"{"field":}"#;
-        let charge = decoded_json_charge(bytes, ORDINARY_FRAME_BYTES).unwrap();
+        let charge = decoded_json_charge(bytes, QUERY_JSON_CHARGE).unwrap();
         let (ext, _) = arena(charge - 1);
         assert!(matches!(
             QueryJson::new(&ext).decode(bytes),
@@ -120,7 +120,7 @@ mod tests {
     fn query_arena_holds_every_field_until_the_query_drops() {
         let raw = br#"{"examples":{}}"#;
         let wire = encode_secret(raw);
-        let charge = decoded_json_charge(raw, ORDINARY_FRAME_BYTES).unwrap();
+        let charge = decoded_json_charge(raw, QUERY_JSON_CHARGE).unwrap();
         let capacity = 2 * charge + wire.len();
         let (ext, ledger) = arena(capacity);
         let mut decoder = QueryJson::new(&ext);
