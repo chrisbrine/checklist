@@ -22,19 +22,18 @@ struct TicketBulkClient: Sendable {
         try checkProject(plan)
         let action = try plan.action(preview: false)
         let content = try JSONEncoder().encode(plan)
-        let result: OwnerResult
-        do {
-            let receipt = try await action.submit(using: client, scope: client.currentScope(),
-                                                  feature: .init(scope: feature, content: content))
-            result = try await observe(receipt)
-        } catch ClientError.outcomeUnknown(let id) {
-            result = .pending(id)
+        let result = try await observe {
+            try await action.submit(using: client, scope: client.currentScope(), feature: .init(scope: feature, content: content))
         }
         return try await settle(result, plan: plan)
     }
 
-    /// Report a Triage membership change after the preview separately from other bulk conflicts.
-    private func observe(_ receipt: CommandReceipt) async throws -> OwnerResult {
+    /// Report a Triage membership change after the preview separately from other bulk conflicts,
+    /// both for a first send and for a recovered or retried apply.
+    private func observe(_ send: () async throws -> CommandReceipt) async throws -> OwnerResult {
+        let receipt: CommandReceipt
+        do { receipt = try await send() }
+        catch ClientError.outcomeUnknown(let id) { return .pending(id) }
         do {
             return try await OwnerResult.observe(receipt, feature: feature, using: client)
         } catch ClientError.refused(let status, "BULK_CONFLICT") {
@@ -55,7 +54,7 @@ struct TicketBulkClient: Sendable {
         guard let pending = try await pending() else { return nil }
         guard expected == nil || pending.id.opaqueID == expected.opaqueID else { throw ClientError.stale }
         let action = try pending.plan.action(preview: false)
-        let result = try await action.retry(pending.id, using: client, scope: client.currentScope(), feature: feature)
+        let result = try await observe { try await action.resubmit(pending.id, using: client, scope: client.currentScope()) }
         return try await settle(result, plan: pending.plan)
     }
 

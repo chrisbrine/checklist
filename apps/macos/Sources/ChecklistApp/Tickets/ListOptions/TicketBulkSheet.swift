@@ -23,6 +23,8 @@ struct TicketBulkSheet: View {
     @State private var busy = false
     @State private var pending = false
     @State private var outstanding: PendingTicketBulk?
+    /// The recovered selection to preview again after its apply hit a membership conflict.
+    @State private var reselection: TicketBulkPlan?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.section) {
@@ -36,7 +38,7 @@ struct TicketBulkSheet: View {
         .interactiveDismissDisabled(busy)
         .task(id: form.kind) { await loadOptions() }
         .task(id: showingRecovery) { if showingRecovery { await loadOutstanding() } }
-        .onChange(of: form) { _, _ in review = nil; conflict = nil }
+        .onChange(of: form) { _, _ in review = nil; conflict = nil; reselection = nil }
         .onChange(of: form.kind) { _, _ in
             form.group = ""; form.reason = ""
         }
@@ -76,14 +78,16 @@ struct TicketBulkSheet: View {
         } else if showingRecovery {
             if let outstanding { Text(outstanding.plan.change.summary).checklistFont(.bodyStrong) }
             Text("Check the original command. A retry uses the same ID and selection.")
+        } else if let reselection {
+            Text(reselection.change.summary).checklistFont(.bodyStrong)
         } else {
             Text("Undo checks current ticket revisions and keeps later edits, notes, and history.")
             Text("Undo does not restore cleaned files.").foregroundStyle(.secondary)
         }
     }
 
-    private var showingRecovery: Bool { pending || mode.isRecovery }
-    private var shownTargets: [TicketBulkTarget] { showingRecovery ? outstanding?.plan.targets ?? [] : mode.targets }
+    private var showingRecovery: Bool { (pending || mode.isRecovery) && reselection == nil }
+    private var shownTargets: [TicketBulkTarget] { reselection?.targets ?? (showingRecovery ? outstanding?.plan.targets ?? [] : mode.targets) }
 
     private var operationPicker: some View {
         Picker("Change", selection: $form.kind) {
@@ -229,7 +233,8 @@ struct TicketBulkSheet: View {
     }
 
     private var canPreview: Bool {
-        switch mode {
+        if reselection != nil { return true }
+        return switch mode {
         case .edit: currentChange != nil
         case .undo: true
         case .recover: false
@@ -244,7 +249,7 @@ struct TicketBulkSheet: View {
     }
 
     private func applyLabel(_ preview: TicketBulkPreview) -> String {
-        let action = mode.isEdit ? form.confirmationVerb : "Undo for"
+        let action = mode.isEdit ? form.confirmationVerb : reselection?.change.confirmationVerb ?? "Undo for"
         let noun = preview.blocked.isEmpty ? "tickets" : "eligible tickets"
         return "\(action) \(preview.eligible) \(noun)"
     }
@@ -269,6 +274,7 @@ extension TicketBulkSheet {
     }
 
     private func prepare() async throws -> TicketBulkPlan {
+        if let reselection { return reselection }
         switch mode {
         case .edit(let targets):
             guard let change = currentChange else { throw ClientError.invalidRequest }
@@ -289,18 +295,8 @@ extension TicketBulkSheet {
             self.review = nil
             pending = (try? await transport.hasPending()) ?? false
             if let changed = error as? TicketBulkMembershipConflict { conflict = changed }
-            else { failure = mutationMessage(error) }
+            else { failure = bulkFailureMessage(error) }
         }
-    }
-
-    private func mutationMessage(_ error: Error) -> String {
-        if case ClientError.refused(_, "BULK_CONFLICT") = error {
-            return "The tickets changed after preview. Preview again to see which changes are still eligible."
-        }
-        if case ClientError.refused(_, "UNDO_UNAVAILABLE") = error {
-            return "The original command receipt is no longer available for Undo."
-        }
-        return WatchIssue(error).title
     }
 
     private func performRecovery() async {
@@ -310,7 +306,12 @@ extension TicketBulkSheet {
         do {
             if let receipt = try await transport.recover(expected: outstanding.id) { finish(receipt) }
             else { failure = "There is no outstanding bulk change in this project."; pending = false }
-        } catch { failure = mutationMessage(error) }
+        } catch let changed as TicketBulkMembershipConflict {
+            // Nothing changed: offer a fresh preview of the recovered selection.
+            pending = (try? await transport.hasPending()) ?? false
+            reselection = mode.isEdit ? nil : try? outstanding.plan.reselected()
+            (self.outstanding, conflict) = (nil, changed)
+        } catch { failure = bulkFailureMessage(error) }
     }
 
     private func loadOutstanding() async {
@@ -319,7 +320,7 @@ extension TicketBulkSheet {
             guard !Task.isCancelled, showingRecovery else { return }
             outstanding = saved
             if saved == nil { failure = "There is no outstanding bulk change in this project." }
-        } catch { if !Task.isCancelled { failure = mutationMessage(error) } }
+        } catch { if !Task.isCancelled { failure = bulkFailureMessage(error) } }
     }
 
     private func finish(_ receipt: TicketBulkReceipt) {
@@ -357,9 +358,4 @@ extension TicketBulkSheet {
             next = page.next
         }
     }
-}
-
-private struct TicketBulkConfirmation {
-    let plan: TicketBulkPlan
-    let preview: TicketBulkPreview
 }
