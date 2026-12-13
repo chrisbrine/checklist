@@ -80,9 +80,7 @@ async fn recovery_lists_a_verified_resumption_with_notice_bodies() {
 async fn binding_only_reenrollment_reports_the_recovery_required_orchestration() {
     let mut case = Case::new("codex_desktop").await;
     seed_triage(&case).await;
-    sqlx::query("UPDATE checklist.triage_orchestrations SET details=jsonb_build_object('binding_generation',authorization_generation) WHERE project_id=$1")
-        .bind(PROJECT).execute(&case.db.pool).await.unwrap();
-    case.starter = case.db.agent(&case.key, &case.machine, &case.binding).await;
+    reenroll(&mut case).await;
     let (url, server) = serve(&case).await;
     let info = service_info(&url, &case, json!({"project_id":PROJECT})).await;
     let caller = &info["caller"]["orchestrated_triage"];
@@ -194,6 +192,92 @@ async fn codex_preparation_gives_a_caller_with_another_triage_its_own_guidance()
         recipient.starts_with("ID-1 is in Triage P-T1 \"Later\", a plan"),
         "{recipient}"
     );
+}
+
+#[tokio::test]
+async fn codex_preparation_tells_a_reenrolled_orchestrator_to_resume_not_start() {
+    let mut case = Case::new("codex_desktop").await;
+    seed_triage(&case).await;
+    sqlx::query("DELETE FROM checklist.triage_memberships WHERE project_id=$1")
+        .bind(PROJECT)
+        .execute(&case.db.pool)
+        .await
+        .unwrap();
+    reenroll(&mut case).await;
+    let reply = start(&case).await;
+    let membership = &reply["triage_membership"];
+    let text = format!("ID-1 is in no Triage. {RECOVERY}");
+    assert_eq!(membership["text"], text, "{reply}");
+    assert!(!text.contains("action=start"), "{text}");
+    assert_eq!(
+        membership["caller_triage"]["orchestration_connection"],
+        "recovery_required"
+    );
+    assert_resume_command(membership);
+    assert!(membership.get("start_command").is_none(), "{membership}");
+    let add = &membership["add_command"]["arguments"];
+    assert_eq!(add["group_id"], "handoff-triage");
+    assert_eq!(add["expected_revision"], "<revision from resume_command>");
+    assert_eq!(membership["notice"], text.as_str());
+    assert_eq!(reply["_checklist"]["notices"], json!([text]));
+}
+
+#[tokio::test]
+async fn codex_preparation_names_resume_for_a_member_of_the_recovering_triage() {
+    let mut case = Case::new("codex_desktop").await;
+    seed_triage(&case).await;
+    reenroll(&mut case).await;
+    let reply = start(&case).await;
+    let membership = &reply["triage_membership"];
+    let text = format!("ID-1 is in your Triage H-T1 \"Review batch\". {RECOVERY}");
+    assert_eq!(membership["text"], text, "{reply}");
+    assert_resume_command(membership);
+    assert!(membership.get("add_command").is_none(), "{membership}");
+    assert!(membership.get("start_command").is_none(), "{membership}");
+}
+
+#[tokio::test]
+async fn codex_preparation_keeps_the_current_orchestrator_text() {
+    let case = Case::new("codex_desktop").await;
+    seed_triage(&case).await;
+    let reply = start(&case).await;
+    let membership = &reply["triage_membership"];
+    assert_eq!(
+        membership["text"], "ID-1 is in your Triage H-T1 \"Review batch\".",
+        "{reply}"
+    );
+    assert_eq!(
+        membership["caller_triage"]["orchestration_connection"],
+        "current"
+    );
+    for field in ["resume_command", "start_command", "add_command", "notice"] {
+        assert!(membership.get(field).is_none(), "{field}: {membership}");
+    }
+    assert!(reply.get("_checklist").is_none());
+}
+
+const RECOVERY: &str = "Your Triage H-T1 \"Review batch\" needs recovery after re-enrollment: call \
+    triage_orchestrate action=resume with resume_command before you dispatch. Do not start a second Triage.";
+
+/// A new process of the same conversation: its orchestration keeps the earlier binding.
+async fn reenroll(case: &mut Case) {
+    sqlx::query("UPDATE checklist.triage_orchestrations SET details=jsonb_build_object('binding_generation',authorization_generation) WHERE project_id=$1")
+        .bind(PROJECT).execute(&case.db.pool).await.unwrap();
+    case.starter = case.db.agent(&case.key, &case.machine, &case.binding).await;
+}
+
+fn assert_resume_command(membership: &Value) {
+    let resume = &membership["resume_command"];
+    assert_eq!(resume["method"], "triage_orchestrate", "{membership}");
+    let arguments = &resume["arguments"];
+    assert_eq!(
+        (&arguments["action"], &arguments["triage_id"]),
+        (&json!("resume"), &json!("handoff-triage"))
+    );
+    assert_eq!(arguments["project_id"], PROJECT);
+    let current = &membership["caller_triage"]["expected_revision"];
+    assert!(current.is_i64() && &arguments["expected_revision"] == current);
+    assert!(arguments["reason"].is_string() && arguments.get("command_id").is_none());
 }
 
 async fn start(case: &Case) -> Value {
