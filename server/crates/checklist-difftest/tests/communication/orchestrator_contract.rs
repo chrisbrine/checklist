@@ -83,8 +83,27 @@ async fn assert_confirmation(c: &Case, args: &Value) {
         designation["owner_confirmation"]["answer_text"],
         "This session can use all projects"
     );
+    assert_orchestrator_sample("current", &current);
+}
+
+const ORCHESTRATOR_CONTRACT: &str =
+    include_str!("../../../../../contracts/checklist-orchestrator.schema.json");
+
+/// Validate a real reply against one section of the orchestrator contract, then
+/// print it for scripts/validate-wire-contracts.py.
+pub(super) fn assert_orchestrator_sample(section: &str, data: &Value) {
+    let contract: Value = serde_json::from_str(ORCHESTRATOR_CONTRACT).unwrap();
+    let mut schema = contract["properties"][section].clone();
+    schema["$defs"] = contract["$defs"].clone();
+    let validator = jsonschema::draft202012::options()
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap();
+    if let Err(error) = validator.validate(data) {
+        panic!("checklist-orchestrator {section} reply breaks its contract: {error}: {data}");
+    }
     println!(
         "CHECKLIST_SCHEMA_SAMPLE {}",
-        json!({"contract":"checklist-orchestrator","section":"current","data":current})
+        json!({"contract":"checklist-orchestrator","section":section,"data":data})
     );
 }

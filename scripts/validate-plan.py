@@ -14,6 +14,7 @@ from urllib.parse import unquote
 from jsonschema import Draft202012Validator, FormatChecker
 import yaml
 
+from plan_receipts import receipt_errors
 from public_source_privacy import private_identifiers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -209,17 +210,7 @@ def check() -> dict:
             errors.append(f'checklist-orchestrator: applied reply and owner confirmation must keep the original {field}')
     if designation['session_id'] != orchestrator['applied']['session_id']:
         errors.append('checklist-orchestrator: Settings must show the designated session from the reply')
-    for name in ('work-authority-operation', 'batch-review-operation'):
-        operation = examples[name]
-        if operation['operation_id'] != operation['data']['id']:
-            errors.append(f'{name}: acceptance must preserve the operation ID')
-        for field in ('result', 'claim_token'):
-            invalid = copy.deepcopy(operation)
-            invalid['data'][field] = 'premature result'
-            reject(name, invalid, 'accepted operation with ' + field)
-    invalid_revision = copy.deepcopy(examples['batch-review-operation'])
-    invalid_revision['data']['revision'] = 0
-    reject('batch-review-operation', invalid_revision, 'zero operation revision')
+    errors += receipt_errors(examples, reject)
 
     holds = examples['service-hold-status']
     boundary = copy.deepcopy(holds)

@@ -69,13 +69,10 @@ async fn exact_attachment(
     (version, sha256): (i64, &str),
 ) -> Result<(super::selection::Object, Representation), Error> {
     let mut read = Read {
-        expected_revision: None,
         attachment_id: attachment.id.clone(),
         representation,
         object_version: Some(version),
-        offset: None,
-        length: None,
-        stream_whole: false,
+        ..Read::default()
     };
     let (mut object, mut actual) = initial_selection(db, attachment, &read).await?;
     if actual == Representation::Preview && object.digest != sha256 {

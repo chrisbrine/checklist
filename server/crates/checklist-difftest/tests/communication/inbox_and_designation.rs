@@ -1,7 +1,7 @@
 use super::*;
 #[path = "orchestrator_contract.rs"]
 mod orchestrator_contract;
-use orchestrator_contract::assert_answer_designation_and_revocation;
+use orchestrator_contract::{assert_answer_designation_and_revocation, assert_orchestrator_sample};
 
 pub(crate) async fn received() {
     let c = Case::new().await;
@@ -82,10 +82,7 @@ pub(crate) async fn designation() -> Value {
         .await
         .unwrap();
     assert!(updated["designation"]["label"].is_string());
-    println!(
-        "CHECKLIST_SCHEMA_SAMPLE {}",
-        json!({"contract":"checklist-orchestrator","section":"updated","data":updated})
-    );
+    assert_orchestrator_sample("updated", &updated);
     let subject = c
         .fixture
         .service

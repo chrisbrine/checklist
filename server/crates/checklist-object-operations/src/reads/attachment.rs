@@ -59,6 +59,7 @@ pub(super) async fn attachment(
     Ok(item)
 }
 
+#[cfg(feature = "difftest-fixture")]
 impl super::Read {
     pub fn original(attachment_id: String) -> Self {
         Self {
