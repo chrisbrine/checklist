@@ -84,6 +84,9 @@ async fn apply(
     command_id: &str,
 ) -> Result<TransactionWork<Terminal>, Error> {
     let mut event = None;
+    if let Err(fault) = crate::required::authoring(method, args) {
+        return key_fault_work(fault);
+    }
     let resolved = match checklist_store_projects::keys::resolve_args(db, project, args).await {
         Ok(resolved) => resolved,
         Err(fault) => return key_fault_work(fault),

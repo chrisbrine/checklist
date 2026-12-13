@@ -42,17 +42,6 @@ pub fn publish_input_contract(name: &str, read_only: bool, definition: &mut Valu
             property["deprecated"] = json!(true);
         }
     }
-    if name == "session_inbox" {
-        for field in ["attempt_id", "cursor", "limit"] {
-            properties.remove(field);
-        }
-    }
-    if name == "task_bulk_edit" {
-        let variants = schema["properties"]["changes"]["oneOf"]
-            .as_array_mut()
-            .unwrap();
-        variants.retain(|variant| variant["properties"]["kind"]["const"] != "triage");
-    }
     let required = schema["required"].as_array_mut().unwrap();
     for field in required_fields(name) {
         if !required.iter().any(|existing| existing == *field) {
@@ -81,7 +70,9 @@ fn input_rule(name: &str) -> Option<&'static str> {
         "human_request_create" => {
             "Give at least one question or file request. Omit title to use Needs your input."
         }
-        "storage_missing_settle" => "authority_record_id is accepted only for family source_capture.",
+        "storage_missing_settle" => {
+            "authority_record_id is accepted only for family source_capture."
+        }
         "task_get" => "Give task_id or key.",
         "task_link" => {
             "Give task_id and its revision. Add requires relation and target_task_id. Remove requires relation_id or the relation and target_task_id pair."

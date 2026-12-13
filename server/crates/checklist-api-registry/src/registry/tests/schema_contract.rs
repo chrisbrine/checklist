@@ -5,6 +5,9 @@ use serde_json::Map;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod catalog_probe;
+mod exceptions;
+mod live;
+mod mutations;
 mod operations;
 mod samples;
 
@@ -20,6 +23,8 @@ pub(super) async fn run() {
         return;
     };
     let worker = fixture.agent(WORKER, "worker", &["full"]).await;
+    // A second enrolled worker is the target of a handoff or delegation.
+    fixture.agent(REVIEWER, "worker", &["full"]).await;
     let catalog = catalog(&fixture, &worker).await;
     assert_eq!(
         catalog.keys().map(String::as_str).collect::<BTreeSet<_>>(),
@@ -38,6 +43,7 @@ pub(super) async fn run() {
     policy_epic_cleanup(&mcp).await;
     imports(&mcp).await;
     catalog_probe::probe(&mcp).await;
+    mutations::check(&mcp).await;
 }
 
 struct Mcp<'a> {
@@ -123,12 +129,17 @@ async fn seed(mcp: &Mcp<'_>) {
         .unwrap();
     sqlx::query(
         "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
-        VALUES($1,'schema-ready',1,'Ready','queued',0)",
+        VALUES($1,'schema-ready',1,'Ready','queued',0),($1,'schema-active',1,'Active','active',1)",
     )
     .bind(PROJECT)
     .execute(db)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO checklist.tags(project_id,id,revision,name,sort_order) VALUES($1,'schema-tag',1,'Fixture',0)")
+        .bind(PROJECT)
+        .execute(db)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO checklist.epics(project_id,id,key,revision,name)
         VALUES($1,$2,'CORE-E0',1,'Schema fixture epic')",
