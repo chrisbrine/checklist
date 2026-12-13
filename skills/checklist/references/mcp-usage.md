@@ -49,4 +49,4 @@ Each `EVIDENCE_STALE` error returns `reason`, `expected`, `actual`, and `next_st
 
 - `attachment_read`: lease-bound `chunk_sha256` for fast ranges and streaming for large whole files.
 - Providers on Nalgrove: Claude, Codex, and Gemini (Antigravity, `t3code-gemini`) with verified conversation proof and cross-turn session reuse.
-- Deploy `origin/main` via `/shared/bin/checklist-deploy <commit> --wait`; macOS app via `apps/macos/scripts/deploy_mac.sh <commit>`.
+- Deploy only per [deploy](deploy.md): it closes Checklist web until reopened. macOS app: `apps/macos/scripts/deploy_mac.sh <commit>`.
