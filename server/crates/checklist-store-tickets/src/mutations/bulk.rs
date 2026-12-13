@@ -23,17 +23,8 @@ pub(super) async fn apply(
     effects: &mut Effects<'_>,
 ) -> CommandResult {
     let actor = effects.actor;
-    let tasks = args["tasks"]
-        .as_array()
-        .filter(|rows| (1..=200).contains(&rows.len()))
-        .ok_or(Error::InvalidInput)?;
-    phases::validate_selection(tasks)?;
-    let preview = args
-        .get("preview")
-        .map(|v| v.as_bool().ok_or(Error::InvalidInput))
-        .transpose()?
-        .unwrap_or(true);
     let undo = method == "task_bulk_undo";
+    let (tasks, preview) = selection(args, undo)?;
     let original = if undo {
         Some(original(db, p, args, actor).await?)
     } else {
@@ -59,6 +50,25 @@ pub(super) async fn apply(
         "files_notice":"Unarchiving does not restore cleaned files."});
     triage::record_auto_archives(&mut receipt, &effects.events[event_start..]);
     Ok(receipt)
+}
+
+/// Read the selected rows and the preview flag, and check the row shape for this kind.
+fn selection(args: &Value, undo: bool) -> Result<(&[Value], bool), Fault> {
+    let tasks = args["tasks"]
+        .as_array()
+        .filter(|rows| (1..=200).contains(&rows.len()))
+        .ok_or(Error::InvalidInput)?;
+    let preview = args
+        .get("preview")
+        .map(|v| v.as_bool().ok_or(Error::InvalidInput))
+        .transpose()?
+        .unwrap_or(true);
+    let membership = !undo && args["changes"]["kind"] == "triage";
+    phases::validate_selection(tasks, membership)?;
+    if membership && !preview {
+        triage::require_snapshots(tasks)?;
+    }
+    Ok((tasks, preview))
 }
 
 async fn original(
@@ -125,6 +135,11 @@ fn undo_field(kind: &str, change: &Value) -> Result<&'static str, Fault> {
 }
 
 fn row_failure_reason(code: &str, kind: &str, undo: bool) -> &'static str {
+    if kind == "triage"
+        && let Some(reason) = triage::failure_reason(code, undo)
+    {
+        return reason;
+    }
     match (code, kind, undo) {
         ("REVISION_CONFLICT", _, _) => {
             "This record changed. Review the current version before saving."
@@ -137,20 +152,8 @@ fn row_failure_reason(code: &str, kind: &str, undo: bool) -> &'static str {
         ("UNDO_CONFLICT", _, true) => {
             "The changed field was edited again. Undo preserves that newer value."
         }
-        ("UNDO_TRIAGE_ARCHIVED", "triage", true) => {
-            "Undo cannot restore membership because the receipt does not authorize adding to the archived prior Triage."
-        }
         ("CLAIM_CONFLICT", _, true) => "This ticket has active work or review. Undo cannot apply.",
         ("CLAIM_CONFLICT", _, false) => "This ticket has active work or review. Release it first.",
-        ("TRIAGE_ORCHESTRATED", "triage", _) => {
-            "Only the Triage orchestrator or the owner can add members here."
-        }
-        ("TRIAGE_MEMBERSHIP_CONFLICT", "triage", _) => {
-            "Only an orchestrator of one of the two Triages or the owner can move this ticket."
-        }
-        ("INVALID_TRANSITION", "triage", _) => {
-            "An archived Triage or a closed or trashed ticket cannot accept this membership."
-        }
         _ => "The ticket could not be changed.",
     }
 }

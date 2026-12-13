@@ -27,6 +27,12 @@
           "expected_revision": {
             "type": "integer",
             "minimum": 1
+          },
+          "expected_membership": {
+            "description": "Only for changes.kind=triage: the row's current_membership from the preview. Required when preview=false. A changed membership makes the row MEMBERSHIP_CONFLICT inside BULK_CONFLICT.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
           }
         },
         "required": [
@@ -222,7 +228,7 @@
             "triage_id",
             "action"
           ],
-          "description": "Add or remove membership under group_membership guards. Add can move a ticket from another Triage. Only ticket revisions are required.",
+          "description": "Add or remove membership under group_membership guards. Add can move a ticket from another Triage. Apply requires each row's expected_membership from the preview.",
           "additionalProperties": false
         },
         {
@@ -255,5 +261,75 @@
     "tasks",
     "changes"
   ],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "changes": {
+            "properties": {
+              "kind": {
+                "const": "triage"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "preview": {
+            "const": false
+          }
+        },
+        "required": [
+          "changes",
+          "preview"
+        ]
+      },
+      "then": {
+        "properties": {
+          "tasks": {
+            "items": {
+              "required": [
+                "task_id",
+                "expected_revision",
+                "expected_membership"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "changes": {
+            "properties": {
+              "kind": {
+                "const": "triage"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "required": [
+          "changes"
+        ]
+      },
+      "else": {
+        "properties": {
+          "tasks": {
+            "items": {
+              "not": {
+                "required": [
+                  "expected_membership"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

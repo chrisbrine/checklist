@@ -441,8 +441,7 @@ async fn verify_race_and_cancel(
     let after_race = server.list(plan).await;
     let no_partial_race = after_race["task_ids"] == json!([id(y)])
         && server.list(destination).await["task_ids"] == json!([id(x)])
-        && server.task_now(x).await["revision"].as_i64()
-            == current_x["revision"].as_i64().map(|rev| rev + 1)
+        && server.task_now(x).await["revision"] == current_x["revision"]
         && server.task_now(y).await["revision"] == current_y["revision"];
     let canceled = data(
         server

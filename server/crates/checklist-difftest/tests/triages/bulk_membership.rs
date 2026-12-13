@@ -29,6 +29,22 @@ fn edit(triage: &Value, action: &str, tickets: &[&Value], preview: bool) -> Valu
         "tasks":selections(tickets),"preview":preview})
 }
 
+fn with_snapshots(args: &mut Value, preview: &Value) {
+    let rows = preview["rows"].as_array().unwrap();
+    for (task, row) in args["tasks"].as_array_mut().unwrap().iter_mut().zip(rows) {
+        assert_eq!(task["task_id"], row["task_id"]);
+        task["expected_membership"] = row["current_membership"].clone();
+    }
+}
+
+async fn apply_previewed(server: &Server, mut args: Value, agent: &Credentials) -> Value {
+    args["preview"] = json!(true);
+    let preview = data(server.bulk("task_bulk_edit", args.clone(), agent).await);
+    with_snapshots(&mut args, &preview);
+    args["preview"] = json!(false);
+    data(server.bulk("task_bulk_edit", args, agent).await)
+}
+
 fn undo(receipt: &Value, tickets: &[&Value], preview: bool) -> Value {
     json!({"original_command_id":receipt["command_id"],"tasks":selections(tickets),"preview":preview})
 }
@@ -57,6 +73,7 @@ async fn bulk_triage_add_remove_and_undo_removal() {
     check_members(&server, &plan, &[]).await;
     assert_eq!(server.list(&plan).await["revision"], plan["revision"]);
 
+    with_snapshots(&mut add, &preview);
     add["preview"] = json!(false);
     let added = data(server.bulk("task_bulk_edit", add, &worker).await);
     assert_eq!(added["affected_count"], 2);
@@ -80,6 +97,7 @@ async fn check_bulk_removal(
     let preview = data(server.bulk("task_bulk_edit", remove.clone(), worker).await);
     assert_eq!(preview["affected_count"], 2);
     check_members(server, plan, &tickets).await;
+    with_snapshots(&mut remove, &preview);
     remove["preview"] = json!(false);
     let removed = data(server.bulk("task_bulk_edit", remove, worker).await);
     let archived = server.list(plan).await;
@@ -144,6 +162,7 @@ async fn bulk_triage_reports_membership_guards_and_is_atomic() {
             .unwrap()
             .contains("orchestrator")
     );
+    with_snapshots(&mut args, &preview);
     args["preview"] = json!(false);
     let refused = server.bulk("task_bulk_edit", args, &other).await;
     assert_eq!(refused["error"]["code"], "BULK_CONFLICT");
@@ -169,8 +188,8 @@ async fn bulk_triage_undo_restores_each_prior_membership() {
     data(server.change(&target, &already, "add", None).await);
     let moved = server.task_now(&moved).await;
     let already = server.task_now(&already).await;
-    let args = edit(&target["id"], "add", &[&moved, &free, &already], false);
-    let applied = data(server.bulk("task_bulk_edit", args, &worker).await);
+    let args = edit(&target["id"], "add", &[&moved, &free, &already], true);
+    let applied = apply_previewed(&server, args, &worker).await;
     assert_eq!(server.list(&source).await["archived"], true);
     check_members(&server, &target, &[&moved, &free, &already]).await;
 
@@ -201,8 +220,8 @@ async fn bulk_triage_undo_preserves_later_membership_and_plan_edits() {
     let target = server.plan("Bulk Triage").await;
     data(server.change(&source, &moved, "add", None).await);
     let moved = server.task_now(&moved).await;
-    let args = edit(&target["id"], "add", &[&moved, &member], false);
-    let applied = data(server.bulk("task_bulk_edit", args, &worker).await);
+    let args = edit(&target["id"], "add", &[&moved, &member], true);
+    let applied = apply_previewed(&server, args, &worker).await;
     let moved = server.task_now(&moved).await;
     let member = server.task_now(&member).await;
     data(server.change(&target, &member, "update", None).await);
@@ -245,8 +264,8 @@ async fn bulk_triage_undo_restores_membership_in_an_already_archived_plan() {
         .await;
 
     let task = server.task_now(&task).await;
-    let args = edit(&target["id"], "add", &[&task], false);
-    let applied = data(server.bulk("task_bulk_edit", args, &worker).await);
+    let args = edit(&target["id"], "add", &[&task], true);
+    let applied = apply_previewed(&server, args, &worker).await;
     check_members(&server, &source, &[]).await;
     let task = server.task_now(&task).await;
     let args = undo(&applied, &[&task], false);
@@ -276,14 +295,80 @@ async fn bulk_triage_rejects_a_membership_move_after_preview() {
     let preview = data(server.bulk("task_bulk_edit", args.clone(), &worker).await);
     assert_eq!(preview["affected_count"], 2);
     data(server.change(&plan, &moved, "add", Some(&other)).await);
+    assert_eq!(server.task_now(&moved).await["revision"], moved["revision"]);
 
+    with_snapshots(&mut args, &preview);
     args["preview"] = json!(false);
-    let refused = server.bulk("task_bulk_edit", args, &worker).await;
+    let refused = server.bulk("task_bulk_edit", args.clone(), &worker).await;
     assert_eq!(code(&refused), "BULK_CONFLICT", "{refused}");
     let rows = &refused["error"]["details"]["rows"];
     assert_eq!(rows[0]["eligible"], true);
-    assert_eq!(rows[1]["code"], "REVISION_CONFLICT");
+    assert_eq!(rows[1]["code"], "MEMBERSHIP_CONFLICT");
+    assert_ne!(
+        rows[1]["current_membership"],
+        preview["rows"][1]["current_membership"]
+    );
     check_members(&server, &plan, &[&moved]).await;
     check_members(&server, &target, &[]).await;
     assert_eq!(server.task_now(&free).await["revision"], free["revision"]);
+
+    args["preview"] = json!(true);
+    let fresh = data(server.bulk("task_bulk_edit", args.clone(), &worker).await);
+    assert_eq!(fresh["rows"][1]["code"], "MEMBERSHIP_CONFLICT");
+    let applied = apply_previewed(&server, args, &worker).await;
+    assert_eq!(applied["affected_count"], 2);
+    check_members(&server, &target, &[&free, &moved]).await;
+    assert_eq!(server.list(&plan).await["archived"], true);
+}
+
+#[tokio::test]
+async fn bulk_triage_apply_requires_the_preview_snapshot() {
+    let server = Server::start().await;
+    let (key, machine, binding) = server.machine().await;
+    let worker = server
+        .enroll(&key, &machine, &binding, "bulk-snapshot")
+        .await;
+    let epic = server.epic("Primary Epic").await;
+    let task = server.task("Needs a snapshot", &epic).await;
+    let target = server.plan("Snapshot destination").await;
+    let refused = server
+        .bulk(
+            "task_bulk_edit",
+            edit(&target["id"], "add", &[&task], false),
+            &worker,
+        )
+        .await;
+    assert_eq!(code(&refused), "REVISION_REQUIRED", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["field"],
+        "tasks[].expected_membership"
+    );
+    check_members(&server, &target, &[]).await;
+
+    let mut tags = json!({"changes":{"kind":"archive","action":"archive"},
+        "tasks":selections(&[&task]),"preview":true});
+    tags["tasks"][0]["expected_membership"] = json!("snapshot");
+    let invalid = server.bulk("task_bulk_edit", tags, &worker).await;
+    assert_eq!(code(&invalid), "INVALID_INPUT", "{invalid}");
+    assert_eq!(server.task_now(&task).await["revision"], task["revision"]);
+}
+
+#[tokio::test]
+async fn group_membership_leaves_the_ticket_revision_unchanged() {
+    let server = Server::start().await;
+    let epic = server.epic("Primary Epic").await;
+    let task = server.task("Orchestration only", &epic).await;
+    let first = server.plan("First plan").await;
+    let second = server.plan("Second plan").await;
+    let revision = &task["revision"];
+    let first = data(server.change(&first, &task, "add", None).await);
+    assert_eq!(&server.task_now(&task).await["revision"], revision);
+    data(server.change(&first, &task, "update", None).await);
+    assert_eq!(&server.task_now(&task).await["revision"], revision);
+    let second = data(server.change(&second, &task, "add", None).await);
+    assert_eq!(&server.task_now(&task).await["revision"], revision);
+    check_members(&server, &second, &[&task]).await;
+    data(server.change(&second, &task, "remove", None).await);
+    assert_eq!(&server.task_now(&task).await["revision"], revision);
+    check_members(&server, &second, &[]).await;
 }

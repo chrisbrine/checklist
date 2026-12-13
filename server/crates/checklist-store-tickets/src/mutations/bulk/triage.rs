@@ -13,6 +13,63 @@ pub(super) fn validate(change: &Value) -> Result<(), Fault> {
     Ok(())
 }
 
+/// Refuse a Triage apply whose rows do not carry the preview's membership snapshot.
+pub(super) fn require_snapshots(tasks: &[Value]) -> Result<(), Fault> {
+    if tasks
+        .iter()
+        .any(|task| task.get("expected_membership").is_none())
+    {
+        return Err(Fault::Rule(
+            "REVISION_REQUIRED",
+            json!({
+                "field": "tasks[].expected_membership",
+                "next_step": "Preview first and pass each row's current_membership as expected_membership."
+            }),
+        ));
+    }
+    Ok(())
+}
+
+/// Report the row's current membership snapshot and compare it with the caller's preview.
+pub(super) async fn check_snapshot(
+    db: &mut PgConnection,
+    (p, task): (&str, &str),
+    input: &Value,
+    row: &mut Value,
+) -> Result<(), Fault> {
+    let snapshot = memberships(db, p, task).await?;
+    let current = Digest::canonical(&snapshot)
+        .map_err(Error::from)?
+        .to_string();
+    row["current_membership"] = json!(&current);
+    match input["expected_membership"].as_str() {
+        Some(expected) if expected != current => Err(Fault::code("MEMBERSHIP_CONFLICT")),
+        _ => Ok(()),
+    }
+}
+
+/// Explain a Triage-specific row refusal; other codes use the shared reasons.
+pub(super) fn failure_reason(code: &str, undo: bool) -> Option<&'static str> {
+    Some(match (code, undo) {
+        ("MEMBERSHIP_CONFLICT", false) => {
+            "This ticket's Triage membership changed after the preview. Preview again."
+        }
+        ("UNDO_TRIAGE_ARCHIVED", true) => {
+            "Undo cannot restore membership because the receipt does not authorize adding to the archived prior Triage."
+        }
+        ("TRIAGE_ORCHESTRATED", _) => {
+            "Only the Triage orchestrator or the owner can add members here."
+        }
+        ("TRIAGE_MEMBERSHIP_CONFLICT", _) => {
+            "Only an orchestrator of one of the two Triages or the owner can move this ticket."
+        }
+        ("INVALID_TRANSITION", _) => {
+            "An archived Triage or a closed or trashed ticket cannot accept this membership."
+        }
+        _ => return None,
+    })
+}
+
 pub(super) async fn apply(
     db: &mut PgConnection,
     p: &str,

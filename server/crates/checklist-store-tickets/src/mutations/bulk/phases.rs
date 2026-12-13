@@ -21,11 +21,21 @@ pub(super) async fn run(
     Ok((rows, count))
 }
 
-pub(super) fn validate_selection(tasks: &[Value]) -> Result<(), Fault> {
+/// Check the row shape. Only a Triage edit accepts the preview's membership snapshot.
+pub(super) fn validate_selection(tasks: &[Value], membership: bool) -> Result<(), Fault> {
     let mut selected = HashSet::new();
     for task in tasks {
         let id = id(&task["task_id"])?;
-        if task.as_object().map_or(0, |v| v.len()) != 2
+        let snapshot = match task.get("expected_membership") {
+            None => 0,
+            Some(value)
+                if membership && value.as_str().is_some_and(|s| (1..=128).contains(&s.len())) =>
+            {
+                1
+            }
+            Some(_) => return Err(Fault::code("INVALID_INPUT")),
+        };
+        if task.as_object().map_or(0, |v| v.len()) != 2 + snapshot
             || task["expected_revision"]
                 .as_i64()
                 .is_none_or(|rev| rev <= 0)
@@ -92,6 +102,9 @@ async fn preview_resolved(
     let before = crate::raw(db, p, task).await?;
     row["key"] = before["key"].clone();
     row["current_revision"] = before["revision"].clone();
+    if mutation.original.is_none() && mutation.change["kind"] == "triage" {
+        triage::check_snapshot(db, (p, task), input, row).await?;
+    }
     let mut resolved_input = input.clone();
     resolved_input["task_id"] = json!(task);
     let mut check = db.begin().await?;

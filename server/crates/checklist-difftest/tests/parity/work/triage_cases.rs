@@ -44,7 +44,7 @@ pub(super) async fn stale_group_transition_cannot_apply_after_a_same_caller_move
         &server,
         [&moved, &sibling],
         [&destination, &source],
-        [moved_revision + 1, sibling_revision],
+        [moved_revision, sibling_revision],
     )
     .await;
 }

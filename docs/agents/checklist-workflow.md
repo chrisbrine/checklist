@@ -11,7 +11,7 @@ This is the portable worker/coordinator/reviewer skill package for Codex, Claude
 **Orchestrator first steps.** A Triage is one orchestrator's work list. A claim by a session that orchestrates no Triage never puts a ticket into a Triage, so an orchestrator groups its work itself:
 
 1. Before the first dispatch, call `triage_orchestrate` with `action:"start"`: without `triage_id` to create your own Triage, or with the plan's `triage_id` to take that plan. One conversation orchestrates at most one Triage per project.
-2. Before you hand out a ticket, add it to your Triage with `group_membership` `action:"add"` (one call at a time; each add raises the revision). Do this for every ticket you hand out, not only the tickets you create.
+2. Before you hand out a ticket, add it to your Triage with `group_membership` `action:"add"` (one call at a time; each add raises the Triage revision, never the ticket revision). Do this for every ticket you hand out, not only the tickets you create.
 3. The helper claims the ticket. The claim keeps it in your Triage; the claim reply's `triage_membership` says where the ticket is.
 4. At the end of a pass, call `triage_orchestrate` `action:"finish"` on the old Triage, then `action:"start"` for the next plan.
 5. A helper never calls `triage_orchestrate`. It sends a note to the orchestrator when its claim reply shows the ticket in no Triage.

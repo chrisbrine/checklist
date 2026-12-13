@@ -1,35 +1,12 @@
 use super::*;
 
-#[derive(Clone, Copy)]
-enum MembershipMode {
-    Explicit,
-    Bulk,
-    RestoreArchived,
-}
-
-impl MembershipMode {
-    async fn advance_ticket(
-        self,
-        db: &mut PgConnection,
-        project: &str,
-        task_id: &str,
-        task: &mut Value,
-    ) -> Result<(), Error> {
-        if matches!(self, Self::Explicit) {
-            task["revision"] = json!(tickets::bump_revision(db, project, task_id).await?);
-        }
-        Ok(())
-    }
-}
-
 impl TriageWrite<'_> {
     pub async fn membership(
         &mut self,
         db: &mut PgConnection,
         args: &Value,
     ) -> Result<String, Fault> {
-        self.membership_with_mode(db, args, MembershipMode::Explicit)
-            .await
+        self.membership_with_mode(db, args, false).await
     }
 
     /// Apply a ticket bulk operation. The caller owns the ticket revision and the Undo receipt.
@@ -39,12 +16,8 @@ impl TriageWrite<'_> {
         args: &Value,
         restore_archived: bool,
     ) -> Result<(), Fault> {
-        let mode = if restore_archived {
-            MembershipMode::RestoreArchived
-        } else {
-            MembershipMode::Bulk
-        };
-        self.membership_with_mode(db, args, mode).await?;
+        self.membership_with_mode(db, args, restore_archived)
+            .await?;
         Ok(())
     }
 
@@ -52,7 +25,7 @@ impl TriageWrite<'_> {
         &mut self,
         db: &mut PgConnection,
         args: &Value,
-        mode: MembershipMode,
+        restore_archived: bool,
     ) -> Result<String, Fault> {
         let triage = group_id(args)?;
         let group = projection::group(db, self.project, triage).await?;
@@ -61,7 +34,8 @@ impl TriageWrite<'_> {
         let removed = if let Some(changes) = args.get("changes") {
             self.change_members(db, triage, args, changes).await?
         } else {
-            self.change_member(db, triage, args, mode).await?
+            self.change_member(db, triage, args, restore_archived)
+                .await?
         };
         if removed {
             let rev = row_revision(&projection::group(db, self.project, triage).await?)?;
@@ -75,10 +49,10 @@ impl TriageWrite<'_> {
         db: &mut PgConnection,
         triage: &str,
         args: &Value,
-        mode: MembershipMode,
+        restore_archived: bool,
     ) -> Result<bool, Fault> {
         let task_id = id(&args["task_id"])?;
-        let mut task = tickets::raw(db, self.project, task_id).await?;
+        let task = tickets::raw(db, self.project, task_id).await?;
         check_task(args, &task)?;
         let action = match args.get("action") {
             None => "add",
@@ -86,15 +60,12 @@ impl TriageWrite<'_> {
         };
         let prior = current(db, self.project, task_id).await?;
         if action != "remove" {
-            self.add_or_update(db, (triage, task_id, action), task, prior.as_ref(), mode)
+            let task_args = (triage, task_id, action);
+            self.add_or_update(db, task_args, &task, prior.as_ref(), restore_archived)
                 .await?;
             return Ok(false);
         }
         let at_destination = prior.as_ref().filter(|interval| interval.triage == triage);
-        if at_destination.is_some() {
-            mode.advance_ticket(db, self.project, task_id, &mut task)
-                .await?;
-        }
         self.remove_member(db, triage, task_id, &task, at_destination)
             .await
     }
@@ -103,16 +74,15 @@ impl TriageWrite<'_> {
         &mut self,
         db: &mut PgConnection,
         (triage, task_id, action): (&str, &str, &str),
-        mut task: Value,
+        task: &Value,
         prior: Option<&Interval>,
-        mode: MembershipMode,
+        restore_archived: bool,
     ) -> Result<(), Fault> {
         if !matches!(action, "add" | "update" | "set_exit") {
             return Err(Fault::code("INVALID_INPUT"));
         }
-        let restore_archived = matches!(mode, MembershipMode::RestoreArchived);
         let coordinator = self
-            .member_destination(db, triage, &task, restore_archived)
+            .member_destination(db, triage, task, restore_archived)
             .await?;
         if let Some(prior) = prior.filter(|interval| interval.triage == triage) {
             return self.update_member(db, triage, task_id, prior).await;
@@ -120,10 +90,8 @@ impl TriageWrite<'_> {
         if action != "add" {
             return Err(Fault::code("NOT_FOUND"));
         }
-        mode.advance_ticket(db, self.project, task_id, &mut task)
-            .await?;
         if let Some(prior) = prior {
-            self.move_prior(db, triage, &task, prior, coordinator.is_some())
+            self.move_prior(db, triage, task, prior, coordinator.is_some())
                 .await?;
         }
         self.join(
@@ -155,9 +123,7 @@ impl TriageWrite<'_> {
         let mut removed = false;
         for change in changes {
             validate_change(change, &mut tasks)?;
-            removed |= self
-                .change_member(db, triage, change, MembershipMode::Explicit)
-                .await?;
+            removed |= self.change_member(db, triage, change, false).await?;
         }
         Ok(removed)
     }
