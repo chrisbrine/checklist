@@ -13,7 +13,7 @@ use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
 mod projection;
-mod restart;
+pub(crate) mod restart;
 mod start;
 mod terminal;
 

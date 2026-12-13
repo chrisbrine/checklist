@@ -2,8 +2,9 @@
 use crate::reconcile_operations;
 use crate::{AdmissionStore, reconcile_selected};
 use checklist_store_core::{Error, Lane};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use std::time::Duration;
+use uuid::Uuid;
 
 /// A client may replay a report or batch verdict for this long after its driver's
 /// lease or deferral ends; the replay resumes the operation in place.
@@ -62,6 +63,23 @@ impl AdmissionStore {
         tx.commit().await?;
         Ok(settled)
     }
+}
+
+/// Commit the transaction that starts an upload commit drive, stamping that start
+/// on its unleased job. Reclaim treats a drive older than UPLOAD_DRIVE_GRACE as stopped.
+pub async fn commit_upload_drive(
+    mut db: Transaction<'_, Postgres>,
+    operation: Uuid,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE checklist.worker_jobs SET available_at = clock_timestamp()
+         WHERE kind = 'operation' AND dedupe_key = $1 AND target_id = $1 AND state = 'ready'",
+    )
+    .bind(operation.to_string())
+    .execute(&mut *db)
+    .await?;
+    db.commit().await?;
+    Ok(())
 }
 
 async fn reclaim_requests(
