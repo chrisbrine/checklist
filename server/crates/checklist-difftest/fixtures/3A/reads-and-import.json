@@ -308,7 +308,10 @@
       }
     },
     "code": "NOT_FOUND",
-    "details": {}
+    "details": {},
+    "rust_details": {
+      "field": "task_id"
+    }
   },
   {
     "id": "edge-id-conflict",

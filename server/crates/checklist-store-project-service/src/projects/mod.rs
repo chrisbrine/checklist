@@ -412,14 +412,11 @@ async fn read_policy(db: &mut PgConnection, p: &str, args: &Value) -> CommandRes
     Ok(json!({"policy":policy,"revision":version}))
 }
 
-/// A ticket the project does not hold keeps the Swift `policy_get` refusal:
-/// `NOT_FOUND` with empty details.
+/// A ticket the project does not hold returns the shared key-lookup refusal,
+/// `NOT_FOUND` with `details.field` `task_id` (docs/mcp-contract.md, CL-621).
 async fn policy_task_kind(db: &mut PgConnection, p: &str, task: &str) -> Result<String, Fault> {
     use checklist_store_projects::keys::{KeyKind, resolve_id};
-    let resolved = match resolve_id(db, p, KeyKind::Task, "task_id", task).await {
-        Err(Fault::Rule("NOT_FOUND", _)) => return Err(Error::NotFound.into()),
-        other => other?,
-    };
+    let resolved = resolve_id(db, p, KeyKind::Task, "task_id", task).await?;
     let task = tickets::raw(db, p, &resolved).await?;
     Ok(task["kind"].as_str().unwrap_or("work").to_owned())
 }
