@@ -41,11 +41,13 @@ The service checks that project again when it reserves the managed archive.
 An enrolled worker can create a project with `project_create` and no owner
 proof (CL-585). The service admits it under the caller's own project grant and
 the `project_create` capability (or `full`). The new project gives the owner a
-grant and gives each `all_projects` machine and its live container sessions the
-wildcard grants above, so such a creator acts there at once. `caller_access`
-reports a live write grant in the new project. A creator without all-project
-access still creates the project but cannot act in it. Creation adds no
-workspace grant and no root path, and stops at 1,024 projects (`PROJECT_LIMIT`).
+grant. A container creator's machine gets a project-only workspace grant (no
+folder, the creator's binding scope and capabilities), so the creator and that
+machine's live container sessions act there at once, and `all_projects`
+machines get the wildcard grants above. A repeated create with the same name
+and key prefix adopts the machine's own unreachable project. `caller_access`
+reports a live write grant; non-container creators get none. Creation adds no
+root path and stops at 1,024 projects (`PROJECT_LIMIT`).
 
 ## Checklist orchestrator (CL-532)
 

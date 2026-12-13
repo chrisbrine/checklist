@@ -35,6 +35,21 @@ async fn owner_grant(case: &Case, project: &str) -> bool {
     .unwrap()
 }
 
+/// The project_created event names the agent session, carries no owner proof and says origin agent.
+async fn assert_agent_event(case: &Case, project: &str) {
+    let (actor, proofless, origin): (String, bool, Option<String>) = sqlx::query_as(
+        "SELECT actor::text, owner_proof_id IS NULL, payload->>'origin' FROM checklist.events
+         WHERE project_id=$1 AND kind='project_created'",
+    )
+    .bind(project)
+    .fetch_one(&case.fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(actor, case.root.issuer_id);
+    assert!(proofless);
+    assert_eq!(origin.as_deref(), Some("agent"));
+}
+
 #[tokio::test]
 async fn agent_creates_a_project_without_owner_proof_and_continues_setup() {
     let case = Case::new("claude", false, true).await;
@@ -54,6 +69,7 @@ async fn agent_creates_a_project_without_owner_proof_and_continues_setup() {
     assert_eq!(first["data"]["caller_access"], true, "{first}");
     assert_eq!(first["data"]["accent"], "teal", "{first}");
     assert_eq!(first["data"]["icon"], "flag", "{first}");
+    assert_agent_event(&case, &project).await;
 
     // A replay of the same command returns the first outcome and adds nothing.
     let (status, replay) = case
@@ -122,14 +138,52 @@ async fn agent_project_create_stops_at_the_installation_ceiling() {
     assert_eq!(count_named(&case).await, 0);
 }
 
+/// Without all_projects, the creator's machine gets a project-only workspace grant,
+/// so the creator and the machine's other live container sessions act there.
 #[tokio::test]
-async fn caller_without_all_project_access_creates_and_learns_it_has_none() {
+async fn creator_machine_gets_access_without_all_projects() {
     let case = Case::new("claude", false, false).await;
     let (status, reply) = create(&case, &case.root, &create_args()).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     let project = reply["data"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(reply["data"]["caller_access"], false, "{reply}");
+    assert_eq!(reply["data"]["caller_access"], true, "{reply}");
     assert!(owner_grant(&case, &project).await);
-    case.assert_projects(&[PROJECT]).await;
+    case.assert_projects(&[PROJECT, &project]).await;
+    let edit = json!({"project_id":project,"expected_revision":1,"name":"Edited by its agent"});
+    let edited = case
+        .http
+        .call(&case.fixture, &case.root, "project_edit", edit)
+        .await;
+    assert_eq!(edited["name"], "Edited by its agent", "{edited}");
+}
+
+/// A project created before creator access existed is adopted on a repeated
+/// create with the same name and key prefix instead of being duplicated.
+#[tokio::test]
+async fn repeated_create_adopts_the_machines_unreachable_project() {
+    let case = Case::new("claude", false, false).await;
+    let (_, first) = create(&case, &case.root, &create_args()).await;
+    let project = first["data"]["id"].as_str().unwrap().to_owned();
+    // Model a pre-fix create: no creator workspace or grants exist.
+    for query in [
+        "DELETE FROM checklist.session_projects WHERE project_id=$1",
+        "DELETE FROM checklist.project_grants WHERE project_id=$1 AND workspace_id IS NOT NULL",
+        "DELETE FROM checklist.identity_workspace_capabilities WHERE workspace_id IN
+         (SELECT id FROM checklist.workspace_grants WHERE project_id=$1)",
+        "DELETE FROM checklist.workspace_grants WHERE project_id=$1",
+    ] {
+        sqlx::query(query)
+            .bind(&project)
+            .execute(&case.fixture.pool)
+            .await
+            .unwrap();
+    }
     case.assert_refused(&project).await;
+    let (status, again) = create(&case, &case.root, &create_args()).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["data"]["id"], project.as_str(), "{again}");
+    assert_eq!(again["data"]["adopted"], true, "{again}");
+    assert_eq!(again["data"]["caller_access"], true, "{again}");
+    assert_eq!(count_named(&case).await, 1);
+    case.assert_projects(&[PROJECT, &project]).await;
 }

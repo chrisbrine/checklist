@@ -24,8 +24,15 @@ async fn check_catalog(fixture: &Fixture, creator: &str, reader: &str) {
     assert!(fields.contains_key("name"));
     assert!(!fields.contains_key("project_id"));
     assert!(!fields.contains_key("root_path"));
-    assert_eq!(fields["name"]["maxLength"], 200);
-    assert_eq!(fields["icon"]["maxLength"], 100);
+    // The server limits are UTF-8 bytes, which JSON Schema cannot count.
+    assert!(fields["name"]["maxLength"].is_null() && fields["icon"]["maxLength"].is_null());
+    assert!(
+        fields["name"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("200 bytes")
+    );
+    assert_eq!(fields["key_prefix"]["maxLength"], 12);
     assert!(listed(fixture, reader, "project_create").await.is_none());
 }
 

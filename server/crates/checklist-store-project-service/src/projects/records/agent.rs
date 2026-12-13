@@ -1,0 +1,124 @@
+//! CL-585: agents create projects without owner proof and keep access to them.
+
+use super::*;
+
+/// Agents stop creating at half the 2,048-project grant ceiling of the
+/// authorization reads, so a runaway loop cannot break owner or agent access.
+const AGENT_PROJECT_LIMIT: i64 = 1024;
+
+/// A container machine without `all_projects` reaches a project only through
+/// a workspace grant for it. Give the creator's machine a project-only grant
+/// (no folder behind it) with the creator's binding scope and capabilities.
+const GRANT_CREATOR_MACHINE: &str = "WITH home AS (
+    SELECT b.machine_id, b.binding_scope, wc.capabilities
+    FROM checklist.broker_primary(NULL,$1) b
+    JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=b.workspace_id
+    WHERE checklist.container_scope(b.binding_scope) AND NOT b.all_projects
+), workspace AS (
+    INSERT INTO checklist.workspace_grants
+        (id,project_id,machine_id,revision,root_ref,root_fingerprint,binding_scope,permission)
+    SELECT 'agent-project:'||$2||':'||h.machine_id,$2,h.machine_id,1,'agent-project:'||$2,
+        sha256(convert_to('checklist-agent-project-v1|'||$2||'|'||h.machine_id,'UTF8')),
+        h.binding_scope,'write'
+    FROM home h ON CONFLICT DO NOTHING
+    RETURNING id,machine_id
+), capabilities AS (
+    INSERT INTO checklist.identity_workspace_capabilities(workspace_id,capabilities)
+    SELECT w.id,h.capabilities FROM workspace w CROSS JOIN home h
+)
+INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities)
+SELECT $2,w.machine_id,1,w.id,h.capabilities FROM workspace w CROSS JOIN home h
+ON CONFLICT (project_id,issuer_id) DO NOTHING
+RETURNING issuer_id";
+
+/// An unarchived project with this name and key prefix that a session of the
+/// caller's machine created, and that the caller cannot write: the result of
+/// an earlier create without creator access. A repeated create adopts it.
+const OWN_ORPHAN: &str = "SELECT p.id::text FROM checklist.projects p
+    JOIN checklist.events e ON e.project_id=p.id AND e.kind='project_created' AND e.owner_proof_id IS NULL
+    JOIN checklist.sessions creator ON creator.id=e.actor
+    JOIN checklist.sessions caller ON caller.id=$3 AND caller.machine_id=creator.machine_id
+    WHERE p.name=$1 AND p.key_prefix=$2 AND NOT p.archived
+      AND NOT EXISTS (SELECT FROM checklist.broker_project_access($3,p.id) WHERE permission='write')
+    ORDER BY p.created_at LIMIT 1";
+
+/// Create a project for an agent session admitted under its own project grant.
+pub(super) async fn create_by_agent(
+    db: &mut PgConnection,
+    args: &Value,
+    effects: &mut Effects<'_>,
+) -> CommandResult {
+    // Serialize with other creations before counting.
+    sqlx::query("SELECT checklist.lock_container_project_grants()")
+        .execute(&mut *db)
+        .await?;
+    let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
+        .fetch_one(&mut *db)
+        .await?;
+    if projects >= AGENT_PROJECT_LIMIT {
+        let details = json!({"limit":AGENT_PROJECT_LIMIT,"projects":projects});
+        return Err(Fault::Rule("PROJECT_LIMIT", details));
+    }
+    let session = effects.actor.issuer.clone();
+    let mut created = match own_orphan(db, args, &session).await? {
+        Some(id) => adopted(db, &id).await?,
+        None => create_project(db, args, effects, Creator::AgentSession).await?,
+    };
+    let id = created["id"].as_str().ok_or(Error::Conflict)?.to_owned();
+    grant_creator_machine(db, &session, &id).await?;
+    created["caller_access"] = json!(caller_writes(db, &session, &id).await?);
+    Ok(created)
+}
+
+async fn own_orphan(
+    db: &mut PgConnection,
+    args: &Value,
+    session: &str,
+) -> Result<Option<String>, Fault> {
+    let name = string(&args["name"], 200, false)?;
+    let prefix = key_prefix(args["key_prefix"].as_str().unwrap_or("TASK"))
+        .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    Ok(sqlx::query_scalar(OWN_ORPHAN)
+        .bind(name)
+        .bind(prefix)
+        .bind(session)
+        .fetch_optional(db)
+        .await?)
+}
+
+async fn adopted(db: &mut PgConnection, id: &str) -> CommandResult {
+    let mut existing = project(db, id).await?;
+    existing["adopted"] = json!(true);
+    Ok(existing)
+}
+
+async fn grant_creator_machine(
+    db: &mut PgConnection,
+    session: &str,
+    project: &str,
+) -> Result<(), Error> {
+    let machine: Option<String> = sqlx::query_scalar(GRANT_CREATOR_MACHINE)
+        .bind(session)
+        .bind(project)
+        .fetch_optional(&mut *db)
+        .await?;
+    if let Some(machine) = machine {
+        sqlx::query("SELECT checklist.add_container_session_projects($1,$2,NULL,false)")
+            .bind(machine)
+            .bind(project)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// The caller holds a live write grant in the project (its capabilities still apply).
+async fn caller_writes(db: &mut PgConnection, session: &str, project: &str) -> Result<bool, Error> {
+    let query = "SELECT EXISTS(SELECT FROM checklist.broker_project_access($1,$2)
+        WHERE permission='write')";
+    Ok(sqlx::query_scalar(query)
+        .bind(session)
+        .bind(project)
+        .fetch_one(db)
+        .await?)
+}

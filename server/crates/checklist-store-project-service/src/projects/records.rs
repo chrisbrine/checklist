@@ -1,8 +1,10 @@
+mod agent;
 mod context;
 mod edit;
 mod icon;
 mod settings;
 use super::*;
+use agent::create_by_agent;
 pub(super) use edit::edit;
 pub(super) use icon::save_icon;
 pub use icon::{ProjectIcon, icon_upload};
@@ -39,43 +41,6 @@ pub(super) async fn create_command(
         (false, Some(_)) => create_by_agent(db, args, effects).await,
         _ => Err(Fault::code("FORBIDDEN")),
     }
-}
-
-/// Agents stop creating at half the 2,048-project grant ceiling of the
-/// authorization reads, so a runaway loop cannot break owner or agent access.
-const AGENT_PROJECT_LIMIT: i64 = 1024;
-
-async fn create_by_agent(
-    db: &mut PgConnection,
-    args: &Value,
-    effects: &mut Effects<'_>,
-) -> CommandResult {
-    // Serialize with other creations before counting.
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(&mut *db)
-        .await?;
-    let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
-        .fetch_one(&mut *db)
-        .await?;
-    if projects >= AGENT_PROJECT_LIMIT {
-        let details = json!({"limit":AGENT_PROJECT_LIMIT,"projects":projects});
-        return Err(Fault::Rule("PROJECT_LIMIT", details));
-    }
-    let mut created = create_project(db, args, effects, Creator::AgentSession).await?;
-    let id = created["id"].as_str().ok_or(Error::Conflict)?.to_owned();
-    created["caller_access"] = json!(caller_writes(db, &effects.actor.issuer, &id).await?);
-    Ok(created)
-}
-
-/// The caller holds a live write grant in the project (its capabilities still apply).
-async fn caller_writes(db: &mut PgConnection, session: &str, project: &str) -> Result<bool, Error> {
-    let query = "SELECT EXISTS(SELECT FROM checklist.broker_project_access($1,$2)
-        WHERE permission='write')";
-    Ok(sqlx::query_scalar(query)
-        .bind(session)
-        .bind(project)
-        .fetch_one(db)
-        .await?)
 }
 
 async fn create_project(
