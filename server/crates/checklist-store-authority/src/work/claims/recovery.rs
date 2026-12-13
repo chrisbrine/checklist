@@ -5,7 +5,7 @@ pub(super) async fn attempt(
     args: &Value,
     proof: Option<&VerifiedFiles>,
 ) -> Result<Option<Attempt>> {
-    arg_revision(args, &work.ticket)?;
+    recovery_input(args, work)?;
     if work.binding.is_some() && work.settings["policy"]["agent_rule_changes"] != "allowed" {
         return Err(Fault::code("POLICY_DENIED"));
     }
@@ -94,6 +94,13 @@ fn continuation<'a>(phase: &str, args: &'a Value) -> Result<&'a str> {
             _ => Err(Fault::code("INVALID_INPUT")),
         },
     }
+}
+
+/// An agent recovery names its action and reason before the attempt is
+/// loaded, and its ticket revision must be current.
+fn recovery_input(args: &Value, work: &Work<'_>) -> Result<()> {
+    checklist_store_projects::require_arguments(args, &["action", "reason"])?;
+    arg_revision(args, &work.ticket)
 }
 
 #[cfg(test)]

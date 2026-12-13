@@ -250,11 +250,7 @@ pub(super) async fn save_settings(
     project: &str,
     args: &Value,
 ) -> Result<Value, Fault> {
-    let policy: ArchivePolicy = serde_json::from_value(args["archive_storage"].clone())
-        .map_err(|_| failure("INVALID_INPUT"))?;
-    if !policy.is_valid() {
-        return Err(failure("INVALID_INPUT"));
-    }
+    let policy = super::inputs::settings_policy(args)?;
     let (rev, settings): (i64, i64) = sqlx::query_as(
         "SELECT revision::bigint,settings_revision::bigint FROM checklist.projects WHERE id=$1 FOR UPDATE",
     ).bind(project).fetch_optional(&mut *db).await?.ok_or(Error::NotFound)?;
@@ -313,7 +309,7 @@ pub(super) async fn change_job(
     args: &Value,
     retry: bool,
 ) -> Result<Value, Fault> {
-    let id = args["cleanup_job_id"].as_str().ok_or(Error::InvalidInput)?;
+    let id = super::inputs::cleanup_job(args)?;
     let (rev, state): (i64, String) = sqlx::query_as(
         "SELECT revision::bigint,state FROM checklist.storage_jobs
          WHERE project_id=$1 AND id=$2 AND kind='archive_cleanup' FOR UPDATE",

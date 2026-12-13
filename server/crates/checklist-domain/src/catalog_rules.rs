@@ -37,6 +37,16 @@ fn file_scope_array() -> Value {
     })
 }
 
+/// The first of `fields` that `args` omits. A handler checks its required
+/// arguments with this before it loads a record, so a call without one is
+/// refused as input rather than by an earlier lookup.
+pub fn missing_argument<'a>(args: &Value, fields: &[&'a str]) -> Option<&'a str> {
+    fields
+        .iter()
+        .copied()
+        .find(|field| args.get(field).is_none())
+}
+
 pub fn validate_arguments(schema: &Value, args: &Value) -> Result<(), Value> {
     let Some(fields) = args.as_object() else {
         return Err(json!({"field":"arguments","expected":"JSON object"}));

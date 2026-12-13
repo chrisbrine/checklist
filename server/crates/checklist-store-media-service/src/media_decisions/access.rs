@@ -69,7 +69,7 @@ impl MediaDecisions {
         if method.read() || !identifier_valid(project) {
             return Err(Fault::rule("INVALID_INPUT"));
         }
-        method.validate(args).map_err(Fault::rule)?;
+        crate::required::decision(method, args)?;
         let audience = audience(access, method)?;
         let subject = self.identity.authenticate(access, audience).await?;
         let command_id = mutation.command_id.parse::<CommandId>()?.to_string();

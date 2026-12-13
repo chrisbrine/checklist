@@ -76,9 +76,19 @@ fn fields_for(name: &str, samples: &[(&[&str], FieldSamples)]) -> FieldSamples {
         .unwrap_or_default()
 }
 
-pub(super) fn example(name: &str, field: &str, schema: &Value) -> Value {
+fn samples() -> &'static Value {
     static SAMPLES: OnceLock<Value> = OnceLock::new();
-    let samples = SAMPLES.get_or_init(|| serde_json::from_str(SAMPLE_JSON).unwrap());
+    SAMPLES.get_or_init(|| serde_json::from_str(SAMPLE_JSON).unwrap())
+}
+
+/// A valid value for one published variant, keyed `field.kind`, when its
+/// required fields alone do not make one.
+pub(super) fn variant_sample(name: &str, variant: &str) -> Option<Value> {
+    samples()[name].get(variant).cloned()
+}
+
+pub(super) fn example(name: &str, field: &str, schema: &Value) -> Value {
+    let samples = samples();
     if let Some(value) = schema.get("const").or_else(|| schema["enum"].get(0)) {
         return value.clone();
     }
@@ -166,8 +176,12 @@ const SAMPLE_JSON: &str = r#"{
         "recipient":{"kind":"session","session_id":"core-a-worker"},"section":"items",
         "row_ids":["fixture-row"],"planned_assignee":"unassigned",
         "expected_revision":1,"settings_revision":1,"policy_revision":1,
-        "body":"Catalog probe","name":"Catalog probe","entity":"project"
+        "body":"Catalog probe","name":"Catalog probe","entity":"project",
+        "target_session_id":"core-a-reviewer","child_session_id":"core-a-reviewer"
     },
+    "batch_prepare":{"triage_id":"schema-triage","tasks":[{"task_id":"schema-other-ticket","expected_revision":1}]},
+    "status_retire":{"remap_target_status_id":"schema-ready"},
+    "status_edit":{"category":"queued"},
     "attachment_add":{"mode":"managed"},
     "attachment_update":{"action":"describe"},
     "storage_missing_settle":{"family":"attachment_original","relative_path":"attachments/fixture"},
@@ -178,7 +192,8 @@ const SAMPLE_JSON: &str = r#"{
     "task_get":{"key":"CORE-0"},
     "media_round_list":{"state":["draft"]},
     "media_intake_preview":{"sources":[{"object_id":"12345678-1234-4123-8123-123456789abc"}]},
-    "task_bulk_edit":{"tasks":[{"task_id":"schema-ticket","expected_revision":1}],"changes":{"kind":"archive","action":"archive"}},
+    "task_bulk_edit":{"tasks":[{"task_id":"schema-ticket","expected_revision":1}],"changes":{"kind":"archive","action":"archive"},
+        "changes.tags":{"kind":"tags","add":["schema-tag"]}},
     "task_bulk_undo":{"tasks":[{"task_id":"schema-ticket","expected_revision":1}]},
     "media_round_successor":{"items":[{"item_id":"fixture-item"}]},
     "media_round_publish":{
