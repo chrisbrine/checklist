@@ -82,14 +82,24 @@ async fn evidence(
         if reference.get("decision_sha256").is_some() {
             checklist_store_review::evidence_target::check_decision_ref(target, &manifest.id, reference)?;
         } else if let Some(capture) = reference["source_capture_id"].as_str() {
-            if target["source_capture"]["capture_id"] != capture
-                || target["source_capture"]["sha256"] != reference["sha256"]
-            {
-                return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","source_capture_id":capture,"manifest_id":manifest.id})));
-            }
+            source_reference(target, &manifest.id, reference, capture)?;
         } else {
             validate_artifact_reference(db, work, manifest, reference, artifacts).await?;
         }
+    }
+    Ok(())
+}
+
+/// A source capture reference holds only `source_capture_id` and `sha256`; it never names an artifact.
+fn source_reference(target: &Value, manifest: &str, reference: &Value, capture: &str) -> Result<()> {
+    if reference.get("artifact_id").is_some() {
+        let expected = "a source capture reference holds source_capture_id and sha256; cite an attachment in its own reference";
+        return Err(Fault::Rule("INVALID_INPUT", json!({"field":"evidence_refs[].artifact_id","expected":expected})));
+    }
+    if target["source_capture"]["capture_id"] != capture
+        || target["source_capture"]["sha256"] != reference["sha256"]
+    {
+        return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","source_capture_id":capture,"manifest_id":manifest})));
     }
     Ok(())
 }

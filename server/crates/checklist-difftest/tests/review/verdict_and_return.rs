@@ -396,4 +396,5 @@ async fn assert_ungrouped_outcome(case: &Case, task: &Value, first: &Value, vari
 
 #[path = "human_gates.rs"]
 mod human_gates;
+pub(super) use human_gates::install_gate_artifact;
 pub(crate) use human_gates::gates;

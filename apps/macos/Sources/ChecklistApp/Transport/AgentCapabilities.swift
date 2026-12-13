@@ -57,7 +57,7 @@ package enum AgentCapabilities {
         "ticket_cleanup_receipts", "triage_create", "triage_edit",
         "triage_list", "triage_orchestrate", "triage_transition",
         "work_checkpoint", "work_child_accept", "work_claim",
-        "work_delegate", "work_handoff_accept", "work_handoff_offer",
+        "work_delegate", "work_handoff", "work_handoff_accept", "work_handoff_offer",
         "work_health_get", "work_health_respond", "work_recover",
         "work_release", "work_scope_adjust", "work_submit",
         "work_takeover",

@@ -91,7 +91,7 @@ async fn assert_frozen_original(case: &Case, submitted: &Value, artifact: &str, 
     assert_eq!(original["sha256"], json!(sha));
 }
 
-async fn install_gate_artifact(
+pub(crate) async fn install_gate_artifact(
     case: &Case,
     task: &Value,
     artifact: &str,

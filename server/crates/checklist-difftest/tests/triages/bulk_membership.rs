@@ -294,6 +294,11 @@ async fn bulk_triage_rejects_a_membership_move_after_preview() {
     let mut args = edit(&target["id"], "add", &[&free, &moved], true);
     let preview = data(server.bulk("task_bulk_edit", args.clone(), &worker).await);
     assert_eq!(preview["affected_count"], 2);
+    // Neither ticket has a Triage membership at preview: both carry the same empty snapshot.
+    assert_eq!(
+        preview["rows"][1]["current_membership"],
+        preview["rows"][0]["current_membership"]
+    );
     data(server.change(&plan, &moved, "add", Some(&other)).await);
     assert_eq!(server.task_now(&moved).await["revision"], moved["revision"]);
 

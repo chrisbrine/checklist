@@ -6,7 +6,7 @@ mod hold;
 mod lease;
 mod refusal;
 
-use crate::{Error, frames::attachment_byte_call};
+use crate::{Error, command::Admission, frames::attachment_byte_call};
 use bytes::Output;
 use hold::Hold;
 use lease::Lease;
@@ -61,6 +61,15 @@ pub trait Broker {
         &mut self,
         name: &'static str,
         args: Value,
+    ) -> impl Future<Output = std::result::Result<Value, Error>>;
+    /// Mint one command admission that a replay can reuse.
+    fn admit(&mut self) -> impl Future<Output = std::result::Result<Admission, Error>>;
+    /// Send a command under an admission the caller holds, so a replay keeps its ID.
+    fn admitted_command(
+        &mut self,
+        name: &'static str,
+        args: &Value,
+        admission: &Admission,
     ) -> impl Future<Output = std::result::Result<Value, Error>>;
     fn file(&self, length: u64, deadline: Instant) -> io::Result<(UnixStream, String)>;
     fn verify_workspace(&self) -> io::Result<()>;
@@ -251,7 +260,7 @@ impl Download {
         length: u64,
         deadline: Instant,
     ) -> Result<Value> {
-        timeout_at(deadline, self.acquire(broker, offset, length, first))
+        timeout_at(deadline, self.acquire(broker, (offset, length), first, deadline))
             .await
             .map_err(|_| Refusal::from("ATTACHMENT_DOWNLOAD_TIMEOUT"))?
     }

@@ -1,6 +1,8 @@
 //! Every published review `evidence_refs` item schema accepts exactly the
 //! reference forms the server accepts: `{artifact_id, sha256}`,
 //! `{source_capture_id, sha256}` and the exclusive `{decision_sha256}`.
+//! `findings[]` and `finding_resolutions[]` also accept a bare artifact ID and
+//! `{artifact_id}` without sha256 for an artifact of the reviewed submission.
 use super::find_tool;
 use serde_json::{Value, json};
 
@@ -17,6 +19,11 @@ fn accepted() -> [Value; 3] {
     ]
 }
 
+/// Forms the server accepts only in `findings[]` and `finding_resolutions[]`.
+fn submission_ids() -> [Value; 2] {
+    [json!(ID), json!({"artifact_id":ID})]
+}
+
 fn refused() -> [Value; 5] {
     let sha = "a".repeat(64);
     [
@@ -24,7 +31,7 @@ fn refused() -> [Value; 5] {
         json!({"decision_sha256":sha,"source_capture_id":ID,"sha256":sha}),
         json!({"source_capture_id":ID,"artifact_id":ID,"sha256":sha}),
         json!({"sha256":sha}),
-        json!(ID),
+        json!(""),
     ]
 }
 
@@ -53,6 +60,9 @@ fn valid(schema: &Value, value: &Value) -> bool {
         "maxLength" => value
             .as_str()
             .is_none_or(|text| text.chars().count() as u64 <= rule.as_u64().unwrap()),
+        "minLength" => value
+            .as_str()
+            .is_none_or(|text| text.chars().count() as u64 >= rule.as_u64().unwrap()),
         "description" | "format" => true,
         other => panic!("the test validator does not support {other}"),
     })
@@ -94,21 +104,27 @@ fn string_matches(rule: &Value, value: &Value) -> bool {
     })
 }
 
-fn assert_exact_forms(location: &str, item: &Value) {
+fn assert_exact_forms(location: &str, item: &Value, finding: bool) {
     for form in accepted() {
         assert!(valid(item, &form), "{location} must accept {form}");
+    }
+    for form in submission_ids() {
+        let accepts = valid(item, &form);
+        assert_eq!(accepts, finding, "{location} with {form}: accepted={accepts}");
     }
     for form in refused() {
         assert!(!valid(item, &form), "{location} must refuse {form}");
     }
 }
 
-fn review_locations(schema: &Value) -> Vec<(String, &Value)> {
+/// Each location with whether it is a finding list.
+fn review_locations(schema: &Value) -> Vec<(String, &Value, bool)> {
     let fields = &schema["properties"];
     let assessment = &fields["review_assessment"]["properties"];
     let mut rows = vec![(
         String::from("review_assessment"),
         &assessment["evidence_refs"],
+        false,
     )];
     for section in [
         "acceptance",
@@ -118,12 +134,14 @@ fn review_locations(schema: &Value) -> Vec<(String, &Value)> {
         rows.push((
             format!("review_assessment.{section}[]"),
             &assessment[section]["items"]["properties"]["evidence_refs"],
+            false,
         ));
     }
     for list in ["checks", "findings", "finding_resolutions"] {
         rows.push((
             format!("{list}[]"),
             &fields[list]["items"]["properties"]["evidence_refs"],
+            list != "checks",
         ));
     }
     rows
@@ -133,22 +151,24 @@ fn review_locations(schema: &Value) -> Vec<(String, &Value)> {
 fn every_review_evidence_ref_schema_accepts_exactly_the_server_forms() {
     for method in ["review_record", "review_draft_save"] {
         let definition = find_tool(method).unwrap().definition();
-        for (location, refs) in review_locations(&definition["inputSchema"]) {
+        for (location, refs, finding) in review_locations(&definition["inputSchema"]) {
             assert_eq!(refs["type"], "array", "{method} {location}");
-            assert_exact_forms(&format!("{method} {location}"), &refs["items"]);
+            assert_exact_forms(&format!("{method} {location}"), &refs["items"], finding);
         }
     }
     let context = find_tool("review_context").unwrap().definition();
     assert_exact_forms(
         "review_context",
         &context["inputSchema"]["properties"]["evidence_refs"]["items"],
+        false,
     );
 }
 
 #[test]
 fn review_assessment_contract_accepts_exactly_the_server_forms() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
-    assert_exact_forms("contracts evidenceRef", &contract["$defs"]["evidenceRef"]);
+    let item = &contract["$defs"]["evidenceRef"];
+    assert_exact_forms("contracts evidenceRef", item, false);
     let reference = json!({"$ref":"#/$defs/evidenceRef"});
     assert_eq!(contract["properties"]["evidence_refs"]["items"], reference);
     for definition in ["requirementAssessment", "additionalRequirement"] {

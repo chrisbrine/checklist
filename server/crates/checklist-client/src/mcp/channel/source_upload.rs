@@ -293,7 +293,7 @@ pub(super) async fn object_command(
     admitted_object_command(session, path, &args, &admission, check).await
 }
 
-async fn admitted_object_command(
+pub(super) async fn admitted_object_command(
     session: &Session,
     path: &[&str],
     args: &Value,

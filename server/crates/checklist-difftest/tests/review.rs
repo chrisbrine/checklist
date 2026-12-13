@@ -155,6 +155,11 @@ async fn assessment_schema_accepts_blocked_rows_and_exact_decision_digests() {
 }
 
 #[tokio::test]
+async fn finding_evidence_refs_accept_exactly_the_published_forms() {
+    scenarios::immutable_evidence::finding_refs::finding_refs_match_the_published_forms().await;
+}
+
+#[tokio::test]
 async fn review_draft_schema_accepts_and_publishes_a_pass_reason() {
     scenarios::review_draft_with_reason().await;
 }

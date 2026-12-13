@@ -279,35 +279,8 @@ fn grant_header(fields: &Map<String, Value>) -> Result<header::HeaderValue> {
     Ok(grant)
 }
 
-impl Download {
-    pub(super) async fn acquire(
-        &self,
-        broker: &mut impl Broker,
-        offset: u64,
-        length: u64,
-        exact: &Lease,
-    ) -> Result<Value> {
-        let args = json!({
-            "project_id":self.project, "attachment_id":self.attachment,
-            "representation":exact.representation, "offset":offset, "length":length,
-            "object_version":exact.object_version
-        });
-        let mut reply = broker
-            .command("attachment_read", args)
-            .await
-            .map_err(|_| LEASE_REFUSED)?;
-        // A refusal can carry a succeeded command outcome (an unavailable receipt
-        // projection). It is a refused lease, never lease data.
-        if reply["command_outcome"] != "succeeded" || reply.get("error").is_some() {
-            return Err(Refusal {
-                code: LEASE_REFUSED,
-                details: json!({"server_error":reply["error"]["code"],
-                    "command_id":reply["command_id"]}),
-            });
-        }
-        Ok(std::mem::take(&mut reply["data"]))
-    }
-}
+#[path = "range_lease.rs"]
+mod range_lease;
 
 #[cfg(test)]
 #[path = "lease_tests.rs"]
