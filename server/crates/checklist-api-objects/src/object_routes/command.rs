@@ -19,7 +19,7 @@ use checklist_object_operations::{
 use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
 use checklist_store_core::Error;
 use checklist_store_runtime::identity::{AgentAction, IdentityService, Mutation};
-use projection::project_result;
+use projection::project_explained;
 use serde::Deserialize;
 use serde_json::Value;
 use staged::Add;
@@ -200,7 +200,7 @@ impl ObjectCommands {
             receipt,
         )
         .await?;
-        project_result(self, &caller, &issuer, project, &command.intent, receipt).await
+        project_explained(self, &caller, &issuer, project, &command.intent, receipt).await
     }
 }
 
@@ -267,7 +267,7 @@ async fn respond_to_admission(
         receipt,
     )
     .await?;
-    project_result(commands, &caller, &issuer, project, &intent, receipt).await
+    project_explained(commands, &caller, &issuer, project, &intent, receipt).await
 }
 
 async fn settle_commit(

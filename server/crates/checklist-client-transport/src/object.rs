@@ -9,7 +9,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use checklist_domain::identity::Digest;
 use reqwest::{Client, RequestBuilder, Url, header};
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 pub fn signed_url(value: &Value, fixture_url: impl FnOnce(&Url) -> bool) -> Option<Url> {
@@ -82,21 +82,40 @@ pub fn command_result(reply: Value, id: Uuid) -> Result<Value, Error> {
     }
 }
 
+/// The command ID of a bounded `RECEIPT_UNAVAILABLE` refusal. The refusal
+/// has only `command_id` and `error {code, details}`; `details` explains the
+/// reason (CL-622) and is empty from a server before CL-622.
 pub fn unavailable_receipt_id(reply: &Value) -> Option<Uuid> {
     let id = canonical_id(reply["command_id"].as_str()?).ok()?;
-    (reply == &json!({"command_id":id,"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}}))
-        .then_some(id)
+    let error = reply["error"].as_object()?;
+    let bounded = reply.as_object()?.len() == 2
+        && error.len() == 2
+        && error.get("code")? == "RECEIPT_UNAVAILABLE"
+        && error.get("details")?.is_object();
+    bounded.then_some(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn unavailable_receipt_is_returned_only_for_the_requested_command() {
         let id = Uuid::new_v4();
-        let reply = json!({"command_id":id,"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}});
-        assert_eq!(command_result(reply.clone(), id), Ok(reply.clone()));
-        assert!(command_result(reply, Uuid::new_v4()).is_err());
+        let explained =
+            json!({"reason":"receipt_read_failed","retryable":true,"next_step":"Retry."});
+        for details in [json!({}), explained] {
+            let reply =
+                json!({"command_id":id,"error":{"code":"RECEIPT_UNAVAILABLE","details":details}});
+            assert_eq!(unavailable_receipt_id(&reply), Some(id));
+            assert_eq!(command_result(reply.clone(), id), Ok(reply.clone()));
+            assert!(command_result(reply, Uuid::new_v4()).is_err());
+        }
+        let extra =
+            json!({"command_id":id,"data":{},"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}});
+        assert_eq!(unavailable_receipt_id(&extra), None);
+        let other = json!({"command_id":id,"error":{"code":"FORBIDDEN","details":{}}});
+        assert_eq!(unavailable_receipt_id(&other), None);
     }
 }

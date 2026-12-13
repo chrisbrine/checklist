@@ -4,7 +4,7 @@ mod commands;
 mod conditional;
 mod receipt;
 
-use crate::base::QueryJson;
+use crate::base::{QueryJson, receipt::ReceiptKind};
 use crate::identity::{ProjectResponse, bearer, field};
 use axum::{
     Router,
@@ -18,7 +18,7 @@ use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::{Read, ReadError, ResourceView};
 use checklist_store_runtime::identity::IdentityService;
 use commands::{command, operation};
-use receipt::rule_status;
+use receipt::{Reply, rule_status};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
@@ -133,9 +133,12 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
     }
     .await;
     result.unwrap_or_else(|error| match error {
-        ReadError::Auth(error) => reject_auth(&routes, &parts.extensions, error, None),
+        ReadError::Auth(error) => {
+            let reply = Reply::new(routes.project, &parts.extensions, ReceiptKind::Command);
+            reject_auth(&reply, error, None)
+        }
         ReadError::Rule(code, details) => refuse(
-            &routes,
+            routes.project,
             &parts.extensions,
             rule_status(code),
             (code, details),
@@ -221,14 +224,10 @@ fn query_field(
     Ok((key, projected))
 }
 
-fn reject_auth(
-    routes: &Routes,
-    ext: &Extensions,
-    error: AuthError,
-    id: Option<CommandId>,
-) -> Response {
-    if let AuthError::Store(Error::ReceiptUnavailable { command_id, .. }) = &error {
-        return crate::base::receipt_unavailable_response(command_id);
+fn reject_auth(reply: &receipt::Reply<'_>, error: AuthError, id: Option<CommandId>) -> Response {
+    let (project, ext) = (reply.project, reply.ext);
+    if let Some(refusal) = crate::base::auth_receipt_response(&error, reply.kind) {
+        return refusal;
     }
     let status = match &error {
         AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
@@ -249,18 +248,18 @@ fn reject_auth(
         _ => json!({}),
     };
     let id = id.filter(|_| matches!(error, AuthError::Store(Error::AdmissionRequired)));
-    refuse(routes, ext, status, (error.code(), details), id, "unknown")
+    refuse(project, ext, status, (error.code(), details), id, "unknown")
 }
 
 fn refuse(
-    routes: &Routes,
+    render: ProjectResponse,
     ext: &Extensions,
     status: StatusCode,
     (code, details): (&str, Value),
     id: Option<CommandId>,
     outcome: &str,
 ) -> Response {
-    error_response(routes, ext, status, &error_wire(code, details, id, outcome))
+    error_response(render, ext, status, &error_wire(code, details, id, outcome))
 }
 
 fn error_wire(code: &str, details: Value, id: Option<CommandId>, outcome: &str) -> Value {
@@ -273,8 +272,13 @@ fn error_wire(code: &str, details: Value, id: Option<CommandId>, outcome: &str) 
     data
 }
 
-fn error_response(routes: &Routes, ext: &Extensions, status: StatusCode, data: &Value) -> Response {
-    let mut response = (routes.project)(ext, data);
+fn error_response(
+    project: ProjectResponse,
+    ext: &Extensions,
+    status: StatusCode,
+    data: &Value,
+) -> Response {
+    let mut response = project(ext, data);
     if response.status().is_success() {
         *response.status_mut() = status;
     }

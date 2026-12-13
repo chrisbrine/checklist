@@ -1,5 +1,6 @@
-use super::receipt::project_receipt;
+use super::receipt::{Reply, project_receipt};
 use super::{Routes, bearer, field, refuse, reject_auth};
+use crate::base::receipt::ReceiptKind;
 use crate::{
     base::limits::decoded_json_charge,
     identity::{StrictJson, owner_headers},
@@ -19,6 +20,8 @@ use uuid::Uuid;
 
 pub(super) async fn command(routes: Routes, method: &'static str, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    let kind = ReceiptKind::of_method(method);
+    let reply = Reply::new(routes.project, &parts.extensions, kind);
     let mut command_id = None;
     let result = async {
         if parts.uri.query().is_some() {
@@ -29,7 +32,7 @@ pub(super) async fn command(routes: Routes, method: &'static str, request: Reque
             Ok(bytes) => bytes,
             Err((status, code)) => {
                 return Ok(refuse(
-                    &routes,
+                    routes.project,
                     &parts.extensions,
                     status,
                     (code, json!({})),
@@ -66,21 +69,22 @@ pub(super) async fn command(routes: Routes, method: &'static str, request: Reque
                 },
             )
             .await?;
-        project_receipt(&routes, &parts.extensions, receipt, true)
+        project_receipt(&reply, receipt, true)
     }
     .await;
-    result.unwrap_or_else(|error| reject_auth(&routes, &parts.extensions, error, command_id))
+    result.unwrap_or_else(|error| reject_auth(&reply, error, command_id))
 }
 
 pub(super) async fn operation(routes: Routes, id: Uuid, request: Request) -> Response {
     let (parts, _) = request.into_parts();
+    let reply = Reply::new(routes.project, &parts.extensions, ReceiptKind::Command);
     let result = async {
         let token = bearer(&parts.headers)?;
         let receipt = routes.service.project_operation(token, id).await?;
-        project_receipt(&routes, &parts.extensions, receipt, false)
+        project_receipt(&reply, receipt, false)
     }
     .await;
-    result.unwrap_or_else(|error| reject_auth(&routes, &parts.extensions, error, None))
+    result.unwrap_or_else(|error| reject_auth(&reply, error, None))
 }
 
 fn project_id<'a>(method: &str, project: Option<&'a Value>) -> Result<Option<&'a str>, Error> {

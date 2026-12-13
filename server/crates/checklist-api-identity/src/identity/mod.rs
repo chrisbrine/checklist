@@ -8,6 +8,7 @@ mod strict_json;
 use dispatch::dispatch;
 
 use crate::base::limits::{KIB, decoded_json_charge};
+use crate::base::receipt::ReceiptKind;
 use axum::{
     Router,
     body::to_bytes,
@@ -235,8 +236,9 @@ fn project_result(
     let headers = &parts.headers;
     let (status, value) = match result {
         Ok(value) => (StatusCode::OK, value),
-        Err(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) => {
-            return crate::base::receipt_unavailable_response(&command_id);
+        Err(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
+            let cause = (cause.code(), cause.sqlstate());
+            return crate::base::store_receipt_response(&command_id, cause, ReceiptKind::Identity);
         }
         Err(error) => {
             let status = status(&error);
@@ -262,7 +264,11 @@ fn project_result(
         && !response.status().is_success()
         && let Some(id) = value["command_id"].as_str()
     {
-        return crate::base::receipt_unavailable_response(id);
+        return crate::base::projected_receipt_response(
+            id,
+            response.status(),
+            ReceiptKind::Identity,
+        );
     }
     if response.status().is_success() {
         *response.status_mut() = status;
@@ -272,7 +278,6 @@ fn project_result(
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
-
 
 fn status(error: &AuthError) -> StatusCode {
     let AuthError::Store(error) = error else {
@@ -389,5 +394,41 @@ mod bounds_tests {
         assert_eq!(reply["error"]["code"], "OWNER_PROOF_REFUSED");
         assert!(reply.get("command_id").is_none());
         assert!(reply.get("command_outcome").is_none());
+    }
+
+    async fn receipt_details(response: Response) -> Value {
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = to_bytes(response.into_body(), AUTH_BODY_BYTES)
+            .await
+            .expect("bounded reply");
+        let reply: Value = serde_json::from_slice(&bytes).expect("JSON reply");
+        assert_eq!(reply["command_id"], "command");
+        assert_eq!(reply["error"]["code"], "RECEIPT_UNAVAILABLE");
+        let details = reply["error"]["details"].clone();
+        assert!(
+            details["next_step"]
+                .as_str()
+                .unwrap()
+                .contains("session_list")
+        );
+        details
+    }
+
+    #[tokio::test]
+    async fn identity_receipt_refusals_are_explained() {
+        let (parts, _) = Request::builder()
+            .body(axum::body::Body::empty())
+            .expect("request fixture")
+            .into_parts();
+        let echo = |_: &Extensions, value: &Value| axum::Json(value.clone()).into_response();
+        let lost = Error::receipt_unavailable("command", Error::Database(None));
+        let details = receipt_details(project_result(echo, &parts, Err(lost.into()))).await;
+        assert_eq!(details["reason"], "receipt_read_failed");
+        assert_eq!(details["retryable"], true);
+        let refuse = |_: &Extensions, _: &Value| StatusCode::BAD_REQUEST.into_response();
+        let saved = Ok(json!({"command_id":"command","data":{}}));
+        let details = receipt_details(project_result(refuse, &parts, saved)).await;
+        assert_eq!(details["reason"], "projection_failed");
+        assert_eq!(details["retryable"], false);
     }
 }

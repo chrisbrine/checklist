@@ -1,4 +1,6 @@
-use super::{Routes, cache, error_wire, refuse};
+use super::{cache, error_wire, refuse};
+use crate::base::receipt::ReceiptKind;
+use crate::identity::ProjectResponse;
 use axum::{
     http::{Extensions, HeaderValue, StatusCode, header},
     response::Response,
@@ -11,22 +13,34 @@ use checklist_store_core::{AuthError, Error};
 use serde_json::json;
 use uuid::Uuid;
 
+/// Where a receipt reply goes and which read its refusal advises.
+pub(super) struct Reply<'a> {
+    pub project: ProjectResponse,
+    pub ext: &'a Extensions,
+    pub kind: ReceiptKind,
+}
+
+impl<'a> Reply<'a> {
+    pub(super) fn new(project: ProjectResponse, ext: &'a Extensions, kind: ReceiptKind) -> Self {
+        Self { project, ext, kind }
+    }
+
+    fn unavailable(&self, id: &str, response: &Response) -> Response {
+        crate::base::projected_receipt_response(id, response.status(), self.kind)
+    }
+}
+
 pub(super) fn project_receipt(
-    routes: &Routes,
-    ext: &Extensions,
+    reply: &Reply<'_>,
     receipt: Receipt,
     admission: bool,
 ) -> Result<Response, AuthError> {
     let command_id = receipt.command_id.parse::<CommandId>()?;
     match receipt.outcome {
-        ReceiptOutcome::Terminal(terminal) => {
-            terminal_response(routes, ext, command_id, None, terminal)
-        }
+        ReceiptOutcome::Terminal(terminal) => terminal_response(reply, command_id, None, terminal),
         ReceiptOutcome::Operation(operation) => operation_response(
-            routes,
-            ext,
-            command_id,
-            &receipt.command_id,
+            reply,
+            (command_id, &receipt.command_id),
             operation,
             admission,
         ),
@@ -35,10 +49,8 @@ pub(super) fn project_receipt(
 }
 
 fn operation_response(
-    routes: &Routes,
-    ext: &Extensions,
-    command_id: CommandId,
-    wire_id: &str,
+    reply: &Reply<'_>,
+    (command_id, wire_id): (CommandId, &str),
     operation: Operation,
     admission: bool,
 ) -> Result<Response, AuthError> {
@@ -47,15 +59,14 @@ fn operation_response(
         OperationState::Running => "running",
         OperationState::Succeeded(body) => {
             return terminal_response(
-                routes,
-                ext,
+                reply,
                 command_id,
                 Some(operation.id),
                 Terminal::Success(body),
             );
         }
         OperationState::Failed(terminal) => {
-            return terminal_response(routes, ext, command_id, Some(operation.id), terminal);
+            return terminal_response(reply, command_id, Some(operation.id), terminal);
         }
         OperationState::Interrupted(reason) => {
             let code = match reason {
@@ -68,8 +79,8 @@ fn operation_response(
                 "rejected"
             };
             let response = refuse(
-                routes,
-                ext,
+                reply.project,
+                reply.ext,
                 StatusCode::CONFLICT,
                 (
                     code,
@@ -82,15 +93,15 @@ fn operation_response(
             return Ok(if response.status() == StatusCode::CONFLICT {
                 response
             } else {
-                crate::base::receipt_unavailable_response(wire_id)
+                reply.unavailable(wire_id, &response)
             });
         }
     };
     let data = json!({"command_id":wire_id,"command_outcome":"accepted","operation_id":operation.id,
         "data":{"id":operation.id,"state":state,"revision":operation.revision}});
-    let mut response = (routes.project)(ext, &data);
+    let mut response = (reply.project)(reply.ext, &data);
     if !response.status().is_success() {
-        return Ok(crate::base::receipt_unavailable_response(wire_id));
+        return Ok(reply.unavailable(wire_id, &response));
     }
     if admission {
         *response.status_mut() = StatusCode::ACCEPTED;
@@ -105,49 +116,43 @@ fn operation_response(
 }
 
 fn terminal_response(
-    routes: &Routes,
-    ext: &Extensions,
+    reply: &Reply<'_>,
     command_id: CommandId,
     operation_id: Option<Uuid>,
     terminal: Terminal,
 ) -> Result<Response, AuthError> {
-    match terminal {
-        Terminal::Success(ReceiptBody::Inline(data)) => {
-            let mut wire = json!({"data":data,"command_id":command_id.as_uuid(),"command_outcome":"succeeded"});
-            if let Some(operation_id) = operation_id {
-                wire["operation_id"] = json!(operation_id);
-            }
-            let mut response = (routes.project)(ext, &wire);
-            if !response.status().is_success() {
-                return Ok(crate::base::receipt_unavailable_response(
-                    &command_id.to_string(),
-                ));
-            }
-            cache(&mut response, "no-store");
-            Ok(response)
-        }
+    let (mut wire, status) = match terminal {
+        Terminal::Success(ReceiptBody::Inline(data)) => (
+            json!({"data":data,"command_id":command_id.as_uuid(),"command_outcome":"succeeded"}),
+            None,
+        ),
         Terminal::Failure { code, body } => {
             let details = if let Some(ReceiptBody::Inline(data)) = body {
                 data
             } else {
                 json!({})
             };
-            let mut wire = error_wire(&code, details, Some(command_id), "rejected");
-            if let Some(operation_id) = operation_id {
-                wire["operation_id"] = json!(operation_id);
-            }
-            let mut response = (routes.project)(ext, &wire);
-            if !response.status().is_success() {
-                return Ok(crate::base::receipt_unavailable_response(
-                    &command_id.to_string(),
-                ));
-            }
-            *response.status_mut() = rule_status(&code);
-            cache(&mut response, "no-store");
-            Ok(response)
+            let wire = error_wire(&code, details, Some(command_id), "rejected");
+            (wire, Some(rule_status(&code)))
         }
-        _ => Err(Error::receipt_unavailable(&command_id.to_string(), Error::Conflict).into()),
+        _ => {
+            return Err(
+                Error::receipt_unavailable(&command_id.to_string(), Error::Conflict).into(),
+            );
+        }
+    };
+    if let Some(operation_id) = operation_id {
+        wire["operation_id"] = json!(operation_id);
     }
+    let mut response = (reply.project)(reply.ext, &wire);
+    if !response.status().is_success() {
+        return Ok(reply.unavailable(&command_id.to_string(), &response));
+    }
+    if let Some(status) = status {
+        *response.status_mut() = status;
+    }
+    cache(&mut response, "no-store");
+    Ok(response)
 }
 
 pub(super) fn rule_status(code: &str) -> StatusCode {
@@ -163,3 +168,6 @@ pub(super) fn rule_status(code: &str) -> StatusCode {
         _ => StatusCode::CONFLICT,
     }
 }
+
+#[cfg(test)]
+mod tests;

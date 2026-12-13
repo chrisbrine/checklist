@@ -146,8 +146,8 @@ fn intake_fault(
     fault: Fault,
     command_id: Option<CommandId>,
 ) -> Response {
-    if let Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) = &fault {
-        return crate::base::receipt_unavailable_response(command_id);
+    if let Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) = &fault {
+        return crate::base::media_receipt_response(command_id, cause);
     }
     let (code, status, details) = fault_status(fault);
     error(routes, ext, status, (code, details), command_id, "unknown")

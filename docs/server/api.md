@@ -288,7 +288,9 @@ Use 400 invalid input, 401 absent/expired auth, 403 insufficient grant, owner ch
 Unknown outcomes carry the original command ID. Use `Retry-After` for a timed refusal when
 known. A caller reconciles `unknown` with the original receipt.
 If projection fails after a committed command, return its ID and recorded outcome,
-or `RECEIPT_UNAVAILABLE` with its ID. The client retains recovery under that same ID.
+or `RECEIPT_UNAVAILABLE` with its ID. Its `details` always has `reason`, `retryable`
+and `next_step`; see [unavailable receipts](../mcp-contract.md#unavailable-receipts-and-bounded-batch-results-cl-610-cl-622).
+The client retains recovery under that same ID.
 An authenticated original owner device can recover the ID after losing its
 project grant. A POST replay must match the committed method, scope and intent
 digest. A command or operation lookup must match the original device's journal.
@@ -1103,8 +1105,9 @@ If an `attachment_read` lease is stored but its GET handle cannot be signed,
 the command never reports `succeeded`. A transient store, backend or fence
 failure reports `RECEIPT_UNAVAILABLE`; MCP adds `command_outcome: "unknown"`
 and `details` with `replayable: true`, `receipt_stored: true`, the `cause`
-code and `read_hold_id`, and the HTTP route returns the fixed
-unavailable-receipt envelope. A replay with the same command ID signs a fresh
+code and `read_hold_id`. The HTTP route returns the bounded unavailable-receipt
+envelope with the same `details`. Both also carry `reason`, `retryable` and
+`next_step` (CL-622). A replay with the same command ID signs a fresh
 handle for the same stored lease and creates no second lease. A permanent
 failure is a terminal refusal with its own code, `command_outcome: "rejected"`
 and `replayable: false`. A lease returned without a handle carries

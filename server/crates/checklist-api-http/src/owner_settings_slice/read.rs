@@ -30,7 +30,7 @@ pub(super) async fn read(
         };
         if let Some(details) = view.missing_revision(args.revision) {
             return Ok(refusal(
-                &routes,
+                routes.project,
                 &parts.extensions,
                 StatusCode::NOT_FOUND,
                 ("NOT_FOUND", details),
@@ -41,7 +41,7 @@ pub(super) async fn read(
         Ok(view_response(&routes, &parts.extensions, conditional, view))
     }
     .await;
-    result.unwrap_or_else(|error| auth_error(&routes, &parts.extensions, error, None, false))
+    result.unwrap_or_else(|error| auth_error(routes.project, &parts.extensions, error, None, false))
 }
 
 fn view_response(

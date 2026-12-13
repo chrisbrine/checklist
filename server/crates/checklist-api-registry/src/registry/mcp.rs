@@ -300,5 +300,32 @@ mod integration_regressions {
         assert_eq!(data["error"]["code"], "RECEIPT_UNAVAILABLE");
         assert_eq!(data["error"]["details"]["reason"], "result_too_large");
         assert_eq!(data["error"]["details"]["retryable"], false);
+        let step = data["error"]["details"]["next_step"].as_str().unwrap();
+        assert!(!step.contains("batch_get"), "{step}");
+    }
+
+    #[test]
+    fn mcp_receipt_refusals_carry_a_truthful_retry_flag_and_the_kind_read() {
+        let id = Uuid::new_v4().to_string();
+        let details = |reply: &Value| reply["structuredContent"]["error"]["details"].clone();
+        let fenced = Error::receipt_unavailable(&id, Error::Fenced);
+        let refused = details(&tool_failure(ReadError::Auth(fenced.into())));
+        assert_eq!(refused["reason"], "store_refused");
+        assert_eq!(refused["retryable"], false);
+        let lost = Error::receipt_unavailable(&id, Error::Database(None));
+        let refused = details(&tool_failure(ReadError::Auth(lost.into())));
+        assert_eq!(refused["reason"], "receipt_read_failed");
+        assert_eq!(refused["retryable"], true);
+        let receipt = json!({"isError":true,"structuredContent":{"command_id":id,
+            "error":{"code":"RECEIPT_UNAVAILABLE","details":{}}}});
+        let refusal = projection_refusal(&receipt, None, StatusCode::BAD_REQUEST).unwrap();
+        assert_eq!(details(&refusal)["reason"], "projection_failed");
+        assert_eq!(details(&refusal)["retryable"], false);
+        let batch = json!({"isError":false,"structuredContent":{"command_id":id,
+            "data":{"batch_id":"b","results":[]}}});
+        let refusal = projection_refusal(&batch, Some(&id), StatusCode::TOO_MANY_REQUESTS).unwrap();
+        assert_eq!(details(&refusal)["retryable"], true);
+        let step = details(&refusal)["next_step"].as_str().unwrap().to_owned();
+        assert!(step.contains("batch_get"), "{step}");
     }
 }

@@ -6,10 +6,31 @@ pub use query_json::{QueryJson, QueryReserve};
 mod named_query;
 pub use named_query::{matches_query_field, named_query};
 
+use axum::response::Response;
 pub use checklist_api_base::{
-    BoundedRawOutput, JsonSyntax, ReserveOutput, explained_receipt_response, limits, mcp, receipt,
-    receipt_unavailable_response, unavailable_receipt,
+    BoundedRawOutput, JsonSyntax, ReserveOutput, explained_receipt_response, limits, mcp,
+    projected_receipt_response, receipt, receipt_refusal_response,
 };
+use checklist_store_core::{AuthError, Error};
+use receipt::ReceiptKind;
+
+/// The explained refusal for a receipt the store could not read.
+pub fn store_receipt_response(id: &str, cause: &Error, kind: ReceiptKind) -> Response {
+    checklist_api_base::store_receipt_response(id, (cause.code(), cause.sqlstate()), kind)
+}
+
+/// The explained refusal for a media receipt the store could not read.
+pub fn media_receipt_response(id: &str, cause: &Error) -> Response {
+    store_receipt_response(id, cause, ReceiptKind::Media)
+}
+
+/// The explained refusal when `error` is a receipt the store could not read.
+pub fn auth_receipt_response(error: &AuthError, kind: ReceiptKind) -> Option<Response> {
+    let AuthError::Store(Error::ReceiptUnavailable { command_id, cause }) = error else {
+        return None;
+    };
+    Some(store_receipt_response(command_id, cause, kind))
+}
 
 pub(crate) fn apply_media_revision(
     headers: &axum::http::HeaderMap,
@@ -42,3 +63,6 @@ pub(crate) fn apply_media_revision(
     }
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) mod receipt_tests;

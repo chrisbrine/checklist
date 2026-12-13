@@ -135,10 +135,10 @@ fn project_result(
     let (status, wire, location) = match result {
         Ok(result) => result,
         Err(fault) => {
-            if let Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) =
+            if let Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) =
                 &fault
             {
-                return crate::base::receipt_unavailable_response(command_id);
+                return crate::base::media_receipt_response(command_id, cause);
             }
             let (code, details) = match fault {
                 Fault::Rule(code, details) => (code, details),
