@@ -6,7 +6,7 @@ use checklist_domain::identity::Audience;
 const NAME: &str = "Agent created fixture project";
 
 fn create_args() -> Value {
-    json!({"name":NAME,"key_prefix":"ACF","accent":"teal"})
+    json!({"name":NAME,"key_prefix":"ACF","accent":"teal","icon":"flag"})
 }
 
 async fn create(case: &Case, agent: &Credentials, args: &Value) -> (StatusCode, Value) {
@@ -53,6 +53,7 @@ async fn agent_creates_a_project_without_owner_proof_and_continues_setup() {
     let project = first["data"]["id"].as_str().unwrap().to_owned();
     assert_eq!(first["data"]["caller_access"], true, "{first}");
     assert_eq!(first["data"]["accent"], "teal", "{first}");
+    assert_eq!(first["data"]["icon"], "flag", "{first}");
 
     // A replay of the same command returns the first outcome and adds nothing.
     let (status, replay) = case

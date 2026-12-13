@@ -24,6 +24,8 @@ async fn check_catalog(fixture: &Fixture, creator: &str, reader: &str) {
     assert!(fields.contains_key("name"));
     assert!(!fields.contains_key("project_id"));
     assert!(!fields.contains_key("root_path"));
+    assert_eq!(fields["name"]["maxLength"], 200);
+    assert_eq!(fields["icon"]["maxLength"], 100);
     assert!(listed(fixture, reader, "project_create").await.is_none());
 }
 
@@ -44,6 +46,12 @@ async fn check_create(fixture: &Fixture, creator: &str, reader: &str) {
     assert_eq!(created["data"]["name"], NAME, "{created}");
     // This synthetic binding has no container all-projects grant.
     assert_eq!(created["data"]["caller_access"], false, "{created}");
+    // root_path is not a declared MCP argument, so the call fails before dispatch.
+    let rooted = json!({"name":NAME,"root_path":"/workspaces/x","command_id":Uuid::new_v4()});
+    let refused = fixture
+        .call(creator, "project_create", rooted, JSON, "")
+        .await;
+    assert_eq!(refused["error"]["code"], "INVALID_INPUT", "{refused}");
     let denied = create(fixture, reader).await;
     assert_eq!(denied["error"]["code"], "FORBIDDEN", "{denied}");
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects WHERE name=$1")
