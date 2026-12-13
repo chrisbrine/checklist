@@ -987,6 +987,7 @@ name = "checklist-cli-capture"
 version = "0.1.0"
 dependencies = [
  "checklist-client",
+ "checklist-domain",
  "libc",
  "ring",
  "serde",

@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def public_files() -> set[Path]:
     files = {ROOT / p for p in ('README.md', 'AGENTS.md', 'LICENSE', '.gitignore')}
-    files.update((ROOT / 'docs').glob('*.md'))
+    files.update(p for folder in ('docs', 'docs/agents') for p in (ROOT / folder).glob('*.md'))
     files.update((ROOT / 'docs/reviews').glob('*-public-*.md'))
     files.update((ROOT / 'docs/design').glob('public-*.png'))
     files.update(ROOT / p for p in ('docs/design/README.md', 'docs/design/prompts.json'))

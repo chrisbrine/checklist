@@ -8,9 +8,9 @@ Do not modify external source projects or migrate their checklists. Current owne
 
 ## Product boundaries
 
-Each short rule below points to its full text. The linked text is authoritative and keeps every owner decision word for word, with its date.
+Each short rule below points to its full text. The linked text is authoritative and keeps every owner decision word for word, with its date. Source capture treats the `docs/agents/*.md` rule files as project instructions ([rule](docs/source-evidence.md#which-files-are-project-instructions-cl-627)).
 
-### Tickets, claims, review and Triages ([full rules](docs/project-rules-work.md))
+### Tickets, claims, review and Triages ([full rules](docs/agents/project-rules-work.md))
 
 - Checklist is a ticketing system built for AI agents (owner decision, 18 October 2026). Agents make routine changes through the MCP; only the owner's own answers and approvals, and the per-project `agent_rule_changes` switch, stay with the trusted app.
 - Draft means a ticket still needs refinement. Prerequisites gate claim, pickup and completion, never Ready or queueing; link ordering-only unless the dependent needs the prerequisite Done (owner, 24 October 2026).
@@ -22,7 +22,7 @@ Each short rule below points to its full text. The linked text is authoritative 
 - Active shows only tickets whose own status category is In progress (owner decision, 22 October 2026).
 - An Epic is a stable subproject, one primary Epic per ticket; a Triage crosses Epics. Tickets and Epics are the project tabs.
 
-### Installation, cleanup and test data ([full rules](docs/project-rules-cleanup.md))
+### Installation, cleanup and test data ([full rules](docs/agents/project-rules-cleanup.md))
 
 - Before replacing a working installation after storage changes, qualify the exact staged code against an owned copy of the actual store. Never repair the live database by hand.
 - At each check-runner, rework, combined-round and build boundary, preview and apply authorized scratch and build cleanup to the Trash. Mark every persistent workspace at creation.
@@ -30,7 +30,7 @@ Each short rule below points to its full text. The linked text is authoritative 
 - Synthetic projects live only in disposable test slots; destroy the slot after evidence capture. Close test apps and restore the real Checklist window.
 - Work on the existing main branch when a repository exists. Do not create branches/worktrees unless asked.
 
-### Sessions, identity and messages ([full rules](docs/project-rules-sessions.md))
+### Sessions, identity and messages ([full rules](docs/agents/project-rules-sessions.md))
 
 - Keep product invariants separate from editable project workflow policy.
 - Use stable internal IDs and project-scoped display keys. Duplicate titles, ticket keys and agent display names can exist; resolve scope/ambiguity before a mutation or send.
@@ -47,7 +47,7 @@ Each short rule below points to its full text. The linked text is authoritative 
 - Keep internal global sequences private; external cursors bind to caller scope/grant generation/store incarnation.
 - Public-source preparation is not permission to publish, choose a license, enroll another installation or install a provider adapter.
 
-### Started turns and runtimes ([full rules](docs/project-rules-runtimes.md))
+### Started turns and runtimes ([full rules](docs/agents/project-rules-runtimes.md))
 
 - Do not introduce hidden CLI/API runtimes, scheduled pickup or model polling. The approved routes are the Codex app queue route (CL-413, owner direction, 2 November 2026) and the T3 container wake (owner, 8 December 2026: “yes, build the T3 wake route”). Each has limits and known gaps.
 - An enrolled agent may start a visible Codex ticket conversation with `codex_thread_start` (owner direction, 22 October 2026: "honestly you should be able to send stuff without me to codex"). Record only the host-returned thread identity.
@@ -69,7 +69,7 @@ Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse co
 for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".
 These limits apply to all code in `server/` and `apps/macos/`. The build fails on a violation; a run never hands in a violation.
 
-The limits table and the crate, dead-code, reuse, suppression, exception, baseline and check rules are in [code quality limits](docs/code-quality-limits.md). Never skip the `quality` check, and never edit the limits, the baseline or an exception to make a change pass.
+The limits table and the crate, dead-code, reuse, suppression, exception, baseline and check rules are in [code quality limits](docs/agents/code-quality-limits.md). Never skip the `quality` check, and never edit the limits, the baseline or an exception to make a change pass.
 
 ## Authoritative documents
 
@@ -81,6 +81,6 @@ Changes to one contract must update related documents, examples and validation. 
 
 | Read before working in | File |
 | --- | --- |
-| `server/**`, `apps/macos/**` | [docs/code-quality-limits.md](docs/code-quality-limits.md) |
+| `server/**`, `apps/macos/**` | [docs/agents/code-quality-limits.md](docs/agents/code-quality-limits.md) |
 | `skills/checklist/**` | [skills/checklist/SKILL.md](skills/checklist/SKILL.md) |
-| `script/**`, `scripts/**` | [docs/project-rules-cleanup.md](docs/project-rules-cleanup.md) |
+| `script/**`, `scripts/**` | [docs/agents/project-rules-cleanup.md](docs/agents/project-rules-cleanup.md) |

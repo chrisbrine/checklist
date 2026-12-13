@@ -1,5 +1,6 @@
 use super::super::paths::{refused, relative};
 use super::{Entry, MAX_LINKS};
+use checklist_domain::source_instructions::is_project_instruction;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -14,7 +15,7 @@ pub(super) fn instructions(files: &BTreeMap<String, Entry>) -> io::Result<Vec<Va
         .collect();
     let mut refs = Vec::new();
     for (path, entry) in files {
-        let is_instruction = matches!(path.rsplit('/').next(), Some("AGENTS.md" | "CLAUDE.md"));
+        let is_instruction = is_project_instruction(path);
         match entry {
             Entry::File { sha256, .. } if is_instruction => {
                 refs.push(json!({"path":path,"sha256":sha256}));

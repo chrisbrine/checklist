@@ -10,6 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod instructions;
 mod pinned;
 mod provenance;
 
@@ -297,18 +298,10 @@ fn assert_native_manifest(fixture: &Fixture, archive: &[u8], captured: &Captured
     assert!(files["private.txt"].is_null());
     assert_eq!(files["tracked.txt"]["executable"], true);
     assert_eq!(files["staged-delete.txt"]["kind"], "deleted");
-    assert_eq!(
-        captured.instruction_refs[0]["link_chain"][1]["target"],
-        "manual/rules.md"
-    );
-    assert_eq!(
-        captured.instruction_refs[0]["resolved_path"],
-        "manual/rules.md"
-    );
-    assert_eq!(
-        captured.instruction_refs[0]["sha256"],
-        files["manual/rules.md"]["sha256"]
-    );
+    let instruction = &captured.instruction_refs[0];
+    assert_eq!(instruction["link_chain"][1]["target"], "manual/rules.md");
+    assert_eq!(instruction["resolved_path"], "manual/rules.md");
+    assert_eq!(instruction["sha256"], files["manual/rules.md"]["sha256"]);
 }
 
 fn save_native_capture(archive: &[u8], captured: CapturedSource, binding: BrokerBinding) {
