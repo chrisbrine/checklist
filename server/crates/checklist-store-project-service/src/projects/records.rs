@@ -43,20 +43,26 @@ pub(super) async fn create_command(
     }
 }
 
-async fn create_project(
-    db: &mut PgConnection,
-    args: &Value,
-    effects: &mut Effects<'_>,
-    creator: Creator,
-) -> CommandResult {
+/// The validated name, key prefix, details and policy of a `project_create`.
+/// Only the owner sets a root, so `root_path` is refused here.
+fn create_fields(args: &Value) -> Result<(&str, String, (Value, Value)), Fault> {
     let name = string(&args["name"], 200, false)?;
     let prefix = key_prefix(args["key_prefix"].as_str().unwrap_or("TASK"))
         .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
     if args.get("root_path").is_some() {
         return Err(Fault::code("FILE_ACCESS_REQUIRED"));
     }
+    Ok((name, prefix, project_defaults(args)?))
+}
+
+async fn create_project(
+    db: &mut PgConnection,
+    args: &Value,
+    effects: &mut Effects<'_>,
+    creator: Creator,
+) -> CommandResult {
+    let (name, prefix, (details, policy)) = create_fields(args)?;
     let id = new_id();
-    let (details, policy) = project_defaults(args)?;
     insert_project(db, &id, (name, &prefix), details, (effects.actor, creator)).await?;
     for (order, (name, category, color)) in DEFAULT_STATUSES.into_iter().enumerate() {
         sqlx::query(

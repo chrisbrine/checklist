@@ -179,6 +179,18 @@ async fn repeated_create_adopts_the_machines_unreachable_project() {
             .unwrap();
     }
     case.assert_refused(&project).await;
+    // Adoption accepts only what a create accepts.
+    let mut rooted = create_args();
+    rooted["root_path"] = json!("/workspaces/agent-fixture");
+    let (_, refused) = create(&case, &case.root, &rooted).await;
+    assert_eq!(
+        refused["error"]["code"], "FILE_ACCESS_REQUIRED",
+        "{refused}"
+    );
+    let mut long_icon = create_args();
+    long_icon["icon"] = json!("é".repeat(51));
+    let (_, refused) = create(&case, &case.root, &long_icon).await;
+    assert_eq!(refused["error"]["code"], "INVALID_INPUT", "{refused}");
     let (status, again) = create(&case, &case.root, &create_args()).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["data"]["id"], project.as_str(), "{again}");
@@ -186,4 +198,60 @@ async fn repeated_create_adopts_the_machines_unreachable_project() {
     assert_eq!(again["data"]["caller_access"], true, "{again}");
     assert_eq!(count_named(&case).await, 1);
     case.assert_projects(&[PROJECT, &project]).await;
+}
+
+/// A revoked creator grant is never re-granted or disclosed through adoption.
+#[tokio::test]
+async fn repeated_create_never_adopts_a_revoked_project() {
+    let case = Case::new("claude", false, false).await;
+    let (_, first) = create(&case, &case.root, &create_args()).await;
+    let project = first["data"]["id"].as_str().unwrap().to_owned();
+    for query in [
+        "UPDATE checklist.workspace_grants SET revoked_at=now() WHERE project_id=$1",
+        "UPDATE checklist.project_grants SET revoked_at=now()
+         WHERE project_id=$1 AND workspace_id IS NOT NULL",
+    ] {
+        sqlx::query(query)
+            .bind(&project)
+            .execute(&case.fixture.pool)
+            .await
+            .unwrap();
+    }
+    case.assert_refused(&project).await;
+    let (status, again) = create(&case, &case.root, &create_args()).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_ne!(again["data"]["id"], project.as_str(), "{again}");
+    assert!(again["data"]["adopted"].is_null(), "{again}");
+    assert_eq!(count_named(&case).await, 2);
+    case.assert_refused(&project).await;
+}
+
+/// The creator's machine grant carries the creator's own effective capabilities.
+#[tokio::test]
+async fn narrow_creator_gains_nothing_beyond_its_capabilities() {
+    let case = Case::new("claude", false, false).await;
+    let mut narrow = case.binding.clone();
+    narrow.conversation = Uuid::new_v4().to_string();
+    narrow.capabilities = ["project_create".into(), "project_list".into()].into();
+    let creator = enroll(&case.fixture, &case.machine, &case.key, &narrow).await;
+    let (status, reply) = create(&case, &creator, &create_args()).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let project = reply["data"]["id"].as_str().unwrap().to_owned();
+    let caps: Value = sqlx::query_scalar(
+        "SELECT capabilities FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2",
+    )
+    .bind(&project)
+    .bind(MACHINE_ID)
+    .fetch_one(&case.fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(caps, json!(["project_create", "project_list"]));
+    let edit = json!({"project_id":project,"expected_revision":1,"name":"Not allowed"});
+    for agent in [&creator, &case.root] {
+        let (status, refused) = case
+            .http
+            .command(&case.fixture, agent, "project_edit", &edit)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    }
 }
