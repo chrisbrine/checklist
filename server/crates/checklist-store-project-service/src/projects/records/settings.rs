@@ -1,6 +1,13 @@
 use super::*;
 use context::ContextChange;
 
+pub fn guards_project_settings(method: &str) -> bool {
+    matches!(
+        method,
+        "project_edit" | "project_settings_save" | "project_icon_import"
+    )
+}
+
 pub(in crate::projects) async fn save_settings(
     db: &mut PgConnection,
     pid: &str,
@@ -27,17 +34,12 @@ pub(in crate::projects) async fn save_settings(
             details,
             bump_project: policy.is_none(),
             bump_settings: true,
-            context_revision: context.as_ref().map(|change| change.revision),
         },
+        context,
+        args,
+        effects,
     )
     .await?;
-    effects.hooks.apply_settings(db, pid, args).await?;
-    if let Some(change) = context {
-        effects
-            .hooks
-            .queue_context_notice(db, pid, effects.actor, &change.notice()?)
-            .await?;
-    }
     effects.events.push(effects.actor.event(
         pid,
         (pid, "project"),
@@ -54,7 +56,7 @@ pub(in crate::projects) async fn save_settings(
     Ok(updated)
 }
 
-async fn apply_policy(
+pub(super) async fn apply_policy(
     db: &mut PgConnection,
     project: &str,
     current: &Value,
@@ -123,7 +125,7 @@ fn validate_fields(args: &Value) -> Result<(), Fault> {
     Ok(())
 }
 
-fn policy_args(args: &Value) -> Result<Option<Value>, Fault> {
+pub(super) fn policy_args(args: &Value) -> Result<Option<Value>, Fault> {
     let policy = args.get("policy");
     let proposal = args.get("policy_proposal_id");
     let digest = args.get("policy_digest");

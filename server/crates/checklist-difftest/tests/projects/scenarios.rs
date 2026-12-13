@@ -12,6 +12,15 @@ use serde_json::{Map, Value, json};
 use std::{collections::HashMap, time::Duration};
 use uuid::Uuid;
 
+#[path = "taxonomy_contract.rs"]
+pub(crate) mod taxonomy_contract;
+
+#[path = "project_schema.rs"]
+pub(crate) mod project_schema;
+
+#[path = "worker_fixture.rs"]
+mod worker_fixture;
+
 struct Server {
     fixture: Fixture,
     client: Client,
@@ -26,8 +35,24 @@ impl Drop for Server {
     }
 }
 
+fn echo_projection(_: &Extensions, value: &Value) -> Response {
+    Json(value).into_response()
+}
+
 impl Server {
     async fn start() -> Self {
+        Self::start_routes(|fixture| {
+            checklist_api::projects::router(fixture.service.clone(), echo_projection).merge(
+                checklist_api::owner_settings_slice::router(
+                    fixture.service.clone(),
+                    echo_projection,
+                ),
+            )
+        })
+        .await
+    }
+
+    async fn start_routes(routes: impl FnOnce(&Fixture) -> axum::Router) -> Self {
         let fixture = Fixture::new().await;
         fixture
             .store
@@ -38,12 +63,7 @@ impl Server {
             .await
             .unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        fn project(_: &Extensions, value: &Value) -> Response {
-            Json(value).into_response()
-        }
-        let router = checklist_api::projects::router(fixture.service.clone(), project).merge(
-            checklist_api::owner_settings_slice::router(fixture.service.clone(), project),
-        );
+        let router = routes(&fixture);
         let app = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -203,58 +223,6 @@ impl Server {
             assert_eq!(repeat.status(), StatusCode::NOT_MODIFIED);
         }
         result
-    }
-
-    async fn worker_call(&self, method: &str, args: &Value) -> Value {
-        let access = &self.worker.get().expect("broker fixture").access_token;
-        let request = match method {
-            "project_list" | "task_list" | "task_get" => self.read_as(method, args, access),
-            _ => {
-                let admission = self
-                    .fixture
-                    .service
-                    .mint(access, Audience::Agent)
-                    .await
-                    .unwrap();
-                self.client
-                    .post(format!("{}/v1/commands/{method}", self.base))
-                    .bearer_auth(access)
-                    .header("checklist-command-id", admission.command_id.to_string())
-                    .header("checklist-command-admission", admission.proof())
-                    .body(args.to_string())
-            }
-        };
-        let response = request.send().await.unwrap();
-        serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
-    }
-
-    async fn enroll_worker(&self, project: &str) {
-        let key = Key::new();
-        let target = key.target("fixture-3a-machine", KeyPurpose::MachineAttestation);
-        let mut approval = machine_approval(Permission::Write);
-        // No project_create: the shared 3A fixture and the frozen Swift app expect
-        // this worker's create to be refused (CL-585 gates it by capability).
-        let caps = [
-            "project_edit",
-            "project_list",
-            "status_create",
-            "task_list",
-            "task_get",
-            "settings_read",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<std::collections::BTreeSet<_>>();
-        approval.workspaces[0].project_id = project.to_owned();
-        approval.workspaces[0].capabilities = caps.clone();
-        let machine = self
-            .fixture
-            .enroll_machine_target(&key, target, approval)
-            .await;
-        let mut binding = native_binding();
-        binding.capabilities = caps;
-        let worker = self.fixture.agent(&key, &machine, &binding).await;
-        assert!(self.worker.set(worker).is_ok());
     }
 
     async fn accept(&self, request: reqwest::RequestBuilder) -> String {

@@ -91,13 +91,20 @@ impl ContextChange {
         Ok(())
     }
 
-    pub(super) fn notice(&self) -> Result<crate::projects::ContextNotice, Fault> {
+    pub(super) async fn enqueue(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        effects: &Effects<'_>,
+    ) -> Result<(), Fault> {
         let next_pins = (self.previous["brief"] == self.patch["brief"])
             .then(|| self.patch["pinned_decisions"].clone());
-        Ok(crate::projects::ContextNotice::new(
-            id(&self.previous["id"])?.to_owned(),
-            next_pins,
-        ))
+        let notice =
+            crate::projects::ContextNotice::new(id(&self.previous["id"])?.to_owned(), next_pins);
+        effects
+            .hooks
+            .queue_context_notice(db, project, effects.actor, &notice)
+            .await
     }
 
     async fn retain(&self, db: &mut PgConnection, project: &str) -> Result<(), Fault> {

@@ -48,7 +48,7 @@ impl CompatibilityWrite {
         let project = &self.project;
         let fields: &[&str] = match self.method {
             "session_update" => &["state", "observation", "expected_revision", "roles"],
-            "policy_propose" => &["policy", "mode"],
+            "policy_propose" => &["policy", "mode", "expected_revision"],
             "policy_apply" => &[
                 "policy",
                 "mode",

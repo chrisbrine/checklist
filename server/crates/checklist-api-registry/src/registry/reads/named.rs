@@ -107,7 +107,7 @@ impl Registry {
             let data =
                 checklist_store_runtime::owner_settings_slice::read(identity, access, project)
                     .await?;
-            return Ok(Some(data.projection()));
+            return data.projection_at(args["revision"].as_i64()).map(Some);
         }
         Ok(None)
     }
@@ -121,7 +121,7 @@ impl Registry {
         let project = args["project_id"].as_str();
         let scoped = || project.ok_or(Error::InvalidInput);
         let allowed: &[&str] = if method == "policy_preview" {
-            &["project_id", "policy", "mode"]
+            &["project_id", "policy", "mode", "expected_revision"]
         } else {
             &["project_id", "task_id", "include_ended", "cursor", "limit"]
         };

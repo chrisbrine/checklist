@@ -1,6 +1,6 @@
 mod retirement;
 use super::{Actor, CommandResult, Fault, id, new_id, revision, string};
-use checklist_domain::projects::{protected_category, status_category};
+use checklist_domain::projects::{DEFAULT_STATUSES, protected_category, status_category};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
 use retirement::{RemapEffects, retire_status};
@@ -31,7 +31,21 @@ pub(super) async fn read(db: &mut PgConnection, p: &str) -> Result<Value, Error>
             .ok_or(Error::NotFound)?;
     let statuses = rows(db, &[p], "status").await?;
     let tags = rows(db, &[p], "tag").await?;
-    Ok(json!({"statuses":statuses,"tags":tags,"revision":version}))
+    Ok(with_guards(
+        json!({"statuses":statuses,"tags":tags,"revision":version}),
+    ))
+}
+
+fn with_guards(mut data: Value) -> Value {
+    let protected: Vec<_> = DEFAULT_STATUSES
+        .iter()
+        .map(|(_, category, _)| *category)
+        .filter(|category| protected_category(category))
+        .collect();
+    data["preset"] = json!("production");
+    data["guards"] = json!({"required_categories":protected,"category_change":"unused_only",
+        "retirement_remap":"same_category"});
+    data
 }
 
 pub(super) async fn read_version(
@@ -46,7 +60,7 @@ pub(super) async fn read_version(
     if current["revision"] == version {
         return Ok(current);
     }
-    sqlx::query_scalar(
+    let saved = sqlx::query_scalar(
         "SELECT details || jsonb_build_object('created_at',created_at) FROM checklist.project_revisions
         WHERE project_id=$1 AND family='taxonomy_revision' AND version=$2",
     )
@@ -54,7 +68,8 @@ pub(super) async fn read_version(
     .bind(version)
     .fetch_optional(db)
     .await?
-    .ok_or(Error::NotFound)
+    .ok_or(Error::NotFound)?;
+    Ok(with_guards(saved))
 }
 
 pub(super) async fn write(
@@ -91,6 +106,26 @@ pub(super) async fn write(
     Ok(value)
 }
 
+async fn change_category(
+    db: &mut PgConnection,
+    project: &str,
+    status: &str,
+    current: &Value,
+    args: &Value,
+) -> Result<(), Fault> {
+    let Some(next) = args["category"]
+        .as_str()
+        .filter(|next| current["category"] != *next)
+    else {
+        return Ok(());
+    };
+    if !status_category(next) || current["retired"] == true {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    let previous = current["category"].as_str().ok_or(Error::Conflict)?;
+    retirement::ensure_retirable(db, project, status, previous).await
+}
+
 async fn write_value(
     db: &mut PgConnection,
     p: &str,
@@ -116,6 +151,9 @@ async fn write_value(
             .ok_or(Error::NotFound)?;
         let version = row["revision"].as_i64().ok_or(Error::Conflict)?;
         revision(args, version)?;
+        if is_status && action == "edit" {
+            change_category(db, p, id, &row, args).await?;
+        }
         row["revision"] = json!(version + 1);
         row
     };
@@ -146,9 +184,6 @@ fn patch_value(
         if !status_category(category) {
             return Err(Fault::code("INVALID_INPUT"));
         }
-        if prior.is_some_and(|s| s != category) {
-            return Err(Fault::code("POLICY_DENIED"));
-        }
         value["category"] = json!(category);
     }
     Ok(())
@@ -168,7 +203,7 @@ async fn save_value(
     if is_status {
         sqlx::query("INSERT INTO checklist.statuses(project_id,id,revision,name,category,color,sort_order,retired)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (project_id,id) DO UPDATE SET
-            revision=excluded.revision,name=excluded.name,color=excluded.color,sort_order=excluded.sort_order,
+            revision=excluded.revision,name=excluded.name,category=excluded.category,color=excluded.color,sort_order=excluded.sort_order,
             retired=excluded.retired,updated_at=statement_timestamp()").bind(p).bind(id).bind(version)
             .bind(name).bind(value["category"].as_str()).bind(color).bind(order).bind(retired).execute(&mut *db).await?;
     } else {
