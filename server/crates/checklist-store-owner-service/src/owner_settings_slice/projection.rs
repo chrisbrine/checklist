@@ -2,14 +2,21 @@ use super::{Error, Value, View, json};
 use sqlx::PgConnection;
 
 impl View {
+    pub fn missing_revision(&self, revision: Option<i64>) -> Option<Value> {
+        let current = self.data.settings_revision;
+        revision
+            .filter(|requested| *requested != current)
+            .map(|_| json!({"settings_revision":current}))
+    }
+
     pub fn projection_at(
         &self,
         revision: Option<i64>,
     ) -> Result<Value, checklist_store_projects::ReadError> {
-        if revision.is_some_and(|revision| revision != self.data.settings_revision) {
+        if let Some(details) = self.missing_revision(revision) {
             return Err(checklist_store_projects::ReadError::Rule(
                 "NOT_FOUND",
-                json!({"settings_revision":self.data.settings_revision}),
+                details,
             ));
         }
         Ok(self.projection())

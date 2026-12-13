@@ -88,10 +88,9 @@ async fn owner_workspace_bind_replay_and_live_scope() {
 }
 
 async fn assert_owner_workspace_projection(h: &Harness, reader: &Credentials) {
-    assert_eq!(
-        h.settings(PROJECT).await["workspace_binding"]["revision"],
-        2
-    );
+    let settings = h.settings(PROJECT).await;
+    assert_eq!(settings["workspace_binding"]["revision"], 2);
+    assert_eq!(settings["settings_revision"], 2);
     assert!(
         h.settings_as(PROJECT, reader)
             .await

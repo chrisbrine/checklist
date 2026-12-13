@@ -216,7 +216,7 @@ async fn save_value(
     Ok(())
 }
 async fn save_snapshot(db: &mut PgConnection, p: &str) -> Result<(), Fault> {
-    let taxonomy: i64 = sqlx::query_scalar("UPDATE checklist.projects SET revision=revision+1,
+    let taxonomy: i64 = sqlx::query_scalar("UPDATE checklist.projects SET revision=revision+1,settings_revision=settings_revision+1,
         taxonomy_revision=taxonomy_revision+1,updated_at=statement_timestamp() WHERE id=$1 RETURNING taxonomy_revision::bigint")
         .bind(p).fetch_one(&mut *db).await?;
     let snapshot = read(db, p).await?;

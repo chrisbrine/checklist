@@ -47,6 +47,7 @@ impl Server {
         // this worker's create to be refused (CL-585 gates it by capability).
         let caps = [
             "project_edit",
+            "project_icon_clear",
             "project_list",
             "status_create",
             "task_list",

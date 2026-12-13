@@ -18,6 +18,7 @@ pub(in crate::projects) async fn edit(
     }
     settings::apply_policy(db, pid, &current, policy.as_ref(), effects).await?;
     let settings_changed = effects.hooks.settings_changed(args)?;
+    let bump_settings = projection_changed(&current, name, prefix, &patch, settings_changed);
     let rev = persist(
         db,
         pid,
@@ -27,7 +28,7 @@ pub(in crate::projects) async fn edit(
             archived,
             details: patch,
             bump_project: policy.is_none(),
-            bump_settings: settings_changed,
+            bump_settings,
         },
         context,
         args,
@@ -42,6 +43,23 @@ pub(in crate::projects) async fn edit(
             .event(pid, (pid, "project"), "project_updated", rev, data),
     );
     Ok(updated)
+}
+
+fn projection_changed(
+    current: &Value,
+    name: &str,
+    prefix: &str,
+    patch: &Value,
+    hook_changed: bool,
+) -> bool {
+    hook_changed
+        || current["name"] != name
+        || current["key_prefix"] != prefix
+        || patch
+            .as_object()
+            .into_iter()
+            .flatten()
+            .any(|(field, value)| current.get(field) != Some(value))
 }
 
 async fn changes(
@@ -134,11 +152,12 @@ async fn persist_project(
             .bind(project)
             .fetch_one(&mut *db)
             .await?;
+    // A policy applied in this transaction already advanced both project revisions.
     let revision: i64 = sqlx::query_scalar(
         "UPDATE checklist.projects SET name=$2, key_prefix=$3, archived=$4,
         updated_at=statement_timestamp(), details=details || $5,
         revision=revision+CASE WHEN $6 THEN 1 ELSE 0 END,
-        settings_revision=settings_revision+CASE WHEN $7 THEN 1 ELSE 0 END,
+        settings_revision=settings_revision+CASE WHEN $6 AND $7 THEN 1 ELSE 0 END,
         context_revision=COALESCE($8,context_revision)
         WHERE id=$1 RETURNING revision::bigint",
     )

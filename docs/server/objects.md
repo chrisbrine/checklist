@@ -77,7 +77,7 @@ earlier versions and hashes.
    version. Any orphan stays unexposed and has an exact cleanup receipt. The
    repository must never overwrite an already published immutable key.
    For `project_icon`, the staging proof covers the original still PNG, JPEG or
-   WebP (up to 5 MiB and 4,096 pixels per edge). Fit the image to a metadata-free
+   WebP (up to 5 MiB and 2,048 pixels per edge). Fit the image to a metadata-free
    PNG with a 256-pixel maximum edge. Persist the normalized proof with the
    one-shot dispatch fence and verify the final PNG before publication. The
    upload receipt and project icon retain that normalized SHA-256. Recovery of
