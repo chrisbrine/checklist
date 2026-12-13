@@ -138,6 +138,10 @@ let package = Package(
                            "ChecklistWatchCore", "ChecklistNativeHandoff"]
         ),
         .testTarget(
+            name: "ChecklistListOptionsTests",
+            dependencies: ["ChecklistListOptions", "ChecklistOwner", "ChecklistTransport"]
+        ),
+        .testTarget(
             name: "ChecklistProjectSettingsTests",
             dependencies: ["ChecklistProjectSettings", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"]
         ),

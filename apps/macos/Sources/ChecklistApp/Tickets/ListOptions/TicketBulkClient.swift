@@ -22,8 +22,25 @@ struct TicketBulkClient: Sendable {
         try checkProject(plan)
         let action = try plan.action(preview: false)
         let content = try JSONEncoder().encode(plan)
-        let result = try await action.send(using: client, scope: client.currentScope(), feature: .init(scope: feature, content: content))
+        let result: OwnerResult
+        do {
+            let receipt = try await action.submit(using: client, scope: client.currentScope(),
+                                                  feature: .init(scope: feature, content: content))
+            result = try await observe(receipt)
+        } catch ClientError.outcomeUnknown(let id) {
+            result = .pending(id)
+        }
         return try await settle(result, plan: plan)
+    }
+
+    /// Report a Triage membership change after the preview separately from other bulk conflicts.
+    private func observe(_ receipt: CommandReceipt) async throws -> OwnerResult {
+        do {
+            return try await OwnerResult.observe(receipt, feature: feature, using: client)
+        } catch ClientError.refused(let status, "BULK_CONFLICT") {
+            throw TicketBulkMembershipConflict(rejection: receipt.body)
+                ?? ClientError.refused(status: status, code: "BULK_CONFLICT")
+        }
     }
 
     func pending() async throws -> PendingTicketBulk? {

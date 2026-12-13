@@ -18,6 +18,7 @@ struct TicketBulkSheet: View {
     @State private var sessionPage = 0
     @State private var review: TicketBulkConfirmation?
     @State private var failure: String?
+    @State private var conflict: TicketBulkMembershipConflict?
     @State private var loadFailure: String?
     @State private var busy = false
     @State private var pending = false
@@ -35,7 +36,7 @@ struct TicketBulkSheet: View {
         .interactiveDismissDisabled(busy)
         .task(id: form.kind) { await loadOptions() }
         .task(id: showingRecovery) { if showingRecovery { await loadOutstanding() } }
-        .onChange(of: form) { _, _ in review = nil }
+        .onChange(of: form) { _, _ in review = nil; conflict = nil }
         .onChange(of: form.kind) { _, _ in
             form.group = ""; form.reason = ""
         }
@@ -47,6 +48,9 @@ struct TicketBulkSheet: View {
             if loadingOptions || busy { ProgressView() }
             if let loadFailure { choicesFailed(loadFailure) }
             if let failure { Text(failure).foregroundStyle(.orange) }
+            if let conflict {
+                TicketBulkConflictNotice(conflict: conflict, previewAgain: previewChanges).disabled(busy || !canPreview)
+            }
             if let review { result(review.preview) }
             selectedTickets
         }
@@ -254,7 +258,7 @@ extension TicketBulkSheet {
 
     private func performPreview() async {
         guard !busy, !loadingOptions, canPreview else { return }
-        busy = true; failure = nil; review = nil
+        busy = true; failure = nil; review = nil; conflict = nil
         defer { busy = false }
         do {
             let plan = try await prepare()
@@ -276,7 +280,7 @@ extension TicketBulkSheet {
 
     private func performApply() async {
         guard !busy, let review else { return }
-        busy = true; failure = nil
+        busy = true; failure = nil; conflict = nil
         defer { busy = false }
         do {
             let plan = try review.plan.restricting(to: review.preview)
@@ -284,7 +288,8 @@ extension TicketBulkSheet {
         } catch {
             self.review = nil
             pending = (try? await transport.hasPending()) ?? false
-            failure = mutationMessage(error)
+            if let changed = error as? TicketBulkMembershipConflict { conflict = changed }
+            else { failure = mutationMessage(error) }
         }
     }
 
@@ -352,33 +357,6 @@ extension TicketBulkSheet {
             next = page.next
         }
     }
-}
-
-enum TicketBulkMode: Identifiable {
-    case edit([TicketBulkTarget])
-    case undo(TicketBulkReceipt)
-    case recover
-
-    var id: String { title }
-
-    var title: String {
-        switch self {
-        case .edit: "Change tickets"
-        case .undo: "Undo ticket changes"
-        case .recover: "Recover bulk changes"
-        }
-    }
-
-    var targets: [TicketBulkTarget] {
-        switch self {
-        case .edit(let targets): targets
-        case .undo(let receipt): receipt.targets
-        case .recover: []
-        }
-    }
-
-    var isEdit: Bool { if case .edit = self { true } else { false } }
-    var isRecovery: Bool { if case .recover = self { true } else { false } }
 }
 
 private struct TicketBulkConfirmation {

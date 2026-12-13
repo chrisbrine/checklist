@@ -7,13 +7,18 @@ package struct TicketBulkTarget: Codable, Identifiable, Equatable, Sendable {
     package let task: String
     package let key: String
     package let revision: Int64
+    /// The preview's opaque Triage membership snapshot, sent back as `expected_membership`.
+    package let membership: String?
     package var id: OpaqueID { task.opaqueID }
 
-    package init(task: String, key: String, revision: Int64) throws {
-        guard !task.isEmpty, !key.isEmpty, revision > 0 else { throw ClientError.invalidResponse }
+    package init(task: String, key: String, revision: Int64, membership: String? = nil) throws {
+        guard !task.isEmpty, !key.isEmpty, revision > 0,
+              membership.map({ (1...128).contains($0.utf8.count) }) != false
+        else { throw ClientError.invalidResponse }
         self.task = task
         self.key = key
         self.revision = revision
+        self.membership = membership
     }
 
     package init(_ row: WatchRow, project: String) throws {
@@ -22,7 +27,16 @@ package struct TicketBulkTarget: Codable, Identifiable, Equatable, Sendable {
     }
 
     fileprivate var fields: WatchValue {
-        .object(["task_id": .string(task), "expected_revision": .integer(revision)])
+        var fields: [String: WatchValue] = ["task_id": .string(task), "expected_revision": .integer(revision)]
+        if let membership { fields["expected_membership"] = .string(membership) }
+        return .object(fields)
+    }
+
+    /// Keep the previewed row; a Triage change also carries the row's membership snapshot.
+    fileprivate func confirmed(by row: TicketBulkRowResult, snapshot: Bool) throws -> Self {
+        guard snapshot else { return self }
+        guard let membership = row.membership else { throw ClientError.invalidResponse }
+        return try .init(task: task, key: key, revision: revision, membership: membership)
     }
 }
 
@@ -35,6 +49,12 @@ package enum TicketBulkChange: Codable, Equatable, Sendable {
         case .edit: "task_bulk_edit"
         case .undo: "task_bulk_undo"
         }
+    }
+
+    /// A Triage apply must return each previewed row's membership snapshot.
+    var needsMembership: Bool {
+        guard case .edit(let fields) = self else { return false }
+        return fields["kind"].string == "triage"
     }
 
     var summary: String {
@@ -81,8 +101,11 @@ package struct TicketBulkPlan: Codable, Sendable {
 
     package func restricting(to preview: TicketBulkPreview) throws -> Self {
         guard preview.planID == admission else { throw ClientError.stale }
-        let eligible = Set(preview.rows.filter(\.eligible).map(\.id))
-        return try .init(project: project, targets: targets.filter { eligible.contains($0.id) }, change: change)
+        let eligible = Dictionary(uniqueKeysWithValues: preview.rows.filter(\.eligible).map { ($0.id, $0) })
+        let selected = try targets.compactMap { target in
+            try eligible[target.id].map { try target.confirmed(by: $0, snapshot: change.needsMembership) }
+        }
+        return try .init(project: project, targets: selected, change: change)
     }
 
     package func action(preview: Bool) throws -> OwnerAction {
@@ -111,6 +134,7 @@ package struct TicketBulkRowResult: Identifiable, Sendable {
     package let key: String?
     package let eligible: Bool
     package let reason: String?
+    package let membership: String?
     let revision: Int64?
     let afterRevision: Int64?
 
@@ -120,6 +144,7 @@ package struct TicketBulkRowResult: Identifiable, Sendable {
         guard let allowed = value["eligible"].bool else { throw ClientError.invalidResponse }
         eligible = allowed
         reason = value.text("reason")
+        membership = value["current_membership"].string
         revision = value["current_revision"].integer
         afterRevision = value["after_revision"].integer
     }
