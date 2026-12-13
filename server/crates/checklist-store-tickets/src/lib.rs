@@ -36,8 +36,14 @@ pub async fn get(db: &mut PgConnection, p: &str, id_or_key: &str) -> Result<Valu
     projection(db, p, task).await
 }
 
+/// A ticket ID or key that every ticket reference, task_get included, accepts:
+/// 1 to 512 UTF-8 bytes without control characters. task_create keys use it too.
+pub(crate) fn ticket_ref_valid(id_or_key: &str) -> bool {
+    checklist_domain::identity::identifier_valid(id_or_key)
+}
+
 pub async fn task_ref(db: &mut PgConnection, p: &str, id_or_key: &str) -> Result<Value, Error> {
-    if !checklist_domain::identity::identifier_valid(id_or_key) {
+    if !ticket_ref_valid(id_or_key) {
         return Err(Error::InvalidInput);
     }
     let mut rows: Vec<Value> = sqlx::query_scalar(concat!(

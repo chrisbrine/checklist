@@ -123,10 +123,7 @@ async fn next_key(db: &mut PgConnection, p: &str, args: &Value) -> Result<(Strin
             .bind(p)
             .fetch_one(&mut *db)
             .await?;
-    let explicit = args
-        .get("key")
-        .map(|value| string(value, 512, false))
-        .transpose()?;
+    let explicit = args.get("key").map(explicit_key).transpose()?;
     loop {
         let key = explicit.map_or_else(|| format!("{prefix}-{number}"), str::to_owned);
         number = number.checked_add(1).ok_or(Error::Conflict)?;
@@ -137,6 +134,19 @@ async fn next_key(db: &mut PgConnection, p: &str, args: &Value) -> Result<(Strin
             return Err(Fault::code("KEY_CONFLICT"));
         }
     }
+}
+
+/// A created key must be readable by task_get, so both use one validator.
+fn explicit_key(value: &Value) -> Result<&str, Fault> {
+    value
+        .as_str()
+        .filter(|key| crate::ticket_ref_valid(key) && !key.trim().is_empty())
+        .ok_or_else(|| {
+            Fault::Rule(
+                "INVALID_INPUT",
+                json!({"field":"key","expected":"1 to 512 UTF-8 bytes without control characters"}),
+            )
+        })
 }
 
 async fn key_exists(db: &mut PgConnection, p: &str, key: &str) -> Result<bool, Fault> {

@@ -26,6 +26,29 @@ pub(crate) async fn capture() {
     let generated = server.worker_call("task_create", &args).await;
     assert_eq!(generated["data"]["key"], "TC-3", "{generated}");
     assert!(generated["data"].get("owner_request_ref").is_none());
+    explicit_keys(&server, &args).await;
+}
+
+/// task_create accepts exactly the keys task_get reads: 1 to 512 UTF-8 bytes
+/// without control characters.
+async fn explicit_keys(server: &Server, args: &Value) {
+    for refused in ["TC\tTAB", "TC\u{85}NEL", &"é".repeat(257)] {
+        let mut args = args.clone();
+        args["key"] = json!(refused);
+        let reply = server.worker_call("task_create", &args).await;
+        assert_eq!(
+            reply["error"]["code"], "INVALID_INPUT",
+            "{refused:?}: {reply}"
+        );
+    }
+    let mut args = args.clone();
+    let widest = "é".repeat(256);
+    args["key"] = json!(widest);
+    let created = server.worker_call("task_create", &args).await;
+    assert_eq!(created["data"]["key"], widest, "{created}");
+    let read = json!({"project_id":args["project_id"], "key":widest});
+    let read = server.worker_call("task_get", &read).await;
+    assert_eq!(read["data"]["id"], created["data"]["id"], "{read}");
 }
 
 pub(crate) async fn saved_view() {
