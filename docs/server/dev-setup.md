@@ -47,6 +47,9 @@ The server executable is `target/debug/checklist-server`.
 `identity`, `owner_slice`, `store_admission`, and `s3_backend` use
 `CHECKLIST_TEST_DATABASE_URL` for disposable PostgreSQL 19. Use
 `postgresql://postgres@127.0.0.1:<port>/checklist_2b?sslmode=disable`.
+`store_admission` creates an empty `checklist_2b` database from the server's
+`postgres` database when it is missing, then creates one disposable database
+per case.
 `s3_backend` also uses `CHECKLIST_TEST_S3_ADDR` for the Garage 2.6.0 loopback
 address in `127.0.0.1:<port>` form. A gate with a missing service variable
 prints `<gate> skipped: <variable> unset` and exits successfully before running

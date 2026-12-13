@@ -10,7 +10,10 @@ use checklist_store_core::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod range_digest;
 mod transfer_grant;
+
+use range_digest::{attach_digest, range_digest};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,7 +99,8 @@ pub(super) async fn project_result(
     let data = terminal_data(terminal, &receipt.command_id)?;
     let hold = data.get("read_hold_id").cloned();
     let projected = project_transfer(routes, caller, issuer, project, intent, data).await;
-    let data = projected.map_err(|failure| unprojected(failure, receipt.command_id.clone(), hold))?;
+    let data =
+        projected.map_err(|failure| unprojected(failure, receipt.command_id.clone(), hold))?;
     Ok(json!({ "data": data, "command_id": receipt.command_id, "command_outcome": "succeeded" }))
 }
 
@@ -107,7 +111,8 @@ pub(super) async fn project_result(
 /// refusal with its own code. A stored read hold is named so it can be released.
 fn unprojected(failure: Failure, command_id: String, hold: Option<Value>) -> Failure {
     let replayable = failure.status == StatusCode::SERVICE_UNAVAILABLE;
-    let mut details = json!({"replayable": replayable, "receipt_stored": true, "cause": failure.code});
+    let mut details =
+        json!({"replayable": replayable, "receipt_stored": true, "cause": failure.code});
     if let Some(hold) = hold {
         details["read_hold_id"] = hold;
     }
@@ -197,6 +202,9 @@ async fn project_lease(
     data: Value,
 ) -> Result<Value, Failure> {
     let mut lease: Lease = serde_json::from_value(data).map_err(|_| Error::Conflict)?;
+    // Hash a partial range before the grant transaction. A failed backend read
+    // then commits no grant, and a replay signs the one stored lease once.
+    let digest = range_digest(routes, project, &lease).await?;
     // The grant insert takes the shared reference fence in a trigger. Queue on
     // it before the ticket and object locks, as an upload grant does.
     let mut db = routes.begin_transfer_grant(caller, issuer, project).await?;
@@ -208,43 +216,20 @@ async fn project_lease(
         .objects
         .read_handle(&mut db, project, issuer, &lease)
         .await?;
-    db.commit().await.map_err(Error::from)?;
     let transfer = match grant {
         Ok((signed, expires, locator)) => {
-            attach_chunk_sha256(routes, &locator, &mut lease).await?;
+            attach_digest(&mut lease, &locator, digest)?;
             Ok((signed, expires))
         }
         Err(reason) => Err(reason),
     };
+    db.commit().await.map_err(Error::from)?;
     let mut out = lease_data(lease)?;
     match transfer {
         Ok(signed) => append_transfer(&mut out, Some(signed)),
         Err(reason) => out["transfer_unavailable"] = json!({ "reason": reason }),
     }
     Ok(out)
-}
-
-async fn attach_chunk_sha256(
-    routes: &ObjectCommands,
-    locator: &checklist_object_operations::backend::Locator,
-    lease: &mut Lease,
-) -> Result<(), Failure> {
-    if lease.chunk_sha256.is_some() || lease.length == 0 || lease.length >= lease.size {
-        return Ok(());
-    }
-    let range = checklist_object_operations::backend::ReadRange::new(
-        lease.offset,
-        lease.offset + lease.length - 1,
-    )
-    .map_err(checklist_object_operations::versions::Error::from)?;
-    let digest = routes
-        .objects
-        .maintenance()
-        .range_sha256(locator, range, lease.size)
-        .await
-        .map_err(checklist_object_operations::versions::Error::from)?;
-    lease.chunk_sha256 = Some(digest);
-    Ok(())
 }
 
 /// [`project_result`] whose `RECEIPT_UNAVAILABLE` carries its explanation, so

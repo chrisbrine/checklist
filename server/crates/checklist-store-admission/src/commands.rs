@@ -151,22 +151,21 @@ impl AdmissionStore {
         {
             return Err(Error::InvalidInput);
         }
-        for attempt in 0..2u64 {
-            let result = self
-                .submit_once(command, scope, id, policy, &mut apply)
-                .await;
-            let retryable = matches!(
-                &result,
-                Err(error @ Error::Database(_))
-                    if matches!(error.sqlstate(), Some("40001" | "40P01" | "55P03"))
-            );
-            if !retryable {
-                return result;
-            }
-            let base = 20 * (attempt + 1);
-            let jitter = base + u64::from(Uuid::new_v4().as_bytes()[0] % 45);
-            tokio::time::sleep(Duration::from_millis(jitter)).await;
+        // The schema contract allows at most one retry of a transient
+        // serialization, deadlock or lock-timeout failure.
+        let result = self
+            .submit_once(command, scope, id, policy, &mut apply)
+            .await;
+        let retryable = matches!(
+            &result,
+            Err(error @ Error::Database(_))
+                if matches!(error.sqlstate(), Some("40001" | "40P01" | "55P03"))
+        );
+        if !retryable {
+            return result;
         }
+        let jitter = 20 + u64::from(Uuid::new_v4().as_bytes()[0] % 45);
+        tokio::time::sleep(Duration::from_millis(jitter)).await;
         self.submit_once(command, scope, id, policy, &mut apply)
             .await
     }

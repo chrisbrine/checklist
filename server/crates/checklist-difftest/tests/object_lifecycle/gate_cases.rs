@@ -4,10 +4,11 @@ pub(super) async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, up
     use axum::{Json, response::IntoResponse as _};
     use checklist_api::object_routes::{ATTACHMENT_METADATA_PATH, router};
 
+    let maintenance = Arc::new(fixture.service.maintenance().clone());
     let app = router(
         owner.identity(),
         fixture.pool.clone(),
-        fixture.service.clone(),
+        (fixture.service.clone(), maintenance),
         |_, body| Json(body.clone()).into_response(),
         CURSOR_KEY,
         |_, bytes| {
@@ -17,9 +18,7 @@ pub(super) async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, up
                 .ok()
         },
     );
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = reqwest::Client::new();
@@ -441,7 +440,7 @@ async fn signed_agent_range(
         )
         .await
         .unwrap();
-    let (signed, _) = fixture
+    let (signed, _, _) = fixture
         .service
         .read_handle(&mut db, &fixture.project, worker, &lease)
         .await

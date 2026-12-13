@@ -74,6 +74,31 @@ fn fresh_key() -> [u8; 32] {
     key
 }
 
+/// Connect to the dedicated `checklist_2b` database, creating it on first use
+/// from the server's default `postgres` database.
+async fn admin_pool(raw: &str, port: &str) -> PgPool {
+    let options = PgPoolOptions::new().max_connections(1);
+    match options.clone().connect(raw).await {
+        Ok(pool) => return pool,
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("3D000") => {}
+        Err(error) => panic!("connect to checklist_2b: {error}"),
+    }
+    let default = format!("postgresql://postgres@127.0.0.1:{port}/postgres?sslmode=disable");
+    let bootstrap = options.clone().connect(&default).await.unwrap();
+    match sqlx::raw_sql("CREATE DATABASE checklist_2b")
+        .execute(&bootstrap)
+        .await
+    {
+        Ok(_) => {}
+        // A concurrent fixture created it first.
+        Err(sqlx::Error::Database(error))
+            if matches!(error.code().as_deref(), Some("42P04" | "23505")) => {}
+        Err(error) => panic!("create checklist_2b: {error}"),
+    }
+    bootstrap.close().await;
+    options.connect(raw).await.unwrap()
+}
+
 struct Fixture {
     store: Store,
     pool: PgPool,
@@ -88,11 +113,7 @@ impl Fixture {
             .and_then(|rest| rest.strip_suffix("/checklist_2b?sslmode=disable"))
             .filter(|port| port.parse::<u16>().is_ok())
             .expect("use the dedicated passwordless checklist_2b loopback test instance");
-        let admin = PgPoolOptions::new()
-            .max_connections(1)
-            .connect(&raw)
-            .await
-            .unwrap();
+        let admin = admin_pool(&raw, base).await;
         let server: i32 =
             sqlx::query_scalar("SELECT current_setting('server_version_num')::integer")
                 .fetch_one(&admin)

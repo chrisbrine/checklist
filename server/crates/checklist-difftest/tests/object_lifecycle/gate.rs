@@ -2,7 +2,7 @@ use crate::admission::{Owner, SignedCommit};
 use checklist_domain::identity::Digest;
 use checklist_object_operations::{
     backend::{BucketNames, Maintenance, SignedTransfer, Signer},
-    reads::{Lease, Read, Representation},
+    reads::{Lease, Read},
     uploads::{CommitOperation, CommitOutcome, Rejection, Reserve, Upload},
     versions::{Error, Issuer, Kind, Objects},
 };
