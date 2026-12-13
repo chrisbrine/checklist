@@ -245,6 +245,26 @@ mod tests {
         assert_eq!(timeout["minimum"], 0);
         assert_eq!(timeout["maximum"], 45);
     }
+
+    #[test]
+    fn deletion_example_uses_the_mcp_wait_parameter() {
+        use crate::registry::mcp::calls::receipt_wait;
+        use std::time::Duration;
+
+        let example: Value = serde_json::from_str(include_str!(
+            "../../../../../../../examples/media-round-deletion.json"
+        ))
+        .unwrap();
+        let mut args = example["operation_wait"]["params"].clone();
+        let wait = definition("operation_wait");
+        let schema = &wait["inputSchema"];
+        assert!(checklist_domain::catalog_rules::validate_arguments(schema, &args).is_ok());
+        args["timeout_seconds"] = json!(0.25);
+        assert_eq!(
+            receipt_wait("operation_wait", &args).unwrap(),
+            Some(Duration::from_millis(250))
+        );
+    }
 }
 
 #[cfg(test)]

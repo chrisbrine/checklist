@@ -58,8 +58,6 @@ fn schema(method: Method) -> Value {
     if method == Preview {
         root["oneOf"] =
             json!([{"required":["text"]},{"required":["tsv"]},{"required":["sources"]}]);
-    } else if method == Publish {
-        root["oneOf"] = json!([{"required":["items"]},{"required":["selection"]}]);
     }
     root
 }
@@ -154,17 +152,6 @@ fn publish_fields(field: &mut impl FnMut(&'static str, Value, bool)) {
             "properties":{"item_id":identifier(),"expected_revision":revision(),
                 "target_id":identifier(),"review_basis_signature":digest()}
         }}),
-        false,
-    );
-    field(
-        "selection",
-        json!({"oneOf":[
-            {"type":"object","additionalProperties":false,"required":["item_count","digest"],
-                "properties":{"item_count":{"type":"integer","minimum":1},"digest":digest(),
-                    "window":{"type":"string","maxLength":1024}}},
-            {"type":"object","additionalProperties":false,"required":["staged"],
-                "properties":{"staged":{"type":"string","maxLength":1024}}}
-        ]}),
-        false,
+        true,
     );
 }

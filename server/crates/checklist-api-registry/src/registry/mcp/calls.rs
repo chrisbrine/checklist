@@ -400,7 +400,7 @@ fn every_scoped_tool_rejects_present_invalid_projects() {
     }
 }
 
-fn receipt_wait(name: &str, args: &Value) -> Result<Option<Duration>, Error> {
+pub(super) fn receipt_wait(name: &str, args: &Value) -> Result<Option<Duration>, Error> {
     let wait = if name == "operation_wait" {
         let seconds = args
             .get("timeout_seconds")

@@ -328,7 +328,7 @@ def check() -> dict:
         bad['delete']['params'][field] = value
         reject('media-round-deletion', bad, 'delete invalid ' + field)
     for section, field, value in (('read', 'command_id', '00000000-0000-4000-8000-000000000903'),
-                                   ('read', 'limit', 100)):
+                                   ('read', 'limit', 201), ('read', 'cursor', '')):
         bad = copy.deepcopy(examples['media-round-deletion'])
         bad[section]['params'][field] = value
         reject('media-round-deletion', bad, section + ' unsupported ' + field)
@@ -374,7 +374,7 @@ def check() -> dict:
             reject('media-round-deletion', bad, section + ' invalid ' + field)
     for value in (-1, 46, True):
         bad = copy.deepcopy(examples['media-round-deletion'])
-        bad['operation_wait']['params']['wait_seconds'] = value
+        bad['operation_wait']['params']['timeout_seconds'] = value
         reject('media-round-deletion', bad, 'invalid operation wait duration')
     for field in ('command_id', 'operation_id'):
         bad = copy.deepcopy(examples['media-round-deletion'])
@@ -529,7 +529,7 @@ def check() -> dict:
         reject('media-round-deletion', bad, 'capture history missing ' + field)
     for label, transform in (
             ('no kept ticket attachments', lambda value: value['result'].update(kept_attachments=[])),
-            ('zero wait duration', lambda value: value['operation_wait']['params'].update(wait_seconds=0)),
+            ('zero wait duration', lambda value: value['operation_wait']['params'].update(timeout_seconds=0)),
             ('minimal capture history', lambda value: value.update(retained_capture_history={
                 'format': 1, 'state': 'round_deleted', 'round_id': value['result']['round_id']})),
             ('terminal replay', lambda value: value['accepted'].update(data=copy.deepcopy(value['operation_result']['data'])))):

@@ -23,10 +23,55 @@ const SETTLE: &str = "storage_missing_settle";
 const MD: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const SHA: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 
+const STORAGE_LOSS: &str =
+    include_str!("../../../../contracts/storage-managed-file-loss.schema.json");
+const ORIGINAL_LOSS: &str =
+    include_str!("../../../../contracts/attachment-original-loss.schema.json");
+
+fn assert_listing(schema: &str, data: &Value) {
+    let contract: Value = serde_json::from_str(schema).unwrap();
+    let listing = json!({"$defs":contract["$defs"],"$ref":"#/$defs/listing"});
+    let validator = jsonschema::draft202012::new(&listing).unwrap();
+    validator.validate(data).unwrap();
+}
+
+#[tokio::test]
+async fn original_loss_reply_matches_the_listing_contract() {
+    let harness = Harness::new(StatusCode::NOT_FOUND, true, false).await;
+    let attachment_id = "00000000-0000-0000-0000-000000000021";
+    sqlx::query(
+        "INSERT INTO checklist.attachments
+            (project_id,id,revision,name,mode,availability,sha256,size,details)
+         VALUES ($1,$2,1,'Fixture','managed','original_missing',decode($3,'hex'),4,
+             jsonb_build_object('original_loss',jsonb_build_object('last_known_sha256',$3::text,
+                 'last_known_size',4,'found_at','2026-12-01T00:00:00Z')))",
+    )
+    .bind(PROJECT)
+    .bind(attachment_id)
+    .bind(SHA)
+    .execute(&harness.fixture.pool)
+    .await
+    .unwrap();
+    let report = harness
+        .commands
+        .missing_originals(&harness.fixture.owner.access_token, PROJECT, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(report["attachments"][0]["attachment_id"], attachment_id);
+    assert_listing(ORIGINAL_LOSS, &report);
+    let storage = harness.list().await;
+    let row = &storage["files"][0];
+    assert_eq!(row["record_id"], attachment_id);
+    assert_eq!(row["state"], "settled");
+    assert!(row["relative_path"].is_null());
+    assert_listing(STORAGE_LOSS, &storage);
+}
+
 #[tokio::test]
 async fn owner_settles_only_verified_absence() {
     let harness = Harness::new(StatusCode::NOT_FOUND, true, false).await;
     let issues = harness.list().await;
+    assert_listing(STORAGE_LOSS, &issues);
     let row = &issues["files"][0];
     assert_eq!(row["record_id"], CATALOG);
     assert_eq!(row["relative_path"], PATH);

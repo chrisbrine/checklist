@@ -69,10 +69,6 @@ pub const LIFTED_RULES: &[(&str, &str)] = &[
         "Give exactly one of sources, text or tsv.",
     ),
     (
-        "media_round_publish",
-        "Give exactly one of items or selection.",
-    ),
-    (
         "triage_transition",
         "Give exactly one of triage_id or group_id, and exactly one of action or target_status_id.",
     ),

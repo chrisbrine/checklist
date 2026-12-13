@@ -454,7 +454,9 @@
         },
         "round_id": {
           "$ref": "#/$defs/text"
-        }
+        },
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+        "cursor": {"type": "string", "minLength": 1, "maxLength": 512}
       },
       "required": [
         "project_id",
@@ -560,6 +562,8 @@
             "$ref": "#/$defs/file"
           }
         },
+        "has_more": {"type": "boolean", "description": "Present on completed deletion reads. True when more file outcomes are available."},
+        "next_cursor": {"type": "string", "minLength": 1, "maxLength": 512},
         "kept_attachments": {
           "type": "array",
           "items": {
@@ -603,6 +607,9 @@
           ]
         }
       },
+      "if": {"required": ["has_more"], "properties": {"has_more": {"const": true}}},
+      "then": {"required": ["next_cursor"]},
+      "else": {"not": {"required": ["next_cursor"]}},
       "required": [
         "deleted",
         "project_id",
@@ -657,7 +664,7 @@
         "operation_id": {
           "$ref": "#/$defs/uuid"
         },
-        "wait_seconds": {
+        "timeout_seconds": {
           "type": "number",
           "minimum": 0,
           "maximum": 45
