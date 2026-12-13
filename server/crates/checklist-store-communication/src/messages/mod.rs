@@ -7,6 +7,7 @@ mod reply;
 mod send;
 pub mod terminal_notes;
 mod transfer;
+mod triage_takeover;
 
 pub use carry_over::{carry_generation, carry_pending};
 pub use disposition::{ack, pickup, waive};
@@ -16,6 +17,7 @@ pub use persist::{
 pub(crate) use reply::ordinary_reply_scope;
 pub use send::{NativeRefusalNotice, native_refusal_notice, send, ticket};
 pub use transfer::deliver_transfer_notice;
+pub use triage_takeover::{TriageTakeover, triage_takeover_notice};
 
 use crate::{
     input::*,

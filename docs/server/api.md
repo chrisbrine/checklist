@@ -603,8 +603,13 @@ on the compatibility surface. Scan keyset chunks by project position and ordinal
 in one coherent scope snapshot. If a carry lock times out, include
 `carry_pending=true` and return the authorized current-generation records.
 More carried records can appear on a later read. Fail explicitly if a negotiated
-transport cannot carry the complete reply. A separate paged endpoint needs its
-own version and cannot silently replace the existing tool.
+transport cannot carry the complete reply. In MCP, supplying `limit`, `cursor` or `attempt_id` opts into
+pagination. The page uses delivery insertion order across the authorized selection.
+`attempt_id` matches the delivery's recipient attempt. The default page size is 50
+(including `limit: 0`), capped at 200 and subject to the response byte budget.
+Return `has_more,next_cursor` in addition to the compatibility fields. Reuse the
+same project and attempt selectors with the cursor. The cursor is bound to the
+recipient and current grant generations and expires after 24 hours.
 
 ### Agents roster
 

@@ -644,8 +644,8 @@ def check() -> dict:
                   'orchestration_id', 'reason', 'recipient_display', 'binding_authorization_generation'):
         bad = copy.deepcopy(recovery); bad['request']['continuation_deliveries'][1].pop(field)
         reject('triage-note-recovery', bad, 'request omission missing ' + field)
-    for field, value in [('missed_notes_delivered', 51), ('missed_notes_delivered', -1),
-                         ('missed_notes_delivered', True), ('missed_note_delivery_has_more', 1)]:
+    for field, value in [('missed_notes_delivered', recovery['pickup']['missed_notes_delivered'] * 51), ('missed_notes_delivered', 1),
+                         ('saved_notes_delivered', True), ('missed_note_delivery_has_more', 1)]:
         bad = copy.deepcopy(recovery); bad['pickup'][field] = value
         reject('triage-note-recovery', bad, 'missed-note pickup ' + field)
     bad = copy.deepcopy(recovery); bad['request']['continuation_deliveries'][0].pop('id')

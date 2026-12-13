@@ -33,6 +33,10 @@ struct Case {
 
 impl Case {
     async fn new() -> Self {
+        Self::with_capabilities(&[]).await
+    }
+
+    async fn with_capabilities(extra: &[&str]) -> Self {
         let fixture = Fixture::new().await;
         fixture.store.prepare_event_window().await.unwrap();
         let key = Key::new();
@@ -41,6 +45,7 @@ impl Case {
             .iter()
             .copied()
             .chain(["session_inbox", "message_delivery_list"])
+            .chain(extra.iter().copied())
             .map(str::to_owned)
             .collect();
         approval.workspaces[0].capabilities = capabilities;
@@ -308,3 +313,6 @@ pub(crate) use note_and_reply_inputs::{
     chart_numbers, large_rich_note, note_inputs, paged_earlier_answers, receipt_privacy,
     reply_designation, reply_project_grant,
 };
+
+#[path = "contract_598.rs"]
+mod contract_598;

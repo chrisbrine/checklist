@@ -8,16 +8,16 @@ impl Registry {
         args: &Value,
         inbox_budget: InboxBudget,
     ) -> Result<String, ReadError> {
+        let config = &self.0.config;
         let project = args["project_id"].as_str();
         if method == "session_inbox" {
-            let CommunicationProjection::Raw(payload) = self
-                .0
-                .config
+            let page = checklist_store_runtime::communication::InboxQuery::from_args(args);
+            let CommunicationProjection::Raw(payload) = config
                 .identity
                 .communication_read_bounded(
                     access,
                     CommunicationRead::Inbox(project),
-                    Some(inbox_budget),
+                    Some((inbox_budget, page)),
                 )
                 .await?
             else {
@@ -29,10 +29,9 @@ impl Registry {
         fields.remove("project_id");
         let input: checklist_api::activity::HistoryInput =
             serde_json::from_value(Value::Object(fields)).map_err(|_| Error::InvalidInput)?;
-        let auth = ActivityAuthority::new(self.0.config.identity.clone(), access)?;
+        let auth = ActivityAuthority::new(config.identity.clone(), access)?;
         let mut output = HistoryFrame(Vec::new());
-        self.0
-            .config
+        config
             .store
             .activity_history(
                 &auth,

@@ -60,17 +60,31 @@
       "additionalProperties": false,
       "properties": {
         "missed_notes_delivered": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 50
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/pickupDelivery"
+          }
         },
         "missed_note_delivery_has_more": {
+          "type": "boolean"
+        },
+        "saved_notes_delivered": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/pickupDelivery"
+          }
+        },
+        "saved_note_delivery_has_more": {
           "type": "boolean"
         }
       },
       "required": [
         "missed_notes_delivered",
-        "missed_note_delivery_has_more"
+        "missed_note_delivery_has_more",
+        "saved_notes_delivered",
+        "saved_note_delivery_has_more"
       ]
     }
   },
@@ -179,6 +193,47 @@
         "state"
       ],
       "description": "Selected fields of an actual delivery snapshot recorded when the owner answer was saved. Current receipt state must be read from the actual delivery, not this snapshot."
+    },
+    "pickupDelivery": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "recipient_session_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "recipient_authorization_generation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient_role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "const": "queued"
+        }
+      },
+      "required": [
+        "id",
+        "message_id",
+        "project_id",
+        "recipient_session_id",
+        "recipient_authorization_generation",
+        "recipient_role",
+        "state"
+      ]
     }
   }
 }

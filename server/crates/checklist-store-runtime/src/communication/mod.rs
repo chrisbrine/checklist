@@ -1,6 +1,7 @@
 //! Communication compatibility with verified facade inputs.
 mod messages;
 use crate::admission::{CommandOutcome, TransactionWork};
+use crate::identity::owner::credential_identity;
 use crate::{
     Error, Store,
     identity::{Subject, VerifiedOwner},
@@ -13,10 +14,13 @@ pub use messages::{ProtectedMessage, append_protected, pickup};
 use serde_json::Value;
 use serde_json::value::RawValue;
 pub use service::{
-    Designation, InboxBudget, InspectedAttachment, ReceivedPage, ReceivedQuery, canonical_content,
+    Designation, InboxBudget, InboxQuery, InspectedAttachment, ReceivedPage, ReceivedQuery,
+    canonical_content,
 };
-pub(crate) use service::{InboxSelection, owner_note_destination};
+pub(crate) use service::{InboxPageInput, InboxSelection, owner_note_destination};
 use sqlx::PgConnection;
+
+pub type InboxOptions<'a> = (InboxBudget, Option<InboxQuery<'a>>);
 
 pub(crate) struct ApprovalContext<'a> {
     pub store: &'a Store,
@@ -28,16 +32,6 @@ pub enum Author<'a> {
     Worker(&'a str),
     DesignatedWorker(&'a Subject),
     Owner(&'a VerifiedOwner),
-}
-
-fn subject_snapshot(subject: &Subject) -> checklist_store_identity::CredentialIdentity {
-    checklist_store_identity::CredentialIdentity {
-        audience: subject.audience(),
-        id: subject.issuer_id().into(),
-        principal: subject.principal().into(),
-        generation: subject.generation(),
-        epoch: subject.authority_epoch(),
-    }
 }
 
 pub fn pickup_actions(method: &'static str) -> [crate::identity::AgentAction; 3] {
@@ -75,7 +69,7 @@ pub(crate) async fn apply_with_approval(
     let author = match author {
         Author::Worker(session) => service::Author::Worker(session),
         Author::DesignatedWorker(original) => {
-            subject = subject_snapshot(original);
+            subject = credential_identity(original);
             service::Author::DesignatedWorker(&subject)
         }
         Author::Owner(owner) => service::Author::Owner(owner),
@@ -114,7 +108,7 @@ pub async fn current_designation(
     db: &mut PgConnection,
     caller: &Subject,
 ) -> Result<Option<Designation>, ReadError> {
-    service::current_designation(db, &subject_snapshot(caller)).await
+    service::current_designation(db, &credential_identity(caller)).await
 }
 
 pub async fn delivery_list(
@@ -125,7 +119,7 @@ pub async fn delivery_list(
     triage: Option<&str>,
     caller: &Subject,
 ) -> Result<Value, ReadError> {
-    service::delivery_list(db, project, id, task, triage, &subject_snapshot(caller)).await
+    service::delivery_list(db, project, id, task, triage, &credential_identity(caller)).await
 }
 
 pub async fn inbox(
@@ -138,7 +132,7 @@ pub async fn inbox(
 ) -> Result<Box<RawValue>, ReadError> {
     service::inbox(
         db,
-        &subject_snapshot(caller),
+        &credential_identity(caller),
         explicit_project,
         eligible_projects,
         designated,
@@ -147,22 +141,13 @@ pub async fn inbox(
     .await
 }
 
-pub(crate) async fn bounded_inbox(
-    db: &mut PgConnection,
-    caller: &Subject,
-    selection: InboxSelection<'_>,
-    budget: InboxBudget,
-) -> Result<Box<RawValue>, ReadError> {
-    service::bounded_inbox(db, &subject_snapshot(caller), selection, budget).await
-}
-
 pub async fn received(
     db: &mut PgConnection,
     owner: &Subject,
     query: ReceivedQuery<'_>,
     cursor_key: &[u8],
 ) -> Result<ReceivedPage, ReadError> {
-    service::received(db, &subject_snapshot(owner), query, cursor_key).await
+    service::received(db, &credential_identity(owner), query, cursor_key).await
 }
 
 pub async fn received_body<P>(
@@ -175,7 +160,7 @@ pub async fn received_body<P>(
 ) -> Result<(String, P), ReadError> {
     service::received_body(
         db,
-        &subject_snapshot(owner),
+        &credential_identity(owner),
         session,
         project,
         message,
@@ -190,5 +175,5 @@ pub async fn request_get(
     project: &str,
     request: &str,
 ) -> Result<Value, ReadError> {
-    service::request_get(db, &subject_snapshot(caller), project, request).await
+    service::request_get(db, &credential_identity(caller), project, request).await
 }

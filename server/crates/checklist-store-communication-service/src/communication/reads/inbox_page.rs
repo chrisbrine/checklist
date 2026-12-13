@@ -1,4 +1,5 @@
-use super::*;
+use super::{inbox_cursor::Page, *};
+
 #[derive(Serialize)]
 struct Delivery<'a> {
     #[serde(flatten)]
@@ -11,21 +12,55 @@ const BETWEEN: &str = r#"],"messages":["#;
 const COUNTS: &str = r#"],"skipped_malformed":"#;
 const RECOVERY: &str = r#","native_recovery":"#;
 const CARRY_DEFERRED: &str = r#","carry_pending":true"#;
+const NEXT: &str = r#","next_cursor":"#;
+const MORE: &str = r#","has_more":"#;
+
 pub(super) struct Inbox {
     budget: InboxBudget,
     deliveries: String,
     messages: String,
     skipped: i64,
     remaining: i64,
+    visible: usize,
     recovery: String,
     carry: &'static str,
+    continuation: String,
     query: String,
 }
-struct Scan<'a> {
+
+pub(super) struct Scope<'a> {
     caller: &'a Subject,
+    projects: &'a [String],
+    eligible: &'a [String],
     designation: Option<(Uuid, i64)>,
-    query: &'a str,
 }
+
+impl<'a> Scope<'a> {
+    pub(super) fn new(
+        caller: &'a Subject,
+        projects: &'a [String],
+        eligible: &'a [String],
+        designation: Option<(Uuid, i64)>,
+    ) -> Self {
+        Self {
+            caller,
+            projects,
+            eligible,
+            designation,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    storage_order: i64,
+    delivery: Option<Value>,
+    message: Option<Value>,
+    content_source: Option<String>,
+    malformed: bool,
+    oversized: bool,
+}
+
 impl Inbox {
     pub(super) fn new(
         mut budget: InboxBudget,
@@ -39,175 +74,227 @@ impl Inbox {
         ] {
             budget.charge(part)?;
         }
-
+        let recipient = INBOX_RECIPIENT.replace("{DIRECT}", "scope.project=ANY($4)");
+        let joins = MESSAGE_JOINS.replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
         let query = format!(
-        "SELECT d.storage_order,
-            CASE WHEN NOT flags.malformed AND NOT flags.oversized THEN {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} END,
-            CASE WHEN NOT flags.malformed AND NOT flags.oversized THEN {MESSAGE_FIELDS} END,
-            CASE WHEN NOT flags.malformed AND NOT flags.oversized THEN m.content_source END,
-            flags.malformed,flags.oversized
-         FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
-         {MESSAGE_JOINS}
-         CROSS JOIN LATERAL (
-            SELECT COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
-                    OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed,
-                octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
-         ) AS flags
-         WHERE d.project_id=$1 AND d.recipient_session_id=$2 AND d.recipient_generation=$3
-           AND d.storage_order>$7 AND d.state IN ('queued','acknowledged','addressed')
-           AND ({INBOX_RECIPIENT})
-         ORDER BY d.storage_order LIMIT $8");
+            "WITH selected AS MATERIALIZED (
+                SELECT candidate.* FROM unnest($1::text[]) AS scope(project)
+                CROSS JOIN LATERAL (
+                    SELECT d.storage_order, d.id, d.project_id,
+                        COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
+                         OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed,
+                        octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
+                    FROM checklist.deliveries d
+                    JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
+                    LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
+                    WHERE d.project_id=scope.project AND d.recipient_session_id=$2 AND d.recipient_generation=$3
+                      AND d.storage_order>$7 AND d.state IN ('queued','acknowledged','addressed')
+                      AND ($10::text IS NULL OR d.recipient_attempt_id=$10) AND ({recipient})
+                    ORDER BY d.storage_order LIMIT $8
+                ) AS candidate ORDER BY candidate.storage_order LIMIT $8
+            )
+            SELECT selected.storage_order,
+                CASE WHEN NOT selected.malformed AND NOT selected.oversized
+                     THEN {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} END AS delivery,
+                CASE WHEN NOT selected.malformed AND NOT selected.oversized THEN {MESSAGE_FIELDS} || {MESSAGE_SUBJECT} END AS message,
+                CASE WHEN NOT selected.malformed AND NOT selected.oversized THEN m.content_source END AS content_source,
+                selected.malformed,selected.oversized
+             FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id
+             JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
+             {joins} ORDER BY selected.storage_order"
+        );
         Ok(Self {
             budget,
             deliveries: String::new(),
             messages: String::new(),
             skipped: 0,
             remaining: MAX_INBOX_ROWS,
+            visible: 0,
             recovery,
             carry,
+            continuation: String::new(),
             query,
         })
     }
+
     pub(super) async fn scan(
         &mut self,
         db: &mut PgConnection,
-        caller: &Subject,
-        projects: Vec<String>,
-        eligible_projects: &[String],
-        designation: Option<(Uuid, i64)>,
+        scope: &Scope<'_>,
     ) -> Result<(), ReadError> {
-        let query = std::mem::take(&mut self.query);
-        let scan = Scan {
-            caller,
-            designation,
-            query: &query,
-        };
-        for project in projects {
-            let direct = eligible_projects.contains(&project);
-            // Imported unreadable rows with no determinable recipient are count-only.
-            let malformed = sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM (SELECT 1 FROM checklist.workflow_records
-             WHERE $3 AND project_id=$1 AND family='malformed_delivery' LIMIT $2) AS unreadable",
-            )
-            .bind(&project)
-            .bind(self.remaining + 1)
-            .bind(direct)
-            .fetch_one(&mut *db)
-            .await?;
-            self.remaining = Some(self.remaining - malformed)
-                .filter(|&remaining| remaining >= 0)
-                .ok_or_else(inbox_too_large)?;
-            self.skipped += malformed;
-            self.scan_project(db, &project, direct, &scan).await?;
+        for project in scope.projects {
+            let projects = std::slice::from_ref(project);
+            self.count_unassigned(db, projects, scope.eligible).await?;
+            let local = Scope { projects, ..*scope };
+            let mut after = 0;
+            loop {
+                let (rows, full) = self.load(db, &local, after, None).await?;
+                for row in rows {
+                    after = row.storage_order;
+                    self.append(row)?;
+                }
+                if !full {
+                    break;
+                }
+            }
         }
         Ok(())
     }
-    async fn scan_project(
+
+    pub(super) async fn paginate(
         &mut self,
         db: &mut PgConnection,
-        project: &str,
-        direct: bool,
-        scan: &Scan<'_>,
+        scope: &Scope<'_>,
+        mut page: Page<'_>,
     ) -> Result<(), ReadError> {
-        let mut after = 0;
-        while self
-            .scan_page(db, project, direct, scan, &mut after)
-            .await?
-        {}
+        // Reserve the maximum encoded cursor and flag before filling either array.
+        self.budget
+            .charge(&format!(r#"{}"{}"{}false"#, NEXT, "A".repeat(59), MORE))?;
+        self.budget.charge("00000")?; // Remaining digits of skipped_malformed.
+        if page.after == 0 && page.attempt.is_none() {
+            self.count_unassigned(db, scope.projects, scope.eligible)
+                .await?;
+        }
+        let more = self.fill_page(db, scope, &mut page).await?;
+        let next = more.then(|| page.next()).transpose()?;
+        self.continuation = format!("{NEXT}{}{MORE}{more}", json!(next));
         Ok(())
     }
 
-    async fn scan_page(
+    async fn fill_page(
         &mut self,
         db: &mut PgConnection,
-        project: &str,
-        direct: bool,
-        scan: &Scan<'_>,
-        after: &mut i64,
+        scope: &Scope<'_>,
+        page: &mut Page<'_>,
     ) -> Result<bool, ReadError> {
+        loop {
+            let (rows, full) = self.load(db, scope, page.after, page.attempt).await?;
+            for row in rows {
+                let order = row.storage_order;
+                if !row.malformed && self.visible == page.limit {
+                    return Ok(true);
+                }
+                if let Err(error) = self.append(row) {
+                    return match error {
+                        ReadError::Rule("RESULT_TOO_LARGE", _) if self.visible > 0 => Ok(true),
+                        error => Err(error),
+                    };
+                }
+                page.after = order;
+            }
+            if !full {
+                return Ok(false);
+            }
+        }
+    }
+
+    async fn count_unassigned(
+        &mut self,
+        db: &mut PgConnection,
+        projects: &[String],
+        eligible: &[String],
+    ) -> Result<(), ReadError> {
+        let direct: Vec<_> = projects
+            .iter()
+            .filter(|p| eligible.contains(p))
+            .cloned()
+            .collect();
+        let malformed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (SELECT 1 FROM checklist.workflow_records
+              WHERE project_id::text=ANY($1) AND family='malformed_delivery' LIMIT $2) AS unreadable",
+        )
+        .bind(direct)
+        .bind(self.remaining + 1)
+        .fetch_one(db)
+        .await?;
+        self.remaining -= malformed;
+        if self.remaining < 0 {
+            return Err(inbox_too_large());
+        }
+        self.skipped += malformed;
+        Ok(())
+    }
+
+    async fn load(
+        &self,
+        db: &mut PgConnection,
+        scope: &Scope<'_>,
+        after: i64,
+        attempt: Option<&str>,
+    ) -> Result<(Vec<Row>, bool), ReadError> {
         let limit = 16i64.min(self.remaining + 1);
         // Both arrays contain the body. MCP encodes the whole reply twice.
         let copies = if self.budget.include_text_copy { 4 } else { 2 };
         let body_limit = i64::try_from(self.budget.bytes / copies).unwrap_or(i64::MAX);
-        let mut page = sqlx::query_as::<
-            _,
-            (
-                i64,
-                Option<Value>,
-                Option<Value>,
-                Option<String>,
-                bool,
-                bool,
-            ),
-        >(sqlx::AssertSqlSafe(scan.query))
-        .bind(project)
-        .bind(scan.caller.id.as_str())
-        .bind(scan.caller.generation)
-        .bind(direct)
-        .bind(scan.designation.map(|d| d.0))
-        .bind(scan.designation.map(|d| d.1))
-        .bind(*after)
-        .bind(limit)
-        .bind(body_limit)
-        .fetch(&mut *db);
-        let mut rows = 0;
-        while let Some((order, delivery, message, content, malformed, oversized)) =
-            page.try_next().await?
-        {
-            *after = order;
-            rows += 1;
-            self.append(delivery, message, content, malformed, oversized)?;
-        }
-        Ok(rows == limit)
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(self.query.as_str()))
+            .bind(scope.projects)
+            .bind(scope.caller.id.as_str())
+            .bind(scope.caller.generation)
+            .bind(scope.eligible)
+            .bind(scope.designation.map(|d| d.0))
+            .bind(scope.designation.map(|d| d.1))
+            .bind(after)
+            .bind(limit)
+            .bind(body_limit)
+            .bind(attempt)
+            .fetch(db)
+            .try_collect()
+            .await?;
+        let full = rows.len() == limit as usize;
+        Ok((rows, full))
     }
-    fn append(
-        &mut self,
-        delivery: Option<Value>,
-        message: Option<Value>,
-        content: Option<String>,
-        malformed: bool,
-        oversized: bool,
-    ) -> Result<(), ReadError> {
+
+    fn append(&mut self, row: Row) -> Result<(), ReadError> {
         self.remaining -= 1;
         if self.remaining < 0 {
             return Err(inbox_too_large());
         }
-        if malformed {
+        if row.malformed {
             self.skipped += 1;
             return Ok(());
         }
-        if oversized {
+        if row.oversized {
             return Err(inbox_too_large());
         }
-        let mut delivery = delivery.ok_or(Error::Conflict)?;
-        let message = message.ok_or(Error::Conflict)?;
+        let mut delivery = row.delivery.ok_or(Error::Conflict)?;
+        let message = row.message.ok_or(Error::Conflict)?;
         delivery["subject"] = message["subject"].clone();
-        let message = raw_message(message, content.as_deref())?;
+        let message = raw_message(message, row.content_source.as_deref())?;
         let delivery = serde_json::to_string(&Delivery {
             fields: delivery,
             message: &message,
         })
         .map_err(|_| Error::Conflict)?;
-        self.budget.charge(message.get())?;
-        self.budget.charge(&delivery)?;
-        if !self.messages.is_empty() {
-            self.budget.charge(",,")?;
+        let mut budget = self.budget;
+        budget.charge(message.get())?;
+        budget.charge(&delivery)?;
+        if self.visible > 0 {
+            budget.charge(",,")?;
             self.messages.push(',');
             self.deliveries.push(',');
         }
+        self.budget = budget;
+        self.visible += 1;
         self.messages.push_str(message.get());
         self.deliveries.push_str(&delivery);
         Ok(())
     }
+
     pub(super) fn finish(mut self) -> Result<Box<RawValue>, ReadError> {
         let skipped = self.skipped.to_string();
-        self.budget.charge(&skipped[1..])?;
-        let deliveries = self.deliveries;
-        let messages = self.messages;
-        let recovery = self.recovery;
-        let carry = self.carry;
+        if self.continuation.is_empty() {
+            self.budget.charge(&skipped[1..])?;
+        }
+        let Self {
+            deliveries,
+            messages,
+            recovery,
+            carry,
+            continuation,
+            ..
+        } = self;
         RawValue::from_string(format!(
-            "{PREFIX}{deliveries}{BETWEEN}{messages}{COUNTS}{skipped}{RECOVERY}{recovery}{carry}}}"
+            "{PREFIX}{deliveries}{BETWEEN}{messages}{COUNTS}{skipped}{RECOVERY}{recovery}{carry}{continuation}}}"
         ))
         .map_err(|_| Error::Conflict.into())
     }

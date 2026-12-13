@@ -1,5 +1,7 @@
 //! Triage-specific dispatch. The shared project command pipeline owns admission and receipts.
 
+mod takeover;
+
 use super::{
     TriageWrite, discover, group_id, lock_project, metadata, project_view,
     transition::{CompleteMember, MemberId},
@@ -85,7 +87,9 @@ pub async fn apply(
                 .await?
         }
         "triage_edit" => work.edit(db, args).await?,
-        "triage_orchestrate" => work.orchestrate(db, args, &project).await?,
+        "triage_orchestrate" => {
+            return takeover::project_orchestration(db, work, args, &project).await;
+        }
         "group_membership" => work.membership(db, args).await?,
         "triage_transition" => {
             return super::transition::transition(work, db, args, discovered, complete).await;

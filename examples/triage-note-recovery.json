@@ -43,7 +43,19 @@
     ]
   },
   "pickup": {
-    "missed_notes_delivered": 50,
-    "missed_note_delivery_has_more": true
+    "missed_notes_delivered": [
+      {
+        "id": "00000000-0000-0000-0000-000000000608",
+        "message_id": "00000000-0000-0000-0000-000000000601",
+        "project_id": "00000000-0000-0000-0000-000000000602",
+        "recipient_session_id": "00000000-0000-0000-0000-000000000603",
+        "recipient_authorization_generation": "2",
+        "recipient_role": "triage_orchestrator",
+        "state": "queued"
+      }
+    ],
+    "missed_note_delivery_has_more": false,
+    "saved_notes_delivered": [],
+    "saved_note_delivery_has_more": false
   }
 }

@@ -1,3 +1,4 @@
+mod inbox_cursor;
 mod inbox_page;
 mod inbox_projects;
 mod pending_notes;
@@ -9,8 +10,8 @@ use checklist_domain::{
     identity::{Audience, Digest},
 };
 use checklist_store_communication::records::{
-    ACTIVE_DELIVERY_FIELDS, DELIVERY_FIELDS, MESSAGE_FIELDS, MESSAGE_JOINS, closed_status,
-    raw_message, route_receipt,
+    ACTIVE_DELIVERY_FIELDS, DELIVERY_FIELDS, MESSAGE_FIELDS, MESSAGE_JOINS, MESSAGE_SUBJECT,
+    SUBJECT_JOINS, closed_status, raw_message, route_receipt,
 };
 use checklist_store_identity::CredentialIdentity as Subject;
 use checklist_store_projects::{ReadError, ResourceView};
@@ -114,6 +115,8 @@ pub struct InboxBudget {
 
 // d and m are the delivery/message, t is the optional ticket. Both
 // projections bind project, session, generation, direct, designation and grant.
+pub use inbox_cursor::{InboxPageInput, InboxQuery};
+
 const INBOX_RECIPIENT: &str = include_str!("reads/inbox_recipient.sql");
 
 const DEFAULT_INBOX_BYTES: usize = 2 * 1024 * 1024;
@@ -168,6 +171,7 @@ pub async fn inbox(
             designated,
             native_recovery,
             carry_deferred: false,
+            page: None,
         },
         InboxBudget::default(),
     )
@@ -187,6 +191,7 @@ pub async fn bounded_inbox(
         designated,
         native_recovery,
         carry_deferred,
+        page,
     } = selection;
     if caller.audience != Audience::Agent {
         return Err(Error::Unauthorized.into());
@@ -204,9 +209,13 @@ pub async fn bounded_inbox(
     projects.dedup();
 
     let mut inbox = inbox_page::Inbox::new(budget, native_recovery, carry_deferred)?;
-    inbox
-        .scan(db, caller, projects, eligible_projects, designation)
-        .await?;
+    let scope = inbox_page::Scope::new(caller, &projects, eligible_projects, designation);
+    if let Some(input) = page {
+        let page = inbox_cursor::Page::open(db, caller, &projects, designation, input).await?;
+        inbox.paginate(db, &scope, page).await?;
+    } else {
+        inbox.scan(db, &scope).await?;
+    }
     inbox.finish()
 }
 
@@ -229,4 +238,5 @@ pub struct InboxSelection<'a> {
     pub designated: bool,
     pub native_recovery: Vec<Value>,
     pub carry_deferred: bool,
+    pub page: Option<InboxPageInput<'a>>,
 }

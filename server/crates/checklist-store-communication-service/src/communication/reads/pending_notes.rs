@@ -26,18 +26,14 @@ const ROWS: &str = "SELECT d.created_at,
       'task_id',m.task_id,'task_key',t.key,'task_title',t.title,'kind',m.kind,
       'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END,
       'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist'
-                            ELSE COALESCE(s.details->>'label','Worker') END,
-      'subject',jsonb_build_object(
-        'kind',CASE WHEN m.task_id IS NOT NULL THEN 'ticket' WHEN m.triage_id IS NOT NULL THEN 'triage'
-                    WHEN m.epic_id IS NOT NULL THEN 'epic' ELSE 'project' END,
-        'id',COALESCE(m.task_id,m.triage_id,m.epic_id,p.id),'key',COALESCE(t.key,g.key,e.key))))
+                            ELSE COALESCE(s.details->>'label','Worker') END)) ||
+    jsonb_build_object('subject', ({MESSAGE_SUBJECT}->'subject') - ARRAY['title','project_id','project_name'])
   FROM (SELECT * FROM checklist.deliveries WHERE recipient_session_id=$2 AND recipient_generation=$3
           AND project_id=$1 AND state='queued' ORDER BY created_at DESC,id DESC LIMIT $7) d
   LEFT JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
   LEFT JOIN checklist.projects p ON p.id=m.project_id
   LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
-  LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id
-  LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=m.epic_id
+  {SUBJECT_JOINS}
   LEFT JOIN checklist.sessions s ON s.id=m.author_session_id
   ORDER BY d.created_at DESC,d.id DESC";
 
@@ -101,7 +97,11 @@ async fn scan(
     (direct, designation): (bool, Option<(Uuid, i64)>),
 ) -> Result<Vec<(OffsetDateTime, String, Value)>, ReadError> {
     let limit = i64::try_from(SCAN_ROWS + 1).unwrap_or(i64::MAX);
-    let query = ROWS.replace("{INBOX_RECIPIENT}", INBOX_RECIPIENT);
+    let query = ROWS
+        .replace("{INBOX_RECIPIENT}", INBOX_RECIPIENT)
+        .replace("{DIRECT}", "$4")
+        .replace("{MESSAGE_SUBJECT}", MESSAGE_SUBJECT)
+        .replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(project)
         .bind(caller.id.as_str())
