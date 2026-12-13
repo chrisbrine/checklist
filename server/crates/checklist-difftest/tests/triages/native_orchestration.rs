@@ -127,16 +127,7 @@ async fn orchestrate(
 
 pub(crate) async fn atomic_direction() {
     let server = Server::start().await;
-    let epic = server.epic("Direction fixtures").await;
-    let tasks = [
-        server.task("Clear member", &epic).await,
-        server.task("Directed member", &epic).await,
-    ];
-    let mut group = server.plan("Check every direction").await;
-    for task in &tasks {
-        group = data(server.change(&group, task, "add", None).await);
-        prepare_completion(&server, id(task)).await;
-    }
+    let (group, tasks) = prepare_direction_members(&server).await;
     let [clear, directed] = [&tasks[0], &tasks[1]];
     let [clear_cursor, directed_cursor] = [
         cursor(&server, clear).await,
@@ -152,6 +143,21 @@ pub(crate) async fn atomic_direction() {
     )
     .await;
     assert_completion_after_waiver(&server, &group, &tasks, &clear_cursor, &direction).await;
+}
+
+async fn prepare_direction_members(server: &Server) -> (Value, [Value; 2]) {
+    let epic = server.epic("Direction fixtures").await;
+    let mut tasks = [
+        server.task("Clear member", &epic).await,
+        server.task("Directed member", &epic).await,
+    ];
+    let mut group = server.plan("Check every direction").await;
+    for task in &mut tasks {
+        group = data(server.change(&group, task, "add", None).await);
+        prepare_completion(server, id(task)).await;
+        *task = server.task_now(task).await;
+    }
+    (group, tasks)
 }
 
 async fn assert_completion_after_waiver(

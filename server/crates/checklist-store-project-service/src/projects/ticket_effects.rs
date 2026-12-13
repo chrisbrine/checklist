@@ -2,7 +2,7 @@
 use checklist_store_events::EventDraft;
 use checklist_store_projects::{Actor, CommandResult, Fault};
 use checklist_store_tickets::mutations::{
-    ChangeTriageMembership, Effects, TerminalTransition, TriageMembershipChange,
+    ChangeTriageMembership, Effects, TerminalTransition, TriageMembershipChange, TriageRestore,
 };
 pub(crate) use checklist_store_tickets::{get, raw, relation_list};
 use checklist_store_triage::{TriageWrite, projection, row_revision};
@@ -71,29 +71,37 @@ async fn change_triage_membership(
     let triage = change.triage;
     let group = projection::group(db, project, triage).await?;
     let revision = row_revision(&group)?;
-    let revision = if let Some(archived_at_revision) = change.reopen_revision
-        && group["archived"] == true
-    {
-        if revision != archived_at_revision
-            || group["archive_reason"] != "empty_without_orchestrator"
-        {
-            return Err(Fault::code("UNDO_CONFLICT"));
+    let revision = match (&change.restore, group["archived"] == true) {
+        (Some(TriageRestore::AutoArchived(expected)), true) => {
+            reopen_bulk_archive(db, &mut write, &group, (triage, revision, *expected)).await?
         }
-        write
-            .edit(
-                db,
-                &json!({"triage_id":triage,"expected_revision":revision,"archived":false}),
-            )
-            .await?;
-        revision + 1
-    } else {
-        revision
+        (Some(TriageRestore::Open), true) => return Err(Fault::code("UNDO_TRIAGE_ARCHIVED")),
+        _ => revision,
     };
     let args = json!({"triage_id":triage,"task_id":task["id"],"action":change.action,
         "expected_revision":revision,"expected_task_revision":task["revision"]});
-    write.membership(db, &args).await?;
+    let restore_archived = matches!(change.restore, Some(TriageRestore::AlreadyArchived));
+    write.bulk_membership(db, &args, restore_archived).await?;
     events.extend(write.events);
     Ok(())
+}
+
+async fn reopen_bulk_archive(
+    db: &mut PgConnection,
+    write: &mut TriageWrite<'_>,
+    group: &Value,
+    (triage, revision, expected): (&str, i64, i64),
+) -> Result<i64, Fault> {
+    if revision != expected || group["archive_reason"] != "empty_without_orchestrator" {
+        return Err(Fault::code("UNDO_CONFLICT"));
+    }
+    write
+        .edit(
+            db,
+            &json!({"triage_id":triage,"expected_revision":revision,"archived":false}),
+        )
+        .await?;
+    Ok(revision + 1)
 }
 
 pub(crate) async fn finish_terminal_transition(

@@ -275,30 +275,6 @@ impl Server {
             .clone()
     }
 
-    async fn task(&self, title: &str, epic: &Value) -> Value {
-        self.owner(
-            "task_create",
-            json!({"title":title,"brief":"Synthetic","epic_id":id(epic)}),
-        )
-        .await
-    }
-
-    async fn task_now(&self, task: &Value) -> Value {
-        data(
-            send(
-                self.client
-                    .get(format!(
-                        "{}/v1/projects/{}/tickets/{}",
-                        self.projects,
-                        self.project,
-                        id(task)
-                    ))
-                    .bearer_auth(&self.fixture.owner.access_token),
-            )
-            .await,
-        )
-    }
-
     async fn epic(&self, name: &str) -> Value {
         self.owner("epic_create", json!({"name":name})).await
     }
@@ -367,7 +343,6 @@ impl Server {
         txn.commit().await.unwrap();
         pin
     }
-
 }
 
 fn id(value: &Value) -> &str {
@@ -473,6 +448,9 @@ async fn wait_for_project_waiters(server: &Server, count: i64) {
 #[path = "membership_and_transition.rs"]
 mod membership_and_transition;
 pub(crate) use membership_and_transition::{membership, orchestration, transition};
+
+#[path = "ticket_fixture.rs"]
+mod ticket_fixture;
 
 #[path = "agent_fixture.rs"]
 mod agent_fixture;

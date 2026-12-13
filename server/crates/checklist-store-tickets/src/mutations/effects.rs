@@ -16,7 +16,13 @@ pub type TerminalTransition =
 pub struct TriageMembershipChange<'a> {
     pub triage: &'a str,
     pub action: &'a str,
-    pub reopen_revision: Option<i64>,
+    pub restore: Option<TriageRestore>,
+}
+
+pub enum TriageRestore {
+    Open,
+    AutoArchived(i64),
+    AlreadyArchived,
 }
 
 pub type ChangeTriageMembership =

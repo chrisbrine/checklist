@@ -39,7 +39,7 @@ pub(super) async fn apply(
         let change = TriageMembershipChange {
             triage: &triage,
             action,
-            reopen_revision: None,
+            restore: None,
         };
         change_membership(db, p, task, change, effects).await?;
     }
@@ -73,17 +73,45 @@ async fn undo<'a>(
         return Ok(None);
     }
     if let Some(triage) = before {
+        let restore = match original["auto_archived_triages"][triage].as_i64() {
+            Some(revision) => TriageRestore::AutoArchived(revision),
+            None if row["before_triage_archived"] == true => TriageRestore::AlreadyArchived,
+            None => TriageRestore::Open,
+        };
         return Ok(Some(TriageMembershipChange {
             triage,
             action: "add",
-            reopen_revision: original["auto_archived_triages"][triage].as_i64(),
+            restore: Some(restore),
         }));
     }
     Ok(after.map(|triage| TriageMembershipChange {
         triage,
         action: "remove",
-        reopen_revision: None,
+        restore: None,
     }))
+}
+
+pub(super) async fn before_memberships(
+    db: &mut PgConnection,
+    (project, task): (&str, &str),
+    row: &mut Value,
+    mutation: &Mutation<'_>,
+) -> Result<Vec<Value>, Fault> {
+    let before = memberships(db, project, task).await?;
+    if mutation.original.is_none()
+        && mutation.change["kind"] == "triage"
+        && let Some(triage) = before.first().and_then(|m| m["triage_id"].as_str())
+    {
+        let archived: bool = sqlx::query_scalar(
+            "SELECT archived FROM checklist.triages WHERE project_id=$1 AND id=$2",
+        )
+        .bind(project)
+        .bind(triage)
+        .fetch_one(db)
+        .await?;
+        row["before_triage_archived"] = json!(archived);
+    }
+    Ok(before)
 }
 
 pub(super) fn record_auto_archives(receipt: &mut Value, events: &[EventDraft]) {

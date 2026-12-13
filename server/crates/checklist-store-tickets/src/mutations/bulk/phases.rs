@@ -137,7 +137,7 @@ async fn commit(
         let mut resolved_input = input.clone();
         resolved_input["task_id"] = json!(&task);
         let before = command_task(db, p, &resolved_input).await?;
-        let before_triages = memberships(db, p, &task).await?;
+        let before_triages = triage::before_memberships(db, (p, &task), row, mutation).await?;
         let rev = perform(db, p, &resolved_input, &before, mutation, effects).await?;
         let after = crate::raw(db, p, &task).await?;
         row["task_id"] = json!(&task);

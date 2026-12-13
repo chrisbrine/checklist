@@ -3,8 +3,8 @@ mod phases;
 mod triage;
 mod validation;
 use super::{
-    Effects, TriageMembershipChange, archive, assignment_kind, bump_revision, command_task, edit,
-    retirement_safe, transition,
+    Effects, TriageMembershipChange, TriageRestore, archive, assignment_kind, bump_revision,
+    command_task, edit, retirement_safe, transition,
 };
 use checklist_domain::identity::Digest;
 use checklist_store_admission::{proof::CommandId, read_receipt_payload};
@@ -136,6 +136,9 @@ fn row_failure_reason(code: &str, kind: &str, undo: bool) -> &'static str {
         }
         ("UNDO_CONFLICT", _, true) => {
             "The changed field was edited again. Undo preserves that newer value."
+        }
+        ("UNDO_TRIAGE_ARCHIVED", "triage", true) => {
+            "Undo cannot restore membership because the receipt does not authorize adding to the archived prior Triage."
         }
         ("CLAIM_CONFLICT", _, true) => "This ticket has active work or review. Undo cannot apply.",
         ("CLAIM_CONFLICT", _, false) => "This ticket has active work or review. Release it first.",
