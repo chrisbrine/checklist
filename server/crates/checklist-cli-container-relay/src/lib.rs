@@ -13,6 +13,7 @@ pub mod broker;
 mod catalog;
 pub mod claude_transcripts;
 mod consumer;
+pub mod docker;
 mod file_tail;
 mod gate;
 pub mod gemini_paths;

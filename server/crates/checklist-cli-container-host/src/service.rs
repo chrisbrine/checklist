@@ -92,10 +92,15 @@ impl Channel {
             peer::verify_ends(&self.ends, &admission, (&self.proc, &scope), host, net)
         })?;
         let Some(ws) = self.workspace.as_ref().filter(|_| !self.read_only) else { return Ok(()) };
-        let process = Process::new(&self.proc, if ws.shared.is_some() { self.shim.0 } else { self.parent.0 });
+        let process = self.cwd_process(ws);
         if self.is_dynamic() && ws.folder(&process, &self.container.id, &self.configured).is_err() { return Err(Refusal::FolderRouteChanged) }
         let same = |f: workspace::Workspace| f.path == ws.path && f.identity == ws.identity && f.observed_path == ws.observed_path && f.observed_identity == ws.observed_identity && f.repo_bound == ws.repo_bound;
         workspace::matching(&process, &self.entry).ok().flatten().is_some_and(same).then_some(()).ok_or(Refusal::FolderRouteChanged)
+    }
+
+    /// The process whose cwd routes `ws`: the shim for shared Codex, else the provider.
+    fn cwd_process(&self, ws: &workspace::Workspace) -> Process {
+        Process::new(&self.proc, if ws.shared.is_some() { self.shim.0 } else { self.parent.0 })
     }
 }
 
@@ -245,14 +250,25 @@ impl Host {
             ends, net, proc: self.proc.clone(), entry: issuer.clone(), dynamic: Default::default(),
         };
         channel.recheck()?;
-        if !read_only { channel.workspace = workspace::select(&self.proc, admission, issuer)?; }
+        if !read_only {
+            channel.workspace = workspace::select(&self.proc, admission, issuer)?;
+            self.report_route_conflict(&channel);
+        }
         admission.recheck(&self.proc)?;
         Ok(channel)
     }
 
+    /// CL-606: log, never refuse, a directory that providers here route to different approved workspaces.
+    fn report_route_conflict(&self, channel: &Channel) {
+        let Some(ws) = channel.workspace.as_ref() else { return };
+        let issuers: Vec<&Issuer> = self.config.container_issuers(&channel.container.name).collect();
+        if let Some(conflict) = workspace::route_conflict(&channel.cwd_process(ws), &issuers) {
+            eprintln!("checklist-container-host: route conflict container={} {conflict}; each provider keeps its route (CL-606)", channel.container.name);
+        }
+    }
+
     fn configured_workspaces(&self, container: &str) -> Vec<(String, String)> {
-        self.config.issuers.iter()
-            .filter(|issuer| issuer.container == container)
+        self.config.container_issuers(container)
             .flat_map(|issuer| {
                 issuer.workspaces.iter().map(|path| (issuer.name.clone(), path.clone()))
             })

@@ -2,7 +2,7 @@
 
 mod worktree;
 
-use super::{peer, read_only};
+use super::peer;
 use crate::{
     Refusal,
     admission::{Admission, ProviderKind},
@@ -143,17 +143,40 @@ pub(super) fn matching(process: &Process, issuer: &Issuer) -> Result<Option<Work
         return Ok(None);
     }
     let cwd = Cwd::read(process)?;
-    for resolve in [
-        Cwd::exact,
-        read_only::workspace_by_prefix,
-        Cwd::linked,
-        Cwd::fallback,
-    ] {
+    for resolve in [Cwd::exact, Cwd::subdir, Cwd::linked, Cwd::fallback] {
         if let Some(workspace) = resolve(&cwd, issuer)? {
             return Ok(Some(workspace));
         }
     }
     Err(Refusal::NoWorkspace)
+}
+
+/// CL-606: the checkout routes that the provider configurations of one container give
+/// this cwd, when they select different approved workspaces. Every route keeps working.
+pub(super) fn route_conflict(process: &Process, issuers: &[&Issuer]) -> Option<String> {
+    let (paths, routes): (Vec<_>, Vec<_>) = issuers
+        .iter()
+        .filter_map(|issuer| {
+            let ws = matching(process, issuer)
+                .ok()
+                .flatten()
+                .filter(|ws| ws.repo_bound)?;
+            let kind = if ws.observed_identity == ws.identity {
+                "exact"
+            } else if child_path(&ws.path, &ws.observed_path).is_some() {
+                "prefix"
+            } else {
+                "linked"
+            };
+            Some((
+                ws.path.clone(),
+                format!("{}:{kind}:{}", issuer.name, ws.path),
+            ))
+        })
+        .unzip();
+    let dir = process.cwd().ok()?;
+    (!paths.windows(2).all(|pair| pair[0] == pair[1]))
+        .then(|| format!("dir={dir} routes={}", routes.join(",")))
 }
 
 pub(super) struct Cwd {
@@ -211,6 +234,8 @@ impl Cwd {
         })
     }
 
+    /// The approved root whose open descriptor reaches this cwd beneath it, with
+    /// `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV` and the same identity.
     pub(super) fn subdir(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
         Self::unique(issuer, |path| {
             let relative = child_path(path, &self.dir.path)?;

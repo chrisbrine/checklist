@@ -31,13 +31,9 @@ pub(super) fn select_issuer_workspace<'a>(
     container: &str,
 ) -> Result<(&'a Issuer, Workspace), Refusal> {
     let shim = Process::new(proc, shim_pid);
-    let issuers: Vec<&Issuer> = config
-        .issuers
-        .iter()
-        .filter(|issuer| issuer.container == container)
-        .collect();
+    let issuers: Vec<&Issuer> = config.container_issuers(container).collect();
     let cwd = Cwd::read(&shim)?;
-    for resolve in [Cwd::exact, workspace_by_prefix, Cwd::linked] {
+    for resolve in [Cwd::exact, Cwd::subdir, Cwd::linked] {
         if let Some(found) = first_unique(&issuers, |issuer| resolve(&cwd, issuer))? {
             return Ok(found);
         }
@@ -71,14 +67,4 @@ fn first_unique<'a>(
         }
     }
     Ok(chosen)
-}
-
-/// Verify that the process's actual open `cwd` descriptor resolves beneath an approved
-/// workspace root with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV` and
-/// matches `process.cwd_identity()`.
-pub(super) fn workspace_by_prefix(
-    cwd: &Cwd,
-    issuer: &Issuer,
-) -> Result<Option<Workspace>, Refusal> {
-    cwd.subdir(issuer)
 }

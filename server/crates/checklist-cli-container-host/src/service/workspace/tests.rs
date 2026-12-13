@@ -372,7 +372,7 @@ fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() 
     point(&fixture.dir.join("41/cwd"), &subdir);
     let shim = Process::new(&fixture.dir, 41);
     let matched =
-        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
+        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
             .unwrap()
             .unwrap();
     assert_eq!(matched.path, fixture.issuer.workspaces[0]);
@@ -381,7 +381,7 @@ fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() 
     symlink(&subdir, &link_sub).unwrap();
     point(&fixture.dir.join("41/cwd"), &link_sub);
     assert!(
-        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
+        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
             .unwrap()
             .is_none()
     );
@@ -392,7 +392,7 @@ fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() 
     // Outside directory is rejected.
     point(&fixture.dir.join("41/cwd"), &fixture.dir.join("codex"));
     assert!(
-        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
+        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
             .unwrap()
             .is_none()
     );
@@ -402,7 +402,7 @@ fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() 
     fixture.issuer.workspaces = vec![alias.to_str().unwrap().to_owned()];
     point(&fixture.dir.join("41/cwd"), &subdir);
     assert!(
-        super::super::read_only::workspace_by_prefix(&Cwd::read(&shim).unwrap(), &fixture.issuer)
+        Cwd::read(&shim).unwrap().subdir(&fixture.issuer)
             .unwrap()
             .is_none()
     );
@@ -424,4 +424,5 @@ fn turn(path: &Path, cwd: Value) {
     .unwrap();
 }
 
+mod conflicts;
 mod routes;
