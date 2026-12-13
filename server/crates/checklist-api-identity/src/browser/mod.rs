@@ -207,11 +207,13 @@ impl BrowserApi {
 async fn simple_read(State(api): State<BrowserApi>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        checklist_api_base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
         let auth = api.reader(&parts.headers)?;
         let projection = match BrowserRoute::recognize(&parts.method, parts.uri.path()) {
-            Some(BrowserRoute::Read(BrowserReadRoute::Projects, _)) => BrowserProjection::Projects,
+            Some(BrowserRoute::Read(BrowserReadRoute::Projects, _)) => {
+                reads::project_list(&parts.uri)?
+            }
             Some(BrowserRoute::Read(BrowserReadRoute::Bootstrap, _)) => {
+                checklist_api_base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
                 BrowserProjection::Bootstrap
             }
             _ => return Err(Error::NotFound.into()),

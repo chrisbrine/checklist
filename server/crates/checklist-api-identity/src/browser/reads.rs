@@ -51,6 +51,21 @@ async fn project(
         .await
 }
 
+/// The project list takes only an optional continuation `cursor` (CL-592).
+pub(super) fn project_list(uri: &axum::http::Uri) -> Result<BrowserProjection, AuthError> {
+    if uri
+        .path_and_query()
+        .is_none_or(|target| target.as_str().len() > TARGET_BYTES)
+    {
+        return Err(Error::InvalidInput.into());
+    }
+    let query =
+        ReadQuery::parse(ReadKind::Projects, uri.query()).map_err(|_| Error::InvalidInput)?;
+    Ok(BrowserProjection::Projects(
+        query.get("cursor").map(str::to_owned),
+    ))
+}
+
 pub(super) fn read_target<'a>(
     parts: &axum::http::request::Parts,
     path: &'a str,

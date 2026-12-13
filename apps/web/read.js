@@ -130,6 +130,40 @@ export async function writeText(response, path) {
   return null;
 }
 
+/** The web reads at most this many projects per reader, the authorization-read ceiling (CL-592). */
+export const projectLimit = 2048;
+
+async function followProjects(first, signal, decodeProjects) {
+  if (!first.has_more) return first.projects;
+  const projects = [...first.projects];
+  for (let page = first; page.has_more;) {
+    const path = `/v1/projects?cursor=${encodeURIComponent(page.next_cursor)}`;
+    page = JSON.parse(decodeProjects(await readPage(path, signal)));
+    projects.push(...page.projects);
+    if (projects.length > projectLimit) throw new TemporaryReadFailure("Checklist project list exceeds its bound");
+  }
+  if (new Set(projects.map(project => project.id)).size !== projects.length) {
+    throw new TemporaryReadFailure("Checklist project pages overlap");
+  }
+  return projects;
+}
+
+/**
+ * The first decoded page from `readFirst` (Bootstrap or Projects) with the reader's whole project list: further
+ * pages come from `/v1/projects?cursor=` (CL-592). A list that changes between pages answers CURSOR_RESET, and
+ * the read restarts once from its first page.
+ */
+export async function readAllProjects(readFirst, signal, decodeProjects) {
+  for (let attempt = 0; ; attempt += 1) {
+    const first = await readFirst();
+    try {
+      return {first, projects: await followProjects(first, signal, decodeProjects)};
+    } catch (error) {
+      if (!(error instanceof CursorReset) || attempt > 0) throw error;
+    }
+  }
+}
+
 export function chooseProject(projects, current = null) {
   return projects.find(project => project.id === current)
     ?? projects.find(project => project.tickets_readable)
@@ -171,11 +205,13 @@ export class BrowserSession {
     }
   }
 
-  async bootstrap(signal, decodeBootstrap) {
+  async bootstrap(signal, decodeBootstrap, decodeProjects = decodeBootstrap) {
     this.clear();
     return this.protect(signal, async () => {
       const csrf = await host().openSession(() => readPage("/v1/web/session", signal), signal);
-      const snapshot = JSON.parse(decodeBootstrap(await readPage("/v1/workspace/bootstrap", signal)));
+      const readFirst = async () => JSON.parse(decodeBootstrap(await readPage("/v1/workspace/bootstrap", signal)));
+      const {first, projects} = await readAllProjects(readFirst, signal, decodeProjects);
+      const snapshot = {...first, projects};
       signal.throwIfAborted();
       this.#csrf = csrf;
       this.#active = true;

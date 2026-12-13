@@ -1,4 +1,6 @@
-use crate::protocol::{MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, cursor_valid, dto::*, id_valid};
+use crate::protocol::{
+    MAX_PROJECTS, MAX_ROWS, PAGE_BYTES, SMALL_PAGE_BYTES, cursor_valid, dto::*, id_valid,
+};
 use checklist_domain::json_input;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +19,9 @@ type DecodeError = &'static str;
 
 type Decoded = Result<String, DecodeError>;
 const INVALID: &str = "Invalid or out-of-scope Checklist projection";
+/// The selected scope names up to `MAX_PROJECTS` projects with IDs of up to
+/// 512 bytes, so it may need as much room as one page (CL-592).
+const SCOPE_BYTES: usize = PAGE_BYTES;
 
 fn error() -> DecodeError {
     #[cfg(target_arch = "wasm32")]
@@ -37,8 +42,10 @@ struct Scope {
 
 impl Scope {
     fn valid(&self) -> bool {
-        bounded_unique(self.allowed_projects.iter().map(String::as_str), 32)
-            && optional_id(&self.project_id)
+        bounded_unique(
+            self.allowed_projects.iter().map(String::as_str),
+            MAX_PROJECTS,
+        ) && optional_id(&self.project_id)
             && optional_id(&self.parent_id)
             && optional_id(&self.machine_id)
             && (self.allowed_projects.is_empty()
@@ -72,7 +79,7 @@ fn decode<T: DeserializeOwned + Serialize>(
     cap: usize,
     validate: impl FnOnce(&T, &Scope) -> bool,
 ) -> Decoded {
-    if body.len() > cap || selected.len() > 64 * 1024 {
+    if body.len() > cap || selected.len() > SCOPE_BYTES {
         return Err(error());
     }
     let scope: Scope = json_input::decode(selected.as_bytes()).map_err(|_| error())?;
@@ -209,7 +216,7 @@ export!(decode_agent_received, decodeAgentReceived, |body, scope| {
 export!(decode_change, decodeChange, read_change);
 
 fn read_change(payload: &str, selected: &str) -> Decoded {
-    if payload.len() > 4096 || selected.len() > 64 * 1024 {
+    if payload.len() > 4096 || selected.len() > SCOPE_BYTES {
         return Err(error());
     }
     let scope: Scope = json_input::decode(selected.as_bytes()).map_err(|_| error())?;

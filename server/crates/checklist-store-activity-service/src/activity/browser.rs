@@ -10,6 +10,9 @@ use sqlx::PgConnection;
 
 type Project = (String, i64, Vec<BrowserCapability>);
 
+// Browser event coverage stays within the native coverage ceiling (CL-592).
+const _: () = assert!(BROWSER_PROJECT_LIMIT <= super::MAX_PROJECTS);
+
 /// The event scope plus every project the reader can see (`visible`, project
 /// and grant generation), so a change in the visible set, even among projects
 /// without `events_read`, changes the stream authority and resets the stream.

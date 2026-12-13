@@ -23,7 +23,9 @@ use tokio::{
     time::timeout,
 };
 
-const FRAME_BYTES: u64 = 16 * 1024;
+/// Fits a scope change that names every one of the web's projects
+/// (`BROWSER_PROJECT_LIMIT`) with every capability and 512-byte IDs (CL-592).
+const FRAME_BYTES: u64 = 4 * 1024 * 1024;
 const IO_TIME: Duration = Duration::from_secs(5);
 const CONNECTIONS: usize = 4;
 
@@ -243,5 +245,31 @@ mod tests {
             decode::<Versioned>(br#"{"version":1,"request":{"command":"unknown","input":{}}}"#)
                 .is_err()
         );
+    }
+
+    /// A scope change for every project the web reads, with the longest IDs
+    /// and every capability, fits one admin frame.
+    #[test]
+    fn a_scope_change_for_every_web_project_fits_one_frame() {
+        use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
+        let projects: Vec<_> = (0..BROWSER_PROJECT_LIMIT)
+            .map(|n| {
+                json!({"project_id": format!("{n:04}{}", "\"".repeat(508)),
+                       "capabilities": BrowserCapability::ALL,
+                       "expected_generation": i64::MAX})
+            })
+            .collect();
+        let frame = json!({"version":1,"request":{"command":"reader-set-scope","input":{
+            "issuer_id": uuid::Uuid::nil().to_string(), "expected_issuer_generation": i64::MAX,
+            "projects": projects, "reason": "r".repeat(512)}}})
+        .to_string();
+        assert!(frame.len() as u64 <= FRAME_BYTES, "{} bytes", frame.len());
+        assert!(matches!(
+            decode(frame.as_bytes()),
+            Ok(Versioned {
+                version: 1,
+                request: Command::SetScope(_)
+            })
+        ));
     }
 }

@@ -320,7 +320,8 @@ async fn check_uncovered_bootstrap(f: &Fixture, native: &Native<'_>) {
     assert_eq!(
         native.read(BOOTSTRAP).await,
         json!({
-            "data":{"projects":[]},"events_covered":false,"event_cursor":null
+            "data":{"projects":[],"has_more":false,"next_cursor":null},
+            "events_covered":false,"event_cursor":null
         })
     );
 }

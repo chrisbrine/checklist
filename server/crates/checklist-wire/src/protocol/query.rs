@@ -91,7 +91,7 @@ impl ReadQuery {
 fn accepted(kind: ReadKind, key: &str, value: &str) -> bool {
     use ReadKind::*;
     match (kind, key) {
-        (_, "cursor") => (kind == Events || kind.paged()) && cursor_valid(value),
+        (_, "cursor") => (matches!(kind, Events | Projects) || kind.paged()) && cursor_valid(value),
         (_, "limit") => kind.paged() && limit_valid(value),
         _ => selector(kind, key, value),
     }

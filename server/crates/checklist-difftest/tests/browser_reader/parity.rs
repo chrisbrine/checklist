@@ -1,4 +1,5 @@
-//! CL-591: the web's live-project bound, and pairing that races project creation.
+//! CL-591 and CL-592: the web's live-project bound (2,048), and pairing that
+//! races project creation.
 
 use super::fixtures::{Fixture, PROJECT, sign_command};
 use super::net::{self, Http, body};
@@ -38,10 +39,8 @@ fn grants(ids: &[String], capabilities: &[BrowserCapability]) -> Vec<BrowserGran
 }
 
 async fn seed_projects(f: &Fixture, prefix: &str, count: usize) -> Vec<String> {
-    let ids: Vec<String> = (0..count).map(|n| format!("{prefix}-{n:02}")).collect();
-    for id in &ids {
-        seed_project(&mut f.pool.acquire().await.unwrap(), id).await;
-    }
+    let ids: Vec<String> = (0..count).map(|n| format!("{prefix}-{n:04}")).collect();
+    super::many::seed_projects(f, &ids, &ids).await;
     ids
 }
 
@@ -58,8 +57,8 @@ async fn visible(f: &Fixture, reader: &reader::Reader) -> Vec<(String, Vec<Brows
         .collect()
 }
 
-/// One operator request names at most 32 projects, but a reader may hold more:
-/// the web reads its newest 32 instead of refusing the reader.
+/// One operator request names at most 2,048 projects, but a reader may hold
+/// more: the web reads its newest 2,048 instead of refusing the reader.
 #[tokio::test]
 async fn reader_with_more_live_grants_than_the_bound_still_reads() {
     let f = Fixture::new().await;
@@ -71,7 +70,7 @@ async fn reader_with_more_live_grants_than_the_bound_still_reads() {
     let refused = f.service.set_browser_reader_scope(&f.operator, scope).await;
     assert!(
         matches!(refused, Err(Error::InvalidInput)),
-        "33 projects in one request"
+        "2,049 projects in one request"
     );
     let mut scope = reader.set_scope(1);
     scope.projects = grants(&ids[1..], &BrowserCapability::ALL);
@@ -82,12 +81,12 @@ async fn reader_with_more_live_grants_than_the_bound_still_reads() {
     assert_eq!(
         visible(&f, &reader).await.len(),
         BROWSER_PROJECT_LIMIT,
-        "33 live grants, 32 read"
+        "2,049 live grants, 2,048 read"
     );
 }
 
 /// Newer projects without `events_read` never push the reader's streamable
-/// project out of the visible 32, so its event stream keeps its scope.
+/// project out of the visible 2,048, so its event stream keeps its scope.
 #[tokio::test]
 async fn streamable_projects_stay_within_the_visible_bound() {
     let f = Fixture::new().await;

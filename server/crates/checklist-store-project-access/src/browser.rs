@@ -1,57 +1,16 @@
+mod list;
 mod rich;
 pub use checklist_store_project_service::browser_protocol;
 pub use rich::{BrowserBody, BrowserReadSpec, BrowserResponse};
 
 use super::ProjectAccess;
-use checklist_domain::{browser_write::BrowserAction, identity::BrowserCapability};
+use checklist_domain::identity::BrowserCapability;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_identity_access::browser::{BrowserRead, BrowserRequest, coverage};
 pub use checklist_store_identity_service::activity::CursorKey;
 use checklist_store_identity_service::activity::{Cursor, prepare_covered_bootstrap};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
-
-async fn projects(
-    db: &mut PgConnection,
-    reader: &BrowserRead,
-    owner_writes: bool,
-) -> Result<Value, Error> {
-    let ids: Vec<_> = reader
-        .grants()
-        .iter()
-        .map(|grant| grant.project_id.as_str())
-        .collect();
-    let readable_tickets: Vec<_> = reader
-        .grants()
-        .iter()
-        .filter(|grant| grant.capabilities.contains(&BrowserCapability::TicketsRead))
-        .map(|grant| grant.project_id.as_str())
-        .collect();
-    let mut projects: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'selector','p1_' || pg_catalog.encode(pg_catalog.convert_to(id,'UTF8'),'hex'),
-                'name',left(name,256),'tickets_readable',id::text=ANY($2))
-         FROM checklist.projects WHERE id::text=ANY($1) AND NOT archived ORDER BY name,id",
-    )
-    .bind(ids)
-    .bind(readable_tickets)
-    .fetch_all(db)
-    .await?;
-    for item in &mut projects {
-        let capabilities = reader
-            .grants()
-            .iter()
-            .find(|grant| item["id"].as_str() == Some(grant.project_id.as_str()))
-            .map(|grant| grant.capabilities.as_slice())
-            .unwrap_or_default();
-        let actions: Vec<_> = BrowserAction::ALL
-            .into_iter()
-            .filter(|action| owner_writes && BrowserCapability::allows_write(capabilities, *action))
-            .map(BrowserAction::method)
-            .collect();
-        item["writable_actions"] = json!(actions);
-    }
-    Ok(json!({"projects":projects}))
-}
 
 async fn ticket_content(
     db: &mut PgConnection,
@@ -93,8 +52,10 @@ async fn tickets(
     .await?)
 }
 
+/// The project list (with an optional continuation cursor) or the bootstrap
+/// snapshot, whose first project page shares the covered event cursor.
 pub enum BrowserProjection {
-    Projects,
+    Projects(Option<String>),
     Bootstrap,
 }
 
@@ -133,6 +94,15 @@ impl ProjectAccess<'_> {
         owner_writes: bool,
     ) -> Result<Value, AuthError> {
         let bootstrap = matches!(projection, BrowserProjection::Bootstrap);
+        let cursor = match &projection {
+            BrowserProjection::Projects(cursor) => cursor.as_deref(),
+            BrowserProjection::Bootstrap => None,
+        };
+        let page = list::ListPage {
+            key,
+            binding: reader.binding(self.primary.identity()),
+            cursor,
+        };
         let events_covered = bootstrap
             && reader
                 .grants()
@@ -141,11 +111,11 @@ impl ProjectAccess<'_> {
         if events_covered {
             let coverage = coverage(reader, None, true)?;
             let mut snapshot = prepare_covered_bootstrap(self.primary, tx, &coverage, key).await?;
-            let data = projects(snapshot.connection(), reader, owner_writes).await?;
+            let data = list::projects(snapshot.connection(), reader, owner_writes, &page).await?;
             let cursor = snapshot.finish().await?;
             return Ok(json!({"data":data,"events_covered":true,"event_cursor":cursor}));
         }
-        let data = projects(&mut tx, reader, owner_writes).await?;
+        let data = list::projects(&mut tx, reader, owner_writes, &page).await?;
         tx.commit().await?;
         let body = if bootstrap {
             json!({"data":data,"events_covered":false,"event_cursor":null})

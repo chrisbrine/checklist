@@ -86,3 +86,22 @@ fn review_findings_require_scoped_parents_on_continuation_pages() {
         row["parent_gate"][field] = json!(expected);
     }
 }
+
+/// CL-592: the page scope accepts every project the web reads, up to
+/// `MAX_PROJECTS` with 512-byte IDs, in event and cross-project decoders.
+#[test]
+fn page_scope_accepts_every_project_up_to_the_authorization_ceiling() {
+    let ids: Vec<String> = (0..=MAX_PROJECTS)
+        .map(|n| format!("{n:04}{}", "p".repeat(508)))
+        .collect();
+    let scope = |count: usize| json!({"allowed_projects": &ids[..count]}).to_string();
+    let change = |id: &str| json!({"project_id": id, "projection": "tickets"}).to_string();
+    for count in [33, MAX_PROJECTS] {
+        let selected = scope(count);
+        assert!(selected.len() <= SCOPE_BYTES);
+        let last = &ids[count - 1];
+        assert!(decode_change(&change(last), &selected).is_ok(), "{count}");
+        assert!(decode_change(&change(&ids[count]), &selected).is_err());
+    }
+    assert!(decode_change(&change(&ids[0]), &scope(MAX_PROJECTS + 1)).is_err());
+}

@@ -6,6 +6,8 @@ use checklist_store_admission::authority::{
 };
 
 pub(super) const MAX_PROJECTS: i64 = 2048;
+// Checklist web reads as many projects as the authorization reads (CL-592).
+const _: () = assert!(checklist_domain::identity::BROWSER_PROJECT_LIMIT == MAX_PROJECTS as usize);
 
 /// A route-declared operation. The HTTP/MCP method registry supplies these
 /// values. Clients never nominate another capability or role for a route.

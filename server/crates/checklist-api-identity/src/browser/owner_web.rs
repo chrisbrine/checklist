@@ -61,7 +61,9 @@ async fn project(api: &BrowserApi, parts: &Parts) -> Result<BrowserResponse, Aut
     }
     let access = api.identity.project_access();
     let projection = match path.kind {
-        BrowserReadRoute::Projects => BrowserProjection::Projects,
+        BrowserReadRoute::Projects => {
+            BrowserProjection::Projects(query.get("cursor").map(str::to_owned))
+        }
         BrowserReadRoute::Bootstrap => BrowserProjection::Bootstrap,
         _ => {
             return access
