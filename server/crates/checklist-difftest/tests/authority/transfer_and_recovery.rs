@@ -43,6 +43,47 @@ pub(crate) async fn recovery() -> Value {
     json!({"stale_generation":stale,"no_stop":no_stop,"status":recovered["status_category"],"ended":ended})
 }
 
+/// CL-628: an agent `work_recover` without `action` or `reason` keeps its
+/// earlier replies. A ticket with no active attempt comes back unchanged; on
+/// an active attempt a missing reason is an input refusal and a missing
+/// action asks for the recovery action.
+pub(crate) async fn recovery_without_action_or_reason() {
+    let c = Case::new().await;
+    assert_idle_recovery_unchanged(&c).await;
+    assert_held_recovery_guidance(&c).await;
+}
+
+async fn assert_idle_recovery_unchanged(c: &Case) {
+    c.ticket(PROJECT, "idle", false, false).await;
+    let idle = json!({"task_id":"idle","expected_revision":1});
+    let unchanged = c
+        .command(1, PROJECT, "work_recover", idle.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(unchanged["revision"], 1);
+    assert_eq!(unchanged["status_category"], "queued");
+    assert!(unchanged["active_attempt_id"].is_null());
+    let mut reasoned = idle;
+    reasoned["reason"] = json!("Nothing to recover");
+    let still = c.command(1, PROJECT, "work_recover", reasoned, None).await;
+    assert_eq!(still.unwrap(), unchanged);
+}
+
+async fn assert_held_recovery_guidance(c: &Case) {
+    c.ticket(PROJECT, "held", false, false).await;
+    let held = c.claim(0, PROJECT, "held", None).await.unwrap();
+    let mut recover = json!({"task_id":"held","expected_revision":2});
+    let bare = c.command(1, PROJECT, "work_recover", recover.clone(), None);
+    assert_eq!(denied(bare.await), "INVALID_INPUT");
+    recover["reason"] = json!("Verified stop");
+    let no_action = c.command(1, PROJECT, "work_recover", recover.clone(), None);
+    assert_eq!(denied(no_action.await), "RECOVERY_REQUIRED");
+    recover["action"] = json!("mark_uncertain");
+    let uncertain = c.command(1, PROJECT, "work_recover", recover, None);
+    assert_eq!(denied(uncertain.await), "RECOVERY_REQUIRED");
+    assert_eq!(c.history(&held).await["state"], "active");
+}
+
 pub(crate) async fn closure() -> Value {
     let c = Case::new().await;
     c.ticket(PROJECT, "close", false, false).await;

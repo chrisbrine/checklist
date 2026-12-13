@@ -334,7 +334,9 @@ pub(crate) use claims_and_reservations::{children, claim_and_owner, reservation}
 
 #[path = "transfer_and_recovery.rs"]
 mod transfer_and_recovery;
-pub(crate) use transfer_and_recovery::{closure, recovery, target_and_prerequisites, transfer};
+pub(crate) use transfer_and_recovery::{
+    closure, recovery, recovery_without_action_or_reason, target_and_prerequisites, transfer,
+};
 
 #[path = "transfer_notices.rs"]
 mod transfer_notices;

@@ -68,6 +68,11 @@ async fn exact_generation_and_recovery() {
 }
 
 #[tokio::test]
+async fn recovery_without_action_or_reason_keeps_earlier_replies() {
+    scenarios::recovery_without_action_or_reason().await;
+}
+
+#[tokio::test]
 async fn restarted_holder_recovers_and_submits() {
     scenarios::restarted_holder_recovers_and_submits().await;
 }
