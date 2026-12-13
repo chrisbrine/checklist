@@ -64,27 +64,59 @@ async fn membership(
     let caller = data["caller_triage"].clone();
     let text = if caller.is_null() {
         free_caller(&mut data, (project, task), key)
-    } else if caller["triage_id"] == data["triage_id"] {
-        format!("{key} is in your Triage {}.", label(&caller))
+    } else if caller["orchestration_connection"] == "recovery_required" {
+        recovering_caller(&mut data, (project, task), key, &caller)
     } else {
-        data["add_command"] = add_command(
-            project,
-            task,
-            &caller["triage_id"],
-            &caller["expected_revision"],
-        );
-        if data["state"] == "none" {
-            format!("{key} is in no Triage.")
-        } else {
-            format!(
-                "{key} is in Triage {}, not in your Triage {}.",
-                label(&data),
-                label(&caller)
-            )
-        }
+        let revision = caller["expected_revision"].clone();
+        own_caller(&mut data, (project, task), key, &revision)
     };
     data["text"] = json!(text);
     Ok(data)
+}
+
+/// Guidance for a dispatcher that orchestrates a Triage; `revision` fills its `add_command`.
+fn own_caller(
+    data: &mut Value,
+    (project, task): (&str, &str),
+    key: &str,
+    revision: &Value,
+) -> String {
+    let caller = data["caller_triage"].clone();
+    if caller["triage_id"] == data["triage_id"] {
+        return format!("{key} is in your Triage {}.", label(&caller));
+    }
+    data["add_command"] = add_command(project, task, &caller["triage_id"], revision);
+    if data["state"] == "none" {
+        format!("{key} is in no Triage.")
+    } else {
+        format!(
+            "{key} is in Triage {}, not in your Triage {}.",
+            label(data),
+            label(&caller)
+        )
+    }
+}
+
+/// Guidance for a re-enrolled dispatcher whose Triage needs resume: never start a second one.
+fn recovering_caller(
+    data: &mut Value,
+    (project, task): (&str, &str),
+    key: &str,
+    caller: &Value,
+) -> String {
+    let revision = json!("<revision from resume_command>");
+    let membership = own_caller(data, (project, task), key, &revision);
+    data["resume_command"] = json!({"method":"triage_orchestrate","arguments":{
+        "project_id":project,"triage_id":caller["triage_id"],
+        "expected_revision":caller["expected_revision"],"action":"resume",
+        "reason":"Resume the same verified native conversation"}});
+    let text = format!(
+        "{membership} Your Triage {} needs recovery after re-enrollment: call triage_orchestrate \
+         action=resume with resume_command before you dispatch. Do not start a second Triage.",
+        label(caller)
+    );
+    data["notice"] = json!(text);
+    text
 }
 
 /// Guidance for a dispatcher that orchestrates no Triage in this project.
