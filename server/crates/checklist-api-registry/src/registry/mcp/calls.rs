@@ -136,12 +136,7 @@ impl Registry {
                 }
                 let (status, value) =
                     commands::wire_receipt(receipt, false, finished, waiting_reason);
-                if commands::is_bulk_receipt(&value) {
-                    let raw = commands::bulk_wire(value, super::super::BOUNDED_RAW_BYTES / 4);
-                    output.raw = Some(raw_tool_result(&raw));
-                    return Value::Null;
-                }
-                tool_result(!status.is_success(), value)
+                settled_reply(status, value, output)
             }
             Err(error) => tool_failure(error.into()),
         }
@@ -295,12 +290,7 @@ impl Registry {
             }
         }
         let (status, value) = commands::wire_receipt(receipt, true, None, None);
-        if commands::is_bulk_receipt(&value) {
-            let raw = commands::bulk_wire(value, super::super::BOUNDED_RAW_BYTES / 4);
-            output.raw = Some(raw_tool_result(&raw));
-            return Value::Null;
-        }
-        tool_result(!status.is_success(), value)
+        settled_reply(status, value, output)
     }
 }
 

@@ -1,3 +1,5 @@
+#[path = "batch_receipt.rs"]
+mod batch_receipt;
 #[path = "browser.rs"]
 mod browser;
 #[path = "create.rs"]
@@ -349,4 +351,14 @@ async fn assert_ordinals(case: &Case) {
         .bind(&agent.issuer_id).fetch_all(&case.fixture.pool).await.unwrap();
         assert_eq!(ordinals, vec![0, 1, 2, 3]);
     }
+}
+
+#[tokio::test]
+async fn small_settled_batch_review_receipt_returns_the_full_result() {
+    batch_receipt::small_batch_receipt_returns_the_full_result().await;
+}
+
+#[tokio::test]
+async fn large_settled_batch_review_receipt_is_bounded_on_every_route() {
+    batch_receipt::large_batch_receipt_is_bounded_on_every_route().await;
 }

@@ -4,8 +4,9 @@ mod input;
 mod receipt;
 
 pub(super) use actions::{COMPATIBILITY_COMMANDS, PROJECT_COMMANDS, agent_actions};
+pub(super) use checklist_api::base::receipt::{bulk_wire, is_bulk_receipt};
 pub(super) use input::Input;
-pub(super) use receipt::{bulk_wire, is_bulk_receipt, media_error, wire_receipt};
+pub(super) use receipt::{media_error, wire_receipt};
 
 use super::{Registry, bearer, single};
 use axum::{
@@ -17,7 +18,18 @@ use axum::{
     routing::{get, post},
 };
 use checklist_api::base::limits::{check_review_input, command_body_limit};
-pub(super) use checklist_api::base::unavailable_receipt;
+use checklist_api::base::receipt::ReceiptFault;
+
+/// Classify why a committed command's receipt could not be projected.
+pub(super) fn receipt_fault(cause: &Error) -> ReceiptFault {
+    match cause {
+        Error::Unauthorized | Error::OwnerProofRefused => ReceiptFault::AuthorityChanged,
+        Error::Database(_) | Error::Migration(_) | Error::Fenced | Error::ContinuityUnproved => {
+            ReceiptFault::ReadFailed
+        }
+        _ => ReceiptFault::Unreadable,
+    }
+}
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::identity::{Mutation, ReceiptLocator};

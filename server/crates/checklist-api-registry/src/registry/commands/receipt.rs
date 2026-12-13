@@ -1,13 +1,17 @@
-use super::unavailable_receipt;
 use super::{
     super::{ActiveReceiptWait, ReceiptWaitDeadline, Registry},
     agent_actions,
 };
+use super::{bulk_wire, is_bulk_receipt};
 use axum::{
     http::{Extensions, HeaderValue, StatusCode, header},
     response::Response,
 };
 use checklist_api::activity::StreamAuthority;
+use checklist_api::base::{
+    explained_receipt_response,
+    receipt::{ReceiptFault, bound_receipt, explained_receipt},
+};
 use checklist_store_admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
@@ -183,21 +187,20 @@ impl Registry {
         waited: Option<bool>,
         waiting_reason: Option<&str>,
     ) -> Response {
-        let (status, value) = wire_receipt(receipt, admitted, waited, waiting_reason);
+        let (status, mut value) = wire_receipt(receipt, admitted, waited, waiting_reason);
+        let id = value["command_id"]
+            .as_str()
+            .expect("wire receipt command ID")
+            .to_owned();
         if is_bulk_receipt(&value) {
-            let id = value["command_id"]
-                .as_str()
-                .expect("wire receipt command ID")
-                .to_owned();
             return self.raw_receipt(ext, bulk_wire(value, super::super::BOUNDED_RAW_BYTES), &id);
+        }
+        if !bound_receipt(&mut value) {
+            return explained_receipt_response(&id, ReceiptFault::TooLarge);
         }
         let mut response = (self.0.respond)(ext, &value);
         if !response.status().is_success() {
-            return super::super::receipt_unavailable_response(
-                value["command_id"]
-                    .as_str()
-                    .expect("wire receipt command ID"),
-            );
+            return explained_receipt_response(&id, ReceiptFault::from_status(response.status()));
         }
         *response.status_mut() = status;
         super::super::no_store(&mut response);
@@ -216,7 +219,7 @@ impl Registry {
         if response.status().is_success() {
             response
         } else {
-            super::super::receipt_unavailable_response(id)
+            explained_receipt_response(id, ReceiptFault::from_status(response.status()))
         }
     }
 }
@@ -341,37 +344,6 @@ async fn agent_receipt(
     Ok(result?)
 }
 
-pub(in crate::registry) fn is_bulk_receipt(value: &Value) -> bool {
-    matches!(
-        value["data"]["kind"].as_str(),
-        Some("task_bulk_edit" | "task_bulk_undo")
-    )
-}
-
-pub(in crate::registry) fn bulk_wire(mut value: Value, budget: usize) -> String {
-    let encoded = value.to_string();
-    if encoded.len() <= budget {
-        return encoded;
-    }
-    drop(encoded);
-    // Undo reads the original journal payload. A wire response over the
-    // transport budget still carries each applied row and its exact revision.
-    if let Some(rows) = value["data"]["rows"].as_array_mut() {
-        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
-            for field in [
-                "before",
-                "after",
-                "before_triages",
-                "after_triages",
-                "progress",
-            ] {
-                row.remove(field);
-            }
-        }
-    }
-    value.to_string()
-}
-
 pub(in crate::registry) fn media_error(error: checklist_store_media_authoring::Fault) -> ReadError {
     match error {
         checklist_store_media_authoring::Fault::Auth(error) => ReadError::Auth(error),
@@ -482,7 +454,9 @@ fn wire_terminal(id: &str, terminal: Terminal) -> (StatusCode, Value) {
             )
         }
         Terminal::Success(ReceiptBody::Payload(_)) => {
-            (StatusCode::SERVICE_UNAVAILABLE, unavailable_receipt(id))
+            // Only hydrated receipt reads carry a stored payload body.
+            let refusal = explained_receipt(id, ReceiptFault::ReadFailed);
+            (StatusCode::SERVICE_UNAVAILABLE, refusal)
         }
     }
 }
