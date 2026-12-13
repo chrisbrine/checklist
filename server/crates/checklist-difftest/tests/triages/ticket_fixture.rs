@@ -32,7 +32,8 @@ impl Server {
         epic: &Value,
     ) -> (Value, Value) {
         let task = self.task(title, epic).await;
-        let group = data(self.change(group, &task, "add", None).await);
-        (group, self.task_now(&task).await)
+        let added = data(self.change(group, &task, "add", None).await);
+        assert_eq!(added["task_revisions"][0]["task_id"], task["id"]);
+        (self.list(&added).await, self.task_now(&task).await)
     }
 }

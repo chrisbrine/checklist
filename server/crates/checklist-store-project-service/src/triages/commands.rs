@@ -86,11 +86,23 @@ pub async fn apply(
         }
         "triage_edit" => work.edit(db, args).await?,
         "triage_orchestrate" => work.orchestrate(db, args, &project).await?,
-        "group_membership" => work.membership(db, args).await?,
+        "group_membership" => return membership(db, args, work).await,
         "triage_transition" => {
             return super::transition::transition(work, db, args, discovered, complete).await;
         }
         _ => return Err(Fault::code("INVALID_INPUT")),
     };
     project_view(db, p, &triage).await
+}
+
+/// The Triage view plus each named ticket's revision after the change (CL-608).
+async fn membership(
+    db: &mut PgConnection,
+    args: &Value,
+    work: &mut TriageWrite<'_>,
+) -> CommandResult {
+    let (triage, revisions) = work.membership(db, args).await?;
+    let mut view = project_view(db, work.project, &triage).await?;
+    view["task_revisions"] = revisions;
+    Ok(view)
 }

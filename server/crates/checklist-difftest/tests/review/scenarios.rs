@@ -125,7 +125,7 @@ impl Case {
         self.ticket(&id).await
     }
 
-    async fn ticket(&self, id: &str) -> Value {
+    pub(super) async fn ticket(&self, id: &str) -> Value {
         sqlx::query_scalar("SELECT t.details || jsonb_build_object('id',t.id,'revision',t.revision,
            'active_attempt_id',t.active_attempt_id,'current_manifest_id',t.current_manifest_id,
            'status_category',s.category,'key',t.key) FROM checklist.tickets t JOIN checklist.statuses s
@@ -391,7 +391,7 @@ impl Case {
         db.commit().await.unwrap();
     }
 
-    async fn triage_revision(&self, triage: &Value) -> i64 {
+    pub(super) async fn triage_revision(&self, triage: &Value) -> i64 {
         sqlx::query_scalar(
             "SELECT revision::bigint FROM checklist.triages WHERE project_id=$1 AND id=$2",
         )
@@ -411,7 +411,7 @@ impl Case {
         result
     }
 
-    async fn triage_command(
+    pub(super) async fn triage_command(
         &self,
         db: &mut PgConnection,
         agent: usize,

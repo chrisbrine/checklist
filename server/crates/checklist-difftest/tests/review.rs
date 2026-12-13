@@ -4,10 +4,12 @@
 mod batches;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
-#[path = "review/scenarios.rs"]
-mod scenarios;
+#[path = "review/membership_revision.rs"]
+mod membership_revision;
 #[path = "review/runner_publication.rs"]
 mod runner_publication;
+#[path = "review/scenarios.rs"]
+mod scenarios;
 
 const EXPECTED: &str = include_str!("../fixtures/3D/scenarios.json");
 
@@ -135,4 +137,14 @@ async fn future_rubric_changes_preserve_the_active_review_requirement() {
 #[tokio::test]
 async fn required_source_evidence_matches_the_verified_capture() {
     scenarios::source_reference_names_the_exact_verified_capture().await;
+}
+
+#[tokio::test]
+async fn orchestrator_claims_with_the_revision_the_membership_add_returns() {
+    membership_revision::claim_with_the_add_reply_revision().await;
+}
+
+#[tokio::test]
+async fn membership_reply_reports_each_named_ticket_revision() {
+    membership_revision::reply_reports_each_named_ticket().await;
 }

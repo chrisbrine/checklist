@@ -23,13 +23,18 @@ impl MembershipMode {
 }
 
 impl TriageWrite<'_> {
+    /// Apply an explicit membership change. Returns the Triage and, in call order, each named
+    /// ticket's revision after the change; an add, move or removal advances it (CL-608).
     pub async fn membership(
         &mut self,
         db: &mut PgConnection,
         args: &Value,
-    ) -> Result<String, Fault> {
-        self.membership_with_mode(db, args, MembershipMode::Explicit)
-            .await
+    ) -> Result<(String, Value), Fault> {
+        let triage = self
+            .membership_with_mode(db, args, MembershipMode::Explicit)
+            .await?;
+        let revisions = task_revisions(db, self.project, args).await?;
+        Ok((triage, revisions))
     }
 
     /// Apply a ticket bulk operation. The caller owns the ticket revision and the Undo receipt.
@@ -161,6 +166,24 @@ impl TriageWrite<'_> {
         }
         Ok(removed)
     }
+}
+
+async fn task_revisions(
+    db: &mut PgConnection,
+    project: &str,
+    args: &Value,
+) -> Result<Value, Fault> {
+    let named: Vec<&Value> = match args.get("changes").and_then(Value::as_array) {
+        Some(changes) => changes.iter().map(|change| &change["task_id"]).collect(),
+        None => vec![&args["task_id"]],
+    };
+    let mut rows = Vec::with_capacity(named.len());
+    for task_id in named {
+        let task_id = id(task_id)?;
+        let revision = row_revision(&tickets::raw(db, project, task_id).await?)?;
+        rows.push(json!({"task_id":task_id,"revision":revision}));
+    }
+    Ok(Value::Array(rows))
 }
 
 fn check_task(args: &Value, task: &Value) -> Result<(), Fault> {
