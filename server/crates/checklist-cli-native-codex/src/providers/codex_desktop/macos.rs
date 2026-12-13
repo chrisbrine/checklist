@@ -2,8 +2,8 @@
 
 mod processes;
 mod proof;
-pub use proof::AppProof;
 mod registry;
+pub use {processes::local_app_server, proof::AppProof};
 
 use super::{
     OpenResult, QueueWrite,

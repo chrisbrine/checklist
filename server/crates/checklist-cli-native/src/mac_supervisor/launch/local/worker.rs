@@ -18,6 +18,7 @@ pub(in super::super) struct Worker {
     pub(super) provider: Provider,
     code: [u8; 20],
     pub(super) cwd: MacWorkspace,
+    parent_cwd: MacWorkspace,
     stdio: Stdio,
 }
 
@@ -28,6 +29,12 @@ impl Worker {
         let provider = Provider::identify_local(process.pid, &home)?;
         let code = live_cdhash(process.pid as i32)?;
         let cwd = workspace(child.pid)?;
+        let parent_cwd = workspace(process.pid)?;
+        if !provider.admits_parent(cwd == parent_cwd, &parent_cwd.path, &home, || {
+            crate::desktop_providers::codex::macos::local_app_server(process.pid)
+        }) {
+            return None;
+        }
         let stdio = Stdio::observe(child.pid, process.pid, Transport::Pipe)
             .or_else(|_| Stdio::observe(child.pid, process.pid, Transport::Socket))
             .ok()?;
@@ -38,6 +45,7 @@ impl Worker {
             provider,
             code,
             cwd,
+            parent_cwd,
             stdio,
         };
         worker.current().then_some(worker)
@@ -51,21 +59,16 @@ impl Worker {
         )
         .is_ok()
             && workspace(self.child.pid).as_ref() == Some(&self.cwd)
-            && workspace(self.process.pid).as_ref() == Some(&self.cwd)
+            && workspace(self.process.pid).as_ref() == Some(&self.parent_cwd)
             && MacProcess::read(self.process.pid) == Some(self.process)
             && MacProcess::read(self.child.pid) == Some(self.child)
     }
 
     pub(super) fn binding(&self, store: &Store, conversation: Uuid) -> io::Result<BrokerBinding> {
         let owner = (self.process.uid, self.process.gid);
-        let grant = store.local_grant(
-            self.provider,
-            owner,
-            &self.cwd.path,
-            conversation,
-            self.code,
-        )?;
-        let root = BoundWorkspace::from_observed_root(&self.cwd.path, &grant)?;
+        let path = &self.cwd.path;
+        let grant = store.local_grant(self.provider, owner, path, conversation, self.code)?;
+        let root = BoundWorkspace::from_observed_root(path, &grant)?;
         if !root.matches_identity(self.cwd.device, self.cwd.inode) {
             return Err(io::Error::other(
                 "Mac provider workspace fingerprint changed",

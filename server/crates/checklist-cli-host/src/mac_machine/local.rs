@@ -42,6 +42,18 @@ impl MacStore {
 }
 
 impl Provider {
+    /// A shared app-server may start in the account home. Only the shim directory
+    /// can select a grant. Codex calls still need the exact held rollout.
+    pub fn admits_parent(
+        self,
+        same_directory: bool,
+        parent: &Path,
+        home: &Path,
+        app_server: impl FnOnce() -> bool,
+    ) -> bool {
+        same_directory || (self == Self::CodexMac && parent == home && app_server())
+    }
+
     pub fn identify_local(pid: u32, home: &std::path::Path) -> Option<Provider> {
         let path = executable(pid)?;
         if path.starts_with(home.join(".local/share/claude/versions"))
@@ -74,5 +86,26 @@ impl Provider {
             return Err(io::Error::other("Mac provider workspace changed"));
         }
         super::reject_extended_acl(file.as_fd())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_codex_app_server_may_start_in_the_account_home() {
+        let home = Path::new("/Users/fixture");
+        let shim = home.join("approved");
+        let foreign = home.join("other");
+        let allowed = |parent: &Path, provider: Provider, server| {
+            provider.admits_parent(parent == shim, parent, home, || server)
+        };
+        assert!(allowed(&shim, Provider::ClaudeMac, false));
+        assert!(allowed(home, Provider::CodexMac, true));
+        assert!(!allowed(&foreign, Provider::CodexMac, true));
+        assert!(!allowed(home, Provider::CodexMac, false));
+        assert!(!allowed(home, Provider::ClaudeMac, true));
+        assert!(!allowed(home, Provider::GeminiMac, true));
     }
 }

@@ -23,12 +23,19 @@ provider build or a recreated directory needs fresh qualification and approval.
 | Gemini via Antigravity CLI | `gemini_mac` | One unambiguous open conversation database |
 
 The supervisor checks the signed, hardened shim and provider, parent generation,
-reciprocal stdio ownership, matching working directories and approved build.
+reciprocal stdio ownership, the approved shim directory and the approved build.
+The provider must run in the same directory. A signed Codex `app-server` can
+also start in the account home. The home directory grants no file access.
+For each Codex call the signed host must hold the named thread's rollout and
+its header and every turn must name the exact approved shim directory.
 The normal project and capability checks apply. A local provider session
 has no Desktop delivery, isolation claim or T3 thread authority. It can use
 authenticated MCP pickup. Claude Code uses its native user install, Codex uses
 the signed CLI outside the app bundle, and Antigravity uses `~/.local/bin/agy`.
-The default account registries are required.
+Use the default account registries. For Gemini the supervisor also recognizes
+T3's per-profile Antigravity ACP conversation directory beneath
+`~/.t3/userdata/providers/antigravity/<64 lowercase hex digits>/`. Only one
+open conversation database across the supported locations may match.
 
 Configure an enabled stdio server named `checklist` in the local T3 environment
 and each client. Keep all other entries. The installer manages Claude Desktop,

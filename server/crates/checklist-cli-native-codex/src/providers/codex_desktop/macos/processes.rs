@@ -191,6 +191,16 @@ fn pids() -> Option<impl Iterator<Item = u32>> {
     )
 }
 
+/// Additional restriction for an already authenticated CLI image. A command
+/// line alone never establishes the thread or the workspace.
+pub fn local_app_server(pid: u32) -> bool {
+    arguments(pid).is_some_and(|args| direct_app_server(&args))
+}
+
+fn direct_app_server(args: &[String]) -> bool {
+    args.get(1).is_some_and(|arg| arg == "app-server")
+}
+
 pub(super) fn arguments(pid: u32) -> Option<Vec<String>> {
     let mut mib = [
         libc::CTL_KERN,
@@ -309,6 +319,18 @@ mod tests {
             buffer.push(0);
         }
         buffer
+    }
+
+    #[test]
+    fn macos_process_requires_the_direct_server_subcommand() {
+        let server = ["codex", "app-server", "-c", "fixture"].map(str::to_owned);
+        assert!(direct_app_server(&server));
+        for args in [
+            ["codex", "exec", "app-server"],
+            ["codex", "-c", "app-server"],
+        ] {
+            assert!(!direct_app_server(&args.map(str::to_owned)));
+        }
     }
 
     #[test]
