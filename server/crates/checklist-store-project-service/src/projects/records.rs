@@ -5,7 +5,7 @@ mod icon;
 mod settings;
 use super::*;
 use agent::create_by_agent;
-use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
+use checklist_domain::identity::BrowserCapability;
 pub(super) use edit::edit;
 pub(super) use icon::save_icon;
 pub use icon::{ProjectIcon, icon_upload};
@@ -155,8 +155,7 @@ async fn grant_creator(
 }
 
 /// Checklist web sees every project the Mac app sees (owner direction, 13
-/// December 2026): each live browser reader gets every browser capability, up
-/// to the web's live-project bound so another project never breaks the reader.
+/// December 2026): each live browser reader gets every browser capability.
 /// insert_project holds the project creation lock, which pairing also takes.
 async fn grant_browser_readers(db: &mut PgConnection, id: &str) -> Result<(), Error> {
     let capabilities = serde_json::to_value(BrowserCapability::ALL).map_err(|_| Error::Conflict)?;
@@ -164,13 +163,10 @@ async fn grant_browser_readers(db: &mut PgConnection, id: &str) -> Result<(), Er
         "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities)
         SELECT $1,r.issuer_id,1,NULL,$2 FROM checklist.identity_browser_readers r
         JOIN checklist.issuer_bindings i ON i.id=r.issuer_id AND i.revoked_at IS NULL
-        WHERE (SELECT count(*) FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
-               WHERE g.issuer_id=r.issuer_id AND g.revoked_at IS NULL AND NOT p.archived) < $3
         ON CONFLICT (project_id,issuer_id) DO NOTHING",
     )
     .bind(id)
     .bind(capabilities)
-    .bind(BROWSER_PROJECT_LIMIT as i64)
     .execute(db)
     .await?;
     Ok(())

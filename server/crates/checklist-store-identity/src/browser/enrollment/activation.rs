@@ -40,10 +40,12 @@ pub(super) async fn activate_reader(
     key: PublicKey,
 ) -> Result<(), Error> {
     let request = &approval.request;
+    // Owner state (locked in approve_target) before the project creation lock,
+    // as machine pairing orders them; project creation takes the same lock.
+    approve_target(db, request).await?;
     sqlx::query("SELECT checklist.lock_container_project_grants()")
         .execute(&mut *db)
         .await?;
-    approve_target(db, request).await?;
     let consumed = sqlx::query(
         "UPDATE checklist.auth_enrollments SET used_at=clock_timestamp()
          WHERE id=$1 AND used_at IS NULL AND expires_at>clock_timestamp()",

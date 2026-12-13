@@ -7,22 +7,24 @@ use checklist_store_identity_service::activity::{ActivitySubject, Coverage};
 use serde_json::Value;
 use sqlx::PgConnection;
 
+/// The reader's live grants, newest projects first up to the web's live-project
+/// bound, returned in project order. Beyond the bound a project is hidden from
+/// Checklist web rather than refusing the whole reader (CL-591; CL-592 raises it).
 pub(super) async fn browser_grants(
     db: &mut PgConnection,
     issuer: &str,
 ) -> Result<Vec<BrowserProjectGrant>, AuthError> {
     let rows: Vec<(String, i64, Option<String>, Value)> = sqlx::query_as(
-        "SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,g.capabilities::jsonb
-         FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
-         WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived ORDER BY g.project_id LIMIT $2",
+        "SELECT project_id,generation,workspace_id,capabilities FROM (
+           SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,g.capabilities::jsonb
+           FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
+           WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived
+           ORDER BY p.created_at DESC,p.id LIMIT $2) newest ORDER BY project_id",
     )
     .bind(issuer)
-    .bind(BROWSER_PROJECT_LIMIT as i64 + 1)
+    .bind(BROWSER_PROJECT_LIMIT as i64)
     .fetch_all(db)
     .await?;
-    if rows.len() > BROWSER_PROJECT_LIMIT {
-        return Err(Error::Unauthorized.into());
-    }
     rows.into_iter().map(decode_grant).collect()
 }
 

@@ -31,13 +31,14 @@ fn grants(ids: &[String]) -> Vec<BrowserGrantChange> {
         .collect()
 }
 
-/// An operator scope change stays within the bound that every web read shares.
+/// One operator request names at most 32 projects, but a reader may hold more:
+/// the web reads its newest 32 instead of refusing the reader.
 #[tokio::test]
-async fn operator_scope_change_stays_within_the_web_project_bound() {
+async fn reader_with_more_live_grants_than_the_bound_still_reads() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     let reader = reader::enroll(&f).await;
-    let ids: Vec<String> = (0..BROWSER_PROJECT_LIMIT)
+    let ids: Vec<String> = (0..=BROWSER_PROJECT_LIMIT)
         .map(|n| format!("bound-project-{n:02}"))
         .collect();
     for id in &ids {
@@ -48,7 +49,7 @@ async fn operator_scope_change_stays_within_the_web_project_bound() {
     let refused = f.service.set_browser_reader_scope(&f.operator, scope).await;
     assert!(
         matches!(refused, Err(Error::InvalidInput)),
-        "33 live projects"
+        "33 projects in one request"
     );
     let mut scope = reader.set_scope(1);
     scope.projects = grants(&ids[1..]);
@@ -56,6 +57,16 @@ async fn operator_scope_change_stays_within_the_web_project_bound() {
         .set_browser_reader_scope(&f.operator, scope)
         .await
         .unwrap();
+    let (_tx, read) = f
+        .service
+        .browser_snapshot(&reader.credentials.access_token, reader.peer())
+        .await
+        .unwrap();
+    assert_eq!(
+        read.grants().len(),
+        BROWSER_PROJECT_LIMIT,
+        "33 live grants, 32 read"
+    );
 }
 
 /// Pairing takes the project creation lock, so it waits for a creation in

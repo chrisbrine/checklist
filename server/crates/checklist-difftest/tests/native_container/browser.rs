@@ -94,16 +94,16 @@ async fn created_project_joins_live_readers_but_not_revoked_ones() {
     assert!(!revoked_grant);
 }
 
-/// Automatic grants stop at the web's live-project bound, so another project
-/// never breaks the reader: it keeps reading its first 32 projects.
+/// Beyond the web's live-project bound the reader keeps reading its newest 32
+/// projects instead of being refused, and a new project is among them.
 #[tokio::test]
-async fn automatic_grants_stop_at_the_web_project_bound() {
+async fn reader_beyond_the_web_bound_reads_its_newest_projects() {
     let case = Case::new("claude", false, false).await;
     sqlx::query(
         "INSERT INTO checklist.projects(id,revision,name,key_prefix,agent_rule_changes,
             policy_revision,taxonomy_revision,settings_revision,context_revision,closed_days,
-            next_ticket_number,next_epic_number,next_triage_number)
-         SELECT 'bound-'||g,1,'Bound '||g,'BND','allowed',1,1,1,1,30,1,1,1
+            next_ticket_number,next_epic_number,next_triage_number,created_at)
+         SELECT 'bound-'||g,1,'Bound '||g,'BND','allowed',1,1,1,1,30,1,1,1,now()-interval '1 day'
          FROM generate_series(1,40-(SELECT count(*) FROM checklist.projects)) g",
     )
     .execute(&case.fixture.pool)
@@ -117,5 +117,20 @@ async fn automatic_grants_stop_at_the_web_project_bound() {
     let project = &create_project(&case, "Beyond the web bound", "BWB").await;
     let grants = web_grants(&case, &reader).await;
     assert_eq!(grants.len(), BROWSER_PROJECT_LIMIT);
-    assert!(grants.iter().all(|(id, _, _)| id != project));
+    assert!(
+        grants
+            .iter()
+            .any(|(id, _, caps)| id == project && caps == &BrowserCapability::ALL)
+    );
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(&reader.credentials.issuer_id)
+    .fetch_one(&case.fixture.pool)
+    .await
+    .unwrap();
+    assert!(
+        held > BROWSER_PROJECT_LIMIT as i64,
+        "every project is granted; reads show the bound"
+    );
 }
