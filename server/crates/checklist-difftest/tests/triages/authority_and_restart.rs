@@ -11,10 +11,9 @@ pub(crate) async fn projection_and_membership_batch() {
 pub(crate) async fn wrong_completion_cursor_keys() {
     let server = Server::start().await;
     let epic = server.epic("Epic").await;
-    let member = server.task("Member", &epic).await;
     let foreign = server.task("Not a member", &epic).await;
     let plan = server.plan("Completion").await;
-    let plan = data(server.change(&plan, &member, "add", None).await);
+    let (plan, member) = server.grouped_task(&plan, "Member", &epic).await;
     reject_foreign_cursor_key(&server, &plan, &member, &foreign).await;
     assert_completion_state_unchanged(&server, &plan, &member, &foreign).await;
 }
@@ -22,12 +21,10 @@ pub(crate) async fn wrong_completion_cursor_keys() {
 pub(crate) async fn membership_replacement() {
     let server = Server::start().await;
     let epic = server.epic("Epic").await;
-    let first = server.task("First", &epic).await;
-    let second = server.task("Second", &epic).await;
     let target = server.plan("Target").await;
     let source = server.plan("Source").await;
-    let target = data(server.change(&target, &first, "add", None).await);
-    let source = data(server.change(&source, &second, "add", None).await);
+    let (target, first) = server.grouped_task(&target, "First", &epic).await;
+    let (source, second) = server.grouped_task(&source, "Second", &epic).await;
     replace_then_remove(&server, &target, &source, &first, &second).await;
 }
 
@@ -311,9 +308,10 @@ async fn replace_then_remove(
     assert_eq!(replaced["archived"], false);
     assert_eq!(replaced["task_ids"], json!([id(second)]));
     assert_eq!(server.list(source).await["archived"], true);
+    let second = server.task_now(second).await;
     let emptied = server.owner("group_membership", json!({
         "triage_id":id(&replaced),"expected_revision":replaced["revision"],"changes":[
-            {"task_id":id(second),"expected_task_revision":second["revision"],"action":"remove"},
+            {"task_id":id(&second),"expected_task_revision":second["revision"],"action":"remove"},
         ],
     })).await;
     assert_eq!(emptied["task_ids"], json!([]));

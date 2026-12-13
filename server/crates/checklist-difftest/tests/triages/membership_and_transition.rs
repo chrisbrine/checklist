@@ -425,10 +425,8 @@ async fn transition_plans(server: &Server) -> (Value, Value, Value, Value, Value
     let plan = server.plan("Atomic").await;
     let destination = server.plan("Destination").await;
     let e = server.epic("Stable Epic").await;
-    let x = server.task("First", &e).await;
-    let y = server.task("Second", &e).await;
-    data(server.change(&plan, &x, "add", None).await);
-    let plan = data(server.change(&plan, &y, "add", None).await);
+    let (plan, x) = server.grouped_task(&plan, "First", &e).await;
+    let (plan, y) = server.grouped_task(&plan, "Second", &e).await;
     (plan, destination, e, x, y)
 }
 

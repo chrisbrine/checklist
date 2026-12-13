@@ -1,28 +1,6 @@
 use super::*;
 
 impl TriageWrite<'_> {
-    pub(super) async fn change_members(
-        &mut self,
-        db: &mut PgConnection,
-        triage: &str,
-        args: &Value,
-        changes: &Value,
-    ) -> Result<bool, Fault> {
-        if args.get("task_id").is_some() || args.get("action").is_some() {
-            return Err(Fault::code("INVALID_INPUT"));
-        }
-        let changes = changes
-            .as_array()
-            .filter(|v| !v.is_empty() && v.len() <= 1000)
-            .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-        let mut tasks = std::collections::BTreeSet::new();
-        let mut removed = false;
-        for change in changes {
-            validate_change(change, &mut tasks)?;
-            removed |= self.change_member(db, triage, change).await?;
-        }
-        Ok(removed)
-    }
     pub(super) async fn remove_member(
         &mut self,
         db: &mut PgConnection,
@@ -74,9 +52,13 @@ impl TriageWrite<'_> {
         db: &mut PgConnection,
         triage: &str,
         task: &Value,
+        restore_archived: bool,
     ) -> Result<Option<orchestration::Current>, Fault> {
         let group = projection::group(db, self.project, triage).await?;
-        if group["archived"] == true || task["trashed"] == true || terminal_reason(task).is_some() {
+        if (group["archived"] == true && !restore_archived)
+            || task["trashed"] == true
+            || terminal_reason(task).is_some()
+        {
             return Err(Fault::code("INVALID_TRANSITION"));
         }
         let coordinator = orchestration::current(db, self.project, triage).await?;
@@ -166,22 +148,6 @@ impl TriageWrite<'_> {
     }
 }
 
-fn validate_change<'a>(change: &'a Value, tasks: &mut std::collections::BTreeSet<&'a str>) -> Result<(), Fault> {
-    if change.get("expected_task_revision").is_none() {
-        return Err(Fault::Rule(
-            "REVISION_REQUIRED",
-            json!({
-                "field": "expected_task_revision",
-                "next_step": "Read each task's current revision and pass expected_task_revision."
-            }),
-        ));
-    }
-    if !tasks.insert(id(&change["task_id"])?) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    Ok(())
-}
-
 /// Add a newly created ticket to a Triage under the `group_membership` add guards.
 pub async fn add_new_task(
     db: &mut PgConnection,
@@ -198,8 +164,10 @@ pub async fn add_new_task(
         actor,
         events: Vec::new(),
     };
-    write.member_destination(db, triage, &task).await?;
-    write.join(db, task_id, triage, "explicit_add", None).await?;
+    write.member_destination(db, triage, &task, false).await?;
+    write
+        .join(db, task_id, triage, "explicit_add", None)
+        .await?;
     events.extend(write.events);
     let group = projection::group(db, project, triage).await?;
     let task_key = task["key"].as_str().ok_or(Error::Conflict)?;

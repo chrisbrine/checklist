@@ -1,9 +1,41 @@
 use super::*;
-pub(super) fn validate_selection(tasks: &[Value]) -> Result<(), Fault> {
+pub(super) async fn run(
+    db: &mut PgConnection,
+    p: &str,
+    tasks: &[Value],
+    mutation: &Mutation<'_>,
+    (kind, preview): (&str, bool),
+    effects: &mut Effects<'_>,
+) -> Result<(Vec<Value>, usize), Fault> {
+    let mut rows = preview_rows(db, p, tasks, mutation, kind, effects).await?;
+    let count = rows.iter().filter(|row| row["eligible"] == true).count();
+    if !preview {
+        if count != rows.len() {
+            return Err(Fault::Rule(
+                "BULK_CONFLICT",
+                json!({"rows":rows,"affected_count":count}),
+            ));
+        }
+        commit(db, p, tasks, &mut rows, mutation, effects).await?;
+    }
+    Ok((rows, count))
+}
+
+/// Check the row shape. Only a Triage edit accepts the preview's membership snapshot.
+pub(super) fn validate_selection(tasks: &[Value], membership: bool) -> Result<(), Fault> {
     let mut selected = HashSet::new();
     for task in tasks {
         let id = id(&task["task_id"])?;
-        if task.as_object().map_or(0, |v| v.len()) != 2
+        let snapshot = match task.get("expected_membership") {
+            None => 0,
+            Some(value)
+                if membership && value.as_str().is_some_and(|s| (1..=128).contains(&s.len())) =>
+            {
+                1
+            }
+            Some(_) => return Err(Fault::code("INVALID_INPUT")),
+        };
+        if task.as_object().map_or(0, |v| v.len()) != 2 + snapshot
             || task["expected_revision"]
                 .as_i64()
                 .is_none_or(|rev| rev <= 0)
@@ -14,7 +46,7 @@ pub(super) fn validate_selection(tasks: &[Value]) -> Result<(), Fault> {
     }
     Ok(())
 }
-pub(super) async fn preview(
+async fn preview_rows(
     db: &mut PgConnection,
     p: &str,
     tasks: &[Value],
@@ -70,15 +102,25 @@ async fn preview_resolved(
     let before = crate::raw(db, p, task).await?;
     row["key"] = before["key"].clone();
     row["current_revision"] = before["revision"].clone();
+    if mutation.original.is_none() && mutation.change["kind"] == "triage" {
+        triage::check_snapshot(db, (p, task), input, row).await?;
+    }
     let mut resolved_input = input.clone();
     resolved_input["task_id"] = json!(task);
     let mut check = db.begin().await?;
     let mut preview = Effects {
-        actor: effects.actor,
         events: &mut Vec::new(),
-        terminal: effects.terminal,
+        ..*effects
     };
-    let result = perform(&mut check, p, &resolved_input, &before, mutation, &mut preview).await;
+    let result = perform(
+        &mut check,
+        p,
+        &resolved_input,
+        &before,
+        mutation,
+        &mut preview,
+    )
+    .await;
     check.rollback().await?;
     result
 }
@@ -93,7 +135,7 @@ async fn resolve_bulk_task(db: &mut PgConnection, p: &str, raw: &str) -> Result<
     )
     .await
 }
-pub(super) async fn commit(
+async fn commit(
     db: &mut PgConnection,
     p: &str,
     tasks: &[Value],
@@ -108,7 +150,7 @@ pub(super) async fn commit(
         let mut resolved_input = input.clone();
         resolved_input["task_id"] = json!(&task);
         let before = command_task(db, p, &resolved_input).await?;
-        let before_triages = memberships(db, p, &task).await?;
+        let before_triages = triage::before_memberships(db, (p, &task), row, mutation).await?;
         let rev = perform(db, p, &resolved_input, &before, mutation, effects).await?;
         let after = crate::raw(db, p, &task).await?;
         row["task_id"] = json!(&task);

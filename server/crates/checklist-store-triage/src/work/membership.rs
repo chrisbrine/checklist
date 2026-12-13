@@ -1,6 +1,7 @@
 mod changes;
-pub use changes::add_new_task;
+mod explicit;
 use super::{TriageWrite, group_id, orchestration, projection, row_revision, touch};
+pub use changes::add_new_task;
 use checklist_domain::triages::{Membership, MembershipChange, WorkEvent, membership_change};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
@@ -139,84 +140,6 @@ impl TriageWrite<'_> {
             json!({"task_id":task,"reason":reason}),
         );
         Ok(())
-    }
-
-    pub async fn membership(
-        &mut self,
-        db: &mut PgConnection,
-        args: &Value,
-    ) -> Result<String, Fault> {
-        let triage = group_id(args)?;
-        let group = projection::group(db, self.project, triage).await?;
-        revision(args, row_revision(&group)?)?;
-
-        let removed = if let Some(changes) = args.get("changes") {
-            self.change_members(db, triage, args, changes).await?
-        } else {
-            self.change_member(db, triage, args).await?
-        };
-        if removed {
-            let rev = row_revision(&projection::group(db, self.project, triage).await?)?;
-            self.archive_empty(db, triage, rev, "removed").await?;
-        }
-        Ok(triage.to_owned())
-    }
-
-    async fn change_member(
-        &mut self,
-        db: &mut PgConnection,
-        triage: &str,
-        args: &Value,
-    ) -> Result<bool, Fault> {
-        let task_id = id(&args["task_id"])?;
-        let task = tickets::raw(db, self.project, task_id).await?;
-        if task["purged"] == true {
-            return Err(Fault::code("NOT_FOUND"));
-        }
-        if let Some(expected) = args.get("expected_task_revision") {
-            revision(&json!({"expected_revision":expected}), row_revision(&task)?)?;
-        }
-        let action = match args.get("action") {
-            None => "add",
-            Some(value) => value.as_str().ok_or_else(|| Fault::code("INVALID_INPUT"))?,
-        };
-        let prior = current(db, self.project, task_id).await?;
-        let already_member = prior.as_ref().is_some_and(|i| i.triage == triage);
-        if action == "remove" {
-            return self
-                .remove_member(
-                    db,
-                    triage,
-                    task_id,
-                    &task,
-                    prior.as_ref().filter(|_| already_member),
-                )
-                .await;
-        }
-        if !matches!(action, "add" | "update" | "set_exit") {
-            return Err(Fault::code("INVALID_INPUT"));
-        }
-        let coordinator = self.member_destination(db, triage, &task).await?;
-        if let Some(prior) = prior.as_ref().filter(|_| already_member) {
-            self.update_member(db, triage, task_id, prior).await?;
-            return Ok(false);
-        }
-        if action != "add" {
-            return Err(Fault::code("NOT_FOUND"));
-        }
-        if let Some(prior) = &prior {
-            self.move_prior(db, triage, &task, prior, coordinator.is_some())
-                .await?;
-        }
-        self.join(
-            db,
-            task_id,
-            triage,
-            "explicit_add",
-            prior.as_ref().and_then(|m| m.return_triage.as_deref()),
-        )
-        .await?;
-        Ok(false)
     }
 
     pub async fn reconcile(

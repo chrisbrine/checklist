@@ -3,7 +3,11 @@
 mod bulk;
 mod create;
 mod edit;
+mod effects;
 use edit::apply as edit;
+pub use effects::{
+    ChangeTriageMembership, Effects, TerminalTransition, TriageMembershipChange, TriageRestore,
+};
 mod fields;
 
 use create::create;
@@ -13,40 +17,13 @@ use fields::{
 };
 mod relations;
 
-use crate::{get, has_work, raw, retirement_safe, task_ref};
+use crate::{bump_revision, get, has_work, raw, retirement_safe, task_ref};
 use checklist_domain::tickets::{action_category, closing, protected_transition};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
 use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, revision, string};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-
-/// A terminal write invokes the assembled effects on the same transaction.
-pub type TerminalTransition =
-    for<'db> fn(
-        &'db mut PgConnection,
-        &'db str,
-        &'db str,
-        &'db Actor,
-        &'db mut Vec<EventDraft>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), Fault>> + Send + 'db>>;
-
-pub struct Effects<'a> {
-    pub actor: &'a Actor,
-    pub events: &'a mut Vec<EventDraft>,
-    pub terminal: TerminalTransition,
-}
-
-impl Effects<'_> {
-    async fn finish(
-        &mut self,
-        db: &mut PgConnection,
-        project: &str,
-        task: &str,
-    ) -> Result<(), Fault> {
-        (self.terminal)(db, project, task, self.actor, self.events).await
-    }
-}
 
 pub async fn write(
     db: &mut PgConnection,

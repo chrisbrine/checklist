@@ -21,6 +21,9 @@ pub(super) async fn perform(
         retirement_safe(db, p, task).await?;
     }
     let kind = change["kind"].as_str().ok_or(Error::InvalidInput)?;
+    if kind == "triage" {
+        return triage::apply(db, p, task, mutation, effects).await;
+    }
     let mut call = input.clone();
     let mut compensation = change.clone();
     if undo::prepare(
