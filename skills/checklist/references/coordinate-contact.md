@@ -1,0 +1,11 @@
+# Routing and named contact
+
+Part of [coordination](coordinate.md).
+
+Route only to enrolled, eligible sessions in authorized roles. Planned provider preference and actual handling session are different. A host assistant name or personality never grants a role, proves review independence or identifies a routable endpoint; resolve stable identity and current enrollment. Do not assign work to existing personal assistants or enable an unqualified future provider. Check path/resource conflicts before launch/delegation. Do not start model runtimes or recurring pickup unless the user explicitly enabled that mode.
+
+Named-assistant integration was cancelled on 22 October 2026 (CL-3 and CL-22); the current UI has no connected assistant. The retained contact contract is historical reference, not planned work. Only a new explicitly authorized, supported and qualified integration could provide the Checklist directory and delivery route described below. After the user establishes that agent in Checklist, “contact agent Rowan” or “ask Rowan” needs no repeated app/MCP wording. Briefly identify Checklist on first contact if useful; do not add a permission question when the current human request already authorizes the message.
+
+Use the actual discovered `agent_resolve` tool with the caller's authorized project/task context. Friendly names are queries, never endpoint identities. Select an unambiguous returned opaque target; if several permitted matches remain, disambiguate using verified host/provider/connection/project information already in context or ask the human which one. Do not enumerate agents outside the caller's grants. Then use `agent_message_send` against that target and retain its command/delivery receipts. Resolve again if a connection generation or grant changes; never send to a reused name or cached native address.
+
+Prefer the current task conversation so the message and response build its history. If the contact has no ticket, use the supported project-scoped conversation; do not automatically create a ticket to send a message. Contact creates neither assignment nor claim. The recipient still follows its own role/grants, so an assistant-only connection cannot take work from a conversational request.
