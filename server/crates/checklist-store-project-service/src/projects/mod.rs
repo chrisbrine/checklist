@@ -14,7 +14,7 @@ use ticket_effects as tickets;
 mod records;
 use checklist_store_projects::compatibility_policy::retire_icon_reference;
 pub use records::create;
-pub use records::{ProjectIcon, icon_upload};
+pub use records::{ProjectIcon, guards_project_settings, icon_upload};
 use records::{edit, save_icon, save_settings, validate_settings};
 mod context_notice;
 pub use context_notice::ContextNotice;
@@ -87,10 +87,6 @@ pub fn operation_method(method: &str) -> Option<&'static str> {
         "project_icon_import" => Some("project_icon_import"),
         _ => None,
     }
-}
-
-pub fn guards_project_settings(method: &str) -> bool {
-    matches!(method, "project_settings_save" | "project_icon_import")
 }
 
 pub async fn write(

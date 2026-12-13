@@ -9,6 +9,7 @@ use checklist_domain::identity::BrowserCapability;
 pub(super) use edit::edit;
 pub(super) use icon::save_icon;
 pub use icon::{ProjectIcon, icon_upload};
+pub use settings::guards_project_settings;
 pub(super) use settings::{save_settings, validate_settings};
 
 /// Who receives the creator grant of a new project.

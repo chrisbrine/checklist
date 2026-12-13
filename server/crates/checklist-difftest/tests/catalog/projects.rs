@@ -255,18 +255,6 @@ async fn settings_brief_notices_every_active_ticket_across_pages() {
     let (server, caller) = settings_notice_fixture(1).await;
     let before = context_row(&server).await;
     let args = json!({"project_id":PROJECT,"expected_revision":before.0,"brief":"Updated brief"});
-    let edit = server.mint(&caller).await;
-    let refused = context_command(
-        &server,
-        &caller,
-        &edit,
-        Some(&edit.proof),
-        "project_edit",
-        args.clone(),
-    )
-    .await;
-    assert_eq!(refused["error"]["code"], "CONTEXT_CHANGE_UNAVAILABLE");
-    assert_eq!(context_row(&server).await, before);
     let admission = server.mint(&caller).await;
     let saved = context_command(
         &server,

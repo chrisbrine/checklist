@@ -16,7 +16,7 @@ Task commands select a permitted explicit `target_status_id`, otherwise the gene
 
 Triage group status derives from its current tickets: their common status, Mixed or Empty. Changing a group status transitions every current member under the same ordinary/custom guards, with expected group/member revisions and all-or-nothing commit; it never sets an independent group label. A Done target runs real completion gates for every ticket. Any blocker leaves all members unchanged. Status changes keep Triage membership; Done or canceled removes the ticket ([Triage orchestrators](triage-orchestrators.md)). Notes, attachments, metadata edits and group transitions retain membership too. Preserve membership history, primary Epic and fixed batches; clients receive no keep-membership bypass flag.
 
-Retire an unused status to hide it from new choices while preserving history. An in-use retirement/category change shows affected tasks and explicit destination mapping. Never silently flatten Parked types, activate parked work, complete work or free claims. Changes to protected workflow behavior use policy impact/revision rules; ordinary setup and editing stay small.
+Retire an unused status to hide it from new choices while preserving history. Changing the category of a current unused status keeps at least one status for every required category. Move tickets explicitly before changing their status category. An in-use retirement accepts explicit destination mapping to another current status in the same category. Never silently flatten Parked types, activate parked work, complete work or free claims. Changes to protected workflow behavior use policy impact/revision rules; ordinary setup and editing stay small.
 
 ## Incomplete and closed ticket surfaces
 

@@ -10,6 +10,21 @@ mod scenarios;
 #[path = "scenario_support/swift_reference.rs"]
 mod swift_reference;
 
+#[tokio::test]
+async fn taxonomy_contract() {
+    scenarios::taxonomy_contract::check().await;
+}
+
+#[tokio::test]
+async fn project_schema_settings() {
+    scenarios::project_schema::settings().await;
+}
+
+#[tokio::test]
+async fn project_schema_policy() {
+    scenarios::project_schema::policy().await;
+}
+
 const CASES: &[(&str, &str)] = &[
     ("epic-proof", include_str!("../fixtures/3A/epic-proof.json")),
     (

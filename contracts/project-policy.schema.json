@@ -161,7 +161,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200,
-      "description": "Retired history (CL-269, CL-248): the Triage orchestrator receives ticket communications. It routes nothing; a policy save refuses a new or changed value, and an old stored value stays readable as history. It never assigns or enrolls work."
+      "description": "Retired history (CL-269, CL-248): the Triage orchestrator receives ticket communications. It routes nothing; a policy save refuses a new or changed value, and an old stored value stays readable as history even when a new policy omits the field. It never assigns or enrolls work."
     },
     "allow_human_decision_evidence": {
       "type": "boolean",

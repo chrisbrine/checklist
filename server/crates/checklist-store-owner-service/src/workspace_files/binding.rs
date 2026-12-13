@@ -26,7 +26,7 @@ pub(super) async fn bind(
     exact_revision(input.expected_revision, revision)?;
     let installation = proof::verify(db, command, owner, input.root.root_fingerprint).await?;
     let revision: i64 = sqlx::query_scalar(
-        "UPDATE checklist.projects SET revision=revision+1,updated_at=clock_timestamp()
+        "UPDATE checklist.projects SET revision=revision+1,settings_revision=settings_revision+1,updated_at=clock_timestamp()
          WHERE id=$1 RETURNING revision::bigint",
     )
     .bind(project)

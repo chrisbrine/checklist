@@ -1,6 +1,7 @@
 //! Scoped read and transactional save for the owner rule-change switch.
 
 mod context;
+mod projection;
 pub use context::{ContextPatch, Decision};
 
 use checklist_domain::{
@@ -22,16 +23,6 @@ pub struct View {
     pub data: Settings,
     pub etag: String,
     pub extended: Value,
-}
-
-impl View {
-    pub fn projection(&self) -> Value {
-        let mut data = json!(self.data);
-        if let (Some(data), Some(extended)) = (data.as_object_mut(), self.extended.as_object()) {
-            data.extend(extended.clone());
-        }
-        data
-    }
 }
 
 #[derive(Clone, Default, serde::Deserialize)]
@@ -133,6 +124,7 @@ async fn extended_view(db: &mut PgConnection, project: &str, owner: bool) -> Res
     extended["archive_storage"] = json!(archive);
     extended["ticket_cleanup"] = json!(cleanup);
     extended["work_health_settings"] = health;
+    projection::extend_project(db, project, &mut extended).await?;
     if owner
         && let Some(binding) =
             checklist_store_projects::workspace::current(db, project, false).await?

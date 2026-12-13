@@ -352,6 +352,26 @@ mod capability_tests {
     }
 
     #[test]
+    fn project_schema_catalog_matches_the_icon_decoder_and_inline_policy() {
+        let definition = |name| super::super::find_tool(name).unwrap().definition();
+        let icon = definition("project_icon_import");
+        assert!(
+            icon["description"]
+                .as_str()
+                .unwrap()
+                .contains("2,048 pixels per edge")
+        );
+        for tool in ["policy_preview", "policy_propose", "policy_apply"] {
+            let def = definition(tool);
+            assert!(def["description"].as_str().unwrap().contains("inline"));
+        }
+        assert_eq!(
+            definition("project_edit")["inputSchema"]["properties"]["policy"]["type"],
+            "object"
+        );
+    }
+
+    #[test]
     fn triage_orchestrate_publishes_action_enum_and_description() {
         let tool = super::super::find_tool("triage_orchestrate").expect("triage_orchestrate");
         let def = tool.definition();

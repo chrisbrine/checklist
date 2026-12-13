@@ -1,24 +1,24 @@
 //! Registration fragment for project_settings_get and the owner switch save.
 
+mod read;
+
 use crate::identity::{ProjectResponse, owner_headers};
 use crate::identity::{bearer, field};
 use axum::{
     Router,
     body::to_bytes,
-    extract::{Path, Query, Request, State},
+    extract::{Request, State},
     http::{Extensions, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use checklist_domain::{
-    identity::{Audience, identifier_valid},
+    identity::identifier_valid,
     owner_settings_slice::{Policy, REVISION_CONFLICT},
 };
 use checklist_store_admission::{CommandId, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
-use checklist_store_owner_service::owner_settings_slice::{
-    ContextPatch, Decision, SettingsPatch, View, owner_view,
-};
+use checklist_store_owner_service::owner_settings_slice::{ContextPatch, Decision, SettingsPatch};
 use checklist_store_runtime::{
     identity::{IdentityService, Mutation},
     owner_settings_slice as settings,
@@ -55,82 +55,13 @@ fn settings_router(
     extended: bool,
 ) -> Router {
     Router::new()
-        .route(SETTINGS_PATH, get(read))
+        .route(SETTINGS_PATH, get(read::read))
         .route(SAVE_PATH, post(save))
         .with_state(Routes {
             identity,
             project,
             extended,
         })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReadArgs {
-    // Swift accepts this optional argument and still reads current settings.
-    #[serde(rename = "revision")]
-    _revision: Option<i64>,
-}
-
-async fn read(
-    State(routes): State<Routes>,
-    Path(project): Path<String>,
-    query: Result<Query<ReadArgs>, axum::extract::rejection::QueryRejection>,
-    request: Request,
-) -> Response {
-    let (parts, _) = request.into_parts();
-    let result = async {
-        if query.is_err() || !identifier_valid(&project) {
-            return Err(Error::InvalidInput.into());
-        }
-        let access = bearer(&parts.headers)?;
-        let conditional = field(&parts.headers, "if-none-match")?;
-        let view = if routes.extended && access.starts_with("owner.access.") {
-            read_owner_settings(&routes.identity, access, &project).await?
-        } else {
-            settings::read(&routes.identity, access, &project).await?
-        };
-        let mut response = if conditional.is_some_and(|tags| {
-            tags.split(',')
-                .map(str::trim)
-                .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
-        }) {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            let data = if routes.extended {
-                view.projection()
-            } else {
-                json!(view.data)
-            };
-            (routes.project)(&parts.extensions, &json!({"data":data}))
-        };
-        if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-            response.headers_mut().insert(
-                header::ETAG,
-                HeaderValue::from_str(&view.etag).expect("ASCII settings tag"),
-            );
-            cache_control(&mut response, "private, no-cache");
-        }
-        Ok(response)
-    }
-    .await;
-    result.unwrap_or_else(|error| auth_error(&routes, &parts.extensions, error, None, false))
-}
-
-async fn read_owner_settings(
-    identity: &IdentityService,
-    access: &str,
-    project: &str,
-) -> Result<View, AuthError> {
-    let (mut tx, subject) = identity.scoped_snapshot(access, Audience::Owner).await?;
-    let settings = owner_view(&mut tx, project, subject.issuer_id())
-        .await
-        .map_err(|error| match error {
-            Error::NotFound => Error::Unauthorized,
-            other => other,
-        })?;
-    tx.commit().await.map_err(Error::from)?;
-    Ok(settings)
 }
 
 #[derive(Deserialize)]

@@ -79,7 +79,7 @@ async fn validate_selection(
 
     Ok(())
 }
-async fn ensure_retirable(
+pub(super) async fn ensure_retirable(
     db: &mut PgConnection,
     p: &str,
     status: &str,

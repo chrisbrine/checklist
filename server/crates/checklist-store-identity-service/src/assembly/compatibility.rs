@@ -48,7 +48,7 @@ impl CompatibilityWrite {
         let project = &self.project;
         let fields: &[&str] = match self.method {
             "session_update" => &["state", "observation", "expected_revision", "roles"],
-            "policy_propose" => &["policy", "mode"],
+            "policy_propose" => &["policy", "mode", "expected_revision"],
             "policy_apply" => &[
                 "policy",
                 "mode",
@@ -151,7 +151,7 @@ impl CompatibilityWrite {
         projects::revision(&self.args, revision)?;
         projects::compatibility_policy::retire_icon_reference(db, &self.project).await?;
         sqlx::query(
-            "UPDATE checklist.projects SET revision=revision+1,updated_at=statement_timestamp(),
+            "UPDATE checklist.projects SET revision=revision+1,settings_revision=settings_revision+1,updated_at=statement_timestamp(),
                details=details-'icon_path'-'icon_asset' WHERE id=$1",
         )
         .bind(&self.project)

@@ -4,33 +4,8 @@ use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-fn normalize_policy(raw: &Value, current: &Value) -> Result<Value, Fault> {
-    validate_raw_policy(raw, current)?;
-    let mut policy = projects::effective_policy(raw, "");
-    policy["agent_rule_changes"] = current["policy"]["agent_rule_changes"].clone();
-    if let Some(coordinator) = raw.get("coordinator_session_id") {
-        projects::id(coordinator)?;
-    }
-    let providers = policy["allowed_providers"]
-        .as_array()
-        .ok_or(Error::InvalidInput)?;
-    if providers.is_empty() || !valid_choices(providers, &["codex", "claude", "gemini"]) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    validate_policy_rules(&policy, providers)?;
-    if let Some(requirements) = policy.get("review_requirements") {
-        validate_review_requirements(requirements)?;
-    }
-    validate_kind_overrides(&policy, providers)?;
-    if serde_json::to_vec(&policy)
-        .map_err(|_| Error::InvalidInput)?
-        .len()
-        > 64 * 1024
-    {
-        return Err(Fault::code("RESULT_TOO_LARGE"));
-    }
-    Ok(policy)
-}
+mod normalization;
+use normalization::{normalize_policy, preview_mode};
 
 fn valid_choices(values: &[Value], allowed: &[&str]) -> bool {
     let mut seen = std::collections::BTreeSet::new();
@@ -103,13 +78,7 @@ pub async fn preview_policy(
     args: &Value,
 ) -> Result<Value, Fault> {
     use checklist_domain::identity::Digest;
-    let mode = match args.get("mode") {
-        None => "future_attempts",
-        Some(value) => value
-            .as_str()
-            .filter(|mode| matches!(*mode, "future_attempts" | "checkpoint_active"))
-            .ok_or(Error::InvalidInput)?,
-    };
+    let mode = preview_mode(args, current)?;
     let policy = normalize_policy(&args["policy"], current)?;
     let (tasks, mut active) = policy_rows(db, project).await?;
     let PolicyImpact {

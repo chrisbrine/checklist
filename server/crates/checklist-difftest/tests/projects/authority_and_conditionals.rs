@@ -41,7 +41,7 @@ pub(crate) async fn authority_and_conditionals() {
     let other_ticket = other_ticket["data"]["id"].as_str().unwrap();
     assert_project_validators(&server, p, ticket, other, other_ticket).await;
     assert_worker_read_scope(&server, p, other).await;
-    assert_active_context_is_fenced(&server, p, ticket).await;
+    assert_active_context_edit(&server, p, ticket).await;
     assert_worker_cannot_create_project(&server).await;
     assert_owner_only_status_rules(&server, p).await;
 }
@@ -127,7 +127,7 @@ async fn assert_worker_read_scope(server: &Server, p: &str, other: &str) {
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
 }
 
-async fn assert_active_context_is_fenced(server: &Server, p: &str, ticket: &str) {
+async fn assert_active_context_edit(server: &Server, p: &str, ticket: &str) {
     let status = server
         .worker_call(
             "status_create",
@@ -141,24 +141,29 @@ async fn assert_active_context_is_fenced(server: &Server, p: &str, ticket: &str)
     let attempted = server.invoke("project_edit", &context).await;
     assert_eq!(attempted["error"]["code"], "CONTEXT_CHANGE_UNAVAILABLE");
     assert_eq!(attempted["error"]["details"], json!({"field":"brief"}));
-    let attempted = server
+    assert_eq!(event_head(server).await, before);
+    let updated = server
         .worker_call(
             "project_edit",
             &json!({"project_id":p,"expected_revision":2,
-        "pinned_decisions":["Agent context"]}),
+        "brief":"New worker brief", "pinned_decisions":["Agent context"],
+        "policy":{"allowed_providers":["codex"],"required_gates":["review"]},
+        "reason":"Exercise the same policy checks as policy_apply"}),
         )
         .await;
-    assert_eq!(attempted["error"]["code"], "CONTEXT_CHANGE_UNAVAILABLE");
-    assert_eq!(
-        attempted["error"]["details"],
-        json!({"field":"pinned_decisions"})
-    );
-    assert_eq!(event_head(server).await, before);
-    let preserved: (i64,i64,bool) = sqlx::query_as(
-        "SELECT revision::bigint,context_revision::bigint,details ? 'brief' OR details ? 'pinned_decisions'
-         FROM checklist.projects WHERE id=$1",
-    ).bind(p).fetch_one(&server.fixture.pool).await.unwrap();
-    assert_eq!(preserved, (2, 1, false));
+    assert_worker_context(&updated);
+}
+
+fn assert_worker_context(updated: &Value) {
+    let data = &updated["data"];
+    assert_eq!(data["revision"], 3, "{updated}");
+    assert_eq!(data["brief"], "New worker brief");
+    assert_eq!(data["context_revision"], 2);
+    assert_eq!(data["pinned_decisions"][0]["origin"], "agent");
+    assert_eq!(data["pinned_decisions"][0]["body"], "Agent context");
+    assert_eq!(data["policy"]["allowed_providers"], json!(["codex"]));
+    assert_eq!(data["policy_revision"], 2);
+    assert!(data["previous_context_revision_id"].is_string());
 }
 
 async fn seed_current_attempt(server: &Server, p: &str, ticket: &str) {
@@ -217,7 +222,7 @@ async fn assert_owner_only_status_rules(server: &Server, p: &str) {
         .invoke(
             "project_settings_save",
             &json!({
-                "project_id":p,"expected_revision":2,"policy":{"agent_rule_changes":"owner_only"}
+                "project_id":p,"expected_revision":3,"policy":{"agent_rule_changes":"owner_only"}
             }),
         )
         .await;

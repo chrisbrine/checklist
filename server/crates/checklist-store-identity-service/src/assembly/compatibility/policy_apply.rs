@@ -171,7 +171,7 @@ impl ProjectPolicy<'_> {
             }
         }
         sqlx::query(
-            "UPDATE checklist.projects SET revision=revision+1,policy_revision=$2,
+            "UPDATE checklist.projects SET revision=revision+1,settings_revision=settings_revision+1,policy_revision=$2,
                updated_at=statement_timestamp(),details=details || $3::jsonb WHERE id=$1",
         )
         .bind(project)

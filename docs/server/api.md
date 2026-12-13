@@ -1549,10 +1549,10 @@ require an independent eligible reviewer.
 
 ### Project and ticket projections and edits
 
-On the server, use `project_settings_save` to change `brief` or
-`pinned_decisions`. `project_edit` returns `CONTEXT_CHANGE_UNAVAILABLE` if
-either value changes. For an agent save, the edit and notice job commit together. The
-operation can succeed before delivery starts. The worker checks the agent's
+Agents can change `brief` or `pinned_decisions` with `project_edit` or
+`project_settings_save`. `project_edit` returns the committed project inline.
+Agent `project_settings_save` accepts an operation for a context change. The edit
+and notice job commit together, and delivery can start after success. The worker checks the agent's
 current grant and examines up to 32 tickets per transaction, through the last
 ticket present at the save. It sends one ordinary agent note per eligible
 active ticket. For a pin-only change, the ticket's applicable decisions must
@@ -1616,20 +1616,20 @@ the source conflict codes. The route requires the current Epic revision.
 | `epic_save` | Docs alias. Route create to epic_create and update to epic_edit. |  |
 | `group_membership` | `POST /v1/commands/group_membership` | Catalog, App |
 | `policy_acknowledge` | `POST /v1/commands/policy_acknowledge` | Catalog, App |
-| `policy_apply` | `POST /v1/commands/policy_apply` | Catalog |
+| `policy_apply` | `POST /v1/commands/policy_apply`. Returns the committed project inline. | Catalog |
 | `policy_get` | `GET /v1/projects/{project_id}/policy` | Catalog, App |
 | `policy_preview` | POST /v1/commands/policy_preview. Read-only validation with an inline body. | Catalog |
-| `policy_propose` | `POST /v1/commands/policy_propose` | Catalog, App |
+| `policy_propose` | `POST /v1/commands/policy_propose`. Returns the stored proposal inline. | Catalog, App |
 | `project_archive` | `POST /v1/commands/project_archive` | Catalog, App |
 | `project_create` | `POST /v1/commands/project_create` | Catalog, App |
-| `project_edit` | `POST /v1/commands/project_edit` | Catalog, App |
+| `project_edit` | `POST /v1/commands/project_edit`. Returns the committed project inline, including on agent brief or pinned decision edits. | Catalog, App |
 | `project_icon_clear` | `POST /v1/commands/project_icon_clear` | Catalog, App |
 | `project_icon_import` | `POST /v1/commands/project_icon_import` | Catalog, App |
 | Project icon lease | `GET /v1/projects/{project_id}/icon/lease` with `object_id`, `object_version` and `sha256` from the authorized catalog row. The owner or an agent with the project's current `project_list` authorization can lease the exact active icon. The no-store reply returns the project and object IDs, version, digest, size and short-lived transfer URL, expiry and headers. The transfer rechecks the grant and active icon. | Catalog, App |
 | `project_list` | `GET /v1/projects` returns each authorized row's `grant_generation` and, for an available managed icon, `icon_asset.object_id`, `object_version`, `sha256` and `availability`. | Catalog, App |
 | `project_resolve` | `GET /v1/queries/project_resolve. Resolve a registered workspace from host proof/binding; no server path discovery.` | Catalog |
 | `project_workspace_bind` | `POST /v1/commands/project_workspace_bind`. Signed bind or rebind to a canonical enrolled-machine root. | App |
-| `project_settings_get` | `GET /v1/projects/{project_id}/settings`. The app's authorized owner projection includes the stored validated `archive_storage` policy or its default. Its ETag changes with the project and settings revisions. | Catalog, App |
+| `project_settings_get` | `GET /v1/projects/{project_id}/settings`. Optional `revision` must equal the current `settings_revision`. Another revision returns HTTP 404 / `NOT_FOUND` with the current `settings_revision` in error details. The app's authorized owner projection includes the stored validated `archive_storage` policy or its default. Its ETag changes with the project and settings revisions. | Catalog, App |
 | `project_settings_save` | `POST /v1/commands/project_settings_save` | Catalog, App. Signed owners can save project brief and pinned decisions against the current revision. |
 | `relation_import` | `POST /v1/commands/relation_import` | Catalog |
 | `relation_list` | `GET /v1/projects/{project_id}/tickets/{task_id}/relations` | Catalog |
