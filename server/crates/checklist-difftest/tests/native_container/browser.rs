@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::reader::{self, Reader};
-use checklist_domain::identity::BrowserCapability;
+use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
 
 /// The reader's live web scope: (project, grant generation, capabilities).
 async fn web_grants(case: &Case, reader: &Reader) -> Vec<(String, i64, Vec<BrowserCapability>)> {
@@ -22,6 +22,17 @@ async fn web_grants(case: &Case, reader: &Reader) -> Vec<(String, i64, Vec<Brows
             )
         })
         .collect()
+}
+
+/// Create a project as the fixture's container root session; return its ID.
+async fn create_project(case: &Case, name: &str, key_prefix: &str) -> String {
+    let args = json!({"name":name,"key_prefix":key_prefix});
+    let (status, reply) = case
+        .http
+        .command(&case.fixture, &case.root, "project_create", &args)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    reply["data"]["id"].as_str().unwrap().to_owned()
 }
 
 /// Pairing grants every project with every capability, whatever the approval named.
@@ -64,13 +75,7 @@ async fn created_project_joins_live_readers_but_not_revoked_ones() {
         .revoke_browser_reader(&case.fixture.operator, revoked.revoke(None))
         .await
         .unwrap();
-    let args = json!({"name":"Web parity fixture","key_prefix":"WPF"});
-    let (status, reply) = case
-        .http
-        .command(&case.fixture, &case.root, "project_create", &args)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{reply}");
-    let project = reply["data"]["id"].as_str().unwrap();
+    let project = &create_project(&case, "Web parity fixture", "WPF").await;
     let grants = web_grants(&case, &narrowed).await;
     let (_, generation, caps) = grants
         .iter()
@@ -87,4 +92,30 @@ async fn created_project_joins_live_readers_but_not_revoked_ones() {
     .await
     .unwrap();
     assert!(!revoked_grant);
+}
+
+/// Automatic grants stop at the web's live-project bound, so another project
+/// never breaks the reader: it keeps reading its first 32 projects.
+#[tokio::test]
+async fn automatic_grants_stop_at_the_web_project_bound() {
+    let case = Case::new("claude", false, false).await;
+    sqlx::query(
+        "INSERT INTO checklist.projects(id,revision,name,key_prefix,agent_rule_changes,
+            policy_revision,taxonomy_revision,settings_revision,context_revision,closed_days,
+            next_ticket_number,next_epic_number,next_triage_number)
+         SELECT 'bound-'||g,1,'Bound '||g,'BND','allowed',1,1,1,1,30,1,1,1
+         FROM generate_series(1,40-(SELECT count(*) FROM checklist.projects)) g",
+    )
+    .execute(&case.fixture.pool)
+    .await
+    .unwrap();
+    let reader = reader::enroll_all(&case.fixture).await;
+    assert_eq!(
+        web_grants(&case, &reader).await.len(),
+        BROWSER_PROJECT_LIMIT
+    );
+    let project = &create_project(&case, "Beyond the web bound", "BWB").await;
+    let grants = web_grants(&case, &reader).await;
+    assert_eq!(grants.len(), BROWSER_PROJECT_LIMIT);
+    assert!(grants.iter().all(|(id, _, _)| id != project));
 }

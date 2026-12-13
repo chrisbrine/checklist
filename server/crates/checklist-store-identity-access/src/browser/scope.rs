@@ -1,5 +1,7 @@
 use super::{BrowserProjectGrant, BrowserRead};
-use checklist_domain::identity::{Audience, BrowserCapability, browser_capabilities_valid};
+use checklist_domain::identity::{
+    Audience, BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid,
+};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_identity_service::activity::{ActivitySubject, Coverage};
 use serde_json::Value;
@@ -12,12 +14,13 @@ pub(super) async fn browser_grants(
     let rows: Vec<(String, i64, Option<String>, Value)> = sqlx::query_as(
         "SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,g.capabilities::jsonb
          FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
-         WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived ORDER BY g.project_id LIMIT 33",
+         WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived ORDER BY g.project_id LIMIT $2",
     )
     .bind(issuer)
+    .bind(BROWSER_PROJECT_LIMIT as i64 + 1)
     .fetch_all(db)
     .await?;
-    if rows.len() > 32 {
+    if rows.len() > BROWSER_PROJECT_LIMIT {
         return Err(Error::Unauthorized.into());
     }
     rows.into_iter().map(decode_grant).collect()

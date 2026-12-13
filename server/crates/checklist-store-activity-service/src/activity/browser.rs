@@ -1,6 +1,7 @@
 use super::{ActivitySubject, Coverage, Cursor, PAGE_ROWS, stream::PageScan};
 use checklist_domain::identity::{
-    Audience, BrowserCapability, browser_capabilities_valid, identifier_valid,
+    Audience, BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid,
+    identifier_valid,
 };
 use checklist_store_core::Error;
 use futures_util::TryStreamExt;
@@ -23,7 +24,7 @@ impl Coverage {
     ) -> Result<Self, Error> {
         projects.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         if subject.audience() != Audience::Browser
-            || projects.len() > 32
+            || projects.len() > BROWSER_PROJECT_LIMIT
             || projects.windows(2).any(|pair| pair[0].0 == pair[1].0)
             || projects.iter().any(|(id, generation, capabilities)| {
                 !identifier_valid(id)

@@ -15,7 +15,8 @@ pub use binding::{
     capability_allows, capability_is_full, identifier_valid,
 };
 pub use browser::{
-    BrowserCapability, browser_capabilities_valid, browser_issuer_valid, browser_login_valid,
+    BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid, browser_issuer_valid,
+    browser_login_valid,
 };
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
 

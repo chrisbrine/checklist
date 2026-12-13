@@ -40,6 +40,9 @@ pub(super) async fn activate_reader(
     key: PublicKey,
 ) -> Result<(), Error> {
     let request = &approval.request;
+    sqlx::query("SELECT checklist.lock_container_project_grants()")
+        .execute(&mut *db)
+        .await?;
     approve_target(db, request).await?;
     let consumed = sqlx::query(
         "UPDATE checklist.auth_enrollments SET used_at=clock_timestamp()

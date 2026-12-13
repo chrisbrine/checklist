@@ -61,6 +61,11 @@ impl BrowserCapability {
     }
 }
 
+/// Checklist web reads at most this many live projects per reader: grant reads,
+/// event coverage and the web frontend's page scope share the bound. Automatic
+/// grants stop here, so another project never breaks the reader (CL-591).
+pub const BROWSER_PROJECT_LIMIT: usize = 32;
+
 pub fn browser_capabilities_valid(capabilities: &[BrowserCapability]) -> bool {
     let unique: BTreeSet<_> = capabilities.iter().copied().collect();
     unique.len() == capabilities.len() && unique.contains(&BrowserCapability::ProjectsRead)
