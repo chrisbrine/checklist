@@ -103,32 +103,30 @@ fn recovery(tools: &mut Vec<Tool>) {
 }
 
 fn transfers(tools: &mut Vec<Tool>) {
+    let claim = &["attempt_id", "claim_token", "expected_revision"];
+    let scopes = &[
+        "recipient_session_id",
+        "reason",
+        "file_scopes",
+        "lane_scopes",
+    ];
     tools.extend([
-        Tool::command(
-            "work_handoff_offer",
-            &["attempt_id", "claim_token", "expected_revision"],
-            &[
-                "recipient_session_id",
-                "reason",
-                "file_scopes",
-                "lane_scopes",
-            ],
-        ),
-        Tool::command(
-            "work_delegate",
-            &["attempt_id", "claim_token", "expected_revision"],
-            &[
-                "recipient_session_id",
-                "reason",
-                "file_scopes",
-                "lane_scopes",
-            ],
-        ),
+        Tool::command("work_handoff_offer", claim, scopes),
+        Tool::command("work_delegate", claim, scopes),
         Tool::command(
             "work_handoff_accept",
             &["handoff_id"],
             &["expected_revision"],
         ),
+        Tool::write(
+            "work_handoff",
+            &["command_id", "project_id", "action", "offer_id", "expected_revision", "reason"],
+            &["project_id", "action", "offer_id", "expected_revision", "reason"],
+        )
+        .property("action", json!({"enum":["withdraw"],"type":"string"}))
+        .property("expected_revision", json!({"minimum":1,"type":"integer"}))
+        .property("reason", json!({"maxLength":4000,"type":"string"}))
+        .described("Withdraw your offered handoff with action withdraw, its expected_revision and a reason. Offering and accepting use work_handoff_offer and work_handoff_accept."),
         Tool::command(
             "work_child_accept",
             &["delegation_id"],

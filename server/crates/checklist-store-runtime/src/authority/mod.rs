@@ -1,13 +1,12 @@
 //! Work authority entry points with signed owner and authenticated worker attribution.
 
 use crate::{admission::TransactionWork, identity::VerifiedOwner, projects::ReadError};
-use checklist_domain::authority::VerifiedFiles;
 use checklist_store_authority as work;
 use serde_json::Value;
 use sqlx::PgConnection;
 
 pub use checklist_store_authority::{
-    ClosureBasis, FrozenClaim, NativeClosure, Prepared, attempt_history,
+    ClosureBasis, FrozenClaim, NativeClosure, Prepared, WorkProofs, attempt_history,
     implementation_contributors, prepare, prepare_closure, prepare_frozen_batch, reconcile_closure,
 };
 
@@ -42,15 +41,16 @@ impl<'a> Subject<'a> {
     }
 }
 
-pub async fn apply(
+pub async fn apply<'a>(
     db: &mut PgConnection,
     prepared: &Prepared,
     method: &str,
     args: &Value,
     subject: Subject<'_>,
-    proof: Option<&VerifiedFiles>,
+    proof: impl Into<WorkProofs<'a>>,
 ) -> Result<TransactionWork<Value>, ReadError> {
-    let work = work::apply(db, prepared, method, args, subject.attribution(), proof).await?;
+    let mut work = work::apply(db, prepared, method, args, subject.attribution(), proof).await?;
+    crate::native_handoff::project_checkpoint(db, method, &mut work.outcome).await?;
     checklist_store_communication::messages::deliver_transfer_notice(db, work).await
 }
 

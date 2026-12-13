@@ -1,7 +1,7 @@
 //! Exact requests, immutable submission publication and review context.
 mod context;
 mod mutations;
-pub(in crate::review) use context::{applicable_decisions, contract};
+pub(super) use context::contract;
 pub use context::{context, context_with_archives, owner_context_with_archives};
 pub(super) use mutations::{request, submit};
 

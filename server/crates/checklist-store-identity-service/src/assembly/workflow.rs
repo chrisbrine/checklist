@@ -1,5 +1,6 @@
 mod inputs;
 mod routing;
+use routing::{group_kind_matches, triage_save_method};
 
 use super::file_scopes::Verification;
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
@@ -23,6 +24,7 @@ const AUTHORITY: &[&str] = &[
     "work_takeover",
     "work_handoff_offer",
     "work_handoff_accept",
+    "work_handoff",
     "work_delegate",
     "work_child_accept",
 ];
@@ -233,18 +235,6 @@ impl Preparation {
             .ok_or(Error::Conflict)
     }
 }
-fn group_kind_matches(args: &Value, kind: &str) -> bool {
-    args.get("kind").is_none_or(|value| value == kind)
-}
-
-fn triage_save_method(args: &Value) -> &'static str {
-    if args.get("group_id").is_some() || args.get("triage_id").is_some() {
-        "triage_edit"
-    } else {
-        "triage_create"
-    }
-}
-
 pub fn receipt_projection_error(command_id: &str, error: AuthError) -> AuthError {
     match error {
         AuthError::Store(Error::ResultExpired) => error,

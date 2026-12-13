@@ -1,13 +1,7 @@
 use super::*;
 
 pub(in crate::review) fn applicable_decisions(work: &Review<'_>) -> Result<Vec<Value>> {
-    use checklist_store_projects::context;
-    let kind = work.ticket["kind"].as_str().unwrap_or("work");
-    let tags = work.ticket["tag_ids"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    context::applicable_decisions(context::pins(&work.settings)?, kind, tags)
+    work.direction_scope().applicable_decisions()
 }
 
 pub(in crate::review) fn contract(

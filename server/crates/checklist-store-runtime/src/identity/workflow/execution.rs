@@ -99,8 +99,11 @@ impl Execution {
             review::validate_claim_target_with_archives(db, project, args, &subject, archives)
                 .await?;
         }
-        let mut work =
-            authority::apply(db, &prepared, method, args, subject, self.prep.files()).await?;
+        let proofs = authority::WorkProofs {
+            files: self.prep.files(),
+            directions: Some(review::direction_proof(&self.store)),
+        };
+        let mut work = authority::apply(db, &prepared, method, args, subject, proofs).await?;
         self.pin_authority_review(db, owner, &work, review).await?;
         self.pickup_authority(db, owner, &mut work).await?;
         Ok(work)

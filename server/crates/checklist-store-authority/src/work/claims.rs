@@ -245,12 +245,10 @@ pub(super) async fn end(
     let reason = required_text(args, "reason", 4000)?;
     let details = recovery::details(db, work, &attempt, args, recover, reason).await?;
     let state = if recover { "revoked" } else { "released" };
-    let category = if recover {
-        "blocked"
-    } else if attempt.phase == "review" {
-        "review"
-    } else {
-        "queued"
+    let category = match details["continuation"].as_str() {
+        Some("review") => "review",
+        Some("blocked") | None => "blocked",
+        _ => "queued",
     };
     finish_for_pickup(db, work, &attempt, state, category, &details).await?;
     let revision = work.ticket["revision"].as_i64().ok_or(Error::Conflict)?;
@@ -261,7 +259,7 @@ pub(super) async fn end(
             "work_released"
         },
         revision,
-        json!({"attempt_id":attempt.id,"reason":reason}),
+        json!({"attempt_id":attempt.id,"reason":reason,"continuation":details["continuation"]}),
     );
     if attempt.parent.is_some() {
         return Ok(json!({"attempt_id":attempt.id,"state":state}));

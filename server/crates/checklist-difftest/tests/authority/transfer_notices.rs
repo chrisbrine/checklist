@@ -33,10 +33,12 @@ pub(crate) async fn child_offer_notifies_root_orchestrator() {
     let mut delegate = holder(&root);
     delegate["child_session_id"] = json!(c.session(1));
     delegate["lane_scopes"] = json!([{"lane_id":"worker","units":1}]);
+    delegate["brief"] = json!("Run the bounded check");
     let offered = c
         .command(ORCHESTRATOR, PROJECT, "work_delegate", delegate, None)
         .await
         .unwrap();
+    assert_eq!(offered["brief"], "Run the bounded check");
     let child = c
         .command(
             1,
@@ -47,6 +49,7 @@ pub(crate) async fn child_offer_notifies_root_orchestrator() {
         )
         .await
         .unwrap();
+    assert_eq!(child["brief"], offered["brief"]);
     let mut handoff = holder(&child);
     handoff["target_session_id"] = json!(c.session(2));
     handoff["summary"] = json!("Continue the delegated work");

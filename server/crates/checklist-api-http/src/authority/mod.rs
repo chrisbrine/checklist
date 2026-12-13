@@ -12,6 +12,7 @@ pub const COMMANDS: &[&str] = &[
     "work_takeover",
     "work_handoff_offer",
     "work_handoff_accept",
+    "work_handoff",
     "work_delegate",
     "work_child_accept",
 ];

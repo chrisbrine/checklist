@@ -4,6 +4,8 @@ pub mod assembly;
 mod attachment_fixture;
 #[path = "identity_support/core.rs"]
 pub mod identity_fixture;
+#[path = "catalog/owner_proof.rs"]
+mod owner_proof;
 #[path = "catalog/projects.rs"]
 mod projects;
 #[path = "catalog/roles.rs"]

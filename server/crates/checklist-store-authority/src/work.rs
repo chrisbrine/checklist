@@ -6,11 +6,13 @@ mod attempts;
 mod claims;
 mod closure;
 mod connection_access;
+pub mod directions;
 mod reservations;
+use reservations::scope_input;
 mod session_release;
 mod transfers;
 
-pub use apply::{FrozenClaim, apply, apply_frozen_claim};
+pub use apply::{FrozenClaim, WorkProofs, apply, apply_frozen_claim};
 pub use attempts::{attempt_history, implementation_contributors, rotate_replayed_claim};
 pub use closure::{
     ClosureBasis, NativeClosure, PreparedClosure, prepare_closure, reconcile_closure,
@@ -22,10 +24,7 @@ use crate::{
     projects::{Actor, Fault, ReadError, id},
     tickets, triages,
 };
-use checklist_domain::{
-    authority::{Lane, VerifiedFiles},
-    triages::WorkEvent,
-};
+use checklist_domain::{authority::VerifiedFiles, triages::WorkEvent};
 use checklist_store_core::{BROKER_PROJECT_BINDING, Error};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -161,7 +160,10 @@ async fn task_for_command(
         };
         return Ok(id(&ticket["id"])?.into());
     }
-    if matches!(method, "work_child_accept" | "work_handoff_accept") {
+    if matches!(
+        method,
+        "work_child_accept" | "work_handoff_accept" | "work_handoff"
+    ) {
         return Ok(transfers::offer(db, p, method, args).await?.task);
     }
     Ok(attempts::load(db, p, id(&args["attempt_id"])?).await?.task)
@@ -365,41 +367,12 @@ impl Work<'_> {
     }
 }
 
-/// Original selected attempt from the internal batch dispatch. No request DTO
-/// accepts this data. The stored batch and dispatch are checked before admission.
-fn lane_input(args: &Value) -> Result<Option<Vec<Lane>>> {
-    args.get("lane_scopes")
-        .map(|value| {
-            serde_json::from_value(value.clone()).map_err(|_| Fault::code("INVALID_INPUT"))
-        })
-        .transpose()
-}
-
 fn required_text<'a>(args: &'a Value, key: &str, max: usize) -> Result<&'a str> {
     Ok(checklist_store_projects::string(&args[key], max, false)?.trim())
 }
 
 fn arg_revision(args: &Value, ticket: &Value) -> Result<()> {
     checklist_store_projects::revision(args, ticket["revision"].as_i64().ok_or(Error::Conflict)?)
-}
-
-fn scope_input(
-    args: &Value,
-    proof: Option<&VerifiedFiles>,
-    previous: checklist_domain::authority::Scopes,
-) -> Result<checklist_domain::authority::Scopes> {
-    use checklist_domain::authority::Scopes;
-    let files = match proof {
-        Some(proof) => proof.files().to_vec(),
-        None if args.get("file_scopes").is_some() => Vec::new(),
-        None => previous.files,
-    };
-    let scopes = Scopes {
-        files,
-        lanes: lane_input(args)?.unwrap_or(previous.lanes),
-    };
-    scopes.validate().map_err(Fault::code)?;
-    Ok(scopes)
 }
 
 fn details_map(value: &Value) -> Value {

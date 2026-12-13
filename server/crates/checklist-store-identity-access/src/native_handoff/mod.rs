@@ -8,7 +8,7 @@ use crate::{AgentAction, AgentCommand, AuthError, IdentityService, Mutation, Own
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
 use checklist_store_admission::{CommandId, Receipt, RemovalScope};
 use checklist_store_core::Error;
-pub use checklist_store_native::handoff::project_ticket;
+pub use checklist_store_native::handoff::{project_checkpoint, project_ticket};
 use checklist_store_native::handoff::{
     self, Prepare, SessionBinding, check_scope, resolve_handoff_task,
 };

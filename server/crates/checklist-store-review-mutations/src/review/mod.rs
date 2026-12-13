@@ -47,11 +47,7 @@ pub use targets::{
     validate_claim_target_with_archives,
 };
 
-#[derive(Clone, Copy)]
-pub struct DirectionProof<'a> {
-    pub identity: checklist_store_core::Identity,
-    pub admission_key: &'a checklist_store_admission::proof::AdmissionKey,
-}
+pub use checklist_store_authority::directions::DirectionProof;
 
 pub use checklist_store_identity::owner::VerifiedOwner;
 
