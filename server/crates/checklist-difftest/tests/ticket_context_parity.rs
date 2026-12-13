@@ -2,6 +2,8 @@
 
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "object_support/offline.rs"]
+mod offline_objects;
 #[path = "ticket_context_parity/retained_inspection.rs"]
 mod retained_inspection;
 #[path = "ticket_context_parity/worker.rs"]

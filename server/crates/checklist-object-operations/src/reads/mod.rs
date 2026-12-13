@@ -3,6 +3,7 @@
 mod attachment;
 pub mod browser;
 mod closure;
+mod range;
 mod selection;
 
 pub const LOCK_PROJECT_ICON_REFERENCE: &str = include_str!("lock_project_icon_reference.sql");
@@ -11,13 +12,14 @@ pub use attachment::Attachment;
 use attachment::attachment;
 pub use closure::close_reader;
 
+use range::{leased_bytes, range, unleased_reason};
 use selection::{exact, initial_selection};
 
 use crate::{
     backend::{Locator, ReadRange, SignedTransfer, Transfer},
     versions::{
-        Authority, Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, MAX_RANGE_BYTES, Objects,
-        hash_text, lock_ticket, removing, timestamp,
+        Authority, Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, Objects, hash_text,
+        lock_ticket, removing, timestamp,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -239,42 +241,43 @@ impl Objects {
     }
 
     /// Mint only the leased range and version. Calls after release, expiry
-    /// or loss of the retained attachment link keep the safe lease receipt.
+    /// or loss of the retained attachment link keep the safe lease receipt
+    /// and return the reason no transfer was signed.
     pub async fn read_handle(
         &self,
         db: &mut PgConnection,
         project: &str,
         issuer: &Issuer<'_>,
         lease: &Lease,
-    ) -> Result<Option<(SignedTransfer, String, Locator)>, Error> {
+    ) -> Result<Result<(SignedTransfer, String, Locator), &'static str>, Error> {
         let authority = issuer.lock(db, project).await?;
         match lock_ticket(db, project, Some(&lease.attachment.task_id)).await {
-            Err(Error::Missing) => return Ok(None),
+            Err(Error::Missing) => return Ok(Err("ticket_unavailable")),
             result => {
                 result?;
             }
         }
         let Some((object, active_link)) = exact(db, project, lease).await? else {
-            return Ok(None);
+            return Ok(Err("object_changed"));
         };
         if removing(db, object.id).await? {
-            return Ok(None);
+            return Ok(Err("object_removing"));
         }
         let Some((basis, hold_expiry)) = read_basis(db, project, lease, &authority).await? else {
-            return Ok(None);
+            return Ok(Err("read_hold_closed"));
         };
-        if basis.closed
-            || !basis.matches(&authority, issuer)
-            || !(active_link || basis.exact_version)
-        {
-            return Ok(None);
+        if basis.closed || !basis.matches(&authority, issuer) {
+            return Ok(Err("read_hold_closed"));
+        }
+        if !(active_link || basis.exact_version) {
+            return Ok(Err("attachment_link_changed"));
         }
         let range = basis
             .range
             .map(|(start, end)| ReadRange::new(start, end))
             .transpose()?;
         let Some(bytes) = leased_bytes(issuer.owner, range, &object, lease) else {
-            return Ok(None);
+            return Ok(Err(unleased_reason(lease)));
         };
         let locator = object.locator.clone();
         let signed = self
@@ -293,7 +296,9 @@ impl Objects {
                 },
             )
             .await?;
-        Ok(signed.map(|(transfer, expires)| (transfer, expires, locator)))
+        Ok(signed
+            .map(|(transfer, expires)| (transfer, expires, locator))
+            .ok_or("read_hold_expiring"))
     }
 
     /// Close admission now. Maintain cleanup protection while any admitted
@@ -346,47 +351,4 @@ async fn read_basis(
     let basis: Basis =
         serde_json::from_value(row.try_get("details")?).map_err(|_| Error::Conflict)?;
     Ok(Some((basis, row.try_get("expires_at")?)))
-}
-
-fn leased_bytes(
-    owner: bool,
-    range: Option<ReadRange>,
-    object: &selection::Object,
-    lease: &Lease,
-) -> Option<u64> {
-    let bytes = range.map_or(object.size, |r| r.end() - r.start() + 1);
-    let ok = (bytes > 0 || owner)
-        && lease.length == bytes
-        && lease.offset == range.map_or(0, ReadRange::start)
-        && lease.sha256 == object.digest;
-    ok.then_some(bytes)
-}
-
-fn range(
-    owner_limit: Option<u64>,
-    size: u64,
-    requested: Option<(u64, u64)>,
-) -> Result<(u64, u64, Option<ReadRange>), Error> {
-    let Some((offset, length)) = requested else {
-        let limit = owner_limit.unwrap_or(MAX_RANGE_BYTES);
-        if size > limit {
-            return Err(Error::TooLarge { size, limit });
-        }
-        let range = if owner_limit.is_some() || size == 0 {
-            None
-        } else {
-            Some(ReadRange::new(0, size - 1)?)
-        };
-        return Ok((0, size, range));
-    };
-    if !(1..=MAX_RANGE_BYTES).contains(&length) || (offset >= size && (offset != 0 || size != 0)) {
-        return Err(Error::InvalidInput);
-    }
-    let length = length.min(size - offset);
-    let range = if length == 0 {
-        None
-    } else {
-        Some(ReadRange::new(offset, offset + length - 1)?)
-    };
-    Ok((offset, length, range))
 }

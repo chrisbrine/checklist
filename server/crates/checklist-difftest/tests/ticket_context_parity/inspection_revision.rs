@@ -1,33 +1,11 @@
 use super::*;
 use checklist_object_operations::{
-    backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
     reads::Read,
     versions::{Issuer, Objects},
 };
 
 pub(super) async fn assert_lease(fixture: &Fixture, prior: &Value) {
-    let buckets = BucketNames::new("managed", "exports").unwrap();
-    let maintenance = Maintenance::new(
-        MaintenanceEndpoint {
-            url: "http://127.0.0.1:1",
-            region: "fixture",
-            key: "fixture",
-            secret: "fixture",
-            ca: None,
-        },
-        buckets.clone(),
-        fixture.pool.clone(),
-    )
-    .unwrap();
-    let signer = Signer::new(
-        "https://edge.example",
-        "fixture",
-        "fixture",
-        "fixture",
-        buckets.clone(),
-    )
-    .unwrap();
-    let objects = std::sync::Arc::new(Objects::new(buckets, maintenance, Some(signer)));
+    let objects = std::sync::Arc::new(crate::offline_objects::offline_objects(&fixture.pool));
     let revision = verify_metadata_revision(fixture, objects.clone(), prior).await;
     let issuer = Issuer {
         id: crate::identity_fixture::OWNER_ID,

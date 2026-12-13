@@ -1,4 +1,4 @@
-use super::{Lease, RANGE_BYTES};
+use super::{Lease, RANGE_BYTES, unsigned_reason};
 use crate::attachment::{Download, refusal::LEASE_MISMATCH};
 use checklist_domain::identity::Digest;
 use serde_json::{Map, Value, json};
@@ -114,4 +114,17 @@ fn header_mismatch_reports_names_and_range_but_never_the_grant() {
     assert_eq!(details["expected"]["range"], "bytes=0-9");
     assert_eq!(details["got"]["range"], "bytes=0-3");
     assert!(!details.to_string().contains("secret-grant"));
+}
+
+#[test]
+fn an_unsigned_lease_names_the_service_reason() {
+    let mut lease = data((0, 1), 1);
+    assert!(unsigned_reason(&lease).is_ok());
+    lease["transfer_unavailable"] = json!({"reason":"read_hold_closed"});
+    let refused = unsigned_reason(&lease).unwrap_err();
+    assert_eq!(refused.code, LEASE_MISMATCH);
+    assert_eq!(
+        refused.details,
+        json!({"check":"transfer","field":"transfer","problem":"read_hold_closed"})
+    );
 }

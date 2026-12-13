@@ -1067,8 +1067,10 @@ The transfer uses the same managed object version, digest, staging key and
 reservation deadline. The upload must still be reserved, unused and within
 its grant and ticket fences. The fresh PUT handle is transient.
 
-For an initial or reissued PUT handle, the service waits for the shared
-reference fence before locking the ticket or object. A retention lock timeout
+For an initial or reissued PUT handle, and for the GET handle of an
+`attachment_read` lease, the service waits for the shared reference fence
+before locking the ticket or object. Every transfer grant insert takes that
+fence in a statement trigger. A retention lock timeout
 allows another wait for the same reservation, up to five 1.5-second lock
 waits. The eight-second setup budget includes pool checkout and the current
 authority check after the fence is acquired.
@@ -1076,6 +1078,16 @@ If the initial reservation receipt still cannot be projected, the broker
 returns `RECEIPT_UNAVAILABLE` with the original server envelope in
 `error.details.reservation_receipt`. Its command ID identifies the upload
 reservation. The enclosing attachment command has yet to be sent.
+If an `attachment_read` lease is stored but its GET handle cannot be signed,
+the command never reports `succeeded`. A transient store, backend or fence
+failure reports `RECEIPT_UNAVAILABLE`; MCP adds `command_outcome: "unknown"`
+and `details` with `replayable: true`, `receipt_stored: true`, the `cause`
+code and `read_hold_id`, and the HTTP route returns the fixed
+unavailable-receipt envelope. A replay with the same command ID signs a fresh
+handle for the same stored lease and creates no second lease. A permanent
+failure is a terminal refusal with its own code, `command_outcome: "rejected"`
+and `replayable: false`. A lease returned without a handle carries
+`transfer_unavailable.reason`.
 
 | `ticket_cleanup_preview` | Drop. Retired lifecycle command. Use ticket_cleanup_receipts for pass history and the clear schedule resource. |  |
 | `ticket_cleanup_receipts` | `GET /v1/queries/ticket_cleanup_receipts` | Catalog, App |

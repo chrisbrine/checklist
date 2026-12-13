@@ -4,13 +4,18 @@ use checklist_store_core::Error;
 use sqlx::{Postgres, Transaction};
 use std::time::Duration;
 
-// A retention scan gets up to 5 s per statement. Each individual lock wait
-// keeps the ordinary 1.5 s timeout. Only the wait for this one row can retry.
+// Every transfer grant (upload PUT or download GET) inserts into
+// transfer_grants, whose statement trigger takes the shared reference fence.
+// A retention scan holds that fence FOR UPDATE for up to 5 s per statement.
+// Each individual lock wait keeps the ordinary 1.5 s timeout. Only the wait
+// for this one row can retry.
 const MAX_FENCE_WAITS: usize = 5;
 const GRANT_SETUP_BUDGET: Duration = Duration::from_secs(8);
 
 impl ObjectCommands {
-    pub(in crate::object_routes) async fn begin_upload_grant(
+    /// Begin a transaction that may sign a transfer grant: queue on the shared
+    /// reference fence first, then lock the caller's authority.
+    pub(in crate::object_routes) async fn begin_transfer_grant(
         &self,
         caller: &Caller<'_>,
         issuer: &Issuer<'_>,
@@ -18,7 +23,7 @@ impl ObjectCommands {
     ) -> Result<Transaction<'static, Postgres>, Failure> {
         // Include pool checkout and reauthentication while the fence is held.
         tokio::time::timeout(GRANT_SETUP_BUDGET, async {
-            let mut db = wait_for_fence(|| self.try_upload_fence()).await?;
+            let mut db = wait_for_fence(|| self.try_grant_fence()).await?;
             self.authorize(&mut db, caller, issuer, project).await?;
             Ok(db)
         })
@@ -26,7 +31,7 @@ impl ObjectCommands {
         .map_err(|_| fence_busy())?
     }
 
-    async fn try_upload_fence(&self) -> Result<Option<Transaction<'static, Postgres>>, Failure> {
+    async fn try_grant_fence(&self) -> Result<Option<Transaction<'static, Postgres>>, Failure> {
         let mut db = self.transaction().await?;
         // The transfer_grants insert takes this shared lock in a trigger.
         // Queue before locking the ticket, object, or caller's grant rows.
