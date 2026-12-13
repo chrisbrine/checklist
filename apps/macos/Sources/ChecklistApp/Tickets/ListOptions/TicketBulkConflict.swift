@@ -24,6 +24,23 @@ package struct TicketBulkMembershipConflict: Error, Equatable, Sendable {
     }
 }
 
+/// The sheet's message for a failed bulk apply, Undo or recovery.
+func bulkFailureMessage(_ error: Error) -> String {
+    if case ClientError.refused(_, "BULK_CONFLICT") = error {
+        return "The tickets changed after preview. Preview again to see which changes are still eligible."
+    }
+    if case ClientError.refused(_, "UNDO_UNAVAILABLE") = error {
+        return "The original command receipt is no longer available for Undo."
+    }
+    return WatchIssue(error).title
+}
+
+/// A preview the sheet can apply, with the plan that produced it.
+struct TicketBulkConfirmation {
+    let plan: TicketBulkPlan
+    let preview: TicketBulkPreview
+}
+
 struct TicketBulkConflictNotice: View {
     let conflict: TicketBulkMembershipConflict
     let previewAgain: () -> Void

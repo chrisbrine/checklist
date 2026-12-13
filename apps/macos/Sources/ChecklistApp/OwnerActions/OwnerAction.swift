@@ -38,15 +38,20 @@ public struct OwnerAction: Sendable {
 
     public func retry(_ id: String, using client: ChecklistClient, scope: InstallationScope,
                       feature: DraftScope? = nil) async throws -> OwnerResult {
-        guard try await client.currentScope() == scope else { throw ClientError.stale }
         do {
-            let receipt = try await client.retryOwnerCommand(id, matching: intent) {
-                try await verify()
-                guard try await client.currentScope() == scope else { throw ClientError.stale }
-            }
+            let receipt = try await resubmit(id, using: client, scope: scope)
             return try await OwnerResult.observe(receipt, feature: feature, using: client)
         } catch ClientError.outcomeUnknown(let id) {
             return .pending(id)
+        }
+    }
+
+    /// Check or retry the exact saved command and return its raw receipt, so a caller can read a rejection's details.
+    package func resubmit(_ id: String, using client: ChecklistClient, scope: InstallationScope) async throws -> CommandReceipt {
+        guard try await client.currentScope() == scope else { throw ClientError.stale }
+        return try await client.retryOwnerCommand(id, matching: intent) {
+            try await verify()
+            guard try await client.currentScope() == scope else { throw ClientError.stale }
         }
     }
 }

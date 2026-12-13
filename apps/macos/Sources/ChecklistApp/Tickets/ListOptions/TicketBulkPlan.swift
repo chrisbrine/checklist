@@ -70,6 +70,12 @@ package enum TicketBulkChange: Codable, Equatable, Sendable {
         }
     }
 
+    /// The apply button's verb when the change is not read from the edit form.
+    var confirmationVerb: String {
+        guard case .edit = self else { return "Undo for" }
+        return "Apply to"
+    }
+
     func append(to fields: inout [String: WatchValue]) {
         switch self {
         case .edit(let value): fields["changes"] = value
@@ -106,6 +112,12 @@ package struct TicketBulkPlan: Codable, Sendable {
             try eligible[target.id].map { try target.confirmed(by: $0, snapshot: change.needsMembership) }
         }
         return try .init(project: project, targets: selected, change: change)
+    }
+
+    /// The same selection and change with no preview snapshots, for a fresh preview after a membership conflict.
+    package func reselected() throws -> Self {
+        let fresh = try targets.map { try TicketBulkTarget(task: $0.task, key: $0.key, revision: $0.revision) }
+        return try .init(project: project, targets: fresh, change: change)
     }
 
     package func action(preview: Bool) throws -> OwnerAction {
