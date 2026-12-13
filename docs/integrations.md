@@ -225,7 +225,7 @@ command = '"/Applications/Checklist.app/Contents/MacOS/checklist" codex-post-too
 timeout = 3
 ```
 
-The [official hook guide](https://learn.chatgpt.com/docs/hooks) documents trust bound to the reviewed hook hash. A changed hook needs review again. The native app uses this TOML shape; project config must be trusted. This task wrote no user config, `hooks.json` or trust store and did not qualify native-app loading. The measured untrusted per-run invocation without `--dangerously-bypass-hook-trust` invoked no hook. A reviewed current hook is the normal flag-free route; no unattended untrusted alternative was demonstrated. The [driven-session command](../skills/checklist/references/driven-sessions.md#running-thread-notes-cl-410) is explicit about the per-run override.
+The [official hook guide](https://learn.chatgpt.com/docs/hooks) documents trust bound to the reviewed hook hash. A changed hook needs review again. The native app uses this TOML shape; project config must be trusted. This task wrote no user config, `hooks.json` or trust store and did not qualify native-app loading. The measured untrusted per-run invocation without `--dangerously-bypass-hook-trust` invoked no hook. A reviewed current hook is the normal flag-free route; no unattended untrusted alternative was demonstrated. The [driven-session command](../skills/checklist/references/driven-exec-notes.md) is explicit about the per-run override.
 
 ## Installs and running MCP shims
 

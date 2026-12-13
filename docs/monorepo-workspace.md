@@ -160,7 +160,7 @@ CHECKLIST_BUILD_CONFIGURATION=release CHECKLIST_SIGN_IDENTITY=- \
   --allow-source-edits-and-clean
 ```
 
-The runner marks the output root with the owning native session, label/purpose, required exact `--source-fingerprint` and required ticket keys (`--ticket`, or `CHECKLIST_TICKETS`) before saving originals or building, and passes the keys to every measured stage. If no native ID is exported, supply `--session-id <actual session ID>`; exported identities cannot be overridden. Keep failed outputs protected for inspection. Mark any separately created enclosing qualification run and warmed checkout at creation too, before source/store copies. After preserving the evidence externally, only the owner releases a disposable run; released obsolete fingerprinted runs under `~/Library/Caches/ChecklistQualification` are eligible for whole-run Trash retirement, while the latest installed round stays. An unmarked run can retire whole after seven days without metadata changes if no process currently uses it. The usual workspace, Git, link and installed-round checks still apply. See the [root marker procedure](../skills/checklist/references/driven-sessions.md#scratch-cleanup-and-cache-settings).
+The runner marks the output root with the owning native session, label/purpose, required exact `--source-fingerprint` and required ticket keys (`--ticket`, or `CHECKLIST_TICKETS`) before saving originals or building, and passes the keys to every measured stage. If no native ID is exported, supply `--session-id <actual session ID>`; exported identities cannot be overridden. Keep failed outputs protected for inspection. Mark any separately created enclosing qualification run and warmed checkout at creation too, before source/store copies. After preserving the evidence externally, only the owner releases a disposable run; released obsolete fingerprinted runs under `~/Library/Caches/ChecklistQualification` are eligible for whole-run Trash retirement, while the latest installed round stays. An unmarked run can retire whole after seven days without metadata changes if no process currently uses it. The usual workspace, Git, link and installed-round checks still apply. See the [root marker procedure](../skills/checklist/references/driven-scratch.md).
 
 If a shared Swift build-slot wrapper applies, run the entire Python command
 through that wrapper so its child Swift commands remain in one reserved slot.
@@ -595,7 +595,7 @@ injected empty process samples. The number of samples rose from 9 to 15,
 so the fixture isolates the filesystem work from native process scan time.
 
 See the
-[scratch cleanup procedure](../skills/checklist/references/driven-sessions.md#scratch-cleanup-and-cache-settings).
+[scratch cleanup procedure](../skills/checklist/references/driven-scratch.md).
 
 Size budget (CL-359): after scanning, `clean_builds.py` and `clean_scratch.py`
 emit a `size_report` JSON line. It gives the `du -sk` sizes of the session scratch
