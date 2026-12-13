@@ -8,8 +8,10 @@ use checklist_domain::identity::{
     Audience, BrokerBinding, ContainerWorkspace, Digest, FolderBind, Installation,
 };
 use checklist_store_core::{Error, Lane};
-use checklist_store_identity::broker::{enrollment_target, machine_workspace};
-use grant::{FolderGrant, GrantScope, attach, find, lock};
+use checklist_store_identity::broker::{
+    enrollment_target, lock_container_project_grants, machine_workspace,
+};
+use grant::{FolderGrant, GrantScope, attach, find};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -22,7 +24,7 @@ impl IdentityService {
     ) -> Result<Value, AuthError> {
         let root = request.folder.root_ref().map_err(Error::from)?;
         let (mut db, state) = self.primary.begin(Lane::Write).await?;
-        lock(&mut db).await?;
+        lock_container_project_grants(&mut db).await?;
         let machine = self
             .check_access(&mut db, access, Audience::Machine, state.authority_epoch)
             .await?;

@@ -1,4 +1,5 @@
 use super::{Approval, BrowserApproval, SIGNING, scope};
+use crate::broker::lock_container_project_grants;
 use crate::pairing::{check_key_purpose, insert_issuer, install_key, owner_state};
 use checklist_domain::identity::{Audience, PublicKey};
 use checklist_store_core::Error;
@@ -40,12 +41,9 @@ pub(super) async fn activate_reader(
     key: PublicKey,
 ) -> Result<(), Error> {
     let request = &approval.request;
-    // Owner state (locked in approve_target) before the project creation lock,
-    // as machine pairing orders them; project creation takes the same lock.
+    // Use the same order as machine pairing, before the owner-state row.
+    lock_container_project_grants(db).await?;
     approve_target(db, request).await?;
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(&mut *db)
-        .await?;
     let consumed = sqlx::query(
         "UPDATE checklist.auth_enrollments SET used_at=clock_timestamp()
          WHERE id=$1 AND used_at IS NULL AND expires_at>clock_timestamp()",

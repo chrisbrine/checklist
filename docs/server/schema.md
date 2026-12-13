@@ -111,6 +111,34 @@ from the shared `record_storage_order` sequence so later commits cannot interlea
 rows into an earlier ordered write. Updates keep the original ordinal. Import
 supplies it explicitly before the target serves.
 
+### Cross-project grant writes
+
+`lock_container_project_grants()` serializes project creation, machine grant
+replacement, container enrollment and folder changes, native first-project setup,
+and all-project machine and browser pairing. After installation admission and
+any removal fence, take this transaction advisory lock before existing project
+work fences, then lock authority rows. Owner grant replacement locks the affected
+work fences in project ID order, checks the machine binding, locks active broker
+rows in session ID order, then changes the machine, workspace and session grants.
+Container enrollment also takes the advisory lock before its work fences and
+credential checks. Setup and folder binding take it before machine authentication.
+
+Agent `project_create` discovers its home grant in a separate committed read.
+During a fresh command, admission takes the advisory lock before checking the
+session issuer and home grant and before token and project authorization.
+Those checks hold issuer, broker, workspace and grant row shares through the
+write, including its savepoint. `broker_project_access` reads the capability
+intersection. The separate object route uses `object_authority` and locks the
+broker before its project grant. Creations add new project rows and grants under
+the advisory lock, including the bounded creator grant. Owner creation and
+workspace revocation use the same early acquisition. Committed receipt replays
+do not run grant-write preparation.
+
+Machine and browser pairing verify the enrollment proof, then take the advisory
+lock before the owner-state singleton used for fingerprint registration. They
+register the new issuer and backfill grants. Browser pairing backfills archived
+projects as well, so a concurrent restore receives a reader grant in either order.
+
 ### Physical reservations
 
 The trusted machine host canonicalizes each 4,096-byte input under the enrolled root,

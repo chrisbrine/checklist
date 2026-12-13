@@ -77,13 +77,6 @@ async fn verify_physical_host(
     }
 }
 
-pub(super) async fn lock(db: &mut PgConnection) -> Result<(), Error> {
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 pub(super) async fn find(
     db: &mut PgConnection,
     machine: &str,

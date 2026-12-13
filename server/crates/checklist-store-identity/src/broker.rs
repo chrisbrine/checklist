@@ -40,6 +40,15 @@ struct BrokerRecord {
     attestation: Value,
 }
 
+/// Take before project work fences and existing machine, broker and scope rows.
+/// Pairing also takes this before the owner-state row for fingerprint registration.
+pub async fn lock_container_project_grants(db: &mut PgConnection) -> Result<(), Error> {
+    sqlx::query("SELECT checklist.lock_container_project_grants()")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub(super) async fn install_machine(
     db: &mut PgConnection,
     id: &str,
@@ -71,11 +80,6 @@ async fn install_machine_record(
     id: &str,
     approval: &MachineApproval,
 ) -> Result<(), Error> {
-    if approval.all_projects {
-        sqlx::query("SELECT checklist.lock_container_project_grants()")
-            .execute(&mut *db)
-            .await?;
-    }
     sqlx::query("INSERT INTO checklist.identity_machines (issuer_id,providers,all_projects) VALUES ($1,$2,$3)")
     .bind(id)
     .bind(json(&approval.providers)?)

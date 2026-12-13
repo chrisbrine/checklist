@@ -17,9 +17,12 @@ impl IdentityService {
             signed.owner_command("POST /v1/auth/container-workspaces/{id}/revoke", &args);
         command.project = Some(project);
         let (project, root) = (project.to_owned(), root.to_owned());
-        self.submit_owner(access, command, move |db, _| {
-            apply_revocation(db, project.clone(), root.clone())
-        })
+        self.submit_owner_with_preparation(
+            access,
+            command,
+            Some(Preparation::ContainerProjectGrants),
+            move |db, _| apply_revocation(db, project.clone(), root.clone()),
+        )
         .await
     }
 }
@@ -33,9 +36,6 @@ async fn revoke(
     project: &str,
     root: &str,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(&mut *db)
-        .await?;
     let count = sqlx::query(
         "UPDATE checklist.workspace_grants SET revision=revision+1,revoked_at=clock_timestamp()
          WHERE project_id=$1 AND root_ref=$2 AND revoked_at IS NULL

@@ -156,9 +156,7 @@ impl IdentityService {
         let epoch = installation.authority_epoch;
         let binding = &request.binding;
         if binding.is_container() {
-            sqlx::query("SELECT checklist.lock_container_project_grants()")
-                .execute(&mut *tx)
-                .await?;
+            checklist_store_identity::broker::lock_container_project_grants(&mut tx).await?;
         }
         lock_reported_uuid(&mut tx, proof).await?;
         let discovery = discover_enrollment(&mut tx, machine_id, binding).await?;

@@ -24,16 +24,8 @@ impl Authorize for Policy<'_> {
         if let Some(project) = owner_work_project(&self.authority) {
             checklist_store_core::lock_project_work(db, project).await?;
         }
-        match self.preparation {
-            Some(Preparation::ProjectWork(project)) => {
-                checklist_store_core::lock_project_work(db, project).await?;
-            }
-            Some(Preparation::Workflow(preparation)) => preparation.prepare(db).await?,
-            Some(Preparation::RevokeIssuer(issuer, prepared)) => {
-                let fences = triages::lock_session_work(db, issuer, None).await?;
-                *prepared.lock().map_err(|_| Error::Conflict)? = Some(fences);
-            }
-            None => (),
+        if let Some(preparation) = self.preparation {
+            preparation.prepare(db).await?;
         }
         Ok(())
     }
@@ -118,6 +110,26 @@ impl Authorize for Policy<'_> {
                 check_agent_project(db, &subject, scope, action).await
             }
             _ => Err(Error::Unauthorized),
+        }
+    }
+}
+
+impl Preparation<'_> {
+    async fn prepare(self, db: &mut PgConnection) -> Result<(), Error> {
+        match self {
+            Self::ContainerProjectGrants => {
+                checklist_store_identity::broker::lock_container_project_grants(db).await
+            }
+            Self::MachineGrants(issuer) => super::grants::prepare_replacement(db, issuer).await,
+            Self::ProjectWork(project) => {
+                checklist_store_core::lock_project_work(db, project).await
+            }
+            Self::Workflow(preparation) => preparation.prepare(db).await,
+            Self::RevokeIssuer(issuer, prepared) => {
+                let fences = triages::lock_session_work(db, issuer, None).await?;
+                *prepared.lock().map_err(|_| Error::Conflict)? = Some(fences);
+                Ok(())
+            }
         }
     }
 }

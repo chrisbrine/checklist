@@ -92,6 +92,8 @@ async fn create_project(
     Ok(project(db, &id).await?)
 }
 
+/// The caller holds the cross-project grant lock from command preparation or
+/// native project setup, before it locks any existing authority rows.
 async fn insert_project(
     db: &mut PgConnection,
     id: &str,
@@ -99,9 +101,6 @@ async fn insert_project(
     details: Value,
     (actor, creator): (&Actor, Creator),
 ) -> Result<(), Fault> {
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(&mut *db)
-        .await?;
     sqlx::query("INSERT INTO checklist.projects
         (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,settings_revision,context_revision,
          closed_days,next_ticket_number,next_epic_number,next_triage_number,created_at,updated_at,details)
@@ -156,7 +155,8 @@ async fn grant_creator(
 
 /// Checklist web sees every project the Mac app sees (owner direction, 13
 /// December 2026): each live browser reader gets every browser capability.
-/// insert_project holds the project creation lock, which pairing also takes.
+/// Creation and pairing share the cross-project grant lock. Pairing also grants
+/// archived projects, so either order of pairing and restore covers the project.
 async fn grant_browser_readers(db: &mut PgConnection, id: &str) -> Result<(), Error> {
     let capabilities = serde_json::to_value(BrowserCapability::ALL).map_err(|_| Error::Conflict)?;
     sqlx::query(

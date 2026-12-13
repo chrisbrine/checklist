@@ -4,7 +4,8 @@ use checklist_domain::identity::{Audience, BrokerBinding, MachineHost, PROJECT_S
 use checklist_store_core::{Error, Lane};
 use checklist_store_events::finish_transaction;
 use checklist_store_identity::broker::{
-    MachineProof, SetupChallenge, SetupFinish, machine_workspace, setup_spec,
+    MachineProof, SetupChallenge, SetupFinish, lock_container_project_grants, machine_workspace,
+    setup_spec,
 };
 use checklist_store_identity::challenges::consume;
 use checklist_store_project_service::projects::{self, Effects, ProjectHooks};
@@ -71,10 +72,7 @@ impl IdentityService {
     ) -> Result<Value, AuthError> {
         let (mut db, state) = self.primary.begin(Lane::Write).await?;
         let epoch = state.authority_epoch;
-        let machine = self
-            .check_access(&mut db, access, Audience::Machine, epoch)
-            .await?;
-        let command = self.verify_setup(&mut db, &machine, &request).await?;
+        let (machine, command) = self.verify_setup(&mut db, access, epoch, &request).await?;
         let mut binding = request.setup.binding;
         binding.roles.retain(|role| role == "worker");
         let mut arguments = request.arguments;
@@ -122,11 +120,13 @@ impl IdentityService {
     async fn verify_setup(
         &self,
         db: &mut PgConnection,
-        machine: &Subject,
+        access: &str,
+        epoch: i64,
         request: &SetupFinish,
-    ) -> Result<Uuid, Error> {
-        sqlx::query("SELECT checklist.lock_container_project_grants()")
-            .execute(&mut *db)
+    ) -> Result<(Subject, Uuid), AuthError> {
+        lock_container_project_grants(db).await?;
+        let machine = self
+            .check_access(db, access, Audience::Machine, epoch)
             .await?;
         // The machine row serializes two setup attempts before either can
         // claim an unused workspace. Ordinary enrollments use existing grants.
@@ -136,10 +136,9 @@ impl IdentityService {
         .bind(machine.issuer_id())
         .fetch_one(&mut *db)
         .await?;
-        let epoch = machine.authority_epoch();
         let spec = setup_spec(
             db,
-            machine_identity(machine),
+            machine_identity(&machine),
             &request.setup,
             Some(&request.arguments),
         )
@@ -148,7 +147,7 @@ impl IdentityService {
         self.credentials
             .verify_machine_challenge(
                 db,
-                machine_identity(machine),
+                machine_identity(&machine),
                 &spec,
                 MachineProof {
                     epoch,
@@ -169,10 +168,10 @@ impl IdentityService {
         .fetch_one(&mut *db)
         .await?;
         if replay {
-            return Err(Error::Unauthorized);
+            return Err(Error::Unauthorized.into());
         }
         consume(db, request.challenge_id).await?;
 
-        Ok(command)
+        Ok((machine, command))
     }
 }

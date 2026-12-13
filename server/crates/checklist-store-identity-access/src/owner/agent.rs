@@ -186,7 +186,7 @@ impl IdentityService {
                 service: self,
                 access,
                 authority: Authority::Agent(Some(action)),
-                preparation: prepare_work.then_some(Preparation::ProjectWork(project)),
+                preparation: project_write_preparation(method, Some(project), prepare_work)?,
             };
             let stored = Command {
                 caller: subject.caller(),

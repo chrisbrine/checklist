@@ -66,9 +66,25 @@ struct Policy<'a> {
 
 #[derive(Clone, Copy)]
 pub enum Preparation<'a> {
+    ContainerProjectGrants,
+    MachineGrants(&'a str),
     ProjectWork(&'a str),
     Workflow(&'a WorkflowPreparation),
     RevokeIssuer(&'a str, &'a Mutex<Option<triages::SessionWorkFences>>),
+}
+
+fn project_write_preparation<'a>(
+    method: &str,
+    project: Option<&'a str>,
+    prepare_work: bool,
+) -> Result<Option<Preparation<'a>>, Error> {
+    match method {
+        "project_create" => Ok(Some(Preparation::ContainerProjectGrants)),
+        _ if prepare_work => Ok(Some(Preparation::ProjectWork(
+            project.ok_or(Error::InvalidInput)?,
+        ))),
+        _ => Ok(None),
+    }
 }
 
 impl IdentityService {
@@ -117,14 +133,7 @@ impl IdentityService {
             + Send
             + 'static,
     {
-        let preparation = prepare_work
-            .then(|| {
-                command
-                    .project
-                    .ok_or(Error::InvalidInput)
-                    .map(Preparation::ProjectWork)
-            })
-            .transpose();
+        let preparation = project_write_preparation(command.method, command.project, prepare_work);
         Box::pin(async move {
             self.submit_owner_with_preparation(access, command, preparation?, apply)
                 .await

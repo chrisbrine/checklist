@@ -6,6 +6,13 @@ pub(super) async fn activate(
     key: PublicKey,
 ) -> Result<(), Error> {
     let target = &binding.target;
+    if binding
+        .machine
+        .as_ref()
+        .is_some_and(|machine| machine.all_projects)
+    {
+        crate::broker::lock_container_project_grants(db).await?;
+    }
     // This singleton serializes fingerprint registration across all issuers.
     let state = owner_state(db).await?;
     if binding.purpose.successor() {

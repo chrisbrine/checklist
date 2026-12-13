@@ -3,6 +3,9 @@
 use super::*;
 use checklist_domain::identity::Audience;
 
+#[path = "create_locking.rs"]
+mod locking;
+
 const NAME: &str = "Agent created fixture project";
 
 fn create_args() -> Value {
@@ -33,6 +36,12 @@ async fn owner_grant(case: &Case, project: &str) -> bool {
     .fetch_one(&case.fixture.pool)
     .await
     .unwrap()
+}
+
+async fn assert_owner_projects(case: &Case, expected: &[&str]) {
+    let (status, body) = case.http.get(&case.fixture.owner, "/v1/projects").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_project_ids(&body, expected);
 }
 
 /// The project_created event names the agent session, carries no owner proof and says origin agent.
@@ -81,6 +90,7 @@ async fn agent_creates_a_project_without_owner_proof_and_continues_setup() {
     assert_eq!(count_named(&case).await, 1);
 
     assert!(owner_grant(&case, &project).await);
+    assert_owner_projects(&case, &[PROJECT, OTHER_PROJECT, &project]).await;
     case.assert_projects(&[PROJECT, OTHER_PROJECT, &project])
         .await;
     let other = case.independent_reviewer().await;

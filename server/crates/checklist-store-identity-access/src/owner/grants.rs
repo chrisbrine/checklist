@@ -21,14 +21,15 @@ impl IdentityService {
         if let Some(value) = all_projects {
             args["all_projects"] = json!(value);
         }
-        let issuer = issuer.to_owned();
-        self.submit_owner(
+        let target = issuer.to_owned();
+        self.submit_owner_with_preparation(
             access,
             signed.owner_command(REPLACE_GRANTS, &args),
+            Some(Preparation::MachineGrants(issuer)),
             move |db, owner| {
                 Box::pin(replace(
                     db,
-                    issuer.clone(),
+                    target.clone(),
                     capabilities.clone(),
                     owner.proof_id(),
                     all_projects,
@@ -39,6 +40,21 @@ impl IdentityService {
     }
 }
 
+pub(super) async fn prepare_replacement(db: &mut PgConnection, issuer: &str) -> Result<(), Error> {
+    // Admission holds its authority locks through the write. Order the
+    // advisory lock and work fences ahead of both admission and replacement.
+    checklist_store_identity::broker::lock_container_project_grants(db).await?;
+    sqlx::query(
+        "SELECT f.project_id FROM checklist.project_work_fences f
+         JOIN checklist.project_grants g ON g.project_id=f.project_id
+         WHERE g.issuer_id=$1 AND g.revoked_at IS NULL ORDER BY f.project_id FOR UPDATE OF f",
+    )
+    .bind(issuer)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 async fn replace(
     db: &mut PgConnection,
     issuer: String,
@@ -46,18 +62,6 @@ async fn replace(
     proof: Uuid,
     all_projects: Option<bool>,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(&mut *db)
-        .await?;
-    // Enroll and work commands take the project fence before touching bindings.
-    sqlx::query(
-        "SELECT f.project_id FROM checklist.project_work_fences f
-         JOIN checklist.project_grants g ON g.project_id=f.project_id
-         WHERE g.issuer_id=$1 AND g.revoked_at IS NULL ORDER BY f.project_id FOR UPDATE OF f",
-    )
-    .bind(&issuer)
-    .execute(&mut *db)
-    .await?;
     let machine = live_issuer(db, &issuer, false).await?;
     if machine.kind != Audience::Machine.issuer_kind() {
         return Err(Error::Unauthorized);

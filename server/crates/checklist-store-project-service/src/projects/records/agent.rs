@@ -49,13 +49,10 @@ pub(super) async fn create_by_agent(
     Ok(created)
 }
 
-/// Serialize with other creations, then refuse at the agent project ceiling.
+/// Admission already serialized creations before taking any authority locks.
 async fn check_project_limit(db: &mut PgConnection) -> Result<(), Fault> {
-    sqlx::query("SELECT checklist.lock_container_project_grants()")
-        .execute(&mut *db)
-        .await?;
     let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
-        .fetch_one(&mut *db)
+        .fetch_one(db)
         .await?;
     if projects >= AGENT_PROJECT_LIMIT {
         let details = json!({"limit":AGENT_PROJECT_LIMIT,"projects":projects});
