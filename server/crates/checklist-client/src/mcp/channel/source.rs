@@ -1,7 +1,7 @@
 mod availability;
 use super::super::{Mcp, rpc_error, tool_error};
 use super::{
-    local_asset::Asset,
+    local_asset::{Asset, exchange as exchange_asset},
     requested_write_id,
     source_operation::{self, Operation},
     source_upload::{SourceObject, UploadedSource},
@@ -47,9 +47,8 @@ pub(super) async fn broker_exchange(
     let params = &request["params"];
     if let Some(asset) = Asset::local_call(&request) {
         let replay = source.and(requested_write_id(&request));
-        let reply = asset
-            .exchange(mcp, binding, check, request, (deadline, dispatch))
-            .await;
+        let reply =
+            exchange_asset(asset, (mcp, binding), check, request, (deadline, dispatch)).await;
         return super::super::asset_replay_reply(reply, replay);
     }
     if request["method"] == "tools/call"

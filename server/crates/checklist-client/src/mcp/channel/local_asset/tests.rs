@@ -1,7 +1,7 @@
 use super::*;
 use crate::commands::mcp::decode_mcp_request;
 use crate::commands::mcp::{
-    channel::LiveBinding,
+    channel::{LiveBinding, StagedFile},
     tests::upload_retry::{PROOF, fake_server},
 };
 use std::{fs::File, time::Duration};
@@ -15,7 +15,7 @@ fn worker_binding() -> BrokerBinding {
     .unwrap()
 }
 
-struct WorkspaceFile;
+pub(in crate::commands::mcp::channel) struct WorkspaceFile;
 
 impl SourceCapture for WorkspaceFile {
     fn stage_file(&self, path: &str, _: u64, _: Instant) -> io::Result<(StagedFile, u64, String)> {
@@ -52,18 +52,16 @@ async fn unavailable_reservation_reaches_managed_attachment_caller_before_dispat
     let mut verify = async |_| Ok(None);
     let mut live = LiveBinding::new(Some(&source), &mut verify);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let reply = Asset::local_call(&request)
-        .unwrap()
-        .exchange(
-            &mut Mcp::new(session),
-            &binding,
-            &mut live,
-            request,
-            (deadline, async |_| {
-                panic!("attachment dispatched without a transfer handle")
-            }),
-        )
-        .await;
+    let reply = exchange(
+        Asset::local_call(&request).unwrap(),
+        (&mut Mcp::new(session), &binding),
+        &mut live,
+        request,
+        (deadline, async |_| {
+            panic!("attachment dispatched without a transfer handle")
+        }),
+    )
+    .await;
     let result = &reply["result"];
     let data = &result["structuredContent"];
     assert_eq!(result["isError"], true);
@@ -93,11 +91,8 @@ fn local_asset_only_accepts_owned_path_selectors() {
     let parsed = LocalInput::new(Asset::Attachment, input.as_object().unwrap().clone())
         .ok()
         .unwrap();
-    assert_eq!(
-        parsed.selection,
-        AssetSource::Workspace("release.txt".into())
-    );
-    assert!(parsed.args.get("source").is_none());
+    let normalized = parsed.staged_arguments(Asset::Attachment, Digest::hash(b""), "upload");
+    assert!(normalized.get("source").is_none());
     for extra in [
         json!({"path":"other.txt"}),
         json!({"mode":"external_reference"}),
@@ -132,44 +127,6 @@ async fn local_asset_replay_receipt_retains_its_checkout() {
     );
     assert!(requests.await.unwrap().is_empty());
 }
-#[test]
-fn both_brokers_route_each_local_selector_through_the_same_asset_parser() {
-    for (name, arguments, expected_path, limit) in [
-        (
-            "attachment_add",
-            json!({"project_id":"project","task_id":"ticket","path":"notes.txt"}),
-            "notes.txt",
-            500 * 1024 * 1024,
-        ),
-        (
-            "attachment_add",
-            json!({"project_id":"project","task_id":"ticket","source":{"kind":"workspace_file","path":"report.txt"}}),
-            "report.txt",
-            500 * 1024 * 1024,
-        ),
-        (
-            "project_icon_import",
-            json!({"project_id":"project","path":"image.webp"}),
-            "image.webp",
-            5 * 1024 * 1024,
-        ),
-    ] {
-        let request = json!({"method":"tools/call","params":{"name":name,"arguments":arguments}});
-        let asset = Asset::local_call(&request).unwrap();
-        assert_eq!(asset.max_bytes(), limit);
-        let parsed = LocalInput::new(asset, arguments.as_object().unwrap().clone())
-            .ok()
-            .unwrap();
-        assert_eq!(
-            parsed.selection,
-            AssetSource::Workspace(expected_path.into())
-        );
-    }
-    for name in ["attachment_add", "project_icon_import"] {
-        let staged = json!({"method":"tools/call","params":{"name":name,"arguments":{"staged_upload":Uuid::new_v4()}}});
-        assert!(Asset::local_call(&staged).is_none());
-    }
-}
 
 #[test]
 fn local_asset_reserves_envelope_growth_before_upload() {
@@ -189,25 +146,11 @@ fn local_asset_reserves_envelope_growth_before_upload() {
         let input = LocalInput::new(asset, arguments.as_object().unwrap().clone())
             .ok()
             .unwrap();
-        assert!(input.check_forwarded_size(asset, &request).is_ok());
+        assert!(check_forward_size(&input, asset, &request).is_ok());
         let available = 1024 * 1024 - serde_json::to_vec(&request).unwrap().len();
         request["params"]["_meta"]["fixture"] = json!("x".repeat(available));
         assert!(decode_mcp_request(&serde_json::to_vec(&request).unwrap()).is_ok());
-        assert!(input.check_forwarded_size(asset, &request).is_err());
-    }
-}
-
-#[test]
-fn local_icon_header_accepts_png_jpeg_webp_and_refuses_other_content() {
-    for header in [
-        b"\x89PNG\r\n\x1a\n1234",
-        b"\xff\xd8JPEGbytes!",
-        b"RIFF1234WEBP",
-    ] {
-        assert!(icon_header(header));
-    }
-    for header in [b"RIFF1234WAVE", b"<svg>payload", b"GIF89asample"] {
-        assert!(!icon_header(header));
+        assert!(check_forward_size(&input, asset, &request).is_err());
     }
 }
 
@@ -227,9 +170,13 @@ fn report_requires_one_bounded_literal_and_never_takes_authority_fields() {
     let parse =
         |value: &Value| LocalInput::new(Asset::Attachment, value.as_object().unwrap().clone());
     let parsed = parse(&args).ok().unwrap();
-    assert!(matches!(parsed.selection, AssetSource::Report(text) if text == at_limit));
-    assert_eq!(parsed.args["description"], args["description"]);
-    assert!(parsed.args.get("source").is_none());
+    let normalized = parsed.staged_arguments(
+        Asset::Attachment,
+        Digest::hash(at_limit.as_bytes()),
+        "upload",
+    );
+    assert_eq!(normalized["description"], args["description"]);
+    assert!(normalized.get("source").is_none());
     for missing in ["name", "expected_sha256", "task_id", "project_id"] {
         let mut bad = args.clone();
         bad.as_object_mut().unwrap().remove(missing);
@@ -307,18 +254,16 @@ async fn check_report_refusal(
             .ok_or_else(|| io::Error::other("revoked"))
     };
     let mut live = LiveBinding::new(source, &mut verify);
-    let reply = Asset::local_call(&request)
-        .unwrap()
-        .exchange(
-            mcp,
-            &binding,
-            &mut live,
-            request,
-            (Instant::now() + Duration::from_secs(5), async |_| {
-                panic!("unexpected dispatch")
-            }),
-        )
-        .await;
+    let reply = exchange(
+        Asset::local_call(&request).unwrap(),
+        (mcp, &binding),
+        &mut live,
+        request,
+        (Instant::now() + Duration::from_secs(5), async |_| {
+            panic!("unexpected dispatch")
+        }),
+    )
+    .await;
     let data = &reply["result"]["structuredContent"];
     assert_eq!(data["error"]["code"], code);
     assert!(data.get("command_id").is_none());

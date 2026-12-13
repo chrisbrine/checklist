@@ -111,6 +111,10 @@ impl Mcp {
                 tool,
                 check.source.is_some(),
             );
+            checklist_client_transport::mcp::asset::describe_project_files(
+                tool,
+                check.source.is_some(),
+            );
             if id_in_arguments && !read_only {
                 describe_command_id(tool);
             }

@@ -20,6 +20,7 @@ use source::broker_exchange;
 mod attachment;
 mod liveness;
 mod local_asset;
+mod project_assets;
 mod proof;
 pub use proof::{proof_acceptance, proof_catalog, serve_pending_proof, serve_proven_channel};
 #[cfg(test)]
@@ -49,9 +50,8 @@ pub(crate) use liveness::LiveBinding;
 use liveness::update_session;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
-pub use source::FileScopeCommand;
 pub(super) use source::PendingCapture;
-pub use source::{ChannelOptions, SourceCapture};
+pub use source::{ChannelOptions, FileScopeCommand, SourceCapture};
 pub(super) use source_operation::CaptureOperations;
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);
 pub(super) const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);

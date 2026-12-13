@@ -1,6 +1,6 @@
 #[path = "exceptions/work_wire.rs"]
 mod work_wire;
-use super::{CatalogDifference, project_wire::WIRE as PROJECT};
+use super::{CatalogDifference, broker_wire::WIRE as BROKER};
 use checklist_domain::catalog_rules::{LIFTED_RULES, TOP_LEVEL_COMBINATORS};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -50,7 +50,7 @@ pub(super) fn reason(
         return Some(contract);
     }
     WIRE.iter()
-        .chain(PROJECT)
+        .chain(BROKER)
         .chain(work_wire::WIRE)
         .find_map(|rule| {
             (rule
