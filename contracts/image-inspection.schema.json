@@ -21,5 +21,5 @@
     }
   },
   "additionalProperties": false,
-  "$comment": "Shape only. The service requires current exact target membership/hash, real reviewer authority, original availability and all image marks before pass/approval. A non-gate request uses request:<form_identity> for target_manifest_id. Displaying/opening never creates these selections or a verdict."
+  "$comment": "Shape of explicit image marks. Each mark requires exact target membership, image metadata, hash and original availability. Passing agent reviews and human approval with explicit image marks require coverage of every image. The Rust owner answer route also supports approval with the verified bound attachment and an omitted or empty marks list for the current Mac app. This records no explicit image marks. A non-gate request uses request:<form_identity> for target_manifest_id. Displaying/opening never creates these selections or a verdict."
 }

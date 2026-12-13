@@ -256,28 +256,9 @@ fn answer_verdict(
     payload: &Value,
     sha: &Value,
 ) -> Result<checklist_domain::review::Verdict> {
-    let question = approval_question(source)?;
-    let answers = input(super::validation::array(payload, "answers", 100))?;
-    let mut matching = answers
-        .iter()
-        .filter(|answer| answer["question_id"] == question);
-    let selected = matching
-        .next()
-        .ok_or_else(|| Fault::code("ANSWER_INCOMPLETE"))?;
-    if matching.next().is_some() {
-        return Err(Fault::code("ANSWER_INCOMPLETE"));
-    }
-    let verdict = match selected["result"]
-        .as_str()
-        .or_else(|| selected["value"].as_str())
-    {
-        Some("approved") => checklist_domain::review::Verdict::Pass,
-        Some("changes_requested" | "declined") => checklist_domain::review::Verdict::Reject,
-        _ => return Err(Fault::code("ANSWER_INCOMPLETE")),
-    };
-    if payload["target_sha256"] != *sha {
-        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
-    }
-
-    Ok(verdict)
+    checklist_store_review::helpers::owner_approval_verdict(
+        approval_question(source)?,
+        payload,
+        sha,
+    )
 }

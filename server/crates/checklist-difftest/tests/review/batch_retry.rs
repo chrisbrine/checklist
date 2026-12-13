@@ -118,7 +118,11 @@ async fn exercise_operation_retry(
     retry_operation(case, [first, second], args, operation, &job, &command).await;
 }
 
-async fn dispatch_review_batch(case: &Case, first: &Value, second: &Value) -> (Value, Value) {
+pub(crate) async fn dispatch_review_batch(
+    case: &Case,
+    first: &Value,
+    second: &Value,
+) -> (Value, Value) {
     let triage = case.triage("Bounded batch review retry").await;
     case.membership(&triage, id(first), "add").await;
     case.membership(&triage, id(second), "add").await;

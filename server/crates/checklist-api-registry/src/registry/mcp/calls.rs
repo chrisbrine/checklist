@@ -239,7 +239,6 @@ impl Registry {
             Err(error) => return tool_failure(error),
         };
         fields.remove("command_id");
-        fields.remove("expected_revision");
         match objects.attachment_metadata(access, project, args).await {
             Ok(data) => tool_result(false, data),
             Err(error) => attachment_failure(error, &mut ToolOutput::default()),

@@ -232,7 +232,7 @@ pub(crate) async fn paused_stale_review_rolls_back_all_members() {
 
 #[path = "batch_retry.rs"]
 mod batch_retry;
-pub(crate) use batch_retry::bounded_retry_keeps_original_operation;
+pub(crate) use batch_retry::{bounded_retry_keeps_original_operation, dispatch_review_batch};
 
 async fn prepare_review_batch(case: &Case, triage: &Value, tasks: &[&Value]) -> Value {
     let revision = triage_revision(case, triage).await;

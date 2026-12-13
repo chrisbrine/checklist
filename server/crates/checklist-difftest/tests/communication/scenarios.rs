@@ -302,6 +302,11 @@ pub(crate) use generation_carry::{
 #[path = "request_answer.rs"]
 mod request_answer;
 pub(crate) use request_answer::requester_answer;
+#[path = "image_answers.rs"]
+mod image_answers;
+pub(crate) use image_answers::{
+    signed_image_answers, signed_text_answer_cannot_record_image_marks,
+};
 
 #[path = "inbox_and_designation.rs"]
 mod inbox_and_designation;

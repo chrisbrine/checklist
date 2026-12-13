@@ -27,6 +27,14 @@ pub(super) async fn answer(
     let (request, manifest, sha) = target(db, p, &work, &source, human).await?;
     let payload = payload(db, p, human, response, proof).await?;
     let verdict = answer_verdict(&source, &payload, &sha)?;
+    let images = if payload["inspected_images"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+    {
+        verdicts::inspect_images(db, &work, &manifest, &payload, verdict).await?
+    } else {
+        Vec::new()
+    };
     let args = context.map_or(&payload, |context| context.args);
     crate::review::directions::validate(db, &work, args).await?;
     let outcome = publish(
@@ -40,7 +48,7 @@ pub(super) async fn answer(
             response,
             proof,
             verdict,
-            sha: &sha,
+            images: &images,
         },
     )
     .await?;
@@ -104,7 +112,7 @@ struct Answer<'a> {
     response: &'a str,
     proof: &'a VerifiedOwner,
     verdict: checklist_domain::review::Verdict,
-    sha: &'a Value,
+    images: &'a [Value],
 }
 async fn publish(
     db: &mut PgConnection,
@@ -119,11 +127,12 @@ async fn publish(
         response,
         proof,
         verdict,
-        sha,
+        images,
     } = answer;
     let review = new_id();
     let details = json!({"human_request_id":human,"human_response_id":response,
-        "target_attachment_id":source.attachment,"target_sha256":sha,"origin":"human_ui","owner_proof_id":proof.proof_id()});
+        "target_attachment_id":source.attachment,"target_sha256":source.digest,"inspected_images":images,
+        "origin":"human_ui","owner_proof_id":proof.proof_id()});
     verdicts::insert_verdict(
         db,
         work,

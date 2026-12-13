@@ -5,6 +5,16 @@ pub mod identity_fixture;
 #[path = "communication/scenarios.rs"]
 mod scenarios;
 
+#[tokio::test]
+async fn signed_image_answers_keep_explicit_marks_and_accept_native_proof_alone() {
+    scenarios::signed_image_answers().await;
+}
+
+#[tokio::test]
+async fn signed_text_answer_cannot_record_image_marks() {
+    scenarios::signed_text_answer_cannot_record_image_marks().await;
+}
+
 fn compare(name: &str, actual: serde_json::Value) {
     let reference: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/3E/scenarios.json")).unwrap();

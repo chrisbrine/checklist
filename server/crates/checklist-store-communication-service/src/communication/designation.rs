@@ -3,6 +3,7 @@ mod phases;
 use checklist_domain::communication::grants_all_projects;
 use checklist_domain::identity::Audience;
 use checklist_store_routing::designation::current;
+use phases::{Home, home};
 
 pub async fn current_designation(
     db: &mut PgConnection,
@@ -62,30 +63,6 @@ async fn lock_head(db: &mut PgConnection) -> Result<Head, Fault> {
     )
     .fetch_one(db)
     .await?)
-}
-
-#[derive(sqlx::FromRow)]
-struct Home {
-    project: String,
-    scope: String,
-    generation: i64,
-}
-
-async fn home(db: &mut PgConnection, session: &str) -> Result<Home, Fault> {
-    let home: Home = sqlx::query_as(
-        "SELECT w.project_id::text AS project,w.binding_scope::text AS scope,s.authorization_generation::bigint AS generation
-         FROM checklist.identity_broker_sessions b JOIN checklist.workspace_grants w ON w.id=b.workspace_id
-         JOIN checklist.sessions s ON s.id=b.session_id
-         WHERE s.id=$1 AND s.provider IN ('codex','claude','gemini','t3') AND s.native_conversation_id IS NOT NULL
-         AND (b.attestation->'roles') ? 'worker' AND w.permission='write'",
-    ).bind(session).fetch_optional(&mut *db).await?.ok_or_else(|| Fault::code("UNVERIFIED_SESSION"))?;
-    if super::routing::live_session(db, &home.project, session, None)
-        .await?
-        .is_none_or(|candidate| candidate.generation != home.generation)
-    {
-        return Err(Fault::code("UNVERIFIED_SESSION"));
-    }
-    Ok(home)
 }
 
 #[derive(sqlx::FromRow)]
@@ -298,7 +275,7 @@ async fn set_owner_inner(
             if sid == old && home.generation == *generation && home.project == *project =>
         {
             return Ok((
-                json!({"revision":head.revision,"designation":{"session_id":sid,"project_id":project,"active":true}}),
+                json!({"revision":head.revision,"designation":home.view(sid)}),
                 None,
             ));
         }

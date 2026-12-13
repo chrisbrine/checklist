@@ -2,6 +2,7 @@
 
 mod authority;
 mod command;
+mod metadata;
 mod missing;
 mod project_icon;
 mod reissue;
@@ -15,22 +16,20 @@ pub use project_icon::PROJECT_ICON_LEASE_PATH;
 use crate::identity::ProjectResponse;
 use axum::{
     Router,
-    extract::{Path, Query, Request, State},
+    extract::{Path, Request, State},
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use checklist_api_base::ReserveOutput;
-use checklist_domain::identity::{Audience, identifier_valid};
+use checklist_domain::identity::Audience;
 use checklist_object_operations::{
     backend::{Maintenance, SignedTransfer},
-    reads::Representation,
     uploads::MAX_PENDING_BYTES,
     versions::{Error, Issuer, Objects},
 };
 use checklist_store_core::{AuthError, postgres::Pool};
 use checklist_store_runtime::identity::{AgentAction, IdentityService, Subject};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -140,7 +139,7 @@ pub fn router(
                 command::handle(routes, command::Action::Update, request).await
             }),
         )
-        .route(ATTACHMENT_METADATA_PATH, get(metadata))
+        .route(ATTACHMENT_METADATA_PATH, get(metadata::read))
         .route(PROJECT_ICON_LEASE_PATH, get(project_icon::lease))
         .merge(missing::router())
         .with_state(Routes {
@@ -150,68 +149,6 @@ pub fn router(
             cursor_key: *cursor_key,
             reserve,
         })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Metadata {
-    project_id: String,
-    attachment_id: String,
-    #[serde(default)]
-    representation: Representation,
-}
-
-async fn metadata(State(routes): State<Routes>, request: Request) -> Response {
-    let (parts, _) = request.into_parts();
-    let result = async {
-        let caller = Caller::authenticate(&routes.commands.identity, &parts.headers).await?;
-        let Query(args) =
-            Query::<Metadata>::try_from_uri(&parts.uri).map_err(|_| Failure::invalid())?;
-        if args.representation != Representation::Metadata
-            || !identifier_valid(&args.project_id)
-            || !identifier_valid(&args.attachment_id)
-        {
-            return Err(Failure::invalid());
-        }
-        let issuer = caller.issuer("attachment_read", false);
-        let mut db = routes
-            .commands
-            .begin(&caller, &issuer, &args.project_id)
-            .await?;
-        let (attachment, etag) = routes
-            .commands
-            .objects
-            .attachment(&mut db, &args.project_id, &issuer, &args.attachment_id)
-            .await?;
-        db.commit()
-            .await
-            .map_err(checklist_store_core::Error::from)?;
-        let unchanged =
-            scalar_header(&parts.headers, header::IF_NONE_MATCH.as_str())?.is_some_and(|values| {
-                values
-                    .split(',')
-                    .map(str::trim)
-                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
-            });
-        let mut response = if unchanged {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            routes.respond(&parts.extensions, Ok(json!({ "data": attachment })))
-        };
-        if unchanged || response.status().is_success() {
-            response.headers_mut().insert(
-                header::ETAG,
-                HeaderValue::from_str(&etag).expect("ASCII revision and digest"),
-            );
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, no-cache"),
-            );
-        }
-        Ok(response)
-    }
-    .await;
-    result.unwrap_or_else(|failure| routes.respond(&parts.extensions, Err(failure)))
 }
 
 struct Caller<'a> {

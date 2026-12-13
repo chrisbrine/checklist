@@ -27,7 +27,6 @@
     "revision": 1,
     "designation": {
       "session_id": "00000000-0000-0000-0000-000000000532",
-      "project_id": "00000000-0000-0000-0000-000000000001",
       "label": "Orchard project coordinator",
       "active": true,
       "owner_confirmation": {
@@ -36,7 +35,20 @@
         "response_id": "00000000-0000-0000-0000-000000000535",
         "answer_text": "The Checklist orchestrator should have access to all projects.",
         "answered_at": "2026-10-01T12:00:00Z"
-      }
+      },
+      "id": "00000000-0000-0000-0000-000000000537",
+      "home_project_id": "00000000-0000-0000-0000-000000000001",
+      "generation": 1,
+      "session_generation": 1
+    }
+  },
+  "updated": {
+    "revision": 1,
+    "designation": {
+      "session_id": "00000000-0000-0000-0000-000000000532",
+      "project_id": "00000000-0000-0000-0000-000000000001",
+      "label": "Orchard project coordinator",
+      "active": true
     }
   }
 }

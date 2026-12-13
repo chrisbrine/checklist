@@ -25,6 +25,16 @@ pub struct Attachment {
     pub(super) unlinked: bool,
 }
 
+impl Attachment {
+    pub fn verify_revision(&self, expected: Option<i64>) -> Result<(), Error> {
+        match expected {
+            Some(revision) if revision < 0 => Err(Error::InvalidInput),
+            Some(revision) if revision != self.revision => Err(Error::Conflict),
+            _ => Ok(()),
+        }
+    }
+}
+
 pub(super) async fn attachment(
     db: &mut PgConnection,
     project: &str,
@@ -47,4 +57,15 @@ pub(super) async fn attachment(
         .try_get::<Option<i64>, _>("size")?
         .map(|size| size as u64);
     Ok(item)
+}
+
+#[cfg(feature = "difftest-fixture")]
+impl super::Read {
+    pub fn original(attachment_id: String) -> Self {
+        Self {
+            attachment_id,
+            representation: super::Representation::Original,
+            ..Self::default()
+        }
+    }
 }

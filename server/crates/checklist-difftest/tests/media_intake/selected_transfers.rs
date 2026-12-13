@@ -53,13 +53,7 @@ impl Transfers<'_> {
             ..*self.issuer
         };
         let mut db = self.pool.begin().await.unwrap();
-        let mut request = Read {
-            attachment_id: retained.attachment.clone(),
-            representation: Representation::Original,
-            object_version: None,
-            offset: None,
-            length: None,
-        };
+        let mut request = Read::original(retained.attachment.clone());
         let current = self
             .objects
             .lease(&mut db, PROJECT, &issuer, &request)

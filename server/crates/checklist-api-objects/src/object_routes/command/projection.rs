@@ -16,6 +16,7 @@ mod upload_grant;
 #[serde(deny_unknown_fields)]
 struct MetadataRead {
     attachment_id: String,
+    expected_revision: Option<i64>,
     #[serde(default)]
     representation: Representation,
 }
@@ -49,6 +50,7 @@ impl ObjectCommands {
             .objects
             .attachment(&mut db, project, &issuer, &request.attachment_id)
             .await?;
+        attachment.verify_revision(request.expected_revision)?;
         db.commit().await.map_err(Error::from)?;
         Ok(json!({"data": attachment}))
     }

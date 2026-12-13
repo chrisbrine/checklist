@@ -160,93 +160,6 @@ pub(crate) async fn ungrouped_return() {
     }
 }
 
-pub(crate) async fn gates() -> Value {
-    let case = Case::new().await;
-    sqlx::query("UPDATE checklist.projects SET details=jsonb_build_object('policy',jsonb_build_object('required_gates',jsonb_build_array('review','human_approval'))) WHERE id=$1")
-        .bind(PROJECT).execute(&case.fixture.pool).await.unwrap();
-    let task = case.task("Two required gates").await;
-    let attempt = case.claim(&task, 0).await;
-    let sha = Digest::hash(b"Synthetic immutable candidate");
-    let artifact = "synthetic-candidate";
-    install_gate_artifact(&case, &task, artifact, &sha).await;
-    let submitted = case
-        .submit_evidence(
-            &attempt,
-            0,
-            json!({"kind":"artifact","artifact_refs":[{"artifact_id":artifact,"sha256":sha}]}),
-        )
-        .await
-        .unwrap();
-    assert_frozen_original(&case, &submitted, artifact, &sha).await;
-    let (review_claim, first, after_first) = pass_first_gate(&case, &submitted, &task).await;
-    let selector = case.selector(&submitted, "human_approval").await;
-    approve_human_gate(&case, &task, &submitted, &selector, artifact, &sha).await;
-    json!({"first_status":after_first,"first_completed":first["completion"]["completed"],
-        "first_waiting_for":first["completion"]["waiting_for"],"first_claim_ended":case.ended(&review_claim,1).await,
-        "last_status":case.status(&task).await,"required_gates":manifest(&case,&submitted).await["required_gates"]})
-}
-
-async fn assert_frozen_original(case: &Case, submitted: &Value, artifact: &str, sha: &Digest) {
-    let frozen = manifest(case, submitted).await;
-    let original = &frozen["inspection_snapshots"][0];
-    assert_eq!(original["attachment_id"], artifact);
-    assert_eq!(original["attachment_revision"], 1);
-    assert_eq!(original["object_version"], 1);
-    assert_eq!(original["sha256"], json!(sha));
-}
-
-async fn install_gate_artifact(case: &Case, task: &Value, artifact: &str, sha: &Digest) {
-    let object = Uuid::new_v4();
-    sqlx::query("INSERT INTO checklist.attachments(project_id,id,revision,task_id,artifact_id,name,mode,availability,sha256,size)
-        VALUES ($1,$2,1,$3,$2,'candidate.txt','managed','available',$4,29)")
-        .bind(PROJECT).bind(artifact).bind(id(task)).bind(sha.as_bytes()).execute(&case.fixture.pool).await.unwrap();
-    sqlx::query("INSERT INTO checklist.objects(id,object_series_id,project_id,ticket_id,kind,revision,object_version,bucket,
-        object_key,display_name,size,sha256,state,created_at,updated_at)
-        VALUES($1,$1,$2,$3,'original',1,1,'fixture','synthetic-candidate.txt','candidate.txt',29,$4,'available',
-          statement_timestamp(),statement_timestamp())")
-        .bind(object).bind(PROJECT).bind(id(task)).bind(sha.as_bytes()).execute(&case.fixture.pool).await.unwrap();
-    sqlx::query("INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
-        VALUES($1,'attachment',$2,'original',$3,$4,true)")
-        .bind(object).bind(artifact).bind(PROJECT).bind(id(task)).execute(&case.fixture.pool).await.unwrap();
-}
-
-async fn approve_human_gate(
-    case: &Case,
-    task: &Value,
-    submitted: &Value,
-    selector: &Value,
-    artifact: &str,
-    sha: &Digest,
-) {
-    bind_human_gate_request(case, task, submitted, selector, artifact, sha).await;
-    let request = "review-human-request";
-    let response = "review-human-response";
-    record_human_answer(case, request, response, sha).await;
-}
-
-async fn record_human_answer(
-    case: &Case,
-    request: &'static str,
-    response: &'static str,
-    sha: &Digest,
-) {
-    let args = json!({"request_id":request,"target_sha256":sha,"answers":[{"question_id":"approve","result":"approved"}]});
-    let signed = sign_command(&case.fixture, "human_request_answer", Some(PROJECT), &args).await;
-    let result = case.fixture.service.submit_owner(&case.fixture.owner.access_token,
-        signed.command("human_request_answer",Some(PROJECT),&args),|db,proof| {
-            let payload = args.clone();
-            Box::pin(async move {
-                checklist_store_core::lock_project_work(db,PROJECT).await?;
-                sqlx::query("INSERT INTO checklist.request_responses(project_id,id,request_id,revision,form_revision,origin,
-                    proof_id,created_at,payload) VALUES($1,$2,$3,1,1,'owner_verified',$4,statement_timestamp(),$5)")
-                    .bind(PROJECT).bind(response).bind(request).bind(proof.proof_id()).bind(payload).execute(&mut *db).await?;
-                let result = review::apply_human_answer(db,PROJECT,request,response,&proof).await.map_err(map_error)?;
-                Ok(persist(result))
-            })
-        }).await.unwrap();
-    assert_eq!(receipt_body(result)["completion"]["completed"], true);
-}
-
 pub(crate) async fn reentry() -> Value {
     let case = Case::new().await;
     let task = case.task("Reentry and finding").await;
@@ -387,46 +300,6 @@ async fn check_ungrouped_return(case: &Case, reviewing: &Value, variant: &str) {
     assert_ungrouped_outcome(case, &task, &first, variant).await;
 }
 
-async fn bind_human_gate_request(
-    case: &Case,
-    task: &Value,
-    submitted: &Value,
-    selector: &Value,
-    artifact: &str,
-    sha: &Digest,
-) {
-    let request = "review-human-request";
-    let mut db = case.fixture.pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO checklist.human_requests(project_id,id,revision,task_id,requester_kind,requester_label,
-          form_revision,target_attachment_id,target_manifest_id,target_digest,blocking,state,created_at,form)
-        VALUES($1,$2,1,$3,'owner','fixture-owner',1,$4,$5,$6,true,'pending',statement_timestamp(),$7)")
-        .bind(PROJECT).bind(request).bind(id(task)).bind(artifact).bind(submitted["manifest_id"].as_str())
-        .bind(sha.as_bytes()).bind(json!({"questions":[{"id":"approve","type":"approval"}]}))
-        .execute(&mut *db).await.unwrap();
-    checklist_store_core::lock_project_work(&mut db, PROJECT)
-        .await
-        .unwrap();
-    review::bind_human_gate(
-        &mut db,
-        PROJECT,
-        request,
-        selector["review_request_id"].as_str().unwrap(),
-    )
-    .await
-    .unwrap();
-    db.commit().await.unwrap();
-}
-
-async fn pass_first_gate(case: &Case, submitted: &Value, task: &Value) -> (Value, Value, String) {
-    let review_claim = case.review(submitted, 1).await;
-    let first = case
-        .command(1, "review_record", case.pass_input(&review_claim, 1).await)
-        .await
-        .unwrap();
-    let after_first = case.status(task).await;
-    (review_claim, first, after_first)
-}
-
 async fn reject_with_finding(case: &Case, old: &Value) -> Value {
     let mut reject = verdict(old, "reject");
     reject["findings"] = json!([{"client_ref":"defect","description":"Synthetic decision needs correction",
@@ -520,3 +393,7 @@ async fn assert_ungrouped_outcome(case: &Case, task: &Value, first: &Value, vari
     assert_eq!(case.status(task).await, status);
     assert_eq!(case.notice(task, first).await, notice);
 }
+
+#[path = "human_gates.rs"]
+mod human_gates;
+pub(crate) use human_gates::gates;

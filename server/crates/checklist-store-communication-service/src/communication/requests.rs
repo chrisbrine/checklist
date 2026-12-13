@@ -314,7 +314,9 @@ async fn bind_target(
         ..Target::default()
     };
     if let Some(attachment) = attachment {
-        target.digest = attachment_digest(db, project, task, attachment).await?;
+        target.digest = managed_attachment(db, project, task, attachment)
+            .await?
+            .and_then(|(digest, _)| digest);
         if target.digest.is_none() {
             return Err(Fault::code("TARGET_CHANGED"));
         }
@@ -351,17 +353,8 @@ async fn bind_target(
     Ok(target)
 }
 
-async fn attachment_digest(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-    attachment: &str,
-) -> Result<Option<Vec<u8>>, Fault> {
-    Ok(sqlx::query_scalar::<_,Option<Vec<u8>>>(
-        "SELECT sha256::bytea FROM checklist.attachments
-         WHERE project_id=$1 AND task_id=$2 AND id=$3 AND mode='managed' AND availability='available' FOR SHARE",
-    ).bind(project).bind(task).bind(attachment).fetch_optional(db).await?.flatten())
-}
+mod target_attachment;
+use target_attachment::managed_attachment;
 
 fn remember_form(
     detail: &mut Value,

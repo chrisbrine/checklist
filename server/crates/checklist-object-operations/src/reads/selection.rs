@@ -165,3 +165,25 @@ async fn lock_object(
     })
     .transpose()
 }
+
+pub(super) async fn fenced_attachment(
+    db: &mut PgConnection,
+    project: &str,
+    issuer: &crate::versions::Issuer<'_>,
+    args: &Read,
+) -> Result<(crate::versions::Authority, Attachment), Error> {
+    if args.representation == Representation::Metadata
+        || (args.offset.is_some() != args.length.is_some())
+        || args.object_version.is_some_and(|version| version <= 0)
+    {
+        return Err(Error::InvalidInput);
+    }
+    let authority = issuer.lock(db, project).await?;
+    let mut attachment = super::attachment(db, project, &args.attachment_id).await?;
+    crate::versions::lock_ticket(db, project, Some(&attachment.task_id)).await?;
+    if args.expected_revision.is_some() {
+        attachment = super::attachment(db, project, &args.attachment_id).await?;
+        attachment.verify_revision(args.expected_revision)?;
+    }
+    Ok((authority, attachment))
+}

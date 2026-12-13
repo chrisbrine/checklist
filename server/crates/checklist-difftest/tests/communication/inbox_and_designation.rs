@@ -1,4 +1,7 @@
 use super::*;
+#[path = "orchestrator_contract.rs"]
+mod orchestrator_contract;
+use orchestrator_contract::{assert_answer_designation_and_revocation, assert_orchestrator_sample};
 
 pub(crate) async fn received() {
     let c = Case::new().await;
@@ -68,15 +71,18 @@ pub(crate) async fn inbox() -> Value {
 pub(crate) async fn designation() -> Value {
     let c = Case::new().await;
     assert_answer_designation_and_revocation(&c).await;
-    c.owner(
-        None,
-        "checklist_orchestrator_set",
-        json!({
-            "action":"designate","expected_revision":2,"session_id":c.sid(OTHER)
-        }),
-    )
-    .await
-    .unwrap();
+    let updated = c
+        .owner(
+            None,
+            "checklist_orchestrator_set",
+            json!({
+                "action":"designate","expected_revision":2,"session_id":c.sid(OTHER)
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(updated["designation"]["label"].is_string());
+    assert_orchestrator_sample("updated", &updated);
     let subject = c
         .fixture
         .service
@@ -392,66 +398,6 @@ async fn observe_inbox_scopes(
         .await
         .unwrap();
     (without_attributed, unrelated, ordered)
-}
-
-async fn assert_answer_designation_and_revocation(c: &Case) {
-    let request = c
-        .new_request("Designation authorization", "What access do you grant?")
-        .await;
-    let answer = c
-        .owner(
-            Some(PROJECT),
-            "human_request_answer",
-            json!({"request_id":id(&request),
-            "expected_revision":request["revision"],"answers":[
-                {"question_id":"owner-choice","text":"This session can use all projects"},
-                {"question_id":"evidence","result":"passed"}
-            ]}),
-        )
-        .await
-        .unwrap();
-    let args = json!({"request_id":id(&request),"response_id":id(&answer["responses"][0])});
-    let applied = c
-        .worker(OTHER, "orchestrator_designation_apply_answer", args.clone())
-        .await
-        .unwrap();
-    assert_eq!(applied["status"], "designated_from_answer");
-    assert_eq!(applied["already_applied"], false);
-    assert_eq!(
-        c.worker(OTHER, "orchestrator_designation_apply_answer", args.clone())
-            .await
-            .unwrap()["already_applied"],
-        true
-    );
-    assert_eq!(
-        c.owner(
-            None,
-            "checklist_orchestrator_set",
-            json!({"action":"revoke","expected_revision":1})
-        )
-        .await
-        .unwrap()["designation"],
-        Value::Null
-    );
-    assert_eq!(
-        c.worker(OTHER, "orchestrator_designation_apply_answer", args)
-            .await
-            .unwrap_err(),
-        "ORCHESTRATOR_DESIGNATION_ANSWER_REFUSED"
-    );
-    assert_eq!(
-        c.worker_at(
-            OTHER,
-            OTHER_PROJECT,
-            "orchestrator_designation_apply_answer",
-            json!({
-                "request_id":id(&request),"response_id":id(&answer["responses"][0])
-            })
-        )
-        .await
-        .unwrap_err(),
-        "FORBIDDEN"
-    );
 }
 
 async fn create_foreign_request(c: &Case, subject: &Subject) -> Value {

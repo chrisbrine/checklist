@@ -173,22 +173,9 @@ impl IdentityService {
 
     pub async fn orchestrator_projection(&self, access: &str) -> Result<ResourceView, AuthError> {
         let (mut tx, subject) = self.scoped_snapshot(access, Audience::Owner).await?;
-        let data: Option<Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object('revision',h.revision,'designation',
-                    CASE WHEN d.id IS NULL THEN NULL ELSE jsonb_build_object(
-                        'id',d.id,'session_id',d.session_id,'home_project_id',d.home_project_id,
-                        'generation',d.generation,'session_generation',d.session_generation,
-                        'label',s.details->>'label',
-                        'active',COALESCE(s.state IN ('active','connected') AND s.ended_at IS NULL
-                          AND s.authorization_generation=d.session_generation AND i.id IS NOT NULL,false))
-                    END)
-             FROM checklist.orchestrator_head h LEFT JOIN checklist.orchestrator_designations d
-               ON d.id=h.current_designation_id AND d.current
-             LEFT JOIN checklist.sessions s ON s.id=d.session_id
-             LEFT JOIN checklist.issuer_bindings i ON i.id=s.id AND i.generation=d.session_generation AND i.revoked_at IS NULL",
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
+        let data: Option<Value> = sqlx::query_scalar(include_str!("orchestrator_projection.sql"))
+            .fetch_optional(&mut *tx)
+            .await?;
         let data = data.unwrap_or_else(|| json!({"revision":0,"designation":null}));
         let etag = resource_etag(
             &json!([

@@ -11,8 +11,7 @@ use checklist_store_identity::Credentials;
 use checklist_store_project_service::triages;
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::authority::Subject;
-use checklist_store_runtime::identity::{AgentCommand, Mutation};
-use checklist_store_runtime::{authority, review};
+use checklist_store_runtime::{authority, identity, review};
 use checklist_store_triage::WorkAttribution;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -50,7 +49,8 @@ fn review_fixture_methods() -> impl Iterator<Item = &'static &'static str> + Clo
     checklist_api::review::WORKER_COMMANDS
         .iter()
         .chain(checklist_api::review::REVIEWER_COMMANDS)
-        .chain(&["work_claim", "session_inbox", "task_context"])
+        .chain(&["work_claim", "work_release", "session_inbox", "task_context"])
+        .chain(&["work_checkpoint"])
 }
 
 #[test]
@@ -451,10 +451,10 @@ impl Case {
             .service
             .submit_agent(
                 &self.agents[agent].access_token,
-                AgentCommand {
+                identity::AgentCommand {
                     project: PROJECT,
                     action,
-                    mutation: Mutation {
+                    mutation: identity::Mutation {
                         command_id: &admission.command_id.to_string(),
                         admission: Some(admission.proof()),
                         signature: None,

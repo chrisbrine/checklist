@@ -4,10 +4,12 @@
 mod batches;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
-#[path = "review/scenarios.rs"]
-mod scenarios;
 #[path = "review/runner_publication.rs"]
 mod runner_publication;
+#[path = "review/scenarios.rs"]
+mod scenarios;
+#[path = "review/wire_receipts.rs"]
+mod wire_receipts;
 
 const EXPECTED: &str = include_str!("../fixtures/3D/scenarios.json");
 
