@@ -49,13 +49,14 @@ pub fn retried(params: &Value) -> bool {
 }
 
 /// The server stores an attachment lease receipt, then signs its transfer in a
-/// second transaction. When only that step fails (for example under lock
-/// contention), it reports RECEIPT_UNAVAILABLE with a succeeded outcome, and a
-/// replay of the same command ID signs the same stored lease again.
+/// second transaction. When only that step fails for a transient reason, it
+/// reports RECEIPT_UNAVAILABLE with an unknown outcome and `replayable: true`,
+/// and a replay of the same command ID signs the same stored lease again.
 pub fn unavailable_projection(data: &Value, command: Uuid) -> bool {
-    data["command_outcome"] == "succeeded"
+    data["command_outcome"] == "unknown"
         && data["command_id"] == json!(command)
         && data["error"]["code"] == "RECEIPT_UNAVAILABLE"
+        && data["error"]["details"]["replayable"] == true
 }
 
 /// Replays a staged publication while its transfer is in flight, with backoff
@@ -140,8 +141,10 @@ pub fn write_reply(
     command: Uuid,
     recover: bool,
 ) -> Result<Value, Error> {
+    // Both refusals carry their command ID and say how to replay it.
     if let Ok(value) = &reply
-        && in_flight(&value["result"]["structuredContent"], command)
+        && (in_flight(&value["result"]["structuredContent"], command)
+            || unavailable_projection(&value["result"]["structuredContent"], command))
     {
         return reply;
     }

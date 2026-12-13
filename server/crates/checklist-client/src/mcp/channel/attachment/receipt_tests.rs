@@ -36,8 +36,9 @@ fn server_lease(origin: &str, (object, hold): (Uuid, Uuid), digest: Digest) -> V
 /// The server stored the lease receipt but could not sign its transfer.
 fn unavailable_projection(command: Uuid) -> Value {
     json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,"structuredContent":{
-        "command_id":command,"command_outcome":"succeeded",
-        "error":{"code":"RECEIPT_UNAVAILABLE","details":{},"http_status":503}}}})
+        "command_id":command,"command_outcome":"unknown",
+        "error":{"code":"RECEIPT_UNAVAILABLE","http_status":503,"details":{
+            "replayable":true,"receipt_stored":true,"cause":"OBJECT_WORK_BUSY"}}}}})
 }
 
 fn rpc_success(command: Uuid, data: Value) -> Value {
@@ -123,7 +124,7 @@ async fn exact_range_read_without_version_replays_an_unavailable_projection() {
 }
 
 #[tokio::test]
-async fn a_server_refusal_with_a_succeeded_outcome_reaches_the_caller_intact() {
+async fn a_replayable_signing_refusal_reaches_the_caller_intact() {
     let command = Uuid::new_v4();
     let (session, requests) = scripted_server_with(|_| {
         (0..3)

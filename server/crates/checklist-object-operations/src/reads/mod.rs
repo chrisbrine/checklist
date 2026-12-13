@@ -244,42 +244,43 @@ impl Objects {
     }
 
     /// Mint only the leased range and version. Calls after release, expiry
-    /// or loss of the retained attachment link keep the safe lease receipt.
+    /// or loss of the retained attachment link keep the safe lease receipt
+    /// and return the reason no transfer was signed.
     pub async fn read_handle(
         &self,
         db: &mut PgConnection,
         project: &str,
         issuer: &Issuer<'_>,
         lease: &Lease,
-    ) -> Result<Option<(SignedTransfer, String, Locator)>, Error> {
+    ) -> Result<Result<(SignedTransfer, String, Locator), &'static str>, Error> {
         let authority = issuer.lock(db, project).await?;
         match lock_ticket(db, project, Some(&lease.attachment.task_id)).await {
-            Err(Error::Missing) => return Ok(None),
+            Err(Error::Missing) => return Ok(Err("ticket_unavailable")),
             result => {
                 result?;
             }
         }
         let Some((object, active_link)) = exact(db, project, lease).await? else {
-            return Ok(None);
+            return Ok(Err("object_changed"));
         };
         if removing(db, object.id).await? {
-            return Ok(None);
+            return Ok(Err("object_removing"));
         }
         let Some((basis, hold_expiry)) = read_basis(db, project, lease, &authority).await? else {
-            return Ok(None);
+            return Ok(Err("read_hold_closed"));
         };
-        if basis.closed
-            || !basis.matches(&authority, issuer)
-            || !(active_link || basis.exact_version)
-        {
-            return Ok(None);
+        if basis.closed || !basis.matches(&authority, issuer) {
+            return Ok(Err("read_hold_closed"));
+        }
+        if !(active_link || basis.exact_version) {
+            return Ok(Err("attachment_link_changed"));
         }
         let range = basis
             .range
             .map(|(start, end)| ReadRange::new(start, end))
             .transpose()?;
         let Some(bytes) = leased_bytes(issuer.owner, range, &object, lease) else {
-            return Ok(None);
+            return Ok(Err(unleased_reason(lease)));
         };
         let locator = object.locator.clone();
         let signed = self
@@ -298,7 +299,9 @@ impl Objects {
                 },
             )
             .await?;
-        Ok(signed.map(|(transfer, expires)| (transfer, expires, locator)))
+        Ok(signed
+            .map(|(transfer, expires)| (transfer, expires, locator))
+            .ok_or("read_hold_expiring"))
     }
 
     /// Close admission now. Maintain cleanup protection while any admitted
@@ -355,6 +358,15 @@ async fn read_basis(
 
 fn whole_limit(owner: bool, stream_whole: bool, limit: u64) -> Option<u64> {
     (owner || stream_whole).then_some(limit)
+}
+
+/// Why a lease whose range no longer matches its object gets no transfer.
+fn unleased_reason(lease: &Lease) -> &'static str {
+    if lease.length == 0 {
+        "empty_range"
+    } else {
+        "range_changed"
+    }
 }
 
 fn leased_bytes(

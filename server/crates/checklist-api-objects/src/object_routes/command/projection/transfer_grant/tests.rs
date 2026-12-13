@@ -2,7 +2,7 @@ use super::*;
 use std::future::ready;
 
 #[tokio::test]
-async fn upload_grant_waits_for_retention_and_returns_the_first_acquisition() {
+async fn transfer_grant_waits_for_retention_and_returns_the_first_acquisition() {
     let mut waits = 0;
     let granted = wait_for_fence(|| {
         waits += 1;
@@ -14,7 +14,7 @@ async fn upload_grant_waits_for_retention_and_returns_the_first_acquisition() {
 }
 
 #[tokio::test]
-async fn upload_grant_bounds_contention_and_stops_on_other_failures() {
+async fn transfer_grant_bounds_contention_and_stops_on_other_failures() {
     let mut waits = 0;
     let busy = wait_for_fence(|| {
         waits += 1;

@@ -10,7 +10,7 @@ use checklist_store_core::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-mod upload_grant;
+mod transfer_grant;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,12 +92,30 @@ pub(super) async fn project_result(
         _ => return Err(Error::Conflict.into()),
     };
     let data = terminal_data(terminal, &receipt.command_id)?;
+    let hold = data.get("read_hold_id").cloned();
     let projected = project_transfer(routes, caller, issuer, project, intent, data).await;
-    let data = projected.map_err(|failure: Failure| {
-        Failure::new(failure.status, "RECEIPT_UNAVAILABLE")
-            .with_command(receipt.command_id.clone(), "succeeded")
-    })?;
+    let data = projected.map_err(|failure| unprojected(failure, receipt.command_id.clone(), hold))?;
     Ok(json!({ "data": data, "command_id": receipt.command_id, "command_outcome": "succeeded" }))
+}
+
+/// The receipt is stored, but its live projection (for example a fresh
+/// transfer signature) failed. The reply is never `succeeded`. A transient
+/// store, backend or fence failure is replayable: the same command ID returns
+/// the stored receipt and projects it again. Any other failure is a terminal
+/// refusal with its own code. A stored read hold is named so it can be released.
+fn unprojected(failure: Failure, command_id: String, hold: Option<Value>) -> Failure {
+    let replayable = failure.status == StatusCode::SERVICE_UNAVAILABLE;
+    let mut details = json!({"replayable": replayable, "receipt_stored": true, "cause": failure.code});
+    if let Some(hold) = hold {
+        details["read_hold_id"] = hold;
+    }
+    let mut refusal = if replayable {
+        Failure::new(failure.status, "RECEIPT_UNAVAILABLE").with_command(command_id, "unknown")
+    } else {
+        Failure::new(failure.status, failure.code).with_command(command_id, "rejected")
+    };
+    refusal.details = details;
+    refusal
 }
 
 fn terminal_data(terminal: Terminal, command_id: &str) -> Result<Value, Failure> {
@@ -144,7 +162,7 @@ async fn project_transfer(
         Intent::Reserve(_) => {
             let upload: Upload =
                 serde_json::from_value(data.clone()).map_err(|_| Error::Conflict)?;
-            let mut db = routes.begin_upload_grant(caller, issuer, project).await?;
+            let mut db = routes.begin_transfer_grant(caller, issuer, project).await?;
             let grant = routes
                 .objects
                 .upload_handle(&mut db, project, issuer, upload.upload_id)
@@ -177,7 +195,9 @@ async fn project_lease(
     data: Value,
 ) -> Result<Value, Failure> {
     let mut lease: Lease = serde_json::from_value(data).map_err(|_| Error::Conflict)?;
-    let mut db = routes.begin(caller, issuer, project).await?;
+    // The grant insert takes the shared reference fence in a trigger. Queue on
+    // it before the ticket and object locks, as an upload grant does.
+    let mut db = routes.begin_transfer_grant(caller, issuer, project).await?;
     routes
         .objects
         .label_legacy_lease(&mut db, project, representation, &mut lease)
@@ -188,14 +208,17 @@ async fn project_lease(
         .await?;
     db.commit().await.map_err(Error::from)?;
     let transfer = match grant {
-        Some((signed, expires, locator)) => {
+        Ok((signed, expires, locator)) => {
             attach_chunk_sha256(routes, &locator, &mut lease).await?;
-            Some((signed, expires))
+            Ok((signed, expires))
         }
-        None => None,
+        Err(reason) => Err(reason),
     };
     let mut out = lease_data(lease)?;
-    append_transfer(&mut out, transfer);
+    match transfer {
+        Ok(signed) => append_transfer(&mut out, Some(signed)),
+        Err(reason) => out["transfer_unavailable"] = json!({ "reason": reason }),
+    }
     Ok(out)
 }
 

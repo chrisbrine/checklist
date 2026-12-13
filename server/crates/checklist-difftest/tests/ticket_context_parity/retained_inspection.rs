@@ -6,9 +6,8 @@ use super::{
 use crate::identity_fixture::{Key, machine_approval, native_binding};
 use checklist_domain::identity::{Audience, Digest, Permission};
 use checklist_object_operations::{
-    backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
     reads::{Read, Representation},
-    versions::{Issuer, Objects},
+    versions::Issuer,
 };
 use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_identity::Credentials;
@@ -129,28 +128,7 @@ async fn add_competing_version(fixture: &Fixture) {
 }
 
 async fn assert_lease(fixture: &Fixture, prior: &Value) {
-    let buckets = BucketNames::new("managed", "exports").unwrap();
-    let maintenance = Maintenance::new(
-        MaintenanceEndpoint {
-            url: "http://127.0.0.1:1",
-            region: "fixture",
-            key: "fixture",
-            secret: "fixture",
-            ca: None,
-        },
-        buckets.clone(),
-        fixture.pool.clone(),
-    )
-    .unwrap();
-    let signer = Signer::new(
-        "https://edge.example",
-        "fixture",
-        "fixture",
-        "fixture",
-        buckets.clone(),
-    )
-    .unwrap();
-    let objects = Objects::new(buckets, maintenance, Some(signer));
+    let objects = crate::offline_objects::offline_objects(&fixture.pool);
     let issuer = Issuer {
         id: super::OWNER_ID,
         owner: true,

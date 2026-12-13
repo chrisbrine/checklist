@@ -29,6 +29,14 @@ pub(super) struct Lease {
     pub(super) chunk_sha256: Option<Digest>,
 }
 
+/// The service says why it signed no transfer for a stored lease.
+fn unsigned_reason(data: &Value) -> Result<()> {
+    match data["transfer_unavailable"]["reason"].as_str() {
+        Some(reason) => Err(Refusal::malformed("transfer", "transfer", reason)),
+        None => Ok(()),
+    }
+}
+
 impl Lease {
     pub(super) fn parse(data: &Value, call: &Download) -> Result<Self> {
         let lease: Self = serde_json::from_value(data.clone())
@@ -148,6 +156,7 @@ impl Lease {
         if self.length == 0 {
             return Ok(0);
         }
+        unsigned_reason(data)?;
         broker.verify().await.map_err(binding_error)?;
         let mut reply = self.get(broker, &data["transfer"]).await?;
         let mut offset = self.offset;
