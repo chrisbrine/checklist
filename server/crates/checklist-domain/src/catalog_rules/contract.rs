@@ -70,6 +70,7 @@ fn input_rule(name: &str) -> Option<&'static str> {
         "human_request_create" => {
             "Give at least one question or file request. Omit title to use Needs your input."
         }
+        "policy_apply" => "Give policy, or proposal_id with digest.",
         "storage_missing_settle" => {
             "authority_record_id is accepted only for family source_capture."
         }
@@ -165,14 +166,24 @@ const REQUIRED_FIELDS: &[(&[&str], &[&str])] = &[
     (&["message_send"], &["body"]),
     (&["policy_propose", "policy_preview"], &["policy"]),
     (
+        &["policy_acknowledge"],
+        &["attempt_id", "claim_token", "reason"],
+    ),
+    (
+        &[
+            "policy_apply",
+            "project_archive",
+            "project_edit",
+            "project_settings_save",
+        ],
+        &["expected_revision"],
+    ),
+    (
         &["project_icon_clear", "project_icon_import"],
         &["expected_revision"],
     ),
     (&["relation_import"], &["expected_revision"]),
-    (
-        &["release_set_complete"],
-        &["release_set", "expected_task_revisions"],
-    ),
+    (&["release_set_complete"], &["release_set"]),
     (
         &["review_record", "review_draft_save"],
         &[
@@ -193,6 +204,7 @@ const REQUIRED_FIELDS: &[(&[&str], &[&str])] = &[
         &["tag_id", "expected_revision"],
     ),
     (&["task_archive"], &["task_id", "expected_revision"]),
+    (&["task_edit"], &["task_id", "expected_revision", "patch"]),
     (
         &["task_complete"],
         &["task_id", "expected_revision", "current_manifest_id"],

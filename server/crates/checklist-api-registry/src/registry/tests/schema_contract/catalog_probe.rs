@@ -1,5 +1,5 @@
-use super::exceptions::{ignored, known_refusal};
-use super::samples::{add_optional, alternatives, example, legacy_fixture, variant_sample};
+use super::exceptions::known_refusal;
+use super::samples::{add_optional, alternatives, example, variant_sample};
 use super::*;
 
 pub(super) async fn probe(mcp: &Mcp<'_>) {
@@ -25,14 +25,8 @@ pub(super) async fn check_tool(
     add_sample_fields(name, schema, &mut minimum, alternatives(name));
     let base = call(mcp, name, tool, minimum.clone()).await;
     check_required(mcp, name, tool, (&minimum, &base), refusals).await;
-    let mut guard = validation_guard(mcp, name, tool, &minimum).await;
+    let guard = validation_guard(mcp, name, tool, &minimum).await;
     record_result(name, "<minimum>", &base, guard.is_some(), refusals);
-    if known_refusal(name, "<minimum>").is_some() && !legacy_fixture(name).is_empty() {
-        add_sample_fields(name, schema, &mut minimum, legacy_fixture(name));
-        let reply = call(mcp, name, tool, minimum.clone()).await;
-        guard = validation_guard(mcp, name, tool, &minimum).await;
-        record_result(name, "<legacy-fixture>", &reply, guard.is_some(), refusals);
-    }
     for (field, property) in schema["properties"].as_object().unwrap() {
         if minimum.get(field).is_some()
             || (field == "command_id" && tool["annotations"]["readOnlyHint"] == false)
@@ -208,14 +202,10 @@ fn record_result(
     }
 }
 
-/// A recorded refusal whose call the handler now accepts; an accepted input
-/// that is published but ignored is reported instead.
+/// A recorded refusal whose call the handler now accepts.
 fn stale_exception(name: &str, field: &str, reply: &Value) -> Option<String> {
     if !reply["error"].is_null() || !completed(name, reply) {
         return None;
-    }
-    if let Some(reason) = ignored(name, field) {
-        eprintln!("{name}.{field}: accepted but not implemented yet ({reason})");
     }
     let reason = known_refusal(name, field)?;
     Some(format!(
@@ -228,7 +218,7 @@ fn shows_validation(name: &str, field: &str, reply: &Value, validated: bool) -> 
     match reply["error"]["code"].as_str() {
         None => completed(name, reply),
         Some("INVALID_INPUT" | "REVISION_REQUIRED") => known_refusal(name, field).is_some(),
-        Some("CURSOR_RESET") => matches!(field, "cursor" | "after" | "direction_cursor"),
+        Some("CURSOR_RESET") => matches!(field, "cursor" | "after" | "direction_cursor" | "history_cursor"),
         Some("NOT_FOUND") if !minimum => reply["error"]["details"]["field"] == field || validated,
         Some("FORBIDDEN") => validated && forbidden_expected(name, field),
         Some(_) => validated && needs_control(reply),
@@ -259,11 +249,13 @@ fn needs_control(reply: &Value) -> bool {
                 | "FORBIDDEN"
                 | "IMPORT_SOURCE_UNAVAILABLE"
                 | "INVALID_CONTENT"
+                | "INVALID_TRANSITION"
                 | "KEY_CONFLICT"
                 | "MANAGED_FILE_NOT_SETTLEABLE"
                 | "MANAGED_ORIGINAL_NOT_SETTLEABLE"
                 | "NOT_FOUND"
                 | "ORCHESTRATOR_DESIGNATION_ANSWER_REFUSED"
+                | "POLICY_CHANGED"
                 | "RECIPIENT_CHANGED"
                 | "RECOVERY_REQUIRED"
                 | "REVIEW_TARGET_MISMATCH"

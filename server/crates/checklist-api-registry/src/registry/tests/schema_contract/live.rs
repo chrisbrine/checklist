@@ -14,6 +14,7 @@ enum Recipe {
     Claim,
     ClaimedTicket,
     HumanRequest,
+    Project,
     Status,
     Tag,
     Ticket,
@@ -22,14 +23,17 @@ enum Recipe {
 fn recipe(name: &str) -> Option<Recipe> {
     Some(match name {
         "work_checkpoint" | "work_scope_adjust" | "work_release" | "work_delegate"
-        | "work_handoff_offer" | "work_submit" => Recipe::Claim,
+        | "work_handoff_offer" | "work_submit" | "policy_acknowledge" => Recipe::Claim,
         "work_recover" | "work_takeover" => Recipe::ClaimedTicket,
         "human_request_cancel" | "human_request_revise" | "human_request_snooze" => {
             Recipe::HumanRequest
         }
+        "policy_apply" | "project_archive" | "project_edit" | "project_settings_save" => {
+            Recipe::Project
+        }
         "status_edit" | "status_retire" => Recipe::Status,
         "tag_edit" | "tag_retire" => Recipe::Tag,
-        "task_complete" => Recipe::Ticket,
+        "task_complete" | "task_edit" => Recipe::Ticket,
         _ => return None,
     })
 }
@@ -37,6 +41,7 @@ fn recipe(name: &str) -> Option<Recipe> {
 /// Replace the placeholder selectors still present in `args` with a new live
 /// record. An omitted selector stays omitted.
 pub(super) async fn refresh(mcp: &Mcp<'_>, name: &str, args: &mut Value) {
+    super::live_policy::refresh(mcp, args).await;
     let Some(recipe) = recipe(name) else {
         return;
     };
@@ -62,6 +67,7 @@ fn fields(recipe: Recipe) -> &'static [&'static str] {
         Recipe::Claim => &["attempt_id", "claim_token"],
         Recipe::ClaimedTicket | Recipe::Ticket => &["task_id"],
         Recipe::HumanRequest => &["request_id"],
+        Recipe::Project => &["expected_revision"],
         Recipe::Status => &["status_id"],
         Recipe::Tag => &["tag_id"],
     }
@@ -83,6 +89,7 @@ async fn create(mcp: &Mcp<'_>, recipe: Recipe) -> Value {
             let created = done(mcp.write("human_request_create", args).await);
             json!({"request_id":created["id"]})
         }
+        Recipe::Project => json!({"expected_revision":project_revision(mcp).await}),
         Recipe::Status => {
             let args = json!({"name":label,"category":"queued"});
             let created = done(mcp.write("status_create", args).await);
@@ -107,8 +114,10 @@ async fn fresh_ticket(mcp: &Mcp<'_>) -> String {
     let number = 5000 + NEXT.fetch_add(1, Ordering::Relaxed);
     let id = format!("schema-live-{number}");
     sqlx::query(
-        "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,kind,readiness)
-         VALUES($1,$2,$3,1,$4,'schema-ready','Live fixture ticket','work','ready')",
+        "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,brief,kind,
+            priority,readiness)
+         VALUES($1,$2,$3,1,$4,'schema-ready','Live fixture ticket','Live fixture brief','work',
+            'normal','ready')",
     )
     .bind(PROJECT)
     .bind(&id)
@@ -118,6 +127,14 @@ async fn fresh_ticket(mcp: &Mcp<'_>) -> String {
     .await
     .unwrap();
     id
+}
+
+async fn project_revision(mcp: &Mcp<'_>) -> i64 {
+    sqlx::query_scalar("SELECT revision FROM checklist.projects WHERE id=$1")
+        .bind(PROJECT)
+        .fetch_one(&mcp.fixture.pool)
+        .await
+        .unwrap()
 }
 
 async fn ticket_revision(mcp: &Mcp<'_>, task: &str) -> i64 {
