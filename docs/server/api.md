@@ -1624,7 +1624,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `task_bulk_edit` | `POST /v1/commands/task_bulk_edit`. Large responses keep every applied row and revision. When snapshots exceed the transport budget, the journal keeps them for Undo. | Catalog, App |
 | `task_bulk_undo` | `POST /v1/commands/task_bulk_undo` with the same bulk receipt projection. | Catalog, App |
 | `task_complete` | `POST /v1/commands/task_complete` | Catalog, App |
-| `task_context` | `GET /v1/projects/{project_id}/tickets/{task_id}/context`. The app supplies the selected project and can request the owner-only full record page. The named GET `/v1/queries/task_context` takes `project_id` and `task_id`. | Catalog, App |
+| `task_context` | `GET /v1/projects/{project_id}/tickets/{task_id}/context`. The owner app uses `detail_level=full` for its `collections` page and may request an exact `inspection_manifest_id`. Authorized workers receive summary context or a `records` page with `detail_level=full` or `history_cursor`. The named GET `/v1/queries/task_context` takes `project_id` and `task_id`; `context_revision_id` selects a retained context snapshot in that project. | Catalog, App |
 | `task_create` | `POST /v1/commands/task_create` | Catalog, App |
 | `task_edit` | `POST /v1/commands/task_edit` | Catalog, App |
 | `task_get` | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Catalog, App |

@@ -4,6 +4,8 @@
 pub mod identity_fixture;
 #[path = "ticket_context_parity/retained_inspection.rs"]
 mod retained_inspection;
+#[path = "ticket_context_parity/worker.rs"]
+mod worker;
 
 use axum::{Json, http::Extensions, response::IntoResponse};
 use checklist_api_registry::registry::{Access, Config, Registry, deployment_routes};
