@@ -424,20 +424,12 @@ async fn channel_frame(shim: &mut BufReader<UnixStream>) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
-fn assert_refresh(headers: &HeaderMap, credentials: &Value) {
-    let expected = format!(
-        "Bearer {}",
-        credentials["data"]["refresh_token"].as_str().unwrap()
-    );
-    assert!(
-        headers
-            .get("authorization")
-            .is_some_and(|header| header == expected.as_str())
-    );
-}
+use machine_refresh::assert_refresh;
 
 #[path = "identity_send.rs"]
 mod identity_send;
+#[path = "machine_refresh.rs"]
+mod machine_refresh;
 
 #[path = "staged_send.rs"]
 mod staged_send;

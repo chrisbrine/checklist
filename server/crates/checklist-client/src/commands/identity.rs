@@ -3,6 +3,7 @@ mod delivery_hints;
 #[cfg(test)]
 mod machine_host;
 mod project_setup;
+mod rotation;
 
 pub use conversation_proof::{PendingConversationProof, validate_conversation_proof_reply};
 
@@ -220,19 +221,6 @@ impl Machine {
         let session = self.server.session(self.origin(), &credentials.access_token)?;
         let tokens = (credentials.issuer_id, credentials.issuer_generation, credentials.refresh_token);
         Ok(Enrollment::new(session, credentials.expires_in, tokens, binding.clone()))
-    }
-
-    /// Single-flight rotation. A failed finish disables reuse of the old refresh token.
-    pub async fn refresh(&mut self) -> Result<(), Error> {
-        let c = self.credential()?;
-        let (finish, body) = self
-            .refresh_request("machine", &c.issuer_id, &c.issuer_generation, &c.refresh_token, None)
-            .await?;
-        let previous = self.credentials.take().expect("active credential");
-        let next: Credentials = read_success(with_json(self.report_host(finish), &body)?).await?;
-        next.validate(Audience::Machine, Some((&previous.issuer_id, &previous.issuer_generation)))?;
-        self.credentials = Some(next);
-        Ok(())
     }
 
     pub(crate) async fn refresh_session(

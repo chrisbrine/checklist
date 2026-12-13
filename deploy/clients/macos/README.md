@@ -132,3 +132,43 @@ After a lost refresh reply, the host asks for verification again with
 `machine_credentials` in that response. Use the same credential object as the
 initial resume request. The host uses them for fresh enrollment and leaves
 machine credential rotation with the supervisor.
+
+## Recover a stopped Mac supervisor
+
+First check the protected log and the original installation and server receipts.
+An unreadable record, a different origin or a pending initial exchange without
+saved credentials needs reconciliation of the original approval. Never repeat
+an uncertain finish. A saved enrollment takes precedence over the original
+pending receipt. A refresh challenge failure preserves that enrollment. Once
+a refresh finish could have reached the server, an explicit empty credential
+record prevents reuse, even across a restart.
+
+For a confirmed empty refresh record, match the **used** initial approval,
+machine issuer, computer ID, project and original configuration digest against
+the owner records. With owner authorization, preview the exact inactive
+installation and then add `--archive` to the same command.
+
+```sh
+sudo /usr/bin/python3 -IB deploy/clients/macos/retire-fenced-host.py \
+  --computer "$computer_id" --project "$project_id" \
+  --config-sha256 "$original_config_sha256" --used-approval "$used_approval_id"
+```
+
+The tool requires the exclusive lease and a stopped supervisor. It unloads
+the inactive job and moves the entire installation to a new root-only
+`/Library/ChecklistRecovery-<approval-id>/ChecklistMachine` directory. Preserve
+that directory. Never copy a credential or key into the replacement.
+
+Run the normal installer with the same signed computer identity, origin,
+installation, project, account and approved providers. Give the new grants
+fresh IDs and root references. A moved or recreated workspace needs a new
+fingerprint and explicit approval. In server mode an approved, dedicated
+empty directory can represent the project on this Mac. Keep the source on
+the server. Check the emitted provisioning hash, new attestor, computer ID and
+exact grants before signing one fresh approval for a new issuer. Confirm
+pairing, restart and check the new enrollment before revoking only the old
+machine issuer through the owner app. Reconcile an uncertain response before
+taking another step. To abandon an attempt, preserve any new installation
+separately under root protection and reconcile or revoke its specific issuer.
+Restoring the original directory while unloaded restores the fenced state for
+diagnosis only. It cannot make a spent approval or refresh usable again.

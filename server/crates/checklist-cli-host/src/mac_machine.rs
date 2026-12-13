@@ -14,7 +14,7 @@ use std::{
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    sync::Mutex as PeerMutex,
+    sync::{Arc, Mutex as PeerMutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
@@ -23,6 +23,7 @@ use uuid::Uuid;
 mod codex_exec;
 mod host;
 mod pairing;
+mod rotation;
 pub use codex_exec::CodexExec;
 use host::HostIdentity;
 
@@ -178,6 +179,7 @@ impl Grant {
 struct Saved {
     origin: String,
     expires_at: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     credentials: Option<Value>,
 }
 
@@ -196,11 +198,11 @@ impl Saved {
 }
 
 pub struct MacStore {
-    _lease: File,
+    lease: File,
     config: Config,
     host: HostIdentity,
     key: Vec<u8>,
-    rotation: Mutex<()>,
+    rotation: Arc<Mutex<()>>,
     peers: PeerMutex<BTreeSet<Uuid>>,
 }
 
@@ -210,11 +212,11 @@ impl MacStore {
         let config: Config = read_json("config.json")?;
         config.check_origin(origin)?;
         Ok(Self {
-            _lease: lease,
+            lease,
             config,
             host: HostIdentity::load()?,
             key: key(initialize)?,
-            rotation: Mutex::new(()),
+            rotation: Arc::default(),
             peers: PeerMutex::default(),
         })
     }
@@ -295,31 +297,6 @@ impl MacStore {
 
     pub fn wake_project(&self) -> io::Result<Option<String>> {
         Ok(self.current_config()?.project_id)
-    }
-
-    pub async fn credentials(&self) -> io::Result<Value> {
-        let _rotation = self.rotation.lock().await;
-        let mut saved: Saved = read_json("credentials.json")?;
-        let credentials = saved.credentials.take().ok_or_else(|| {
-            io::Error::other("Mac machine rotation requires fresh owner approval")
-        })?;
-        let now = now()?;
-        let mut machine = Machine::resume(
-            self.server()?,
-            &saved.origin,
-            self.config.installation,
-            self.attestor()?,
-            credentials,
-        )
-        .map_err(io::Error::other)?;
-        if saved.expires_at <= now + 60 || saved.expires_at > now + 600 {
-            self.host.configure(&mut machine).await?;
-            // A canceled or uncertain refresh cannot revive the old chain on disk.
-            persist(&saved)?;
-            machine.refresh().await.map_err(io::Error::other)?;
-            persist(&Saved::new(self.origin(), &machine)?)?;
-        }
-        machine.machine_enrollment().map_err(io::Error::other)
     }
 
     pub async fn provision(&self, credentials: Value, action: Value) -> Value {

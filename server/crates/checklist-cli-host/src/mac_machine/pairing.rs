@@ -220,22 +220,8 @@ fn save_attempt(attempt: &Attempt) -> io::Result<()> {
     write_private(PENDING, &serde_json::to_vec(attempt)?)
 }
 
-fn pairing_status(
-    credentials: io::Result<Saved>,
-    pending: io::Result<Attempt>,
-    origin: &str,
-) -> io::Result<bool> {
-    match credentials {
-        Ok(saved) if saved.origin == origin && saved.credentials.is_some() => return Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(reconcile()),
-    }
-    match pending {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Ok(Attempt::Refused { .. }) => Ok(false),
-        _ => Err(reconcile()),
-    }
-}
+mod status;
+use status::pairing_status;
 
 fn reconcile() -> io::Error {
     io::Error::other("Mac pairing requires reconciliation of the original approval")
@@ -340,86 +326,4 @@ fn inherited_admin() -> io::Result<UnixStream> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mac_pairing_logs_only_the_failure_kind() {
-        assert_eq!(
-            failure(&ClientError::Invalid("Mac pairing fence failed")),
-            "invalid: Mac pairing fence failed"
-        );
-        assert_eq!(
-            failure(&ClientError::Network),
-            "network (connect or TLS trust)"
-        );
-        assert_eq!(
-            failure(&ClientError::Protocol("invalid challenge")),
-            "decode or protocol: invalid challenge"
-        );
-        assert_eq!(
-            failure(&ClientError::Unknown(Uuid::new_v4())),
-            "outcome unknown"
-        );
-    }
-
-    #[tokio::test]
-    async fn server_check_separates_tls_from_connect() {
-        assert_eq!(
-            authority("https://checklist.example:8443").as_deref(),
-            Some("checklist.example:8443")
-        );
-        assert_eq!(
-            authority("https://checklist.example").as_deref(),
-            Some("checklist.example:443")
-        );
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let open = listener.local_addr().unwrap().to_string();
-        assert!(transport_kind(Some(open)).await.starts_with("TLS trust"));
-        drop(listener);
-        // Port 0 never accepts a connection; a closed ephemeral port can be reused by a parallel test.
-        assert_eq!(transport_kind(Some("127.0.0.1:0".into())).await, "connect");
-        assert_eq!(transport_kind(None).await, "connect");
-    }
-
-    #[test]
-    fn mac_pairing_rejects_unknown_fields_nil_ids_and_invalid_codes() {
-        let input = json!({"approval_id":Uuid::new_v4(),"code":"a".repeat(43)});
-        assert!(Approval::parse(&serde_json::to_vec(&input).unwrap()).is_ok());
-        for (key, value) in [
-            ("approval_id", json!(Uuid::nil())),
-            ("code", json!("a".repeat(42))),
-            ("extra", json!(true)),
-        ] {
-            let mut invalid = input.clone();
-            invalid[key] = value;
-            assert!(Approval::parse(&serde_json::to_vec(&invalid).unwrap()).is_err());
-        }
-    }
-
-    #[test]
-    fn mac_pairing_fences_an_uncertain_exchange_and_recovers_a_persisted_pair() {
-        let missing = || io::Error::from(io::ErrorKind::NotFound);
-        let origin = "https://checklist.example";
-        assert!(!pairing_status(Err(missing()), Err(missing()), origin).unwrap());
-        let (approval_id, command_id) = (Uuid::new_v4(), Uuid::new_v4());
-        let pending = || {
-            Ok(Attempt::Pending {
-                approval_id,
-                command_id,
-            })
-        };
-        let refused = Ok(Attempt::Refused {
-            approval_id,
-            command_id,
-        });
-        assert!(!pairing_status(Err(missing()), refused, origin).unwrap());
-        assert!(pairing_status(Err(missing()), pending(), origin).is_err());
-        let saved = Saved {
-            origin: origin.into(),
-            expires_at: 0,
-            credentials: Some(json!({})),
-        };
-        assert!(pairing_status(Ok(saved), pending(), origin).unwrap());
-    }
-}
+mod tests;
