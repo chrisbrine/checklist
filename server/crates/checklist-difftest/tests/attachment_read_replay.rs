@@ -210,11 +210,18 @@ async fn read_signing_failure_after_the_lease_commit_is_replayable_not_succeeded
     assert_eq!(refused.code, "RECEIPT_UNAVAILABLE");
     assert_eq!(refused.command, Some((command.clone(), "unknown")));
     let hold = harness.hold().await;
-    assert_eq!(
-        refused.details,
-        json!({"replayable":true,"receipt_stored":true,"cause":"OBJECT_STORE_UNAVAILABLE",
-            "read_hold_id":hold})
+    assert_eq!(refused.details["replayable"], true);
+    assert_eq!(refused.details["receipt_stored"], true);
+    assert_eq!(refused.details["cause"], "OBJECT_STORE_UNAVAILABLE");
+    assert_eq!(refused.details["read_hold_id"], hold);
+    assert_eq!(refused.details["reason"], "receipt_read_failed");
+    assert_eq!(refused.details["retryable"], true);
+    let step = refused.details["next_step"].as_str().unwrap();
+    assert!(
+        step.contains("attachment_list") && !step.contains("batch_get"),
+        "{step}"
     );
+    assert_eq!(refused.details.as_object().unwrap().len(), 7);
     assert_eq!((harness.leases().await, harness.grants().await), (1, 0));
 
     let replayed = harness.read(&signed).await.unwrap();
