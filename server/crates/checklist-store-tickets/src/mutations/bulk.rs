@@ -1,10 +1,12 @@
 mod operation;
 mod phases;
+mod triage;
+mod validation;
 use super::{
-    Effects, archive, assignment_kind, command_task, edit, retirement_safe, transition,
-    validate_tags,
+    Effects, TriageMembershipChange, archive, assignment_kind, bump_revision, command_task, edit,
+    retirement_safe, transition,
 };
-use checklist_domain::{identity::Digest, tickets::action_category};
+use checklist_domain::identity::Digest;
 use checklist_store_admission::{proof::CommandId, read_receipt_payload};
 use checklist_store_core::Error;
 use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, revision, string};
@@ -47,25 +49,16 @@ pub(super) async fn apply(
     };
     let kind = change["kind"].as_str().ok_or(Error::InvalidInput)?;
     if !undo {
-        validate_change(db, p, kind, change).await?;
+        validation::validate(db, p, kind, change).await?;
     }
 
-    let mut rows = phases::preview(db, p, tasks, &mutation, kind, effects).await?;
-    let count = rows.iter().filter(|row| row["eligible"] == true).count();
-    if !preview {
-        if count != rows.len() {
-            return Err(Fault::Rule(
-                "BULK_CONFLICT",
-                json!({"rows":rows,"affected_count":count}),
-            ));
-        }
-        phases::commit(db, p, tasks, &mut rows, &mutation, effects).await?;
-    }
-    Ok(
-        json!({"kind":method,"project_id":p,"command_id":actor.command_id,"preview":preview,"rows":rows,
+    let event_start = effects.events.len();
+    let (rows, count) = phases::run(db, p, tasks, &mutation, (kind, preview), effects).await?;
+    let mut receipt = json!({"kind":method,"project_id":p,"command_id":actor.command_id,"preview":preview,"rows":rows,
         "affected_count":count,"changes":args.get("changes").cloned().unwrap_or(json!({})),
-        "files_notice":"Unarchiving does not restore cleaned files."}),
-    )
+        "files_notice":"Unarchiving does not restore cleaned files."});
+    triage::record_auto_archives(&mut receipt, &effects.events[event_start..]);
+    Ok(receipt)
 }
 
 async fn original(
@@ -95,69 +88,27 @@ async fn original(
     Ok(data)
 }
 
-async fn validate_change(
-    db: &mut PgConnection,
-    p: &str,
-    kind: &str,
-    change: &Value,
-) -> Result<(), Fault> {
-    let keys: &[&str] = match kind {
-        "status" => &["action", "reason"],
-        "archive" => &["action"],
-        "tags" => &["add", "remove"],
-        "assignee" => &["planned_assignee", "assignment_reason"],
-        "epic" => &["epic_id"],
-        _ => return Err(Fault::code("INVALID_INPUT")),
-    };
-    if change.as_object().is_none_or(|fields| {
-        fields
-            .keys()
-            .any(|key| key != "kind" && !keys.contains(&key.as_str()))
-    }) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    match kind {
-        "status" => {
-            let action = string(&change["action"], 40, false)?;
-            if action_category(action).is_none() {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-            let mandatory = matches!(action, "reopen" | "cancel");
-            if mandatory || change.get("reason").is_some() {
-                string(&change["reason"], 4000, !mandatory)?;
-            }
-        }
-        "archive" => {
-            if !change["action"].as_str().is_some_and(|action| {
-                matches!(action, "archive" | "unarchive" | "trash" | "restore")
-            }) {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-        }
-        "tags" => {
-            let add = validate_tags(db, p, change.get("add")).await?;
-            let remove = validate_tags(db, p, change.get("remove")).await?;
-            if (add.is_empty() && remove.is_empty()) || add.iter().any(|id| remove.contains(id)) {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-        }
-        "assignee" => {
-            if change.get("planned_assignee").is_none() {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-        }
-        "epic" => {
-            id(&change["epic_id"]).map_err(|_| Fault::code("EPIC_REQUIRED"))?;
-        }
-        _ => unreachable!(),
-    }
-    Ok(())
-}
-
 struct Mutation<'a> {
     change: &'a Value,
     original: Option<&'a Value>,
     args: &'a Value,
+}
+
+async fn undo_row<'a>(
+    db: &mut PgConnection,
+    p: &str,
+    task_id: &str,
+    task: &Value,
+    original: &'a Value,
+) -> Result<&'a Value, Fault> {
+    let row = original["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["task_id"] == task_id))
+        .ok_or_else(|| Fault::code("UNDO_UNAVAILABLE"))?;
+    if row["progress"] != progress(db, p, task_id, task).await? {
+        return Err(Fault::code("UNDO_UNAVAILABLE"));
+    }
+    Ok(row)
 }
 
 fn undo_field(kind: &str, change: &Value) -> Result<&'static str, Fault> {
@@ -188,6 +139,15 @@ fn row_failure_reason(code: &str, kind: &str, undo: bool) -> &'static str {
         }
         ("CLAIM_CONFLICT", _, true) => "This ticket has active work or review. Undo cannot apply.",
         ("CLAIM_CONFLICT", _, false) => "This ticket has active work or review. Release it first.",
+        ("TRIAGE_ORCHESTRATED", "triage", _) => {
+            "Only the Triage orchestrator or the owner can add members here."
+        }
+        ("TRIAGE_MEMBERSHIP_CONFLICT", "triage", _) => {
+            "Only an orchestrator of one of the two Triages or the owner can move this ticket."
+        }
+        ("INVALID_TRANSITION", "triage", _) => {
+            "An archived Triage or a closed or trashed ticket cannot accept this membership."
+        }
         _ => "The ticket could not be changed.",
     }
 }

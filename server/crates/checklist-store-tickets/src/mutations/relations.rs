@@ -1,5 +1,5 @@
 mod importing;
-use super::{Effects, command_task, get, raw, retirement_safe};
+use super::{Effects, bump_revision, command_task, get, raw, retirement_safe};
 use crate::sql_edge;
 use checklist_domain::tickets::relation_kind;
 use checklist_store_core::Error;
@@ -160,7 +160,7 @@ pub(super) async fn link(
         }
         _ => return Err(Fault::code("INVALID_INPUT")),
     };
-    let rev = bump(db, p, source).await?;
+    let rev = bump_revision(db, p, source).await?;
     data["relation_id"] = edge["id"].clone();
     effects.events.push(
         effects
@@ -191,17 +191,6 @@ async fn remove_link(db: &mut PgConnection, p: &str, source: &str, args: &Value)
         .fetch_optional(&mut *db).await?.ok_or(Error::NotFound)?;
     edge["revision"] = json!(edge["revision"].as_i64().ok_or(Error::Conflict)? - 1);
     Ok(edge)
-}
-
-async fn bump(db: &mut PgConnection, p: &str, task: &str) -> Result<i64, Error> {
-    Ok(sqlx::query_scalar(
-        "UPDATE checklist.tickets SET revision=revision+1,updated_at=statement_timestamp()
-        WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
-    )
-    .bind(p)
-    .bind(task)
-    .fetch_one(db)
-    .await?)
 }
 
 pub(super) async fn import(
