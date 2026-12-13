@@ -13,28 +13,38 @@ fn create_worktree(fixture: &Fixture) -> (std::path::PathBuf, std::path::PathBuf
     (worktree, backlink)
 }
 
+const LINKED: &str = "/workspaces/linked";
+const LINK_TARGET: &str = "/workspaces/a/.git/worktrees/linked";
+
+/// An unlinked top-level folder, as a dynamic bind sees it.
+fn linked_cwd(fixture: &Fixture) -> Cwd {
+    let root = &fixture.dir;
+    fs::create_dir_all(root.join(&LINKED[1..])).unwrap();
+    fs::create_dir_all(root.join(&LINK_TARGET[1..])).unwrap();
+    Cwd {
+        root: root.clone(),
+        dir: Directory {
+            path: LINKED.into(),
+            identity: dir_identity(root, LINKED).unwrap(),
+        },
+    }
+}
+
+/// What `git worktree repair` writes: the folder's pointer and its backlink.
+fn link_to_approved(fixture: &Fixture) -> std::path::PathBuf {
+    let root = &fixture.dir;
+    let pointer = format!("gitdir: {LINK_TARGET}\n");
+    fs::write(root.join(&LINKED[1..]).join(".git"), pointer).unwrap();
+    let backlink = root.join(&LINK_TARGET[1..]).join("gitdir");
+    fs::write(&backlink, format!("{LINKED}/.git\n")).unwrap();
+    backlink
+}
+
 #[test]
 fn approved_linked_folder_refuses_dynamic_binding_for_both_providers() {
     let fixture = Fixture::new();
-    let root = &fixture.dir;
-    let linked = "/workspaces/linked";
-    let target = "/workspaces/a/.git/worktrees/linked";
-    fs::create_dir_all(root.join("workspaces/linked")).unwrap();
-    fs::create_dir_all(root.join(&target[1..])).unwrap();
-    fs::write(
-        root.join("workspaces/linked/.git"),
-        format!("gitdir: {target}\n"),
-    )
-    .unwrap();
-    let backlink = root.join(&target[1..]).join("gitdir");
-    fs::write(&backlink, format!("{linked}/.git\n")).unwrap();
-    let cwd = Cwd {
-        root: root.clone(),
-        dir: Directory {
-            path: linked.into(),
-            identity: dir_identity(root, linked).unwrap(),
-        },
-    };
+    let cwd = linked_cwd(&fixture);
+    let backlink = link_to_approved(&fixture);
     let configured: [(String, String); 2] = [
         ("codex".into(), "/workspaces/a".into()),
         ("claude".into(), "/workspaces/b".into()),
@@ -356,5 +366,20 @@ fn root_linked_checkout_excludes_sibling_workspaces_but_keeps_approved_root() {
     assert_eq!(
         excluded_workspaces(&workspace, &fixture.issuer),
         vec![sibling.clone()]
+    );
+}
+
+#[test]
+fn repaired_worktree_link_makes_a_bound_folder_unbindable_for_the_per_request_check() {
+    // Each request of a dynamically bound channel ends in `bindable_folder`
+    // (serving.rs `recheck`, CL-586).
+    let fixture = Fixture::new();
+    let cwd = linked_cwd(&fixture);
+    let configured = [("codex".to_owned(), "/workspaces/a".to_owned())];
+    assert!(cwd.bindable_folder(&fixture.live.id, &configured).is_ok());
+    link_to_approved(&fixture);
+    assert_eq!(
+        cwd.bindable_folder(&fixture.live.id, &configured).err(),
+        Some(Refusal::WorkspaceAlreadyApproved)
     );
 }

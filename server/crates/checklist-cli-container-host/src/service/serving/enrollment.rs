@@ -67,11 +67,11 @@ impl Sessions<'_> {
             .map_or((self.workspace, &fallback), |(workspace, binding)| {
                 (workspace, binding)
             });
+        if selected.is_some() {
+            self.dynamic_folder.set(true);
+        }
         let location = Location { workspace, binding };
         let (active, mut schemas) = self.enroll_location(machine, target, &location).await?;
-        if selected.is_some() && workspace.git_capture_allowed() {
-            self.dynamic_capture.set(true);
-        }
         self.add_folder_tool(&mut schemas);
         Ok((active, schemas))
     }

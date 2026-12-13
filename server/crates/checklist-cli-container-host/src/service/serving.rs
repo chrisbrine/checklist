@@ -112,7 +112,7 @@ async fn serve(
         issuers: &stores.0,
         registry: &stores.1,
         pinned_claude: Cell::new(None),
-        dynamic_capture: Cell::new(false),
+        dynamic_folder: Cell::new(false),
     };
     let back_end = broker::serve(&mut host, store.origin(), &mut reader, &mut writer);
     tokio::select! {
@@ -128,7 +128,7 @@ struct Sessions<'a> {
     issuers: &'a Issuers,
     registry: &'a Registry,
     pinned_claude: Cell<Option<Uuid>>,
-    dynamic_capture: Cell<bool>,
+    dynamic_folder: Cell<bool>,
 }
 
 impl Host for Sessions<'_> {
@@ -155,8 +155,11 @@ impl Host for Sessions<'_> {
         }
     }
 
+    /// A dynamically bound channel also rechecks that its folder is still bindable (CL-586).
     fn recheck(&self) -> Result<(), Refusal> {
-        self.channel.recheck()
+        self.channel.recheck()?;
+        let bound = self.dynamic_folder.get();
+        bound.then(|| self.observed_folder()).transpose().map(drop)
     }
 
     fn discovery_current(&self) -> bool {
@@ -179,7 +182,7 @@ impl Host for Sessions<'_> {
 
     fn git_capture_available(&self) -> bool {
         !self.channel.read_only
-            && (self.workspace.git_capture_allowed() || self.dynamic_capture.get())
+            && (self.workspace.git_capture_allowed() || self.dynamic_folder.get())
             && Stager::host_can_capture()
     }
 

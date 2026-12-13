@@ -705,6 +705,14 @@ also refuses conflicting dynamic bindings and revoked folders. Existing
 conversations keep their original enrollment. New conversations in eligible
 folders check the server before using the fallback.
 
+A conversation enrolled through a dynamic binding rechecks its folder before
+every request. If the folder has since become an approved workspace or a
+verified linked checkout of one (for example after `git worktree repair`), the
+request fails with `WORKSPACE_ALREADY_APPROVED`. New conversations then use the
+approved routing, so one directory never acts for two projects at once. Start a
+new conversation, or restart the Checklist MCP server, to pick up the approved
+project.
+
 To revoke a dynamic folder, use the signed owner command
 `POST /v1/auth/container-workspaces/{id}/revoke` with the binding's
 `root_ref` as `id` and body `{"project_id":"<uuid>"}`. Request an owner challenge

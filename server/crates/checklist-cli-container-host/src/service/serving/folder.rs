@@ -143,7 +143,7 @@ impl Sessions<'_> {
             .map_err(io::Error::other)
     }
 
-    fn observed_folder(&self) -> Result<ContainerFolder, Refusal> {
+    pub(super) fn observed_folder(&self) -> Result<ContainerFolder, Refusal> {
         self.workspace.folder(
             &self.cwd_process(),
             &self.channel.container.id,
