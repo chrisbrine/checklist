@@ -89,18 +89,13 @@ async fn communication(
         {
             return Err(Error::InvalidInput.into());
         }
-        registry
-            .0
-            .config
-            .identity
-            .communication_read_bounded(
-                bearer(&parts.headers)?,
-                query,
-                Some(InboxBudget {
-                    bytes: super::super::BOUNDED_RAW_BYTES - r#"{"data":}"#.len(),
-                    include_text_copy: false,
-                }),
-            )
+        let budget = InboxBudget {
+            bytes: super::super::BOUNDED_RAW_BYTES - r#"{"data":}"#.len(),
+            include_text_copy: false,
+        };
+        let identity = &registry.0.config.identity;
+        identity
+            .communication_read_bounded(bearer(&parts.headers)?, query, Some((budget, None)))
             .await
     }
     .await;

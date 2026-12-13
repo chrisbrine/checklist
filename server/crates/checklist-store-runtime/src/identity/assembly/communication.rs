@@ -15,7 +15,7 @@ impl IdentityService {
         &self,
         access: &str,
         query: CommunicationRead<'_>,
-        inbox_budget: Option<crate::communication::InboxBudget>,
+        inbox_budget: Option<crate::communication::InboxOptions<'_>>,
     ) -> Result<CommunicationProjection, ReadError> {
         use crate::communication as comm;
         let audience = audience(access)?;
@@ -85,7 +85,7 @@ impl IdentityService {
         db: &mut PgConnection,
         subject: &Subject,
         project: Option<&str>,
-        inbox_budget: Option<crate::communication::InboxBudget>,
+        inbox_budget: Option<crate::communication::InboxOptions<'_>>,
         carry_deferred: bool,
     ) -> Result<CommunicationProjection, ReadError> {
         use crate::communication as comm;
@@ -109,17 +109,24 @@ impl IdentityService {
             None
         };
         let designated = current.is_some_and(|current| eligible.contains(&current.home_project));
-        let result = comm::bounded_inbox(
+        let key = self.credentials().received_cursor_key();
+        let (budget, page) = inbox_budget.unwrap_or_default();
+        let result = checklist_store_communication_service::communication::bounded_inbox(
             db,
-            subject,
+            &credential_identity(subject),
             comm::InboxSelection {
                 explicit_project: project,
                 eligible_projects: &eligible,
                 designated,
                 native_recovery: Vec::new(),
                 carry_deferred,
+                page: page.map(|query| comm::InboxPageInput {
+                    project,
+                    query,
+                    key: key.as_ref(),
+                }),
             },
-            inbox_budget.unwrap_or_default(),
+            budget,
         )
         .await?;
         Ok(CommunicationProjection::Raw(result))

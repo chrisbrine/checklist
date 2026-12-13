@@ -19,26 +19,35 @@ pub const MESSAGE_FIELDS: &str = "(m.details - 'live_copy' - 'reply_sender_grant
    'conversation_id',m.conversation_id,'audience',m.audience,'requires_action',m.requires_action,
    'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END,
    'created_at',m.created_at,'pickup_pending',CASE WHEN m.pickup_pending THEN true END,
-   'addressed',COALESCE(m.details->'addressed','false'::jsonb))) ||
-  jsonb_build_object('subject',jsonb_build_object(
-    'kind',CASE WHEN m.task_id IS NOT NULL THEN 'ticket' WHEN m.triage_id IS NOT NULL THEN 'triage'
-                WHEN m.epic_id IS NOT NULL THEN 'epic' ELSE 'project' END,
-    'id',COALESCE(m.task_id,m.triage_id,m.epic_id,p.id),
-    'key',COALESCE(t.key,g.key,e.key),
-    'title',CASE WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'')
-                 WHEN m.triage_id IS NOT NULL THEN COALESCE(g.name,'')
-                 WHEN m.epic_id IS NOT NULL THEN COALESCE(e.name,'') ELSE p.name END,
+   'addressed',COALESCE(m.details->'addressed','false'::jsonb)))";
+
+pub const MESSAGE_SUBJECT: &str = "jsonb_build_object('subject',jsonb_build_object(
+    'kind',CASE WHEN subject.triage IS NOT NULL THEN 'triage' WHEN subject.epic IS NOT NULL THEN 'epic'
+                WHEN m.task_id IS NOT NULL THEN 'ticket' ELSE 'project' END,
+    'id',COALESCE(subject.triage,subject.epic,m.task_id,p.id),
+    'key',CASE WHEN subject.triage IS NOT NULL THEN g.key WHEN subject.epic IS NOT NULL THEN e.key ELSE t.key END,
+    'title',CASE WHEN subject.triage IS NOT NULL THEN COALESCE(g.name,'')
+                 WHEN subject.epic IS NOT NULL THEN COALESCE(e.name,'')
+                 WHEN m.task_id IS NOT NULL THEN COALESCE(t.title,'') ELSE p.name END,
     'project_id',p.id,'project_name',p.name))";
+
+// Ticket-routed notes store their validated group selector in details.
+pub const SUBJECT_JOINS: &str = "CROSS JOIN LATERAL (
+ SELECT COALESCE(m.triage_id::text,m.details->>'triage_id') AS triage,
+        COALESCE(m.epic_id::text,m.details->>'epic_id') AS epic
+ ) AS subject
+ LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=subject.triage
+ LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=subject.epic";
 
 pub const MESSAGE_JOINS: &str = "JOIN checklist.projects p ON p.id=m.project_id
  LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
- LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id
- LEFT JOIN checklist.epics e ON e.project_id=m.project_id AND e.id=m.epic_id
+ {SUBJECT_JOINS}
  LEFT JOIN checklist.sessions s ON s.id=m.author_session_id";
 
 pub async fn message(db: &mut PgConnection, project: &str, message: &str) -> Result<Value, Fault> {
+    let joins = MESSAGE_JOINS.replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
     let query = format!(
-        "SELECT {MESSAGE_FIELDS} FROM checklist.messages m {MESSAGE_JOINS}
+        "SELECT {MESSAGE_FIELDS} || {MESSAGE_SUBJECT} FROM checklist.messages m {joins}
          WHERE m.project_id=$1 AND m.id=$2 AND NOT COALESCE(t.purged,false)"
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(query))
