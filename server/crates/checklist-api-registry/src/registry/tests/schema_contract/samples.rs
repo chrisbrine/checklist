@@ -32,6 +32,9 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
     (&["project_icon_import"], &[("staged_upload", "")]),
     (&["message_send", "task_get"], &[("task_id", TICKET)]),
     (&["media_follow_up_record"], &[("reason", "Fixture")]),
+    // Not published as required: a ticket without an active attempt needs
+    // neither. The live claimed ticket does, so the minimal call sends them.
+    (&["work_recover"], &[("action", ""), ("reason", "Fixture")]),
     (
         &["triage_edit", "triage_transition"],
         &[("triage_id", TRIAGE)],

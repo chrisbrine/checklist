@@ -26,7 +26,7 @@ const DROPPED: &[(&str, &str)] = &[
     ("media_round_cancel", "reason"),
     ("media_round_finish", "manifest_digest"),
     ("triage_transition", "expected_member_revisions"),
-    ("work_recover", "action"),
+    ("work_recover", "expected_revision"),
     ("work_handoff", "reason"),
     ("policy_acknowledge", "reason"),
     ("project_settings_save", "expected_revision"),

@@ -225,10 +225,9 @@ const REQUIRED_FIELDS: &[(&[&str], &[&str])] = &[
         &["work_health_respond"],
         &["request_id", "task_id", "expected_revision"],
     ),
-    (
-        &["work_recover"],
-        &["task_id", "expected_revision", "action", "reason"],
-    ),
+    // action and reason are needed only when there is an attempt to recover;
+    // the published work_recover description says when.
+    (&["work_recover"], &["task_id", "expected_revision"]),
     (
         &["work_checkpoint"],
         &["attempt_id", "claim_token", "progress"],
