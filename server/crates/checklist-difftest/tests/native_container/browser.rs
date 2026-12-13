@@ -134,3 +134,32 @@ async fn reader_beyond_the_web_bound_reads_its_newest_projects() {
         "every project is granted; reads show the bound"
     );
 }
+
+/// A restored project joins a live reader that never held a grant for it.
+#[tokio::test]
+async fn restored_project_joins_live_readers() {
+    let case = Case::new("claude", false, false).await;
+    let reader = reader::enroll_all(&case.fixture).await;
+    let project = create_project(&case, "Restored web project", "RWP").await;
+    // Model a project from before CL-591: the reader never held a grant for it.
+    sqlx::query("DELETE FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2")
+        .bind(&project)
+        .bind(&reader.credentials.issuer_id)
+        .execute(&case.fixture.pool)
+        .await
+        .unwrap();
+    for (revision, archived) in [(1, true), (2, false)] {
+        let args = json!({"project_id":project,"expected_revision":revision,"archived":archived});
+        let (status, reply) = case
+            .http
+            .command(&case.fixture, &case.root, "project_archive", &args)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+    let grants = web_grants(&case, &reader).await;
+    assert!(
+        grants
+            .iter()
+            .any(|(id, _, caps)| id == &project && caps == &BrowserCapability::ALL)
+    );
+}

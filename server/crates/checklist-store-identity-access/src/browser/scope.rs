@@ -87,5 +87,58 @@ pub fn coverage(
             )
         })
         .collect();
-    Coverage::browser(subject, scope, project)
+    let visible = reader
+        .grants()
+        .iter()
+        .map(|grant| (grant.project_id.to_owned(), grant.generation))
+        .collect();
+    Coverage::browser(subject, scope, project, visible)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{BrowserProjectGrant, BrowserRead};
+    use super::coverage;
+    use checklist_domain::identity::{Audience, BrowserCapability};
+    use checklist_store_core::Identity;
+    use uuid::Uuid;
+
+    fn reader(grants: Vec<(&str, Vec<BrowserCapability>)>) -> BrowserRead {
+        BrowserRead {
+            audience: Audience::Browser,
+            id: "fixture-reader".into(),
+            principal: "owner".into(),
+            generation: 1,
+            epoch: 1,
+            family_id: Uuid::nil(),
+            grants: grants
+                .into_iter()
+                .map(|(project_id, capabilities)| BrowserProjectGrant {
+                    project_id: project_id.into(),
+                    generation: 1,
+                    capabilities,
+                })
+                .collect(),
+        }
+    }
+
+    /// A project the reader sees without `events_read` still belongs to the
+    /// stream authority, so swapping it for another resets an open stream.
+    #[test]
+    fn visible_projects_without_events_change_the_stream_authority() {
+        use BrowserCapability::{EventsRead, ProjectsRead};
+        let identity = Identity {
+            server_id: Uuid::nil(),
+            incarnation: Uuid::nil(),
+        };
+        let binding = |hidden: &str| {
+            let read = reader(vec![
+                ("events-project", vec![EventsRead, ProjectsRead]),
+                (hidden, vec![ProjectsRead]),
+            ]);
+            coverage(&read, None, true).unwrap().binding(identity)
+        };
+        assert_ne!(binding("visible-a"), binding("visible-b"));
+        assert_eq!(binding("visible-a"), binding("visible-a"));
+    }
 }

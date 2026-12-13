@@ -61,9 +61,10 @@ impl BrowserCapability {
     }
 }
 
-/// Checklist web reads at most this many live projects per reader: grant reads,
-/// event coverage and the web frontend's page scope share the bound. Automatic
-/// grants stop here, so another project never breaks the reader (CL-591).
+/// Checklist web reads at most this many live projects per reader, its newest:
+/// grant reads, event coverage and the web frontend's page scope share the
+/// bound. Further projects stay granted but hidden from the web; owner writes
+/// still check the exact grant (CL-591; CL-592 raises the bound).
 pub const BROWSER_PROJECT_LIMIT: usize = 32;
 
 pub fn browser_capabilities_valid(capabilities: &[BrowserCapability]) -> bool {

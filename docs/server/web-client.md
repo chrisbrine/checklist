@@ -65,7 +65,8 @@ Owner direction, 13 December 2026 (CL-591): "I want the browser to see the same 
 
 - Checklist web reads at most 32 live projects per reader (`BROWSER_PROJECT_LIMIT`), the reader's newest. A reader may hold more grants; the extra projects are hidden from the web instead of refusing the reader. Grant reads, event coverage and the frontend's page scope share that bound. CL-592 raises it together with a new, freshly qualified frontend release.
 - Pairing grants the new reader every project, archived ones included, so a project that returns from the archive appears again.
-- Every project creation path (owner, agent `project_create`, first-project setup) shares one insert. In the same transaction it grants every live, unrevoked reader every capability on the new project. The grant change wakes open web sessions.
+- Every project creation path (owner, agent `project_create`, first-project setup) shares one insert. In the same transaction it grants every live, unrevoked reader every capability on the new project. Restoring a project from the archive grants it the same way. The grant change wakes open web sessions.
+- A browser event stream's authority includes every project the reader can see, not only those with `events_read`. So any change in which 32 projects show ends an open stream, and its cursor resets.
 - Pairing and project creation take the same project creation lock, so neither misses the other's new row. Pairing takes it after the owner-state row, as machine pairing does.
 - `reader-set-scope` can still narrow a grant, and `reader-revoke` can still revoke a grant or the whole reader, for example after a lost device. A revoked reader receives no new grants.
 - The web offers fewer actions than the Mac app. That is feature scope, not authority.

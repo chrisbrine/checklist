@@ -65,7 +65,12 @@ pub(super) async fn persist(
     project: &str,
     patch: ProjectPatch<'_>,
 ) -> Result<i64, Error> {
-    Ok(sqlx::query_scalar(
+    let was_archived: bool =
+        sqlx::query_scalar("SELECT archived FROM checklist.projects WHERE id=$1 FOR UPDATE")
+            .bind(project)
+            .fetch_one(&mut *db)
+            .await?;
+    let revision: i64 = sqlx::query_scalar(
         "UPDATE checklist.projects SET name=$2, key_prefix=$3, archived=$4,
         updated_at=statement_timestamp(), details=details || $5,
         revision=revision+CASE WHEN $6 THEN 1 ELSE 0 END,
@@ -81,8 +86,13 @@ pub(super) async fn persist(
     .bind(patch.bump_project)
     .bind(patch.bump_settings)
     .bind(patch.context_revision)
-    .fetch_one(db)
-    .await?)
+    .fetch_one(&mut *db)
+    .await?;
+    // A restored project joins every live web reader, as a new one does (CL-591).
+    if was_archived && !patch.archived {
+        super::grant_browser_readers(db, project).await?;
+    }
+    Ok(revision)
 }
 
 pub(super) fn identity<'a>(

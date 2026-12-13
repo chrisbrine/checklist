@@ -10,10 +10,14 @@ use sqlx::PgConnection;
 
 type Project = (String, i64, Vec<BrowserCapability>);
 
+/// The event scope plus every project the reader can see (`visible`, project
+/// and grant generation), so a change in the visible set, even among projects
+/// without `events_read`, changes the stream authority and resets the stream.
 #[derive(Clone, Serialize)]
 pub(super) struct BrowserCoverage {
     projects: Vec<Project>,
     selector: Option<String>,
+    visible: Vec<(String, i64)>,
 }
 
 impl Coverage {
@@ -21,10 +25,13 @@ impl Coverage {
         subject: ActivitySubject,
         mut projects: Vec<Project>,
         selector: Option<&str>,
+        mut visible: Vec<(String, i64)>,
     ) -> Result<Self, Error> {
         projects.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        visible.sort_unstable();
         if subject.audience() != Audience::Browser
             || projects.len() > BROWSER_PROJECT_LIMIT
+            || visible.len() > BROWSER_PROJECT_LIMIT
             || projects.windows(2).any(|pair| pair[0].0 == pair[1].0)
             || projects.iter().any(|(id, generation, capabilities)| {
                 !identifier_valid(id)
@@ -46,6 +53,7 @@ impl Coverage {
             browser: Some(BrowserCoverage {
                 projects,
                 selector: selector.map(str::to_owned),
+                visible,
             }),
         })
     }

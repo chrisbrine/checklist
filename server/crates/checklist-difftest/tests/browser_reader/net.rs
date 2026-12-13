@@ -132,7 +132,7 @@ async fn forward_wakes(mut listener: WakeListener, notify: watch::Sender<Option<
     notify.send_replace(None);
 }
 
-fn fixture_registry(
+pub fn fixture_registry(
     f: &Fixture,
     objects: Option<ObjectServices>,
 ) -> checklist_api_registry::registry::Registry {

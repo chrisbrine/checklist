@@ -1,12 +1,18 @@
 //! CL-591: the web's live-project bound, and pairing that races project creation.
 
-use super::fixtures::Fixture;
+use super::fixtures::{Fixture, PROJECT, sign_command};
+use super::net::{self, Http, body};
 use super::reader;
+use checklist_domain::identity::encode_secret;
 use checklist_domain::identity::{BROWSER_PROJECT_LIMIT, BrowserCapability};
 use checklist_store_core::Error;
 use checklist_store_identity::browser::BrowserGrantChange;
+use reqwest::Method;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::{net::TcpListener, sync::Semaphore};
 
 async fn seed_project(db: &mut PgConnection, id: &str) {
     for sql in [
@@ -99,4 +105,73 @@ async fn pairing_waits_for_a_concurrent_project_creation() {
     .await
     .unwrap();
     assert!(granted);
+}
+
+/// The owner's signed project_create, sent to the native command route.
+async fn owner_create(f: &Fixture, name: &str) -> String {
+    let args = json!({"name":name,"key_prefix":"OWP"});
+    let signed = sign_command(f, "project_create", None, &args).await;
+    let admission = signed.mutation();
+    let bytes = checklist_api_registry::registry::BOUNDED_RAW_BYTES;
+    let routes = net::fixture_registry(f, None).routers();
+    let router = routes
+        .ordinary
+        .layer(axum::Extension(Arc::new(Semaphore::new(bytes))));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/v1/commands/project_create",
+        listener.local_addr().unwrap()
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let signature = encode_secret(signed.headers.signature.as_bytes());
+    let challenge = signed.headers.challenge_id.to_string();
+    let proof = String::from(admission.admission.unwrap());
+    let request = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(url)
+        .bearer_auth(&f.owner.access_token)
+        .header("checklist-device-id", &signed.headers.device_id)
+        .header("checklist-challenge-id", challenge)
+        .header("checklist-signature", signature)
+        .header("checklist-command-id", admission.command_id.to_string())
+        .header("checklist-command-admission", proof)
+        .header("content-type", "application/json");
+    let raw = request
+        .body(args.to_string())
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&raw).unwrap();
+    server.abort();
+    reply["data"]["id"]
+        .as_str()
+        .expect("owner project_create")
+        .to_owned()
+}
+
+/// A project the owner creates appears in an earlier reader's GET /v1/projects.
+#[tokio::test]
+async fn owner_created_project_appears_in_the_readers_project_list() {
+    let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
+    let reader = reader::enroll(&f).await;
+    let (http, _running) = Http::start(&f).await;
+    let project = owner_create(&f, "Owner web parity").await;
+    let request = http.browser_request(&http.gateway, Method::GET, "/v1/projects", &reader);
+    let listed = body(request).await;
+    let ids: Vec<&str> = listed["data"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|project| project["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&project.as_str()) && ids.contains(&PROJECT),
+        "{listed}"
+    );
 }
