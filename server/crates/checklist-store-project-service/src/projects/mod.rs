@@ -391,19 +391,9 @@ async fn read_policy(db: &mut PgConnection, p: &str, args: &Value) -> CommandRes
     let current = project["policy_revision"].as_i64().ok_or(Error::Conflict)?;
     let version = args["revision"].as_i64().unwrap_or(current);
     let policy = if args.get("revision").is_none() {
-        let kind = if let Some(task) = args.get("task_id") {
-            let resolved = checklist_store_projects::keys::resolve_id(
-                db,
-                p,
-                checklist_store_projects::keys::KeyKind::Task,
-                "task_id",
-                id(task)?,
-            )
-            .await?;
-            let task = tickets::raw(db, p, &resolved).await?;
-            task["kind"].as_str().unwrap_or("work").to_owned()
-        } else {
-            String::new()
+        let kind = match args.get("task_id") {
+            Some(task) => policy_task_kind(db, p, id(task)?).await?,
+            None => String::new(),
         };
         effective_policy(&project["policy"], &kind)
     } else if version == current {
@@ -420,6 +410,18 @@ async fn read_policy(db: &mut PgConnection, p: &str, args: &Value) -> CommandRes
         .ok_or(Error::NotFound)?
     };
     Ok(json!({"policy":policy,"revision":version}))
+}
+
+/// A ticket the project does not hold keeps the Swift `policy_get` refusal:
+/// `NOT_FOUND` with empty details.
+async fn policy_task_kind(db: &mut PgConnection, p: &str, task: &str) -> Result<String, Fault> {
+    use checklist_store_projects::keys::{KeyKind, resolve_id};
+    let resolved = match resolve_id(db, p, KeyKind::Task, "task_id", task).await {
+        Err(Fault::Rule("NOT_FOUND", _)) => return Err(Error::NotFound.into()),
+        other => other?,
+    };
+    let task = tickets::raw(db, p, &resolved).await?;
+    Ok(task["kind"].as_str().unwrap_or("work").to_owned())
 }
 
 fn require_rule_change(method: &str, current: &Value, actor: &Actor) -> Result<(), Fault> {

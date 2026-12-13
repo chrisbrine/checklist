@@ -30,7 +30,9 @@ query values, including `+` for spaces.
 For media item pages and counts, the compound object carries item predicates
 and an optional `list` object. For approved examples and rework preview, it
 carries `examples` and `items` respectively. The shared transient arena admits
-decoded query JSON before parsing. Exhaustion returns HTTP 429.
+decoded query JSON before parsing. Exhaustion returns HTTP 429. Each query JSON
+value is limited to depth 64 and 1 MiB of decoded charge (256 bytes per node plus
+four times its bytes); a larger value returns `INVALID_INPUT`.
 
 | HTTP surface | Class | Access and result |
 |---|---|---|
@@ -1542,6 +1544,8 @@ Signed active-owner `policy_acknowledge` requires `task_id`, the ticket
 `expected_revision`, `attempt_id`, `claim_token`,
 `expected_attempt_revision`, `policy_revision` and `reason`. The matching
 current implementation attempt needs a checkpoint under the pending policy.
+A `task_id`, `attempt_id` or `claim_token` that does not match that attempt
+returns `STALE_CLAIM`, including a ticket that the project does not hold.
 Inactive owner acknowledgment continues to take the ticket revision and reason.
 Signed `work_release` can return a proven retained owner review attempt to
 the review queue using its current claim credential. Fresh review claims

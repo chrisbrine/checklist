@@ -80,12 +80,23 @@ impl CompatibilityWrite {
         if current["archived"] == true {
             return Err(Fault::code("PROJECT_ARCHIVED"));
         }
-        let resolved = projects::keys::resolve_args(db, project, &self.args).await?;
+        let resolved = match projects::keys::resolve_args(db, project, &self.args).await {
+            // An attempt fence names its own ticket: a task this project does not
+            // hold is a stale claim, as for any other mismatch with the attempt.
+            Err(Fault::Rule("NOT_FOUND", _)) if self.fences_attempt() => {
+                return Err(Fault::code("STALE_CLAIM"));
+            }
+            other => other?,
+        };
         let work = Self {
             args: resolved,
             ..self.clone()
         };
         work.dispatch_change(db, &current, events).await
+    }
+
+    fn fences_attempt(&self) -> bool {
+        self.method == "policy_acknowledge" && self.args.get("attempt_id").is_some()
     }
 
     async fn dispatch_change(

@@ -9,6 +9,9 @@ pub const DOCUMENT_REQUESTS: usize = 4;
 pub const TRANSIENT_BYTES: usize = 128 * MIB;
 pub const ORDINARY_OUTPUT_BYTES: usize = 4 * MIB;
 pub const STREAM_OUTPUT_BYTES: usize = 256 * KIB;
+/// Decoded charge for one JSON value in an HTTP query. It stays at the 1 MiB
+/// ordinary ceiling when the command frame grows.
+pub const QUERY_JSON_CHARGE: usize = MIB;
 pub const JSON_DEPTH: usize = 64;
 pub const PART_BYTES: usize = 256 * KIB;
 #[cfg(feature = "difftest-fixture")]
