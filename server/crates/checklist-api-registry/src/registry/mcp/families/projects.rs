@@ -71,7 +71,7 @@ fn project_reads(tools: &mut Vec<Tool>) {
         ),
         Tool::read(
             "task_context",
-            &["project_id", "task_id", "detail_level", "inspection_manifest_id"],
+            &["project_id", "task_id", "inspection_manifest_id"],
             &["project_id", "task_id"],
         ),
         Tool::read(

@@ -103,7 +103,11 @@ records(family, record_id, occurred, data) AS (
     FROM checklist.human_requests r WHERE r.project_id=$1 AND r.task_id=$2
 {worker_records}
 ), normalized AS NOT MATERIALIZED (
+    -- Worker history and attachment reads exclude trashed tickets; so does
+    -- a worker's records page.
     SELECT family,record_id,coalesce(occurred,'-infinity') AS occurred,data FROM records
+    WHERE $3::text IS NULL OR EXISTS (SELECT FROM checklist.tickets t
+        WHERE (t.project_id,t.id)=($1,$2) AND NOT t.trashed AND NOT t.purged)
 ), basis AS (
     SELECT encode(checklist.owner_inbox_digest(sha256(convert_to(
         jsonb_build_array(family,record_id,occurred,data->'revision',data->'evidence_refs')::text,
