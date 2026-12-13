@@ -992,8 +992,8 @@ Acknowledgment retains its separate recipient receipt.
 | `development_status` | `GET /v1/queries/development_status. Only observes the approved host receipt.` |  |
 | `diagnostics_summary` | `GET /v1/queries/diagnostics_summary` | Catalog, App |
 | `export_project` | `POST /v1/commands/export_project` |  |
-| `import_commit` | `POST /v1/commands/import_commit` | Catalog |
-| `import_preview` | POST /v1/commands/import_preview. Preview over staged opaque upload. | Catalog |
+| `import_commit` | `POST /v1/commands/import_commit` with the scoped staged upload. The verified broker accepts a workspace file path and stages it before calling this route. | Catalog |
+| `import_preview` | POST /v1/commands/import_preview. Preview over staged opaque upload. The verified broker accepts a workspace file path and stages it before calling this route. | Catalog |
 | `import_receipt_get` | `GET /v1/queries/import_receipt_get` | Catalog |
 | `import_rollback` | `POST /v1/commands/import_rollback` | Catalog |
 | `restore_create` | `POST /v1/commands/restore_create`. Signed owner request over `backup_id` and the preview's `manifest_sha256`. | App |
@@ -1727,7 +1727,7 @@ independent enrolled reviewer. The mode is `copy_instruction`.
 | `media_intake_capture` | `POST /v1/commands/media_intake_capture` | Catalog, App |
 | `media_intake_confirm` | `POST /v1/commands/media_intake_confirm` | Catalog, App |
 | `media_intake_get` | `GET /v1/queries/media_intake_get` | Catalog, App |
-| `media_intake_preview` | `POST /v1/commands/media_intake_preview` | Catalog, App |
+| `media_intake_preview` | `POST /v1/commands/media_intake_preview`. The verified broker resolves workspace paths to published media object IDs using the round's ticket scope. | Catalog, App |
 | `media_intake_revise` | `POST /v1/commands/media_intake_revise` | Catalog, App |
 | `media_item_counts` | `GET /v1/queries/media_item_counts` | App |
 | `media_item_create` | `POST /v1/commands/media_item_create` | App |

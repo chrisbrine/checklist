@@ -1,5 +1,7 @@
 pub mod asset;
+pub mod asset_input;
 pub mod intent;
+pub mod project_asset;
 
 use crate::{
     Error, FRAME_BYTES,

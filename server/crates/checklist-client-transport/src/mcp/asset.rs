@@ -27,6 +27,49 @@ pub fn describe_attachment(tool: &mut Value, has_workspace: bool) {
     );
     description.push_str(REPORT_HELP);
     description.push_str(" The checker must upload its own report with the full build ID in description for check-runner evidence.");
+    if tool["inputSchema"]["properties"]["mode"].is_object() {
+        tool["inputSchema"]["properties"]["mode"]["enum"] = json!(["managed"]);
+    }
+}
+
+/// Expose workspace selectors only on a broker with verified local file access.
+pub fn describe_project_files(tool: &mut Value, has_workspace: bool) {
+    if !has_workspace || tool["annotations"]["readOnlyHint"] == true {
+        return;
+    }
+    let hint = match tool["name"].as_str() {
+        Some("media_intake_preview") => {
+            let items = &mut tool["inputSchema"]["properties"]["sources"]["items"];
+            if !items.is_object() || !items["properties"]["object_id"].is_object() {
+                return;
+            }
+            let workspace = json!({
+                "type":"object","additionalProperties":false,"required":["path"],
+                "properties":{"path":workspace_path(),"columns":items["properties"]["columns"]}
+            });
+            *items = json!({"oneOf":[items.clone(),workspace]});
+            " For workspace files, supply sources with path and optional columns. The broker checks the round's ticket scope and uploads verified bytes using media_round_get and attachment_add."
+        }
+        Some("import_preview" | "import_commit") => {
+            let schema = &mut tool["inputSchema"];
+            if !schema["properties"]["staged_upload"].is_object() {
+                return;
+            }
+            schema["properties"]["path"] = workspace_path();
+            if let Some(required) = schema["required"].as_array_mut() {
+                required.retain(|field| field != "staged_upload");
+            }
+            " Give exactly one of path (a project document in your approved workspace) or staged_upload. Workspace staging requires import_preview."
+        }
+        _ => return,
+    };
+    if let Some(Value::String(description)) = tool.get_mut("description") {
+        description.push_str(hint);
+    }
+}
+
+fn workspace_path() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":4000})
 }
 
 pub fn attachment_stage_failure(error: io::Error) -> CaptureFailure {
@@ -140,6 +183,36 @@ mod tests {
                 description.contains("report_text"),
                 available && tool == "attachment_add"
             );
+        }
+    }
+
+    #[test]
+    fn workspace_tool_catalog_preserves_direct_object_and_upload_selectors() {
+        let mut media = json!({"name":"media_intake_preview","description":"Preview.",
+        "inputSchema":{"properties":{"sources":{"items":{
+            "type":"object","properties":{"object_id":{"type":"string"},"columns":{"type":"object"}},
+            "required":["object_id"]
+        }}}}});
+        let key = "/inputSchema/properties/sources/items";
+        let direct = media.pointer(key).unwrap().clone();
+        describe_project_files(&mut media, false);
+        assert_eq!(media.pointer(key), Some(&direct));
+        describe_project_files(&mut media, true);
+        assert_eq!(media.pointer(key).unwrap()["oneOf"][0], direct);
+        assert_eq!(
+            media.pointer(key).unwrap()["oneOf"][1]["required"],
+            json!(["path"])
+        );
+
+        for method in ["import_preview", "import_commit"] {
+            let mut import = json!({"name":method,"description":"Import.",
+                "inputSchema":{"properties":{"staged_upload":{"type":"string"}},
+                "required":["project_id","staged_upload","source_format"]}});
+            describe_project_files(&mut import, true);
+            let schema = &import["inputSchema"];
+            assert_eq!(schema["properties"]["staged_upload"]["type"], "string");
+            assert_eq!(schema["properties"]["path"]["type"], "string");
+            assert_eq!(schema["required"], json!(["project_id", "source_format"]));
         }
     }
 
