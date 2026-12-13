@@ -34,24 +34,6 @@ SELECT $2,w.machine_id,1,w.id,h.capabilities FROM workspace w CROSS JOIN home h
 ON CONFLICT (project_id,issuer_id) DO NOTHING
 RETURNING issuer_id";
 
-/// An unarchived project with this name and key prefix that a session of the
-/// caller's machine created before creator access existed: the machine never
-/// held a grant for it, live or revoked. A repeated create by a container caller
-/// that receives the machine grant adopts it. A grant the owner revoked rules
-/// adoption out, so the project stays unreachable.
-const OWN_ORPHAN: &str = "SELECT p.id::text FROM checklist.projects p
-    JOIN checklist.events e ON e.project_id=p.id AND e.kind='project_created' AND e.owner_proof_id IS NULL
-    JOIN checklist.sessions creator ON creator.id=e.actor
-    JOIN checklist.sessions caller ON caller.id=$3 AND caller.machine_id=creator.machine_id
-    WHERE p.name=$1 AND p.key_prefix=$2 AND NOT p.archived
-      AND EXISTS (SELECT FROM checklist.broker_primary(NULL,$3) b
-                  WHERE checklist.container_scope(b.binding_scope) AND NOT b.all_projects)
-      AND NOT EXISTS (SELECT FROM checklist.workspace_grants w
-                      WHERE w.project_id=p.id AND w.machine_id=caller.machine_id)
-      AND NOT EXISTS (SELECT FROM checklist.project_grants g
-                      WHERE g.project_id=p.id AND g.issuer_id IN (caller.machine_id,caller.id))
-    ORDER BY p.created_at LIMIT 1";
-
 /// Create a project for an agent session admitted under its own project grant.
 pub(super) async fn create_by_agent(
     db: &mut PgConnection,
@@ -60,15 +42,10 @@ pub(super) async fn create_by_agent(
 ) -> CommandResult {
     check_project_limit(db).await?;
     let session = effects.actor.issuer.clone();
-    let (mut created, adopted) = adopt_or_create(db, args, effects, &session).await?;
+    let mut created = create_project(db, args, effects, Creator::AgentSession).await?;
     let id = created["id"].as_str().ok_or(Error::Conflict)?.to_owned();
     grant_creator_machine(db, &session, &id).await?;
-    let access = caller_writes(db, &session, &id).await?;
-    // Never disclose an existing project to a caller that cannot write it.
-    if adopted && !access {
-        return Err(Fault::code("FORBIDDEN"));
-    }
-    created["caller_access"] = json!(access);
+    created["caller_access"] = json!(caller_writes(db, &session, &id).await?);
     Ok(created)
 }
 
@@ -85,37 +62,6 @@ async fn check_project_limit(db: &mut PgConnection) -> Result<(), Fault> {
         return Err(Fault::Rule("PROJECT_LIMIT", details));
     }
     Ok(())
-}
-
-/// The machine's own pre-fix project when one qualifies, otherwise a new project.
-async fn adopt_or_create(
-    db: &mut PgConnection,
-    args: &Value,
-    effects: &mut Effects<'_>,
-    session: &str,
-) -> Result<(Value, bool), Fault> {
-    if let Some(id) = own_orphan(db, args, session).await? {
-        let mut existing = project(db, &id).await?;
-        existing["adopted"] = json!(true);
-        return Ok((existing, true));
-    }
-    let created = create_project(db, args, effects, Creator::AgentSession).await?;
-    Ok((created, false))
-}
-
-async fn own_orphan(
-    db: &mut PgConnection,
-    args: &Value,
-    session: &str,
-) -> Result<Option<String>, Fault> {
-    // Adoption accepts exactly the input that a create accepts.
-    let (name, prefix, _) = create_fields(args)?;
-    Ok(sqlx::query_scalar(OWN_ORPHAN)
-        .bind(name)
-        .bind(prefix)
-        .bind(session)
-        .fetch_optional(db)
-        .await?)
 }
 
 async fn grant_creator_machine(

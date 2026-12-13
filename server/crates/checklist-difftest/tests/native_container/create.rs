@@ -157,52 +157,10 @@ async fn creator_machine_gets_access_without_all_projects() {
     assert_eq!(edited["name"], "Edited by its agent", "{edited}");
 }
 
-/// A project created before creator access existed is adopted on a repeated
-/// create with the same name and key prefix instead of being duplicated.
+/// A repeated create never re-grants or discloses an existing project, such as
+/// one whose creator grant the owner revoked: it makes a new project.
 #[tokio::test]
-async fn repeated_create_adopts_the_machines_unreachable_project() {
-    let case = Case::new("claude", false, false).await;
-    let (_, first) = create(&case, &case.root, &create_args()).await;
-    let project = first["data"]["id"].as_str().unwrap().to_owned();
-    // Model a pre-fix create: no creator workspace or grants exist.
-    for query in [
-        "DELETE FROM checklist.session_projects WHERE project_id=$1",
-        "DELETE FROM checklist.project_grants WHERE project_id=$1 AND workspace_id IS NOT NULL",
-        "DELETE FROM checklist.identity_workspace_capabilities WHERE workspace_id IN
-         (SELECT id FROM checklist.workspace_grants WHERE project_id=$1)",
-        "DELETE FROM checklist.workspace_grants WHERE project_id=$1",
-    ] {
-        sqlx::query(query)
-            .bind(&project)
-            .execute(&case.fixture.pool)
-            .await
-            .unwrap();
-    }
-    case.assert_refused(&project).await;
-    // Adoption accepts only what a create accepts.
-    let mut rooted = create_args();
-    rooted["root_path"] = json!("/workspaces/agent-fixture");
-    let (_, refused) = create(&case, &case.root, &rooted).await;
-    assert_eq!(
-        refused["error"]["code"], "FILE_ACCESS_REQUIRED",
-        "{refused}"
-    );
-    let mut long_icon = create_args();
-    long_icon["icon"] = json!("é".repeat(51));
-    let (_, refused) = create(&case, &case.root, &long_icon).await;
-    assert_eq!(refused["error"]["code"], "INVALID_INPUT", "{refused}");
-    let (status, again) = create(&case, &case.root, &create_args()).await;
-    assert_eq!(status, StatusCode::OK, "{again}");
-    assert_eq!(again["data"]["id"], project.as_str(), "{again}");
-    assert_eq!(again["data"]["adopted"], true, "{again}");
-    assert_eq!(again["data"]["caller_access"], true, "{again}");
-    assert_eq!(count_named(&case).await, 1);
-    case.assert_projects(&[PROJECT, &project]).await;
-}
-
-/// A revoked creator grant is never re-granted or disclosed through adoption.
-#[tokio::test]
-async fn repeated_create_never_adopts_a_revoked_project() {
+async fn repeated_create_never_regrants_an_existing_project() {
     let case = Case::new("claude", false, false).await;
     let (_, first) = create(&case, &case.root, &create_args()).await;
     let project = first["data"]["id"].as_str().unwrap().to_owned();
@@ -221,7 +179,6 @@ async fn repeated_create_never_adopts_a_revoked_project() {
     let (status, again) = create(&case, &case.root, &create_args()).await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_ne!(again["data"]["id"], project.as_str(), "{again}");
-    assert!(again["data"]["adopted"].is_null(), "{again}");
     assert_eq!(count_named(&case).await, 2);
     case.assert_refused(&project).await;
 }

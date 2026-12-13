@@ -45,10 +45,10 @@ grant. A container creator's machine gets a project-only workspace grant (no
 folder, the creator's binding scope, its effective home capabilities), so the
 creator and that machine's live container sessions act there at once without
 gaining more than the creator has; `all_projects` machines get the wildcard
-grants above. A repeated create with the same name and key prefix adopts the
-machine's own pre-fix project; an owner revocation rules adoption out. `caller_access`
-reports a live write grant; non-container creators get none. Creation adds no
-root path and stops at 1,024 projects (`PROJECT_LIMIT`).
+grants above. A repeated create always makes a new project and never re-grants
+an existing one, so an owner revocation stands. `caller_access` reports a live
+write grant; non-container creators get none. Creation adds no root path and
+stops at 1,024 projects (`PROJECT_LIMIT`).
 
 ## Checklist orchestrator (CL-532)
 
