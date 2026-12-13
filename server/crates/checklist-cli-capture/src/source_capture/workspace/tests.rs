@@ -168,3 +168,18 @@ fn workspace_file_respects_search_only_directory_access() {
     }
     assert_eq!(staged.unwrap().1, b"icon fixture".len() as u64);
 }
+
+#[test]
+fn mac_local_grants_require_the_exact_provider_and_directory_identity() {
+    let fixture = Workspace::new();
+    for provider in ["claude", "codex", "gemini"] {
+        let mut binding = fixture.binding();
+        binding.provider = provider.into();
+        binding.binding_scope = format!("{provider}_mac");
+        let result = BoundWorkspace::from_observed_root(&fixture.root, &binding);
+        assert_eq!(result.is_ok(), cfg!(target_os = "macos"));
+        assert!(BoundWorkspace::from_observed_root(&fixture.base, &binding).is_err());
+        binding.provider = "different".into();
+        assert!(BoundWorkspace::from_observed_root(&fixture.root, &binding).is_err());
+    }
+}

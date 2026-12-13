@@ -68,21 +68,25 @@ impl Drop for Owned {
 }
 
 pub fn verifies(pid: u32, path: &Path, claude: bool) -> bool {
-    check(pid, path, claude).is_some()
+    let signed = if claude { CLAUDE } else { CODEX };
+    check(pid, path, signed).is_some()
 }
 
-fn check(pid: u32, path: &Path, claude: bool) -> Option<()> {
+const CLAUDE: &str = r#"anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW""#;
+const CODEX: &str = r#"anchor apple generic and identifier "codex" and certificate leaf[subject.OU] = "2DC432GLL2""#;
+const GEMINI: &str =
+    r#"anchor apple generic and identifier "cli" and certificate leaf[subject.OU] = "EQHXZ8M8AV""#;
+
+pub fn verifies_gemini(pid: u32, path: &Path) -> bool {
+    check(pid, path, GEMINI).is_some()
+}
+
+fn check(pid: u32, path: &Path, requirement: &str) -> Option<()> {
     const NUMBER_I32: isize = 3;
     const UTF8: u32 = 0x0800_0100;
     let pid = i32::try_from(pid).ok().filter(|pid| *pid > 1)?;
     let path = path.as_os_str().as_bytes();
     let path_len = isize::try_from(path.len()).ok()?;
-    let requirement = if claude {
-        r#"anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW""#
-    } else {
-        r#"anchor apple generic and identifier "codex" and certificate leaf[subject.OU] = "2DC432GLL2""#
-    };
-
     // SAFETY: Inputs borrow valid buffers or CF objects for each call. Copy
     // and Create results are retained by Owned. Framework constants live for
     // the process. The guest attribute dictionary borrows its one key/value.

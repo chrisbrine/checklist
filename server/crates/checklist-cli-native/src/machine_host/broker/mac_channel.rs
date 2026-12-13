@@ -1,3 +1,4 @@
+pub(crate) use super::workspace::open as local_workspace;
 mod pending;
 mod shared;
 pub(crate) use shared::SharedPeer;

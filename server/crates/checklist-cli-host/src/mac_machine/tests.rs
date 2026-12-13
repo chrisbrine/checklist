@@ -78,3 +78,23 @@ fn mac_supervisor_provisioning_rejects_wrong_origin_and_unapproved_installation(
     config.installation.incarnation = Uuid::nil();
     assert!(config.check_origin(&config.origin).is_err());
 }
+
+#[test]
+fn mac_provider_grants_do_not_substitute_for_desktop_or_other_workspaces() {
+    for (provider, name) in [
+        (Provider::ClaudeMac, "claude"),
+        (Provider::CodexMac, "codex"),
+        (Provider::GeminiMac, "gemini"),
+    ] {
+        let (mut config, mut launch) = fixture();
+        config.grants[0].provider = provider;
+        assert!(config.grant(launch).is_err());
+        launch.provider = provider;
+        let binding = config.grant(launch).unwrap();
+        assert_eq!(binding.provider, name);
+        assert_eq!(binding.binding_scope, format!("{name}_mac"));
+        assert!(!binding.is_container());
+        launch.path = Path::new("/fixture/foreign");
+        assert!(config.grant(launch).is_err());
+    }
+}

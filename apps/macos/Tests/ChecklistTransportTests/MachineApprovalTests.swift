@@ -31,7 +31,8 @@ final class MachineApprovalTests: XCTestCase {
     }
 
     func testMacApprovalAcceptsCombinedDesktopGrant() throws {
-        let choices = [["claude_desktop"], ["codex_desktop"], ["claude_desktop", "codex_desktop", "codex_cli"]]
+        let choices = [["claude_desktop", "codex_desktop", "claude_mac", "codex_mac", "gemini_mac"],
+                       ["claude_desktop"], ["codex_desktop"], ["claude_desktop", "codex_desktop", "codex_cli"]]
         for scopes in choices {
             let data = try macIntent(scopes)
             let approval = try MachineApprovalIntent(data, digest: data.sha256, epoch: "1", policy: .mac)
@@ -68,7 +69,7 @@ final class MachineApprovalTests: XCTestCase {
                     "binding_scope": scope, "root_fingerprint": String(repeating: "b", count: 64), "permission": "write",
                     "capabilities": capabilities] as [String: Any]
         }
-        let expected = Set(scopes.map { $0.hasPrefix("claude_") ? "claude" : "codex" }).sorted()
+        let expected = Set(scopes.map { String($0.prefix { $0 != "_" }) }).sorted()
         body["machine"] = ["providers": providers ?? expected, "workspaces": entries,
                            "host": ["computer_id": "00000000-0000-4000-8000-000000000021", "name": "Fixture Mac", "platform": "macos"]]
         form["body"] = body

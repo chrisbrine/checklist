@@ -1,3 +1,4 @@
+mod local;
 mod pending;
 mod shared;
 
@@ -128,6 +129,16 @@ pub(super) async fn serve(channel: UnixStream, store: Arc<Store>) -> io::Result<
     let shim = ObservedShim::observe(&channel, &source).map_err(at_step("workload peer check"))?;
     if let Some(app) = shared::identify(&shim) {
         return shared::serve(channel, &store, &source, shim, app).await;
+    }
+    if let Some(worker) = local::Worker::identify(&shim) {
+        // Keep the shared MCP exchange on one thread. The supervisor's
+        // existing worker limit and join set still bound its lifetime.
+        let runtime = tokio::runtime::Handle::current();
+        return tokio::task::spawn_blocking(move || {
+            runtime.block_on(local::serve(channel, &store, shim, worker))
+        })
+        .await
+        .map_err(io::Error::other)?;
     }
     let proof = Desktop(&store);
     let admission = Admission::from_shim(shim, &proof).map_err(at_step("provider launch proof"))?;

@@ -108,7 +108,8 @@ def check_grant(grant, user):
     fields = ("provider", "native_installation", "uid", "gid", "workspace_path", "workspace_id",
               "root_ref", "root_fingerprint", "roles", "capabilities")
     require(object_fields(grant, fields), "unexpected workspace grant fields")
-    require(grant["provider"] in ("claude", "codex", "codex_cli"), "unknown Mac provider")
+    require(grant["provider"] in ("claude", "codex", "codex_cli", "claude_mac", "codex_mac", "gemini_mac"),
+            "unknown Mac provider")
     account = grant["uid"], grant["gid"]
     require(all(type(part) is int for part in account) and account == user,
             "workspace grant uses a different account")
@@ -119,6 +120,9 @@ def check_grant(grant, user):
             "expected the approved worker role and singleton full grant")
     path = canonical(pathlib.Path(grant["workspace_path"]))
     require(path.is_dir() and path != pathlib.Path("/"), "workspace root is not an eligible directory")
+    if grant["provider"].endswith("_mac"):
+        require(re.fullmatch(r"mac-[0-9a-f]{40}-[0-9A-Za-z_.-]+", grant["root_ref"]), "missing client build pin")
+        protected_directory(path, user, 0o700)
     require(grant["root_fingerprint"] == workspace_digest(grant["root_ref"], path.stat()),
             "workspace fingerprint differs from the local directory")
     return grant["provider"], grant["workspace_path"]
@@ -165,7 +169,7 @@ def provisioning(path, user):
     require(isinstance(grants, list) and 1 <= len(grants) <= 32, "expected one to 32 approved workspace grants")
     bindings = [check_grant(grant, user) for grant in grants]
     require(len(set(bindings)) == len(bindings), "duplicate Mac workspace grant")
-    desktop = any(provider in ("claude", "codex") for provider, _ in bindings)
+    desktop = any(provider != "codex_cli" for provider, _ in bindings)
     require(not desktop or valid_uuid(config.get("project_id")), "desktop grants need an exact project pin")
     for key in ("root_ref", "workspace_id"):
         require(len({grant[key] for grant in grants}) == len(grants), "workspace grant IDs and root refs must be distinct")

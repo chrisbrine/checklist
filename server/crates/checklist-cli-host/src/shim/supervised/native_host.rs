@@ -146,6 +146,41 @@ pub fn verify_host_thread(method: &str, expected: &str, frame: &[u8]) -> std::io
     }
 }
 
+pub(super) fn verify_direct_environment(
+    environment: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> io::Result<()> {
+    for (key, value) in environment {
+        let valid = match key.to_str() {
+            Some("HOME") => std::path::Path::new(&value).is_absolute(),
+            Some("PATH") => value == std::ffi::OsStr::new("/usr/bin:/bin"),
+            _ => false,
+        };
+        if !valid {
+            return Err(io::Error::other(
+                "unexpected environment for direct Mac Codex shim",
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl crate::shim::Channel {
+    pub(in crate::shim) fn from_supervised_stream(
+        socket: tokio::net::UnixStream,
+        origin: &str,
+        mode: super::Mode,
+    ) -> Self {
+        if matches!(mode, super::Mode::Local) {
+            return Self::from_container_stream(socket, origin, true);
+        }
+        let mut channel = Self::from_verified_stream(socket, origin);
+        channel.pending_proof = matches!(mode, super::Mode::Pending);
+        channel.shared_proof = matches!(mode, super::Mode::Shared);
+        channel.resources = !matches!(mode, super::Mode::Direct);
+        channel
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

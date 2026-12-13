@@ -20,10 +20,19 @@ impl BoundWorkspace {
         if path.parent().is_none() {
             return Err(refused("ROOT_MISMATCH"));
         }
-        if !matches!(
-            (binding.provider.as_str(), binding.binding_scope.as_str()),
-            ("codex", "codex_cli" | "codex_desktop") | ("claude", "claude_cli" | "claude_desktop")
-        ) {
+        let pair = (binding.provider.as_str(), binding.binding_scope.as_str());
+        let local = cfg!(target_os = "macos")
+            && matches!(
+                pair,
+                ("codex", "codex_mac") | ("claude", "claude_mac") | ("gemini", "gemini_mac")
+            );
+        if !local
+            && !matches!(
+                pair,
+                ("codex", "codex_cli" | "codex_desktop")
+                    | ("claude", "claude_cli" | "claude_desktop")
+            )
+        {
             return Err(refused("ROOT_MISMATCH"));
         }
         #[cfg(target_os = "linux")]

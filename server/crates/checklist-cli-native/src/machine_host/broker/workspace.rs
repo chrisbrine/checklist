@@ -24,7 +24,7 @@ struct Workspace {
     revoked: Arc<Notify>,
 }
 
-pub(super) fn open(
+pub(crate) fn open(
     path: &str,
     binding: &BrokerBinding,
     peer: UCred,
@@ -44,8 +44,18 @@ pub(super) fn open(
 }
 
 impl SourceCapture for Workspace {
+    fn broker_attachment_reads(&self) -> bool {
+        matches!(
+            self.binding.binding_scope.as_str(),
+            "claude_mac" | "codex_mac" | "gemini_mac"
+        )
+    }
+
     fn verify_native_request(&self, method: &str, frame: &[u8]) -> io::Result<()> {
-        if self.binding.binding_scope == "codex_cli" {
+        if matches!(
+            self.binding.binding_scope.as_str(),
+            "codex_cli" | "codex_mac"
+        ) {
             verify_host_thread(method, &self.binding.conversation, frame)?;
         }
         Ok(())

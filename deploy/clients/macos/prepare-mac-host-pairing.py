@@ -15,7 +15,8 @@ import uuid
 
 ORIGIN = "https://checklist.nalgrove.home.arpa:8443"
 SCOPES = {"claude": ("claude", "claude_desktop"), "codex": ("codex", "codex_desktop"),
-          "codex_cli": ("codex", "codex_cli")}
+          "codex_cli": ("codex", "codex_cli"), "claude_mac": ("claude", "claude_mac"),
+          "codex_mac": ("codex", "codex_mac"), "gemini_mac": ("gemini", "gemini_mac")}
 APP = pathlib.Path("/Applications/Checklist.app")
 SIGNER = APP / "Contents/MacOS/ChecklistApp"
 SOCKET = pathlib.Path("/Library/ChecklistMachine/pairing.sock")
@@ -93,6 +94,8 @@ def workspace(grant, project):
     required = ("workspace_id", "root_ref")
     require(all(identifier(grant[name]) for name in required) and digest(grant["root_fingerprint"]),
             "invalid workspace identifiers or fingerprint")
+    if scope.endswith("_mac"):
+        require(re.fullmatch(r"mac-[0-9a-f]{40}-[0-9A-Za-z_.-]+", grant["root_ref"]), "missing client build pin")
     path = grant["workspace_path"]
     require(os.path.isabs(path) and os.path.realpath(path) == path and path != "/",
             "workspace path must be canonical")

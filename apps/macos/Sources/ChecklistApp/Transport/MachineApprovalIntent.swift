@@ -38,8 +38,7 @@ package struct MachineApprovalIntent: Sendable {
     private static func validateGrant(_ body: [String: Any], policy: Policy) throws {
         let key = try object(body["target"], keys: ["issuer_id", "fingerprint", "purpose"])
         guard let machine = body["machine"] as? [String: Any] else { throw ClientError.invalidRequest }
-        let fields: Set<String> = ["providers", "workspaces"]
-        guard Set(machine.keys) == fields || Set(machine.keys) == fields.union(["host"]) else { throw ClientError.invalidRequest }
+        guard Set(machine.keys).subtracting(["host"]) == ["providers", "workspaces"] else { throw ClientError.invalidRequest }
         if let host = machine["host"] { try validateHost(host, policy: policy) }
         guard body["purpose"] as? String == "machine_enroll", key["purpose"] as? String == "machine_attestation",
               let fingerprint = key["fingerprint"] as? String, fingerprint.isDigest, identifier(key["issuer_id"]),
@@ -80,7 +79,8 @@ package struct MachineApprovalIntent: Sendable {
     }
 
     private static func validateMacGrants(_ workspaces: [[String: Any]], providers: [String], scopes: [String]) throws {
-        let allowed = ["claude_desktop": "claude", "codex_desktop": "codex", "codex_cli": "codex"]
+        let allowed = ["claude_desktop": "claude", "codex_desktop": "codex", "codex_cli": "codex",
+                       "claude_mac": "claude", "codex_mac": "codex", "gemini_mac": "gemini"]
         let matched = scopes.compactMap { allowed[$0] }
         let projects = Set(workspaces.compactMap { $0["project_id"] as? String })
         guard workspaces.count <= 32, matched.count == scopes.count, scopes.contains(where: { $0.hasSuffix("_desktop") }),

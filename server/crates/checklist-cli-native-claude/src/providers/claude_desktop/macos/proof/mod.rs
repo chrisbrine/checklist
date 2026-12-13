@@ -30,6 +30,25 @@ pub struct ProofRelay {
 }
 
 impl ProofRelay {
+    /// Corroborate an independently verified signed Code worker. The record can
+    /// veto use of a channel, but it never supplies the canonical session ID.
+    pub fn code_session(worker: MacProcess, cwd: &Path) -> Option<Uuid> {
+        let started_at = worker
+            .started
+            .0
+            .checked_mul(1_000_000)?
+            .checked_add(worker.started.1)?;
+        let peer = Peer {
+            pid: worker.pid,
+            uid: worker.uid,
+            started_at,
+        };
+        let root = account_home(worker.uid)?.join(".claude/sessions");
+        let record = registry(&root, peer).ok()??;
+        (record.cwd == cwd && MacProcess::read(worker.pid) == Some(worker))
+            .then_some(record.session_id)
+    }
+
     /// Resolve the PID-specific registry endpoint for the already verified worker.
     /// The subsequent relay confirms the signed kernel peer before it writes.
     fn observe_endpoint(pid: u32, uid: u32, started_at: u64, workspace: &Path) -> Option<Endpoint> {

@@ -62,19 +62,6 @@ impl Channel {
         Self::discover(origin)
     }
 
-    #[cfg(target_os = "macos")]
-    fn from_supervised_stream(
-        socket: tokio::net::UnixStream,
-        origin: &str,
-        mode: supervised::Mode,
-    ) -> Self {
-        let mut channel = Self::from_verified_stream(socket, origin);
-        channel.pending_proof = matches!(mode, supervised::Mode::Pending);
-        channel.shared_proof = matches!(mode, supervised::Mode::Shared);
-        channel.resources = !matches!(mode, supervised::Mode::Direct);
-        channel
-    }
-
     pub fn discover(origin: &str) -> io::Result<Option<Self>> {
         let Some(value) = std::env::var_os("CHECKLIST_BROKER_FD") else {
             return Ok(None);

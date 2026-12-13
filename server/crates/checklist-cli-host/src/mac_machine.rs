@@ -20,8 +20,10 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+pub mod broker;
 mod codex_exec;
 mod host;
+mod local;
 mod pairing;
 mod rotation;
 pub use codex_exec::CodexExec;
@@ -36,6 +38,9 @@ pub enum Provider {
     Codex,
     CodexCli,
     Claude,
+    ClaudeMac,
+    CodexMac,
+    GeminiMac,
 }
 
 impl Provider {
@@ -44,6 +49,9 @@ impl Provider {
             Self::Codex => ("codex", "codex_desktop"),
             Self::CodexCli => ("codex", "codex_cli"),
             Self::Claude => ("claude", "claude_desktop"),
+            Self::ClaudeMac => ("claude", "claude_mac"),
+            Self::CodexMac => ("codex", "codex_mac"),
+            Self::GeminiMac => ("gemini", "gemini_mac"),
         }
     }
 }
@@ -204,6 +212,7 @@ pub struct MacStore {
     key: Vec<u8>,
     rotation: Arc<Mutex<()>>,
     peers: PeerMutex<BTreeSet<Uuid>>,
+    catalogs: PeerMutex<std::collections::BTreeMap<String, Vec<Value>>>,
 }
 
 impl MacStore {
@@ -218,6 +227,7 @@ impl MacStore {
             key: key(initialize)?,
             rotation: Arc::default(),
             peers: PeerMutex::default(),
+            catalogs: PeerMutex::default(),
         })
     }
 
@@ -257,17 +267,6 @@ impl MacStore {
             .current_config()?
             .desktop_grant((uid, gid), provider, workspace)?
             .native_installation)
-    }
-
-    pub fn codex_grant(
-        &self,
-        owner: (u32, u32),
-        workspace: &Path,
-        thread: Uuid,
-    ) -> io::Result<BrokerBinding> {
-        self.current_config()?
-            .desktop_grant(owner, Provider::Codex, workspace)?
-            .binding(thread)
     }
 
     fn current_config(&self) -> io::Result<Config> {

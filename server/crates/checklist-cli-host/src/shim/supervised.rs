@@ -10,7 +10,6 @@ mod signature;
 mod socket;
 
 use std::{
-    ffi::OsStr,
     fs, io,
     os::{
         fd::{IntoRawFd, RawFd},
@@ -25,6 +24,7 @@ pub use app_signer::app_signer_peer;
 pub use event_log::log_event;
 use kernel_process::process;
 pub use lifecycle::control as supervise_control;
+use native_host::verify_direct_environment;
 pub use native_host::{
     bind_supervisor, provisioning_request, spawn, verify_host_thread, write_mode,
 };
@@ -38,11 +38,13 @@ pub const ADMITTED: u8 = 1;
 pub const PENDING_PROOF: u8 = 2;
 pub const SHARED_PROOF: u8 = 3;
 pub const CLI_ADMITTED: u8 = 4;
+pub const LOCAL_PROVIDER: u8 = 5;
 
 pub(super) enum Mode {
     Pending,
     Shared,
     Direct,
+    Local,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,6 +172,10 @@ fn mode_stream(
 ) -> io::Result<(UnixStream, Mode)> {
     match mode {
         PENDING_PROOF => Ok((socket, Mode::Pending)),
+        LOCAL_PROVIDER => {
+            private_descriptors()?;
+            Ok((socket, Mode::Local))
+        }
         SHARED_PROOF => Ok((socket, Mode::Shared)),
         // The protected launcher already supplied a clean environment.
         // Preserve the audit generation checked by the supervisor.
@@ -183,24 +189,6 @@ fn mode_stream(
             "Mac supervisor declined this conversation",
         )),
     }
-}
-
-fn verify_direct_environment(
-    environment: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-) -> io::Result<()> {
-    for (key, value) in environment {
-        let valid = match key.to_str() {
-            Some("HOME") => Path::new(&value).is_absolute(),
-            Some("PATH") => value == OsStr::new("/usr/bin:/bin"),
-            _ => false,
-        };
-        if !valid {
-            return Err(io::Error::other(
-                "unexpected environment for direct Mac Codex shim",
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn reexec(socket: UnixStream, origin: &str, tool_timeout: u32) -> io::Result<UnixStream> {
