@@ -14,7 +14,6 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
             ("expected_sha256", ""),
         ],
     ),
-    (&["attachment_read"], &[("representation", "original")]),
     (&["history_list"], &[("entity", "project")]),
     (&["media_intake_preview"], &[("text", "Example")]),
     (&["media_round_publish"], &[("items", "")]),
@@ -24,6 +23,17 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
         &[("progress", "Fixture progress")],
     ),
     (&["project_icon_import"], &[("staged_upload", "")]),
+    (&["message_send", "task_get"], &[("task_id", TICKET)]),
+    (&["media_follow_up_record"], &[("reason", "Fixture")]),
+    (
+        &["triage_edit", "triage_transition"],
+        &[("triage_id", TRIAGE)],
+    ),
+];
+
+// Keep exercising optional fields after checking the actual minimum on
+// routes with gaps recorded in CL-600 and CL-603.
+const LEGACY_FIXTURES: &[(&[&str], FieldSamples)] = &[
     (
         &["policy_acknowledge"],
         &[
@@ -49,19 +59,18 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
         ],
         &[("expected_revision", "")],
     ),
-    (
-        &["message_send", "work_claim", "task_get", "task_link"],
-        &[("task_id", TICKET)],
-    ),
-    (&["media_follow_up_record"], &[("reason", "Fixture")]),
-    (
-        &["triage_edit", "triage_transition"],
-        &[("triage_id", TRIAGE)],
-    ),
 ];
 
 pub(super) fn alternatives(name: &str) -> FieldSamples {
-    ALTERNATIVES
+    fields_for(name, ALTERNATIVES)
+}
+
+pub(super) fn legacy_fixture(name: &str) -> FieldSamples {
+    fields_for(name, LEGACY_FIXTURES)
+}
+
+fn fields_for(name: &str, samples: &[(&[&str], FieldSamples)]) -> FieldSamples {
+    samples
         .iter()
         .find_map(|(tools, fields)| tools.contains(&name).then_some(*fields))
         .unwrap_or_default()
@@ -110,6 +119,17 @@ pub(super) fn add_optional(name: &str, field: &str, schema: &Value, args: &mut V
         args.as_object_mut().unwrap().remove(*replaced);
     }
     match (name, field) {
+        ("attachment_read", "offset") => {
+            args["representation"] = json!("original");
+            args["length"] = json!(1);
+        }
+        ("attachment_read", "length") => {
+            args["representation"] = json!("original");
+            args["offset"] = json!(0);
+        }
+        ("attachment_read", "object_version" | "expected_revision") => {
+            args["representation"] = json!("original");
+        }
         ("ticket_cleanup_receipts", "section") => args["receipt_id"] = json!(Uuid::new_v4()),
         ("storage_missing_settle", "authority_record_id") => {
             args["family"] = json!("source_capture")
@@ -122,6 +142,10 @@ pub(super) fn add_optional(name: &str, field: &str, schema: &Value, args: &mut V
 const REPLACED: &[(&str, &[&str], &str)] = &[
     ("agent_resolve", &["agent_profile_id"], "name"),
     ("epic_edit", &["group_id"], "epic_id"),
+    ("task_get", &["key"], "task_id"),
+    ("triage_edit", &["group_id"], "triage_id"),
+    ("triage_transition", &["group_id"], "triage_id"),
+    ("triage_transition", &["target_status_id"], "action"),
     ("attachment_add", &["path", "source"], "staged_upload"),
     ("project_icon_import", &["path"], "staged_upload"),
     (
@@ -148,7 +172,10 @@ const SAMPLE_JSON: &str = r#"{
     "attachment_update":{"action":"describe"},
     "storage_missing_settle":{"family":"attachment_original","relative_path":"attachments/fixture"},
     "message_send":{"kind":"note"},
+    "message_ack":{"reaction":"thumbs_up"},
+    "session_update":{"state":"active"},
     "task_create":{"kind":"work"},
+    "task_get":{"key":"CORE-0"},
     "media_round_list":{"state":["draft"]},
     "media_intake_preview":{"sources":[{"object_id":"12345678-1234-4123-8123-123456789abc"}]},
     "task_bulk_edit":{"tasks":[{"task_id":"schema-ticket","expected_revision":1}],"changes":{"kind":"archive","action":"archive"}},
@@ -162,7 +189,8 @@ const SAMPLE_JSON: &str = r#"{
     "human_request_create":{"command":{"text":"Review the fixture"}},
     "media_type_create":{"schema":{"schema_version":1,"name":"Fixture type","slots":[{"id":"text","kind":"text","required":true}]}},
     "media_type_revise":{"schema":{"schema_version":1,"name":"Fixture type","slots":[{"id":"text","kind":"text","required":true}]}},
-    "triage_transition":{"action":"queue"},
+    "triage_edit":{"group_id":"schema-triage"},
+    "triage_transition":{"action":"queue","group_id":"schema-triage","target_status_id":"schema-ready"},
     "work_recover":{"action":"mark_uncertain"},
     "policy_propose":{"mode":"future_attempts"},
     "policy_preview":{"mode":"future_attempts"},

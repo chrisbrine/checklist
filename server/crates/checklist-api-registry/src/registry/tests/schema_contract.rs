@@ -5,14 +5,18 @@ use serde_json::Map;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod catalog_probe;
+mod operations;
 mod samples;
+
+use operations::imports;
+pub(super) use operations::object_services;
 
 const TICKET: &str = "schema-ticket";
 const EPIC: &str = "schema-epic";
 const TRIAGE: &str = "schema-triage";
 
 pub(super) async fn run() {
-    let Some(fixture) = Fixture::start().await else {
+    let Some(fixture) = Fixture::start_with_objects(false, true).await else {
         return;
     };
     let worker = fixture.agent(WORKER, "worker", &["full"]).await;
@@ -26,6 +30,7 @@ pub(super) async fn run() {
         fixture: &fixture,
         worker: &worker,
         catalog,
+        operations: operations::Operations::new(&fixture),
     };
     lists(&mcp).await;
     notes(&mcp).await;
@@ -39,6 +44,7 @@ struct Mcp<'a> {
     fixture: &'a Fixture,
     worker: &'a str,
     catalog: BTreeMap<String, Value>,
+    operations: operations::Operations,
 }
 
 impl Mcp<'_> {
@@ -101,6 +107,20 @@ fn extended(fields: Value, more: Value) -> Value {
 
 async fn seed(mcp: &Mcp<'_>) {
     let db = &mcp.fixture.pool;
+    sqlx::query(
+        "INSERT INTO checklist.native_conversations
+        (issuer_lineage_id,provider,native_conversation_id,session_id)
+        SELECT machine_id,provider,native_conversation_id,id FROM checklist.sessions WHERE id=$1",
+    )
+    .bind(WORKER)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE checklist.projects SET next_triage_number=2 WHERE id=$1")
+        .bind(PROJECT)
+        .execute(db)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
         VALUES($1,'schema-ready',1,'Ready','queued',0)",
@@ -249,27 +269,15 @@ async fn policy_epic_cleanup(mcp: &Mcp<'_>) {
     ] {
         let jobs = mcp.read("cleanup_job_list", fields.clone()).await;
         assert!(jobs.get("error").is_none(), "{jobs}");
-        let preview = mcp.write("attachment_cleanup_preview", fields).await;
-        assert_ne!(preview["error"]["code"], "INVALID_INPUT", "{preview}");
-        assert_ne!(preview["error"]["code"], "FORBIDDEN", "{preview}");
-    }
-}
-
-async fn imports(mcp: &Mcp<'_>) {
-    let receipt = Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO checklist.workflow_records(id,project_id,revision,family,state,actor,created_at,details)
-        VALUES($1,$2,1,'import_receipt','committed',$3,statement_timestamp(),'{}')")
-        .bind(&receipt).bind(PROJECT).bind(WORKER).execute(&mcp.fixture.pool).await.unwrap();
-    let fields = json!({"receipt_id":receipt});
-    for fields in [fields.clone(), extended(fields, compat())] {
-        let imported = mcp.read("import_receipt_get", fields.clone()).await;
-        assert_eq!(imported["id"], receipt, "{imported}");
-        let rollback = mcp
-            .write(
-                "import_rollback",
-                extended(fields, json!({"expected_revision":1})),
-            )
-            .await;
-        assert_eq!(rollback["command_outcome"], "accepted", "{rollback}");
+        let admission = mcp.write("attachment_cleanup_preview", fields).await;
+        let preview = mcp.operations.finish(mcp, &admission).await;
+        assert_eq!(
+            preview["command_outcome"], "succeeded",
+            "{admission} → {preview}"
+        );
+        assert!(
+            preview["data"]["cleanup_preview_id"].is_string(),
+            "{preview}"
+        );
     }
 }
