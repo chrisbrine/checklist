@@ -292,6 +292,7 @@ async fn assert_pinned_rubric_gap(case: &Case, review: &Value) {
 #[path = "schema_behaviour.rs"]
 mod schema_behaviour;
 pub(crate) use schema_behaviour::{
-    assessment_references_and_reason, playtest_cited_files, release_set_requires_exact_observed_members,
+    assessment_references_and_reason, legacy_playtest_draft, playtest_cited_files,
+    release_set_requires_exact_observed_members,
     review_draft_with_reason, reviewer_report_uses_exact_finalized_upload,
 };

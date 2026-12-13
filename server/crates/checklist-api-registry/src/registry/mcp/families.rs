@@ -242,6 +242,13 @@ mod lifted_tests {
         for field in ["acceptance", "project_requirements", "additional_requirements"] {
             let row = &assessment[field]["items"]["properties"];
             assert!(row["result"]["enum"].as_array().unwrap().contains(&"blocked".into()));
+            assert_eq!(row["rationale"]["maxLength"], 8_000);
+            assert!(
+                row["rationale"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("8,000 UTF-8 bytes")
+            );
             let refs = row["evidence_refs"]["items"]["oneOf"].as_array().unwrap();
             assert!(refs.iter().any(|r| r["properties"].get("decision_sha256").is_some()));
         }

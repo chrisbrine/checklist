@@ -35,6 +35,7 @@ pub(in crate::review) async fn assessment(
         args,
         verdict,
         checks,
+        publishing_saved_draft,
     } = assessment_input;
     let playtest = checklist_store_review::playtest::requires_judgments(&manifest.details["evidence"], verdict);
     let required = verdict == Verdict::Pass || playtest;
@@ -44,7 +45,9 @@ pub(in crate::review) async fn assessment(
     let assessment = &args["review_assessment"];
     let contract = targets::contract(work, manifest, Some(attempt))?;
     validate_shape(assessment, manifest, &contract)?;
-    checklist_store_review::playtest::validate_judgments(playtest, assessment)?;
+    checklist_store_review::playtest::validate_judgments(
+        playtest, assessment, publishing_saved_draft,
+    )?;
     let refs = references(db, work, manifest, assessment, checks, required).await?;
     let rubric_state = assess_rubric(db, work, manifest, attempt, &contract, refs).await?;
     if verdict == Verdict::Pass && has_rubric_gaps(&rubric_state) {
@@ -211,6 +214,7 @@ pub(in crate::review) struct AssessmentInput<'a> {
     pub args: &'a Value,
     pub verdict: Verdict,
     pub checks: &'a [Value],
+    pub publishing_saved_draft: bool,
 }
 fn validate_shape(assessment: &Value, manifest: &targets::Manifest, contract: &Value) -> Result<()> {
     checklist_store_review::helpers::validate_assessment_shape(assessment, &manifest.id, &contract["sha256"])

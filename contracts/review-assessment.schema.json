@@ -136,9 +136,10 @@
           ]
         },
         "rationale": {
+          "description": "Nonblank text, at most 8,000 UTF-8 bytes before trimming.",
           "type": "string",
           "minLength": 1,
-          "maxLength": 16000
+          "maxLength": 8000
         },
         "evidence_refs": {
           "type": "array",
@@ -282,9 +283,10 @@
           ]
         },
         "rationale": {
+          "description": "Nonblank text, at most 8,000 UTF-8 bytes before trimming.",
           "type": "string",
           "minLength": 1,
-          "maxLength": 16000
+          "maxLength": 8000
         },
         "evidence_refs": {
           "type": "array",

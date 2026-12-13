@@ -109,12 +109,7 @@ async fn prepare<'a>(
     args: &'a Value,
     target: &Target,
 ) -> Result<PreparedReview<'a>> {
-    let (attempt, request, manifest, submitted_by) = (
-        &target.attempt,
-        &target.request,
-        &target.manifest,
-        &target.submitted_by,
-    );
+    let Target { attempt, request, manifest, submitted_by } = target;
     let verdict = input(validation::verdict(args))?;
     let (rubric, _) = crate::review::requirements::applied(work, Some(attempt))?;
     let checks = normalize_checks(db, work, args).await?;
@@ -127,6 +122,7 @@ async fn prepare<'a>(
             args,
             verdict,
             checks: &checks,
+            publishing_saved_draft: submitted_by.is_some(),
         },
     )
     .await?;

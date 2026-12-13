@@ -25,27 +25,35 @@ fn project_snapshots(rows: Vec<Snapshot>) -> Value {
     let mut snapshots = Vec::new();
     let mut warnings = Vec::new();
     let mut truncated = rows.len() > MAX_SNAPSHOTS;
-    let mut bytes = 0;
-    for row in rows.into_iter().take(MAX_SNAPSHOTS) {
-        let notices: Vec<_> = if row.is_current {
-            over_budget(&row.data).collect()
-        } else {
-            Vec::new()
-        };
-        bytes += row.data.to_string().len()
-            + notices
-                .iter()
-                .map(|notice| notice.to_string().len() + 1)
-                .sum::<usize>()
-            + 1;
-        if bytes > MAX_BYTES {
+    let mut remaining = MAX_BYTES;
+    let notices = rows
+        .iter()
+        .take(MAX_SNAPSHOTS)
+        .filter(|row| row.is_current)
+        .flat_map(|row| over_budget(&row.data));
+    for notice in notices {
+        if !push_within_budget(&mut warnings, notice, &mut remaining) {
             truncated = true;
             break;
         }
-        snapshots.push(row.data);
-        warnings.extend(notices);
+    }
+    for row in rows.into_iter().take(MAX_SNAPSHOTS) {
+        if !push_within_budget(&mut snapshots, row.data, &mut remaining) {
+            truncated = true;
+            break;
+        }
     }
     json!({"snapshots":snapshots,"warnings":warnings,"truncated":truncated,"advisory_only":true})
+}
+
+fn push_within_budget(output: &mut Vec<Value>, value: Value, remaining: &mut usize) -> bool {
+    let bytes = value.to_string().len() + 1;
+    if bytes > *remaining {
+        return false;
+    }
+    *remaining -= bytes;
+    output.push(value);
+    true
 }
 
 fn over_budget(snapshot: &Value) -> impl Iterator<Item = Value> {
@@ -65,3 +73,6 @@ fn over_budget(snapshot: &Value) -> impl Iterator<Item = Value> {
             })
         })
 }
+
+#[cfg(test)]
+mod tests;

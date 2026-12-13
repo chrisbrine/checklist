@@ -1,13 +1,12 @@
 use super::*;
 
+mod draft_compatibility;
+pub(crate) use draft_compatibility::{legacy_playtest_draft, review_draft_with_reason};
+
 pub(crate) async fn playtest_cited_files() {
     let case = Case::new().await;
     let task = case.task("Synthetic Playtest").await;
-    set_acceptance(&case, &task, "playtest").await;
-    let claim = case.claim(&task, 0).await;
-    let files = playtest_files(&case, &claim).await;
-    let submitted = submit_playtest(&case, &claim, &files).await;
-    let review = case.review(&submitted, 1).await;
+    let (review, files) = playtest_review(&case, &task).await;
     let mut pass = case.pass_input(&review, 1).await;
     let acceptance = &mut pass["review_assessment"]["acceptance"][0];
     acceptance["evidence_refs"] = json!([files[0]]);
@@ -30,6 +29,14 @@ pub(crate) async fn playtest_cited_files() {
     let mut expected = [0, 2].map(|index| files[index]["artifact_id"].as_str().unwrap());
     expected.sort_unstable();
     assert_holds(&case, &task, &expected).await;
+}
+
+async fn playtest_review(case: &Case, task: &Value) -> (Value, Vec<Value>) {
+    set_acceptance(case, task, "playtest").await;
+    let claim = case.claim(task, 0).await;
+    let files = playtest_files(case, &claim).await;
+    let submitted = submit_playtest(case, &claim, &files).await;
+    (case.review(&submitted, 1).await, files)
 }
 
 async fn set_acceptance(case: &Case, task: &Value, kind: &str) {
@@ -108,6 +115,8 @@ pub(crate) async fn assessment_references_and_reason() {
         denied(case.command(1, "review_record", wrong).await),
         "REVIEW_TARGET_MISMATCH"
     );
+    assert_long_rationales_refused(&case, &args).await;
+    args["review_assessment"]["acceptance"][0]["rationale"] = json!("é".repeat(4_000));
     args["findings"] = json!([{"client_ref":"advice","severity":"advice","description":"Needs follow-up",
         "evidence_refs":[{"decision_sha256":hash}]}]);
     let result = case
@@ -119,7 +128,22 @@ pub(crate) async fn assessment_references_and_reason() {
         result["review_assessment"]["acceptance"][0]["result"],
         "blocked"
     );
+    assert_eq!(
+        result["review_assessment"]["acceptance"][0]["rationale"],
+        args["review_assessment"]["acceptance"][0]["rationale"]
+    );
     assert_severity_aliases(&case, &result["findings"][0]).await;
+}
+
+async fn assert_long_rationales_refused(case: &Case, args: &Value) {
+    for rationale in ["a".repeat(12_000), format!("{}a", "é".repeat(4_000))] {
+        let mut too_long = args.clone();
+        too_long["review_assessment"]["acceptance"][0]["rationale"] = json!(rationale);
+        assert_eq!(
+            denied(case.command(1, "review_record", too_long).await),
+            "INVALID_INPUT"
+        );
+    }
 }
 
 async fn decision_claim(case: &Case) -> Value {
@@ -162,47 +186,6 @@ async fn assert_severity_aliases(case: &Case, finding: &Value) {
             revision = output["revision"].clone();
         }
     }
-}
-
-pub(crate) async fn review_draft_with_reason() {
-    let case = Case::new().await;
-    let task = case.task("Draft with reason").await;
-    let claim = draft_claim(&case, &task).await;
-    let mut pass = case.pass_input(&claim, 1).await;
-    pass["reason"] = json!("Reviewed the recorded decision.");
-    let draft = case
-        .command(1, "review_draft_save", pass.clone())
-        .await
-        .unwrap();
-    assert_eq!(draft["draft_verdict"], "pass");
-    assert_eq!(case.status(&task).await, "review");
-    let result = case
-        .command(
-            2,
-            "review_draft_submit",
-            json!({
-                "attempt_id":id(&claim),"expected_revision":draft["revision"]
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(result["reason"], pass["reason"]);
-    assert_eq!(result["actor"], case.agents[1].issuer_id);
-    assert_eq!(case.status(&task).await, "done");
-}
-
-async fn draft_claim(case: &Case, task: &Value) -> Value {
-    let triage = case
-        .orchestrate(
-            2,
-            json!({
-                "action":"start","name":"Synthetic draft triage"
-            }),
-        )
-        .await;
-    case.change_membership(2, &triage, id(task), "add").await;
-    let submission = case.submit(task, 0).await;
-    case.review(&submission, 1).await
 }
 
 pub(crate) async fn reviewer_report_uses_exact_finalized_upload() {

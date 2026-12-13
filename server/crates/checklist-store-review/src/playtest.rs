@@ -111,8 +111,14 @@ pub fn requires_judgments(evidence: &Value, verdict: Verdict) -> bool {
         && evidence["playtest_bundle"].is_object()
 }
 
-pub fn validate_judgments(playtest: bool, assessment: &Value) -> Result<(), Fault> {
-    if playtest && crate::validation::array(assessment, "acceptance", 1_000).map_err(Fault::code)?
+pub fn validate_judgments(
+    playtest: bool,
+    assessment: &Value,
+    publishing_saved_draft: bool,
+) -> Result<(), Fault> {
+    // Saved drafts already passed rehearsal under the input rules at the time.
+    if playtest && !publishing_saved_draft
+        && crate::validation::array(assessment, "acceptance", 1_000).map_err(Fault::code)?
         .iter()
         .any(|row| !matches!(row["result"].as_str(), Some("pass" | "fail")))
     {

@@ -616,7 +616,7 @@ pub(crate) use verdict_and_return::{
 };
 
 #[path = "immutable_evidence.rs"]
-mod immutable_evidence;
+pub(super) mod immutable_evidence;
 pub(crate) use immutable_evidence::{
     assessment_references_and_reason, exact_acceptance_map, exact_direction_cursor, playtest_cited_files,
     release_set_requires_exact_observed_members, return_never_reacquires_a_conflicting_file, review_draft_with_reason,

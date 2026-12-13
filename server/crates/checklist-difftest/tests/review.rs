@@ -143,6 +143,11 @@ async fn playtest_schema_retains_only_cited_bundle_files() {
 }
 
 #[tokio::test]
+async fn playtest_draft_saved_before_upgrade_still_publishes() {
+    scenarios::immutable_evidence::legacy_playtest_draft().await;
+}
+
+#[tokio::test]
 async fn assessment_schema_accepts_blocked_rows_and_exact_decision_digests() {
     scenarios::assessment_references_and_reason().await;
 }
