@@ -70,6 +70,7 @@ pub struct Channel {
     proc: PathBuf,
     entry: Issuer,
     dynamic: std::sync::atomic::AtomicBool,
+    conflict: Option<workspace::RouteConflict>,
 }
 
 impl Channel {
@@ -248,23 +249,26 @@ impl Host {
             requests, replies,
             shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
             ends, net, proc: self.proc.clone(), entry: issuer.clone(), dynamic: Default::default(),
+            conflict: None,
         };
         channel.recheck()?;
         if !read_only {
             channel.workspace = workspace::select(&self.proc, admission, issuer)?;
-            self.report_route_conflict(&channel);
+            channel.conflict = self.route_conflict(&channel);
         }
         admission.recheck(&self.proc)?;
         Ok(channel)
     }
 
-    /// CL-606: log, never refuse, a directory that providers here route to different approved workspaces.
-    fn report_route_conflict(&self, channel: &Channel) {
-        let Some(ws) = channel.workspace.as_ref() else { return };
+    /// CL-606: log, never refuse, a directory that providers here route to different approved
+    /// workspaces. CL-626: serving also sends it to the server once, as an owner notice.
+    fn route_conflict(&self, channel: &Channel) -> Option<workspace::RouteConflict> {
+        let ws = channel.workspace.as_ref()?;
         let issuers: Vec<&Issuer> = self.config.container_issuers(&channel.container.name).collect();
-        if let Some(conflict) = workspace::route_conflict(&channel.cwd_process(ws), &issuers) {
-            eprintln!("checklist-container-host: route conflict container={} {conflict}; each provider keeps its route (CL-606)", channel.container.name);
-        }
+        let (dir, routes) = workspace::route_conflict(&channel.cwd_process(ws), &issuers)?;
+        let summary = checklist_client::commands::ConflictRoute::summary(&routes);
+        eprintln!("checklist-container-host: route conflict container={} dir={dir} routes={summary}; each provider keeps its route (CL-606)", channel.container.name);
+        Some((dir, routes))
     }
 
     fn configured_workspaces(&self, container: &str) -> Vec<(String, String)> {

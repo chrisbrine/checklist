@@ -6,7 +6,10 @@ mod grant;
 use super::{AuthError, IdentityService};
 use checklist_domain::identity::{
     Audience, BrokerBinding, ContainerWorkspace, Digest, FolderBind, Installation,
+    RouteConflictReport,
 };
+use checklist_store_communication_service::communication::record_route_conflict;
+use checklist_store_events::finish_transaction;
 use checklist_store_core::{Error, Lane};
 use checklist_store_identity::broker::{
     enrollment_target, lock_container_project_grants, machine_workspace,
@@ -37,6 +40,16 @@ impl IdentityService {
         let result = select(&mut db, caller, installation, &root, request).await?;
         db.commit().await?;
         Ok(result)
+    }
+
+    /// CL-626: keep one owner notice for a route conflict that this machine reports.
+    pub async fn record_route_conflict(&self, access: &str, report: RouteConflictReport) -> Result<Value, AuthError> {
+        let (mut db, state) = self.primary.begin(Lane::Write).await?;
+        let machine = self.check_access(&mut db, access, Audience::Machine, state.authority_epoch).await?;
+        let reporter = (machine.issuer_id(), machine.principal());
+        let (reply, event) = record_route_conflict(&mut db, reporter, &report).await?;
+        finish_transaction(db, event.into_iter().collect(), false).await?;
+        Ok(reply)
     }
 }
 

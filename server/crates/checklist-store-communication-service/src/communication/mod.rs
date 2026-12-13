@@ -2,6 +2,7 @@
 //! Read fragments use the registry's current, scoped snapshot.
 
 mod designation;
+mod host_notices;
 use checklist_store_communication::messages;
 mod reads;
 mod requests;
@@ -16,6 +17,7 @@ pub use checklist_store_communication::destination::owner_note_destination;
 pub use checklist_store_routing::designation::Designation;
 pub use checklist_store_routing::designation::request_designation;
 pub use designation::{current_designation, set_owner};
+pub use host_notices::{open_route_conflicts, record_route_conflict};
 pub use messages::{NativeRefusalNotice, native_refusal_notice};
 
 pub use reads::{

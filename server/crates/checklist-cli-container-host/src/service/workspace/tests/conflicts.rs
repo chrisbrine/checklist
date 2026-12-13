@@ -50,7 +50,9 @@ fn exact_and_linked_approvals_of_two_providers_keep_both_routes_and_report_it() 
         let dir = cwd.to_str().unwrap();
         let routes = format!("p1:{kind}:{checkout},p2:linked:{repository}");
         let expected = Some(format!("dir={dir} routes={routes}"));
-        assert_eq!(route_conflict(&process, &[&exact, &linked]), expected);
+        let conflict = route_conflict(&process, &[&exact, &linked]);
+        let line = conflict.map(|(dir, r)| format!("dir={dir} routes={}", ConflictRoute::summary(&r)));
+        assert_eq!(line, expected);
         assert_eq!(route_conflict(&process, &[&exact]), None);
         assert_eq!(route_conflict(&process, &[&linked, &linked]), None);
     }

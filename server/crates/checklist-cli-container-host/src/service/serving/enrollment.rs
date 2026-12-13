@@ -3,9 +3,12 @@
 use super::{Channel, MachineStore, Sessions, Stager, Workspace, proof::register_live};
 use checklist_cli_container_relay::{
     ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey, resume_or_enroll,
+    route_conflict,
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
-use checklist_client::commands::{BrokerBinding, Machine, mcp::channel::SourceCapture};
+use checklist_client::commands::{
+    BrokerBinding, Machine, RouteConflictReport, mcp::channel::SourceCapture,
+};
 use serde_json::Value;
 use std::{fmt, sync::Arc};
 use uuid::Uuid;
@@ -68,6 +71,9 @@ impl Sessions<'_> {
                 (workspace, binding)
             });
         self.channel.mark_dynamic(selected.is_some());
+        if selected.is_none() {
+            self.report_conflict(&machine, &fallback).await;
+        }
         let location = Location { workspace, binding };
         let (active, mut schemas) = self.enroll_location(machine, target, &location).await?;
         self.add_folder_tool(&mut schemas);
@@ -118,6 +124,14 @@ impl Sessions<'_> {
                 EnrollError::may_be_stale_parent,
             )
             .await
+    }
+
+    /// CL-626: send the channel's route conflict with its own configured binding.
+    async fn report_conflict(&self, machine: &Machine, binding: &BrokerBinding) {
+        let Some((dir, routes)) = &self.channel.conflict else { return };
+        let container = self.channel.container.name.clone();
+        let (binding, dir, routes) = (binding.clone(), dir.clone(), routes.clone());
+        route_conflict::report_once(machine, &RouteConflictReport { binding, container, dir, routes }).await;
     }
 
     fn key(&self, workspace: &Workspace, target: ConversationTarget) -> SessionKey {

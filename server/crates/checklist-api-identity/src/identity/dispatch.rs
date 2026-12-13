@@ -68,7 +68,10 @@ pub(super) async fn dispatch(
         Route::AssociateHost | Route::RenameHost => {
             host::update(service, route, issuer, headers, body).await
         }
-        Route::ReplaceMachineGrants | Route::ContainerWorkspace | Route::RevokeContainerWorkspace => {
+        Route::ReplaceMachineGrants
+        | Route::ContainerWorkspace
+        | Route::RevokeContainerWorkspace
+        | Route::ContainerRouteConflict => {
             workspace::dispatch(state, route, issuer, headers, body).await
         }
     }

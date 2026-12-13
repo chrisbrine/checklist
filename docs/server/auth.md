@@ -755,13 +755,49 @@ workspaces bound to the same project also produce the line. Read-only CLI
 channels keep their own rule and refuse such a directory. To end the conflict,
 change one provider's approved workspaces in the host configuration.
 
+The host runs as the systemd unit `checklist-container-host.service`. Read its
+route conflict lines on the host with:
+
+```sh
+journalctl -u checklist-container-host.service --grep 'route conflict'
+```
+
+The owner also sees each conflict without the journal (CL-626). When the channel
+enrolls a conversation on its configured route, the host sends the conflict once
+with that issuer's machine credential and the channel's own binding
+(`POST /v1/auth/container-route-conflicts`, body: `binding`, `container`, `dir`
+and `routes`, each route with `issuer`, `kind` and `workspace`). The server
+keeps it as one notice:
+
+- The notice is a non-blocking human request without a ticket, requester
+  "Checklist container host", in the project of the reporting route's approved
+  workspace. It appears on the owner's Needs You list with the title
+  "Container route conflict: <dir>", and its explanation names the container,
+  the directory and each route.
+- `service_info` lists the open notices of the caller's bound project under
+  `host_diagnostics.route_conflicts` (at most 20, newest first): `request_id`,
+  `created_at`, `kind` `route_conflict`, `container`, `dir` and `routes`.
+- The notice ID is `route-conflict:<SHA-256>` of the container, the directory
+  and the sorted route set. A repeated report, from any provider of the
+  container or after a host restart, keeps the one notice and returns
+  `recorded: false` with its project and state. A changed route set is a new
+  notice. The host also sends each route set once per process; it remembers at
+  most 256 sets, and past that bound only the journal line remains.
+- Dismiss the notice with the owner's ordinary cancel action on the request.
+  A dismissed notice stays dismissed: the same route set is not shown again.
+- The report changes no route, grant or binding, and both routes keep working.
+  A failed or slow send (5-second limit) writes
+  `checklist-container-host: route conflict notice not sent: <reason>` to the
+  journal and the channel serves as usual; a later channel sends it again.
+
 Limits:
 
 - A request that passed its last check can still finish against the old route.
   The check runs before each call, not during it, so the next request fails.
-- A route conflict appears only in the host journal, and only when a
-  conversation is admitted in that directory. It does not reach Needs You, and
-  the host has no command that scans for conflicts without a conversation.
+- A route conflict is detected only when a conversation is admitted in that
+  directory, and the notice is sent only when one enrolls on its configured
+  route. The host has no command that scans for conflicts without a
+  conversation.
 - A cached `tools/list` reply is not rechecked. Only executable calls are.
 
 To revoke a dynamic folder, use the signed owner command
