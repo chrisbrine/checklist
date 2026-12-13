@@ -238,6 +238,7 @@ impl Server {
             "project_edit",
             "project_list",
             "status_create",
+            "task_create",
             "task_list",
             "task_get",
             "settings_read",
@@ -417,3 +418,6 @@ pub(crate) use authority_and_conditionals::authority_and_conditionals;
 #[path = "triage_order.rs"]
 mod triage_order;
 pub(crate) use triage_order::triage_member_ordering;
+
+#[path = "ticket_contract.rs"]
+pub(crate) mod ticket_contract;

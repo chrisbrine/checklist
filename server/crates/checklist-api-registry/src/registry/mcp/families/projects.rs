@@ -324,6 +324,34 @@ mod capability_tests {
     }
 
     #[test]
+    fn ticket_catalog_publishes_create_key_and_guarded_epic_moves() {
+        let create_tool = super::super::find_tool("task_create").unwrap();
+        let create = create_tool.definition();
+        let schema = &create["inputSchema"];
+        assert_eq!(schema["properties"]["key"]["type"], "string");
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("key"))
+        );
+        checklist_domain::catalog_rules::validate_arguments(
+            &create_tool.schema,
+            &serde_json::json!({
+                "command_id":"a0000000-0000-4000-8000-000000000001", "project_id":"p",
+                "epic_id":"e", "title":"Ticket", "key":"P-123", "owner_request_ref":{}
+            }),
+        )
+        .unwrap();
+        let edit = super::super::find_tool("task_edit").unwrap().definition();
+        let patch = edit["inputSchema"]["properties"]["patch"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(patch.contains("group_membership with action=move and kind=epic"));
+        assert!(!patch.contains("epic_id"));
+    }
+
+    #[test]
     fn triage_orchestrate_publishes_action_enum_and_description() {
         let tool = super::super::find_tool("triage_orchestrate").expect("triage_orchestrate");
         let def = tool.definition();

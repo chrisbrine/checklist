@@ -12,8 +12,8 @@
     "tag_mode": {"enum": ["any", "all", "none"]},
     "planned_assignee": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "all, unassigned, human, agent, or a worker session ID"},
     "actual_assignee": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "all, unassigned, human, agent, or the session ID of an active attempt"},
-    "epic_id": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "all, none, or an Epic ID"},
-    "triage_id": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "all, none, or a current Triage ID"},
+    "epic_id": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "all for any Epic, none for no primary Epic, or a scoped Epic ID or key"},
+    "triage_id": {"type": "string", "minLength": 1, "maxLength": 4000, "description": "all for any Triage, none for no current Triage, or a scoped Triage ID or key"},
     "group_by": {"enum": ["status", "epic", "none"]},
     "order_by": {"enum": ["manual", "priority", "updated_desc"]}
   }
