@@ -67,7 +67,7 @@ impl Output {
         if self.saved != self.wanted.end - self.wanted.start
             || self.all.finish().as_ref() != lease.sha256.as_bytes()
         {
-            return Err("ATTACHMENT_HASH_MISMATCH");
+            return Err("ATTACHMENT_HASH_MISMATCH".into());
         }
         let sha256 = Digest::from_slice(self.selected.finish().as_ref()).expect("SHA-256 length");
         Ok(VerifiedOutput {
@@ -79,11 +79,11 @@ impl Output {
 
     pub(super) fn verify_chunk(self, expected: Digest) -> Result<VerifiedOutput> {
         if self.saved != self.wanted.end - self.wanted.start {
-            return Err("ATTACHMENT_HASH_MISMATCH");
+            return Err("ATTACHMENT_HASH_MISMATCH".into());
         }
         let sha256 = Digest::from_slice(self.selected.finish().as_ref()).expect("SHA-256 length");
         if sha256 != expected {
-            return Err("ATTACHMENT_HASH_MISMATCH");
+            return Err("ATTACHMENT_HASH_MISMATCH".into());
         }
         Ok(VerifiedOutput {
             sink: self.sink,
@@ -144,7 +144,7 @@ async fn publish(stream: &mut UnixStream) -> Result<()> {
         .await
         .map_err(|_| "FILE_ACCESS_REQUIRED")?;
     if reply != [1] {
-        return Err("FILE_ACCESS_REQUIRED");
+        return Err("FILE_ACCESS_REQUIRED".into());
     }
     Ok(())
 }

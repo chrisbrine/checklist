@@ -1,14 +1,18 @@
-use super::{Broker, Download, OBJECT_LIMIT, Result, binding_error, bytes::Output};
+use super::{
+    Broker, Download, OBJECT_LIMIT, Result, binding_error,
+    bytes::Output,
+    refusal::{Refusal, first_difference},
+};
 use crate::{command::canonical_id, http::send, object::signed_url};
 use checklist_domain::identity::Digest;
 use reqwest::{Response, StatusCode, header};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 pub(super) const RANGE_BYTES: u64 = 8 * 1024 * 1024;
-const LEASE_MISMATCH: &str = "ATTACHMENT_LEASE_MISMATCH";
 const TRANSFER_FAILED: &str = "ATTACHMENT_TRANSFER_FAILED";
+const LEASE_REFUSED: &str = "ATTACHMENT_LEASE_REFUSED";
 
 #[derive(Deserialize)]
 pub(super) struct Lease {
@@ -27,11 +31,11 @@ pub(super) struct Lease {
 
 impl Lease {
     pub(super) fn parse(data: &Value, call: &Download) -> Result<Self> {
-        let lease: Self = serde_json::from_value(data.clone()).map_err(|_| LEASE_MISMATCH)?;
+        let lease: Self = serde_json::from_value(data.clone())
+            .map_err(|error| Refusal::malformed("lease_shape", "data", &error.to_string()))?;
         let whole_stream = lease.is_whole_stream(data);
-        if !lease.matches_call(call) || !lease.bounds_valid(whole_stream) {
-            return Err(LEASE_MISMATCH);
-        }
+        lease.check_call(call)?;
+        lease.check_bounds(whole_stream)?;
         Ok(lease)
     }
 
@@ -43,37 +47,96 @@ impl Lease {
                 .is_none_or(|fields| !fields.contains_key("range"))
     }
 
-    fn matches_call(&self, call: &Download) -> bool {
-        let representation = self.representation == call.representation
-            || (call.representation == "preview" && self.representation == "original");
-        representation
-            && self.id == call.attachment
-            && self.project_id == call.project
-            && !self.object_id.is_nil()
-            && self.object_version > 0
-            && call
-                .version
-                .is_none_or(|version| self.object_version == version)
+    fn check_call(&self, call: &Download) -> Result<()> {
+        // A preview request may fall back to the original; the reverse never happens.
+        let fallback = call.representation == "preview" && self.representation == "original";
+        if !fallback {
+            first_difference(
+                "request",
+                &[(
+                    "representation",
+                    json!(call.representation),
+                    json!(self.representation),
+                )],
+            )?;
+        }
+        first_difference(
+            "request",
+            &[
+                ("id", json!(call.attachment), json!(self.id)),
+                ("project_id", json!(call.project), json!(self.project_id)),
+            ],
+        )?;
+        if self.object_id.is_nil() {
+            return Err(Refusal::malformed("lease", "object_id", "nil"));
+        }
+        if self.object_version <= 0 {
+            return Err(Refusal::malformed(
+                "lease",
+                "object_version",
+                "not positive",
+            ));
+        }
+        match call.version {
+            Some(version) => first_difference(
+                "request",
+                &[("object_version", json!(version), json!(self.object_version))],
+            ),
+            None => Ok(()),
+        }
     }
 
-    fn bounds_valid(&self, whole_stream: bool) -> bool {
-        self.size <= OBJECT_LIMIT
-            && self.offset <= self.size
-            && (whole_stream || self.length <= RANGE_BYTES)
-            && self.length <= self.size - self.offset
-            && (self.length != 0 || self.size == 0)
+    fn check_bounds(&self, whole_stream: bool) -> Result<()> {
+        let range_limit = if whole_stream { self.size } else { RANGE_BYTES };
+        let limits = [
+            ("size", OBJECT_LIMIT, self.size),
+            ("offset", self.size, self.offset),
+            ("length", range_limit, self.length),
+            ("length", self.size.saturating_sub(self.offset), self.length),
+        ];
+        if let Some((field, max, got)) = limits.iter().find(|(_, max, got)| got > max) {
+            return Err(Refusal::mismatch(
+                "bounds",
+                field,
+                json!({"max":max}),
+                json!(got),
+            ));
+        }
+        if self.length == 0 && self.size != 0 {
+            return Err(Refusal::mismatch(
+                "bounds",
+                "length",
+                json!({"min":1}),
+                json!(0),
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn end(&self) -> u64 {
         self.offset + self.length
     }
 
-    pub(super) fn same_object(&self, other: &Self) -> bool {
-        self.object_id == other.object_id
-            && self.object_version == other.object_version
-            && self.representation == other.representation
-            && self.size == other.size
-            && self.sha256 == other.sha256
+    /// Every later lease of one read must name the bytes of the first lease.
+    pub(super) fn check_same_object(&self, other: &Self) -> Result<()> {
+        first_difference(
+            "same_object",
+            &[
+                ("object_id", json!(self.object_id), json!(other.object_id)),
+                (
+                    "object_version",
+                    json!(self.object_version),
+                    json!(other.object_version),
+                ),
+                (
+                    "representation",
+                    json!(self.representation),
+                    json!(other.representation),
+                ),
+                ("size", json!(self.size), json!(other.size)),
+                ("sha256", json!(self.sha256), json!(other.sha256)),
+            ],
+        )
     }
 
     pub(super) async fn copy(
@@ -97,27 +160,28 @@ impl Lease {
             offset = end;
         }
         if offset != self.end() {
-            return Err(TRANSFER_FAILED);
+            return Err(TRANSFER_FAILED.into());
         }
         Ok(offset)
     }
 
     async fn get(&self, broker: &impl Broker, transfer: &Value) -> Result<Response> {
-        let url = signed_url(&transfer["url"], |url| broker.permits_fixture_url(url))
-            .ok_or(LEASE_MISMATCH)?;
-        let fields = transfer["headers"].as_object().ok_or(LEASE_MISMATCH)?;
-        let token = fields
-            .get("x-checklist-grant")
-            .and_then(Value::as_str)
-            .filter(|token| canonical_id(token).is_ok())
-            .ok_or(LEASE_MISMATCH)?;
+        let url = signed_url(&transfer["url"], |url| broker.permits_fixture_url(url)).ok_or_else(
+            || {
+                Refusal::malformed(
+                    "transfer",
+                    "transfer.url",
+                    "absent or not a signed object URL",
+                )
+            },
+        )?;
+        let fields = transfer["headers"]
+            .as_object()
+            .ok_or_else(|| Refusal::malformed("transfer", "transfer.headers", "absent"))?;
+        let grant = grant_header(fields)?;
         let ranged = fields.contains_key("range");
         let range = format!("bytes={}-{}", self.offset, self.end() - 1);
-        if !self.headers_valid(fields, ranged, &range) {
-            return Err(LEASE_MISMATCH);
-        }
-        let mut grant = header::HeaderValue::from_str(token).map_err(|_| LEASE_MISMATCH)?;
-        grant.set_sensitive(true);
+        self.check_headers(fields, ranged, &range)?;
         // The object client trusts the configured roots, forbids redirects and sends
         // no API bearer. Only the exact signed range (if any) and grant cross to the object edge.
         let mut request = broker
@@ -133,17 +197,30 @@ impl Lease {
         Ok(response)
     }
 
-    fn headers_valid(
-        &self,
-        fields: &serde_json::Map<String, Value>,
-        ranged: bool,
-        range: &str,
-    ) -> bool {
-        if ranged {
+    fn check_headers(&self, fields: &Map<String, Value>, ranged: bool, range: &str) -> Result<()> {
+        let valid = if ranged {
             fields.len() == 2 && fields.get("range").and_then(Value::as_str) == Some(range)
         } else {
             fields.len() == 1 && self.offset == 0 && self.length == self.size
+        };
+        if valid {
+            return Ok(());
         }
+        // Header names and the range are not secret; the grant value is never echoed.
+        let names: Vec<&String> = fields.keys().collect();
+        let expected = if ranged {
+            json!({"names":["range","x-checklist-grant"],"range":range})
+        } else {
+            json!({"names":["x-checklist-grant"],"offset":0,"length":self.size})
+        };
+        let got = json!({"names":names,"range":fields.get("range"),
+            "offset":self.offset,"length":self.length});
+        Err(Refusal::mismatch(
+            "transfer",
+            "transfer.headers",
+            expected,
+            got,
+        ))
     }
 
     fn check_response(&self, response: &Response, ranged: bool) -> Result<()> {
@@ -152,8 +229,8 @@ impl Lease {
         } else {
             StatusCode::OK
         };
-        let expected_range = ranged
-            .then(|| format!("bytes {}-{}/{}", self.offset, self.end() - 1, self.size));
+        let expected_range =
+            ranged.then(|| format!("bytes {}-{}/{}", self.offset, self.end() - 1, self.size));
         let range_ok = match expected_range {
             Some(expected) => response
                 .headers()
@@ -170,10 +247,27 @@ impl Lease {
                 .iter()
                 .any(|value| value != "identity")
         {
-            return Err(TRANSFER_FAILED);
+            return Err(TRANSFER_FAILED.into());
         }
         Ok(())
     }
+}
+
+fn grant_header(fields: &Map<String, Value>) -> Result<header::HeaderValue> {
+    let mut grant = fields
+        .get("x-checklist-grant")
+        .and_then(Value::as_str)
+        .filter(|token| canonical_id(token).is_ok())
+        .and_then(|token| header::HeaderValue::from_str(token).ok())
+        .ok_or_else(|| {
+            Refusal::malformed(
+                "transfer",
+                "transfer.headers.x-checklist-grant",
+                "absent or not a canonical grant ID",
+            )
+        })?;
+    grant.set_sensitive(true);
+    Ok(grant)
 }
 
 impl Download {
@@ -192,10 +286,20 @@ impl Download {
         let mut reply = broker
             .command("attachment_read", args)
             .await
-            .map_err(|_| "ATTACHMENT_LEASE_REFUSED")?;
-        if reply["command_outcome"] != "succeeded" {
-            return Err("ATTACHMENT_LEASE_REFUSED");
+            .map_err(|_| LEASE_REFUSED)?;
+        // A refusal can carry a succeeded command outcome (an unavailable receipt
+        // projection). It is a refused lease, never lease data.
+        if reply["command_outcome"] != "succeeded" || reply.get("error").is_some() {
+            return Err(Refusal {
+                code: LEASE_REFUSED,
+                details: json!({"server_error":reply["error"]["code"],
+                    "command_id":reply["command_id"]}),
+            });
         }
         Ok(std::mem::take(&mut reply["data"]))
     }
 }
+
+#[cfg(test)]
+#[path = "lease_tests.rs"]
+mod tests;

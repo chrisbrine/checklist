@@ -1,7 +1,4 @@
-use super::{
-    Mcp, channel, existing_id, known_outcome,
-    transfer_commit::{CommitRetry, in_flight},
-};
+use super::{Mcp, channel, existing_id, known_outcome, transfer_commit::AttachmentRetry};
 use crate::commands::{Error, Session};
 pub(super) use checklist_client_transport::mcp::request_body;
 use reqwest::Method;
@@ -26,8 +23,8 @@ impl Mcp {
         >,
     ) -> Result<Value, Error> {
         let mut reply = reply?;
-        let mut retry = CommitRetry::new(deadline);
-        while in_flight(&reply["result"]["structuredContent"], command) && retry.ready().await {
+        let mut retry = AttachmentRetry::new(params, deadline);
+        while retry.wanted(&reply, command) && retry.ready().await {
             let attempt = self.replay_attachment(id, params, (command, deadline), check);
             match timeout_at(retry.cutoff, attempt).await {
                 Ok(result) => reply = result?,

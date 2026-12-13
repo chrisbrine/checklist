@@ -39,6 +39,68 @@ impl CommitRetry {
     }
 }
 
+/// Pauses before replaying a read whose stored lease could not be signed.
+const READ_PAUSES: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
+
+/// MCP tool replies that the client replays under the original command ID.
+pub fn retried(params: &Value) -> bool {
+    params["name"] == "attachment_read"
+        || (params["name"] == "attachment_add" && params["arguments"]["staged_upload"].is_string())
+}
+
+/// The server stores an attachment lease receipt, then signs its transfer in a
+/// second transaction. When only that step fails (for example under lock
+/// contention), it reports RECEIPT_UNAVAILABLE with a succeeded outcome, and a
+/// replay of the same command ID signs the same stored lease again.
+pub fn unavailable_projection(data: &Value, command: Uuid) -> bool {
+    data["command_outcome"] == "succeeded"
+        && data["command_id"] == json!(command)
+        && data["error"]["code"] == "RECEIPT_UNAVAILABLE"
+}
+
+/// Replays a staged publication while its transfer is in flight, with backoff
+/// to the deadline, or an unavailable read projection at most twice.
+pub struct AttachmentRetry {
+    pub cutoff: Instant,
+    commit: Option<CommitRetry>,
+    reads: usize,
+}
+
+impl AttachmentRetry {
+    pub fn new(params: &Value, deadline: Instant) -> Self {
+        let commit = CommitRetry::new(deadline);
+        Self {
+            cutoff: commit.cutoff,
+            commit: (params["name"] != "attachment_read").then_some(commit),
+            reads: 0,
+        }
+    }
+
+    pub fn wanted(&self, reply: &Value, command: Uuid) -> bool {
+        let data = &reply["result"]["structuredContent"];
+        match self.commit {
+            Some(_) => in_flight(data, command),
+            None => unavailable_projection(data, command),
+        }
+    }
+
+    pub async fn ready(&mut self) -> bool {
+        if let Some(commit) = &mut self.commit {
+            return commit.ready().await;
+        }
+        let Some(pause) = READ_PAUSES.get(self.reads) else {
+            return false;
+        };
+        self.reads += 1;
+        let next = Instant::now() + *pause;
+        if next >= self.cutoff {
+            return false;
+        }
+        sleep_until(next).await;
+        true
+    }
+}
+
 pub fn proven_reply(
     reply: Result<Value, Error>,
     command: Uuid,
