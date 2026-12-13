@@ -2,6 +2,8 @@
 pub mod fixtures;
 #[path = "browser_reader/ingress.rs"]
 mod ingress;
+#[path = "browser_reader/many.rs"]
+mod many;
 #[path = "browser_reader/parity.rs"]
 mod parity;
 #[path = "browser_reader/partial.rs"]

@@ -12,6 +12,13 @@ pub const TARGET_BYTES: usize = 16 * 1024;
 pub const PAGE_BYTES: usize = 4 * 1024 * 1024;
 pub const SMALL_PAGE_BYTES: usize = 256 * 1024;
 pub const MAX_ROWS: usize = 50;
+/// Checklist web reads at most this many live projects per reader, the same
+/// ceiling as the authorization reads (CL-592). The project list is paged by
+/// bytes (`PROJECT_PAGE_BYTES`) instead of refusing a reader that holds many.
+pub const MAX_PROJECTS: usize = 2048;
+/// One project list page keeps its rows within this many bytes, leaving the
+/// rest of `PAGE_BYTES` for the envelope and the bootstrap event cursor.
+pub const PROJECT_PAGE_BYTES: usize = PAGE_BYTES - 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

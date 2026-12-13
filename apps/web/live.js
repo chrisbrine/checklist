@@ -1,6 +1,6 @@
 import {readEvents} from "./events.js";
 import {Lane, failureText, interrupted} from "./loader.js";
-import {AccessRequired, TemporaryReadFailure, readPage} from "./read.js";
+import {AccessRequired, TemporaryReadFailure, readAllProjects, readPage} from "./read.js";
 import {describe, normalize, projectSelector} from "./routes.js";
 
 const minimumDelay = 1000;
@@ -174,7 +174,8 @@ export class Workspace {
     if (!preserve) this.app.detail.clear();
     this.app.status("Loading Checklist…");
     try {
-      const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, this.app.core.decodeBootstrap));
+      const {core} = this.app;
+      const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, core.decodeBootstrap, core.decodeProjects));
       this.app.adopt(snapshot.projects, preserve);
       await this.#settle(snapshot.events_covered ? snapshot.event_cursor : null, preserve ? "passive" : "initial");
     } catch (error) {
@@ -210,8 +211,10 @@ export class Workspace {
   }
 
   async #refreshProjects() {
-    const text = await this.app.run(this.rail, signal => readPage("/v1/projects", signal));
-    return this.app.applyProjects(JSON.parse(this.app.core.decodeProjects(text)).projects);
+    const decode = this.app.core.decodeProjects;
+    const {projects} = await this.app.run(this.rail, signal => readAllProjects(
+      async () => JSON.parse(decode(await readPage("/v1/projects", signal))), signal, decode));
+    return this.app.applyProjects(projects);
   }
 
   /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */

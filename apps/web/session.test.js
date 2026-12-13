@@ -185,3 +185,43 @@ test("HTTP 413 ReadRefused does not advance the applied frontier on bootstrap or
   assert.match(statuses.at(-1)[0], /RESULT_TOO_LARGE/);
   workspace.stop();
 });
+
+/** CL-592: a reader with many projects reads the rest of its list from `/v1/projects?cursor=`. */
+test("project lists follow continuation pages and restart once after CURSOR_RESET", async t => {
+  const {readAllProjects, CursorReset} = await import("./read.js");
+  const row = id => ({id, selector: `p1_${id}`, name: id, tickets_readable: true, writable_actions: []});
+  const pages = {
+    "/v1/projects?cursor=page%2B2": {projects: [row("b")], has_more: true, next_cursor: "page_3"},
+    "/v1/projects?cursor=page_3": {projects: [row("c")], has_more: false, next_cursor: null},
+  };
+  const requested = [];
+  let resets = 1;
+  t.mock.method(globalThis, "fetch", async path => {
+    requested.push(path);
+    if (path === "/v1/projects?cursor=page_3" && resets-- > 0) {
+      return Response.json({error: {code: "CURSOR_RESET"}}, {status: 409});
+    }
+    return Response.json({data: pages[path]});
+  });
+  const decode = text => JSON.stringify(JSON.parse(text).data);
+  let firsts = 0;
+  const readFirst = async () => {
+    firsts += 1;
+    return {projects: [row("a")], has_more: true, next_cursor: "page+2", event_cursor: "cursor"};
+  };
+  const signal = new AbortController().signal;
+  const {first, projects} = await readAllProjects(readFirst, signal, decode);
+  assert.deepEqual(projects.map(project => project.id), ["a", "b", "c"]);
+  assert.equal(first.event_cursor, "cursor");
+  assert.equal(firsts, 2, "the CURSOR_RESET restarted from the first page once");
+  assert.equal(requested.length, 4);
+  resets = 2;
+  firsts = 0;
+  await assert.rejects(readAllProjects(readFirst, signal, decode), CursorReset);
+  assert.equal(firsts, 2, "a second reset is not retried");
+  const single = {projects: [row("a")], has_more: false, next_cursor: null};
+  assert.equal((await readAllProjects(async () => single, signal, decode)).projects, single.projects);
+  const overlap = async () => ({projects: [row("c")], has_more: true, next_cursor: "page_3"});
+  resets = 0;
+  await assert.rejects(readAllProjects(overlap, signal, decode), /overlap/);
+});

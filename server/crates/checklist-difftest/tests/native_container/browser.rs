@@ -94,33 +94,62 @@ async fn created_project_joins_live_readers_but_not_revoked_ones() {
     assert!(!revoked_grant);
 }
 
-/// Beyond the web's live-project bound the reader keeps reading its newest 32
-/// projects instead of being refused, and a new project is among them.
-#[tokio::test]
-async fn reader_beyond_the_web_bound_reads_its_newest_projects() {
-    let case = Case::new("claude", false, false).await;
+/// Seed old projects until the store holds `total` of them.
+async fn seed_old_projects(case: &Case, total: usize) {
     sqlx::query(
         "INSERT INTO checklist.projects(id,revision,name,key_prefix,agent_rule_changes,
             policy_revision,taxonomy_revision,settings_revision,context_revision,closed_days,
             next_ticket_number,next_epic_number,next_triage_number,created_at)
          SELECT 'bound-'||g,1,'Bound '||g,'BND','allowed',1,1,1,1,30,1,1,1,now()-interval '1 day'
-         FROM generate_series(1,40-(SELECT count(*) FROM checklist.projects)) g",
+         FROM generate_series(1,$1-(SELECT count(*) FROM checklist.projects)) g",
+    )
+    .bind(total as i64)
+    .execute(&case.fixture.pool)
+    .await
+    .unwrap();
+}
+
+/// CL-592: a reader with more than 32 projects reads all of them, and a new
+/// project's automatic grant (CL-591) joins them, up to the new bound.
+#[tokio::test]
+async fn automatic_grants_reach_a_reader_with_more_than_32_projects() {
+    let case = Case::new("claude", false, false).await;
+    seed_old_projects(&case, 40).await;
+    let reader = reader::enroll_all(&case.fixture).await;
+    assert_eq!(web_grants(&case, &reader).await.len(), 40);
+    let project = &create_project(&case, "Forty-first web project", "FFW").await;
+    let grants = web_grants(&case, &reader).await;
+    assert_eq!(grants.len(), 41);
+    assert!(
+        grants
+            .iter()
+            .any(|(id, _, caps)| id == project && caps == &BrowserCapability::ALL)
+    );
+}
+
+/// Beyond the web's live-project bound (2,048) the reader keeps reading its
+/// newest projects instead of being refused, and the newest is among them.
+/// Agents create at most 1,024 projects (CL-585), so the store is seeded.
+#[tokio::test]
+async fn reader_beyond_the_web_bound_reads_its_newest_projects() {
+    let case = Case::new("claude", false, false).await;
+    seed_old_projects(&case, BROWSER_PROJECT_LIMIT + 8).await;
+    sqlx::query(
+        "INSERT INTO checklist.projects(id,revision,name,key_prefix,agent_rule_changes,
+            policy_revision,taxonomy_revision,settings_revision,context_revision,closed_days,
+            next_ticket_number,next_epic_number,next_triage_number,created_at)
+         VALUES ('beyond-newest',1,'Beyond the web bound','BWB','allowed',1,1,1,1,30,1,1,1,now())",
     )
     .execute(&case.fixture.pool)
     .await
     .unwrap();
     let reader = reader::enroll_all(&case.fixture).await;
-    assert_eq!(
-        web_grants(&case, &reader).await.len(),
-        BROWSER_PROJECT_LIMIT
-    );
-    let project = &create_project(&case, "Beyond the web bound", "BWB").await;
     let grants = web_grants(&case, &reader).await;
     assert_eq!(grants.len(), BROWSER_PROJECT_LIMIT);
     assert!(
         grants
             .iter()
-            .any(|(id, _, caps)| id == project && caps == &BrowserCapability::ALL)
+            .any(|(id, _, caps)| id == "beyond-newest" && caps == &BrowserCapability::ALL)
     );
     let held: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1 AND revoked_at IS NULL",

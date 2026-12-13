@@ -147,6 +147,26 @@ fn closes_native_families_and_admits_only_exact_read_pairs() {
     assert_read_denials(&config, &headers, results);
 }
 
+/// CL-592: the project list continues from its opaque cursor; it takes no
+/// other query, and Bootstrap takes none.
+#[test]
+fn project_list_admits_only_its_continuation_cursor() {
+    let config = config();
+    let headers = headers();
+    let uri = "/v1/projects?cursor=next_page".parse().unwrap();
+    let read = admission::read(&Method::GET, &uri, &headers, &config).unwrap();
+    assert_eq!(read.query, [("cursor".to_owned(), "next_page".to_owned())]);
+    let results = [
+        (Method::GET, "/v1/projects?limit=1", StatusCode::BAD_REQUEST),
+        (
+            Method::GET,
+            "/v1/workspace/bootstrap?cursor=next_page",
+            StatusCode::BAD_REQUEST,
+        ),
+    ];
+    assert_read_denials(&config, &headers, results);
+}
+
 fn assert_read_denials(
     config: &Config,
     headers: &HeaderMap,
