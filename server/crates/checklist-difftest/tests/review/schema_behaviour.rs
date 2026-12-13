@@ -115,6 +115,7 @@ pub(crate) async fn assessment_references_and_reason() {
         denied(case.command(1, "review_record", wrong).await),
         "REVIEW_TARGET_MISMATCH"
     );
+    assert_mixed_decision_refs_refused(&case, &args, &hash).await;
     assert_long_rationales_refused(&case, &args).await;
     args["review_assessment"]["acceptance"][0]["rationale"] = json!("é".repeat(4_000));
     args["findings"] = json!([{"client_ref":"advice","severity":"advice","description":"Needs follow-up",
@@ -133,6 +134,23 @@ pub(crate) async fn assessment_references_and_reason() {
         args["review_assessment"]["acceptance"][0]["rationale"]
     );
     assert_severity_aliases(&case, &result["findings"][0]).await;
+}
+
+async fn assert_mixed_decision_refs_refused(case: &Case, args: &Value, hash: &Value) {
+    let mixed = json!({"decision_sha256":hash,"artifact_id":Uuid::new_v4().to_string(),
+        "sha256":Digest::hash(b"bogus attachment")});
+    let mut places = [args.clone(), args.clone(), args.clone()];
+    places[0]["review_assessment"]["evidence_refs"][1] = mixed.clone();
+    places[1]["review_assessment"]["acceptance"][0]["evidence_refs"] = json!([mixed.clone()]);
+    places[2]["findings"] = json!([{"client_ref":"mixed","severity":"advice",
+        "description":"Mixed reference","evidence_refs":[mixed]}]);
+    for input in places {
+        let err = case.command(1, "review_record", input).await.unwrap_err();
+        let ReadError::Rule("INVALID_INPUT", details) = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(details["field"], "evidence_refs[].decision_sha256");
+    }
 }
 
 async fn assert_long_rationales_refused(case: &Case, args: &Value) {

@@ -60,10 +60,10 @@ pub(super) async fn selected_refs(
     let mut owned = false;
     for row in rows {
         checklist_store_review::helpers::check_ref_object(row)?;
-        if row.get("source_capture_id").is_some() {
-            check_source_ref(manifest, row)?;
-        } else if row.get("decision_sha256").is_some() {
+        if row.get("decision_sha256").is_some() {
             check_decision_ref(&manifest.details["evidence"], &manifest.id, row)?;
+        } else if row.get("source_capture_id").is_some() {
+            check_source_ref(manifest, row)?;
         } else {
             owned |= refs(db, work, std::slice::from_ref(row)).await?;
         }

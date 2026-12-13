@@ -227,6 +227,15 @@ mod lifted_tests {
     }
 
     #[test]
+    fn published_review_report_body_matches_the_server_byte_limit() {
+        let tool = super::find_tool("review_evidence_add").unwrap().definition();
+        let body = &tool["inputSchema"]["properties"]["body"];
+        assert_eq!(body["maxLength"], 64_000);
+        assert!(body["description"].as_str().unwrap().contains("64,000 UTF-8 bytes"));
+        assert!(tool["description"].as_str().unwrap().contains("64,000 UTF-8 bytes"));
+    }
+
+    #[test]
     fn published_verdict_schemas_include_blocked_rows_and_decision_digests() {
         for method in ["review_record", "review_draft_save"] {
             let tool = super::find_tool(method).unwrap().definition();

@@ -79,14 +79,14 @@ async fn evidence(
     let target = &manifest.details["evidence"];
     let artifacts = input(array(target, "artifact_refs", 1_000))?;
     for reference in refs {
-        if let Some(capture) = reference["source_capture_id"].as_str() {
+        if reference.get("decision_sha256").is_some() {
+            checklist_store_review::evidence_target::check_decision_ref(target, &manifest.id, reference)?;
+        } else if let Some(capture) = reference["source_capture_id"].as_str() {
             if target["source_capture"]["capture_id"] != capture
                 || target["source_capture"]["sha256"] != reference["sha256"]
             {
                 return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","source_capture_id":capture,"manifest_id":manifest.id})));
             }
-        } else if reference["decision_sha256"].is_string() {
-            checklist_store_review::evidence_target::check_decision_ref(target, &manifest.id, reference)?;
         } else {
             validate_artifact_reference(db, work, manifest, reference, artifacts).await?;
         }

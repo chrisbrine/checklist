@@ -153,13 +153,13 @@ fn assess_target_reference(
     reference: &Value,
     coverage: &mut BTreeSet<String>,
 ) -> Result<bool> {
+    if reference.get("decision_sha256").is_some() {
+        checklist_store_review::evidence_target::check_decision_ref(&manifest.details["evidence"], &manifest.id, reference)?;
+        return Ok(true);
+    }
     if reference.get("source_capture_id").is_some() {
         evidence::check_source_ref(manifest, reference)?;
         coverage.insert(String::from("source_capture"));
-        return Ok(true);
-    }
-    if reference.get("decision_sha256").is_some() {
-        checklist_store_review::evidence_target::check_decision_ref(&manifest.details["evidence"], &manifest.id, reference)?;
         return Ok(true);
     }
     Ok(false)
