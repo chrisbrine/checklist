@@ -1735,14 +1735,14 @@ independent enrolled reviewer. The mode is `copy_instruction`.
 | `media_round_cancel` | `POST /v1/commands/media_round_cancel` | Catalog, App |
 | `media_round_create` | `POST /v1/commands/media_round_create` | Catalog, App |
 | `media_round_delete` | `POST /v1/commands/media_round_delete` | Catalog, App |
-| `media_round_deletion_get` | `GET /v1/queries/media_round_deletion_get`. Observe active deletion or the latest stored scoped round receipt, including when the round is a tombstone. | Catalog, App |
+| `media_round_deletion_get` | `GET /v1/queries/media_round_deletion_get`. Observe active deletion or the latest stored scoped round receipt, including when the round is a tombstone. Completed reads page file outcomes with `limit` (default 50, maximum 200) and `cursor`, and report `has_more`. When it is true, `next_cursor` identifies the next page. | Catalog, App |
 | `media_round_finish` | `POST /v1/commands/media_round_finish` | Catalog, App |
 | `media_round_get` | `GET /v1/queries/media_round_get` | Catalog |
 | `media_round_header` | `GET /v1/queries/media_round_header`. The open round header includes unfiltered `closure_readiness` counts and up to 20 exact blocker references from the verified published manifest. | App |
 | `media_round_link_task` | `POST /v1/commands/media_round_link_task` | Catalog, App |
 | `media_round_list` | `GET /v1/queries/media_round_list` | Catalog |
 | `media_round_page` | `GET /v1/queries/media_round_page` | App |
-| `media_round_publish` | `POST /v1/commands/media_round_publish` | Catalog, App |
+| `media_round_publish` | `POST /v1/commands/media_round_publish`. Workers supply explicit `items`. The App may also supply a caller-bound `selection` from the native publication preview. | Catalog, App |
 | `media_round_send_result` | `POST /v1/commands/media_round_send_result` | App |
 | `media_round_successor` | `POST /v1/commands/media_round_successor` | Catalog, App |
 | `media_suggest` | `POST /v1/commands/media_suggest` | Catalog |
@@ -1811,7 +1811,6 @@ It appends one rule sentence to the tool's description from a fixed table:
 | `epic_list` | Give at most one of epic_id, key or cursor. |
 | `media_follow_up_record` | Give exactly one of task_id or reason. |
 | `media_intake_preview` | Give exactly one of sources, text or tsv. |
-| `media_round_publish` | Give exactly one of items or selection. |
 | `triage_transition` | Give exactly one of triage_id or group_id, and exactly one of action or target_status_id. |
 
 The handlers still refuse every excluded combination with `INVALID_INPUT`.

@@ -38,11 +38,13 @@
     },
     "listing": {
       "type": "object",
-      "required": ["project_id", "checked_at", "missing_count", "unsettled_count", "uncheckable_count", "attachments", "next_after_attachment_id"],
+      "required": ["project_id", "checked_at", "totals_scope", "examined_count", "missing_count", "unsettled_count", "uncheckable_count", "attachments", "next_after_attachment_id"],
       "additionalProperties": false,
       "properties": {
         "project_id": {"$ref": "#/$defs/uuid"},
         "checked_at": {"type": "string", "format": "date-time"},
+        "totals_scope": {"const": "examined_range"},
+        "examined_count": {"type": "integer", "minimum": 0},
         "missing_count": {"type": "integer", "minimum": 0},
         "unsettled_count": {"type": "integer", "minimum": 0},
         "uncheckable_count": {"type": "integer", "minimum": 0},

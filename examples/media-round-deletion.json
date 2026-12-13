@@ -124,7 +124,7 @@
     "params": {
       "project_id": "00000000-0000-0000-0000-000000000901",
       "operation_id": "00000000-0000-4000-8000-000000000907",
-      "wait_seconds": 45
+      "timeout_seconds": 45
     }
   },
   "operation_wait_failed": {

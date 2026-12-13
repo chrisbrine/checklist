@@ -6,6 +6,8 @@
   "listing": {
     "project_id": "00000000-0000-0000-0000-000000000001",
     "checked_at": "2026-11-28T20:24:00Z",
+    "totals_scope": "examined_range",
+    "examined_count": 3,
     "missing_count": 1,
     "unsettled_count": 1,
     "uncheckable_count": 0,

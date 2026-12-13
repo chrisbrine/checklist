@@ -183,6 +183,12 @@ fn media_named_reads_have_closed_schemas() {
 }
 
 #[test]
+fn deletion_query_accepts_the_next_page_parameters() {
+    let args = json!({"project_id":"p","round_id":"r","limit":200,"cursor":"opaque-page"});
+    assert!(validate("media_round_deletion_get", &args).is_ok());
+}
+
+#[test]
 fn named_array_validation_keeps_registered_object_items() {
     let args = json!({"project_id":"project","round_id":"round","epic_id":"epic","items":[{"item_id":"item"}]});
     assert!(validate("media_rework_preview", &args).is_ok());

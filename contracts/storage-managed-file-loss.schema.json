@@ -43,11 +43,13 @@
     },
     "listing": {
       "type": "object",
-      "required": ["project_id", "checked_at", "missing_count", "unsettled_count", "uncheckable_count", "families", "files", "next_after"],
+      "required": ["project_id", "checked_at", "totals_scope", "examined_count", "missing_count", "unsettled_count", "uncheckable_count", "families", "files", "next_after"],
       "additionalProperties": false,
       "properties": {
         "project_id": {"$ref": "#/$defs/uuid"},
         "checked_at": {"type": "string", "format": "date-time"},
+        "totals_scope": {"const": "examined_range"},
+        "examined_count": {"type": "integer", "minimum": 0},
         "missing_count": {"$ref": "#/$defs/count"},
         "unsettled_count": {"$ref": "#/$defs/count"},
         "uncheckable_count": {"$ref": "#/$defs/count"},
@@ -77,18 +79,27 @@
         "reason": {"enum": ["record_uncheckable", "file_or_loss_uncheckable"]},
         "authority_record_id": {"type": "string", "minLength": 1, "maxLength": 300},
         "loss": {"$ref": "#/$defs/loss"},
-        "capture_state": {"const": "incomplete"}
+        "capture_state": {"const": "incomplete"},
+        "settlement_available": {"type": "boolean"}
       },
       "allOf": [
         {
           "if": {"properties": {"state": {"const": "uncheckable"}}},
           "then": {"required": ["reason"]},
-          "else": {"properties": {"relative_path": {"$ref": "#/$defs/relative_path"}}, "not": {"required": ["reason"]}}
+          "else": {"not": {"required": ["reason"]}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "unsettled"}}},
+          "then": {"properties": {"relative_path": {"$ref": "#/$defs/relative_path"}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "settled"}, "family": {"not": {"const": "attachment_original"}}}},
+          "then": {"properties": {"relative_path": {"$ref": "#/$defs/relative_path"}}}
         },
         {
           "if": {"properties": {"family": {"const": "historical_backup_catalog"}}},
-          "then": {"properties": {"project_id": {"type": "null"}, "task_id": {"type": "null"}}},
-          "else": {"properties": {"project_id": {"$ref": "#/$defs/uuid"}}}
+          "then": {"required": ["settlement_available"], "properties": {"project_id": {"type": "null"}, "task_id": {"type": "null"}}},
+          "else": {"not": {"required": ["settlement_available"]}, "properties": {"project_id": {"$ref": "#/$defs/uuid"}}}
         },
         {
           "if": {"required": ["authority_record_id"]},
