@@ -102,7 +102,7 @@ async fn relation(
     data["state"] = json!(state);
     if state == "active" && kind == "duplicate_of" {
         duplicate(db, p, &task, target_ref, None, effects).await?;
-        bump(db, p, source).await?;
+        bump_revision(db, p, source).await?;
     }
     sqlx::query("INSERT INTO checklist.relations (project_id,id,revision,source_task_id,target_task_id,relation,required,state,created_at,details)
                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::text::timestamptz,$10)")

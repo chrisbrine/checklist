@@ -204,9 +204,11 @@
               "const": "triage"
             },
             "triage_id": {
+              "description": "Project-scoped Triage ID or key.",
               "type": "string",
               "minLength": 1,
-              "maxLength": 4000
+              "maxLength": 512,
+              "pattern": "\\S"
             },
             "action": {
               "enum": [
@@ -220,6 +222,7 @@
             "triage_id",
             "action"
           ],
+          "description": "Add or remove membership under group_membership guards. Add can move a ticket from another Triage. Only ticket revisions are required.",
           "additionalProperties": false
         },
         {

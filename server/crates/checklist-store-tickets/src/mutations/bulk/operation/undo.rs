@@ -15,15 +15,9 @@ pub(super) async fn prepare(
     } = *mutation;
     let kind = change["kind"].as_str().ok_or(Error::InvalidInput)?;
     if let Some(orig) = original {
-        let row = orig["rows"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["task_id"] == task_id))
-            .ok_or_else(|| Fault::code("UNDO_UNAVAILABLE"))?;
+        let row = undo_row(db, p, task_id, task, orig).await?;
         let before = &row["before"];
         let after = &row["after"];
-        if row["progress"] != progress(db, p, task_id, task).await? {
-            return Err(Fault::code("UNDO_UNAVAILABLE"));
-        }
         let field = undo_field(kind, change)?;
         if kind != "tags" && task[field] != after[field] {
             return Err(Fault::code("UNDO_CONFLICT"));

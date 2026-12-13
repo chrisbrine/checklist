@@ -1,4 +1,26 @@
 use super::*;
+pub(super) async fn run(
+    db: &mut PgConnection,
+    p: &str,
+    tasks: &[Value],
+    mutation: &Mutation<'_>,
+    (kind, preview): (&str, bool),
+    effects: &mut Effects<'_>,
+) -> Result<(Vec<Value>, usize), Fault> {
+    let mut rows = preview_rows(db, p, tasks, mutation, kind, effects).await?;
+    let count = rows.iter().filter(|row| row["eligible"] == true).count();
+    if !preview {
+        if count != rows.len() {
+            return Err(Fault::Rule(
+                "BULK_CONFLICT",
+                json!({"rows":rows,"affected_count":count}),
+            ));
+        }
+        commit(db, p, tasks, &mut rows, mutation, effects).await?;
+    }
+    Ok((rows, count))
+}
+
 pub(super) fn validate_selection(tasks: &[Value]) -> Result<(), Fault> {
     let mut selected = HashSet::new();
     for task in tasks {
@@ -14,7 +36,7 @@ pub(super) fn validate_selection(tasks: &[Value]) -> Result<(), Fault> {
     }
     Ok(())
 }
-pub(super) async fn preview(
+async fn preview_rows(
     db: &mut PgConnection,
     p: &str,
     tasks: &[Value],
@@ -74,11 +96,18 @@ async fn preview_resolved(
     resolved_input["task_id"] = json!(task);
     let mut check = db.begin().await?;
     let mut preview = Effects {
-        actor: effects.actor,
         events: &mut Vec::new(),
-        terminal: effects.terminal,
+        ..*effects
     };
-    let result = perform(&mut check, p, &resolved_input, &before, mutation, &mut preview).await;
+    let result = perform(
+        &mut check,
+        p,
+        &resolved_input,
+        &before,
+        mutation,
+        &mut preview,
+    )
+    .await;
     check.rollback().await?;
     result
 }
@@ -93,7 +122,7 @@ async fn resolve_bulk_task(db: &mut PgConnection, p: &str, raw: &str) -> Result<
     )
     .await
 }
-pub(super) async fn commit(
+async fn commit(
     db: &mut PgConnection,
     p: &str,
     tasks: &[Value],

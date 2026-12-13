@@ -1,9 +1,12 @@
 //! Ticket mutations with media retirement and Triage membership effects.
 use checklist_store_events::EventDraft;
 use checklist_store_projects::{Actor, CommandResult, Fault};
-use checklist_store_tickets::mutations::{Effects, TerminalTransition};
+use checklist_store_tickets::mutations::{
+    ChangeTriageMembership, Effects, TerminalTransition, TriageMembershipChange,
+};
 pub(crate) use checklist_store_tickets::{get, raw, relation_list};
-use serde_json::Value;
+use checklist_store_triage::{TriageWrite, projection, row_revision};
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 pub(crate) async fn write(
@@ -17,10 +20,16 @@ pub(crate) async fn write(
     const TERMINAL: TerminalTransition = |db, project, task, actor, events| {
         Box::pin(finish_terminal_transition(db, project, task, actor, events))
     };
+    const TRIAGE_MEMBERSHIP: ChangeTriageMembership = |db, project, task, change, actor, events| {
+        Box::pin(change_triage_membership(
+            db, project, task, change, actor, events,
+        ))
+    };
     let mut effects = Effects {
         actor,
         events,
         terminal: TERMINAL,
+        triage_membership: TRIAGE_MEMBERSHIP,
     };
     let mut data =
         checklist_store_tickets::mutations::write(db, project, method, args, &mut effects).await?;
@@ -44,6 +53,47 @@ pub(crate) async fn write(
         data["triage_membership"] = membership;
     }
     Ok(data)
+}
+
+async fn change_triage_membership(
+    db: &mut PgConnection,
+    project: &str,
+    task: &Value,
+    change: TriageMembershipChange<'_>,
+    actor: &Actor,
+    events: &mut Vec<EventDraft>,
+) -> Result<(), Fault> {
+    let mut write = TriageWrite {
+        project,
+        actor,
+        events: Vec::new(),
+    };
+    let triage = change.triage;
+    let group = projection::group(db, project, triage).await?;
+    let revision = row_revision(&group)?;
+    let revision = if let Some(archived_at_revision) = change.reopen_revision
+        && group["archived"] == true
+    {
+        if revision != archived_at_revision
+            || group["archive_reason"] != "empty_without_orchestrator"
+        {
+            return Err(Fault::code("UNDO_CONFLICT"));
+        }
+        write
+            .edit(
+                db,
+                &json!({"triage_id":triage,"expected_revision":revision,"archived":false}),
+            )
+            .await?;
+        revision + 1
+    } else {
+        revision
+    };
+    let args = json!({"triage_id":triage,"task_id":task["id"],"action":change.action,
+        "expected_revision":revision,"expected_task_revision":task["revision"]});
+    write.membership(db, &args).await?;
+    events.extend(write.events);
+    Ok(())
 }
 
 pub(crate) async fn finish_terminal_transition(
