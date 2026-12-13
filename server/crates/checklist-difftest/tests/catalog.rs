@@ -2,14 +2,14 @@
 pub mod assembly;
 #[path = "catalog/attachment_fixture.rs"]
 mod attachment_fixture;
+#[path = "catalog/broker_wire.rs"]
+mod broker_wire;
 #[path = "catalog/communication.rs"]
 mod communication;
 #[path = "catalog/exceptions.rs"]
 mod exceptions;
 #[path = "identity_support/core.rs"]
 pub mod identity_fixture;
-#[path = "catalog/project_wire.rs"]
-mod project_wire;
 #[path = "catalog/stdio.rs"]
 mod stdio;
 #[path = "catalog/storage.rs"]

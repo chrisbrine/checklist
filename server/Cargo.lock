@@ -1167,6 +1167,7 @@ dependencies = [
  "checklist-api",
  "checklist-api-registry",
  "checklist-client",
+ "checklist-client-transport",
  "checklist-domain",
  "checklist-object-operations",
  "checklist-object-recovery",
