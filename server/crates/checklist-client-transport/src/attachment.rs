@@ -4,11 +4,13 @@
 mod bytes;
 mod hold;
 mod lease;
+mod refusal;
 
-use crate::{Error, frames::attachment_byte_call, mcp::tool_error};
+use crate::{Error, frames::attachment_byte_call};
 use bytes::Output;
 use hold::Hold;
 use lease::Lease;
+use refusal::Refusal;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use std::{io, ops::Range, time::Duration};
@@ -22,7 +24,7 @@ const BASE_DOWNLOAD_BUDGET: Duration = Duration::from_secs(60);
 const BYTES_PER_EXTRA_SECOND: u64 = 1024 * 1024;
 const OBJECT_LIMIT: u64 = 1024 * 1024 * 1024;
 pub const WORKSPACE_ATTACHMENT_PREFIX: &str = ".checklist-attachment-";
-type Result<T> = std::result::Result<T, &'static str>;
+type Result<T> = std::result::Result<T, Refusal>;
 
 /// Broker downloads are workspace files, but are not automatic source inputs.
 pub fn is_workspace_attachment(path: &str) -> bool {
@@ -100,10 +102,11 @@ impl Download {
         mut reply: Value,
         deadline: Instant,
     ) -> Value {
-        if reply["result"]["structuredContent"]["command_outcome"] != "succeeded" {
+        if !is_lease_reply(&reply) {
             return reply;
         }
         let envelope = &mut reply["result"]["structuredContent"];
+        let command = envelope["command_id"].clone();
         let result = self.download(broker, envelope, deadline).await;
         match result {
             Ok(()) => {
@@ -113,7 +116,7 @@ impl Download {
                 reply["result"]["isError"] = json!(false);
                 reply
             }
-            Err(code) => tool_error(reply["id"].clone(), code, code, None),
+            Err(refusal) => refusal.reply(reply["id"].clone(), command),
         }
     }
 
@@ -127,9 +130,9 @@ impl Download {
         let hold = Hold::new(broker.cleanup(), &self.project, &data)?;
         let lease = match Lease::parse(&data, self) {
             Ok(lease) => lease,
-            Err(code) => {
+            Err(refusal) => {
                 hold.close(broker).await?;
-                return Err(code);
+                return Err(refusal);
             }
         };
         let selection = if self.whole {
@@ -191,9 +194,7 @@ impl Download {
     ) -> Result<bytes::VerifiedOutput> {
         let mut output = Output::new(broker, selection, deadline)?;
         let anchor_lease = Lease::parse(anchor, self)?;
-        if !first.same_object(&anchor_lease) {
-            return Err("ATTACHMENT_LEASE_MISMATCH");
-        }
+        first.check_same_object(&anchor_lease)?;
         if let Some(expected_chunk) = direct_chunk(self.whole, first, &anchor_lease) {
             copy_before(broker, (anchor, &anchor_lease), &mut output, transfer_by).await?;
             return output.verify_chunk(expected_chunk);
@@ -237,9 +238,8 @@ impl Download {
         deadline: Instant,
     ) -> Result<u64> {
         let lease = Lease::parse(data, self)?;
-        if lease.offset != offset || !first.same_object(&lease) {
-            return Err("ATTACHMENT_LEASE_MISMATCH");
-        }
+        refusal::first_difference("range", &[("offset", json!(offset), json!(lease.offset))])?;
+        first.check_same_object(&lease)?;
         copy_before(broker, (data, &lease), output, deadline).await
     }
 
@@ -253,7 +253,7 @@ impl Download {
     ) -> Result<Value> {
         timeout_at(deadline, self.acquire(broker, offset, length, first))
             .await
-            .map_err(|_| "ATTACHMENT_DOWNLOAD_TIMEOUT")?
+            .map_err(|_| Refusal::from("ATTACHMENT_DOWNLOAD_TIMEOUT"))?
     }
 }
 
@@ -265,7 +265,7 @@ async fn copy_before(
 ) -> Result<u64> {
     timeout_at(deadline, lease.copy(broker, data, output))
         .await
-        .unwrap_or(Err("ATTACHMENT_DOWNLOAD_TIMEOUT"))
+        .unwrap_or(Err("ATTACHMENT_DOWNLOAD_TIMEOUT".into()))
 }
 
 fn replay_range(lease: &Lease, whole: bool) -> (u64, u64) {
@@ -311,6 +311,17 @@ fn size_matched_deadline(length: u64, outer: Instant) -> Instant {
     outer.min(scaled)
 }
 
-fn binding_error(_: Error) -> &'static str {
-    "NOT_AUTHORIZED"
+fn binding_error(_: Error) -> Refusal {
+    "NOT_AUTHORIZED".into()
+}
+
+/// Only a successful reply that carries no error holds a lease. The server can
+/// report an unavailable receipt projection with a succeeded command outcome;
+/// that refusal reaches the caller unchanged, with its command ID and details.
+fn is_lease_reply(reply: &Value) -> bool {
+    let result = &reply["result"];
+    let envelope = &result["structuredContent"];
+    envelope["command_outcome"] == "succeeded"
+        && envelope.get("error").is_none()
+        && result["isError"] != true
 }

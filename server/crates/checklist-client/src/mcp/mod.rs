@@ -149,8 +149,7 @@ impl Mcp {
             first
         };
         let reply = if let Some(deadline) = deadline
-            && params["name"] == "attachment_add"
-            && params["arguments"]["staged_upload"].is_string()
+            && transfer_commit::retried(params)
         {
             self.retry_attachment(reply, id, params, (command, deadline), check)
                 .await

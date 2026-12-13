@@ -1,4 +1,4 @@
-use super::{Broker, HoldRelease, RELEASE_BUDGET, Result};
+use super::{Broker, HoldRelease, RELEASE_BUDGET, Result, refusal::Refusal};
 use crate::{Error, command::canonical_id};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -26,7 +26,9 @@ impl<C: HoldRelease> Hold<C> {
         let id = data["read_hold_id"]
             .as_str()
             .filter(|id| canonical_id(id).is_ok())
-            .ok_or("ATTACHMENT_LEASE_MISMATCH")?;
+            .ok_or_else(|| {
+                Refusal::malformed("hold", "read_hold_id", "absent or not a canonical hold ID")
+            })?;
         Ok(Self {
             cleanup: Some(cleanup),
             project: project.to_owned(),
@@ -81,7 +83,7 @@ async fn close(
     if !reply.is_some_and(|reply| {
         reply["command_outcome"] == "succeeded" && reply["data"]["read_hold_id"] == id
     }) {
-        return Err("ATTACHMENT_HOLD_RELEASE_FAILED");
+        return Err("ATTACHMENT_HOLD_RELEASE_FAILED".into());
     }
     Ok(())
 }
