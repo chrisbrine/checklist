@@ -20,6 +20,7 @@ use crate::{
     relay,
     staging::Stager,
 };
+use checklist_cli_container_relay::folder_route_changed as route_changed;
 use checklist_cli_container_relay::{ActiveSession, ConversationTarget, Registry};
 use checklist_cli_host::shim::{
     self,
@@ -155,11 +156,11 @@ impl Host for Sessions<'_> {
         }
     }
 
-    /// A dynamically bound channel also rechecks that its folder is still bindable (CL-586).
     fn recheck(&self) -> Result<(), Refusal> {
         self.channel.recheck()?;
-        let bound = self.dynamic_folder.get();
-        bound.then(|| self.observed_folder()).transpose().map(drop)
+        let seen = || self.observed_folder().is_ok();
+        let stale = route_changed(self.dynamic_folder.get(), self.workspace.repo_bound, seen);
+        (!stale).then_some(()).ok_or(Refusal::FolderRouteChanged)
     }
 
     fn discovery_current(&self) -> bool {

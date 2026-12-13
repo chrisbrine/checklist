@@ -16,6 +16,8 @@ pub enum Refusal {
     /// The working directory does not identify exactly one approved workspace of the issuer.
     NoWorkspace,
     WorkspaceAlreadyApproved,
+    /// The channel's top-level folder no longer has the route it was enrolled through.
+    FolderRouteChanged,
     /// The container has the maximum number of live channels.
     Busy,
     /// The host admitted the channel but serves no MCP in diagnostics mode.
@@ -66,6 +68,7 @@ impl Refusal {
             Self::CodexRolloutMissing => "CODEX_ROLLOUT_MISSING",
             Self::CodexRolloutUnproven => "CODEX_ROLLOUT_UNPROVEN",
             Self::CodexWorkspaceMismatch => "CODEX_WORKSPACE_MISMATCH",
+            Self::FolderRouteChanged => "FOLDER_ROUTE_CHANGED",
             _ => unreachable!("conversation refusal expected"),
         }
     }

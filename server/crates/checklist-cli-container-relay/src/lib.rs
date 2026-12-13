@@ -38,3 +38,4 @@ pub use session_reuse::{
     resume_or_enroll, spawn_accept,
 };
 pub use t3::ProcessProbe;
+pub use workspace_bind::folder_route_changed;

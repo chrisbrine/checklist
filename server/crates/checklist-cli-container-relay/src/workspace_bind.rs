@@ -89,3 +89,38 @@ pub fn reply(id: &Value, value: Value) -> Value {
     };
     tool_error(id.clone(), code, message, None)
 }
+
+/// Whether a channel routed by its top-level folder lost that route (CL-586).
+/// A dynamically bound folder must stay bindable, and a folder routed as an
+/// approved workspace or a linked checkout of one must stay unbindable.
+/// Otherwise one directory could act for two projects at once.
+pub fn folder_route_changed(
+    dynamic: bool,
+    approved: bool,
+    bindable: impl FnOnce() -> bool,
+) -> bool {
+    (dynamic || approved) && bindable() != dynamic
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::folder_route_changed;
+
+    #[test]
+    fn a_folder_keeps_the_route_it_was_enrolled_through() {
+        // (dynamic, approved, bindable now) -> route changed
+        for (dynamic, approved, bindable, changed) in [
+            (true, false, true, false),
+            (true, false, false, true),
+            (false, true, false, false),
+            (false, true, true, true),
+        ] {
+            assert_eq!(
+                folder_route_changed(dynamic, approved, || bindable),
+                changed
+            );
+        }
+        // A fallback channel is not folder-routed and never observes its folder.
+        assert!(!folder_route_changed(false, false, || unreachable!()));
+    }
+}
