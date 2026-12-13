@@ -85,8 +85,10 @@ const capability = () => new Response('{"error":{"code":"CAPABILITY_FORBIDDEN"}}
 
 test("the rebuilt core keeps sorted writable actions and decodes only this command's scoped receipt", () => {
   const row = {id: project, selector: projectSelector(project), name: "A", tickets_readable: true};
-  const decoded = JSON.parse(core.decodeProjects(JSON.stringify({data: {projects: [{...row, writable_actions: allActions}, {...row}]}})));
+  const other = {...row, id: "project-b", selector: projectSelector("project-b"), name: "B"};
+  const decoded = JSON.parse(core.decodeProjects(JSON.stringify({data: {projects: [{...row, writable_actions: allActions}, other]}})));
   assert.deepEqual(decoded.projects.map(item => item.writable_actions), [allActions, []]);
+  assert.throws(() => core.decodeProjects(JSON.stringify({data: {projects: [row, {...row}]}})), "duplicate project ids are refused");
   assert.throws(() => core.decodeProjects(JSON.stringify({data: {projects: [{...row, writable_actions: ["task_create"]}]}})));
   const id = commandId();
   const scope = method => JSON.stringify({project_id: project, method, command_id: id});
