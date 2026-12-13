@@ -144,8 +144,9 @@ impl IdentityService {
     ) -> Result<(), ReadError> {
         let subject = input.subject;
         let worker = (!input.owner).then_some(subject.issuer_id());
+        let history = TicketHistory::includes_history(input.args, input.owner)?;
         TicketHistory::extend_context(db, input.project, worker, input.args, result).await?;
-        if !TicketHistory::includes_history(input.args, input.owner) {
+        if !history {
             return Ok(());
         }
         let grant = project_generation(db, subject, input.project).await?;

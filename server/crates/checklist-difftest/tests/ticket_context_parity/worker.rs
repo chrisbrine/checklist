@@ -223,3 +223,87 @@ fn assert_cursor_reset((status, value): (StatusCode, Value)) {
     assert_eq!(status, StatusCode::CONFLICT, "{value}");
     assert_eq!(value["error"]["code"], "CURSOR_RESET");
 }
+
+#[tokio::test]
+async fn worker_context_hides_retained_records_of_a_trashed_ticket() {
+    let case = WorkerContext::new().await;
+    let live = case.context(&[("detail_level", "full")]).await;
+    assert!(live.to_string().contains(&"a".repeat(1300)));
+    sqlx::query("UPDATE checklist.tickets SET trashed=true WHERE project_id=$1 AND id=$2")
+        .bind(PROJECT)
+        .bind(TASK)
+        .execute(&case.fixture.pool)
+        .await
+        .unwrap();
+    let full = case.context(&[("detail_level", "full")]).await;
+    assert_eq!(full["records"], json!([]));
+    assert_eq!(full["has_more_records"], false);
+    assert_eq!(full["recent_messages"], json!([]));
+    assert_eq!(full["counts"]["messages"], 0);
+    let text = full.to_string();
+    assert!(!text.contains(&"a".repeat(1200)));
+    assert!(!text.contains("Fixture artifact"));
+}
+
+#[tokio::test]
+async fn worker_context_pages_advance_when_context_fills_the_page_budget() {
+    let case = WorkerContext::new().await;
+    let brief = "b".repeat(130_000);
+    sqlx::query(
+        "UPDATE checklist.projects SET details=details||jsonb_build_object('brief',$1::text)
+         WHERE id=$2",
+    )
+    .bind(&brief)
+    .bind(PROJECT)
+    .execute(&case.fixture.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE checklist.project_revisions SET details=details||jsonb_build_object('brief',$1::text)
+         WHERE project_id=$2 AND id='prior-context'",
+    )
+    .bind(&brief)
+    .bind(PROJECT)
+    .execute(&case.fixture.pool)
+    .await
+    .unwrap();
+    let (pages, records) = walk_full_records(&case, &brief).await;
+    assert!(pages > 1);
+    assert!(records > 50);
+}
+
+/// Follows every continuation of a full read with the retained selector and
+/// returns the page and record counts. Each page must hold a record.
+async fn walk_full_records(case: &WorkerContext, brief: &str) -> (usize, usize) {
+    let selector = ("context_revision_id", "prior-context");
+    let (mut pages, mut records) = (0, 0);
+    let mut cursor: Option<String> = None;
+    while pages < 5 {
+        let mut args = vec![selector, ("detail_level", "full")];
+        args.extend(cursor.as_deref().map(|cursor| ("history_cursor", cursor)));
+        let page = case.context(&args).await;
+        assert_eq!(page["historical_project_context"]["brief"], brief);
+        let rows = page["records"].as_array().unwrap().len();
+        assert!(rows > 0, "every page must advance");
+        pages += 1;
+        records += rows;
+        cursor = page["next_history_cursor"].as_str().map(str::to_owned);
+        assert_eq!(page["has_more_records"], cursor.is_some());
+        if cursor.is_none() {
+            return (pages, records);
+        }
+    }
+    panic!("paging did not finish in {pages} pages");
+}
+
+#[tokio::test]
+async fn worker_context_refuses_detail_levels_the_schema_does_not_offer() {
+    let case = WorkerContext::new().await;
+    for level in ["ui", "ui_records", "ui_history", "everything"] {
+        let (status, response) = case.read(&case.worker, &[("detail_level", level)]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+        assert_eq!(response["error"]["code"], "INVALID_INPUT");
+        assert_eq!(response["error"]["details"]["field"], "detail_level");
+    }
+    case.context(&[("detail_level", "summary")]).await;
+}

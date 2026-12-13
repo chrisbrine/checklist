@@ -1679,8 +1679,10 @@ scoped `attachment_read` command. Claim credentials stay in the claim protocol.
 
 The first page omits `history_cursor`. Later pages use `next_history_cursor` while
 `has_more_records` is true. Pages walk records newest first and return up to 50
-complete records within the ordinary response budget. A single record that
-cannot fit returns `TICKET_CONTEXT_RECORD_TOO_LARGE`. The cursor expires after
+complete records within the ordinary response budget. On the owner route a single
+record that cannot fit returns `TICKET_CONTEXT_RECORD_TOO_LARGE`. Worker pages keep
+a records budget separate from their bounded context and always return at least
+one remaining record. The cursor expires after
 24 hours and is bound to the ticket and record revisions, project, live grant generation,
 owner device credential generation, authority epoch and store incarnation.
 A changed binding or mismatched optional `expected_revision` returns

@@ -23,11 +23,25 @@ impl TicketHistory<'_> {
         Ok(())
     }
 
-    pub fn includes_history(args: &Value, owner: bool) -> bool {
-        args["detail_level"] == "full"
+    /// Whether the read adds a records page. Worker and assistant channels
+    /// accept only the advertised `summary` and `full` levels; the owner app's
+    /// requests keep their existing meaning.
+    pub fn includes_history(args: &Value, owner: bool) -> Result<bool, ReadError> {
+        let full = match args.get("detail_level") {
+            None => false,
+            Some(level) if level == "full" => true,
+            Some(level) if owner || level == "summary" => false,
+            Some(_) => {
+                return Err(ReadError::Rule(
+                    "INVALID_INPUT",
+                    json!({"field":"detail_level","expected":["summary","full"]}),
+                ));
+            }
+        };
+        Ok(full
             || (!owner
                 && (args["history_cursor"].is_string()
-                    || args.get("inspection_manifest_id").is_some()))
+                    || args.get("inspection_manifest_id").is_some())))
     }
 }
 
@@ -168,5 +182,23 @@ mod tests {
             "review_exact_target"
         );
         assert_eq!(next_action(&ready, &json!({})), "wait_for_prerequisites");
+    }
+
+    #[test]
+    fn worker_detail_level_accepts_only_advertised_levels() {
+        let level = |value: Value, owner| {
+            TicketHistory::includes_history(&json!({"detail_level":value}), owner)
+        };
+        assert!(!level(json!("summary"), false).unwrap());
+        assert!(level(json!("full"), false).unwrap());
+        assert!(!TicketHistory::includes_history(&json!({}), false).unwrap());
+        for refused in [json!("ui"), json!("ui_records"), json!("FULL"), json!(1)] {
+            assert!(matches!(
+                level(refused, false),
+                Err(ReadError::Rule("INVALID_INPUT", _))
+            ));
+        }
+        assert!(!level(json!("ui"), true).unwrap());
+        assert!(level(json!("full"), true).unwrap());
     }
 }

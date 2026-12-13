@@ -14,6 +14,18 @@ const PAGE_ROWS: usize = 50;
 // and the response envelope. A record is never split between pages.
 const PAGE_BYTES: usize = 240 * 1024;
 
+/// How a records page fits beside the rest of the response.
+#[derive(Clone, Copy)]
+enum Budget {
+    /// The owner app reads a 256 KiB reply, so its records share the page
+    /// budget with the context; a record that cannot fit refuses.
+    Shared(usize),
+    /// Worker transports carry far larger frames. The live and historical
+    /// context is bounded separately, so the records keep their own budget
+    /// and every page holds at least one record.
+    Records(usize),
+}
+
 #[derive(sqlx::FromRow)]
 struct Row {
     basis: String,
@@ -75,10 +87,13 @@ pub async fn extend_ticket_history(
         return inspection::page(db, key, &input, &binding, result).await;
     }
     let (scope, basis, mut rows) = window(db, key, &input, &binding).await?;
-    let budget = PAGE_BYTES.saturating_sub(serialized_size(result)?);
-    if input.worker.is_none() {
+    let budget = if input.worker.is_some() {
+        Budget::Records(PAGE_BYTES)
+    } else {
+        let budget = PAGE_BYTES.saturating_sub(serialized_size(result)?);
         hydrate_manifests(db, &input, &mut rows, budget).await?;
-    }
+        Budget::Shared(budget)
+    };
     let page = collect_page(rows, budget)?;
     result["has_more_records"] = json!(page.has_more);
     result["next_history_cursor"] = page.cursor(key, &scope, basis)?;
@@ -202,21 +217,26 @@ fn worker_record(mut row: Row) -> Value {
     row.data
 }
 
-fn collect_page(rows: Vec<Row>, budget: usize) -> Result<Page, ReadError> {
+fn collect_page(rows: Vec<Row>, budget: Budget) -> Result<Page, ReadError> {
     let mut page = Page {
         rows: Vec::new(),
         has_more: false,
     };
+    let (limit, shared) = match budget {
+        Budget::Shared(limit) => (limit, true),
+        Budget::Records(limit) => (limit, false),
+    };
     let mut size = 0;
     for row in rows {
         size += serialized_size(&row.data)?;
-        if page.rows.is_empty() && size > budget {
+        let first = page.rows.is_empty();
+        if shared && first && size > limit {
             return Err(ReadError::Rule(
                 "TICKET_CONTEXT_RECORD_TOO_LARGE",
                 Value::Null,
             ));
         }
-        if page.rows.len() == PAGE_ROWS || size > budget {
+        if page.rows.len() == PAGE_ROWS || (!first && size > limit) {
             page.has_more = true;
             break;
         }
@@ -247,19 +267,30 @@ mod tests {
 
     #[test]
     fn owner_history_row_and_byte_boundaries_keep_last_emitted_record() {
-        let page = collect_page(rows(51), PAGE_BYTES).unwrap();
+        let page = collect_page(rows(51), Budget::Shared(PAGE_BYTES)).unwrap();
         assert_eq!(page.rows.len(), 50);
         assert_eq!(page.rows.last().unwrap().record_id, "49");
         assert!(page.has_more);
 
-        let page = collect_page(rows(3), 16).unwrap();
+        let page = collect_page(rows(3), Budget::Shared(16)).unwrap();
         assert_eq!(page.rows.len(), 2);
         assert_eq!(page.rows.last().unwrap().record_id, "1");
         assert!(page.has_more);
-        assert!(!collect_page(rows(2), 16).unwrap().has_more);
+        assert!(!collect_page(rows(2), Budget::Shared(16)).unwrap().has_more);
         assert!(matches!(
-            collect_page(rows(1), 7),
+            collect_page(rows(1), Budget::Shared(7)),
             Err(ReadError::Rule("TICKET_CONTEXT_RECORD_TOO_LARGE", _))
         ));
+    }
+
+    #[test]
+    fn worker_records_page_always_advances_past_an_exhausted_budget() {
+        let page = collect_page(rows(3), Budget::Records(0)).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].record_id, "0");
+        assert!(page.has_more);
+        let page = collect_page(rows(1), Budget::Records(0)).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert!(!page.has_more);
     }
 }
