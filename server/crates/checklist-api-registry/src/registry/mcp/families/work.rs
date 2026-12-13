@@ -26,67 +26,18 @@ fn authority(tools: &mut Vec<Tool>) {
             &["project_id", "task_id"],
         )
         .roles(&["worker", "reviewer"]),
-        Tool::workflow(
-            "work_health_respond",
-            &[
-                "task_id",
-                "request_id",
-                "expected_revision",
-                "progress",
-                "known_wait",
-            ],
-        )
-        .roles(&["worker", "reviewer"]),
-        Tool::workflow(
-            "work_claim",
-            &[
-                "task_id",
-                "key",
-                "phase",
-                "policy_revision",
-                "expected_revision",
-                "file_scopes",
-                "lane_scopes",
-                "review_request_id",
-                "target_manifest_id",
-                "gate",
-                "direction_cursor",
-            ],
-        )
-        .roles(&["worker", "reviewer"]),
-        Tool::workflow(
-            "work_checkpoint",
-            &[
-                "attempt_id",
-                "claim_token",
-                "expected_revision",
-                "progress",
-                "waiting_for_resource",
-                "direction_ids",
-            ],
-        )
-        .roles(&["worker", "reviewer"]),
-        Tool::workflow(
-            "work_release",
-            &["attempt_id", "claim_token", "expected_revision", "reason"],
-        )
-        .roles(&["worker", "reviewer"]),
+        Tool::workflow("work_health_respond", &[]).roles(&["worker", "reviewer"]),
+        // The catalog supplies the shared fields. Keep the older admitted aliases.
+        Tool::workflow("work_claim", &["key"]).roles(&["worker", "reviewer"]),
+        Tool::workflow("work_checkpoint", &[]).roles(&["worker", "reviewer"]),
+        Tool::workflow("work_release", &[]).roles(&["worker", "reviewer"]),
     ]);
 }
 
 fn recovery(tools: &mut Vec<Tool>) {
     tools.extend([
-        Tool::workflow(
-            "work_takeover",
-            &[
-                "task_id",
-                "key",
-                "expected_revision",
-                "reason",
-                "direction_cursor",
-            ],
-        )
-        .roles(&["worker", "reviewer"]),
+        Tool::workflow("work_takeover", &["key", "direction_cursor"])
+            .roles(&["worker", "reviewer"]),
         Tool::command(
             "work_recover",
             &["task_id", "expected_revision"],
@@ -137,30 +88,8 @@ fn transfers(tools: &mut Vec<Tool>) {
 
 fn submission(tools: &mut Vec<Tool>) {
     tools.extend([
-        Tool::workflow(
-            "work_submit",
-            &[
-                "task_id",
-                "attempt_id",
-                "claim_token",
-                "expected_revision",
-                "direction_cursor",
-                "manifest_id",
-                "summary",
-                "acceptance_revision",
-                "evidence_manifest",
-            ],
-        ),
-        Tool::workflow(
-            "task_complete",
-            &[
-                "task_id",
-                "expected_revision",
-                "current_manifest_id",
-                "direction_cursor",
-                "target_status_id",
-            ],
-        ),
+        Tool::workflow("work_submit", &["task_id", "manifest_id", "summary"]),
+        Tool::workflow("task_complete", &[]),
     ]);
 }
 

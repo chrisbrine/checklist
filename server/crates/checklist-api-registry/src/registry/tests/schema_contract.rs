@@ -1,0 +1,275 @@
+//! Exercise the published argument contract against the assembled MCP handlers.
+
+use super::*;
+use serde_json::Map;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod catalog_probe;
+mod samples;
+
+const TICKET: &str = "schema-ticket";
+const EPIC: &str = "schema-epic";
+const TRIAGE: &str = "schema-triage";
+
+pub(super) async fn run() {
+    let Some(fixture) = Fixture::start().await else {
+        return;
+    };
+    let worker = fixture.agent(WORKER, "worker", &["full"]).await;
+    let catalog = catalog(&fixture, &worker).await;
+    assert_eq!(
+        catalog.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        crate::registry::mcp::published_names().collect::<BTreeSet<_>>(),
+        "the fixture must exercise the entire registry"
+    );
+    let mcp = Mcp {
+        fixture: &fixture,
+        worker: &worker,
+        catalog,
+    };
+    lists(&mcp).await;
+    notes(&mcp).await;
+    requests(&mcp).await;
+    policy_epic_cleanup(&mcp).await;
+    imports(&mcp).await;
+    catalog_probe::probe(&mcp).await;
+}
+
+struct Mcp<'a> {
+    fixture: &'a Fixture,
+    worker: &'a str,
+    catalog: BTreeMap<String, Value>,
+}
+
+impl Mcp<'_> {
+    fn input(&self, tool: &str, fields: Value) -> Value {
+        let schema = &self.catalog[tool]["inputSchema"];
+        let mut fields = fields.as_object().unwrap().clone();
+        for field in schema["required"].as_array().unwrap() {
+            match field.as_str().unwrap() {
+                "project_id" => {
+                    fields.insert("project_id".into(), json!(PROJECT));
+                }
+                "command_id" => {}
+                field => assert!(fields.contains_key(field), "{tool} requires {field}"),
+            }
+        }
+        assert!(
+            fields
+                .keys()
+                .all(|key| schema["properties"].get(key).is_some()),
+            "{tool}: {fields:?}"
+        );
+        Value::Object(fields)
+    }
+
+    async fn read(&self, tool: &str, fields: Value) -> Value {
+        self.fixture
+            .call(self.worker, tool, self.input(tool, fields), JSON, "")
+            .await
+    }
+
+    async fn write(&self, tool: &str, fields: Value) -> Value {
+        self.fixture
+            .admitted_call(self.worker, tool, self.input(tool, fields), (JSON, ""))
+            .await
+            .0
+    }
+}
+
+async fn catalog(fixture: &Fixture, worker: &str) -> BTreeMap<String, Value> {
+    let reply = fixture
+        .rpc(worker, "tools/list", None, Value::Null, (JSON, ""))
+        .await;
+    reply["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["name"].as_str().unwrap().to_owned(), row.clone()))
+        .collect()
+}
+
+fn compat() -> Value {
+    json!({"command_id":Uuid::new_v4(),"expected_revision":1})
+}
+
+fn extended(fields: Value, more: Value) -> Value {
+    let mut fields: Map<String, Value> = fields.as_object().unwrap().clone();
+    fields.extend(more.as_object().unwrap().clone());
+    Value::Object(fields)
+}
+
+async fn seed(mcp: &Mcp<'_>) {
+    let db = &mcp.fixture.pool;
+    sqlx::query(
+        "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
+        VALUES($1,'schema-ready',1,'Ready','queued',0)",
+    )
+    .bind(PROJECT)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.epics(project_id,id,key,revision,name)
+        VALUES($1,$2,'CORE-E0',1,'Schema fixture epic')",
+    )
+    .bind(PROJECT)
+    .bind(EPIC)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,kind,readiness)
+        VALUES($1,$2,'CORE-0',1,$3,'schema-ready','Schema fixture ticket','work','ready'),
+              ($1,'schema-other-ticket','CORE-9',1,$3,'schema-ready','Another fixture ticket','work','ready')")
+        .bind(PROJECT).bind(TICKET).bind(EPIC).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO checklist.triages(project_id,id,key,revision,name) VALUES($1,$2,'CORE-T1',1,'Fixture triage')")
+        .bind(PROJECT).bind(TRIAGE).execute(db).await.unwrap();
+    sqlx::query("INSERT INTO checklist.triage_memberships (project_id,id,revision,triage_id,task_id,joined_at,actor)
+        VALUES($1,'schema-member',1,$2,$3,statement_timestamp(),$4),
+              ($1,'schema-other-member',1,$2,'schema-other-ticket',statement_timestamp(),$4)")
+        .bind(PROJECT).bind(TRIAGE).bind(TICKET).bind(WORKER).execute(db).await.unwrap();
+}
+
+async fn lists(mcp: &Mcp<'_>) {
+    seed(mcp).await;
+    let base = mcp.read("task_list", json!({})).await;
+    assert_eq!(base["tasks"].as_array().unwrap().len(), 2, "{base}");
+    let mut fields = extended(
+        compat(),
+        json!({
+            "archived":false,"epic_id":EPIC,"fields":["title"],"keys":["CORE-0","CORE-9"],
+            "limit":1,"status_ids":["schema-ready"],"text":"fixture","triage_id":TRIAGE
+        }),
+    );
+    let first = mcp.read("task_list", fields.clone()).await;
+    assert!(first["next_cursor"].is_string(), "{first}");
+    fields["cursor"] = first["next_cursor"].clone();
+    let full = mcp.read("task_list", fields).await;
+    assert!(full["tasks"][0]["title"].is_string(), "{full}");
+    assert_ne!(full["tasks"][0]["id"], first["tasks"][0]["id"]);
+    for tool in ["task_list", "triage_list"] {
+        let reply = mcp
+            .read(tool, json!({"fields":["unknown_projection_field"]}))
+            .await;
+        let error = &reply["error"];
+        assert_eq!(error["code"], "INVALID_INPUT", "{tool}: {reply}");
+        let valid = error["details"]["valid_fields"].as_array().unwrap();
+        let fields: Vec<_> = valid.iter().map(|item| item.as_str().unwrap()).collect();
+        assert!(fields.len() > 1 && fields.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            error["message"],
+            format!("Unknown field name. Valid fields: {}.", fields.join(", "))
+        );
+    }
+}
+
+async fn notes(mcp: &Mcp<'_>) {
+    let args = json!({"task_id":TICKET,"body":"A schema fixture note"});
+    let sent = mcp.write("message_send", args.clone()).await;
+    assert_eq!(sent["command_outcome"], "succeeded", "{sent}");
+    let rich = extended(
+        args.clone(),
+        json!({
+            "audience":"all","expected_revision":1,
+            "content":{"schema_version":1,"blocks":[{"block_id":"fixture","type":"chart",
+                "fallback":"A schema fixture note","chart_kind":"line","x_label":"Frame","y_label":"Count",
+                "series":[{"label":"Fixture","points":[{"x":1,"y":2}]}]}]}
+        }),
+    );
+    let sent = mcp.write("message_send", rich).await;
+    assert_eq!(sent["command_outcome"], "succeeded", "{sent}");
+    for fields in [
+        args.clone(),
+        extended(args, json!({"expected_revision":1,"selections":[]})),
+    ] {
+        let prepared = mcp.write("message_mentions_prepare", fields).await;
+        assert_eq!(prepared["command_outcome"], "succeeded", "{prepared}");
+        assert_eq!(prepared["data"]["state"], "untagged");
+    }
+}
+
+async fn requests(mcp: &Mcp<'_>) {
+    for maximal in [false, true] {
+        let mut fields =
+            json!({"task_id":TICKET,"questions":[{"id":"q","prompt":"How does this look?"}]});
+        if maximal {
+            fields = extended(
+                fields,
+                json!({
+                    "expected_revision":1,"title":"Fixture question","explanation":"Exercise flat fields",
+                    "blocking":false,"file_requests":[]
+                }),
+            );
+        }
+        let created = mcp.write("human_request_create", fields).await;
+        assert_eq!(created["command_outcome"], "succeeded", "{created}");
+        let request = created["data"]["id"].clone();
+        let mut fields =
+            json!({"request_id":request,"expected_revision":1,"patch":{"title":"Revised fixture"}});
+        if maximal {
+            fields["reason"] = json!("Test reason");
+        }
+        let revised = mcp.write("human_request_revise", fields).await;
+        assert_eq!(revised["command_outcome"], "succeeded", "{revised}");
+        let mut fields =
+            json!({"request_id":request,"expected_revision":revised["data"]["revision"]});
+        if maximal {
+            fields["snoozed"] = json!(true);
+        }
+        let snoozed = mcp.write("human_request_snooze", fields).await;
+        assert_eq!(snoozed["command_outcome"], "succeeded", "{snoozed}");
+        let mut fields =
+            json!({"request_id":request,"expected_revision":snoozed["data"]["revision"]});
+        if maximal {
+            fields["reason"] = json!("Cancel fixture");
+        }
+        let canceled = mcp.write("human_request_cancel", fields).await;
+        assert_eq!(canceled["command_outcome"], "succeeded", "{canceled}");
+    }
+}
+
+async fn policy_epic_cleanup(mcp: &Mcp<'_>) {
+    for fields in [
+        json!({"policy":{"required_gates":["review"]}}),
+        json!({"policy":{"required_gates":["review"]},"expected_revision":1,"mode":"future_attempts"}),
+    ] {
+        let proposed = mcp.write("policy_propose", fields).await;
+        assert_eq!(proposed["command_outcome"], "succeeded", "{proposed}");
+    }
+    for fields in [
+        json!({"name":"Minimal fixture epic"}),
+        json!({"name":"Maximal fixture epic","brief":"Fixture","description":"Fixture","expected_revision":1}),
+    ] {
+        let created = mcp.write("epic_create", fields).await;
+        assert_eq!(created["command_outcome"], "succeeded", "{created}");
+    }
+    for fields in [
+        json!({"task_id":TICKET}),
+        extended(json!({"task_id":TICKET}), compat()),
+    ] {
+        let jobs = mcp.read("cleanup_job_list", fields.clone()).await;
+        assert!(jobs.get("error").is_none(), "{jobs}");
+        let preview = mcp.write("attachment_cleanup_preview", fields).await;
+        assert_ne!(preview["error"]["code"], "INVALID_INPUT", "{preview}");
+        assert_ne!(preview["error"]["code"], "FORBIDDEN", "{preview}");
+    }
+}
+
+async fn imports(mcp: &Mcp<'_>) {
+    let receipt = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO checklist.workflow_records(id,project_id,revision,family,state,actor,created_at,details)
+        VALUES($1,$2,1,'import_receipt','committed',$3,statement_timestamp(),'{}')")
+        .bind(&receipt).bind(PROJECT).bind(WORKER).execute(&mcp.fixture.pool).await.unwrap();
+    let fields = json!({"receipt_id":receipt});
+    for fields in [fields.clone(), extended(fields, compat())] {
+        let imported = mcp.read("import_receipt_get", fields.clone()).await;
+        assert_eq!(imported["id"], receipt, "{imported}");
+        let rollback = mcp
+            .write(
+                "import_rollback",
+                extended(fields, json!({"expected_revision":1})),
+            )
+            .await;
+        assert_eq!(rollback["command_outcome"], "accepted", "{rollback}");
+    }
+}
