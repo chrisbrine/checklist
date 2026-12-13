@@ -2,6 +2,7 @@
 
 pub mod limits;
 pub mod mcp;
+pub mod receipt;
 pub mod stream;
 pub mod target;
 
@@ -62,7 +63,16 @@ pub fn unavailable_receipt(command_id: &str) -> Value {
 
 /// A fixed-size refusal that can be sent even when the projection budget is full.
 pub fn receipt_unavailable_response(id: &str) -> Response {
-    let mut response = (StatusCode::CONFLICT, Json(unavailable_receipt(id))).into_response();
+    bounded_refusal(unavailable_receipt(id))
+}
+
+/// The bounded refusal with its reason, sent outside the projection budget.
+pub fn explained_receipt_response(id: &str, fault: receipt::ReceiptFault) -> Response {
+    bounded_refusal(receipt::explained_receipt(id, fault))
+}
+
+fn bounded_refusal(refusal: Value) -> Response {
+    let mut response = (StatusCode::CONFLICT, Json(refusal)).into_response();
     response.extensions_mut().insert(BoundedRawOutput);
     response
         .headers_mut()

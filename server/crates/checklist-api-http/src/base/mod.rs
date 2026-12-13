@@ -7,8 +7,8 @@ mod named_query;
 pub use named_query::{matches_query_field, named_query};
 
 pub use checklist_api_base::{
-    BoundedRawOutput, JsonSyntax, ReserveOutput, limits, mcp, receipt_unavailable_response,
-    unavailable_receipt,
+    BoundedRawOutput, JsonSyntax, ReserveOutput, explained_receipt_response, limits, mcp, receipt,
+    receipt_unavailable_response, unavailable_receipt,
 };
 
 pub(crate) fn apply_media_revision(

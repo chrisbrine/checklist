@@ -1,4 +1,5 @@
 use super::*;
+use checklist_api::base::receipt::{self, ReceiptFault, explained_receipt};
 
 pub(super) fn rpc_result(id: &Value, result: &str, sse: bool) -> String {
     let id = id.to_string();
@@ -32,7 +33,8 @@ impl Registry {
             None => self.raw(ext, rpc_result(id, &result.to_string(), sse)),
         };
         if !response.status().is_success() {
-            let refusal = projection_refusal(&result, output.receipt_id.as_deref());
+            let status = response.status();
+            let refusal = projection_refusal(&result, output.receipt_id.as_deref(), status);
             if let Some(refusal) = refusal {
                 // The bounded refusal must still be delivered when the normal
                 // output pool is exhausted. Only the caller's RPC ID is echoed.
@@ -76,7 +78,11 @@ pub(super) fn combined_authority(
     })
 }
 
-pub(super) fn projection_refusal(result: &Value, receipt_id: Option<&str>) -> Option<Value> {
+pub(super) fn projection_refusal(
+    result: &Value,
+    receipt_id: Option<&str>,
+    status: StatusCode,
+) -> Option<Value> {
     let structured = &result["structuredContent"];
     let code = (result["isError"] == true)
         .then(|| structured["error"]["code"].as_str())
@@ -90,16 +96,36 @@ pub(super) fn projection_refusal(result: &Value, receipt_id: Option<&str>) -> Op
             .flatten()
     });
     if let Some(id) = receipt_id {
-        return Some(tool_result(true, commands::unavailable_receipt(id)));
+        let fault = ReceiptFault::from_status(status);
+        return Some(tool_result(true, explained_receipt(id, fault)));
     }
     (code == Some("RESULT_TOO_LARGE"))
         .then(|| tool_failure(ReadError::Rule("RESULT_TOO_LARGE", json!({}))))
 }
 
+/// Project a receipt reply: bulk rows go raw and batch members are bounded.
+pub(super) fn settled_reply(
+    status: StatusCode,
+    mut value: Value,
+    output: &mut ToolOutput,
+) -> Value {
+    if commands::is_bulk_receipt(&value) {
+        let raw = commands::bulk_wire(value, super::super::BOUNDED_RAW_BYTES / 4);
+        output.raw = Some(raw_tool_result(&raw));
+        return Value::Null;
+    }
+    if !receipt::bound_receipt(&mut value) {
+        let id = value["command_id"].as_str().unwrap_or_default();
+        return tool_result(true, explained_receipt(id, ReceiptFault::TooLarge));
+    }
+    tool_result(!status.is_success(), value)
+}
+
 pub(super) fn tool_failure(error: ReadError) -> Value {
     let (code, details) = match error {
-        ReadError::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) => {
-            return tool_result(true, commands::unavailable_receipt(&command_id));
+        ReadError::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
+            let fault = commands::receipt_fault(&cause);
+            return tool_result(true, explained_receipt(&command_id, fault));
         }
         ReadError::Auth(error) => (error.code(), json!({})),
         ReadError::Rule(code, details) => (code, details),

@@ -27,10 +27,12 @@ impl Http {
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let routes = fixture
-            .registry(Origin::parse("https://identity.example").unwrap())
-            .routers();
-        let mut router = routes.ordinary.merge(routes.streams);
+        let registry = fixture.registry(Origin::parse("https://identity.example").unwrap());
+        let routes = registry.routers();
+        let mut router = registry
+            .protect_mcp(routes.mcp)
+            .merge(routes.ordinary)
+            .merge(routes.streams);
         if let Some(objects) = objects {
             router = router.merge(upload_routes(fixture, objects));
         }
@@ -193,6 +195,38 @@ impl Http {
         .await;
         assert_eq!(status, StatusCode::OK, "{args}: {reply}");
         reply["data"].to_owned()
+    }
+
+    /// Call one MCP tool and return its structured content.
+    pub(super) async fn mcp(
+        &self,
+        agent: &Credentials,
+        tool: &str,
+        args: &Value,
+        mut meta: Value,
+    ) -> Value {
+        const PROTOCOL: &str = checklist_client::commands::mcp::PROTOCOL;
+        meta["io.modelcontextprotocol/protocolVersion"] = json!(PROTOCOL);
+        meta["io.modelcontextprotocol/clientInfo"] = json!({"name":"container","version":"1"});
+        meta["io.modelcontextprotocol/clientCapabilities"] = json!({});
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":tool,"arguments":args,"_meta":meta}});
+        let response = self
+            .client
+            .post(format!("{}/mcp", self.base))
+            .bearer_auth(&agent.access_token)
+            .header("Mcp-Protocol-Version", PROTOCOL)
+            .header("Mcp-Method", "tools/call")
+            .header("Mcp-Name", tool)
+            .header("Accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let (status, reply) = read(response).await;
+        assert_eq!(status, StatusCode::OK, "{tool}: {reply}");
+        reply["result"]["structuredContent"].to_owned()
     }
 
     pub(super) async fn get(&self, agent: &Credentials, path: &str) -> (StatusCode, Value) {

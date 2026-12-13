@@ -288,10 +288,12 @@ mod integration_regressions {
             "RESULT_TOO_LARGE",
             json!({"source":"details"}),
         ));
-        let refusal = projection_refusal(&original, Some(&id)).unwrap();
+        let refusal =
+            projection_refusal(&original, Some(&id), StatusCode::PAYLOAD_TOO_LARGE).unwrap();
         let data = &refusal["structuredContent"];
         assert_eq!(data["command_id"], id);
         assert_eq!(data["error"]["code"], "RECEIPT_UNAVAILABLE");
-        assert_eq!(data["error"]["details"], json!({}));
+        assert_eq!(data["error"]["details"]["reason"], "result_too_large");
+        assert_eq!(data["error"]["details"]["retryable"], false);
     }
 }
