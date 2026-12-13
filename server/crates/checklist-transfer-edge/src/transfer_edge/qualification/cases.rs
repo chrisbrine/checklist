@@ -182,11 +182,9 @@ pub(super) async fn deadline_and_revocation(fx: &Fixture) {
     for fence in [Fence::Project, Fence::Issuer, Fence::Primary] {
         verify_revoked_range(fx, &object, fence).await;
     }
-    for fence in [Fence::Project, Fence::Issuer] {
-        put_revocation::verify(fx, fence).await;
-    }
+    let put = put_revocation::verify_all(fx).await;
     println!(
-        "2C expired grant, {:.0} ms hard deadline, backend 200 substitution, GET and PUT project/issuer revocation and failed recheck: pass",
+        "2C expired grant, {:.0} ms hard deadline, {put:.0} s 1 MiB PUT deadline, backend 200 substitution, GET and PUT project/issuer revocation and failed recheck: pass",
         elapsed.as_secs_f64() * 1000.0
     );
 }

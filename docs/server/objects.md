@@ -129,7 +129,11 @@ and source publication with the original command ID and admission proof.
 Retries stop before the broker deadline. If the transfer is still in flight,
 the broker returns the code, command ID and unknown outcome. In the same
 broker, replay with the original arguments and the returned command ID in
-`_meta["checklist/command-id"]` to reuse the uploaded data.
+`_meta["checklist/command-id"]` to reuse the uploaded data. The code is never
+permanent: it lasts at most until the upload's admission deadline (60 s plus
+1 s per 256 KiB, at most 15 min). A replay after that deadline publishes the
+verified bytes or returns a terminal error such as `SOURCE_CHANGED` or
+`OBJECT_UNAVAILABLE`; after a terminal error, upload again with a new command ID.
 
 ### Serving path
 
@@ -198,9 +202,14 @@ sets its own cache and connection policy on the forwarded request. The input
 header allowlist stays closed. Required signed fields occur exactly once and must
 match the grant.
 
-A grant allows admission for at most 5 min. An admitted transfer has a hard 15 min deadline from
-admission across both Caddy and the object edge. Enforce total time and abort both
-directions at its deadline. An idle timeout by itself is insufficient. The read hold
+A grant allows admission for at most 5 min. An admitted transfer has a hard deadline from
+admission across both Caddy and the object edge. A download has 15 min. An upload has
+60 s plus 1 s per 256 KiB of the grant's size, at most 15 min (CL-618): a 64 KiB report
+gets 61 s and a 1 MiB file 64 s. Enforce total time and abort both directions at its
+deadline. A commit returns `OBJECT_TRANSFER_IN_FLIGHT` only while an admission for the
+upload is unfinished and before this deadline. An aborted or stalled upload therefore
+blocks its commit for at most that time, even when the edge could not record the end
+of the transfer. An idle timeout by itself is insufficient. The read hold
 starts before grant release and lasts through the latest possible admitted deadline
 (issuance expiry plus 15 min and bounded clock uncertainty). Release early only with
 durable proof that admission is closed and all admitted transfers ended. Restart

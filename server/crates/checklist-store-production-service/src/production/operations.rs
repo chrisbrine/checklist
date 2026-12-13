@@ -19,11 +19,13 @@ pub async fn production_operation_turn(
     runner: &impl OperationRunner,
 ) -> Result<(), Error> {
     let methods = operation_methods(has_stages);
-    let (ordinary, deletion) = tokio::join!(
+    let (ordinary, deletion, reclaimed) = tokio::join!(
         run_operation_jobs(admission, owner, &methods, 1, runner),
         run_operation_jobs(admission, owner, &[DELETION], 2, runner),
+        // Only requests drive report operations; settle any whose driver stopped.
+        admission.reclaim_report_operations(),
     );
-    ordinary.and(deletion)
+    ordinary.and(deletion).and(reclaimed.map(drop))
 }
 
 async fn run_operation_jobs(
