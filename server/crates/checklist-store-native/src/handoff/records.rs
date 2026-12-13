@@ -37,6 +37,29 @@ pub async fn project_ticket(
     Ok(())
 }
 
+/// A work_checkpoint context is the compact task_context projection, so its
+/// ticket carries the same fallback after a failed native start.
+pub async fn project_checkpoint(
+    db: &mut PgConnection,
+    method: &str,
+    reply: &mut Value,
+) -> Result<(), Error> {
+    let Some(context) = reply
+        .get_mut("context")
+        .filter(|_| method == "work_checkpoint")
+    else {
+        return Ok(());
+    };
+    let project = context["project_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    match context.get_mut("task") {
+        Some(ticket) => project_ticket(db, &project, ticket).await,
+        None => Ok(()),
+    }
+}
+
 pub(super) struct Ticket {
     pub(super) key: String,
     pub(super) revision: i64,

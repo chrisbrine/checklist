@@ -2,11 +2,11 @@
 pub mod observation;
 mod records;
 
-pub use records::project_ticket;
 use records::{
     Attempt, Record, Ticket, attempt_key, insert_record, latest_attempt, lock_ticket,
     preparation_key, select_attempt,
 };
+pub use records::{project_checkpoint, project_ticket};
 
 use crate::desktop::{DesktopProvider, Target};
 use checklist_domain::identity::{CODEX_HANDOFF_REPORT_CAPABILITY, identifier_valid};

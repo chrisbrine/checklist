@@ -50,9 +50,7 @@ pub async fn apply<'a>(
     proof: impl Into<WorkProofs<'a>>,
 ) -> Result<TransactionWork<Value>, ReadError> {
     let mut work = work::apply(db, prepared, method, args, subject.attribution(), proof).await?;
-    if method == "work_checkpoint" {
-        project_handoff(db, &mut work.outcome).await?;
-    }
+    crate::native_handoff::project_checkpoint(db, method, &mut work.outcome).await?;
     checklist_store_communication::messages::deliver_transfer_notice(db, work).await
 }
 
@@ -63,20 +61,4 @@ pub async fn rotate_replayed_claim(
     subject: &Subject<'_>,
 ) -> Result<Option<String>, ReadError> {
     work::rotate_replayed_claim(db, project, attempt, &subject.attribution()).await
-}
-
-/// The checkpoint context is the compact task_context projection, which carries
-/// the Codex handoff fallback after a failed native start.
-async fn project_handoff(db: &mut PgConnection, reply: &mut Value) -> Result<(), ReadError> {
-    let Some(context) = reply.get_mut("context") else {
-        return Ok(());
-    };
-    let project = context["project_id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned();
-    if let Some(ticket) = context.get_mut("task") {
-        crate::native_handoff::project_ticket(db, &project, ticket).await?;
-    }
-    Ok(())
 }
