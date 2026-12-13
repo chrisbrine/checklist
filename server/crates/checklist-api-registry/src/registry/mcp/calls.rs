@@ -1,7 +1,10 @@
 #[cfg(test)]
 mod file_scopes_tests;
+mod attachments;
+use attachments::{metadata_representation, object_mutation};
 use super::*;
 use checklist_domain::authority::FILE_SCOPE_PROOF_META;
+use checklist_domain::catalog_rules::{ignored_revision, normalize_read};
 
 pub(super) struct ToolCall<'a> {
     pub(super) name: &'a str,
@@ -39,17 +42,20 @@ impl Registry {
             Err(_) => return tool_failure(Error::InvalidInput.into()),
         };
         let raw = fields.get("arguments").map_or("{}", |value| value.get());
-        let args = params
+        let mut args = params
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
         if name != "review_context"
             && let Err(details) = check_tool_arguments(tool, &args)
-        { return tool_failure(ReadError::Rule("INVALID_INPUT", details)); }
+        {
+            return tool_failure(ReadError::Rule("INVALID_INPUT", details));
+        }
         if name == "attachment_read" && metadata_representation(&args) {
-            return self.attachment_metadata_tool(access, args).await;
+            return self.read_attachment_tool(access, name, args).await;
         }
         if tool.read_only {
+            normalize_read(name, &mut args);
             return self.read_tool(access, tool, &args, call, output).await;
         }
         self.mutate_tool(access, tool, params, raw, output).await
@@ -82,7 +88,7 @@ impl Registry {
                     .await;
             }
             "attachment_missing_list" | "storage_missing_list" => {
-                return self.missing_storage_tool(access, tool.name, args).await;
+                return self.read_attachment_tool(access, tool.name, args.clone()).await;
             }
             _ => self.read_named(access, tool.name, args).await,
         };
@@ -141,104 +147,6 @@ impl Registry {
             Err(error) => tool_failure(error.into()),
         }
     }
-    async fn attachment_tool(
-        &self,
-        access: &str,
-        name: &str,
-        input: (&Option<String>, Value, (bool, bool)),
-        mutation: Mutation<'_>,
-        output: &mut ToolOutput,
-    ) -> Value {
-        let Some(project) = input.0.as_deref() else {
-            return tool_failure(Error::InvalidInput.into());
-        };
-        let objects = match self.object_commands() {
-            Ok(objects) => objects,
-            Err(error) => return tool_failure(error),
-        };
-        let args = input.1;
-        let (bounded, stream_whole) = input.2;
-        let command = match name {
-            "attachment_read" => AttachmentCommand::read(args)
-                .map(|command| command.apply_read_mode(bounded, stream_whole)),
-            "attachment_read_release" => AttachmentCommand::release(args),
-            "attachment_add" => {
-                let Ok(id) = Uuid::parse_str(mutation.command_id) else {
-                    return tool_failure(Error::InvalidInput.into());
-                };
-                AttachmentCommand::add(args, id)
-            }
-            "attachment_update" => AttachmentCommand::update(args),
-            "attachment_missing_settle" => AttachmentCommand::settle_original(args),
-            "storage_missing_settle" => AttachmentCommand::settle_storage(args),
-            _ => return tool_failure(Error::NotFound.into()),
-        };
-        let result = match command {
-            Ok(command) => objects.attachment(access, project, command, mutation).await,
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(data) => {
-                output.receipt_id = data["command_id"].as_str().map(str::to_owned);
-                tool_result(false, data)
-            }
-            Err(error) => attachment_failure(error, output),
-        }
-    }
-
-    fn object_commands(&self) -> Result<ObjectCommands, ReadError> {
-        let Some(services) = &self.0.config.objects else {
-            return Err(ReadError::Rule("TOOL_UNAVAILABLE", json!({})));
-        };
-        Ok(ObjectCommands::new(
-            self.0.config.identity.clone(),
-            self.0.config.pool.clone(),
-            services.objects.clone(),
-        ))
-    }
-
-    async fn missing_storage_tool(&self, access: &str, name: &str, args: &Value) -> Value {
-        let mut input = args.clone();
-        let project = input
-            .as_object_mut()
-            .expect("validated tool arguments")
-            .remove("project_id");
-        let Some(project) = project.as_ref().and_then(Value::as_str) else {
-            return tool_failure(Error::InvalidInput.into());
-        };
-        let objects = match self.object_commands() {
-            Ok(objects) => objects,
-            Err(error) => return tool_failure(error),
-        };
-        let result = if name == "attachment_missing_list" {
-            objects.missing_originals(access, project, input).await
-        } else {
-            objects
-                .missing_storage(access, project, input, &self.0.config.cursor_key)
-                .await
-        };
-        match result {
-            Ok(data) => tool_result(false, data),
-            Err(error) => attachment_failure(error, &mut ToolOutput::default()),
-        }
-    }
-
-    async fn attachment_metadata_tool(&self, access: &str, mut args: Value) -> Value {
-        let fields = args.as_object_mut().expect("validated tool arguments");
-        let project = fields.remove("project_id");
-        let Some(project) = project.as_ref().and_then(Value::as_str) else {
-            return tool_failure(Error::InvalidInput.into());
-        };
-        let objects = match self.object_commands() {
-            Ok(objects) => objects,
-            Err(error) => return tool_failure(error),
-        };
-        fields.remove("command_id");
-        match objects.attachment_metadata(access, project, args).await {
-            Ok(data) => tool_result(false, data),
-            Err(error) => attachment_failure(error, &mut ToolOutput::default()),
-        }
-    }
     async fn mutate_tool(
         &self,
         access: &str,
@@ -247,7 +155,7 @@ impl Registry {
         raw: &str,
         output: &mut ToolOutput,
     ) -> Value {
-        let input = match command_input(tool.name, params, raw) {
+        let input = match command_input(tool, params, raw) {
             Ok(input) => input,
             Err(error) => return tool_failure(error.into()),
         };
@@ -313,54 +221,6 @@ fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
     }
 }
 
-fn object_mutation(name: &str) -> bool {
-    matches!(
-        name,
-        "attachment_read"
-            | "attachment_read_release"
-            | "attachment_add"
-            | "attachment_update"
-            | "attachment_missing_settle"
-            | "storage_missing_settle"
-    )
-}
-
-fn metadata_representation(args: &Value) -> bool {
-    args.get("representation")
-        .is_none_or(|value| value == "metadata")
-}
-
-fn attachment_failure(
-    error: checklist_api::object_routes::AttachmentCommandFailure,
-    output: &mut ToolOutput,
-) -> Value {
-    let mut data = json!({"error":{
-        "code":error.code,"details":error.details,"http_status":error.status.as_u16()
-    }});
-    if let Some((id, outcome)) = error.command {
-        if outcome != "unknown" {
-            output.receipt_id = Some(id.clone());
-        }
-        data["command_id"] = json!(id);
-        data["command_outcome"] = json!(outcome);
-    }
-    tool_result(true, data)
-}
-
-#[cfg(test)]
-#[test]
-fn attachment_metadata_uses_no_command_admission() {
-    for (args, metadata) in [
-        (json!({}), true),
-        (json!({"representation":"metadata"}), true),
-        (json!({"representation":"original"}), false),
-        (json!({"representation":"preview"}), false),
-        (json!({"representation":null}), false),
-    ] {
-        assert_eq!(metadata_representation(&args), metadata, "{args}");
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn every_scoped_tool_rejects_present_invalid_projects() {
@@ -405,7 +265,7 @@ pub(super) fn receipt_wait(name: &str, args: &Value) -> Result<Option<Duration>,
     Ok(wait)
 }
 
-fn command_input(name: &str, params: &Value, raw: &str) -> Result<commands::Input, Error> {
+fn command_input(tool: &Tool, params: &Value, raw: &str) -> Result<commands::Input, Error> {
     let transport_id = params["_meta"]
         .get("checklist/command-id")
         .map(|value| {
@@ -415,7 +275,12 @@ fn command_input(name: &str, params: &Value, raw: &str) -> Result<commands::Inpu
                 .parse::<CommandId>()
         })
         .transpose();
-    let mut input = commands::Input::decode_with_id(name, raw.as_bytes(), transport_id?, None)?;
+    let mut input = commands::Input::decode_mcp(
+        tool.name,
+        raw.as_bytes(),
+        transport_id?,
+        ignored_revision(tool.name, tool.read_only),
+    )?;
     input.file_scope_proof = params["_meta"].get(FILE_SCOPE_PROOF_META).cloned();
     Ok(input)
 }

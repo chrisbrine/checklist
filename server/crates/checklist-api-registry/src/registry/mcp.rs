@@ -182,6 +182,11 @@ pub(super) fn named_read_schema(method: &str) -> Option<&'static Value> {
 }
 
 #[cfg(test)]
+pub(super) fn published_names() -> impl Iterator<Item = &'static str> {
+    tools().iter().map(|tool| tool.name)
+}
+
+#[cfg(test)]
 mod integration_regressions {
     use super::*;
 

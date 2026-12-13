@@ -130,7 +130,27 @@ pub(super) fn tool_failure(error: ReadError) -> Value {
         ReadError::Auth(error) => (error.code(), json!({})),
         ReadError::Rule(code, details) => (code, details),
     };
-    tool_result(true, json!({"error":{"code":code,"details":details}}))
+    tool_result(true, json!({"error":tool_error(code, details)}))
+}
+
+fn tool_error(code: &str, mut details: Value) -> Value {
+    let message = details
+        .get_mut("valid_fields")
+        .and_then(Value::as_array_mut)
+        .map(|fields| {
+            fields.sort_unstable_by(|left, right| left.as_str().cmp(&right.as_str()));
+            let valid = fields
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Unknown field name. Valid fields: {valid}.")
+        });
+    let mut error = json!({"code":code,"details":details});
+    if let Some(message) = message {
+        error["message"] = json!(message);
+    }
+    error
 }
 
 pub(super) fn tool_result(error: bool, data: Value) -> Value {

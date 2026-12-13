@@ -32,14 +32,25 @@ impl Input {
                 .map(str::parse)
                 .transpose()?,
             single(headers, "if-match")?,
+            false,
         )
     }
 
-    pub(in crate::registry) fn decode_with_id(
+    pub(in crate::registry) fn decode_mcp(
+        method: &str,
+        raw: &[u8],
+        transport_id: Option<CommandId>,
+        ignore_revision: bool,
+    ) -> Result<Self, Error> {
+        Self::decode_with_id(method, raw, transport_id, None, ignore_revision)
+    }
+
+    fn decode_with_id(
         method: &str,
         raw: &[u8],
         transport_id: Option<CommandId>,
         validator: Option<&str>,
+        ignore_revision: bool,
     ) -> Result<Self, Error> {
         let checklist_api::identity::StrictJson(value) =
             serde_json::from_slice(raw).map_err(|_| Error::InvalidInput)?;
@@ -66,19 +77,14 @@ impl Input {
         if let Some(validator) = validator {
             apply_validator(method, validator, &mut args)?;
         }
+        if ignore_revision {
+            args.remove("expected_revision");
+        }
         let id = transport_id
             .or(body_id)
             .ok_or(Error::AdmissionRequired)?
             .to_string();
-        let communication = if is_communication(method) {
-            let mut fields: BTreeMap<String, &RawValue> =
-                serde_json::from_slice(raw).map_err(|_| Error::InvalidInput)?;
-            fields.remove("command_id");
-            fields.remove("project_id");
-            Some(serde_json::to_vec(&fields).map_err(|_| Error::InvalidInput)?)
-        } else {
-            None
-        };
+        let communication = communication_args(method, raw, ignore_revision)?;
         Ok(Self {
             project,
             id,
@@ -87,6 +93,26 @@ impl Input {
             file_scope_proof: None,
         })
     }
+}
+
+fn communication_args(
+    method: &str,
+    raw: &[u8],
+    ignore_revision: bool,
+) -> Result<Option<Vec<u8>>, Error> {
+    if !is_communication(method) {
+        return Ok(None);
+    }
+    let mut fields: BTreeMap<String, &RawValue> =
+        serde_json::from_slice(raw).map_err(|_| Error::InvalidInput)?;
+    fields.remove("command_id");
+    fields.remove("project_id");
+    if ignore_revision {
+        fields.remove("expected_revision");
+    }
+    serde_json::to_vec(&fields)
+        .map(Some)
+        .map_err(|_| Error::InvalidInput)
 }
 
 fn apply_validator(

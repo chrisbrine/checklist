@@ -3,6 +3,9 @@
 //! description; the handlers keep enforcing it (docs/server/api.md, "Top-level
 //! schema rules in the published catalog").
 
+mod contract;
+pub use contract::{ignored_revision, normalize_read, publish_input_contract};
+
 use crate::{
     authority::{FILE_SCOPE_LIMIT, PATH_BYTE_LIMIT},
     identity::identifier_valid,

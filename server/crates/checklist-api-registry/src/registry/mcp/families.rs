@@ -105,15 +105,19 @@ impl Tool {
     }
 
     fn source_definition(&self) -> Value {
-        let Some(wire) = wire_definition(self.name) else {
-            return json!({
+        let mut definition = wire_definition(self.name).cloned().unwrap_or_else(|| {
+            json!({
                 "name": self.name,
                 "description": self.description,
                 "inputSchema": self.schema,
                 "annotations": {"readOnlyHint": self.read_only, "openWorldHint": false},
-            });
-        };
-        let mut definition = wire.clone();
+            })
+        });
+        checklist_domain::catalog_rules::publish_input_contract(
+            self.name,
+            self.read_only,
+            &mut definition,
+        );
         if self.read_only {
             return definition;
         }
