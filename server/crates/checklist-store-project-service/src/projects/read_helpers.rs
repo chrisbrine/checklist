@@ -39,7 +39,10 @@ pub(super) async fn resolve_projects(
     if state.owner || args.get("root_path").is_some() || args.get("workspace_path").is_some() {
         return Err(Error::InvalidInput.into());
     }
-    let rows = project_list(db, state).await?;
+    let mut rows = project_list(db, state).await?;
+    if let Some(project) = state.workspace_project {
+        rows.retain(|row| row["id"] == project);
+    }
     let status = match rows.len() {
         0 => "unregistered",
         1 => "registered",

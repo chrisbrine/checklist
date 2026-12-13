@@ -2,6 +2,8 @@
 //! first-owner approval are capabilities of the restricted operator channel.
 
 mod dispatch;
+mod headers;
+pub use headers::{bearer, field, owner_headers};
 mod strict_json;
 use dispatch::dispatch;
 
@@ -10,13 +12,13 @@ use axum::{
     Router,
     body::to_bytes,
     extract::{Path, Request, State},
-    http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
+    http::{Extensions, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
-use checklist_domain::identity::{Audience, Signature};
+use checklist_domain::identity::Audience;
 use checklist_store_core::{AuthError, Error};
-use checklist_store_runtime::identity::{IdentityService, OwnerHeaders};
+use checklist_store_runtime::identity::IdentityService;
 use serde_json::{Value, json};
 use std::sync::Arc;
 pub use strict_json::StrictJson;
@@ -61,6 +63,8 @@ enum Route {
     AssociateHost,
     RenameHost,
     ReplaceMachineGrants,
+    ContainerWorkspace,
+    RevokeContainerWorkspace,
 }
 
 const PROJECT_GRANT_REVOKE: &str = "/v1/auth/project-grants/{project_id}/{issuer_id}/revoke";
@@ -69,6 +73,10 @@ const TARGETED_ROUTES: &[(&str, Route)] = &[
     ("/v1/auth/issuers/{id}/key-approvals", Route::KeyApproval),
     ("/v1/auth/issuers/{issuer_id}/host", Route::AssociateHost),
     ("/v1/auth/computers/{computer_id}/rename", Route::RenameHost),
+    (
+        "/v1/auth/container-workspaces/{id}/revoke",
+        Route::RevokeContainerWorkspace,
+    ),
     (
         "/v1/auth/issuers/{issuer_id}/grants",
         Route::ReplaceMachineGrants,
@@ -107,6 +115,7 @@ const UNSCOPED_ROUTES: &[(&str, Route)] = &[
     ),
     ("/v1/auth/agents/challenge", Route::AgentChallenge),
     ("/v1/auth/agents/enroll", Route::AgentEnroll),
+    ("/v1/auth/container-workspaces", Route::ContainerWorkspace),
     ("/v1/auth/token/challenge", Route::RefreshChallenge),
     ("/v1/auth/token/refresh", Route::RefreshFinish),
     ("/v1/command-admissions", Route::Mint),
@@ -264,50 +273,6 @@ fn project_result(
     response
 }
 
-/// Extract a usable proof, leaving absent or invalid proof for admission to
-/// classify after it distinguishes a fresh command from receipt recovery.
-pub fn owner_headers(headers: &HeaderMap) -> Result<Option<OwnerHeaders>, Error> {
-    parse_owner_headers(headers).or(Ok(None))
-}
-
-fn parse_owner_headers(headers: &HeaderMap) -> Result<Option<OwnerHeaders>, Error> {
-    match (
-        field(headers, "checklist-device-id")?,
-        field(headers, "checklist-challenge-id")?,
-        field(headers, "checklist-signature")?,
-    ) {
-        (None, None, None) => Ok(None),
-        (Some(device_id), Some(challenge), Some(signature)) => Ok(Some(OwnerHeaders {
-            device_id: device_id.to_owned(),
-            challenge_id: Uuid::parse_str(challenge).map_err(|_| Error::InvalidInput)?,
-            signature: Signature::parse(signature)?,
-        })),
-        _ => Err(Error::InvalidInput),
-    }
-}
-
-pub fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    field(headers, "authorization")?
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, value)| {
-            scheme.eq_ignore_ascii_case("bearer") && !value.is_empty() && value.len() <= 128
-        })
-        .map(|(_, value)| value)
-        .ok_or(AuthError::Unauthenticated)
-}
-
-pub fn field<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, Error> {
-    let mut values = headers.get_all(name).iter();
-    let value = values
-        .next()
-        .map(HeaderValue::to_str)
-        .transpose()
-        .map_err(|_| Error::InvalidInput)?;
-    if values.next().is_some() {
-        return Err(Error::InvalidInput);
-    }
-    Ok(value)
-}
 
 fn status(error: &AuthError) -> StatusCode {
     let AuthError::Store(error) = error else {
@@ -328,6 +293,7 @@ fn status(error: &AuthError) -> StatusCode {
 #[cfg(test)]
 mod bounds_tests {
     use super::*;
+    use axum::http::HeaderMap;
 
     #[test]
     fn owner_header_classes_defer_proof_refusal_until_admission() {

@@ -45,7 +45,7 @@ impl Process {
     }
 
     /// The real and effective user and group IDs must match host policy.
-    pub(crate) fn has_user(&self, (uid, gid): (u32, u32)) -> io::Result<bool> {
+    pub fn has_user(&self, (uid, gid): (u32, u32)) -> io::Result<bool> {
         let status = self.status()?;
         Ok(ids(&status, "Uid:")? == [uid; 2] && ids(&status, "Gid:")? == [gid; 2])
     }
@@ -103,19 +103,19 @@ impl Process {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn descriptors(&self) -> io::Result<fs::ReadDir> {
+    pub fn descriptors(&self) -> io::Result<fs::ReadDir> {
         fs::read_dir(self.dir.join("fd"))
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn cwd_identity(&self) -> io::Result<(u64, u64)> {
+    pub fn cwd_identity(&self) -> io::Result<(u64, u64)> {
         use std::os::unix::fs::MetadataExt;
         let cwd = fs::metadata(self.dir.join("cwd"))?;
         Ok((cwd.dev(), cwd.ino()))
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn codex_shared_parent(&self) -> io::Result<bool> {
+    pub fn codex_shared_parent(&self) -> io::Result<bool> {
         use std::io::Read;
         const LIMIT: usize = 4096;
         let mut args = Vec::new();
@@ -139,7 +139,7 @@ impl Process {
 
     /// Command-line arguments from `cmdline`, bounded to 16 KiB.
     #[cfg(target_os = "linux")]
-    pub(crate) fn cmdline_args(&self) -> io::Result<Vec<String>> {
+    pub fn cmdline_args(&self) -> io::Result<Vec<String>> {
         use std::io::Read;
         const LIMIT: usize = 16 * 1024;
         let mut raw = Vec::new();

@@ -5,6 +5,7 @@
 //! diagnostics mode.
 
 mod enrollment;
+mod folder;
 mod proof;
 use proof::{claude, codex, required_thread};
 
@@ -85,7 +86,7 @@ impl Stores {
             }
         };
         runtime
-            .block_on(serve(channel, workspace, &store, &self.1))
+            .block_on(serve(channel, workspace, &store, self))
             .map_err(Refusal::from)
     }
 }
@@ -94,7 +95,7 @@ async fn serve(
     channel: &Arc<Channel>,
     workspace: &Workspace,
     store: &Arc<MachineStore>,
-    registry: &Registry,
+    stores: &Stores,
 ) -> io::Result<()> {
     let input = channel.requests.reader()?;
     let output = channel.replies.writer()?;
@@ -108,8 +109,10 @@ async fn serve(
         channel,
         workspace,
         store,
-        registry,
+        issuers: &stores.0,
+        registry: &stores.1,
         pinned_claude: Cell::new(None),
+        dynamic_capture: Cell::new(false),
     };
     let back_end = broker::serve(&mut host, store.origin(), &mut reader, &mut writer);
     tokio::select! {
@@ -122,8 +125,10 @@ struct Sessions<'a> {
     channel: &'a Arc<Channel>,
     workspace: &'a Workspace,
     store: &'a Arc<MachineStore>,
+    issuers: &'a Issuers,
     registry: &'a Registry,
     pinned_claude: Cell<Option<Uuid>>,
+    dynamic_capture: Cell<bool>,
 }
 
 impl Host for Sessions<'_> {
@@ -167,12 +172,14 @@ impl Host for Sessions<'_> {
     }
 
     fn stored_catalog(&self) -> Vec<Value> {
-        self.store.catalogs.get(&self.workspace.path)
+        let mut schemas = self.store.catalogs.get(&self.workspace.path);
+        self.add_folder_tool(&mut schemas);
+        schemas
     }
 
     fn git_capture_available(&self) -> bool {
         !self.channel.read_only
-            && self.workspace.git_capture_allowed()
+            && (self.workspace.git_capture_allowed() || self.dynamic_capture.get())
             && Stager::host_can_capture()
     }
 
@@ -219,6 +226,11 @@ impl Host for Sessions<'_> {
         let Some((thread, machine, session)) = active.parts() else {
             return Ok(None);
         };
+        if request["params"]["name"] == checklist_cli_container_relay::workspace_bind::TOOL {
+            return self
+                .bind_folder(thread, &session.enrolled, io, request, deadline)
+                .await;
+        }
         let verify = async |reenroll| self.current(thread, reenroll);
         let name = request["params"]["name"]
             .as_str()

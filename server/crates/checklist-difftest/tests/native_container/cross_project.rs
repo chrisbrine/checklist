@@ -6,6 +6,8 @@ mod create;
 mod edge;
 #[path = "file_scopes.rs"]
 mod file_scopes;
+#[path = "folder_binding.rs"]
+mod folder_binding;
 #[path = "http.rs"]
 mod http;
 #[path = "notes.rs"]

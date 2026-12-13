@@ -1,5 +1,6 @@
 //! Match paths in the admitted provider and host namespaces before attesting.
 mod aliases;
+pub mod contained;
 mod mount_layout;
 mod open;
 use checklist_client::commands::mcp::channel::{FileScope, RequestedFile};

@@ -4,6 +4,43 @@ use serde_json::{Value, json};
 use std::{fs, os::unix::fs::symlink};
 use uuid::Uuid;
 
+#[test]
+fn verified_folder_enables_capture_only_for_the_resolved_binding() {
+    let fixture = Fixture::new();
+    let path = "/workspaces/unapproved";
+    let local = fixture.dir.join("workspaces/unapproved");
+    fs::create_dir_all(local.join("nested")).unwrap();
+    symlink(&local, fixture.dir.join("workspaces/alias")).unwrap();
+    let identity = dir_identity(&fixture.dir, path).unwrap();
+    let mut cwd = Cwd {
+        root: fixture.dir.clone(),
+        dir: Directory {
+            path: path.into(),
+            identity,
+        },
+    };
+    let folder = cwd.folder(&fixture.live.id).unwrap();
+    let workspace = Workspace::new(&cwd, ("/workspaces/a", (1, 2)), None, false);
+    assert_eq!(workspace.capture_root(), None);
+    let selected = workspace.bound_folder(folder);
+    assert_eq!(selected.capture_root(), Some((path, identity)));
+    assert!(selected.git_capture_allowed());
+
+    for invalid in [
+        "/workspaces",
+        "/workspaces/unapproved/nested",
+        "/workspaces/alias",
+        "/outside",
+    ] {
+        cwd.dir.path = invalid.into();
+        assert!(cwd.folder(&fixture.live.id).is_err(), "{invalid}");
+    }
+    cwd.dir.path = path.into();
+    fs::rename(&local, local.with_extension("moved")).unwrap();
+    fs::create_dir(&local).unwrap();
+    assert!(cwd.folder(&fixture.live.id).is_err());
+}
+
 struct Fixture {
     dir: std::path::PathBuf,
     live: LiveContainer,

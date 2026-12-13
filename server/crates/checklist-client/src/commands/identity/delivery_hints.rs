@@ -1,5 +1,5 @@
 use super::{Machine, with_json};
-use crate::commands::{Error, events::Sse, send};
+use crate::commands::{Error, events::Sse, read_reply, safe_segment, send};
 use reqwest::Method;
 use serde_json::Value;
 
@@ -26,5 +26,27 @@ impl Machine {
             return Err(Error::Http(response.status()));
         }
         Sse::new(response, 1024)
+    }
+
+    pub async fn observations(&self, body: Value) -> Result<Value, Error> {
+        self.host_post(&["v1", "host", "observations"], &body).await
+    }
+
+    pub async fn lease(&self, body: Value) -> Result<Value, Error> {
+        self.host_post(&["v1", "host", "deliveries", "lease"], &body)
+            .await
+    }
+
+    pub async fn delivery_result(&self, delivery_id: &str, body: Value) -> Result<Value, Error> {
+        safe_segment(delivery_id)?;
+        self.host_post(&["v1", "host", "deliveries", delivery_id, "result"], &body)
+            .await
+    }
+
+    async fn host_post(&self, route: &[&str], body: &Value) -> Result<Value, Error> {
+        if !body.is_object() {
+            return Err(Error::Invalid("expected machine route arguments"));
+        }
+        read_reply(with_json(self.post(route)?, body)?).await
     }
 }

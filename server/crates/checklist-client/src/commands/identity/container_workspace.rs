@@ -1,0 +1,10 @@
+use super::{Machine, read_reply, with_json};
+use crate::commands::{ContainerWorkspace, Error};
+use serde_json::{Value, json};
+
+impl Machine {
+    pub async fn container_workspace(&self, request: &ContainerWorkspace) -> Result<Value, Error> {
+        let path = &["v1", "auth", "container-workspaces"];
+        read_reply(with_json(self.post(path)?, &json!(request))?).await
+    }
+}

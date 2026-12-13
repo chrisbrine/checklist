@@ -673,6 +673,38 @@ installed executable against the pin and executes that open file with the same
 process, parent and stdio. The replacement goes through normal host admission.
 An already closed provider MCP client needs its native runtime to reopen it.
 
+#### Container folder binding (CL-586)
+
+An enrolled container worker calls `project_workspace_bind` with the UUID of
+a project it can access. The root broker obtains the folder from the provider's
+checked kernel cwd, or the shim cwd and verified rollout for shared Codex. It
+opens the top-level `/workspaces/<slug>` directory beneath the process root
+without symlinks and checks its device and inode against the admitted cwd.
+The broker sends those coordinates through the machine-authenticated
+`POST /v1/auth/container-workspaces` route. The agent supplies only the project
+UUID. No owner proof or feature switch applies to the bind.
+
+The server serializes enrollment, binding and revocation. It reuses the
+creator's CL-585 workspace grant when present and stores ordinary per-issuer
+workspace grants for other providers. The root reference combines the live
+Docker ID with the device and inode. The fingerprint uses the provisioning
+`checklist-container-workspace-v1` format and includes the path. Issuers in
+the same container resolve the same folder to the same project. Different
+containers and replacement directories with different inodes have distinct
+identities. The bind refuses a conflicting active configured workspace,
+conflicting dynamic binding, or revoked folder. Existing conversations keep
+their original enrollment. New conversations check the server before using
+the fallback.
+
+To revoke a dynamic folder, use the signed owner command
+`POST /v1/auth/container-workspaces/{id}/revoke` with the binding's
+`root_ref` as `id` and body `{"project_id":"<uuid>"}`. Request an owner challenge
+with that method template and project UUID. The signed arguments include both
+`project_id` and `root_ref`. A successful receipt reports `revoked_grants`.
+Revocation fences every issuer's grant for that folder and retains the revoked
+rows so automatic discovery cannot recreate the binding. New conversations
+there use their issuer's configured fallback.
+
 #### T3 wake
 
 Owner direction, 8 December 2026: “yes, build the T3 wake route”. The root

@@ -313,7 +313,7 @@ const WIRE_DEFINITIONS: &str = r###"[
     {"name": "project_list", "description": "Project List in the authenticated project scope.",
      "annotations": {"idempotentHint": true, "openWorldHint": false, "readOnlyHint": true},
      "inputSchema": {"additionalProperties": false, "properties": {"include_archived": {"type": "boolean"}}, "required": [], "type": "object"}},
-    {"name": "project_resolve", "description": "List the projects your binding can see and report registered (one), unregistered (none) or ambiguous (several). An all-projects container session sees every project. The binding supplies the workspace, so the call takes no workspace path.",
+    {"name": "project_resolve", "description": "Resolve a container conversation's bound folder to its project. Other conversations get the projects visible to their binding and a registered, unregistered or ambiguous state. Use project_list to list all accessible projects. Takes no arguments.",
      "annotations": {"idempotentHint": true, "openWorldHint": false, "readOnlyHint": true},
      "inputSchema": {"additionalProperties": false, "properties": {"command_id": {"description": "A new random UUID for each distinct command. Reuse the same UUID only to retry the same command with the same input.", "format": "uuid", "maxLength": 4000, "type": "string"}, "expected_revision": {"minimum": 0, "type": "integer"}, "project_id": {"maxLength": 4000, "type": "string"}}, "required": [], "type": "object"}},
     {"name": "project_settings_get", "description": "Project Settings Get in the authenticated project scope.",

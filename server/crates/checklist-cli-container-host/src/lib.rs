@@ -10,13 +10,13 @@ pub mod admission;
 mod broker;
 pub mod config;
 #[cfg(target_os = "linux")]
-pub mod contained;
+pub use checklist_cli_capture::file_scopes::contained;
 pub mod container;
 pub mod conversation;
 #[cfg(target_os = "linux")]
 mod machine;
 pub mod passing;
-pub mod procfs;
+pub use checklist_cli_native_proof::procfs;
 #[cfg(target_os = "linux")]
 mod relay;
 #[cfg(target_os = "linux")]

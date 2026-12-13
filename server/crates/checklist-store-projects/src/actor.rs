@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub struct ReadState<'a> {
     pub owner: bool,
     pub grants: &'a [(String, i64)],
+    pub workspace_project: Option<&'a str>,
     pub binding: Value,
     pub key: &'a [u8],
 }

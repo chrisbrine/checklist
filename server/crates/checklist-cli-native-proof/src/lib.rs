@@ -6,5 +6,6 @@ pub mod descriptor_holders;
 pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod procfs;
 #[cfg(target_os = "linux")]
 pub mod socket_peer;

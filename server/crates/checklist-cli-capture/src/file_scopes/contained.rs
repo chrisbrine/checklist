@@ -1,6 +1,6 @@
 //! Open a container path for root without leaving the container root.
 
-pub use checklist_cli_capture::file_scopes::{descriptor_path, open_at};
+pub use super::{descriptor_path, open_at};
 use std::{
     fs::File,
     io,
@@ -30,11 +30,11 @@ fn open_in_root(root: &Path, path: &str, flags: i32) -> io::Result<OwnedFd> {
 }
 
 /// Pin and inspect a file before opening it for reading. This avoids opening devices and FIFOs.
-pub(crate) fn open_regular(root: &Path, path: &str) -> io::Result<File> {
+pub fn open_regular(root: &Path, path: &str) -> io::Result<File> {
     read_regular_pin(open_in_root(root, path, libc::O_PATH)?)
 }
 
-pub(crate) fn read_regular_pin(pin: OwnedFd) -> io::Result<File> {
+pub fn read_regular_pin(pin: OwnedFd) -> io::Result<File> {
     let pin = File::from(pin);
     if !pin.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular file"));

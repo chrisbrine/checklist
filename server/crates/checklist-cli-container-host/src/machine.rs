@@ -136,6 +136,14 @@ impl MachineStore {
         &self.record.origin
     }
 
+    pub(crate) fn configured_workspace_id(&self, path: &str) -> Option<&str> {
+        self.record
+            .workspaces
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.binding.workspace_id.as_str())
+    }
+
     /// Use the current issuer credential. If rotation is in flight, refuse the proof.
     pub(crate) fn source_signer(&self) -> io::Result<SourceSigner> {
         let rotation = self

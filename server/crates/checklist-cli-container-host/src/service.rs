@@ -57,6 +57,7 @@ pub struct Channel {
     /// True when admitted over the read-only CLI socket.
     pub read_only: bool,
     workspace: Option<workspace::Workspace>,
+    configured: Vec<(String, String)>,
     /// The shim's stdin, which carries the provider's MCP requests.
     pub requests: Stdio,
     /// The shim's stdout, which carries replies to the provider.
@@ -229,7 +230,9 @@ impl Host {
         let ends = [peer::End::of(&requests, net.as_fd())?, peer::End::of(&replies, net.as_fd())?];
         let mut channel = Channel {
             container: admission.container.clone(), provider: admission.provider,
-            issuer: issuer.name.clone(), read_only, workspace: preset, requests, replies,
+            issuer: issuer.name.clone(), read_only, workspace: preset,
+            configured: self.configured_workspaces(&admission.container.name),
+            requests, replies,
             shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
             ends, net, proc: self.proc.clone(),
         };
@@ -237,6 +240,15 @@ impl Host {
         if !read_only { channel.workspace = workspace::select(&self.proc, admission, issuer)?; }
         admission.recheck(&self.proc)?;
         Ok(channel)
+    }
+
+    fn configured_workspaces(&self, container: &str) -> Vec<(String, String)> {
+        self.config.issuers.iter()
+            .filter(|issuer| issuer.container == container)
+            .flat_map(|issuer| {
+                issuer.workspaces.iter().map(|path| (issuer.name.clone(), path.clone()))
+            })
+            .collect()
     }
 
     fn live_containers(&self) -> Result<Vec<LiveContainer>, Refusal> {

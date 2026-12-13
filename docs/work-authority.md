@@ -50,6 +50,17 @@ an existing one, so an owner revocation stands. `caller_access` reports a live
 write grant; non-container creators get none. Creation adds no root path and
 stops at 1,024 projects (`PROJECT_LIMIT`).
 
+An enrolled container worker can call `project_workspace_bind` from the root
+of its top-level `/workspaces/<slug>` folder for a project it can access.
+The broker verifies the actual directory and the service records the grant
+without owner proof. New Claude, Codex and Gemini conversations from that
+folder in the same container enroll into the same project. Each uses its own
+issuer's workspace grant and capability ceiling. The caller keeps its existing
+enrollment. A new conversation can use Git capture, file staging and file
+reservations through the usual binding and operation checks. The owner can
+revoke the dynamic folder across all its issuers. Later conversations use the
+configured fallback. [Container folder binding](server/auth.md#container-folder-binding-cl-586)
+
 ## Checklist orchestrator (CL-532)
 
 The owner answers a request from the connected native worker in Checklist. That conversation applies the owner's latest complete answer to the current form with `orchestrator_designation_apply_answer`. The answer or selected option label must itself name the grantee and affirmatively grant access to all projects or every project. A scope-only answer refuses regardless of the question. The service designates that conversation and records the owner answer, its IDs and time. The command itself has agent provenance. Settings → General → Checklist orchestrator shows the session, the answer and its time, with a Revoke access action. The existing answer is the confirmation. [MCP contract](mcp-contract.md#checklist-orchestrator-cl-532)
@@ -64,7 +75,7 @@ Task claims and file/lane reservations share one transaction. File scopes use `{
 
 In server mode, the Nalgrove container broker requests a scoped command admission from the current agent connection and signs the request and canonical coordinates with its enrolled machine key. The proof binds the installation, project, command ID, admission nonce, session generation, workspace revision and root fingerprint. The service validates the proof and rechecks expiry and the current binding after it acquires reservation locks. For a frozen batch claim, admission checks the caller's project and phase-specific `batch_claim` permission and supplies only the frozen paths and access modes in member order. The broker resolves those paths and signs a fresh claim proof. Invalid or unavailable proof returns `FILE_ACCESS_REQUIRED`. The broker and server apply a 4 MiB limit to the complete scoped MCP request, including proof metadata.
 
-A verified broker can reserve files only inside its admitted, approved workspace and only on tickets in that workspace’s project. Sibling grants and all-project access allow ticket operations across projects. They do not extend file reservations. A T3 session in a non-project directory intentionally has no file stager. Omit `file_scopes` for a ticket-only claim. To reserve files, open a session in the approved workspace for the ticket’s project, or ask the owner to approve the required workspace for that project. A website workspace approved for a separate project cannot reserve website files on a game ticket.
+A verified broker can reserve files only inside its admitted, bound workspace and only on tickets in that workspace’s project. Sibling grants and all-project access allow ticket operations across projects. They do not extend file reservations. A T3 session in a non-project directory has no file stager. Omit `file_scopes` for a ticket-only claim. A container worker can bind its top-level folder and start a new conversation there to reserve files for the project. A website workspace approved for a separate project cannot reserve website files on a game ticket.
 
 The authenticated `tools/list` result can include `_meta["checklist/workspace-project"]` for early broker checks. The server always verifies the proof independently. A batch with no frozen file scopes needs no file proof. New `FILE_ACCESS_REQUIRED` replies include a safe `details.reason` and `details.next_step`. Workspace refusals distinguish `workspace_not_bound` from `workspace_project_mismatch`. Path failures distinguish `path_outside_workspace` from `invalid_scope_path`. Other reasons identify a changed root or thread, machine credential trouble, a timeout, an unavailable binding, or a missing, invalid, mismatched or expired proof. Unclassified checks return `verification_failed` without host paths or system errors.
 

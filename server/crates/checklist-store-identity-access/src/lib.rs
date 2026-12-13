@@ -2,6 +2,7 @@
 
 pub mod broker;
 pub mod browser;
+mod container_workspace;
 mod compatibility;
 mod credential_routes;
 pub mod desktop_observations;

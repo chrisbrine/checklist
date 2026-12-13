@@ -5,12 +5,17 @@ use checklist_cli_container_relay::{
     ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey, resume_or_enroll,
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
-use checklist_client::commands::{Machine, mcp::channel::SourceCapture};
+use checklist_client::commands::{BrokerBinding, Machine, mcp::channel::SourceCapture};
 use serde_json::Value;
 use std::{fmt, sync::Arc};
 use uuid::Uuid;
 
 type Enrolled = (ActiveSession, Vec<Value>);
+
+struct Location<'a> {
+    workspace: &'a Workspace,
+    binding: &'a BrokerBinding,
+}
 
 struct EnrollError(String, bool);
 
@@ -50,23 +55,55 @@ impl Sessions<'_> {
         machine: Machine,
         target: &ConversationTarget,
     ) -> Result<Enrolled, EnrollError> {
-        let key = self.key(target.clone());
+        let fallback = self
+            .fallback_binding(target.conversation)
+            .ok_or_else(|| EnrollError::other("workspace_binding"))?;
+        let selected = self
+            .resolve_folder(&machine, &fallback, target.conversation)
+            .await
+            .map_err(EnrollError::other)?;
+        let (workspace, binding) = selected
+            .as_ref()
+            .map_or((self.workspace, &fallback), |(workspace, binding)| {
+                (workspace, binding)
+            });
+        let location = Location { workspace, binding };
+        let (active, mut schemas) = self.enroll_location(machine, target, &location).await?;
+        if selected.is_some() && workspace.git_capture_allowed() {
+            self.dynamic_capture.set(true);
+        }
+        self.add_folder_tool(&mut schemas);
+        Ok((active, schemas))
+    }
+
+    async fn enroll_location(
+        &self,
+        machine: Machine,
+        target: &ConversationTarget,
+        location: &Location<'_>,
+    ) -> Result<Enrolled, EnrollError> {
+        let key = self.key(location.workspace, target.clone());
         if self.channel.read_only {
-            return self.enroll_agent(machine, key, None).await;
+            return self.enroll_agent(machine, key, location, None).await;
         }
         let sessions = &self.store.sessions;
         if target.subagent.is_none() {
             let _lease = sessions.acquire_parent_lease(&key).await;
-            return self.enroll_agent(machine, key, None).await;
+            return self.enroll_agent(machine, key, location, None).await;
         }
-        let root_key = self.key(ConversationTarget::root(target.conversation));
+        let root_key = self.key(
+            location.workspace,
+            ConversationTarget::root(target.conversation),
+        );
         let mut first_machine = Some(machine);
         sessions
             .enroll_child(
                 &root_key,
                 async || {
                     let machine = self.store.machine().await.map_err(EnrollError::other)?;
-                    let (root, _) = self.enroll_agent(machine, root_key.clone(), None).await?;
+                    let (root, _) = self
+                        .enroll_agent(machine, root_key.clone(), location, None)
+                        .await?;
                     drop(root);
                     sessions
                         .parent_session(&root_key)
@@ -77,43 +114,38 @@ impl Sessions<'_> {
                         Some(machine) => machine,
                         None => self.store.machine().await.map_err(EnrollError::other)?,
                     };
-                    self.enroll_agent(machine, key.clone(), Some(parent)).await
+                    self.enroll_agent(machine, key.clone(), location, Some(parent))
+                        .await
                 },
                 EnrollError::may_be_stale_parent,
             )
             .await
     }
 
-    fn key(&self, target: ConversationTarget) -> SessionKey {
+    fn key(&self, workspace: &Workspace, target: ConversationTarget) -> SessionKey {
         let scope = self.channel.provider.container_scope();
         let scope = if self.channel.read_only {
             format!("{scope}:ro")
         } else {
             scope.to_owned()
         };
-        (self.workspace.path.clone(), scope, target)
+        (workspace.path.clone(), scope, target)
     }
 
     async fn enroll_agent(
         &self,
         machine: Machine,
         key: SessionKey,
+        location: &Location<'_>,
         parent: Option<Uuid>,
     ) -> Result<Enrolled, EnrollError> {
         let conversation = key.2.conversation;
-        let parent = parent.map(|id| id.to_string());
-        let binding = self
-            .store
-            .binding(
-                &key.0,
-                self.channel.provider.container_scope(),
-                conversation,
-                key.2.subagent.as_deref(),
-                parent.as_deref(),
-            )
-            .ok_or_else(|| EnrollError::other("workspace_binding"))?;
+        let mut binding = location.binding.clone();
+        binding.subagent = key.2.subagent.clone();
+        binding.parent_session = parent.map(|id| id.to_string());
+        binding.validate().map_err(EnrollError::other)?;
         let verify = async |reenroll| self.current(conversation, reenroll);
-        let make_source = || stager(self.channel, self.workspace, self.store, conversation);
+        let make_source = || stager(self.channel, location.workspace, self.store, conversation);
         let target = ReuseTarget {
             sessions: Arc::clone(&self.store.sessions),
             catalogs: &self.store.catalogs,

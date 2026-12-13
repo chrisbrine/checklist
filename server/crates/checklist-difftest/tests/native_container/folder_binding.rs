@@ -1,0 +1,234 @@
+use super::*;
+
+const PATH: &str = "/workspaces/folder-fixture";
+const REVOKE: &str = "POST /v1/auth/container-workspaces/{id}/revoke";
+
+fn request(fallback: &BrokerBinding, container: char, path: &str, bind: Value) -> Value {
+    json!({"fallback":fallback,"folder":{
+        "path":path,"identity":[7,913],"container":container.to_string().repeat(64)
+    },"bind":bind})
+}
+
+fn bind(project: &str, session: &Credentials) -> Value {
+    json!({"project_id":project,"session_id":session.issuer_id,
+        "generation":session.issuer_generation.parse::<i64>().unwrap(),"configured":[]})
+}
+
+fn fresh(fallback: &BrokerBinding) -> BrokerBinding {
+    let mut binding = fallback.clone();
+    binding.conversation = Uuid::new_v4().to_string();
+    binding
+}
+
+async fn create(case: &Case, name: &str) -> String {
+    case.http
+        .call(
+            &case.fixture,
+            &case.root,
+            "project_create",
+            json!({"name":name}),
+        )
+        .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn set_folder(case: &Case, path: &str, project: &str) -> (StatusCode, Value) {
+    let body = request(&case.binding, 'a', path, bind(project, &case.root));
+    case.http.folder(&case.machine, &body).await
+}
+
+async fn resolve(
+    case: &Case,
+    machine: &Credentials,
+    fallback: &BrokerBinding,
+    container: char,
+) -> Option<BrokerBinding> {
+    let body = request(fallback, container, PATH, Value::Null);
+    let (status, reply) = case.http.folder(machine, &body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    if reply["data"].is_null() {
+        return None;
+    }
+    Some(serde_json::from_value(reply["data"]["binding"].clone()).unwrap())
+}
+
+async fn assert_primary(case: &Case, agent: &Credentials, project: &str) {
+    let (status, result) = case.http.get(agent, "/v1/queries/project_resolve").await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["data"]["state"], "registered", "{result}");
+    assert_project_ids(&result, &[project]);
+}
+
+#[tokio::test]
+async fn folder_bind_promotes_creator_grant_and_new_conversation_captures_its_project() {
+    let case = Case::new("codex", true, false).await;
+    let project = create(&case, "Folder workspace").await;
+    let (status, first) = set_folder(&case, PATH, &project).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(set_folder(&case, PATH, &project).await, (status, first));
+    assert!(
+        resolve(&case, &case.machine, &case.binding, 'a')
+            .await
+            .is_none()
+    );
+
+    let selected = resolve(&case, &case.machine, &fresh(&case.binding), 'a')
+        .await
+        .unwrap();
+    assert_eq!(
+        selected.workspace_id,
+        format!("agent-project:{project}:{}", case.machine.issuer_id)
+    );
+    assert_ne!(selected.root_fingerprint, case.binding.root_fingerprint);
+    let worker = enroll(&case.fixture, &case.machine, &case.key, &selected).await;
+    assert_primary(&case, &worker, &project).await;
+    let task = "folder-capture-work";
+    let claim = work::claim(&case, &project, &worker, task).await;
+    let path = format!("/v1/projects/{project}/tickets/{task}?source_attempt=true");
+    let (status, result) = case.http.get(&worker, &path).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(
+        result["data"]["source_attempt"],
+        json!({
+            "id":claim["id"],"project_id":project,
+            "workspace_id":selected.workspace_id,"workspace_project_id":project
+        })
+    );
+}
+
+async fn sibling(case: &Case) -> (Key, Credentials, BrokerBinding) {
+    let mut fallback = fresh(&case.binding);
+    fallback.provider = "claude".into();
+    fallback.binding_scope = "claude_container".into();
+    fallback.workspace_id = "sibling-folder-fallback".into();
+    let approval = fixtures::approve_bound_workspace(&fallback, Permission::Write);
+    let key = Key::new();
+    let machine = case
+        .fixture
+        .enroll_approved_machine("sibling-folder-machine", &key, approval)
+        .await;
+    (key, machine, fallback)
+}
+
+#[tokio::test]
+async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_both() {
+    let case = Case::new("codex", false, true).await;
+    let project = case.http.create_project(&case.fixture).await;
+    let (status, result) = set_folder(&case, PATH, &project).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let original = resolve(&case, &case.machine, &fresh(&case.binding), 'a')
+        .await
+        .unwrap();
+    let (key, machine, fallback) = sibling(&case).await;
+    assert!(resolve(&case, &machine, &fallback, 'b').await.is_none());
+    let second = resolve(&case, &machine, &fallback, 'a').await.unwrap();
+    assert_eq!(second.root_ref, original.root_ref);
+    assert_eq!(second.root_fingerprint, original.root_fingerprint);
+    assert_ne!(second.workspace_id, original.workspace_id);
+    assert_primary(
+        &case,
+        &enroll(&case.fixture, &machine, &key, &second).await,
+        &project,
+    )
+    .await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
+        .fetch_one(&case.fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+
+    let args = json!({"project_id":project,"root_ref":original.root_ref});
+    let path = format!("/v1/auth/container-workspaces/{}/revoke", original.root_ref);
+    let (status, result) = case
+        .http
+        .signed(
+            &case.fixture,
+            &path,
+            REVOKE,
+            &args,
+            &json!({"project_id":project}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["data"]["revoked_grants"], 2);
+    assert!(
+        resolve(&case, &machine, &fresh(&fallback), 'a')
+            .await
+            .is_none()
+    );
+    assert!(
+        resolve(&case, &case.machine, &fresh(&case.binding), 'a')
+            .await
+            .is_none()
+    );
+    assert_primary(
+        &case,
+        &enroll(&case.fixture, &machine, &key, &fresh(&fallback)).await,
+        PROJECT,
+    )
+    .await;
+    assert_eq!(
+        set_folder(&case, PATH, &project).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn folder_binding_rejects_invalid_locations_conflicting_projects_and_agent_bearers() {
+    let case = Case::new("gemini", false, false).await;
+    let project = create(&case, "Folder one").await;
+    let other = create(&case, "Folder two").await;
+    for path in [
+        "/tmp/sibling",
+        "/workspaces",
+        "/workspaces/../escape",
+        "/workspaces/one/subdir",
+    ] {
+        assert_eq!(
+            set_folder(&case, path, &project).await.0,
+            StatusCode::BAD_REQUEST,
+            "{path}"
+        );
+    }
+    let body = request(&case.binding, 'a', PATH, bind(&project, &case.root));
+    assert_eq!(
+        case.http.folder(&case.root, &body).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(set_folder(&case, PATH, &project).await.0, StatusCode::OK);
+    assert_eq!(
+        set_folder(&case, PATH, &other).await.0,
+        StatusCode::CONFLICT
+    );
+    let alias = "/workspaces/alias";
+    assert_eq!(
+        set_folder(&case, alias, &other).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn folder_binding_checks_configured_grants_for_the_same_physical_directory() {
+    use checklist_domain::identity::ContainerFolder;
+
+    let case = Case::new("codex", true, false).await;
+    let project = create(&case, "Folder with existing approval").await;
+    let mut body = request(&case.binding, 'a', PATH, bind(&project, &case.root));
+    let approved_path = "/workspaces/existing-alias";
+    let folder: ContainerFolder = serde_json::from_value(body["folder"].clone()).unwrap();
+    let fingerprint = folder
+        .configured_fingerprint("second-root", approved_path)
+        .unwrap();
+    sqlx::query(
+        "UPDATE checklist.workspace_grants SET root_fingerprint=$1 WHERE id='second-workspace'",
+    )
+    .bind(fingerprint.as_bytes())
+    .execute(&case.fixture.pool)
+    .await
+    .unwrap();
+    body["bind"]["configured"] = json!([["second-workspace", approved_path]]);
+    let (status, reply) = case.http.folder(&case.machine, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+}

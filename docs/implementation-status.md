@@ -28,6 +28,13 @@ Checklist web scope (CL-591): a live browser reader holds every browser capabili
 
 Agent project creation (CL-585, source): an enrolled worker calls `project_create` through the MCP with no owner proof and no `project_id`. The server admits it under the caller's own project grant, gives the owner a grant and gives the creator's container machine a project-only workspace grant (all-project machines keep wildcard grants); a repeated create always makes a new project and never re-grants an existing one; the result reports `caller_access` (a live write grant). Agent creation stops at 1,024 projects. It adds no workspace binding, so a container folder that the owner has not approved keeps the CL-572 fallback binding. The published `project_resolve` schema no longer lists `workspace_path`, which the server refuses. Agents already edit, customize and archive projects; no project delete exists. Live on Nalgrove since 13 December 2026.
 
+Container folder binding (CL-586, source): enrolled workers can bind their
+top-level `/workspaces/<slug>` folder to a project they can access with
+`project_workspace_bind`. New conversations from other issuers in the same
+container resolve the existing project and use the usual file checks. The
+owner can revoke the folder through the signed API. [Authentication and
+revocation](server/auth.md#container-folder-binding-cl-586)
+
 ## Communication boundaries
 
 Codex uses authenticated MCP pickup/inbox/ack/reply. No standalone native idle push or exact native Codex child push is qualified. An actual MCP consumer/reply exercise can prove consumption without proving native wakeup.

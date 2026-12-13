@@ -11,6 +11,7 @@ use crate::{
     conversation::codex_workspace::{Directory, SharedHost},
     procfs::Process,
 };
+use checklist_client::commands::ContainerFolder;
 use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd},
     path::{Path, PathBuf},
@@ -81,6 +82,30 @@ impl Workspace {
         self.capture_root()
             .is_some_and(|(path, _)| path == self.path || path.starts_with("/workspaces/"))
     }
+
+    pub(super) fn folder(
+        &self,
+        process: &Process,
+        container: &str,
+    ) -> Result<ContainerFolder, Refusal> {
+        let cwd = Cwd::read(process)?;
+        if cwd.dir.path != self.cwd.path || cwd.dir.identity != self.cwd.identity {
+            return Err(Refusal::NoWorkspace);
+        }
+        cwd.folder(container)
+    }
+
+    pub(super) fn bound_folder(&self, folder: ContainerFolder) -> Self {
+        Self {
+            observed_path: folder.path.clone(),
+            path: folder.path,
+            identity: folder.identity,
+            observed_identity: folder.identity,
+            repo_bound: true,
+            shared: self.shared.clone(),
+            cwd: self.cwd.clone(),
+        }
+    }
 }
 
 pub(super) fn select(
@@ -143,6 +168,20 @@ impl Cwd {
                 path: process.cwd()?,
                 identity: process.cwd_identity()?,
             },
+        })
+    }
+
+    fn folder(&self, container: &str) -> Result<ContainerFolder, Refusal> {
+        let path = &self.dir.path;
+        if !ContainerFolder::valid_path(path)
+            || dir_identity(&self.root, path) != Some(self.dir.identity)
+        {
+            return Err(Refusal::NoWorkspace);
+        }
+        Ok(ContainerFolder {
+            container: container.into(),
+            path: path.clone(),
+            identity: self.dir.identity,
         })
     }
 
@@ -236,7 +275,7 @@ fn child_path<'a>(root: &str, path: &'a str) -> Option<&'a str> {
         .filter(|rest| !rest.is_empty())
 }
 
-fn dir_identity(root: &Path, path: &str) -> Option<Identity> {
+pub(super) fn dir_identity(root: &Path, path: &str) -> Option<Identity> {
     peer::identity(contained::open_dir(root, path).ok()?.as_raw_fd()).ok()
 }
 

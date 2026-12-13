@@ -8,19 +8,21 @@ use checklist_domain::identity::{
     Audience, BrokerBinding, ConversationProofTarget, Digest, EnrollmentPurpose, EnrollmentTarget,
     MachineApproval, MachineHost, capabilities_valid, capability_is_full,
 };
-use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_identity::{PairFinish, PairStart, ReauthenticateFinish, RefreshFinish};
 use checklist_store_runtime::identity::{
     AgentEnroll, IdentityService, Mutation, OwnerHeaders, SetupChallenge, SetupFinish,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
 mod grants;
 mod host;
+mod wire;
+mod workspace;
+use wire::{data, empty, mutation, receipt_json, typed};
 
 pub(super) async fn dispatch(
     state: &Routes,
@@ -42,20 +44,7 @@ pub(super) async fn dispatch(
                 .finish_pair(audience, typed::<PairFinish>(body)?)
                 .await?,
         ),
-        Route::OwnerChallenge => {
-            let request: OwnerChallenge = typed(body)?;
-            data(
-                service
-                    .owner_challenge(
-                        bearer(headers)?,
-                        &request.method,
-                        request.project_id.as_deref(),
-                        request.command_id,
-                        request.payload_sha256,
-                    )
-                    .await?,
-            )
-        }
+        Route::OwnerChallenge => owner_challenge(service, headers, body).await,
         Route::OwnerReauthChallenge => {
             let request: ReauthenticateStart = typed(body)?;
             data(service.reauth_challenge(&request.issuer_id).await?)
@@ -79,7 +68,9 @@ pub(super) async fn dispatch(
         Route::AssociateHost | Route::RenameHost => {
             host::update(service, route, issuer, headers, body).await
         }
-        Route::ReplaceMachineGrants => grants::replace(state, issuer, headers, body).await,
+        Route::ReplaceMachineGrants | Route::ContainerWorkspace | Route::RevokeContainerWorkspace => {
+            workspace::dispatch(state, route, issuer, headers, body).await
+        }
     }
 }
 
@@ -280,6 +271,25 @@ struct OwnerChallenge {
     payload_sha256: Digest,
 }
 
+async fn owner_challenge(
+    service: &IdentityService,
+    headers: &HeaderMap,
+    body: Value,
+) -> Result<Value, AuthError> {
+    let request: OwnerChallenge = typed(body)?;
+    data(
+        service
+            .owner_challenge(
+                bearer(headers)?,
+                &request.method,
+                request.project_id.as_deref(),
+                request.command_id,
+                request.payload_sha256,
+            )
+            .await?,
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReauthenticateStart {
@@ -292,42 +302,4 @@ struct Enrollment {
     purpose: EnrollmentPurpose,
     target: EnrollmentTarget,
     machine: Option<MachineApproval>,
-}
-
-fn mutation<'a>(
-    headers: &'a HeaderMap,
-    signature: Option<&'a OwnerHeaders>,
-) -> Result<Mutation<'a>, Error> {
-    Ok(Mutation {
-        command_id: field(headers, "checklist-command-id")?.ok_or(Error::AdmissionRequired)?,
-        admission: field(headers, "checklist-command-admission")?,
-        signature,
-    })
-}
-
-fn typed<T: DeserializeOwned>(body: Value) -> Result<T, Error> {
-    serde_json::from_value(body).map_err(|_| Error::InvalidInput)
-}
-
-fn empty(body: &Value) -> Result<(), Error> {
-    if body.is_null() || body.as_object().is_some_and(|fields| fields.is_empty()) {
-        Ok(())
-    } else {
-        Err(Error::InvalidInput)
-    }
-}
-
-fn data(value: impl Serialize) -> Result<Value, AuthError> {
-    let value = serde_json::to_value(value).map_err(|_| Error::Conflict)?;
-    Ok(json!({"data":value}))
-}
-
-fn receipt_json(receipt: Receipt, capability: Option<Value>) -> Result<Value, AuthError> {
-    let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(value))) = receipt.outcome
-    else {
-        return Err(Error::receipt_unavailable(&receipt.command_id, Error::Conflict).into());
-    };
-    Ok(
-        json!({"data":capability.unwrap_or(value),"command_id":receipt.command_id,"command_outcome":"succeeded"}),
-    )
 }

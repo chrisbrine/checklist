@@ -6,6 +6,7 @@ mod enrollment;
 mod grants;
 mod host;
 mod policy;
+mod workspace;
 pub use access::check_agent_project;
 #[cfg(test)]
 use access::designated_action_capability;

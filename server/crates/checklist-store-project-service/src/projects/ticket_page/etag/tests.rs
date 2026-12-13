@@ -16,6 +16,7 @@ fn cache(
     let state = ReadState {
         owner: true,
         grants: &[],
+        workspace_project: None,
         binding: json!([generation]),
         key: &[],
     };

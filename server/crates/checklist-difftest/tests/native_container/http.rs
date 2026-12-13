@@ -81,7 +81,7 @@ impl Http {
         assert_eq!(reply["data"]["all_projects"].as_bool(), scope);
     }
 
-    async fn signed(
+    pub(super) async fn signed(
         &self,
         fixture: &Fixture,
         path: &str,
@@ -89,7 +89,8 @@ impl Http {
         logical: &Value,
         wire: &Value,
     ) -> (StatusCode, Value) {
-        let signed = sign_command(fixture, method, None, logical).await;
+        let project = logical["project_id"].as_str();
+        let signed = sign_command(fixture, method, project, logical).await;
         let admission = signed.mutation();
         let response = self
             .client
@@ -199,6 +200,19 @@ impl Http {
             .client
             .get(format!("{}{path}", self.base))
             .bearer_auth(&agent.access_token)
+            .send()
+            .await
+            .unwrap();
+        read(response).await
+    }
+
+    pub(super) async fn folder(&self, machine: &Credentials, body: &Value) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .post(format!("{}/v1/auth/container-workspaces", self.base))
+            .bearer_auth(&machine.access_token)
+            .header("content-type", "application/json")
+            .body(body.to_string())
             .send()
             .await
             .unwrap();

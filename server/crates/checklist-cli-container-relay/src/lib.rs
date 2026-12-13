@@ -25,6 +25,7 @@ mod registry;
 mod session_cache;
 mod session_reuse;
 mod t3;
+pub mod workspace_bind;
 
 pub use catalog::{Catalogs, write_private};
 pub use consumer::{MachineSource, spawn};
