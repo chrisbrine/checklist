@@ -21,6 +21,7 @@ async fn mcp_inbox_pages_attempt_subjects_and_rejects_cursor_scope_changes() {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let holder = &c.agents[HOLDER].access_token;
     assert_inbox_pages(&url, holder, &c.agents[OTHER].access_token, &messages).await;
+    assert_schema_valid_limits(&url, holder).await;
     server.abort();
 }
 
@@ -63,6 +64,21 @@ async fn assert_inbox_pages(url: &str, holder: &str, other: &str, messages: &[Va
     let complete = inbox_call(url, holder, &json!({"project_id":PROJECT})).await;
     assert_eq!(complete["deliveries"].as_array().unwrap().len(), 3);
     assert!(complete.get("next_cursor").is_none());
+}
+
+/// JSON Schema integers include integer-valued numbers. Each one alone pages
+/// like the equal integer; values the schema refuses name their field.
+async fn assert_schema_valid_limits(url: &str, holder: &str) {
+    for (limit, more) in [(json!(1.0), true), (json!(-0.0), false), (json!(2.0), true)] {
+        let page = inbox_call(url, holder, &json!({"project_id":PROJECT,"limit":limit})).await;
+        assert_eq!(page["has_more"], more, "{limit}: {page}");
+        assert_eq!(page["next_cursor"].is_string(), more, "{limit}: {page}");
+    }
+    for limit in [json!(1.5), json!(-1)] {
+        let refused = inbox_call(url, holder, &json!({"project_id":PROJECT,"limit":limit})).await;
+        assert_eq!(refused["error"]["code"], "INVALID_INPUT", "{refused}");
+        assert_eq!(refused["error"]["details"]["field"], "limit", "{refused}");
+    }
 }
 
 fn assert_page(page: &Value, note: &Value, more: bool) {
@@ -118,6 +134,31 @@ async fn triage_checkpoint_pages_recovery_receipts_and_takeover_notifies_prior_s
     );
     let takeover = orchestrate(&c, OTHER, "takeover", 3).await;
     assert_takeover(&c, &takeover).await;
+}
+
+/// After a verified closure the orchestration keeps its earlier generation
+/// until `resume` rebinds it. The same conversation enrolls again, and another
+/// session takes over first: the notice reaches its current generation.
+#[tokio::test]
+async fn takeover_notifies_a_prior_orchestrator_that_enrolled_again_before_resuming() {
+    let mut c = Case::with_capabilities(&["triage_orchestrate"]).await;
+    let binding = &c.bindings[ORCHESTRATOR];
+    c.agents[ORCHESTRATOR] = c.fixture.agent(&c.key, &c.machine, binding).await;
+    let revision: i64 = sqlx::query_scalar(
+        "UPDATE checklist.triage_orchestrations SET authorization_generation=1
+         WHERE project_id=$1 AND id='orchestration' AND authorization_generation>1
+         RETURNING (SELECT revision FROM checklist.triages WHERE project_id=$1 AND id='triage')",
+    )
+    .bind(PROJECT)
+    .fetch_one(&c.fixture.pool)
+    .await
+    .unwrap();
+    let takeover = orchestrate(&c, OTHER, "takeover", revision).await;
+    assert_takeover(&c, &takeover).await;
+    assert_eq!(
+        takeover["takeover_notice"]["deliveries"][0]["recipient_authorization_generation"],
+        c.agents[ORCHESTRATOR].issuer_generation
+    );
 }
 
 async fn orchestrate(c: &Case, agent: usize, action: &str, revision: i64) -> Value {

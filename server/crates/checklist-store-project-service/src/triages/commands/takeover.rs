@@ -33,8 +33,8 @@ async fn notify(
     let prior = next["takeover_from_orchestration_id"]
         .as_str()
         .ok_or(Error::Conflict)?;
-    let (session, generation): (String, i64) = sqlx::query_as(
-        "SELECT session_id::text, authorization_generation::bigint
+    let session: String = sqlx::query_scalar(
+        "SELECT session_id::text
            FROM checklist.triage_orchestrations
            WHERE project_id=$1 AND triage_id=$2 AND id=$3 AND state='taken_over'",
     )
@@ -57,7 +57,7 @@ async fn notify(
         TriageTakeover {
             project: work.project,
             triage,
-            recipient: (&session, generation),
+            recipient: &session,
             body: &body,
             details: json!({
                 "from_orchestration_id":prior,"to_orchestration_id":next["id"],
