@@ -3,11 +3,17 @@ use super::{
     bytes::Output,
     refusal::{Refusal, first_difference},
 };
-use crate::{command::canonical_id, http::send, object::signed_url};
+use crate::{
+    command::{Admission, canonical_id},
+    http::send,
+    object::signed_url,
+    transfer_commit::{AttachmentRetry, unavailable_lease},
+};
 use checklist_domain::identity::Digest;
 use reqwest::{Response, StatusCode, header};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) const RANGE_BYTES: u64 = 8 * 1024 * 1024;
@@ -271,22 +277,26 @@ fn grant_header(fields: &Map<String, Value>) -> Result<header::HeaderValue> {
 }
 
 impl Download {
+    /// Acquire a later range lease. A stored lease whose transfer could not be
+    /// signed is replayed under the same admitted command ID, as for the first.
     pub(super) async fn acquire(
         &self,
         broker: &mut impl Broker,
-        offset: u64,
-        length: u64,
+        (offset, length): (u64, u64),
         exact: &Lease,
+        deadline: Instant,
     ) -> Result<Value> {
         let args = json!({
             "project_id":self.project, "attachment_id":self.attachment,
             "representation":exact.representation, "offset":offset, "length":length,
             "object_version":exact.object_version
         });
-        let mut reply = broker
-            .command("attachment_read", args)
-            .await
-            .map_err(|_| LEASE_REFUSED)?;
+        let admission = broker.admit().await.map_err(|_| LEASE_REFUSED)?;
+        let mut reply = send_lease(broker, &args, &admission).await?;
+        let mut retry = AttachmentRetry::read(deadline);
+        while unavailable_lease(&reply, admission.command_id) && retry.ready().await {
+            reply = send_lease(broker, &args, &admission).await?;
+        }
         // A refusal can carry a succeeded command outcome (an unavailable receipt
         // projection). It is a refused lease, never lease data.
         if reply["command_outcome"] != "succeeded" || reply.get("error").is_some() {
@@ -298,6 +308,13 @@ impl Download {
         }
         Ok(std::mem::take(&mut reply["data"]))
     }
+}
+
+async fn send_lease(broker: &mut impl Broker, args: &Value, admission: &Admission) -> Result<Value> {
+    broker
+        .admitted_command("attachment_read", args, admission)
+        .await
+        .map_err(|_| LEASE_REFUSED.into())
 }
 
 #[cfg(test)]

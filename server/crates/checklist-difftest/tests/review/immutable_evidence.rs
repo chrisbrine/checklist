@@ -1,6 +1,9 @@
 use super::*;
 use checklist_store_authority::prepare;
 
+#[path = "finding_refs.rs"]
+pub(crate) mod finding_refs;
+
 pub(crate) async fn exact_direction_cursor() {
     let case = Case::new().await;
     let task = case.task("Direction cursor").await;

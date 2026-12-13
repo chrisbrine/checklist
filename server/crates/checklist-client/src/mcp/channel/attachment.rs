@@ -1,14 +1,19 @@
 use super::{
     LiveBinding,
-    source_upload::{fixture_transfer_url, object_command},
+    source_upload::{admitted_object_command, fixture_transfer_url, object_command},
 };
 use crate::commands::{BrokerBinding, Error, Session};
-use checklist_client_transport::attachment::{self, Broker, Download, HoldRelease};
+use checklist_client_transport::{
+    attachment::{self, Broker, Download, HoldRelease},
+    command::Admission,
+};
 use reqwest::{Client, Url};
 use serde_json::Value;
 use std::io;
 use tokio::{net::UnixStream, time::Instant};
 
+#[cfg(test)]
+mod range_retry_tests;
 #[cfg(test)]
 mod receipt_tests;
 #[cfg(test)]
@@ -51,6 +56,19 @@ impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Broker for BoundObjects<'
 
     async fn command(&mut self, name: &'static str, args: Value) -> Result<Value, Error> {
         object_command(self.0, &["v1", "commands", name], args, self.1).await
+    }
+
+    async fn admit(&mut self) -> Result<Admission, Error> {
+        self.1.send(self.0.admit()).await
+    }
+
+    async fn admitted_command(
+        &mut self,
+        name: &'static str,
+        args: &Value,
+        admission: &Admission,
+    ) -> Result<Value, Error> {
+        admitted_object_command(self.0, &["v1", "commands", name], args, admission, self.1).await
     }
 
     fn file(&self, length: u64, deadline: Instant) -> io::Result<(UnixStream, String)> {

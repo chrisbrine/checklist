@@ -58,6 +58,13 @@ pub fn unavailable_projection(data: &Value, command: Uuid) -> bool {
         && data["error"]["code"] == "RECEIPT_UNAVAILABLE"
 }
 
+/// The broker's object route reports the same unsigned stored lease as a bare
+/// unavailable receipt for the command; MCP reports it as a succeeded projection.
+pub fn unavailable_lease(reply: &Value, command: Uuid) -> bool {
+    unavailable_projection(reply, command)
+        || crate::object::unavailable_receipt_id(reply) == Some(command)
+}
+
 /// Replays a staged publication while its transfer is in flight, with backoff
 /// to the deadline, or an unavailable read projection at most twice.
 pub struct AttachmentRetry {
@@ -68,10 +75,22 @@ pub struct AttachmentRetry {
 
 impl AttachmentRetry {
     pub fn new(params: &Value, deadline: Instant) -> Self {
+        if params["name"] == "attachment_read" {
+            return Self::read(deadline);
+        }
         let commit = CommitRetry::new(deadline);
         Self {
             cutoff: commit.cutoff,
-            commit: (params["name"] != "attachment_read").then_some(commit),
+            commit: Some(commit),
+            reads: 0,
+        }
+    }
+
+    /// The bounded read replay alone; brokers also use it for later range leases.
+    pub fn read(deadline: Instant) -> Self {
+        Self {
+            cutoff: CommitRetry::new(deadline).cutoff,
+            commit: None,
             reads: 0,
         }
     }

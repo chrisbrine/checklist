@@ -195,7 +195,7 @@ async fn assert_frozen_original(case: &Case, submitted: &Value, artifact: &str, 
     assert_eq!(original["sha256"], json!(sha));
 }
 
-async fn install_gate_artifact(case: &Case, task: &Value, artifact: &str, sha: &Digest) {
+pub(super) async fn install_gate_artifact(case: &Case, task: &Value, artifact: &str, sha: &Digest) {
     let object = Uuid::new_v4();
     sqlx::query("INSERT INTO checklist.attachments(project_id,id,revision,task_id,artifact_id,name,mode,availability,sha256,size)
         VALUES ($1,$2,1,$3,$2,'candidate.txt','managed','available',$4,29)")
