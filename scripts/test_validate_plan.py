@@ -58,7 +58,7 @@ class SkillReferenceConsistencyTests(unittest.TestCase):
                                                  '| `policy_preview` | always | note |\n')
         rules = {rel: '\n'.join(found) for rel, found in plan.SKILL_RULE_TEXT.items()}
         for rel, body in rules.items():
-            if rel.endswith('driven-sessions.md'):
+            if rel.endswith('driven-helpers.md'):
                 body = body.replace('## Reads that run as operations',
                                     '## Reads that run as operations\n\n' + rows + '\n## Next\n') + '\n'
             (root / rel).write_text(body)
@@ -106,6 +106,19 @@ class SkillReferenceConsistencyTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn('review.md: missing process rule', errors[0] + errors[1])
         self.assertIn('references/new.md', errors[0] + errors[1])
+
+    def test_reference_index_links_its_parts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.write_tree(root)
+            references = root / 'skills/checklist/references'
+            skill = root / 'skills/checklist/SKILL.md'
+            skill.write_text(skill.read_text() + ' references/driven-sessions.md')
+            (references / 'driven-sessions.md').write_text('[Part](driven-part.md#anchor)\n')
+            (references / 'driven-part.md').write_text('# Part')
+            (references / 'orphan.md').write_text('# Orphan')
+            errors = plan.skill_reference_errors(root)
+        self.assertEqual(errors, ['skills/checklist/SKILL.md: does not link references/orphan.md'])
 
 
 if __name__ == '__main__':
