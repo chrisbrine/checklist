@@ -4,24 +4,24 @@ use super::*;
 pub struct TriageTakeover<'a> {
     pub project: &'a str,
     pub triage: &'a str,
-    pub recipient: (&'a str, i64),
+    pub recipient: &'a str,
     pub body: &'a str,
     pub details: Value,
 }
 
-/// Record the notice under the caller's project work fence. An undeliverable
-/// notice is retained in Triage history without routing it to a new holder.
+/// Record the notice under the caller's project work fence. It goes to the
+/// prior orchestrator's current inbox generation, which can be newer than
+/// the one that orchestrated when that conversation enrolled again. An
+/// undeliverable notice is retained in Triage history without routing it to
+/// a new holder.
 pub async fn triage_takeover_notice(
     db: &mut PgConnection,
     author: &checklist_store_projects::Actor,
     input: TriageTakeover<'_>,
 ) -> Result<TransactionWork<Value>, Fault> {
-    let (recipient, generation) = input.recipient;
+    let recipient = input.recipient;
     let mut route = routing::Route::default();
-    if let Some(live) = routing::recipient(db, input.project, recipient)
-        .await?
-        .filter(|live| live.generation == generation)
-    {
+    if let Some(live) = routing::recipient(db, input.project, recipient).await? {
         route.add(live.target("prior_orchestrator", None));
     }
     let actor = Actor {

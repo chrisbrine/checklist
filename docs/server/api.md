@@ -607,6 +607,8 @@ transport cannot carry the complete reply. In MCP, supplying `limit`, `cursor` o
 pagination. The page uses delivery insertion order across the authorized selection.
 `attempt_id` matches the delivery's recipient attempt. The default page size is 50
 (including `limit: 0`), capped at 200 and subject to the response byte budget.
+An integer-valued `limit` such as `1.0` or `-0` counts as that integer; any other
+value returns `INVALID_INPUT` with `details.field` `limit`.
 Return `has_more,next_cursor` in addition to the compatibility fields. Reuse the
 same project and attempt selectors with the cursor. The cursor is bound to the
 recipient and current grant generations and expires after 24 hours.

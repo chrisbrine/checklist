@@ -8,15 +8,38 @@ pub struct InboxQuery<'a> {
 }
 
 impl<'a> InboxQuery<'a> {
-    pub fn from_args(args: &'a Value) -> Option<Self> {
+    /// Any page selector, including a `limit` alone, selects a paged read.
+    pub fn from_args(args: &'a Value) -> Result<Option<Self>, ReadError> {
         let attempt = args["attempt_id"].as_str();
         let cursor = args["cursor"].as_str();
-        let limit = args["limit"].as_u64();
-        (attempt.is_some() || cursor.is_some() || limit.is_some()).then_some(Self {
-            attempt,
-            cursor,
-            limit,
-        })
+        let limit = page_limit(&args["limit"])?;
+        Ok(
+            (attempt.is_some() || cursor.is_some() || limit.is_some()).then_some(Self {
+                attempt,
+                cursor,
+                limit,
+            }),
+        )
+    }
+}
+
+/// The schema declares `limit` a JSON integer of at least 0, which admits
+/// integer-valued numbers such as `1.0` and `-0`. Those page like the
+/// equivalent integer; any other value is refused with its field.
+fn page_limit(value: &Value) -> Result<Option<u64>, ReadError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    if let Some(limit) = value.as_u64() {
+        return Ok(Some(limit));
+    }
+    match value.as_f64() {
+        // A float cast saturates, and the page size is capped later.
+        Some(limit) if limit.fract() == 0.0 && limit >= 0.0 => Ok(Some(limit as u64)),
+        _ => Err(ReadError::Rule(
+            "INVALID_INPUT",
+            json!({"field":"limit","expected":"integer of at least 0"}),
+        )),
     }
 }
 
@@ -98,5 +121,30 @@ impl<'a> Page<'a> {
 
     pub(super) fn next(&self) -> Result<String, Error> {
         checklist_store_cursors::seal_page(self.after, &self.binding, self.now, self.key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limit(value: Value) -> Result<Option<u64>, ReadError> {
+        InboxQuery::from_args(&json!({"limit":value})).map(|query| query.and_then(|q| q.limit))
+    }
+
+    #[test]
+    fn every_schema_valid_limit_selects_a_page() {
+        assert_eq!(limit(json!(1)).unwrap(), Some(1));
+        assert_eq!(limit(json!(1.0)).unwrap(), Some(1));
+        assert_eq!(limit(serde_json::from_str("-0").unwrap()).unwrap(), Some(0));
+        assert_eq!(limit(json!(-0.0)).unwrap(), Some(0));
+        assert_eq!(limit(json!(1e30)).unwrap(), Some(u64::MAX));
+        assert!(InboxQuery::from_args(&json!({})).unwrap().is_none());
+        for refused in [json!(1.5), json!(-1), json!("1"), json!(true)] {
+            assert!(matches!(
+                limit(refused),
+                Err(ReadError::Rule("INVALID_INPUT", details)) if details["field"] == "limit"
+            ));
+        }
     }
 }

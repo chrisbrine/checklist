@@ -11,7 +11,7 @@ impl Registry {
         let config = &self.0.config;
         let project = args["project_id"].as_str();
         if method == "session_inbox" {
-            let page = checklist_store_runtime::communication::InboxQuery::from_args(args);
+            let page = checklist_store_runtime::communication::InboxQuery::from_args(args)?;
             let CommunicationProjection::Raw(payload) = config
                 .identity
                 .communication_read_bounded(
