@@ -7,9 +7,10 @@ use checklist_store_identity_service::activity::{ActivitySubject, Coverage};
 use serde_json::Value;
 use sqlx::PgConnection;
 
-/// The reader's live grants, newest projects first up to the web's live-project
-/// bound, returned in project order. Beyond the bound a project is hidden from
-/// Checklist web rather than refusing the whole reader (CL-591; CL-592 raises it).
+/// The reader's live grants up to the web's live-project bound, returned in
+/// project order: projects it can stream first, then the newest, so the bound
+/// never strips its last `events_read` project and breaks its stream. Beyond
+/// the bound a project is hidden rather than refusing the reader (CL-591; CL-592).
 pub(super) async fn browser_grants(
     db: &mut PgConnection,
     issuer: &str,
@@ -19,7 +20,8 @@ pub(super) async fn browser_grants(
            SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,g.capabilities::jsonb
            FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
            WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived
-           ORDER BY p.created_at DESC,p.id LIMIT $2) newest ORDER BY project_id",
+           ORDER BY g.capabilities ? 'events_read' DESC,p.created_at DESC,p.id LIMIT $2) newest
+         ORDER BY project_id",
     )
     .bind(issuer)
     .bind(BROWSER_PROJECT_LIMIT as i64)

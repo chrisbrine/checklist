@@ -27,13 +27,34 @@ async fn seed_project(db: &mut PgConnection, id: &str) {
     }
 }
 
-fn grants(ids: &[String]) -> Vec<BrowserGrantChange> {
+fn grants(ids: &[String], capabilities: &[BrowserCapability]) -> Vec<BrowserGrantChange> {
     ids.iter()
         .map(|id| BrowserGrantChange {
             project_id: id.clone(),
-            capabilities: BrowserCapability::ALL.to_vec(),
+            capabilities: capabilities.to_vec(),
             expected_generation: None,
         })
+        .collect()
+}
+
+async fn seed_projects(f: &Fixture, prefix: &str, count: usize) -> Vec<String> {
+    let ids: Vec<String> = (0..count).map(|n| format!("{prefix}-{n:02}")).collect();
+    for id in &ids {
+        seed_project(&mut f.pool.acquire().await.unwrap(), id).await;
+    }
+    ids
+}
+
+/// The reader's visible grants as (project, capabilities).
+async fn visible(f: &Fixture, reader: &reader::Reader) -> Vec<(String, Vec<BrowserCapability>)> {
+    let (_tx, read) = f
+        .service
+        .browser_snapshot(&reader.credentials.access_token, reader.peer())
+        .await
+        .unwrap();
+    read.grants()
+        .iter()
+        .map(|grant| (grant.project_id.clone(), grant.capabilities.clone()))
         .collect()
 }
 
@@ -44,35 +65,45 @@ async fn reader_with_more_live_grants_than_the_bound_still_reads() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     let reader = reader::enroll(&f).await;
-    let ids: Vec<String> = (0..=BROWSER_PROJECT_LIMIT)
-        .map(|n| format!("bound-project-{n:02}"))
-        .collect();
-    for id in &ids {
-        seed_project(&mut f.pool.acquire().await.unwrap(), id).await;
-    }
+    let ids = seed_projects(&f, "bound-project", BROWSER_PROJECT_LIMIT + 1).await;
     let mut scope = reader.set_scope(1);
-    scope.projects = grants(&ids);
+    scope.projects = grants(&ids, &BrowserCapability::ALL);
     let refused = f.service.set_browser_reader_scope(&f.operator, scope).await;
     assert!(
         matches!(refused, Err(Error::InvalidInput)),
         "33 projects in one request"
     );
     let mut scope = reader.set_scope(1);
-    scope.projects = grants(&ids[1..]);
+    scope.projects = grants(&ids[1..], &BrowserCapability::ALL);
     f.service
         .set_browser_reader_scope(&f.operator, scope)
         .await
         .unwrap();
-    let (_tx, read) = f
-        .service
-        .browser_snapshot(&reader.credentials.access_token, reader.peer())
-        .await
-        .unwrap();
     assert_eq!(
-        read.grants().len(),
+        visible(&f, &reader).await.len(),
         BROWSER_PROJECT_LIMIT,
         "33 live grants, 32 read"
     );
+}
+
+/// Newer projects without `events_read` never push the reader's streamable
+/// project out of the visible 32, so its event stream keeps its scope.
+#[tokio::test]
+async fn streamable_projects_stay_within_the_visible_bound() {
+    let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
+    let reader = reader::enroll(&f).await;
+    let ids = seed_projects(&f, "newer-project", BROWSER_PROJECT_LIMIT).await;
+    let mut scope = reader.set_scope(1);
+    scope.projects = grants(&ids, &[BrowserCapability::ProjectsRead]);
+    f.service
+        .set_browser_reader_scope(&f.operator, scope)
+        .await
+        .unwrap();
+    let grants = visible(&f, &reader).await;
+    assert_eq!(grants.len(), BROWSER_PROJECT_LIMIT);
+    let kept = grants.iter().find(|(id, _)| id == PROJECT);
+    assert!(kept.is_some_and(|(_, caps)| caps.contains(&BrowserCapability::EventsRead)));
 }
 
 /// Pairing takes the project creation lock, so it waits for a creation in
