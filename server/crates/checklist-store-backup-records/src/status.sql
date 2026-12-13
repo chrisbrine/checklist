@@ -9,7 +9,8 @@ WITH verified AS MATERIALIZED (
     FROM checklist.backup_generations WHERE state IN ('incomplete','complete')
     ORDER BY created_at DESC,id DESC LIMIT 1
 ), failed_source AS MATERIALIZED (
-    SELECT o.id,o.project_id,t.id AS task_id,c.sha256,o.object_version,l.created_at
+    SELECT o.id,o.project_id,t.id AS task_id,c.sha256,o.object_version,l.created_at,
+           p.name AS project_name,t.key AS ticket_key,c.locator->>'key' AS relative_path
     FROM latest l
     JOIN checklist.installation i ON l.details->>'failure_incarnation'=i.incarnation::text
     JOIN checklist.backup_capture_locators c ON c.backup_id=l.id
@@ -18,6 +19,7 @@ WITH verified AS MATERIALIZED (
     JOIN checklist.backup_capture_barriers b ON b.backup_id=c.backup_id
     JOIN checklist.objects o ON (o.id,o.sha256,o.size)=(c.object_id,c.sha256,c.size)
     JOIN checklist.project_grants g ON (g.project_id,g.issuer_id)=(o.project_id,$1)
+    JOIN checklist.projects p ON p.id=o.project_id
     LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(o.project_id,o.ticket_id)
        AND NOT t.trashed AND NOT t.purged
     WHERE l.state='incomplete' AND l.details->>'failure_code'='NOT_FOUND'
@@ -73,6 +75,38 @@ WITH verified AS MATERIALIZED (
            AND m.owner_proof_id=r.proof_id AND m.details->>'protected_notice'='human_request_answer')
        OR (r.origin='legacy_human' AND m.origin='legacy_human' AND m.author_kind='owner')
     HAVING count(*)=1
+), current_failures AS MATERIALIZED (
+    SELECT g.id,g.details,o.command_id
+    FROM checklist.backup_generations g
+    JOIN checklist.installation i ON g.details->>'failure_incarnation'=i.incarnation::text
+    JOIN checklist.operations o ON o.id=CASE WHEN pg_input_is_valid(g.id,'uuid') THEN g.id::uuid END
+          AND o.incarnation=i.incarnation
+          AND o.method='backup_create' AND o.state='failed'
+    WHERE g.state='incomplete' AND pg_input_is_valid(o.command_id,'uuid')
+      AND pg_input_is_valid(g.details->>'failed_at','timestamp with time zone')
+), capacity_attention AS (
+    SELECT jsonb_build_object(
+        'command_id',f.command_id,'failed_at',f.details->'failed_at','error_code',f.details->'failure_code',
+        'reason',CASE WHEN f.details->>'failure_code'='BACKUP_DEADLINE_EXCEEDED' THEN 'snapshot_deadline'
+                      ELSE 'snapshot_object_capacity' END,
+        'next_step','Check capture limits and recovery storage before retrying the backup.') AS document
+    FROM current_failures f
+    WHERE f.details->>'failure_code' IN ('BACKUP_CAPACITY_EXCEEDED','BACKUP_DEADLINE_EXCEEDED')
+      AND NOT EXISTS (SELECT 1 FROM verified v WHERE v.verified_at >= (f.details->>'failed_at')::timestamptz)
+    ORDER BY (f.details->>'failed_at')::timestamptz DESC,f.id DESC LIMIT 1
+), missing_attention AS (
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+        'command_id',f.command_id,'failure_id',f.id,'failed_at',f.details->'failed_at',
+        'error_code','BACKUP_IO_ERROR','reason','file_missing','family','managed_object',
+        'record_id',s.id,'relative_path',s.relative_path,
+        'project_id',s.project_id,'project_name',s.project_name,
+        'task_id',s.task_id,'ticket_key',s.ticket_key,
+        'request_id',(SELECT id FROM pointed_request),
+        'note_id',(SELECT id FROM pointed_note),
+        'note_project_id',(SELECT s.project_id FROM pointed_note),
+        'next_step','Recover the exact managed object or resolve its verified loss before retrying.')) AS document
+    FROM failed_source s CROSS JOIN latest l JOIN current_failures f ON f.id=l.id
+    WHERE s.relative_path IS NOT NULL
 ), rehearsals AS (
     SELECT result.data->'verified_at' AS verified_at, g.id AS backup_id
     FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation
@@ -101,10 +135,14 @@ SELECT jsonb_strip_nulls(jsonb_build_object(
         FROM rehearsals),
     'managed_bytes',(SELECT coalesce(sum(size),0) FROM checklist.objects WHERE bucket_role='managed' AND state='available'),
     'retained_bytes',(SELECT CASE WHEN count(*)=count(logical_bytes) THEN coalesce(sum(logical_bytes),0) END FROM verified)
-)) || jsonb_build_object('latest',(
+)) || jsonb_build_object(
+    'backup_capacity_attention',(SELECT document FROM capacity_attention),
+    'backup_missing_attachment_attention',(SELECT document FROM missing_attention),
+    'latest',(
     SELECT jsonb_build_object('backup_id',l.id,'state',l.state,'revision',l.revision,'verified_at',l.verified_at,
         'failure_code',l.details->'failure_code','attention_dismissed_at',l.details->'attention_dismissed_at')
         || jsonb_strip_nulls(jsonb_build_object(
+            'qualification_name',l.details->'qualification_name',
             'project_id',(SELECT project_id FROM failed_source),
             'task_id',(SELECT task_id FROM failed_source),
             'request_id',(SELECT id FROM pointed_request),

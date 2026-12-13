@@ -1,5 +1,9 @@
+use super::{Selection, prune_preview};
 use checklist_object_recovery::backups::CaptureFiles;
+use checklist_store_admission::{ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -103,4 +107,45 @@ pub async fn retire_terminal_scratch(scratch: &Path, ids: &[Uuid]) {
             eprintln!("private terminal capture scratch deferred [{error:?}]");
         }
     }
+}
+
+/// Unindexed capture spools are observable but have no retirement authority.
+async fn annotate_orphan_staging(
+    db: &mut PgConnection,
+    candidates: &[Uuid],
+    report: &mut Value,
+) -> Result<(), Error> {
+    const LIMIT: usize = 200;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT id FROM unnest($1::uuid[]) candidates(id)
+         WHERE NOT EXISTS (SELECT FROM checklist.backup_generations g WHERE g.id=candidates.id::text)
+           AND NOT EXISTS (SELECT FROM checklist.operations o WHERE o.id=candidates.id)
+         ORDER BY id LIMIT $2",
+    )
+    .bind(candidates)
+    .bind((LIMIT + 1) as i64)
+    .fetch_all(db)
+    .await?;
+    report["has_more_orphan_staging"] = json!(ids.len() > LIMIT);
+    report["orphan_staging_directories"] = json!(
+        ids.iter()
+            .take(LIMIT)
+            .map(|id| { json!({"operation_id":id,"action":"kept","reason":"unrecorded"}) })
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+pub async fn preview_retirement(
+    db: &mut PgConnection,
+    selection: Selection,
+    candidates: Option<Vec<Uuid>>,
+) -> Result<TransactionWork<Terminal>, Error> {
+    let mut report = prune_preview(db, selection).await?;
+    if let Some(candidates) = candidates {
+        annotate_orphan_staging(db, &candidates, &mut report).await?;
+    }
+    Ok(TransactionWork::new(Terminal::Success(
+        ReceiptBody::Inline(report),
+    )))
 }

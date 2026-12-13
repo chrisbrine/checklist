@@ -158,7 +158,13 @@ struct Capture {
 }
 
 async fn stage_backup(f: &Fixture, service: &BackupRecords, age: i64) -> Capture {
-    let outcome = submit(f, service, Method::Create, json!({})).await;
+    let outcome = submit(
+        f,
+        service,
+        Method::Create,
+        json!({"qualification_name":"audit"}),
+    )
+    .await;
     let (operation, lease, run) = start(f, outcome).await;
     let id = operation.to_string();
     let manifest = Uuid::new_v4();
@@ -208,10 +214,11 @@ async fn backup(f: &Fixture, service: &BackupRecords, age: i64) -> (String, Dige
         )
         .await
         .unwrap();
-    let protected: i32 = sqlx::query_scalar("SELECT c.protected_refcount FROM checklist.backup_generations g
+    let protected: (i32, String, String) = sqlx::query_as("SELECT c.protected_refcount,
+        g.details->>'qualification_name',c.result->>'qualification_name' FROM checklist.backup_generations g
         JOIN checklist.commands c ON (c.principal,c.command_id)=(g.receipt_principal,g.receipt_command_id) WHERE g.id=$1")
         .bind(&id).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(protected, 1);
+    assert_eq!(protected, (1, "audit".into(), "audit".into()));
     (id, digest)
 }
 

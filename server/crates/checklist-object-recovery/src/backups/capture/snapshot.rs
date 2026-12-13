@@ -145,7 +145,10 @@ impl Captures {
              FROM (SELECT * FROM checklist.objects WHERE bucket_role='managed' AND state IN ('available','trashed')
                    LIMIT $2) candidate",
         ).bind(self.managed.bucket()).bind(MAX_CAPTURE_OBJECTS+1).fetch_one(&mut **tx).await?;
-        if objects > MAX_CAPTURE_OBJECTS || invalid {
+        if objects > MAX_CAPTURE_OBJECTS {
+            return Err(Error::CaptureObjectCapacity);
+        }
+        if invalid {
             return Err(Error::Unproved);
         }
         let projects: Vec<String> =

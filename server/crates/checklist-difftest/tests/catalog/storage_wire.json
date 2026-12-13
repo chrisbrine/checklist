@@ -1,0 +1,179 @@
+[
+  {
+    "tool": "backup_create",
+    "field": "/description",
+    "contract": "docs/mcp-contract.md#agent-backup-and-owner-restore-cl-258--cl-6",
+    "swift": "Create a verified full-store backup in the published backups folder. Optional qualification_name selects a named subfolder there (letters, numbers, underscore, hyphen; at most 64 characters). No arbitrary destination. Requires allowed agent_rule_changes in this enrolled project and records agent provenance. Restore remains owner-only. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
+    "rust": "Create a verified full-store backup. Optional qualification_name labels the verified receipt and history (1–64 ASCII letters, digits, underscores or hyphens). Storage uses the operation ID. Requires allowed agent_rule_changes in this enrolled project and records agent provenance. Restore remains owner-only. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay."
+  },
+  {
+    "tool": "backup_incomplete_preview",
+    "field": "/description",
+    "contract": "docs/mcp-contract.md#agent-incomplete-backup-retirement-cl-377",
+    "swift": "Inspect incomplete backup and leftover staging folders, their exact keep reasons and preview_sha256. Complete receipts, pins, protected upgrades and active use remain protected. Enrolled workers require allowed agent_rule_changes. This read moves nothing. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
+    "rust": "Inspect indexed incomplete backups, their exact keep reasons and preview_sha256. Unrecorded capture spools are listed as kept. Complete receipts, pins, protected upgrades and active use remain protected. Enrolled workers require allowed agent_rule_changes. This read moves nothing. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay."
+  },
+  {
+    "tool": "backup_incomplete_retire",
+    "field": "/description",
+    "contract": "docs/mcp-contract.md#agent-incomplete-backup-retirement-cl-377",
+    "swift": "Retire only incomplete backup and leftover staging folders using an exact backup_incomplete_preview digest. Requires allowed agent_rule_changes, no owner confirmation. Reports every folder moved to same-volume Trash or kept with its reason. Reuse command_id after interruption. Complete backups always stay. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
+    "rust": "Retire indexed incomplete backups using an exact backup_incomplete_preview digest. Requires allowed agent_rule_changes, no owner confirmation. Reports each indexed generation moved to Trash or kept with its reason. Reuse command_id after interruption. Complete backups always stay. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay."
+  },
+  {
+    "tool": "backup_create",
+    "field": "/inputSchema/properties/qualification_name/maxLength",
+    "contract": "docs/mcp-contract.md#agent-backup-and-owner-restore-cl-258--cl-6",
+    "swift": 4000,
+    "rust": 64
+  },
+  {
+    "tool": "backup_create",
+    "field": "/inputSchema/properties/qualification_name/minLength",
+    "contract": "docs/mcp-contract.md#agent-backup-and-owner-restore-cl-258--cl-6",
+    "rust": 1
+  },
+  {
+    "tool": "backup_create",
+    "field": "/inputSchema/properties/qualification_name/pattern",
+    "contract": "docs/mcp-contract.md#agent-backup-and-owner-restore-cl-258--cl-6",
+    "rust": "^[A-Za-z0-9_-]+$"
+  },
+  {
+    "tool": "import_commit",
+    "field": "/description",
+    "contract": "docs/server/api.md:705–706 and docs/server/objects.md:261–266",
+    "swift": "Import Commit in the authenticated project scope. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
+    "rust": "Commit the exact staged import preview in the scoped project. Supply the same staged_upload, format and namespace, the current expected_revision and preview_digest. Read the accepted operation for its final receipt. Reuse the original command ID for replay."
+  },
+  {
+    "tool": "import_preview",
+    "field": "/description",
+    "contract": "docs/server/api.md:705–706 and docs/server/objects.md:261–266",
+    "swift": "Import Preview in the authenticated project scope. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
+    "rust": "Preview a verified project-scoped staged_upload with its source format, namespace and optional destination Epic. Read the accepted operation for its final preview. Apply the returned digest and original source when committing."
+  },
+  {
+    "tool": "operation_get",
+    "field": "/description",
+    "contract": "docs/server/api.md:309–316",
+    "swift": "Read this caller's durable long operation by operation_id and project_id. Returns queued, running, succeeded with the original result envelope, or failed with its error. Acceptance is not completion. Replay only the exact original method, parameters and command_id to reconcile an interrupted operation. Each read of a succeeded work_claim, batch_claim or work_takeover operation issues a fresh claim token and invalidates the token from any earlier read or replay; use the token from the latest read.",
+    "rust": "Read this caller's durable operation by operation_id. If you supply a project_id, use the original scoped project. Returns queued, running, succeeded with the original result, or failed with its error. Use exact same-intent replay through the original command for claim recovery."
+  },
+  {
+    "tool": "operation_wait",
+    "field": "/description",
+    "contract": "docs/server/api.md:309–316",
+    "swift": "Wait for a long command that returned command_outcome=accepted, without an operation_get loop. Returns the original command's final reply when the operation succeeds and its error when the operation fails. After wait_seconds (default and maximum 45) it returns the operation with its state and wait.finished=false: call this tool again with the same operation_id; do not send a new command. Other calls of this conversation run during the wait. A wait never cancels the operation. Each final read of a work_claim, batch_claim, work_takeover or work_child_accept operation issues a fresh claim token; use the latest one. Tool descriptions name the commands that can return an operation.",
+    "rust": "Wait up to timeout_seconds (at most 45) for this caller's durable operation. If you supply project_id, use the original scoped project. Returns its terminal result or error, or the current state with wait.finished=false. Wait does not cancel the operation. Use exact same-intent replay through the original command for claim recovery."
+  },
+  {
+    "tool": "import_commit",
+    "field": "/inputSchema/properties/path",
+    "contract": "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266",
+    "swift": {
+      "maxLength": 4000,
+      "type": "string"
+    }
+  },
+  {
+    "tool": "import_commit",
+    "field": "/inputSchema/properties/staged_upload",
+    "contract": "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266",
+    "rust": {
+      "type": "string"
+    }
+  },
+  {
+    "tool": "import_commit",
+    "field": "/inputSchema/required",
+    "contract": "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266",
+    "swift": [
+      "command_id",
+      "project_id"
+    ],
+    "rust": [
+      "staged_upload",
+      "source_format",
+      "source_namespace",
+      "expected_revision",
+      "preview_digest",
+      "project_id"
+    ]
+  },
+  {
+    "tool": "import_preview",
+    "field": "/inputSchema/properties/path",
+    "contract": "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266",
+    "swift": {
+      "maxLength": 4000,
+      "type": "string"
+    }
+  },
+  {
+    "tool": "import_preview",
+    "field": "/inputSchema/properties/staged_upload",
+    "contract": "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266",
+    "rust": {
+      "type": "string"
+    }
+  },
+  {
+    "tool": "import_preview",
+    "field": "/inputSchema/required",
+    "contract": "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266",
+    "swift": [
+      "project_id"
+    ],
+    "rust": [
+      "staged_upload",
+      "source_format",
+      "source_namespace",
+      "project_id"
+    ]
+  },
+  {
+    "tool": "operation_get",
+    "field": "/inputSchema/required",
+    "contract": "docs/server/api.md:310–316",
+    "swift": [
+      "operation_id",
+      "project_id"
+    ],
+    "rust": [
+      "operation_id"
+    ]
+  },
+  {
+    "tool": "operation_wait",
+    "field": "/inputSchema/required",
+    "contract": "docs/server/api.md:310–316",
+    "swift": [
+      "operation_id",
+      "project_id"
+    ],
+    "rust": [
+      "operation_id"
+    ]
+  },
+  {
+    "tool": "operation_wait",
+    "field": "/inputSchema/properties/timeout_seconds",
+    "contract": "docs/server/api.md:315–316 and docs/mcp-contract.md:294–295",
+    "rust": {
+      "minimum": 0,
+      "type": "number",
+      "maximum": 45
+    }
+  },
+  {
+    "tool": "operation_wait",
+    "field": "/inputSchema/properties/wait_seconds",
+    "contract": "docs/server/api.md:315–316 and docs/mcp-contract.md:294–295",
+    "swift": {
+      "maximum": 45,
+      "minimum": 0,
+      "type": "number"
+    }
+  }
+]

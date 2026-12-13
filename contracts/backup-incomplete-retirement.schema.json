@@ -23,6 +23,28 @@
         }
       }
     },
+    "preview_result": {
+      "type": "object",
+      "description": "Rust preview diagnostic fields. The retirement digest covers indexed generations.",
+      "required": ["orphan_staging_directories", "has_more_orphan_staging"],
+      "properties": {
+        "orphan_staging_directories": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operation_id", "action", "reason"],
+            "properties": {
+              "operation_id": {"type": "string", "format": "uuid"},
+              "action": {"const": "kept"},
+              "reason": {"const": "unrecorded"}
+            }
+          }
+        },
+        "has_more_orphan_staging": {"type": "boolean"}
+      }
+    },
     "retire": {
       "type": "object",
       "additionalProperties": false,

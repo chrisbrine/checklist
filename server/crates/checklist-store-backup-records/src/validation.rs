@@ -160,3 +160,13 @@ pub fn prune_args(method: Method, args: &Value) -> Result<(Selection, Option<Dig
     };
     Ok((selection, reviewed))
 }
+
+pub fn retirement_method(name: &str) -> Result<Method, Error> {
+    match name {
+        "backup_prune_preview" => Ok(Method::PrunePreview),
+        "backup_incomplete_preview" => Ok(Method::IncompletePreview),
+        "backup_prune" => Ok(Method::Prune),
+        "backup_incomplete_retire" => Ok(Method::IncompleteRetire),
+        _ => Err(Error::NotFound),
+    }
+}

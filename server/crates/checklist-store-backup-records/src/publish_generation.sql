@@ -1,7 +1,8 @@
 UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1,
    completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3,
    applied_event_head=b.source_head,cleanup_proof_order=nextval('checklist.cleanup_backup_proof_order'),
-   object_count=$4,logical_bytes=$5,receipt_principal=o.principal,receipt_command_id=o.command_id
+   object_count=$4,logical_bytes=$5,receipt_principal=o.principal,receipt_command_id=o.command_id,
+   details=g.details || jsonb_strip_nulls(jsonb_build_object('qualification_name',o.intent#>'{args,qualification_name}'))
 FROM checklist.operations o
 JOIN checklist.installation i ON i.incarnation=o.incarnation
 JOIN checklist.backup_capture_barriers b ON b.backup_id=o.id::text AND b.state='capturing'

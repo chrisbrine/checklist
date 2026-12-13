@@ -967,8 +967,8 @@ Acknowledgment retains its separate recipient receipt.
 | `attachment_reference_save` | `POST /v1/commands/attachment_reference_save`. Signed capture or relink of an exact workspace reference. | App |
 | `attachment_update` | `POST /v1/commands/attachment_update` | Catalog, App |
 | `backup_attention_dismiss` | `POST /v1/commands/backup_attention_dismiss`. The trusted owner signs the exact current `failure_id` at installation scope. The backup record and its failure outcome remain available in Storage. | App |
-| `backup_create` | `POST /v1/commands/backup_create` | Catalog, App |
-| `backup_incomplete_preview` | POST /v1/commands/backup_incomplete_preview. Admits a scoped preview operation. | Catalog |
+| `backup_create` | `POST /v1/commands/backup_create`. The optional `qualification_name` labels the verified receipt and backup history. | Catalog, App |
+| `backup_incomplete_preview` | POST /v1/commands/backup_incomplete_preview. Admits a scoped preview of indexed backup generations. Unrecorded capture spools are listed as kept. | Catalog |
 | `backup_incomplete_retire` | `POST /v1/commands/backup_incomplete_retire` | Catalog |
 | `backup_pin` | `POST /v1/commands/backup_pin`. Historical upgrade protection can be retired only under the backup lock, while the row is historical and is outside newest verified protection. | Catalog, App |
 | `backup_prune` | `POST /v1/commands/backup_prune` | Catalog, App |
