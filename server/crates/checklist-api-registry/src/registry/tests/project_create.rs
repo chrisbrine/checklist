@@ -59,6 +59,10 @@ async fn check_create(fixture: &Fixture, creator: &str, reader: &str) {
         .call(creator, "project_create", rooted, JSON, "")
         .await;
     assert_eq!(refused["error"]["code"], "INVALID_INPUT", "{refused}");
+    // A caller without a container binding never adopts: a repeat makes its own project.
+    let again = create(fixture, creator).await;
+    assert_ne!(again["data"]["id"], created["data"]["id"], "{again}");
+    assert!(again["data"]["adopted"].is_null(), "{again}");
     let denied = create(fixture, reader).await;
     assert_eq!(denied["error"]["code"], "FORBIDDEN", "{denied}");
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects WHERE name=$1")
@@ -66,7 +70,7 @@ async fn check_create(fixture: &Fixture, creator: &str, reader: &str) {
         .fetch_one(&fixture.pool)
         .await
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 2);
 }
 
 async fn listed(fixture: &Fixture, token: &str, name: &str) -> Option<Value> {
