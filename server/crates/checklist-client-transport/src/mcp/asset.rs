@@ -6,6 +6,9 @@ use std::io;
 const REPORT_LIMIT: usize = 64 * 1024;
 const REPORT_HELP: &str = "For your own non-secret UTF-8 report (1–65536 bytes), omit path and supply source={\"kind\":\"report_text\",\"text\":\"…\"}, name and expected_sha256 of the exact bytes, including final newlines. Use managed mode. Keep the original until the managed receipt matches.";
 
+const MODE_HELP: &str = " Workers use managed mode only, up to 500 MiB per file; worker external_reference comes with CL-607.";
+const LARGE_FILE_HELP: &str = " Keep a larger build in the workspace and attach a report_text with its path, size and SHA-256, or ask the owner.";
+
 #[derive(Debug, PartialEq)]
 pub enum AssetSource {
     Workspace(String),
@@ -13,23 +16,25 @@ pub enum AssetSource {
 }
 
 pub fn describe_attachment(tool: &mut Value, has_workspace: bool) {
-    if !has_workspace
-        || tool["name"] != "attachment_add"
-        || tool["annotations"]["readOnlyHint"] == true
-    {
+    if tool["name"] != "attachment_add" || tool["annotations"]["readOnlyHint"] == true {
         return;
+    }
+    if tool["inputSchema"]["properties"]["mode"].is_object() {
+        tool["inputSchema"]["properties"]["mode"]["enum"] = json!(["managed"]);
     }
     let Some(Value::String(description)) = tool.get_mut("description") else {
         return;
     };
+    description.push_str(MODE_HELP);
+    if !has_workspace {
+        return;
+    }
     description.push_str(
         " Managed uploads accept one regular, single-link file in the approved workspace. ",
     );
     description.push_str(REPORT_HELP);
     description.push_str(" The checker must upload its own report with the full build ID in description for check-runner evidence.");
-    if tool["inputSchema"]["properties"]["mode"].is_object() {
-        tool["inputSchema"]["properties"]["mode"]["enum"] = json!(["managed"]);
-    }
+    description.push_str(LARGE_FILE_HELP);
 }
 
 /// Expose workspace selectors only on a broker with verified local file access.
@@ -48,7 +53,7 @@ pub fn describe_project_files(tool: &mut Value, has_workspace: bool) {
                 "properties":{"path":workspace_path(),"columns":items["properties"]["columns"]}
             });
             *items = json!({"oneOf":[items.clone(),workspace]});
-            " For workspace files, supply sources with path and optional columns. The broker checks the round's ticket scope and uploads verified bytes using media_round_get and attachment_add."
+            " For workspace files, supply sources with path and optional columns. The broker reads the round's ticket with media_round_get and uploads each verified file as a media upload (POST /v1/projects/{project_id}/uploads, kind=media; up to 500 MiB per file and 1 GiB per request)."
         }
         Some("import_preview" | "import_commit") => {
             let schema = &mut tool["inputSchema"];
@@ -183,6 +188,22 @@ mod tests {
                 description.contains("report_text"),
                 available && tool == "attachment_add"
             );
+            assert_eq!(description.contains("CL-607"), tool == "attachment_add");
+        }
+    }
+
+    #[test]
+    fn worker_attachment_schema_offers_only_managed_mode() {
+        for available in [false, true] {
+            let mut spec = json!({"name":"attachment_add","description":"Add.",
+                "inputSchema":{"properties":{"mode":{"type":"string"}}}});
+            describe_attachment(&mut spec, available);
+            assert_eq!(
+                spec["inputSchema"]["properties"]["mode"]["enum"],
+                json!(["managed"])
+            );
+            let description = spec["description"].as_str().unwrap();
+            assert!(description.contains("500 MiB") && description.contains("CL-607"));
         }
     }
 

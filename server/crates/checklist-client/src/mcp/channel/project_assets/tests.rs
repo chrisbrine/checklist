@@ -4,7 +4,7 @@ use crate::commands::{
     mcp::tests::upload_retry::{PROOF, Reply, scripted_server_with},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
 const BYTES: &[u8] = include_bytes!("../source_upload/archive.fixture");
 
@@ -125,6 +125,75 @@ fn replies(origin: &str, ids: &UploadIds) -> [Reply; 5] {
             json!({"command_id":commit,"command_outcome":"succeeded","data":published}),
         ),
     ]
+}
+
+/// Records each staging limit and refuses a file over it, as the real stager does
+/// before it copies any byte.
+#[derive(Default)]
+struct Limited(Mutex<Vec<(String, u64)>>);
+
+impl SourceCapture for Limited {
+    fn stage_file(
+        &self,
+        path: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> io::Result<(crate::commands::mcp::channel::StagedFile, u64, String)> {
+        self.0.lock().unwrap().push((path.into(), limit));
+        if BYTES.len() as u64 > limit {
+            return Err(io::Error::other("FILE_TOO_LARGE"));
+        }
+        super::super::local_asset::tests::WorkspaceFile.stage_file("review.patch", limit, deadline)
+    }
+}
+
+#[tokio::test]
+async fn workspace_media_checks_the_remaining_total_before_each_copy() {
+    let ids = UploadIds {
+        upload: Uuid::new_v4(),
+        object: Uuid::new_v4(),
+    };
+    let read = Reply::Json(
+        "200 OK",
+        json!({"data":{"id":"round","project_id":"project","task_id":null,"state":"draft"}}),
+    );
+    let (session, requests) =
+        scripted_server_with(|origin| std::iter::once(read).chain(replies(origin, &ids)).collect())
+            .await;
+    let limited = Arc::new(Limited::default());
+    let source: Arc<dyn SourceCapture> = limited.clone();
+    let mut args = json!({"project_id":"project","round_id":"round",
+        "sources":[{"path":"one.wav"},{"path":"two.wav"}]});
+    let Ok(sources) = take_media_files(&mut args, &json!(Uuid::nil())) else {
+        panic!("media sources were refused");
+    };
+    let files = ProjectFiles {
+        asset: Asset::Media,
+        source: &source,
+        session: &session,
+        project: "project".into(),
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    let total = BYTES.len() as u64 * 3 / 2;
+    let mut verify = async |_| Ok(None);
+    let mut check = LiveBinding::new(Some(&source), &mut verify);
+    let result = files.media(&mut args, sources, total, &mut check).await;
+    assert!(matches!(result, Err(CaptureFailure::Refused(code)) if code == "CAPACITY_EXCEEDED"));
+    assert_eq!(
+        *limited.0.lock().unwrap(),
+        [
+            ("one.wav".to_owned(), total),
+            ("two.wav".to_owned(), total - BYTES.len() as u64)
+        ]
+    );
+    let names: Vec<_> = requests
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.body["name"].clone())
+        .collect();
+    assert!(names.contains(&json!("one.wav")));
+    assert!(!names.contains(&json!("two.wav")));
 }
 
 struct OutsideWorkspace;

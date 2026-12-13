@@ -47,7 +47,9 @@ pub(super) async fn stage(
     if matches!(asset, Asset::Media) {
         let sources = take_media_files(&mut normalized, &placeholder)?;
         check_asset_forward_size(request, normalized.clone()).map_err(|_| invalid())?;
-        files.media(&mut normalized, sources, check).await?;
+        files
+            .media(&mut normalized, sources, MAX_SELECTED_BYTES, check)
+            .await?;
     } else {
         let file = take_import_file(&mut normalized)?;
         normalized["staged_upload"] = placeholder;
@@ -63,11 +65,11 @@ impl ProjectFiles<'_> {
         &self,
         args: &mut Value,
         sources: Vec<(usize, WorkspaceFile)>,
+        mut remaining: u64,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(), CaptureFailure> {
         let round = parse_id(args.get("round_id")).ok_or_else(invalid)?;
         let task = self.round_ticket(round, check).await?;
-        let mut remaining = MAX_SELECTED_BYTES;
         for (index, file) in sources {
             let (_, object, size) = self
                 .publish(file, task.as_deref(), remaining, check)
@@ -112,11 +114,13 @@ impl ProjectFiles<'_> {
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(String, String, u64), CaptureFailure> {
         check.verify().await?;
+        // The stager refuses a file over the smaller of the per-file limit and
+        // the remaining request total before it copies, so no extra file is read.
+        let limit = remaining.min(self.asset.max_bytes());
         let (bytes, size, digest) =
-            stage_workspace_file(self.asset, self.source, file.path, self.deadline).await?;
-        if size > remaining {
-            return Err(refusal("CAPACITY_EXCEEDED"));
-        }
+            stage_workspace_file(self.asset, self.source, (file.path, limit), self.deadline)
+                .await
+                .map_err(|failure| total_failure(failure, limit < self.asset.max_bytes()))?;
         let (upload, object) = put(
             self.asset,
             self.session,
@@ -136,6 +140,16 @@ impl ProjectFiles<'_> {
             return Err(refusal("SOURCE_CHANGED"));
         }
         Ok((upload, object, size))
+    }
+}
+
+/// A file over the remaining request total reports the total, not the per-file limit.
+fn total_failure(failure: CaptureFailure, total_bound: bool) -> CaptureFailure {
+    match failure {
+        CaptureFailure::Refused(code) if total_bound && code == "FILE_TOO_LARGE" => {
+            refusal("CAPACITY_EXCEEDED")
+        }
+        failure => failure,
     }
 }
 

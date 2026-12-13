@@ -165,21 +165,23 @@ async fn prepare_workspace(
     path: String,
     deadline: Instant,
 ) -> Result<(Body, u64, Digest), CaptureFailure> {
-    let (mut file, size, digest) = stage_workspace_file(asset, source, path, deadline).await?;
+    let (mut file, size, digest) =
+        stage_workspace_file(asset, source, (path, asset.max_bytes()), deadline).await?;
     if matches!(asset, Asset::Icon) {
         check_icon_header(&mut file)?;
     }
     Ok((file.into_body(), size, digest))
 }
 
+/// Stage one workspace file. The stager refuses a file larger than `limit`
+/// with FILE_TOO_LARGE before it copies any byte.
 pub async fn stage_workspace_file(
     asset: Asset,
     source: &Arc<dyn SourceCapture>,
-    path: String,
+    (path, limit): (String, u64),
     deadline: Instant,
 ) -> Result<(StagedFile, u64, Digest), CaptureFailure> {
     let stage = Arc::clone(source);
-    let limit = asset.max_bytes();
     let (file, size, hash) =
         tokio::task::spawn_blocking(move || stage.stage_file(&path, limit, deadline))
             .await
