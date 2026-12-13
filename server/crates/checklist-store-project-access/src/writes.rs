@@ -25,7 +25,7 @@ impl ProjectAccess<'_> {
                     })
                     .await;
             }
-            let project = project.ok_or(Error::Unauthorized)?;
+            let project: &str = &self.agent_write_project(access, method, project).await?;
             if mutation.signature.is_some() {
                 return Err(Error::InvalidInput.into());
             }
@@ -60,6 +60,27 @@ impl ProjectAccess<'_> {
             self.inline_project_receipt(access, audience, Some(project), receipt)
                 .await
         })
+    }
+
+    /// The project that admits an agent write. A new project has no grant yet,
+    /// so `project_create` is admitted under the caller's own project.
+    async fn agent_write_project(
+        &self,
+        access: &str,
+        method: &str,
+        project: Option<&str>,
+    ) -> Result<String, AuthError> {
+        match project {
+            // The caller never selects the admitting project of a new project.
+            Some(_) if method == "project_create" => Err(Error::InvalidInput.into()),
+            Some(project) => Ok(project.to_owned()),
+            None if method == "project_create" => {
+                // The project of the caller's own live workspace binding.
+                let (home, _) = self.identity.agent_catalog_permissions(access, &[]).await?;
+                Ok(home.ok_or(Error::Unauthorized)?)
+            }
+            None => Err(Error::Unauthorized.into()),
+        }
     }
 
     fn project_write_actor(&self, subject: &Subject, command_id: &str) -> Result<Actor, Error> {

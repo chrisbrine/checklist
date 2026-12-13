@@ -261,10 +261,7 @@ async fn apply_with_origin(
     }
     let indexed = reference_fence(db, method).await?;
     if method == "project_create" {
-        if effects.actor.proof.is_none() || pid.is_some() {
-            return Err(Fault::code("FORBIDDEN"));
-        }
-        return create(db, args, effects).await;
+        return records::create_command(db, pid, args, effects).await;
     }
     let pid = pid.ok_or_else(|| Fault::code("INVALID_INPUT"))?;
     let current = guarded_project(db, Some(pid), method, effects.actor).await?;

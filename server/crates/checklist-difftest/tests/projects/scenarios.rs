@@ -232,8 +232,9 @@ impl Server {
         let key = Key::new();
         let target = key.target("fixture-3a-machine", KeyPurpose::MachineAttestation);
         let mut approval = machine_approval(Permission::Write);
+        // No project_create: the shared 3A fixture and the frozen Swift app expect
+        // this worker's create to be refused (CL-585 gates it by capability).
         let caps = [
-            "project_create",
             "project_edit",
             "project_list",
             "status_create",

@@ -66,9 +66,6 @@ pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
             )
             .collect();
     }
-    if method == "project_create" {
-        return Vec::new();
-    }
     if let Some(method) = checklist_api::project_transfer::WORKER_COMMANDS
         .iter()
         .find(|m| m.name() == method)

@@ -16,54 +16,23 @@ pub(super) async fn run() {
 }
 
 async fn check_projection(fixture: &Fixture, token: &str, transport: &str, refusal: &str) {
-    let admission = fixture.service.mint(token, Audience::Agent).await.unwrap();
-    let mut params = json!({"_meta":{
-        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
-        "checklist/command-admission":admission.proof()
-    }});
-    params["name"] = json!("message_send");
-    params["arguments"] = json!({"project_id":PROJECT,"command_id":admission.command_id.to_string(),
+    let args = json!({"project_id":PROJECT,
             "recipient":{"kind":"session","session_id":REVIEWER},"body":"One committed message"});
-    let body = json!({"jsonrpc":"2.0","id":41,"method":"tools/call","params":params}).to_string();
-    let request = format!(
-        "POST /mcp HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n\
-             Accept: {transport}\r\nMcp-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/call\r\n\
-             Mcp-Name: message_send\r\nX-Core-Test-Budget: {refusal}"
-    );
-    let (status, wire) = fixture.request(&request, &body).await;
-    assert_eq!(status, 200);
-    let wire = wire.strip_prefix("event: message\ndata: ").unwrap_or(&wire);
-    let result: Value = serde_json::from_str(wire.trim_end()).unwrap();
-    assert_eq!(result["id"], 41);
-    let receipt = &result["result"]["structuredContent"];
+    let (receipt, command) = fixture
+        .admitted_call(token, "message_send", args, (transport, refusal))
+        .await;
     assert_eq!(receipt["error"]["code"], "RECEIPT_UNAVAILABLE");
-    assert_eq!(
-        receipt["command_id"],
-        json!(admission.command_id.to_string())
-    );
-    let args = json!({"project_id":PROJECT,"command_id":admission.command_id.to_string()});
+    assert_eq!(receipt["command_id"], json!(command));
+    let args = json!({"project_id":PROJECT,"command_id":command});
     let refused_lookup = fixture
         .call(token, "command_status", args.clone(), transport, refusal)
         .await;
     assert_eq!(refused_lookup["error"]["code"], "RECEIPT_UNAVAILABLE");
-    assert_eq!(
-        refused_lookup["command_id"],
-        json!(admission.command_id.to_string())
-    );
+    assert_eq!(refused_lookup["command_id"], json!(command));
     let recovered = fixture.call(token, "command_status", args, JSON, "").await;
-    assert_eq!(
-        recovered["command_id"],
-        json!(admission.command_id.to_string())
-    );
+    assert_eq!(recovered["command_id"], json!(command));
     assert_eq!(recovered["command_outcome"], "succeeded");
-    check_expired(
-        fixture,
-        token,
-        transport,
-        refusal,
-        &admission.command_id.to_string(),
-    )
-    .await;
+    check_expired(fixture, token, transport, refusal, &command).await;
 }
 
 async fn check_expired(

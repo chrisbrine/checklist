@@ -98,8 +98,12 @@ fn project_reads(tools: &mut Vec<Tool>) {
     ]);
 }
 
+const CREATE: &str = "Create a project with agent provenance and no owner proof. Omit project_id: the command is admitted and journaled under your own project, so command_status for it uses that project_id. Only the owner sets root_path. caller_access says whether you hold a live write grant in the new project; continue setup there with its ID. Retry an unknown outcome with the same command_id.";
+const CREATE_FIELDS: &[&str] = &["command_id", "name", "key_prefix", "icon", "accent"];
+
 fn project_writes(tools: &mut Vec<Tool>) {
     tools.extend([
+        Tool::write("project_create", CREATE_FIELDS, &["command_id", "name"]).described(CREATE),
         Tool::command("project_icon_clear", &["expected_revision"], &[]),
         Tool::command(
             "project_edit",

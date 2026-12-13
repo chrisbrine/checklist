@@ -8,10 +8,81 @@ pub(super) use icon::save_icon;
 pub use icon::{ProjectIcon, icon_upload};
 pub(super) use settings::{save_settings, validate_settings};
 
+/// Who receives the creator grant of a new project.
+#[derive(Clone, Copy)]
+enum Creator {
+    /// The owner device or setup machine that issued the command.
+    Issuer,
+    /// An agent session: its access comes from its machine's grants, and the
+    /// owner gets the grant that an owner-created project gives the owner.
+    AgentSession,
+}
+
 pub async fn create(
     db: &mut PgConnection,
     args: &Value,
     effects: &mut Effects<'_>,
+) -> CommandResult {
+    create_project(db, args, effects, Creator::Issuer).await
+}
+
+/// `project_create`: the owner names no project, and an agent session is
+/// admitted under its own project grant. No other caller creates here.
+pub(super) async fn create_command(
+    db: &mut PgConnection,
+    pid: Option<&str>,
+    args: &Value,
+    effects: &mut Effects<'_>,
+) -> CommandResult {
+    match (effects.actor.proof.is_some(), pid) {
+        (true, None) => create(db, args, effects).await,
+        (false, Some(_)) => create_by_agent(db, args, effects).await,
+        _ => Err(Fault::code("FORBIDDEN")),
+    }
+}
+
+/// Agents stop creating at half the 2,048-project grant ceiling of the
+/// authorization reads, so a runaway loop cannot break owner or agent access.
+const AGENT_PROJECT_LIMIT: i64 = 1024;
+
+async fn create_by_agent(
+    db: &mut PgConnection,
+    args: &Value,
+    effects: &mut Effects<'_>,
+) -> CommandResult {
+    // Serialize with other creations before counting.
+    sqlx::query("SELECT checklist.lock_container_project_grants()")
+        .execute(&mut *db)
+        .await?;
+    let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
+        .fetch_one(&mut *db)
+        .await?;
+    if projects >= AGENT_PROJECT_LIMIT {
+        let details = json!({"limit":AGENT_PROJECT_LIMIT,"projects":projects});
+        return Err(Fault::Rule("PROJECT_LIMIT", details));
+    }
+    let mut created = create_project(db, args, effects, Creator::AgentSession).await?;
+    let id = created["id"].as_str().ok_or(Error::Conflict)?.to_owned();
+    created["caller_access"] = json!(caller_writes(db, &effects.actor.issuer, &id).await?);
+    Ok(created)
+}
+
+/// The caller holds a live write grant in the project (its capabilities still apply).
+async fn caller_writes(db: &mut PgConnection, session: &str, project: &str) -> Result<bool, Error> {
+    let query = "SELECT EXISTS(SELECT FROM checklist.broker_project_access($1,$2)
+        WHERE permission='write')";
+    Ok(sqlx::query_scalar(query)
+        .bind(session)
+        .bind(project)
+        .fetch_one(db)
+        .await?)
+}
+
+async fn create_project(
+    db: &mut PgConnection,
+    args: &Value,
+    effects: &mut Effects<'_>,
+    creator: Creator,
 ) -> CommandResult {
     let name = string(&args["name"], 200, false)?;
     let prefix = key_prefix(args["key_prefix"].as_str().unwrap_or("TASK"))
@@ -21,7 +92,7 @@ pub async fn create(
     }
     let id = new_id();
     let (details, policy) = project_defaults(args)?;
-    insert_project(db, &id, (name, &prefix), details, effects.actor).await?;
+    insert_project(db, &id, (name, &prefix), details, (effects.actor, creator)).await?;
     for (order, (name, category, color)) in DEFAULT_STATUSES.into_iter().enumerate() {
         sqlx::query(
             "INSERT INTO checklist.statuses(project_id,id,revision,name,category,color,sort_order)
@@ -54,7 +125,7 @@ async fn insert_project(
     id: &str,
     (name, prefix): (&str, &str),
     details: Value,
-    actor: &Actor,
+    (actor, creator): (&Actor, Creator),
 ) -> Result<(), Fault> {
     sqlx::query("SELECT checklist.lock_container_project_grants()")
         .execute(&mut *db)
@@ -70,16 +141,7 @@ async fn insert_project(
     ] {
         sqlx::query(query).bind(id).execute(&mut *db).await?;
     }
-    sqlx::query(
-        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
-        SELECT $1,$2,$3,'{}'
-        WHERE NOT EXISTS (SELECT FROM checklist.identity_machines WHERE issuer_id=$2 AND all_projects)",
-    )
-    .bind(id)
-    .bind(&actor.issuer)
-    .bind(actor.generation)
-    .execute(&mut *db)
-    .await?;
+    grant_creator(db, id, actor, creator).await?;
     sqlx::query("SELECT checklist.add_all_project_machine_grants(NULL,$1,false)")
         .bind(id)
         .execute(&mut *db)
@@ -88,6 +150,34 @@ async fn insert_project(
         .bind(id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+async fn grant_creator(
+    db: &mut PgConnection,
+    id: &str,
+    actor: &Actor,
+    creator: Creator,
+) -> Result<(), Error> {
+    let query = match creator {
+        Creator::Issuer => sqlx::query(
+            "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
+            SELECT $1,$2,$3,'{}'
+            WHERE NOT EXISTS (SELECT FROM checklist.identity_machines WHERE issuer_id=$2 AND all_projects)",
+        )
+        .bind(id)
+        .bind(&actor.issuer)
+        .bind(actor.generation),
+        // The installation's one owner principal sees every project it did not create too.
+        Creator::AgentSession => sqlx::query(
+            "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
+            SELECT $1,i.id,1,'{}' FROM checklist.issuer_bindings i
+            JOIN checklist.identity_owner_state s ON s.principal=i.principal AND s.initialized
+            WHERE i.kind='owner_device' AND i.revoked_at IS NULL",
+        )
+        .bind(id),
+    };
+    query.execute(db).await?;
     Ok(())
 }
 

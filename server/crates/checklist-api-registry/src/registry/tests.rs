@@ -291,58 +291,6 @@ impl Fixture {
         let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
         (status, body.to_owned())
     }
-
-    async fn call(
-        &self,
-        token: &str,
-        method: &str,
-        args: Value,
-        transport: &str,
-        refusal: &str,
-    ) -> Value {
-        self.rpc(
-            token,
-            "tools/call",
-            Some(method),
-            args,
-            (transport, refusal),
-        )
-        .await["result"]["structuredContent"]
-            .clone()
-    }
-
-    async fn rpc(
-        &self,
-        token: &str,
-        method: &str,
-        name: Option<&str>,
-        args: Value,
-        projection: (&str, &str),
-    ) -> Value {
-        let (transport, refusal) = projection;
-        let mut request = format!(
-            "POST /mcp HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: {transport}\r\nMcp-Protocol-Version: 2026-07-28\r\nMcp-Method: {method}\r\nX-Core-Test-Budget: {refusal}"
-        );
-        let mut params = json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}});
-        if let Some(name) = name {
-            request.push_str(&format!("\r\nMcp-Name: {name}"));
-            params["name"] = json!(name);
-            params["arguments"] = args;
-        }
-        let body = json!({"jsonrpc":"2.0","id":41,"method":method,"params":params}).to_string();
-        let (status, wire) = self.request(&request, &body).await;
-        assert_eq!(status, 200);
-        let data = if transport == "text/event-stream" {
-            wire.strip_prefix("event: message\ndata: ")
-                .unwrap()
-                .trim_end()
-        } else {
-            &wire
-        };
-        let data: Value = serde_json::from_str(data).unwrap();
-        assert_eq!(data["id"], 41);
-        data
-    }
 }
 
 async fn fixture_budget(mut request: Request, next: Next) -> Response {
@@ -421,37 +369,26 @@ async fn send_note(fixture: &Fixture, token: &str, recipient: &str, body: &str) 
     serde_json::from_str(&wire).unwrap()
 }
 
-mod pickup;
-
-#[tokio::test]
-async fn assembled_pickup_and_ack_match_live_broker_roles() {
-    pickup::run().await;
-}
-
-mod inbox;
-
-#[tokio::test]
-async fn assembled_inbox_stops_before_the_next_page_after_refusal() {
-    inbox::run().await;
-}
-
-mod durable;
-
-#[tokio::test]
-async fn assembled_mcp_keeps_durable_ids_when_json_and_sse_projections_fail() {
-    durable::run().await;
-}
-
-mod policy;
 mod request_boundary;
-mod session_roles;
+mod rpc;
 
-#[tokio::test]
-async fn assembled_policy_and_session_methods_dispatch_and_enforce_scope() {
-    policy::run().await;
+/// One `#[tokio::test]` per case module; each module's `run` starts its own fixture.
+macro_rules! assembled_cases {
+    ($($module:ident => $test:ident),+ $(,)?) => {$(
+        mod $module;
+
+        #[tokio::test]
+        async fn $test() {
+            $module::run().await;
+        }
+    )+};
 }
 
-#[tokio::test]
-async fn session_roles_require_current_caller_claims() {
-    session_roles::run().await;
+assembled_cases! {
+    pickup => assembled_pickup_and_ack_match_live_broker_roles,
+    inbox => assembled_inbox_stops_before_the_next_page_after_refusal,
+    durable => assembled_mcp_keeps_durable_ids_when_json_and_sse_projections_fail,
+    project_create => assembled_agent_project_create_needs_no_owner_proof,
+    policy => assembled_policy_and_session_methods_dispatch_and_enforce_scope,
+    session_roles => session_roles_require_current_caller_claims,
 }

@@ -753,7 +753,8 @@ When a tool accepts `project_id`, a supplied value must be a valid project ident
 Tool/domain failures set `isError`; malformed JSON-RPC, unsupported protocol headers and
 unknown RPC methods use protocol errors. Retain `checklist://service/status` and
 `checklist://projects` with current auth and setup behavior. A disconnected verified workspace
-may see limited `service_info` and the permitted first-project create. Never advertise
+may see limited `service_info` and the permitted first-project create. An enrolled worker
+with the capability also sees `project_create` (CL-585). Never advertise
 owner-only actions to enrolled workers or the pre-enrollment catalog. Existing tool
 annotations and exact schemas travel with their owning package. Baseline catalog equality
 includes each gated role and setup state. The [modern transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)

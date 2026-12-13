@@ -38,6 +38,15 @@ Those grants stay live when the owner disables `all_projects`. Source capture
 requires the attempt to use the broker's actual workspace within its own project.
 The service checks that project again when it reserves the managed archive.
 
+An enrolled worker can create a project with `project_create` and no owner
+proof (CL-585). The service admits it under the caller's own project grant and
+the `project_create` capability (or `full`). The new project gives the owner a
+grant and gives each `all_projects` machine and its live container sessions the
+wildcard grants above, so such a creator acts there at once. `caller_access`
+reports a live write grant in the new project. A creator without all-project
+access still creates the project but cannot act in it. Creation adds no
+workspace grant and no root path, and stops at 1,024 projects (`PROJECT_LIMIT`).
+
 ## Checklist orchestrator (CL-532)
 
 The owner answers a request from the connected native worker in Checklist. That conversation applies the owner's latest complete answer to the current form with `orchestrator_designation_apply_answer`. The answer or selected option label must itself name the grantee and affirmatively grant access to all projects or every project. A scope-only answer refuses regardless of the question. The service designates that conversation and records the owner answer, its IDs and time. The command itself has agent provenance. Settings → General → Checklist orchestrator shows the session, the answer and its time, with a Revoke access action. The existing answer is the confirmation. [MCP contract](mcp-contract.md#checklist-orchestrator-cl-532)
