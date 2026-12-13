@@ -147,3 +147,13 @@ async fn remap_boundaries() {
 async fn triage_member_ordering() {
     scenarios::triage_member_ordering().await;
 }
+
+#[tokio::test]
+async fn ticket_contract_create() {
+    scenarios::ticket_contract::capture().await;
+}
+
+#[tokio::test]
+async fn ticket_contract_saved_view() {
+    scenarios::ticket_contract::saved_view().await;
+}

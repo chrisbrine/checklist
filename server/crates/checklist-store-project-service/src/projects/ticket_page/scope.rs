@@ -72,17 +72,22 @@ pub(super) async fn resolve_groups(
             Some(resolve_in_projects(db, ids, KeyKind::Triage, "triage_id", triage).await?);
     }
     if let Some(view) = input.view.as_mut() {
-        if let Some(epic) = view.epic_id.as_deref() {
+        if let Some(epic) = group_reference(view.epic_id.as_deref()) {
             view.epic_id =
                 Some(resolve_in_projects(db, ids, KeyKind::Epic, "epic_id", epic).await?);
         }
-        if let Some(triage) = view.triage_id.as_deref() {
+        if let Some(triage) = group_reference(view.triage_id.as_deref()) {
             view.triage_id =
                 Some(resolve_in_projects(db, ids, KeyKind::Triage, "triage_id", triage).await?);
         }
     }
     Ok(())
 }
+
+fn group_reference(value: Option<&str>) -> Option<&str> {
+    value.filter(|value| !matches!(*value, "all" | "none"))
+}
+
 pub(super) async fn selected_fields(
     db: &mut PgConnection,
     ids: &[&str],
