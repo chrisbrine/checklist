@@ -51,7 +51,7 @@ type CaptureEffect = Arc<CaptureLease>;
 fn materialization_timeout(objects: i64) -> Result<Duration, Error> {
     let count = u32::try_from(objects).map_err(|_| Error::Unproved)?;
     if objects > MAX_CAPTURE_OBJECTS {
-        return Err(Error::Unproved);
+        return Err(Error::CaptureObjectCapacity);
     }
     Ok(CAPTURE_TIMEOUT + CAPTURE_PER_BODY * count)
 }
@@ -180,14 +180,14 @@ impl Captures {
             Ok::<_, Error>((effect, metadata))
         })
         .await
-        .map_err(|_| Error::Unproved)??;
+        .map_err(|_| Error::CaptureDeadline)??;
 
         timeout_at(
             started + materialization_timeout(metadata.objects)?,
             self.publish_capture(&effect, operation, files.manifest, metadata),
         )
         .await
-        .map_err(|_| Error::Unproved)?
+        .map_err(|_| Error::CaptureDeadline)?
     }
 
     async fn publish_capture(

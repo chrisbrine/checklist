@@ -159,6 +159,37 @@
       ]
     },
     "attention": {
+      "oneOf": [
+        {"$ref": "#/$defs/fileAttention"},
+        {"$ref": "#/$defs/objectAttention"}
+      ]
+    },
+    "objectAttention": {
+      "type": "object",
+      "description": "Owner attention for a missing object in the Rust backup worker's captured inventory.",
+      "required": ["command_id", "failure_id", "error_code", "failed_at", "reason", "next_step", "family", "record_id", "relative_path", "project_id", "project_name"],
+      "additionalProperties": false,
+      "properties": {
+        "command_id": {"$ref": "#/$defs/uuid"},
+        "failure_id": {"$ref": "#/$defs/uuid"},
+        "error_code": {"const": "BACKUP_IO_ERROR"},
+        "failed_at": {"type": "string", "format": "date-time"},
+        "reason": {"const": "file_missing"},
+        "next_step": {"type": "string", "minLength": 1},
+        "family": {"const": "managed_object"},
+        "record_id": {"$ref": "#/$defs/uuid"},
+        "relative_path": {"$ref": "#/$defs/relative_path"},
+        "project_id": {"type": "string", "minLength": 1},
+        "project_name": {"type": "string"},
+        "task_id": {"type": "string", "minLength": 1},
+        "ticket_key": {"type": "string"},
+        "request_id": {"type": "string", "minLength": 1},
+        "note_id": {"type": "string", "minLength": 1},
+        "note_project_id": {"type": "string", "minLength": 1}
+      },
+      "dependentRequired": {"ticket_key": ["task_id"], "note_id": ["note_project_id"], "note_project_id": ["note_id"]}
+    },
+    "fileAttention": {
       "type": "object",
       "required": ["command_id", "failure_id", "error_code", "failed_at", "reason", "next_step", "family", "record_id", "relative_path"],
       "additionalProperties": false,

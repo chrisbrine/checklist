@@ -57,12 +57,13 @@ pub async fn publish_verified_backup(
         return Err(Error::InvalidInput);
     }
     let published = publish_generation(db, operation_id, &verified).await?;
-    let body = json!({
-        "status":"complete","format":"checklist-store-snapshot","operation_id":operation_id,
-        "backup_id":operation_id,"manifest_sha256":verified.manifest_sha256,"restore_supported":true,
-        "captured_at": published.created_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
-        "verified_at": published.verified_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
-    });
+    let qualification = &published.intent["args"]["qualification_name"];
+    let body = receipt(
+        &published,
+        operation_id,
+        verified.manifest_sha256,
+        qualification,
+    )?;
     let (origin, session) = match published.origin.as_deref() {
         Some("agent") => ("agent", published.issuer.as_deref().ok_or(Error::Conflict)?),
         Some(origin @ ("human_ui" | "service")) => (origin, ""),
@@ -82,11 +83,29 @@ pub async fn publish_verified_backup(
             "operation_id":operation_id,"command_id":published.command_id,"manifest_sha256":verified.manifest_sha256,
             "captured_at":published.created_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
             "verified_at":published.verified_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
-            "reason":published.intent["args"]["reason"],
+            "reason":published.intent["args"]["reason"],"qualification_name":qualification,
         }),
     );
     enqueue_retention(db, operation_id).await?;
     Ok((body, event))
+}
+
+fn receipt(
+    published: &Published,
+    operation_id: Uuid,
+    manifest_sha256: Digest,
+    qualification: &Value,
+) -> Result<Value, Error> {
+    let mut body = json!({
+        "status":"complete","format":"checklist-store-snapshot","operation_id":operation_id,
+        "backup_id":operation_id,"manifest_sha256":manifest_sha256,"restore_supported":true,
+        "captured_at": published.created_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
+        "verified_at": published.verified_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
+    });
+    if qualification.is_string() {
+        body["qualification_name"] = qualification.clone();
+    }
+    Ok(body)
 }
 
 pub async fn enqueue_retention(db: &mut PgConnection, trigger: Uuid) -> Result<(), Error> {

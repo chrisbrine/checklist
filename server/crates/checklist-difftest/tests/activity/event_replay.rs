@@ -187,7 +187,7 @@ pub(crate) async fn scoped_backup_history() {
     assert!(lead.has_more);
     assert_eq!(lead.events.len(), 1);
     let data = &lead.events[0]["data"];
-    assert_eq!(data["command_id"], "historical-command");
+    assert_eq!([&data["command_id"], &data["qualification_name"]], ["historical-command", "audit"]);
     assert_eq!(data["captured_at"], "2024-02-01T00:00:00Z");
     assert!(data["verified_at"].is_string());
     assert!(data.get("private_locator").is_none() && data.get("project_ids").is_none());
@@ -230,7 +230,7 @@ async fn seed_scoped_backup(case: &Case) {
     )
     .bind(backup.to_string())
     .bind(FEB)
-    .bind(json!({"command_id":"historical-command",
+    .bind(json!({"command_id":"historical-command","qualification_name":"audit",
             "captured_at":"2024-02-01T00:00:00Z","private_locator":"operator-only"}))
     .execute(&case.db.pool)
     .await

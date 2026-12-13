@@ -11,9 +11,10 @@ const LEGACY_MEDIA_COMMAND_ID: &str = "Use a new random UUID for a distinct comm
 
 pub(super) fn reason(
     scope: &str,
-    (tool, field, swift, rust): &CatalogDifference<'_>,
+    difference: &CatalogDifference<'_>,
     definition: Option<&Value>,
 ) -> Option<&'static str> {
+    let (tool, field, swift, rust) = difference;
     if field.is_empty() && swift.is_some() && rust.is_none() {
         return omitted_tool(scope, tool);
     }
@@ -46,16 +47,19 @@ pub(super) fn reason(
     if let Some(contract) = lifted(&(*tool, field.clone(), *swift, *rust)) {
         return Some(contract);
     }
-    WIRE.iter().chain(PROJECT).find_map(|rule| {
-        (rule
-            .scope
-            .map_or_else(|| connected(scope), |expected| expected == scope)
-            && rule.tool == *tool
-            && rule.field == field
-            && field_matches(rule.swift, *swift)
-            && field_matches(rule.rust, *rust))
-        .then_some(rule.contract)
-    })
+    WIRE.iter()
+        .chain(PROJECT)
+        .find_map(|rule| {
+            (rule
+                .scope
+                .map_or_else(|| connected(scope), |expected| expected == scope)
+                && rule.tool == *tool
+                && rule.field == field
+                && field_matches(rule.swift, *swift)
+                && field_matches(rule.rust, *rust))
+            .then_some(rule.contract)
+        })
+        .or_else(|| storage_wire_reason(scope, difference))
 }
 
 #[test]
@@ -82,6 +86,27 @@ fn catalog_exceptions_match_broker_command_id_text() {
         );
         assert_eq!(reason("enrolled", &difference, Some(&definition)), expected);
     }
+}
+
+fn storage_wire_reason(
+    scope: &str,
+    (name, path, swift, rust): &CatalogDifference<'_>,
+) -> Option<&'static str> {
+    if !connected(scope) {
+        return None;
+    }
+    static RULES: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    RULES
+        .get_or_init(|| serde_json::from_str(include_str!("storage_wire.json")).unwrap())
+        .as_array()?
+        .iter()
+        .find(|row| {
+            row["tool"] == *name
+                && row["field"] == *path
+                && row.get("swift") == *swift
+                && row.get("rust") == *rust
+        })?["contract"]
+        .as_str()
 }
 
 fn field_matches(encoded: &str, actual: Option<&Value>) -> bool {
@@ -189,6 +214,7 @@ const REVIEWER_WRITES: &[&str] = &[
 const ASSISTANT_ROUTES: &[&str] = &["agent_message_send", "agent_resolve"];
 
 // docs/mcp-contract.md:1035–1049 and docs/server/ui.md:374–378, 388–390.
+
 const STORAGE_ADMIN: &[&str] = &[
     "archive_storage_settings",
     "attachment_cleanup_preview",
@@ -371,14 +397,6 @@ const WIRE: &[WireException] = &[
     WireException::new(None, "history_list", "/inputSchema/properties/expected_revision",
         r####"{"minimum": 0, "type": "integer"}"####, " ",
         "docs/mcp-contract.md:312 and docs/server/api.md:648"),
-    WireException::new(None, "import_commit", "/description",
-        r####""Import Commit in the authenticated project scope. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.""####,
-        r####""Commit the exact staged import preview in the scoped project. Supply the same staged_upload, format and namespace, the current expected_revision and preview_digest. Read the accepted operation for its final receipt. Reuse the original command ID for replay.""####,
-        "docs/server/api.md:705–706 and docs/server/objects.md:261–266"),
-    WireException::new(None, "import_preview", "/description",
-        r####""Import Preview in the authenticated project scope. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.""####,
-        r####""Preview a verified project-scoped staged_upload with its source format, namespace and optional destination Epic. Read the accepted operation for its final preview. Apply the returned digest and original source when committing.""####,
-        "docs/server/api.md:705–706 and docs/server/objects.md:261–266"),
     WireException::new(None, "media_intake_preview", "/description",
         r####""Prepare a frozen intake for a Draft round from explicit workspace files, literal text or TSV and finite type-defined metadata mapping. Files are copied and hash-checked during capture; preview publishes and decides nothing. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.""####,
         r####""Prepare a frozen intake for a Draft round using exactly one of scoped source objects, literal text or TSV. Supply a finite type-defined metadata mapping where needed. Preview publishes and decides nothing. Read the accepted operation for its final plan. Reuse the original command ID for replay. Give exactly one of sources, text or tsv.""####,
@@ -387,14 +405,6 @@ const WIRE: &[WireException] = &[
         r####""Publish exact Draft targets of a round with the round's expected_revision, observed_context_token and, per item, the item revision, Draft target and its publication preview review_basis_signature from media_round_get. The same frozen preview, intake and target checks as the owner's Publish apply; the first publication needs approved project context. Agent callers require allowed agent_rule_changes; owner_only refuses with HUMAN_CHANNEL_REQUIRED. Recorded as an agent action. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.""####,
         r####""Publish exact Draft targets of a round with its expected_revision and observed_context_token. Supply either explicit items with their revisions, exact target IDs and review basis signatures or the exact ready-set selection from publication preview. The frozen preview, intake, project context and target checks stay in force. Agent callers require allowed agent_rule_changes. Read the accepted operation for its final receipt. Reuse the original command ID for replay. Give exactly one of items or selection.""####,
         "docs/server/api.md:1119, 1133–1142 and docs/server/api.md:1635–1656"),
-    WireException::new(None, "operation_get", "/description",
-        r####""Read this caller's durable long operation by operation_id and project_id. Returns queued, running, succeeded with the original result envelope, or failed with its error. Acceptance is not completion. Replay only the exact original method, parameters and command_id to reconcile an interrupted operation. Each read of a succeeded work_claim, batch_claim or work_takeover operation issues a fresh claim token and invalidates the token from any earlier read or replay; use the token from the latest read.""####,
-        r####""Read this caller's durable operation by operation_id. If you supply a project_id, use the original scoped project. Returns queued, running, succeeded with the original result, or failed with its error. Use exact same-intent replay through the original command for claim recovery.""####,
-        "docs/server/api.md:309–316"),
-    WireException::new(None, "operation_wait", "/description",
-        r####""Wait for a long command that returned command_outcome=accepted, without an operation_get loop. Returns the original command's final reply when the operation succeeds and its error when the operation fails. After wait_seconds (default and maximum 45) it returns the operation with its state and wait.finished=false: call this tool again with the same operation_id; do not send a new command. Other calls of this conversation run during the wait. A wait never cancels the operation. Each final read of a work_claim, batch_claim, work_takeover or work_child_accept operation issues a fresh claim token; use the latest one. Tool descriptions name the commands that can return an operation.""####,
-        r####""Wait up to timeout_seconds (at most 45) for this caller's durable operation. If you supply project_id, use the original scoped project. Returns its terminal result or error, or the current state with wait.finished=false. Wait does not cancel the operation. Use exact same-intent replay through the original command for claim recovery.""####,
-        "docs/server/api.md:309–316"),
     WireException::new(Some("disconnected"), "service_info", "/description",
         r#""This MCP connection is not bound to a native thread because the host supplied no supported native identity at startup. Codex can identify each tool call with host-authored _meta.threadId; a shell connection does not bind this MCP process.""#,
         r#""Read limited Checklist connection status.""#,
@@ -440,25 +450,6 @@ const WIRE: &[WireException] = &[
     WireException::new(None, "epic_list", "/inputSchema/properties/epic_id",
         " ", r#"{"type":"string"}"#,
         "docs/server/api.md:1006"),
-    WireException::new(None, "import_commit", "/inputSchema/properties/path",
-        r#"{"maxLength":4000,"type":"string"}"#, " ",
-        "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266"),
-    WireException::new(None, "import_commit", "/inputSchema/properties/staged_upload",
-        " ", r#"{"type":"string"}"#,
-        "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266"),
-    WireException::new(None, "import_commit", "/inputSchema/required",
-        r#"["command_id","project_id"]"#,
-        r#"["staged_upload","source_format","source_namespace","expected_revision","preview_digest","project_id"]"#,
-        "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266"),
-    WireException::new(None, "import_preview", "/inputSchema/properties/path",
-        r#"{"maxLength":4000,"type":"string"}"#, " ",
-        "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266"),
-    WireException::new(None, "import_preview", "/inputSchema/properties/staged_upload",
-        " ", r#"{"type":"string"}"#,
-        "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266"),
-    WireException::new(None, "import_preview", "/inputSchema/required",
-        r#"["project_id"]"#, r#"["staged_upload","source_format","source_namespace","project_id"]"#,
-        "docs/server/api.md:574–577, 691–692 and docs/server/objects.md:261–266"),
     WireException::new(None, "media_intake_preview", "/inputSchema/properties/sources/items/properties/object_id",
         " ", r#"{"format":"uuid","type":"string"}"#,
         "docs/server/api.md:574–577, 1076, 1125–1130"),
@@ -476,18 +467,6 @@ const WIRE: &[WireException] = &[
         r#"["project_id","command_id","round_id","expected_revision","observed_context_token","items"]"#,
         r#"["project_id","round_id","expected_revision","observed_context_token"]"#,
         "docs/server/api.md:1100, 1114–1123 and docs/server/ui.md:251–256"),
-    WireException::new(None, "operation_get", "/inputSchema/required",
-        r#"["operation_id","project_id"]"#, r#"["operation_id"]"#,
-        "docs/server/api.md:310–316"),
-    WireException::new(None, "operation_wait", "/inputSchema/required",
-        r#"["operation_id","project_id"]"#, r#"["operation_id"]"#,
-        "docs/server/api.md:310–316"),
-    WireException::new(None, "operation_wait", "/inputSchema/properties/timeout_seconds",
-        " ", r#"{"minimum":0,"type":"number","maximum":45}"#,
-        "docs/server/api.md:315–316 and docs/mcp-contract.md:294–295"),
-    WireException::new(None, "operation_wait", "/inputSchema/properties/wait_seconds",
-        r#"{"maximum":45,"minimum":0,"type":"number"}"#, " ",
-        "docs/server/api.md:315–316 and docs/mcp-contract.md:294–295"),
     WireException::new(None, "session_inbox", "/inputSchema/required",
         r#"["project_id"]"#, r#"[]"#,
         "docs/server/api.md:401–411"),

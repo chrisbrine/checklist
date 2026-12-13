@@ -22,7 +22,7 @@ use checklist_store_runtime::{
     Store,
     backup_records::{
         PruneError, RETENTION_JOB_KIND, Retirement, Selection, VerifiedRestore,
-        complete_prune_member, next_prune_member, prune_args, prune_preview, stage_prune_batch,
+        complete_prune_member, next_prune_member, prune_args, stage_prune_batch,
         verify_isolated_restore,
     },
     production::PrivateOperation,
@@ -34,9 +34,10 @@ use checklist_object_operations::{StorageError, backups::ExactStorage};
 use checklist_store_backup_records::{
     attention::record_capture_failure,
     scratch::{
-        create_generation_dir, pending_generation_scratch_ids, require_scratch,
+        create_generation_dir, pending_generation_scratch_ids, preview_retirement, require_scratch,
         retire_generation_scratch, retire_terminal_scratch,
     },
+    validation::retirement_method,
 };
 
 pub struct WorkerStorage {
@@ -200,27 +201,16 @@ impl BackupWorker {
         let ReceiptBody::Inline(intent) = operation.intent() else {
             return Err(Error::Conflict);
         };
-        let method = match operation.method() {
-            "backup_prune_preview" => Method::PrunePreview,
-            "backup_incomplete_preview" => Method::IncompletePreview,
-            "backup_prune" => Method::Prune,
-            "backup_incomplete_retire" => Method::IncompleteRetire,
-            _ => return Err(Error::NotFound),
-        };
+        let method = retirement_method(operation.method())?;
         let (selection, reviewed) = prune_args(method, &intent["args"])?;
         if reviewed.is_some() {
-            self.manual_prune(operation, selection, reviewed).await?;
-        } else {
-            operation
-                .finish(async |db| {
-                    let value = prune_preview(db, selection).await?;
-                    Ok(TransactionWork::new(Terminal::Success(
-                        ReceiptBody::Inline(value),
-                    )))
-                })
-                .await?;
+            return self.manual_prune(operation, selection, reviewed).await;
         }
-        Ok(())
+        let candidates = (method == Method::IncompletePreview)
+            .then(|| pending_generation_scratch_ids(&self.scratch));
+        operation
+            .finish(async |db| preview_retirement(db, selection, candidates).await)
+            .await
     }
 
     async fn periodic_cleanup(&mut self, store: &Store) -> Result<(), Error> {
