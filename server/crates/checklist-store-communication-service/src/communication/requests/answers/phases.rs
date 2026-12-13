@@ -3,7 +3,7 @@ pub(super) async fn verified_target(
     db: &mut PgConnection,
     work: &Write<'_>,
     context: &AnswerContext<'_, '_>,
-) -> Result<Option<String>, Fault> {
+) -> Result<Option<VerifiedTarget>, Fault> {
     let AnswerContext {
         request,
         args,
@@ -12,41 +12,44 @@ pub(super) async fn verified_target(
         input,
         ..
     } = *context;
-    let complete = input.complete;
-    let mut verified_digest = None;
-    if complete && let Some(attachment) = request.form["target_attachment_id"].as_str() {
-        let expected: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT target_digest::bytea FROM checklist.human_requests WHERE project_id=$1 AND id=$2",
-        ).bind(work.project).bind(&request.id).fetch_one(&mut *db).await?;
-        let expected = expected.ok_or_else(|| Fault::code("TARGET_CHANGED"))?;
-        let digest = Digest::from_slice(&expected)?.to_string();
-        if args["target_sha256"].as_str() != Some(digest.as_str())
-            || attachment_digest(db, work.project, task, attachment)
-                .await?
-                .as_deref()
-                != Some(expected.as_slice())
-        {
-            return Err(Fault::code("TARGET_CHANGED"));
-        }
-        hooks
-            .and_then(|hooks| hooks.inspected.as_ref())
-            .filter(|proof| {
-                proof.project == work.project
-                    && proof.task == task
-                    && proof.attachment == attachment
-                    && expected == proof.digest
-            })
-            .ok_or_else(|| {
-                Fault::stale_evidence(
-                    "inspection_changed",
-                    json!({"attachment_id":attachment,"sha256":digest,"state":"verified"}),
-                    json!({"state":"inspection_proof_not_matched"}),
-                    "Open the current request and inspect its current attachment.",
-                )
-            })?;
-        verified_digest = Some(digest);
+    let Some(attachment) = request.form["target_attachment_id"]
+        .as_str()
+        .filter(|_| input.complete)
+    else {
+        return Ok(None);
+    };
+    let expected: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT target_digest::bytea FROM checklist.human_requests WHERE project_id=$1 AND id=$2",
+    )
+    .bind(work.project)
+    .bind(&request.id)
+    .fetch_one(&mut *db)
+    .await?;
+    let expected = expected.ok_or_else(|| Fault::code("TARGET_CHANGED"))?;
+    let digest = Digest::from_slice(&expected)?.to_string();
+    let (actual, details) = managed_attachment(db, work.project, task, attachment)
+        .await?
+        .ok_or_else(|| Fault::code("TARGET_CHANGED"))?;
+    if args["target_sha256"].as_str() != Some(digest.as_str())
+        || actual.as_deref() != Some(expected.as_slice())
+    {
+        return Err(Fault::code("TARGET_CHANGED"));
     }
-    Ok(verified_digest)
+    hooks
+        .and_then(|hooks| hooks.inspected.as_ref())
+        .filter(|proof| {
+            (proof.project, proof.task, proof.attachment, proof.digest)
+                == (work.project, task, attachment, expected.as_slice())
+        })
+        .ok_or_else(|| {
+            Fault::stale_evidence(
+                "inspection_changed",
+                json!({"attachment_id":attachment,"sha256":digest,"state":"verified"}),
+                json!({"state":"inspection_proof_not_matched"}),
+                "Open the current request and inspect its current attachment.",
+            )
+        })?;
+    Ok(Some(VerifiedTarget::from_details(digest, &details)))
 }
 pub(super) async fn save_response(
     db: &mut PgConnection,
@@ -54,7 +57,7 @@ pub(super) async fn save_response(
     context: &AnswerContext<'_, '_>,
     proof: Uuid,
     files: &[Value],
-    verified_digest: Option<&str>,
+    verified: Option<&VerifiedTarget>,
 ) -> Result<String, Fault> {
     let request = context.request;
     let input = context.input;
@@ -64,10 +67,10 @@ pub(super) async fn save_response(
     let answers = &input.answers;
     let current_identity = &input.current_identity;
     let response = Uuid::new_v4().to_string();
-    let images = super::inspection::marks(context, verified_digest)?;
+    let images = super::inspection::marks(context, verified)?;
     let payload = json!({"source_session_id":"human","source_authorization_generation":"human","author_display":"You",
         "form_identity":current_identity,"answers":answers,"files":files,"explanation":explanation,
-        "action":action,"complete":complete,"target_sha256":verified_digest,"inspected_images":images});
+        "action":action,"complete":complete,"target_sha256":verified.map(|target| &target.digest),"inspected_images":images});
     sqlx::query(
         "INSERT INTO checklist.request_responses(project_id,id,request_id,revision,form_revision,
                     origin,proof_id,created_at,payload)

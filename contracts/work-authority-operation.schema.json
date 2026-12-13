@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Initial Checklist work authority operation acceptance",
+  "title": "Initial Checklist work authority command receipt",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -9,36 +9,12 @@
       "format": "uuid"
     },
     "command_outcome": {
-      "const": "accepted"
+      "enum": ["accepted", "succeeded"]
     },
     "write_admission": {
       "type": "object"
     },
-    "data": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string",
-          "format": "uuid"
-        },
-        "state": {
-          "enum": [
-            "queued",
-            "running"
-          ]
-        },
-        "revision": {
-          "type": "integer",
-          "minimum": 1
-        }
-      },
-      "required": [
-        "id",
-        "state",
-        "revision"
-      ]
-    },
+    "data": {"type": "object"},
     "operation_id": {
       "type": "string",
       "format": "uuid"
@@ -47,7 +23,26 @@
   "required": [
     "command_id",
     "command_outcome",
-    "operation_id",
     "data"
-  ]
+  ],
+  "if": {"properties": {"command_outcome": {"const": "accepted"}}},
+  "then": {
+    "required": ["operation_id"],
+    "properties": {
+      "data": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "state": {"enum": ["queued", "running"]},
+          "revision": {"type": "integer", "minimum": 1}
+        },
+        "required": ["id", "state", "revision"]
+      }
+    }
+  },
+  "else": {
+    "description": "An inline work-authority result, such as a successful work_claim on the Rust server.",
+    "not": {"required": ["operation_id"]}
+  }
 }

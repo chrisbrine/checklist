@@ -50,7 +50,7 @@ fn review_fixture_methods() -> impl Iterator<Item = &'static &'static str> + Clo
     checklist_api::review::WORKER_COMMANDS
         .iter()
         .chain(checklist_api::review::REVIEWER_COMMANDS)
-        .chain(&["work_claim", "session_inbox"])
+        .chain(&["work_claim", "work_release", "session_inbox"])
 }
 
 #[test]

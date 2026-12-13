@@ -5,6 +5,7 @@ mod inspection;
 use super::forms::{answer_text, entry_array, validated_answers};
 use super::*;
 use files::validated_files;
+use inspection::VerifiedTarget;
 
 mod phases;
 struct AnswerContext<'a, 'proof> {
@@ -47,7 +48,7 @@ pub(in crate::communication) async fn answer(
         task,
         input: &input,
     };
-    let verified_digest = phases::verified_target(db, work, &context).await?;
+    let verified = phases::verified_target(db, work, &context).await?;
     if input.complete {
         checklist_store_owner::request_detail::validate_review_answer(
             db,
@@ -58,15 +59,8 @@ pub(in crate::communication) async fn answer(
         .await
         .map_err(review_fault)?;
     }
-    let response = phases::save_response(
-        db,
-        work,
-        &context,
-        proof,
-        &files,
-        verified_digest.as_deref(),
-    )
-    .await?;
+    let response =
+        phases::save_response(db, work, &context, proof, &files, verified.as_ref()).await?;
     let note = phases::continuation_note(db, work, &context, &ticket, &response).await?;
     let gate = phases::gate(db, work, &context, &response).await?;
     phases::finish(db, work, &context, &response, note, gate).await

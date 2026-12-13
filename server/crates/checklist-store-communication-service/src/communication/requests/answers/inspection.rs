@@ -1,8 +1,23 @@
 use super::*;
 
+pub(super) struct VerifiedTarget {
+    pub(super) digest: String,
+    pub(super) is_image: bool,
+}
+
+impl VerifiedTarget {
+    pub(super) fn from_details(digest: String, details: &Value) -> Self {
+        let is_image = details["evidence_class"] == "image"
+            || details["content_type"]
+                .as_str()
+                .is_some_and(|mime| mime.starts_with("image/"));
+        Self { digest, is_image }
+    }
+}
+
 pub(super) fn marks(
     context: &AnswerContext<'_, '_>,
-    verified_digest: Option<&str>,
+    verified: Option<&VerifiedTarget>,
 ) -> Result<Value, Fault> {
     let Some(proposed) = context
         .args
@@ -27,9 +42,9 @@ pub(super) fn marks(
     }
     let artifact = context.request.form["target_attachment_id"]
         .as_str()
-        .zip(verified_digest)
+        .zip(verified.filter(|target| target.is_image))
         .ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-    let expected = json!({"artifact_id":artifact.0,"sha256":artifact.1,
+    let expected = json!({"artifact_id":artifact.0,"sha256":artifact.1.digest,
         "target_manifest_id":format!("request:{}", context.input.current_identity)});
     if items.as_slice() != std::slice::from_ref(&expected) {
         return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
