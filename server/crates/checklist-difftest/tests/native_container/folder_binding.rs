@@ -1,4 +1,5 @@
 use super::*;
+use checklist_domain::identity::{ContainerWorkspace, Installation};
 
 const PATH: &str = "/workspaces/folder-fixture";
 const REVOKE: &str = "POST /v1/auth/container-workspaces/{id}/revoke";
@@ -45,13 +46,37 @@ async fn resolve(
     fallback: &BrokerBinding,
     container: char,
 ) -> Option<BrokerBinding> {
-    let body = request(fallback, container, PATH, Value::Null);
+    let mut body = request(fallback, container, PATH, Value::Null);
+    if machine.issuer_id != case.machine.issuer_id {
+        sign_peer(case, machine, &mut body);
+    }
     let (status, reply) = case.http.folder(machine, &body).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     if reply["data"].is_null() {
         return None;
     }
     Some(serde_json::from_value(reply["data"]["binding"].clone()).unwrap())
+}
+
+fn sign_peer(case: &Case, recipient: &Credentials, body: &mut Value) {
+    let identity = case.fixture.store.identity();
+    let installation = Installation {
+        server_id: identity.server_id,
+        incarnation: identity.incarnation,
+    };
+    let request: ContainerWorkspace = serde_json::from_value(body.clone()).unwrap();
+    let payload = request
+        .peer_payload(installation, issuer(&case.machine), issuer(recipient))
+        .unwrap();
+    let signature = case.key.sign_bytes(&serde_jcs::to_vec(&payload).unwrap());
+    body["peers"] = json!([{"issuer":case.machine.issuer_id,"signature":signature}]);
+}
+
+fn issuer(credentials: &Credentials) -> (&str, i64) {
+    (
+        &credentials.issuer_id,
+        credentials.issuer_generation.parse().unwrap(),
+    )
 }
 
 async fn assert_primary(case: &Case, agent: &Credentials, project: &str) {
@@ -172,6 +197,71 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
     assert_eq!(
         set_folder(&case, PATH, &project).await.0,
         StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn sibling_folder_rejects_asserted_coordinates_without_the_matching_peer_proof() {
+    let case = Case::new("codex", false, false).await;
+    let project = create(&case, "Proof-scoped folder").await;
+    assert_eq!(set_folder(&case, PATH, &project).await.0, StatusCode::OK);
+    let (_, machine, fallback) = sibling(&case).await;
+    let mut body = request(&fallback, 'a', PATH, Value::Null);
+    assert_eq!(
+        case.http.folder(&machine, &body).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    sign_peer(&case, &case.machine, &mut body);
+    assert_eq!(
+        case.http.folder(&machine, &body).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    sign_peer(&case, &machine, &mut body);
+    body["fallback"]["conversation"] = json!(Uuid::new_v4());
+    assert_eq!(
+        case.http.folder(&machine, &body).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    let grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.project_grants WHERE issuer_id=$1 AND project_id=$2",
+    )
+    .bind(&machine.issuer_id)
+    .bind(&project)
+    .fetch_one(&case.fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(grants, 0);
+}
+
+#[tokio::test]
+async fn sibling_folder_refuses_issuers_with_different_recorded_physical_hosts() {
+    let case = Case::new("codex", false, false).await;
+    let project = create(&case, "Different host folder").await;
+    assert_eq!(set_folder(&case, PATH, &project).await.0, StatusCode::OK);
+    let (_, machine, fallback) = sibling(&case).await;
+    for issuer in [&case.machine.issuer_id, &machine.issuer_id] {
+        sqlx::query(
+            "WITH host AS (
+                 INSERT INTO checklist.roster_physical_hosts(computer_id,name,platform)
+                 VALUES ($1,$2,'linux') RETURNING computer_id
+             )
+             UPDATE checklist.identity_machines SET physical_host_id=host.computer_id
+             FROM host WHERE issuer_id=$2",
+        )
+        .bind(Uuid::new_v4())
+        .bind(issuer)
+        .execute(&case.fixture.pool)
+        .await
+        .unwrap();
+    }
+    let mut body = request(&fallback, 'a', PATH, Value::Null);
+    sign_peer(&case, &machine, &mut body);
+    assert_eq!(
+        case.http.folder(&machine, &body).await.0,
+        StatusCode::FORBIDDEN
     );
 }
 

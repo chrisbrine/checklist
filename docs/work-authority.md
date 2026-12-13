@@ -53,9 +53,12 @@ stops at 1,024 projects (`PROJECT_LIMIT`).
 An enrolled container worker can call `project_workspace_bind` from the root
 of its top-level `/workspaces/<slug>` folder for a project it can access.
 The broker verifies the actual directory and the service records the grant
-without owner proof. New Claude, Codex and Gemini conversations from that
-folder in the same container enroll into the same project. Each uses its own
-issuer's workspace grant and capability ceiling. The caller keeps its existing
+without owner proof. An approved workspace or its verified linked Git checkout
+keeps its configured routing. New Claude, Codex and Gemini conversations from
+a bound folder in the same container enroll into the same project. The service
+checks the granting issuer's signature before extending the grant to an issuer
+in that container. Each uses its own workspace grant and capability ceiling.
+The caller keeps its existing
 enrollment. A new conversation can use Git capture, file staging and file
 reservations through the usual binding and operation checks. The owner can
 revoke the dynamic folder across all its issuers. Later conversations use the

@@ -1,6 +1,6 @@
 //! Folder coordinates asserted by the authenticated Linux container broker.
 
-use super::{BrokerBinding, Digest, InvalidIdentity, identifier_valid};
+use super::{BrokerBinding, Digest, Installation, InvalidIdentity, Signature, identifier_valid};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -71,6 +71,36 @@ pub struct ContainerWorkspace {
     pub folder: ContainerFolder,
     pub fallback: BrokerBinding,
     pub bind: Option<FolderBind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<FolderPeer>,
+}
+
+impl ContainerWorkspace {
+    pub fn peer_payload<'a>(
+        &'a self,
+        installation: Installation,
+        peer: (&'a str, i64),
+        recipient: (&'a str, i64),
+    ) -> Result<impl Serialize + 'a, InvalidIdentity> {
+        Ok((
+            "checklist-container-folder-peer-v1",
+            installation.server_id,
+            installation.incarnation,
+            peer,
+            recipient,
+            self.folder.root_ref()?,
+            &self.folder.path,
+            &self.fallback,
+            &self.bind,
+        ))
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderPeer {
+    pub issuer: String,
+    pub signature: Signature,
 }
 
 #[derive(Deserialize, Serialize)]

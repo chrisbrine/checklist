@@ -1,5 +1,6 @@
-use checklist_domain::identity::{ContainerWorkspace, Digest};
+use checklist_domain::identity::{ContainerWorkspace, Digest, Installation, KeyPurpose};
 use checklist_store_core::Error;
+use checklist_store_identity::pairing::{current_key, live_issuer};
 use serde_json::Value;
 use sqlx::PgConnection;
 
@@ -26,6 +27,53 @@ impl FolderGrant {
 
     pub(super) fn own_id(&self, machine: &str) -> Option<&str> {
         (self.machine_id == machine).then_some(&self.id)
+    }
+
+    pub(super) async fn verify_peer(
+        &self,
+        db: &mut PgConnection,
+        caller: (&str, i64),
+        installation: Installation,
+        request: &ContainerWorkspace,
+    ) -> Result<(), Error> {
+        let peer = &self.machine_id;
+        if caller.0 == peer {
+            return Ok(());
+        }
+        let proof = request
+            .peers
+            .iter()
+            .find(|proof| proof.issuer == *peer)
+            .ok_or(Error::Unauthorized)?;
+        let issuer = live_issuer(db, peer, false).await?;
+        let key = current_key(db, peer, issuer.generation, KeyPurpose::MachineAttestation).await?;
+        let payload = request.peer_payload(installation, (peer, issuer.generation), caller)?;
+        key.verify_canonical(&payload, &proof.signature)
+            .map_err(|_| Error::Unauthorized)?;
+        verify_physical_host(db, caller.0, peer).await
+    }
+}
+
+async fn verify_physical_host(
+    db: &mut PgConnection,
+    caller: &str,
+    peer: &str,
+) -> Result<(), Error> {
+    let different: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT FROM checklist.identity_machines caller, checklist.identity_machines peer
+             WHERE caller.issuer_id=$1 AND peer.issuer_id=$2
+               AND caller.physical_host_id <> peer.physical_host_id
+         )",
+    )
+    .bind(caller)
+    .bind(peer)
+    .fetch_one(db)
+    .await?;
+    if different {
+        Err(Error::Unauthorized)
+    } else {
+        Ok(())
     }
 }
 

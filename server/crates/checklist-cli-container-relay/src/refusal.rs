@@ -15,6 +15,7 @@ pub enum Refusal {
     ExtraHolder,
     /// The working directory does not identify exactly one approved workspace of the issuer.
     NoWorkspace,
+    WorkspaceAlreadyApproved,
     /// The container has the maximum number of live channels.
     Busy,
     /// The host admitted the channel but serves no MCP in diagnostics mode.
@@ -48,6 +49,7 @@ impl Refusal {
             Self::UnknownProcess => "UNKNOWN_PROCESS",
             Self::ExtraHolder => "EXTRA_HOLDER",
             Self::NoWorkspace => "NO_WORKSPACE",
+            Self::WorkspaceAlreadyApproved => "WORKSPACE_ALREADY_APPROVED",
             Self::Busy => "HOST_BUSY",
             Self::DiagnosticsOnly => "DIAGNOSTICS_ONLY",
             Self::Unavailable => "HOST_UNAVAILABLE",

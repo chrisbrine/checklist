@@ -4,7 +4,9 @@
 mod grant;
 
 use super::{AuthError, IdentityService};
-use checklist_domain::identity::{Audience, BrokerBinding, ContainerWorkspace, FolderBind};
+use checklist_domain::identity::{
+    Audience, BrokerBinding, ContainerWorkspace, Digest, FolderBind, Installation,
+};
 use checklist_store_core::{Error, Lane};
 use checklist_store_identity::broker::{enrollment_target, machine_workspace};
 use grant::{FolderGrant, GrantScope, attach, find, lock};
@@ -24,7 +26,13 @@ impl IdentityService {
         let machine = self
             .check_access(&mut db, access, Audience::Machine, state.authority_epoch)
             .await?;
-        let result = select(&mut db, machine.issuer_id(), &root, request).await?;
+        let identity = self.primary.identity();
+        let installation = Installation {
+            server_id: identity.server_id,
+            incarnation: identity.incarnation,
+        };
+        let caller = (machine.issuer_id(), machine.generation());
+        let result = select(&mut db, caller, installation, &root, request).await?;
         db.commit().await?;
         Ok(result)
     }
@@ -32,36 +40,55 @@ impl IdentityService {
 
 async fn select(
     db: &mut PgConnection,
-    machine: &str,
+    caller: (&str, i64),
+    installation: Installation,
     root: &str,
-    mut request: ContainerWorkspace,
+    request: ContainerWorkspace,
 ) -> Result<Value, Error> {
+    let machine = caller.0;
     let fallback = &request.fallback;
     validate_fallback(fallback)?;
     let workspace = machine_workspace(db, machine, fallback).await?;
     let fingerprint = request.folder.fingerprint(root)?;
-    if let Some(bind) = request.bind.take() {
-        return bind_folder(db, (machine, root), request, bind).await;
+    let folder = find(db, machine, root).await?;
+    let usable = folder
+        .as_ref()
+        .filter(|grant| grant.usable(fingerprint.as_bytes()));
+    if let Some(grant) = usable {
+        grant
+            .verify_peer(db, caller, installation, &request)
+            .await?;
     }
-    let Some(folder) = find(db, machine, root).await? else {
+    if let Some(bind) = &request.bind {
+        return bind_folder(db, (machine, root), &request, bind, folder.as_ref()).await;
+    }
+    let Some(folder) = usable else {
         return Ok(Value::Null);
     };
-    if !folder.usable(fingerprint.as_bytes()) {
-        return Ok(Value::Null);
-    }
-    if !can_enroll(db, machine, fallback, folder.own_id(machine)).await? {
-        return Ok(Value::Null);
-    }
     let scope = GrantScope {
         permission: workspace.permission,
         capabilities: workspace.capabilities,
     };
+    resolve_folder(db, (machine, root), request, folder, scope, fingerprint).await
+}
+
+async fn resolve_folder(
+    db: &mut PgConnection,
+    (machine, root): (&str, &str),
+    request: ContainerWorkspace,
+    folder: &FolderGrant,
+    scope: GrantScope,
+    fingerprint: Digest,
+) -> Result<Value, Error> {
+    if !can_enroll(db, machine, &request.fallback, folder.own_id(machine)).await? {
+        return Ok(Value::Null);
+    }
     let Some(id) = attach(
         db,
         (machine, &folder.project_id, root),
         &request,
         scope,
-        Some(&folder),
+        Some(folder),
     )
     .await?
     else {
@@ -109,26 +136,20 @@ async fn can_enroll(
 async fn bind_folder(
     db: &mut PgConnection,
     (machine, root): (&str, &str),
-    request: ContainerWorkspace,
-    bind: FolderBind,
+    request: &ContainerWorkspace,
+    bind: &FolderBind,
+    folder: Option<&FolderGrant>,
 ) -> Result<Value, Error> {
     let project = bind.project_id.to_string();
-    let scope = caller_scope(db, machine, &project, &request.fallback, &bind).await?;
+    let scope = caller_scope(db, machine, &project, &request.fallback, bind).await?;
     let fingerprint = request.folder.fingerprint(root)?;
-    let folder = find(db, machine, root).await?;
-    check_existing(folder.as_ref(), &project, fingerprint.as_bytes())?;
-    if configured_for_project(db, &project, &request, &bind).await? {
+    check_existing(folder, &project, fingerprint.as_bytes())?;
+    if configured_for_project(db, &project, request, bind).await? {
         return Ok(json!({"project_id":project,"configured":true}));
     }
-    attach(
-        db,
-        (machine, &project, root),
-        &request,
-        scope,
-        folder.as_ref(),
-    )
-    .await?
-    .ok_or(Error::Unauthorized)?;
+    attach(db, (machine, &project, root), request, scope, folder)
+        .await?
+        .ok_or(Error::Unauthorized)?;
     Ok(json!({"project_id":project,"root_ref":root,"configured":false}))
 }
 

@@ -689,12 +689,21 @@ creator's CL-585 workspace grant when present and stores ordinary per-issuer
 workspace grants for other providers. The root reference combines the live
 Docker ID with the device and inode. The fingerprint uses the provisioning
 `checklist-container-workspace-v1` format and includes the path. Issuers in
-the same container resolve the same folder to the same project. Different
-containers and replacement directories with different inodes have distinct
-identities. The bind refuses a conflicting active configured workspace,
-conflicting dynamic binding, or revoked folder. Existing conversations keep
-their original enrollment. New conversations check the server before using
-the fallback.
+the same container resolve the same folder to the same project. Before the
+service extends a folder grant to another issuer, it verifies a signature from
+the issuer that holds the grant. The root broker signs with peer issuer keys
+configured for the same admitted Docker container and Checklist installation.
+The signature covers the request, folder identity and both issuer generations.
+The service also refuses when the issuers have different recorded physical
+hosts. Different containers and replacement directories with different inodes
+have distinct folder identities.
+
+The broker checks all provider configurations for its container and refuses
+a bind when the directory is an approved workspace or a verified linked Git
+checkout of one. Such directories keep their configured routing. The service
+also refuses conflicting dynamic bindings and revoked folders. Existing
+conversations keep their original enrollment. New conversations in eligible
+folders check the server before using the fallback.
 
 To revoke a dynamic folder, use the signed owner command
 `POST /v1/auth/container-workspaces/{id}/revoke` with the binding's

@@ -1,8 +1,6 @@
 //! Match Git's reciprocal linked-worktree pointers inside the provider's root.
 
-use super::{
-    Cwd, Directory, Identity, Issuer, WORKSPACE_BENEATH, Workspace, child_path, contained, peer,
-};
+use super::{Cwd, Directory, Identity, WORKSPACE_BENEATH, Workspace, child_path, contained, peer};
 use checklist_cli_codex_rollout::clean_absolute;
 use std::{
     fs::File,
@@ -17,7 +15,7 @@ use std::{
 const MAX_DEPTH: usize = 64;
 const MAX_GITFILE: u64 = 4096;
 
-pub(super) fn resolve(cwd: &Cwd, issuer: &Issuer) -> Option<Workspace> {
+pub(super) fn resolve(cwd: &Cwd, approved: impl Fn(&str) -> bool) -> Option<Workspace> {
     if !clean_absolute(&cwd.dir.path) {
         return None;
     }
@@ -27,20 +25,20 @@ pub(super) fn resolve(cwd: &Cwd, issuer: &Issuer) -> Option<Workspace> {
         .filter_map(Path::to_str)
         .find_map(|checkout| {
             let dir = contained::open_dir(&cwd.root, checkout).ok()?;
-            verify(cwd, issuer, checkout, dir.as_fd())
+            verify(cwd, &approved, checkout, dir.as_fd())
         })
 }
 
 pub(super) fn verify(
     cwd: &Cwd,
-    issuer: &Issuer,
+    approved: impl Fn(&str) -> bool,
     checkout: &str,
     dir: BorrowedFd<'_>,
 ) -> Option<Workspace> {
     let checkout_id = peer::identity(dir.as_raw_fd()).ok()?;
     let (gitfile, content, gitfile_id) = checkout_pointer(dir)?;
     let target = content.strip_prefix("gitdir: ")?.strip_suffix('\n')?;
-    let approved = approved_root(issuer, target)?;
+    let approved = approved_root(target).filter(|path| approved(path))?;
     let approved_dir = contained::open_dir(&cwd.root, approved).ok()?;
     let approved_id = peer::identity(approved_dir.as_raw_fd()).ok()?;
     let relative_target = child_path(approved, target)?;
@@ -77,19 +75,12 @@ fn checkout_pointer(dir: BorrowedFd<'_>) -> Option<(File, String, Identity)> {
     Some((file, content, (meta.dev(), meta.ino())))
 }
 
-fn approved_root<'a>(issuer: &'a Issuer, target: &str) -> Option<&'a str> {
+fn approved_root(target: &str) -> Option<&str> {
     if !clean_absolute(target) {
         return None;
     }
     let (root, name) = target.rsplit_once("/.git/worktrees/")?;
-    if name.contains('/') {
-        return None;
-    }
-    issuer
-        .workspaces
-        .iter()
-        .find(|path| path.as_str() == root)
-        .map(String::as_str)
+    (!name.contains('/')).then_some(root)
 }
 
 fn verify_backlink(

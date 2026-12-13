@@ -1,16 +1,16 @@
 use super::{Process, Sessions, Workspace};
 use crate::Refusal;
-use crate::service::workspace::dir_identity;
 use checklist_cli_container_relay::workspace_bind;
 use checklist_client::commands::{
-    BrokerBinding, ContainerFolder, ContainerWorkspace, Enrollment, FolderBind, Machine,
+    BrokerBinding, ContainerFolder, ContainerWorkspace, Enrollment, FolderBind, FolderPeer,
+    Machine,
     mcp::{
         channel::{BeforeDispatch, BrokerIo, BrokerReply, Disposition},
         tool_error,
     },
 };
 use serde_json::Value;
-use std::io;
+use std::{collections::BTreeSet, io};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
     time::Instant,
@@ -45,7 +45,7 @@ impl Sessions<'_> {
         }
         let folder = match self.observed_folder() {
             Ok(folder) => folder,
-            Err(Refusal::NoWorkspace) => return Ok(None),
+            Err(Refusal::NoWorkspace | Refusal::WorkspaceAlreadyApproved) => return Ok(None),
             Err(error) => return Err(io::Error::other(error.code())),
         };
         self.current(thread, false)?;
@@ -53,7 +53,9 @@ impl Sessions<'_> {
             folder,
             fallback: fallback.clone(),
             bind: None,
+            peers: Vec::new(),
         };
+        request.peers = self.folder_peers(&request);
         let mut reply = machine
             .container_workspace(&request)
             .await
@@ -87,12 +89,7 @@ impl Sessions<'_> {
         };
         let folder = match self.observed_folder() {
             Ok(folder) => folder,
-            Err(error) => {
-                return reply(refuse(
-                    error.code(),
-                    "Open a conversation at the root of a top-level /workspaces folder.",
-                ));
-            }
+            Err(error) => return reply(workspace_bind::folder_refusal(id, error)),
         };
         let wire = self.bind_request(thread, folder, enrolled, project)?;
         let outcome = io
@@ -119,18 +116,20 @@ impl Sessions<'_> {
             .fallback_binding(thread)
             .ok_or_else(|| io::Error::other("workspace_binding"))?;
         let (session_id, generation) = enrolled.recipient_identity();
-        let configured = self.configured_roots(&folder);
         let bind = FolderBind {
             project_id,
             session_id: Uuid::parse_str(session_id).map_err(io::Error::other)?,
             generation: generation.parse().map_err(io::Error::other)?,
-            configured,
+            configured: Vec::new(),
         };
-        Ok(ContainerWorkspace {
+        let mut request = ContainerWorkspace {
             folder,
             fallback,
             bind: Some(bind),
-        })
+            peers: Vec::new(),
+        };
+        request.peers = self.folder_peers(&request);
+        Ok(request)
     }
 
     async fn send_bind(&self, thread: Uuid, request: &ContainerWorkspace) -> io::Result<Value> {
@@ -144,23 +143,30 @@ impl Sessions<'_> {
             .map_err(io::Error::other)
     }
 
-    fn configured_roots(&self, folder: &ContainerFolder) -> Vec<(String, String)> {
-        let root = self.cwd_process().root();
+    fn observed_folder(&self) -> Result<ContainerFolder, Refusal> {
+        self.workspace.folder(
+            &self.cwd_process(),
+            &self.channel.container.id,
+            &self.channel.configured,
+        )
+    }
+
+    fn folder_peers(&self, request: &ContainerWorkspace) -> Vec<FolderPeer> {
+        // The channel contains only issuers configured for its admitted Docker container.
         self.channel
             .configured
             .iter()
-            .filter(|(_, path)| dir_identity(&root, path) == Some(folder.identity))
-            .filter_map(|(issuer, path)| {
-                let store = self.issuers.get(issuer).ok()??;
-                let id = store.configured_workspace_id(path)?;
-                Some((id.to_owned(), path.clone()))
+            .map(|(issuer, _)| issuer.as_str())
+            .filter(|issuer| *issuer != self.channel.issuer)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|issuer| {
+                self.issuers
+                    .get(issuer)
+                    .ok()??
+                    .folder_peer(issuer, self.store, request)
             })
             .collect()
-    }
-
-    fn observed_folder(&self) -> Result<ContainerFolder, Refusal> {
-        self.workspace
-            .folder(&self.cwd_process(), &self.channel.container.id)
     }
 
     fn cwd_process(&self) -> Process {

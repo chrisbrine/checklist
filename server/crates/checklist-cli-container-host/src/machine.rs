@@ -7,9 +7,12 @@
 
 use crate::config::MAX_WORKSPACES;
 use checklist_cli_capture::{MachineProof, SourceSigner};
-use checklist_cli_container_relay::{Catalogs, SessionCache, write_private};
+use checklist_cli_container_relay::{Catalogs, SessionCache, workspace_bind, write_private};
 use checklist_client::{
-    commands::{Attestor, BrokerBinding, Installation, Machine, MachineHost, Server},
+    commands::{
+        Attestor, BrokerBinding, ContainerWorkspace, FolderPeer, Installation, Machine,
+        MachineHost, Server,
+    },
     transport::Trust,
 };
 use serde::Deserialize;
@@ -136,12 +139,23 @@ impl MachineStore {
         &self.record.origin
     }
 
-    pub(crate) fn configured_workspace_id(&self, path: &str) -> Option<&str> {
-        self.record
-            .workspaces
-            .iter()
-            .find(|entry| entry.path == path)
-            .map(|entry| entry.binding.workspace_id.as_str())
+    pub(crate) fn folder_peer(
+        &self,
+        issuer: &str,
+        recipient: &Self,
+        request: &ContainerWorkspace,
+    ) -> Option<FolderPeer> {
+        let record = &self.record;
+        let recipient = &recipient.record;
+        if record.origin != recipient.origin || record.installation != recipient.installation {
+            return None;
+        }
+        workspace_bind::signed_peer(
+            request,
+            record.installation,
+            (issuer, &record.machine_credentials, &record.attestor_pkcs8),
+            &recipient.machine_credentials,
+        )
     }
 
     /// Use the current issuer credential. If rotation is in flight, refuse the proof.

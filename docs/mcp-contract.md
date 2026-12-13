@@ -335,12 +335,13 @@ An enrolled container worker can call `project_workspace_bind` with
 created with `project_create`. The caller needs a live grant in that
 project. The broker supplies the folder and no owner proof is required.
 Successful dynamic binds return `project_id`, `root_ref` and
-`configured:false`. A matching active owner-configured folder returns
-`configured:true`. A different project or a revoked binding returns
-`CONFLICT`. If the reply is lost, repeat the same bind. Start a new
-conversation in the folder to use the binding. Other enrolled provider issuers
-in the same container use the existing project. The read-only CLI uses its
-configured binding. [Owner revocation](server/auth.md#container-folder-binding-cl-586)
+`configured:false`. An approved workspace or a verified linked Git checkout
+recognized by any provider in the container returns `WORKSPACE_ALREADY_APPROVED`.
+A conflicting dynamic project or a revoked binding returns `CONFLICT`. If the
+reply is lost, repeat the same bind. Start a new conversation in the folder to
+use the binding. The broker proves that another enrolled provider issuer shares
+the same container before the service extends the existing grant. The read-only
+CLI uses its configured binding. [Owner revocation](server/auth.md#container-folder-binding-cl-586)
 
 Local files: `attachment_add` (a `path`, or `source` of kind `workspace_file`) and `project_icon_import` with a `path` stage one file from the provider's approved workspace, as on a Mac or Linux machine. The host opens that workspace inside the container's root through `/proc/<pid>/root` without following symlinks or magic links; a directory with another device or inode than the workspace that admission matched gives `ROOT_MISMATCH`. The provider's real and effective user and group IDs must match the host configuration at admission and staging. A helper drops to the configured UID and GID to read one regular file beneath the workspace; it refuses with `FILE_ACCESS_REQUIRED` unless its permitted, effective and ambient capability sets are empty and its only supplementary group is the configured GID after the drop; `..`, symlinks, other file types, hard-linked files and files over the size limit are refused, and a file whose size, link count, mode, modification or change time changes during the copy gives `SOURCE_CHANGED`. A helper that passes the request's time limit is killed and the call gives `SOURCE_CAPTURE_TIMEOUT`. The channel recheck runs before and after each copy. Eligible container workers see `work_source_capture` when the host can run trusted Git under Landlock with the required unit capabilities. The host checks the pinned workspace root's owner against the provider UID; a mismatch gives `SOURCE_PATH_OUTSIDE_SCOPE`. The server records `binding_scope` and `proof_level` `container_host` for the signed capture. What it does not prove: one container is one trust domain. Any process with the container user can start its own provider, write transcript files and use the shim, so the proof cannot tell sessions in one container apart against a hostile process in that container. It does not isolate workspaces, and it does not pin the provider executable hash.
 

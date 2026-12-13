@@ -19,7 +19,7 @@ pub use browser::{
     BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid, browser_issuer_valid,
     browser_login_valid,
 };
-pub use container_workspace::{ContainerFolder, ContainerWorkspace, FolderBind};
+pub use container_workspace::{ContainerFolder, ContainerWorkspace, FolderBind, FolderPeer};
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
 
 pub const CODEX_HANDOFF_REPORT_CAPABILITY: &str = "codex_handoff_report";

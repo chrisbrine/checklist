@@ -1,6 +1,9 @@
 //! MCP schema and replies for binding an admitted container folder.
 
-use checklist_client::commands::mcp::tool_error;
+use crate::Refusal;
+use checklist_client::commands::{
+    Attestor, ContainerWorkspace, FolderPeer, Installation, mcp::tool_error,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -27,6 +30,46 @@ pub fn project(request: &Value) -> Option<Uuid> {
     serde_json::from_value::<Arguments>(request["params"]["arguments"].clone())
         .ok()
         .map(|args| args.project_id)
+}
+
+pub fn signed_peer(
+    request: &ContainerWorkspace,
+    installation: Installation,
+    (issuer, credentials, attestor): (&str, &Value, &[u8]),
+    recipient: &Value,
+) -> Option<FolderPeer> {
+    let peer = issuer_identity(credentials)?;
+    if peer.0 != issuer {
+        return None;
+    }
+    let payload = request
+        .peer_payload(installation, peer, issuer_identity(recipient)?)
+        .ok()?;
+    let signature = Attestor::from_pkcs8(attestor)
+        .ok()?
+        .sign_canonical(&payload)
+        .ok()?;
+    Some(FolderPeer {
+        issuer: issuer.to_owned(),
+        signature,
+    })
+}
+
+fn issuer_identity(credentials: &Value) -> Option<(&str, i64)> {
+    Some((
+        credentials["issuer_id"].as_str()?,
+        credentials["issuer_generation"].as_str()?.parse().ok()?,
+    ))
+}
+
+pub fn folder_refusal(id: &Value, error: Refusal) -> Value {
+    let message = match error {
+        Refusal::WorkspaceAlreadyApproved => {
+            "This directory already matches an approved workspace or its linked Git checkout."
+        }
+        _ => "Open a conversation at the root of a top-level /workspaces folder.",
+    };
+    tool_error(id.clone(), error.code(), message, None)
 }
 
 pub fn reply(id: &Value, value: Value) -> Value {

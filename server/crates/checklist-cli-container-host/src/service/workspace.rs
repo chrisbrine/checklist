@@ -87,12 +87,13 @@ impl Workspace {
         &self,
         process: &Process,
         container: &str,
+        configured: &[(String, String)],
     ) -> Result<ContainerFolder, Refusal> {
         let cwd = Cwd::read(process)?;
         if cwd.dir.path != self.cwd.path || cwd.dir.identity != self.cwd.identity {
             return Err(Refusal::NoWorkspace);
         }
-        cwd.folder(container)
+        cwd.bindable_folder(container, configured)
     }
 
     pub(super) fn bound_folder(&self, folder: ContainerFolder) -> Self {
@@ -185,6 +186,23 @@ impl Cwd {
         })
     }
 
+    fn bindable_folder(
+        &self,
+        container: &str,
+        configured: &[(String, String)],
+    ) -> Result<ContainerFolder, Refusal> {
+        let folder = self.folder(container)?;
+        let approved = |root: &str| configured.iter().any(|(_, path)| path == root);
+        if configured
+            .iter()
+            .any(|(_, path)| dir_identity(&self.root, path) == Some(folder.identity))
+            || worktree::resolve(self, approved).is_some()
+        {
+            return Err(Refusal::WorkspaceAlreadyApproved);
+        }
+        Ok(folder)
+    }
+
     pub(super) fn exact(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
         let identity = self.dir.identity;
         Self::unique(issuer, |path| {
@@ -202,7 +220,9 @@ impl Cwd {
     }
 
     pub(super) fn linked(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
-        Ok(worktree::resolve(self, issuer))
+        Ok(worktree::resolve(self, |root| {
+            issuer.workspaces.iter().any(|path| path == root)
+        }))
     }
 
     pub(super) fn fallback(&self, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {

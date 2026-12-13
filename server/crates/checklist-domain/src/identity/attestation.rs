@@ -1,9 +1,9 @@
-use super::{Digest, Envelope, PublicKey, decode_secret, encode_secret};
+use super::{Digest, Envelope, PublicKey, Signature, decode_secret, encode_secret};
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -68,14 +68,19 @@ impl Attestor {
     }
 
     pub fn sign_envelope(&self, envelope: &Envelope) -> Result<String, AttestationError> {
-        let message = envelope
-            .message()
-            .map_err(|_| AttestationError::Protocol("invalid challenge"))?;
+        self.sign_canonical(envelope)
+            .map(|signature| encode_secret(signature.as_bytes()))
+    }
+
+    pub fn sign_canonical(&self, payload: &impl Serialize) -> Result<Signature, AttestationError> {
+        let message = serde_jcs::to_vec(payload)
+            .map_err(|_| AttestationError::Protocol("invalid attestation payload"))?;
         let signature = self
             .0
             .sign(&SystemRandom::new(), &message)
             .map_err(|_| AttestationError::Invalid("machine attestation failed"))?;
-        Ok(encode_secret(signature.as_ref()))
+        Signature::parse(&encode_secret(signature.as_ref()))
+            .map_err(|_| AttestationError::Invalid("invalid machine signature"))
     }
 }
 
