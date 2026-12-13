@@ -131,14 +131,11 @@ impl IdentityService {
                 crate::communication::owner_note_destination(db, project, &id, true).await?;
             result["task"]["t3"] =
                 crate::agents::t3::ticket_hint(db, self.t3_origin(), project, &id).await?;
-            if input.args["detail_level"] == "full" {
-                self.owner_ticket_history(db, input, &id, &mut result)
-                    .await?;
-            }
         }
+        self.ticket_context_details(db, input, &id, &mut result).await?;
         Ok(result)
     }
-    async fn owner_ticket_history(
+    async fn ticket_context_details(
         &self,
         db: &mut PgConnection,
         input: &WorkflowRead<'_>,
@@ -146,17 +143,15 @@ impl IdentityService {
         result: &mut Value,
     ) -> Result<(), ReadError> {
         let subject = input.subject;
+        let worker = (!input.owner).then_some(subject.issuer_id());
+        TicketHistory::extend_context(db, input.project, worker, input.args, result).await?;
+        if !TicketHistory::includes_history(input.args, input.owner) {
+            return Ok(());
+        }
         let grant = project_generation(db, subject, input.project).await?;
         let identity = self.store.identity;
         let key = TicketHistory::cursor_key(&self.store.admission_key, identity);
-        let binding = json!([
-            identity.incarnation,
-            subject.issuer_id(),
-            subject.principal(),
-            subject.generation(),
-            subject.authority_epoch(),
-            grant
-        ]);
+        let binding = TicketHistory::binding(identity, &credential_identity(subject), grant);
         extend_ticket_history(
             db,
             &key,
@@ -164,6 +159,7 @@ impl IdentityService {
                 project: input.project,
                 task,
                 args: input.args,
+                worker,
                 binding,
             },
             result,

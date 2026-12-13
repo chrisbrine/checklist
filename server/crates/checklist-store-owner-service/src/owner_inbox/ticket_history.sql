@@ -1,4 +1,5 @@
-WITH records(family, record_id, occurred, data) AS (
+WITH visible_messages AS NOT MATERIALIZED ({visible_messages}),
+records(family, record_id, occurred, data) AS (
     SELECT 'attempts', id, coalesce(started_at, '-infinity'), jsonb_build_object(
         'session_id', session_id, 'principal', principal, 'phase', phase, 'state', state,
         'parent_attempt_id', parent_attempt_id, 'review_request_id', review_request_id,
@@ -12,8 +13,9 @@ WITH records(family, record_id, occurred, data) AS (
         'attempt_id', attempt_id, 'digest', encode(digest,'hex'), 'revision', revision,
         'acceptance_revision', acceptance_revision, 'policy_revision', policy_revision,
         'author_principal', details->'author_principal', 'author_session_id', details->'author_session_id',
-        'required_gates', details->'required_gates', 'evidence', details->'evidence',
-        'inspection_snapshots', details->'inspection_snapshots')
+        'required_gates', details->'required_gates') || CASE WHEN $3::text IS NULL
+        THEN jsonb_build_object('evidence',details->'evidence','inspection_snapshots',details->'inspection_snapshots')
+        ELSE '{}'::jsonb END
     FROM checklist.manifests WHERE project_id=$1 AND task_id=$2
     UNION ALL
     SELECT 'review_requests', id, created_at, jsonb_build_object(
@@ -47,7 +49,7 @@ WITH records(family, record_id, occurred, data) AS (
             JOIN checklist.objects o ON (o.project_id,o.ticket_id,o.id)=(ref.project_id,ref.ticket_id,ref.object_id)
                 AND o.id::text=artifact.details->>'review_object_id' AND o.bucket_role='managed' AND o.state='available'
                 AND o.provider_version IS NULL
-            WHERE (artifact.project_id,artifact.task_id)=(r.project_id,r.task_id) AND artifact.mode='managed' AND NOT artifact.unlinked
+            WHERE $3::text IS NULL AND (artifact.project_id,artifact.task_id)=(r.project_id,r.task_id) AND artifact.mode='managed' AND NOT artifact.unlinked
                 AND (artifact.details->>'review_attempt_id',artifact.details->>'review_request_id',artifact.details->>'target_manifest_id')
                     =(a.id,r.review_request_id,r.manifest_id)
                 AND artifact.details->>'evidence_class'='reviewer_report' AND artifact.details->>'author'=r.actor
@@ -99,6 +101,7 @@ WITH records(family, record_id, occurred, data) AS (
         'latest_response_id', (SELECT s.id FROM checklist.request_responses s
             WHERE s.project_id=r.project_id AND s.request_id=r.id ORDER BY s.created_at DESC,s.id DESC LIMIT 1))
     FROM checklist.human_requests r WHERE r.project_id=$1 AND r.task_id=$2
+{worker_records}
 ), normalized AS NOT MATERIALIZED (
     SELECT family,record_id,coalesce(occurred,'-infinity') AS occurred,data FROM records
 ), basis AS (
@@ -110,5 +113,5 @@ SELECT basis.basis,family, record_id::text, occurred::text,
     data || jsonb_build_object('id', record_id, 'project_id', $1::text, 'task_id', $2::text,
         'created_at', CASE WHEN isfinite(occurred) THEN occurred END) AS data
 FROM normalized CROSS JOIN basis
-WHERE $3::text IS NULL OR (occurred, family, record_id) < ($3::timestamptz, $4::text, $5::text)
-ORDER BY occurred DESC, family DESC, record_id DESC LIMIT $6
+WHERE $4::text IS NULL OR (occurred, family, record_id) < ($4::timestamptz, $5::text, $6::text)
+ORDER BY occurred DESC, family DESC, record_id DESC LIMIT $7

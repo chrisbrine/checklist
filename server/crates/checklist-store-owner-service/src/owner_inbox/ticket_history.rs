@@ -1,9 +1,12 @@
+#[path = "ticket_context.rs"]
+mod context;
 mod inspection;
 
 use super::{Error, PgConnection, ReadError, Value, WorkspaceCursorKey, json};
 use checklist_domain::identity::Digest;
 use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::Identity;
+use context::VISIBLE_MESSAGES;
 use std::collections::BTreeMap;
 
 const PAGE_ROWS: usize = 50;
@@ -24,10 +27,26 @@ pub struct TicketHistory<'a> {
     pub project: &'a str,
     pub task: &'a str,
     pub args: &'a Value,
+    pub worker: Option<&'a str>,
     pub binding: Value,
 }
 
 impl TicketHistory<'_> {
+    pub fn binding(
+        identity: Identity,
+        subject: &checklist_store_identity::CredentialIdentity,
+        grant: i64,
+    ) -> Value {
+        json!([
+            identity.incarnation,
+            subject.id,
+            subject.principal,
+            subject.generation,
+            subject.epoch,
+            grant
+        ])
+    }
+
     pub fn cursor_key(admission: &AdmissionKey, identity: Identity) -> WorkspaceCursorKey {
         let seed =
             admission.mint_observation(identity, "checklist:owner-ticket-context:cursor-key:v1");
@@ -50,9 +69,38 @@ pub async fn extend_ticket_history(
     }
     let binding = json!([input.binding, input.project, input.task, revision]);
     if input.args.get("inspection_manifest_id").is_some() {
+        if input.worker.is_some() {
+            return Err(Error::Unauthorized.into());
+        }
         return inspection::page(db, key, &input, &binding, result).await;
     }
-    let scope = key.scope(&binding, "owner-ticket-context", PAGE_ROWS)?;
+    let (scope, basis, mut rows) = window(db, key, &input, &binding).await?;
+    let budget = PAGE_BYTES.saturating_sub(serialized_size(result)?);
+    if input.worker.is_none() {
+        hydrate_manifests(db, &input, &mut rows, budget).await?;
+    }
+    let page = collect_page(rows, budget)?;
+    result["has_more_records"] = json!(page.has_more);
+    result["next_history_cursor"] = page.cursor(key, &scope, basis)?;
+    page.project(input.worker.is_some(), result);
+    Ok(())
+}
+
+async fn window(
+    db: &mut PgConnection,
+    key: &WorkspaceCursorKey,
+    input: &TicketHistory<'_>,
+    binding: &Value,
+) -> Result<(Digest, Option<String>, Vec<Row>), ReadError> {
+    let scope = if input.worker.is_some() {
+        key.scope(
+            &json!([binding, input.args["context_revision_id"]]),
+            "worker-ticket-context",
+            PAGE_ROWS,
+        )?
+    } else {
+        key.scope(binding, "owner-ticket-context", PAGE_ROWS)?
+    };
     let token = input.args["history_cursor"].as_str();
     let boundary = token.map(|token| key.open(&scope, token)).transpose()?;
     let position = boundary
@@ -64,37 +112,29 @@ pub async fn extend_ticket_history(
         .as_ref()
         .zip(position.as_ref())
         .map(|(b, (family, id))| (b.after.1.as_str(), family.as_str(), id.as_str()));
-    let mut rows = load(db, input.project, input.task, after).await?;
+    let rows = load(db, input, after).await?;
     let basis = rows.first().map(|row| row.basis.clone());
     if boundary.is_some_and(|b| Some(b.snapshot.as_str()) != basis.as_deref()) {
         return Err(Error::CursorReset.into());
     }
-    let budget = PAGE_BYTES.saturating_sub(serialized_size(result)?);
-    for row in rows.iter_mut().filter(|row| row.family == "manifests") {
-        inspection::inline(db, &input, &mut row.data, budget).await?;
-    }
-    let page = collect_page(rows, budget)?;
-    result["collections"] = json!(page.collections);
-    result["has_more_records"] = json!(page.has_more);
-    result["next_history_cursor"] = if page.has_more {
-        let last = page.last.ok_or(Error::Conflict)?;
-        let position = json!([last.0, last.1]).to_string();
-        json!(key.seal(&scope, (0, last.2, position), basis.ok_or(Error::Conflict)?)?)
-    } else {
-        Value::Null
-    };
-    Ok(())
+    Ok((scope, basis, rows))
 }
 
 async fn load(
     db: &mut PgConnection,
-    project: &str,
-    task: &str,
+    input: &TicketHistory<'_>,
     after: Option<(&str, &str, &str)>,
 ) -> Result<Vec<Row>, ReadError> {
-    Ok(sqlx::query_as(include_str!("ticket_history.sql"))
-        .bind(project)
-        .bind(task)
+    let query = include_str!("ticket_history.sql")
+        .replace("{visible_messages}", VISIBLE_MESSAGES)
+        .replace(
+            "{worker_records}",
+            include_str!("ticket_history/worker_records.sql"),
+        );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
+        .bind(input.project)
+        .bind(input.task)
+        .bind(input.worker)
         .bind(after.map(|(occurred, _, _)| occurred))
         .bind(after.map(|(_, family, _)| family))
         .bind(after.map(|(_, _, id)| id))
@@ -103,40 +143,86 @@ async fn load(
         .await?)
 }
 
+async fn hydrate_manifests(
+    db: &mut PgConnection,
+    input: &TicketHistory<'_>,
+    rows: &mut [Row],
+    budget: usize,
+) -> Result<(), ReadError> {
+    for row in rows.iter_mut().filter(|row| row.family == "manifests") {
+        inspection::inline(db, input, &mut row.data, budget).await?;
+    }
+    Ok(())
+}
+
 struct Page {
-    collections: BTreeMap<String, Vec<Value>>,
+    rows: Vec<Row>,
     has_more: bool,
-    last: Option<(String, String, String)>,
+}
+
+impl Page {
+    fn cursor(
+        &self,
+        key: &WorkspaceCursorKey,
+        scope: &Digest,
+        basis: Option<String>,
+    ) -> Result<Value, Error> {
+        if !self.has_more {
+            return Ok(Value::Null);
+        }
+        let last = self.rows.last().ok_or(Error::Conflict)?;
+        let position = json!([last.family, last.record_id]).to_string();
+        Ok(json!(key.seal(
+            scope,
+            (0, last.occurred.clone(), position),
+            basis.ok_or(Error::Conflict)?
+        )?))
+    }
+
+    fn project(self, worker: bool, result: &mut Value) {
+        if worker {
+            result["records"] = json!(self.rows.into_iter().map(worker_record).collect::<Vec<_>>());
+            return;
+        }
+        let mut collections = BTreeMap::<String, Vec<Value>>::new();
+        for row in self.rows {
+            collections.entry(row.family).or_default().push(row.data);
+        }
+        result["collections"] = json!(collections);
+    }
+}
+
+fn worker_record(mut row: Row) -> Value {
+    let kind = match row.family.as_str() {
+        "batches" => "batch",
+        "human_requests" => "request",
+        name => name.trim_end_matches('s'),
+    };
+    row.data["record_type"] = json!(kind);
+    row.data
 }
 
 fn collect_page(rows: Vec<Row>, budget: usize) -> Result<Page, ReadError> {
-    let mut collections = BTreeMap::<String, Vec<Value>>::new();
-    let mut last = None;
+    let mut page = Page {
+        rows: Vec::new(),
+        has_more: false,
+    };
     let mut size = 0;
-    let mut has_more = false;
-    for (index, row) in rows.into_iter().enumerate() {
+    for row in rows {
         size += serialized_size(&row.data)?;
-        if index == 0 && size > budget {
+        if page.rows.is_empty() && size > budget {
             return Err(ReadError::Rule(
                 "TICKET_CONTEXT_RECORD_TOO_LARGE",
                 Value::Null,
             ));
         }
-        if index == PAGE_ROWS || size > budget {
-            has_more = true;
+        if page.rows.len() == PAGE_ROWS || size > budget {
+            page.has_more = true;
             break;
         }
-        collections
-            .entry(row.family.clone())
-            .or_default()
-            .push(row.data);
-        last = Some((row.family, row.record_id, row.occurred));
+        page.rows.push(row);
     }
-    Ok(Page {
-        collections,
-        has_more,
-        last,
-    })
+    Ok(page)
 }
 
 fn serialized_size(data: &Value) -> Result<usize, Error> {
@@ -162,13 +248,13 @@ mod tests {
     #[test]
     fn owner_history_row_and_byte_boundaries_keep_last_emitted_record() {
         let page = collect_page(rows(51), PAGE_BYTES).unwrap();
-        assert_eq!(page.collections["attempts"].len(), 50);
-        assert_eq!(page.last.unwrap().1, "49");
+        assert_eq!(page.rows.len(), 50);
+        assert_eq!(page.rows.last().unwrap().record_id, "49");
         assert!(page.has_more);
 
         let page = collect_page(rows(3), 16).unwrap();
-        assert_eq!(page.collections["attempts"].len(), 2);
-        assert_eq!(page.last.unwrap().1, "1");
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows.last().unwrap().record_id, "1");
         assert!(page.has_more);
         assert!(!collect_page(rows(2), 16).unwrap().has_more);
         assert!(matches!(

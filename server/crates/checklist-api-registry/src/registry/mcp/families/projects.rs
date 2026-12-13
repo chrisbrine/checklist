@@ -71,7 +71,7 @@ fn project_reads(tools: &mut Vec<Tool>) {
         ),
         Tool::read(
             "task_context",
-            &["project_id", "task_id"],
+            &["project_id", "task_id", "detail_level", "inspection_manifest_id"],
             &["project_id", "task_id"],
         ),
         Tool::read(
@@ -310,6 +310,17 @@ mod capability_tests {
         let capabilities = crate::registry::catalog_capabilities("reviewer");
         assert!(capabilities.contains("task_create"));
         assert!(!capabilities.contains("project_edit"));
+    }
+
+    #[test]
+    fn task_context_mcp_advertises_worker_selectors_without_owner_inspection() {
+        let tool = super::super::find_tool("task_context").expect("task_context");
+        let definition = tool.definition();
+        let fields = &definition["inputSchema"]["properties"];
+        assert_eq!(fields["detail_level"]["enum"], serde_json::json!(["summary","full"]));
+        assert!(fields["context_revision_id"].is_object());
+        assert!(fields["history_cursor"].is_object());
+        assert!(fields.get("inspection_manifest_id").is_none());
     }
 
     #[test]
