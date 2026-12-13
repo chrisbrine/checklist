@@ -70,7 +70,8 @@ pub fn has_work(task: &Value) -> bool {
     !task["active_attempt_id"].is_null() || task.get("active_verification_request_id").is_some()
 }
 
-async fn bump_revision(db: &mut PgConnection, p: &str, task: &str) -> Result<i64, Error> {
+/// Advance the ticket's optimistic revision within its existing write transaction.
+pub async fn bump_revision(db: &mut PgConnection, p: &str, task: &str) -> Result<i64, Error> {
     Ok(sqlx::query_scalar(
         "UPDATE checklist.tickets SET revision=revision+1,updated_at=statement_timestamp()
         WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",

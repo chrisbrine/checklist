@@ -5,7 +5,9 @@ mod create;
 mod edit;
 mod effects;
 use edit::apply as edit;
-pub use effects::{ChangeTriageMembership, Effects, TerminalTransition, TriageMembershipChange};
+pub use effects::{
+    ChangeTriageMembership, Effects, TerminalTransition, TriageMembershipChange, TriageRestore,
+};
 mod fields;
 
 use create::create;
