@@ -2,9 +2,12 @@
 mod recording;
 pub(super) use recording::record;
 mod completion;
+pub(in crate::review) use checklist_store_review::completion::accepted_verdicts;
 pub(in crate::review) use completion::{
-    CompletionContext, accepted_verdicts, complete, complete_release_set, completion_blocker,
+    complete, completion_blocker,
 };
+mod release_set;
+pub(in crate::review) use release_set::{CompletionContext, complete_release_set};
 mod assessment;
 pub(in crate::review) use assessment::{
     AssessmentInput, assess_rubric, assessment, inspect_images, normalize_checks,

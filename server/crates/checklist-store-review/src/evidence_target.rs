@@ -88,6 +88,16 @@ pub fn acceptance_revision_changed(current: i64, supplied: Option<i64>) -> Fault
     )
 }
 
+pub fn check_decision_ref(evidence: &Value, manifest: &str, row: &Value) -> Result<(), Fault> {
+    let hash = crate::validation::exact_sha(&row["decision_sha256"]).map_err(Fault::code)?;
+    if evidence["decision"]["sha256"] != hash {
+        return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({
+            "field":"evidence_refs","decision_sha256":hash,"manifest_id":manifest
+        })));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

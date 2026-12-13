@@ -1,8 +1,11 @@
-//! Immutable playtest bundle normalization.
+//! Immutable playtest bundle normalization and retention.
+mod retention;
+pub use retention::retain;
+
 use crate::evidence_attachment::{AttachmentScope, attachment};
 use crate::manifest;
 use crate::validation::{Invalid, array_at, text_at};
-use checklist_domain::identity::Digest;
+use checklist_domain::{identity::Digest, review::Verdict};
 use checklist_store_projects::{Fault, new_id};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -101,6 +104,23 @@ fn reuses_run_files(prior: &Value, files: &[Value]) -> bool {
             .skip(2)
             .any(|new| new["artifact_id"] == old["artifact_id"])
     })
+}
+
+pub fn requires_judgments(evidence: &Value, verdict: Verdict) -> bool {
+    matches!(verdict, Verdict::Pass | Verdict::Reject)
+        && evidence["playtest_bundle"].is_object()
+}
+
+pub fn validate_judgments(playtest: bool, assessment: &Value) -> Result<(), Fault> {
+    if playtest && crate::validation::array(assessment, "acceptance", 1_000).map_err(Fault::code)?
+        .iter()
+        .any(|row| !matches!(row["result"].as_str(), Some("pass" | "fail")))
+    {
+        return Err(Fault::Rule("REVIEW_ASSESSMENT_INCOMPLETE", json!({
+            "field":"review_assessment.acceptance","expected":"pass or fail for each Playtest acceptance item"
+        })));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

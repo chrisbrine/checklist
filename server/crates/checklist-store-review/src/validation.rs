@@ -10,17 +10,10 @@ pub fn verdict(args: &Value) -> Result<Verdict, &'static str> {
         .map(|value| text(value, 40))
         .transpose()?;
     let verdict = Verdict::parse(text(&args["verdict"], 40)?, blocked_on)?;
-    match verdict {
-        Verdict::ImplementationBlocked | Verdict::EvidenceMissing | Verdict::NotRun => {
-            text(&args["reason"], 8_000)?;
-        }
-        Verdict::ReviewerBlocked if args.get("reason").is_some() => {
-            text(&args["reason"], 8_000)?;
-        }
-        Verdict::Pass | Verdict::Reject if args.get("reason").is_some() => {
-            return Err("INVALID_INPUT");
-        }
-        _ => (),
+    if matches!(verdict, Verdict::ImplementationBlocked | Verdict::EvidenceMissing | Verdict::NotRun)
+        || args.get("reason").is_some()
+    {
+        text(&args["reason"], 8_000)?;
     }
     if verdict == Verdict::NotRun {
         text(&args["check"], 200)?;

@@ -1,8 +1,11 @@
 pub mod claim;
+pub mod completion;
 pub mod evidence_attachment;
+mod evidence_measures;
 pub mod evidence_target;
 pub mod helpers;
 pub mod manifest;
 pub mod playtest;
 pub mod preparation;
+pub mod report_body;
 pub mod validation;

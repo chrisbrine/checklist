@@ -73,21 +73,21 @@ fn lists_and_strings_name_the_path() {
 #[test]
 fn measures_name_the_failed_value() {
     let row = json!({"name":"heap","unit":"MB","limit":1,"before":2,"after":3});
-    assert!(measures(&json!({"measures":[row.clone()]})).is_ok());
+    assert!(measures(&json!({"measures":[row.clone()]}), "evidence_manifest.measures").is_ok());
     let mut split = row.clone();
     split["unit"] = "M\nB".into();
     assert_eq!(
-        details(measures(&json!({"measures":[row.clone(), split]}))),
+        details(measures(&json!({"measures":[row.clone(), split]}), "evidence_manifest.measures")),
         json!({"field":"evidence_manifest.measures[1].unit","expected":"single-line string"})
     );
     let mut text = row.clone();
     text["after"] = "3".into();
     assert_eq!(
-        details(measures(&json!({"measures":[text]})))["field"],
+        details(measures(&json!({"measures":[text]}), "evidence_manifest.measures"))["field"],
         "evidence_manifest.measures[0].after"
     );
     assert_eq!(
-        details(measures(&json!({"measures":[row.clone(), row]})))["field"],
+        details(measures(&json!({"measures":[row.clone(), row]}), "evidence_manifest.measures"))["field"],
         "evidence_manifest.measures"
     );
 }

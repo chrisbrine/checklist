@@ -174,114 +174,6 @@ async fn claim_file(case: &Case, task: &Value, agent: usize, namespace: &str, pa
     work.outcome
 }
 
-pub(crate) async fn reviewer_report_uses_exact_finalized_upload() {
-    let case = Case::new().await;
-    let task = case.task("Report binding").await;
-    let submitted = case.submit(&task, 0).await;
-    let claim = case.review(&submitted, 1).await;
-    let mut args = auth(&claim);
-    args["title"] = json!("Synthetic reviewer report");
-    args["body"] = json!("Exact managed report body");
-    let report = review::report_input(&args).unwrap();
-    let (right, mut changed) = reject_stale_report_uploads(&case, &claim, &args, &report).await;
-    let bound = case.attach_report(1, &args, right).await.unwrap();
-    assert_eq!(bound["sha256"], json!(report.digest));
-    assert_eq!(bound["target_manifest_id"], submitted["manifest_id"]);
-    assert_eq!(case.attach_report(1, &args, right).await.unwrap(), bound);
-    changed["body"] = args["body"].clone();
-    changed["title"] = json!("Different attribution");
-    let mismatch = denied(case.attach_report(1, &changed, right).await);
-    assert_eq!(mismatch, "REVIEW_TARGET_MISMATCH");
-    assert_bound_report_findings(&case, &claim, &bound).await;
-}
-
-async fn assert_bound_report_findings(case: &Case, claim: &Value, bound: &Value) {
-    let mut bad = verdict(claim, "reject");
-    bad["findings"] = json!([{"client_ref":"f-bad","description":"Bad ref","evidence_refs":[{"artifact_id":"no-such-artifact","sha256":bound["sha256"]}]}]);
-    let err = case.command(1, "review_record", bad).await.unwrap_err();
-    assert!(
-        matches!(err, checklist_store_projects::ReadError::Rule("REVIEW_TARGET_MISMATCH", ref details)
-            if details["artifact_id"] == "no-such-artifact"),
-        "{err:?}"
-    );
-    let mut ok = verdict(claim, "reject");
-    ok["findings"] = json!([{"client_ref":"f-report","description":"Cited reviewer report","evidence_refs":[{"artifact_id":bound["artifact_id"],"sha256":bound["sha256"]}]}]);
-    let recorded = case.command(1, "review_record", ok).await.unwrap();
-    assert_eq!(recorded["findings"].as_array().unwrap().len(), 1);
-}
-
-pub(crate) async fn release_set_requires_exact_observed_members() {
-    let case = Case::new().await;
-    sqlx::query(
-        "UPDATE checklist.projects SET details=jsonb_build_object('policy',
-        jsonb_build_object('release_set_holds',true)) WHERE id=$1",
-    )
-    .bind(PROJECT)
-    .execute(&case.fixture.pool)
-    .await
-    .unwrap();
-    let mut members = Vec::new();
-    for title in ["Original release ticket", "Later release ticket"] {
-        let task = case.task(title).await;
-        let submission = case.submit(&task, 0).await;
-        let claim = case.review(&submission, 1).await;
-        let mut pass = case.pass_input(&claim, 1).await;
-        pass["release_set"] = json!("synthetic release");
-        pass["hold_reason"] = json!("Release the exact observed tickets together");
-        let result = case.command(1, "review_record", pass).await.unwrap();
-        assert_eq!(result["completion"]["waiting_for"], "RELEASE_SET");
-        members.push((
-            id(&task).to_owned(),
-            case.ticket(id(&task)).await["revision"].clone(),
-        ));
-    }
-    check_release_set_members(&case, &members).await;
-}
-
-async fn check_release_set_members(case: &Case, members: &[(String, Value)]) {
-    let partial = serde_json::Map::from_iter(members[..1].iter().cloned());
-    let complete = serde_json::Map::from_iter(members.iter().cloned());
-    assert_eq!(
-        denied(
-            case.command(
-                0,
-                "release_set_complete",
-                json!({"release_set":"synthetic release"})
-            )
-            .await
-        ),
-        "REVISION_REQUIRED"
-    );
-    assert_eq!(
-        denied(
-            case.command(
-                0,
-                "release_set_complete",
-                json!({"release_set":"synthetic release",
-        "expected_task_revisions":partial})
-            )
-            .await
-        ),
-        "REVISION_CONFLICT"
-    );
-    for (task, _) in members {
-        assert_eq!(case.ticket(task).await["status_category"], "review");
-    }
-    let result = case
-        .command(
-            0,
-            "release_set_complete",
-            json!({"release_set":"synthetic release",
-        "expected_task_revisions":complete}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(result["completed_task_ids"].as_array().unwrap().len(), 2);
-    for (task, _) in members {
-        assert_eq!(case.ticket(task).await["status_category"], "done");
-    }
-}
-
 pub(crate) async fn review_rubric_stays_pinned_until_next_claim() {
     let case = Case::new().await;
     set_rubric(&case, 2, json!(["image"])).await;
@@ -361,27 +253,6 @@ async fn assert_conflicting_return(
     assert!(case.ticket(id(target)).await["active_attempt_id"].is_null());
 }
 
-async fn reject_stale_report_uploads(
-    case: &Case,
-    claim: &Value,
-    args: &Value,
-    report: &review::Report<'_>,
-) -> (Uuid, Value) {
-    let wrong_owner = case.uploaded_report(claim, 2, report).await;
-    assert_eq!(
-        denied(case.attach_report(1, args, wrong_owner).await),
-        "EVIDENCE_STALE"
-    );
-    let right = case.uploaded_report(claim, 1, report).await;
-    let mut changed = args.clone();
-    changed["body"] = json!("Different reviewed bytes");
-    assert_eq!(
-        denied(case.attach_report(1, &changed, right).await),
-        "EVIDENCE_STALE"
-    );
-    (right, changed)
-}
-
 async fn require_rubric_on_fresh_claim(case: &Case, review: &Value, submission: &Value) {
     let mut release = auth(review);
     release["reason"] = json!("Return the review for a fresh claim");
@@ -417,3 +288,10 @@ async fn assert_pinned_rubric_gap(case: &Case, review: &Value) {
     }
     assert_eq!(attempt_field(case, review, "state").await, "active");
 }
+
+#[path = "schema_behaviour.rs"]
+mod schema_behaviour;
+pub(crate) use schema_behaviour::{
+    assessment_references_and_reason, playtest_cited_files, release_set_requires_exact_observed_members,
+    review_draft_with_reason, reviewer_report_uses_exact_finalized_upload,
+};

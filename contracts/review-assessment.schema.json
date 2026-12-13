@@ -62,7 +62,7 @@
   ],
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Checklist attributed agent review assessment v1",
-  "description": "Reviewer judgment and chosen hashed evidence for an exact target/current contract. Shape grants no review authority, creates no native reviewer and proves no external test ran.",
+  "description": "Reviewer judgment and chosen hashed evidence for an exact target/current contract. Passing verdicts disallow fail and blocked judgments. Playtest pass and reject verdicts require pass or fail for every acceptance judgment. A decision digest references the exact decision target. The reviewer-owned attachment requirement still applies.",
   "$defs": {
     "evidenceRef": {
       "oneOf": [

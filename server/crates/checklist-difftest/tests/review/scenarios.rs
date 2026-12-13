@@ -50,7 +50,7 @@ fn review_fixture_methods() -> impl Iterator<Item = &'static &'static str> + Clo
     checklist_api::review::WORKER_COMMANDS
         .iter()
         .chain(checklist_api::review::REVIEWER_COMMANDS)
-        .chain(&["work_claim", "session_inbox"])
+        .chain(&["work_claim", "session_inbox", "task_context"])
 }
 
 #[test]
@@ -618,7 +618,7 @@ pub(crate) use verdict_and_return::{
 #[path = "immutable_evidence.rs"]
 mod immutable_evidence;
 pub(crate) use immutable_evidence::{
-    exact_acceptance_map, exact_direction_cursor, release_set_requires_exact_observed_members,
-    return_never_reacquires_a_conflicting_file, review_rubric_stays_pinned_until_next_claim,
-    reviewer_report_uses_exact_finalized_upload, source_reference_names_the_exact_verified_capture,
+    assessment_references_and_reason, exact_acceptance_map, exact_direction_cursor, playtest_cited_files,
+    release_set_requires_exact_observed_members, return_never_reacquires_a_conflicting_file, review_draft_with_reason,
+    review_rubric_stays_pinned_until_next_claim, reviewer_report_uses_exact_finalized_upload, source_reference_names_the_exact_verified_capture,
 };

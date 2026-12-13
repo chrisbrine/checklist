@@ -83,20 +83,23 @@ fn artifact_ref(field: &str, row: &Value) -> Checked<()> {
     Ok(())
 }
 
-pub fn measures(evidence: &Value) -> Checked<()> {
-    let field = "evidence_manifest.measures";
+pub fn measures<'a>(evidence: &'a Value, field: &str) -> Checked<&'a [Value]> {
     let rows = array_at(evidence, "measures", field, 100)?;
     for (index, row) in rows.iter().enumerate() {
         measure(&format!("{field}[{index}]"), row)?;
     }
     distinct(rows, "name").map_err(|_| Invalid::new(field, "entries with distinct name values"))?;
-    Ok(())
+    Ok(rows)
 }
 
 fn measure(field: &str, row: &Value) -> Checked<()> {
+    if row.as_object().is_none_or(|fields| fields.len() != 5) {
+        return Err(Invalid::new(field, "object with name, unit, limit, before and after"));
+    }
     for (key, limit) in [("name", 200), ("unit", 80)] {
         let path = format!("{field}.{key}");
-        if text_at(&row[key], &path, limit)?.contains(['\n', '\r']) {
+        let value = text_at(&row[key], &path, limit)?;
+        if row[key] != value || value.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
             return Err(Invalid::new(path, "single-line string"));
         }
     }
@@ -106,7 +109,7 @@ fn measure(field: &str, row: &Value) -> Checked<()> {
     {
         Some(key) => Err(Invalid::new(
             format!("{field}.{key}"),
-            "finite number from -2^53 to 2^53",
+            "finite number whose integer value is exactly representable as a double",
         )),
         None => Ok(()),
     }
@@ -114,20 +117,24 @@ fn measure(field: &str, row: &Value) -> Checked<()> {
 
 fn bounded_number(value: &Value) -> bool {
     value.as_f64().is_some_and(f64::is_finite)
-        && value.as_u64().is_none_or(|v| v <= 9_007_199_254_740_992)
-        && value.as_i64().is_none_or(|v| v >= -9_007_199_254_740_992)
+        && value.as_u64().is_none_or(|v| (v as f64) as u128 == u128::from(v))
+        && value.as_i64().is_none_or(|v| (v as f64) as i128 == i128::from(v))
 }
 
 /// The files of a playtest bundle: scenario, build, log, state files and screenshots.
 pub fn playtest_files(bundle: &Value) -> Checked<Vec<Value>> {
-    if !bundle.is_object() {
-        return Err(Invalid::new(BUNDLE, "object"));
-    }
     if bundle.get("id").is_some() {
         return Err(Invalid::new(
             format!("{BUNDLE}.id"),
             "absent; the service assigns it",
         ));
+    }
+    bundle_files(bundle)
+}
+
+pub fn bundle_files(bundle: &Value) -> Checked<Vec<Value>> {
+    if !bundle.is_object() {
+        return Err(Invalid::new(BUNDLE, "object"));
     }
     for key in ["build_id", "version", "platform"] {
         text_at(&bundle["build"][key], &format!("{BUNDLE}.build.{key}"), 512)?;
