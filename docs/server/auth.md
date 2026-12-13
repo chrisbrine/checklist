@@ -729,17 +729,39 @@ conversations that share it are stopped together. Recover by starting a new
 conversation in the folder. Restarting the Checklist MCP server alone does not
 move an existing conversation to another workspace.
 
+Approvals of different providers can disagree about one directory. For
+example, one provider approves `/workspaces/x` exactly, while another
+provider's approved repository `/workspaces/y` has `/workspaces/x` as a linked
+Git worktree. Both routes come from the owner's own approvals, so the host
+keeps both (owner direction, 13 December 2026). A conversation of each
+provider acts for its own route's project, and each can stage files from that
+directory. The host adds no refusal for this. A dynamic binding is never one of
+these routes: the bind is refused, and a live dynamic channel stops, once any
+provider approves or links the folder.
+
+The host reports the conflict instead. When it admits a channel, it runs the
+route selection for every provider configuration in the container with the
+channel's cwd. When the checkout routes (exact, prefix or linked; the fallback
+is not a checkout route) select different approved workspaces, the host
+writes one line to its journal and serves the channel as usual:
+
+```text
+checklist-container-host: route conflict container=<container> dir=<cwd> routes=<issuer>:<exact|prefix|linked>:<approved workspace>,...; each provider keeps its route (CL-606)
+```
+
+The line names the directory, and each issuer with its route kind and approved
+workspace. The host compares approved workspaces, not projects, so two approved
+workspaces bound to the same project also produce the line. Read-only CLI
+channels keep their own rule and refuse such a directory. To end the conflict,
+change one provider's approved workspaces in the host configuration.
+
 Limits:
 
 - A request that passed its last check can still finish against the old route.
   The check runs before each call, not during it, so the next request fails.
-- Owner-approved routes for different providers can still route one directory
-  to two projects at once. For example, one provider approves the directory
-  exactly while another's approved repository has it as a linked worktree. Both
-  routes come from the owner's own approvals and predate dynamic binding.
-  CL-606 decides how the host reports or resolves that conflict. A dynamic
-  binding is never one of those routes: the bind is refused, and a live dynamic
-  channel stops, once any provider approves or links the folder.
+- A route conflict appears only in the host journal, and only when a
+  conversation is admitted in that directory. It does not reach Needs You, and
+  the host has no command that scans for conflicts without a conversation.
 - A cached `tools/list` reply is not rechecked. Only executable calls are.
 
 To revoke a dynamic folder, use the signed owner command

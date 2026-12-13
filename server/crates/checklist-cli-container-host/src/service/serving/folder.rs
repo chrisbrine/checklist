@@ -1,4 +1,4 @@
-use super::{Process, Sessions, Workspace};
+use super::{Sessions, Workspace};
 use crate::Refusal;
 use checklist_cli_container_relay::workspace_bind;
 use checklist_client::commands::{
@@ -49,13 +49,7 @@ impl Sessions<'_> {
             Err(error) => return Err(io::Error::other(error.code())),
         };
         self.current(thread, false)?;
-        let mut request = ContainerWorkspace {
-            folder,
-            fallback: fallback.clone(),
-            bind: None,
-            peers: Vec::new(),
-        };
-        request.peers = self.folder_peers(&request);
+        let mut request = self.folder_request(folder, fallback.clone(), None);
         let mut reply = machine
             .container_workspace(&request)
             .await
@@ -122,14 +116,23 @@ impl Sessions<'_> {
             generation: generation.parse().map_err(io::Error::other)?,
             configured: Vec::new(),
         };
+        Ok(self.folder_request(folder, fallback, Some(bind)))
+    }
+
+    fn folder_request(
+        &self,
+        folder: ContainerFolder,
+        fallback: BrokerBinding,
+        bind: Option<FolderBind>,
+    ) -> ContainerWorkspace {
         let mut request = ContainerWorkspace {
             folder,
             fallback,
-            bind: Some(bind),
+            bind,
             peers: Vec::new(),
         };
         request.peers = self.folder_peers(&request);
-        Ok(request)
+        request
     }
 
     async fn send_bind(&self, thread: Uuid, request: &ContainerWorkspace) -> io::Result<Value> {
@@ -145,7 +148,7 @@ impl Sessions<'_> {
 
     fn observed_folder(&self) -> Result<ContainerFolder, Refusal> {
         self.workspace.folder(
-            &self.cwd_process(),
+            &self.channel.cwd_process(self.workspace),
             &self.channel.container.id,
             &self.channel.configured,
         )
@@ -167,15 +170,5 @@ impl Sessions<'_> {
                     .folder_peer(issuer, self.store, request)
             })
             .collect()
-    }
-
-    fn cwd_process(&self) -> Process {
-        let channel = self.channel;
-        let pid = if self.workspace.shared.is_some() {
-            channel.shim.0
-        } else {
-            channel.parent.0
-        };
-        Process::new(&channel.proc, pid)
     }
 }

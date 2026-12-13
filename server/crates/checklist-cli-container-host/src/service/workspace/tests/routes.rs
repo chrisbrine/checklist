@@ -1,6 +1,6 @@
 use super::*;
 
-fn create_worktree(fixture: &Fixture) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn create_worktree(fixture: &Fixture) -> (std::path::PathBuf, std::path::PathBuf) {
     let approved = &fixture.issuer.workspaces[1];
     let worktree = fixture.dir.join("home/agent/.t3/worktrees/linked");
     fs::create_dir_all(worktree.join("server/crates")).unwrap();

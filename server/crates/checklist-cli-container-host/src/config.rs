@@ -131,9 +131,15 @@ impl Config {
 
     /// The issuer for `container` and `provider`, if the owner approved one.
     pub fn issuer(&self, container: &str, provider: ProviderKind) -> Option<&Issuer> {
+        self.container_issuers(container)
+            .find(|issuer| issuer.provider == provider)
+    }
+
+    /// The issuers of one container, one for each provider.
+    pub(crate) fn container_issuers(&self, container: &str) -> impl Iterator<Item = &Issuer> {
         self.issuers
             .iter()
-            .find(|issuer| issuer.container == container && issuer.provider == provider)
+            .filter(move |issuer| issuer.container == container)
     }
 
     /// Provider paths in the form that admission takes.

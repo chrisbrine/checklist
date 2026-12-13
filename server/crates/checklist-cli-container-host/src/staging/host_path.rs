@@ -8,8 +8,11 @@
 //! host path and the container path. The path never comes from container text alone.
 
 use super::refused;
-use crate::{contained::open_at, container::docker_inspect};
-use checklist_cli_container_relay::mount_path::{Mount, choose};
+use crate::contained::open_at;
+use checklist_cli_container_relay::{
+    docker::docker_inspect,
+    mount_path::{Mount, choose},
+};
 use std::{
     fs::File,
     io,
