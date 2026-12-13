@@ -8,6 +8,8 @@ mod communication;
 mod exceptions;
 #[path = "identity_support/core.rs"]
 pub mod identity_fixture;
+#[path = "catalog/project_wire.rs"]
+mod project_wire;
 #[path = "catalog/stdio.rs"]
 mod stdio;
 #[path = "catalog/storage.rs"]

@@ -1,4 +1,4 @@
-use super::CatalogDifference;
+use super::{CatalogDifference, project_wire::WIRE as PROJECT};
 use checklist_domain::catalog_rules::{LIFTED_RULES, TOP_LEVEL_COMBINATORS};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -46,7 +46,7 @@ pub(super) fn reason(
     if let Some(contract) = lifted(&(*tool, field.clone(), *swift, *rust)) {
         return Some(contract);
     }
-    WIRE.iter().find_map(|rule| {
+    WIRE.iter().chain(PROJECT).find_map(|rule| {
         (rule
             .scope
             .map_or_else(|| connected(scope), |expected| expected == scope)
@@ -298,7 +298,7 @@ const WORKER_MEDIA: &[&str] = &[
     "media_type_retire",
     "media_type_revise",
 ];
-struct WireException {
+pub(super) struct WireException {
     scope: Option<&'static str>,
     tool: &'static str,
     field: &'static str,
@@ -308,7 +308,7 @@ struct WireException {
 }
 
 impl WireException {
-    const fn new(
+    pub(super) const fn new(
         scope: Option<&'static str>,
         tool: &'static str,
         field: &'static str,
