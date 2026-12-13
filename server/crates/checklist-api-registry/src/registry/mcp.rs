@@ -32,11 +32,10 @@ use std::{
 };
 use uuid::Uuid;
 
-const MODERN: &str = "2026-07-28";
+use checklist_api::base::mcp::{MODERN, STATUS_URI, status_request};
 const LEGACY: [&str; 2] = ["2025-11-25", "2025-03-26"];
 const IDLE: Duration = Duration::from_secs(1800);
 const SESSION_LIMIT: usize = 128;
-const STATUS_URI: &str = "checklist://service/status";
 const PROJECTS_URI: &str = "checklist://projects";
 
 #[derive(Default)]

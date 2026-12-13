@@ -1,6 +1,7 @@
 //! Limits and framing shared by Checklist transports.
 
 pub mod limits;
+pub mod mcp;
 pub mod stream;
 pub mod target;
 

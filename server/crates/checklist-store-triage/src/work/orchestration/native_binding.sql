@@ -36,4 +36,3 @@ WHERE s.id=$1 AND s.state='active' AND s.ended_at IS NULL AND s.principal=$4
    WHERE g.issuer_id=s.id AND g.project_id=$2 AND g.workspace_id IS NOT DISTINCT FROM p.workspace_id
     AND g.revoked_at IS NULL AND g.capabilities='["full"]'::jsonb AND COALESCE(wc.capabilities,bwc.capabilities)='["full"]'::jsonb)))
  AND NULLIF(b.attestation->>'binding_scope','') IS NOT NULL
-FOR SHARE OF b,pg_primary

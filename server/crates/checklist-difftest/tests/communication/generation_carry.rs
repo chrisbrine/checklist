@@ -160,6 +160,7 @@ async fn check_pending_carry(c: &Case) {
             &c.agents[HOLDER].access_token,
             &json!({"project_id":PROJECT}),
             json!({"isError":false,"structuredContent":{}}),
+            true,
         )
         .await;
     assert_eq!(
@@ -238,6 +239,7 @@ async fn assert_carry_observation_unavailable(c: &Case) {
             &c.agents[HOLDER].access_token,
             &json!({"project_id":PROJECT}),
             json!({"isError":false,"structuredContent":{"ok":true}}),
+            true,
         )
         .await;
     let data = &result["structuredContent"];

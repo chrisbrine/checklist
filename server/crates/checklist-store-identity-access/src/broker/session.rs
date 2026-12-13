@@ -118,12 +118,9 @@ async fn reenroll_session(
              WHERE id=$1",
             &session, generation,
         ).execute(&mut *db).await?;
-    sqlx::query!(
-        "UPDATE checklist.identity_token_families SET revoked_at=clock_timestamp()
-             WHERE issuer_id=$1 AND revoked_at IS NULL",
-        &session,
+    checklist_store_identity_service::assembly::reenrollment::finish_reenrollment(
+        db, &session, generation,
     )
-    .execute(&mut *db)
     .await?;
     let change = checklist_store_triage::SessionAuthorityChange::Reenrolled {
         prior_generation: issuer.generation,

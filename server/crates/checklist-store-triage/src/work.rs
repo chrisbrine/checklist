@@ -6,7 +6,8 @@ pub mod projection;
 
 pub use membership::{WorkAttribution, add_new_task, reconcile_work};
 pub use orchestration::{
-    SessionAuthorityChange, SessionWorkFences, lock_session_work, reconcile_session_authority,
+    SessionAuthorityChange, SessionWorkFences, caller_orchestration, lock_session_work,
+    reconcile_session_authority,
 };
 
 use checklist_store_core::Error;

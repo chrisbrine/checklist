@@ -198,22 +198,22 @@ impl Registry {
         mcp::protect(self.clone(), router)
     }
 
-    async fn service_info(&self) -> Result<Value, Error> {
+    async fn service_info(
+        &self,
+        access: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<Value, ReadError> {
         let config = &self.0.config;
-        let identity = config.store.identity();
-        let epoch = config.store.public_authority_epoch().await?;
-        let mut capabilities = vec!["command_admissions", "events", "mcp", "owner_reauth"];
+        let mut data = config.identity.service_status(access, project).await?;
         if config.transfer_origin.is_some() && config.objects.is_some() {
-            capabilities.push("presigned_transfers");
+            data["capabilities"]
+                .as_array_mut()
+                .ok_or(Error::Conflict)?
+                .push(json!("presigned_transfers"));
         }
-        Ok(json!({
-            "server_id":identity.server_id,
-            "incarnation":identity.incarnation,
-            "authority_epoch":epoch,
-            "version":env!("CARGO_PKG_VERSION"),
-            "capabilities":capabilities,
-            "transfer_origin":config.transfer_origin,
-        }))
+        data["version"] = json!(env!("CARGO_PKG_VERSION"));
+        data["transfer_origin"] = json!(config.transfer_origin);
+        Ok(data)
     }
 
     fn json(&self, extensions: &Extensions, value: &Value, status: StatusCode) -> Response {

@@ -34,7 +34,7 @@ impl TriageWrite<'_> {
         if owner && action != "finish" { return Err(Fault::code("ACTUAL_SESSION_REQUIRED")); }
         let acquiring = matches!(action, "start" | "takeover" | "resume");
         let native = if action == "finish" { None } else {
-            Some(NativeBinding::read(db, self.project, self.actor, project).await?)
+            Some(NativeBinding::read(db, self.project, self.actor, project, true).await?)
         };
         let progress = args.get("progress").map(|v| string(v, 4000, false)).transpose()?;
         let selected = if args.get("triage_id").is_some() || args.get("group_id").is_some() {

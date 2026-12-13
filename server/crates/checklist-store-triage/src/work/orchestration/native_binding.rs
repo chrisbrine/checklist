@@ -14,16 +14,22 @@ impl NativeBinding {
         project_id: &str,
         actor: &Actor,
         project: &Value,
+        lock: bool,
     ) -> Result<Self, Fault> {
-        let (provider, domain): (String, String) =
-            sqlx::query_as(include_str!("native_binding.sql"))
-                .bind(&actor.issuer)
-                .bind(project_id)
-                .bind(actor.generation)
-                .bind(&actor.principal)
-                .fetch_optional(db)
-                .await?
-                .ok_or_else(|| Fault::code("ACTUAL_SESSION_REQUIRED"))?;
+        let sql = include_str!("native_binding.sql");
+        let sql = if lock {
+            format!("{sql} FOR SHARE OF b,pg_primary")
+        } else {
+            sql.to_owned()
+        };
+        let (provider, domain): (String, String) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(&actor.issuer)
+            .bind(project_id)
+            .bind(actor.generation)
+            .bind(&actor.principal)
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(|| Fault::code("ACTUAL_SESSION_REQUIRED"))?;
         let policy = effective_policy(&project["policy"], "");
         let permitted = [
             &policy["allowed_providers"],

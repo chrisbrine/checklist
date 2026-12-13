@@ -12,13 +12,15 @@ pub struct InboxSnapshot {
 impl IdentityService {
     /// Advance at most one batch for the authenticated caller before opening
     /// the read snapshot. Read-only installations still serve existing copies.
+    /// With `wait` false, a held writer fence refuses at once (55P03).
     pub async fn inbox_snapshot(
         &self,
         access: &str,
         audience: Audience,
         project: Option<&str>,
+        wait: bool,
     ) -> Result<InboxSnapshot, AuthError> {
-        let (mut tx, installation) = self.primary.begin(Lane::Snapshot).await?;
+        let (mut tx, installation) = self.primary.begin_with(Lane::Snapshot, wait).await?;
         let caller = self
             .check_access(&mut tx, access, audience, installation.authority_epoch)
             .await?;

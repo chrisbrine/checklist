@@ -78,6 +78,49 @@ impl Primary {
         self.admit(tx, lane).await
     }
 
+    /// `begin`, or with `wait` false refuse with 55P03 while maintenance holds the fence.
+    pub async fn begin_with(
+        &self,
+        lane: Lane,
+        wait: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        if wait {
+            return self.begin(lane).await;
+        }
+        self.require_primary()?;
+        let snapshot = matches!(lane, Lane::Snapshot);
+        let tx =
+            crate::fence::begin_shared_now(&self.pool, snapshot, &self.pool_begin_metrics).await?;
+        self.admit(tx, lane).await
+    }
+
+    /// Credential checks and status use one committed snapshot without the
+    /// writer admission fence, so they answer while maintenance holds it. The
+    /// snapshot stays writable only because token checks take FOR SHARE row
+    /// locks; callers write nothing, and every mutation takes the fence again.
+    pub async fn begin_observation(
+        &self,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        self.require_primary()?;
+        let tx =
+            crate::fence::begin_bounded(&self.pool, true, Some(&self.pool_begin_metrics)).await?;
+        self.admit(tx, Lane::Snapshot).await
+    }
+
+    pub async fn service_diagnostics(&self) -> Result<serde_json::Value, Error> {
+        let (mut db, installation) = self.begin_observation().await?;
+        let active = crate::fence::active_writer_holds(&mut db).await?;
+        db.commit().await?;
+        Ok(
+            serde_json::json!({"server_id":self.identity.server_id,"incarnation":self.identity.incarnation,
+            "authority_epoch":installation.authority_epoch,
+            "capabilities":["command_admissions","events","mcp","owner_reauth"],
+            "busy_periods":{"active":active,"recent":[]},
+            "native_reply_listener":{"state":"disabled","claude_relay":"stopped","codex_queue_relay":"off",
+                "message":"The Rust service uses authenticated broker routes for native observations."}}),
+        )
+    }
+
     /// Take exclusive admission on the current writable primary.
     #[cfg(feature = "difftest-fixture")]
     pub async fn begin_exclusive_write(

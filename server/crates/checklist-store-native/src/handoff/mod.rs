@@ -1,12 +1,13 @@
 //! Codex handoff records, scoped to the surrounding admitted transaction.
+mod dispatch;
 pub mod observation;
 mod records;
 
-pub use records::project_ticket;
 use records::{
     Attempt, Record, Ticket, attempt_key, insert_record, latest_attempt, lock_ticket,
     preparation_key, select_attempt,
 };
+pub use records::{project_ticket, resolve_handoff_task};
 
 use crate::desktop::{DesktopProvider, Target};
 use checklist_domain::identity::{CODEX_HANDOFF_REPORT_CAPABILITY, identifier_valid};
@@ -44,8 +45,12 @@ pub async fn apply_worker(
     task: &str,
     starts_thread: bool,
     binding: SessionBinding<'_>,
+    expected_revision: Option<i64>,
 ) -> Result<Work, Error> {
     let ticket = lock_ticket(db, project, task).await?;
+    if expected_revision.is_some_and(|revision| revision != ticket.revision) {
+        return Ok(failure("REVISION_CONFLICT"));
+    }
     if !ticket.open {
         return Ok(failure("INVALID_TRANSITION"));
     }
@@ -136,25 +141,21 @@ async fn start(
         .unwrap_or_default();
     let attempt = Uuid::new_v4();
     let mut response = start_data(project, task, &ticket.key, attempt);
-    let state = prepare_response(project, task, attempt, target.is_some(), &mut response);
+    let host_workspace = workspace.as_ref().filter(|_| target.is_some());
+    let state = dispatch::prepare_response(
+        db,
+        (project, task),
+        attempt,
+        binding,
+        host_workspace,
+        &mut response,
+    )
+    .await?;
     let mut details = json!({"attempt_id":attempt,"target":target,"workspace":workspace});
     if state != "prepared" {
         details["outcome"] = response.clone();
     }
-    insert_record(
-        db,
-        project,
-        task,
-        Record {
-            id: &attempt_key(attempt),
-            family: ATTEMPT,
-            state,
-            actor: session,
-            details: &details,
-        },
-    )
-    .await?;
-    select_attempt(db, project, task, attempt).await?;
+    record_start(db, (project, task), attempt, session, state, &details).await?;
     let mut work = success(response);
     work.events.push(ticket_event(
         project,
@@ -169,6 +170,25 @@ async fn start(
         json!({"attempt_id":attempt,"state":state}),
     ));
     Ok(work)
+}
+
+async fn record_start(
+    db: &mut PgConnection,
+    (project, task): (&str, &str),
+    attempt: Uuid,
+    actor: &str,
+    state: &str,
+    details: &Value,
+) -> Result<(), Error> {
+    let record = Record {
+        id: &attempt_key(attempt),
+        family: ATTEMPT,
+        state,
+        actor,
+        details,
+    };
+    insert_record(db, project, task, record).await?;
+    select_attempt(db, project, task, attempt).await
 }
 
 #[derive(Deserialize, Serialize, sqlx::FromRow)]
@@ -378,29 +398,5 @@ fn ticket_event(
         visibility_key: None,
         owner_proof_id: None,
         payload,
-    }
-}
-
-fn prepare_response(
-    project: &str,
-    task: &str,
-    attempt: Uuid,
-    available: bool,
-    response: &mut Value,
-) -> &'static str {
-    if available {
-        let selectors = json!({"project_id":project,"task_id":task});
-        let prompt = format!(
-            "Use Checklist for this ticket. Read the exact ticket and its project rules. \
-             Attach this verified conversation using the Checklist MCP tool session_attach_task \
-             with these selectors: {selectors}. Attachment leaves the claim and assignment \
-             unchanged. Checklist native start reference: {attempt}"
-        );
-        response["state"] = json!("prepared");
-        response["host_request"] = json!({"tool":"codex_app.create_thread","prompt":prompt});
-        "prepared"
-    } else {
-        set_fallback(response, "unavailable");
-        "unavailable"
     }
 }

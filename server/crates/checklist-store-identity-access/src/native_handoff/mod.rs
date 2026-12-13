@@ -9,7 +9,9 @@ use checklist_domain::identity::{Audience, Permission, identifier_valid};
 use checklist_store_admission::{CommandId, Receipt, RemovalScope};
 use checklist_store_core::Error;
 pub use checklist_store_native::handoff::project_ticket;
-use checklist_store_native::handoff::{self, Prepare, SessionBinding, check_scope};
+use checklist_store_native::handoff::{
+    self, Prepare, SessionBinding, check_scope, resolve_handoff_task,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -31,6 +33,7 @@ pub fn agent_action(method: &str) -> Option<AgentAction> {
 #[serde(deny_unknown_fields)]
 struct Task {
     task_id: String,
+    expected_revision: Option<i64>,
 }
 
 impl IdentityService {
@@ -58,9 +61,15 @@ impl IdentityService {
                     mutation,
                     args,
                 },
-                (project.to_owned(), input.task_id, subject),
+                (project.to_owned(), input, subject),
                 move |db, (project, task, subject)| {
-                    Box::pin(apply_resolved_worker(db, project, task, subject, action.method == START))
+                    Box::pin(apply_resolved_worker(
+                        db,
+                        project,
+                        task,
+                        subject,
+                        action.method == START,
+                    ))
                 },
             )
             .await?)
@@ -111,49 +120,22 @@ impl IdentityService {
 }
 
 async fn apply_resolved_worker(
-    db: &mut sqlx::PgConnection, project: &str, task: &str, subject: &crate::Subject, start: bool,
-) -> Result<checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>, Error> {
-    let task = match resolve_handoff_task(db, project, task).await? {
+    db: &mut sqlx::PgConnection,
+    project: &str,
+    input: &Task,
+    subject: &crate::Subject,
+    start: bool,
+) -> Result<
+    checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>,
+    Error,
+> {
+    let task = match resolve_handoff_task(db, project, &input.task_id).await? {
         Ok(task) => task,
         Err(failure) => return Ok(failure),
     };
-    let binding = SessionBinding { session: subject.issuer_id(), generation: subject.generation() };
-    handoff::apply_worker(db, project, &task, start, binding).await
-}
-
-async fn resolve_handoff_task(
-    db: &mut sqlx::PgConnection,
-    project: &str,
-    raw: &str,
-) -> Result<
-    Result<String, checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>>,
-    Error,
-> {
-    let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
-    )
-    .bind(project)
-    .bind(raw)
-    .fetch_all(db)
-    .await?;
-    let code = if rows.is_empty() {
-        Some("NOT_FOUND")
-    } else if rows.len() > 1 && rows[0] != raw {
-        Some("CONFLICT")
-    } else {
-        None
+    let binding = SessionBinding {
+        session: subject.issuer_id(),
+        generation: subject.generation(),
     };
-    if let Some(code) = code {
-        return Ok(Err(checklist_store_admission::TransactionWork::new(
-            checklist_store_admission::CommandOutcome::Complete(
-                checklist_store_admission::Terminal::Failure {
-                    code: code.into(),
-                    body: Some(checklist_store_admission::ReceiptBody::Inline(
-                        serde_json::json!({"field": "task_id"}),
-                    )),
-                },
-            ),
-        )));
-    }
-    Ok(Ok(rows[0].clone()))
+    handoff::apply_worker(db, project, &task, start, binding, input.expected_revision).await
 }

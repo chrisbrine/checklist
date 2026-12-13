@@ -17,7 +17,15 @@ use sqlx::PgConnection;
 impl IdentityService {
     /// Returns `result` unchanged for an error, an owner or assistant caller,
     /// or a caller with no pending note. A lookup error adds `status=unavailable`.
-    pub async fn with_pending_notes(&self, access: &str, args: &Value, mut result: Value) -> Value {
+    /// A status reply passes `wait` false: during a maintenance hold it reports
+    /// pending notes as unavailable at once instead of waiting on the fence.
+    pub async fn with_pending_notes(
+        &self,
+        access: &str,
+        args: &Value,
+        mut result: Value,
+        wait: bool,
+    ) -> Value {
         if result["isError"] != false
             || !result["structuredContent"].is_object()
             || !matches!(audience(access), Ok(Audience::Agent))
@@ -25,7 +33,7 @@ impl IdentityService {
             return result;
         }
         match self
-            .observe_pending_notes(access, args["project_id"].as_str())
+            .observe_pending_notes(access, args["project_id"].as_str(), wait)
             .await
         {
             Ok(Some(notes)) => attach_pending_notes(&mut result, notes),
@@ -39,9 +47,10 @@ impl IdentityService {
         &self,
         access: &str,
         project: Option<&str>,
+        wait: bool,
     ) -> Result<Option<Value>, ReadError> {
         let mut snapshot = self
-            .inbox_snapshot(access, Audience::Agent, project)
+            .inbox_snapshot(access, Audience::Agent, project, wait)
             .await?;
         if snapshot.carry_deferred {
             return Ok(Some(pending_notes_unavailable()));

@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Service hold watchdog status",
+  "description": "The Rust service reports active PostgreSQL writer transactions. The local Swift watchdog records active and recent service holds.",
   "type": "object",
   "additionalProperties": false,
   "required": ["active", "recent"],

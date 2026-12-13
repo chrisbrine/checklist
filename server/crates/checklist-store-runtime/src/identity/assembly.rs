@@ -27,8 +27,9 @@ impl IdentityService {
     pub async fn mcp_response_coverage(
         &self,
         access: &str,
+        observation: bool,
     ) -> Result<impl Eq + Send + Sync + use<>, AuthError> {
-        let (mut tx, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
+        let (mut tx, subject) = self.snapshot(access, Audience::Agent, observation).await?;
         let projects = live_actions::live_agent_actions_all(&mut tx, subject.issuer_id()).await?;
         let designation = crate::communication::current_designation(&mut tx, &subject)
             .await

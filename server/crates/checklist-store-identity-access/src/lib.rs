@@ -2,8 +2,8 @@
 
 pub mod broker;
 pub mod browser;
-mod container_workspace;
 mod compatibility;
+mod container_workspace;
 mod credential_routes;
 pub mod desktop_observations;
 mod inbox_snapshot;
@@ -11,6 +11,7 @@ pub mod native_handoff;
 pub mod owner;
 mod pending_notes;
 mod projections;
+mod service_status;
 pub mod source_capture;
 
 use std::sync::Arc;
@@ -74,7 +75,23 @@ impl IdentityService {
         access: &str,
         audience: Audience,
     ) -> Result<(Transaction<'static, Postgres>, Subject), AuthError> {
-        let (mut tx, state) = self.primary.begin(Lane::Snapshot).await?;
+        self.snapshot(access, audience, false).await
+    }
+
+    /// With `observation`, the same credential check runs on a committed
+    /// snapshot without the writer admission fence. Only reads use that; a
+    /// mutation checks again under the fence.
+    pub async fn snapshot(
+        &self,
+        access: &str,
+        audience: Audience,
+        observation: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Subject), AuthError> {
+        let (mut tx, state) = if observation {
+            self.primary.begin_observation().await?
+        } else {
+            self.primary.begin(Lane::Snapshot).await?
+        };
         let subject = self
             .check_access(&mut tx, access, audience, state.authority_epoch)
             .await?;

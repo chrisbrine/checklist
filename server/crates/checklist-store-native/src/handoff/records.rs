@@ -1,6 +1,7 @@
 //! Ticket and immutable handoff record storage.
-use super::ATTEMPT;
+use super::{ATTEMPT, Work};
 use checklist_domain::{identity::Digest, tickets::closing};
+use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -170,4 +171,34 @@ pub(super) fn attempt_key(id: Uuid) -> String {
 
 pub(super) fn preparation_key(id: Uuid) -> String {
     format!("codex-handoff-preparation:{id}")
+}
+
+pub async fn resolve_handoff_task(
+    db: &mut sqlx::PgConnection,
+    project: &str,
+    raw: &str,
+) -> Result<Result<String, Work>, Error> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
+    )
+    .bind(project)
+    .bind(raw)
+    .fetch_all(db)
+    .await?;
+    let code = if rows.is_empty() {
+        Some("NOT_FOUND")
+    } else if rows.len() > 1 && rows[0] != raw {
+        Some("CONFLICT")
+    } else {
+        None
+    };
+    if let Some(code) = code {
+        return Ok(Err(TransactionWork::new(CommandOutcome::Complete(
+            Terminal::Failure {
+                code: code.into(),
+                body: Some(ReceiptBody::Inline(json!({"field": "task_id"}))),
+            },
+        ))));
+    }
+    Ok(Ok(rows[0].clone()))
 }
