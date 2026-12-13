@@ -80,8 +80,9 @@ SKILL_RULE_TEXT = {
         'An orchestrator adds a ticket that it creates during a pass',
         'docs/triage-orchestrators.md',
     ),
-    'skills/checklist/references/coordinate.md': (
-        'a NOT SHOWN or FAIL item is never submitted as a limitation alone',
+    'skills/checklist/references/coordinate.md': ('a NOT SHOWN or FAIL item is never submitted as a limitation alone',
+                                                  'Prove a fix under the conditions where the defect appears'),
+    'skills/checklist/references/coordinate-round-discipline.md': (
         'measured step times of the current round',
         'every unproven item that can move the time',
         'Run no Swift build, store copy or package run beside a store copy or live backup',
@@ -91,7 +92,6 @@ SKILL_RULE_TEXT = {
         'record the provider per run',
         'A gate script stops on the first failed step',
         'An install script reads the post-install report',
-        'Prove a fix under the conditions where the defect appears',
     ),
     'skills/checklist/references/review.md': (
         'a NOT SHOWN or FAIL item is never submitted as a limitation alone',

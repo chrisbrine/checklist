@@ -108,17 +108,19 @@ class SkillReferenceConsistencyTests(unittest.TestCase):
         self.assertIn('references/new.md', errors[0] + errors[1])
 
     def test_reference_index_links_its_parts(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            self.write_tree(root)
-            references = root / 'skills/checklist/references'
-            skill = root / 'skills/checklist/SKILL.md'
-            skill.write_text(skill.read_text() + ' references/driven-sessions.md')
-            (references / 'driven-sessions.md').write_text('[Part](driven-part.md#anchor)\n')
-            (references / 'driven-part.md').write_text('# Part')
-            (references / 'orphan.md').write_text('# Orphan')
-            errors = plan.skill_reference_errors(root)
-        self.assertEqual(errors, ['skills/checklist/SKILL.md: does not link references/orphan.md'])
+        for index in ('driven-sessions.md', 'coordinate.md', 'orchestration.md'):
+            with self.subTest(index=index), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                self.write_tree(root)
+                references = root / 'skills/checklist/references'
+                skill = root / 'skills/checklist/SKILL.md'
+                skill.write_text(skill.read_text() + f' references/{index}')
+                page = references / index
+                page.write_text((page.read_text() if page.exists() else '') + '\n[Part](index-part.md#anchor)\n')
+                (references / 'index-part.md').write_text('# Part')
+                (references / 'orphan.md').write_text('# Orphan')
+                errors = plan.skill_reference_errors(root)
+            self.assertEqual(errors, ['skills/checklist/SKILL.md: does not link references/orphan.md'])
 
 
 if __name__ == '__main__':

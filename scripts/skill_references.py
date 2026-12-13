@@ -4,8 +4,8 @@ from pathlib import Path
 import re
 
 REFERENCES = 'skills/checklist/references'
-# CL-619: a reference index that SKILL.md links may link the parts of a split reference.
-REFERENCE_INDEXES = ('driven-sessions.md',)
+# CL-619 and CL-620: a reference index that SKILL.md links may link the parts of a split reference.
+REFERENCE_INDEXES = ('driven-sessions.md', 'coordinate.md', 'orchestration.md')
 OPERATION_READ_TABLE = f'{REFERENCES}/driven-helpers.md'
 
 
