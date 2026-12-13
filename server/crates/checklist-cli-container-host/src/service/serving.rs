@@ -112,7 +112,6 @@ async fn serve(
         issuers: &stores.0,
         registry: &stores.1,
         pinned_claude: Cell::new(None),
-        dynamic_folder: Cell::new(false),
     };
     let back_end = broker::serve(&mut host, store.origin(), &mut reader, &mut writer);
     tokio::select! {
@@ -128,7 +127,6 @@ struct Sessions<'a> {
     issuers: &'a Issuers,
     registry: &'a Registry,
     pinned_claude: Cell<Option<Uuid>>,
-    dynamic_folder: Cell<bool>,
 }
 
 impl Host for Sessions<'_> {
@@ -179,7 +177,7 @@ impl Host for Sessions<'_> {
 
     fn git_capture_available(&self) -> bool {
         !self.channel.read_only
-            && (self.workspace.git_capture_allowed() || self.dynamic_folder.get())
+            && (self.workspace.git_capture_allowed() || self.channel.is_dynamic())
             && Stager::host_can_capture()
     }
 

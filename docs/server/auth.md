@@ -705,14 +705,18 @@ also refuses conflicting dynamic bindings and revoked folders. Existing
 conversations keep their original enrollment. New conversations in eligible
 folders check the server before using the fallback.
 
-Before every request, a channel reruns the route selection a fresh
-conversation would get (exact workspace, approved prefix, linked checkout, then
-fallback) and requires the route it was admitted with: the same approved
-workspace, the same observed checkout and the same repo binding. So one
-directory never acts for two projects at once. This catches:
+Before every executable call (tool calls, dispatch and file staging; a cached
+`tools/list` reply is not rechecked), a channel reruns the route selection a
+fresh conversation would get (exact workspace, approved prefix, linked
+checkout, then fallback). It requires the route it was admitted with: the same
+approved workspace, the same observed checkout and the same repo binding. A
+dynamically bound channel also requires its folder to stay bindable under every
+provider configuration in the container. So one directory never acts for two
+projects at once. This catches:
 
 - a dynamically bound folder that has become an approved workspace or linked
-  checkout, for example after `git worktree repair`;
+  checkout for any provider in the container, for example after
+  `git worktree repair`;
 - an approved or linked route whose link went stale, including a conversation
   opened in a subdirectory of the checkout;
 - a checkout relinked from one approved repository to another.

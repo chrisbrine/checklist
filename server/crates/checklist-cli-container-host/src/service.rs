@@ -69,12 +69,14 @@ pub struct Channel {
     net: OwnedFd,
     proc: PathBuf,
     entry: Issuer,
+    dynamic: std::sync::atomic::AtomicBool,
 }
 
 impl Channel {
-    /// The shim and provider still run with the same start time, and only they and the host hold both stdio objects
-    /// (see `peer::verify_ends`; the holder pass reads only the container's processes and the host: `container::members`).
-    /// The cwd must still select the admitted route (`workspace::matching`): a directory never acts for two projects (CL-586).
+    pub(crate) fn is_dynamic(&self) -> bool { self.dynamic.load(std::sync::atomic::Ordering::Relaxed) }
+    pub(crate) fn mark_dynamic(&self, on: bool) { self.dynamic.fetch_or(on, std::sync::atomic::Ordering::Relaxed); }
+    /// Shim and provider keep their start times and alone with the host hold both stdio objects (`peer::verify_ends`, `container::members`).
+    /// CL-586: the cwd still selects the admitted route (`workspace::matching`), and a dynamic folder stays bindable for every provider here.
     pub fn recheck(&self) -> Result<(), Refusal> {
         let admission = Admission {
             container: &self.container,
@@ -90,9 +92,10 @@ impl Channel {
             peer::verify_ends(&self.ends, &admission, (&self.proc, &scope), host, net)
         })?;
         let Some(ws) = self.workspace.as_ref().filter(|_| !self.read_only) else { return Ok(()) };
-        let pid = if ws.shared.is_some() { self.shim.0 } else { self.parent.0 };
+        let process = Process::new(&self.proc, if ws.shared.is_some() { self.shim.0 } else { self.parent.0 });
+        if self.is_dynamic() && ws.folder(&process, &self.container.id, &self.configured).is_err() { return Err(Refusal::FolderRouteChanged) }
         let same = |f: workspace::Workspace| f.path == ws.path && f.identity == ws.identity && f.observed_path == ws.observed_path && f.observed_identity == ws.observed_identity && f.repo_bound == ws.repo_bound;
-        workspace::matching(&Process::new(&self.proc, pid), &self.entry).ok().flatten().is_some_and(same).then_some(()).ok_or(Refusal::FolderRouteChanged)
+        workspace::matching(&process, &self.entry).ok().flatten().is_some_and(same).then_some(()).ok_or(Refusal::FolderRouteChanged)
     }
 }
 
@@ -239,7 +242,7 @@ impl Host {
             configured: self.configured_workspaces(&admission.container.name),
             requests, replies,
             shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
-            ends, net, proc: self.proc.clone(), entry: issuer.clone(),
+            ends, net, proc: self.proc.clone(), entry: issuer.clone(), dynamic: Default::default(),
         };
         channel.recheck()?;
         if !read_only { channel.workspace = workspace::select(&self.proc, admission, issuer)?; }

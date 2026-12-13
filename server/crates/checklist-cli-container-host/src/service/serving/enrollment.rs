@@ -67,8 +67,7 @@ impl Sessions<'_> {
             .map_or((self.workspace, &fallback), |(workspace, binding)| {
                 (workspace, binding)
             });
-        self.dynamic_folder
-            .set(self.dynamic_folder.get() || selected.is_some());
+        self.channel.mark_dynamic(selected.is_some());
         let location = Location { workspace, binding };
         let (active, mut schemas) = self.enroll_location(machine, target, &location).await?;
         self.add_folder_tool(&mut schemas);
