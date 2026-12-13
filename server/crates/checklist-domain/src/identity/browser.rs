@@ -61,7 +61,8 @@ impl BrowserCapability {
     }
 }
 
-/// Checklist web reads at most this many live projects per reader, its newest:
+/// Checklist web reads at most this many live projects per reader, those it
+/// can stream first, then the newest:
 /// grant reads, event coverage and the web frontend's page scope share the
 /// bound. Further projects stay granted but hidden from the web; owner writes
 /// still check the exact grant (CL-591; CL-592 raises the bound).

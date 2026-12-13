@@ -143,4 +143,20 @@ mod tests {
         assert_ne!(binding("visible-a"), binding("visible-b"));
         assert_eq!(binding("visible-a"), binding("visible-a"));
     }
+
+    /// Whether a reader can stream depends on its `events_read` grants, not on
+    /// the visible bound: without any, a small and an oversized reader are
+    /// refused alike (pre-CL-591 behaviour, `browser_reader/partial.rs`).
+    #[test]
+    fn a_reader_without_events_read_is_refused_at_any_grant_count() {
+        use BrowserCapability::ProjectsRead;
+        for count in [2, 33] {
+            let ids: Vec<_> = (0..count).map(|n| format!("project-{n:02}")).collect();
+            let read = reader(ids.iter().map(|id| (id.as_str(), vec![ProjectsRead])).collect());
+            assert!(matches!(
+                coverage(&read, None, true),
+                Err(checklist_store_core::Error::Unauthorized)
+            ));
+        }
+    }
 }
