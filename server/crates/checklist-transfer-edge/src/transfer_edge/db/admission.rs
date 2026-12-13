@@ -10,6 +10,18 @@ use uuid::Uuid;
 
 const CAPACITY_LOCK: i64 = 0x434c_5452_414e_5346;
 const PUT_RETRY_PAUSE: Duration = Duration::from_millis(50);
+// An upload has this base time plus one second per PUT_FLOOR_RATE bytes, within the
+// configured lifetime. A stalled small upload then stops blocking its commit early.
+const PUT_BASE: Duration = Duration::from_secs(60);
+const PUT_FLOOR_RATE: u64 = 256 * 1024;
+
+/// The bounded deadline of one transfer. Downloads keep the configured lifetime.
+fn transfer_lifetime(put: bool, bytes: u64, configured: Duration) -> Duration {
+    if !put {
+        return configured;
+    }
+    (PUT_BASE + Duration::from_secs(bytes.div_ceil(PUT_FLOOR_RATE))).min(configured)
+}
 
 impl Authority {
     pub(in super::super) async fn admit(
@@ -46,8 +58,9 @@ impl Authority {
             return Err(Error::Forbidden);
         }
         let started = Instant::now();
+        let lifetime = transfer_lifetime(req.put, grant.bytes, self.lifetime);
         let now = unexpired_grant_clock(&mut tx, req.id).await?;
-        let deadline = now + self.lifetime;
+        let deadline = now + lifetime;
         grant.check_reservation(&mut tx, deadline).await?;
         check_capacity(&mut tx, now, &grant).await?;
         let id = Uuid::new_v4();
@@ -55,7 +68,7 @@ impl Authority {
         Ok(committed.then_some(Admission {
             id,
             grant,
-            deadline: started + self.lifetime,
+            deadline: started + lifetime,
         }))
     }
 
@@ -163,4 +176,23 @@ async fn check_capacity(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, transfer_lifetime};
+
+    #[test]
+    fn small_uploads_get_a_short_bounded_deadline() {
+        let cap = Duration::from_secs(15 * 60);
+        assert_eq!(
+            transfer_lifetime(true, 64 * 1024, cap),
+            Duration::from_secs(61)
+        );
+        assert_eq!(transfer_lifetime(true, 0, cap), Duration::from_secs(60));
+        assert_eq!(transfer_lifetime(true, 500 * 1024 * 1024, cap), cap);
+        assert_eq!(transfer_lifetime(false, 64 * 1024, cap), cap);
+        let short = Duration::from_secs(2);
+        assert_eq!(transfer_lifetime(true, 64 * 1024, short), short);
+    }
 }

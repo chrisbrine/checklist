@@ -8,9 +8,21 @@ use tokio::{
     time::timeout,
 };
 
+#[path = "put_deadline.rs"]
+mod put_deadline;
+
 const PREFIX_BYTES: usize = 8192;
 
-pub(super) async fn verify(fx: &Fixture, fence: Fence) {
+/// Revoke an admitted upload by each fence, then check the upload deadline.
+/// Return that deadline in seconds.
+pub(super) async fn verify_all(fx: &Fixture) -> f64 {
+    for fence in [Fence::Project, Fence::Issuer] {
+        verify(fx, fence).await;
+    }
+    put_deadline::verify(fx).await
+}
+
+async fn verify(fx: &Fixture, fence: Fence) {
     let issuer = fx.issuer().await;
     let upload = fx.put(&issuer, 1_048_576, [0; 32]).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

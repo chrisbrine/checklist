@@ -404,6 +404,27 @@ current credentials for the same active attempt. A rotated claim token changes
 the request digest. A running or uncertain operation still requires
 reconciliation against its original receipt.
 
+Only the request drives a report operation; no background worker resumes one.
+The inline worker renews its 30 s job lease between steps, and each object
+step has its own deadline (12 s to stage the bytes, 18 s for the copy). A
+step that misses its deadline defers the job and returns the accepted receipt.
+If the request ends early (the client disconnects, the handler fails, or the
+service stops), the job keeps an ended lease. Reclaim (CL-618): each operation
+worker turn settles a `review_evidence_add` operation whose job lease, or
+deferral, ended more than 60 s ago. Startup settles every such job whose lease
+or deferral has ended, without the 60 s grace, because the previous drivers
+have stopped. A live driver holds its row locks and is skipped. The operation fails with
+`OPERATION_INTERRUPTED`, keeps its ID, and is recoverable for 30 days; a
+running one also reports an unknown outcome. The job becomes `suspended` with
+`last_error_code="OPERATION_LEASE_EXPIRED"` and a new lease epoch, so the old
+driver can no longer publish. Replay with the original `command_id`, admission
+proof and arguments readmits the same operation and drives it again; within
+the 60 s grace the replay instead reclaims the ended lease and resumes in
+place. The upload reservation, staged bytes and copy are reused, so a resumed
+copy is never written twice. If the replay is interrupted again or its upload
+reservation has expired, check the target for bound evidence and send the
+report with a new command ID.
+
 If the holder uses `work_takeover` to recover its own review, the service
 records a successor attempt. Recheck the reviewer, gate, request, manifest and
 bound evidence after that transition. Attribute the fresh report to the
