@@ -183,7 +183,7 @@ mutation. Save irreversible authorization intent before an external effect, reva
 after long preparation and hold the relevant database fence during admission to the effect.
 External effects use durable, independently reconciled intent identities and a generation fence.
 Use 500 ms command lock timeout, 5 s statement bound on interactive work, and bounded
-operation/preparation pages for longer work. Retry SQLSTATE 40001 or 40P01 at most once
+operation/preparation pages for longer work. Retry SQLSTATE 40001, 40P01 or 55P03 at most once
 with jitter if there is no external effect in flight. A lost commit response reconciles
 from the original command receipt.
 

@@ -8,10 +8,12 @@
 pub mod identity_fixture;
 #[path = "object_support/offline.rs"]
 mod offline_objects;
+#[path = "attachment_read_replay/range_digest.rs"]
+mod range_digest;
 
 use checklist_api::object_routes::{AttachmentCommand, AttachmentCommandFailure, ObjectCommands};
 use identity_fixture::{Fixture, PROJECT, Signed, sign_command};
-use offline_objects::offline_objects;
+use offline_objects::{objects_at, offline_objects};
 use serde_json::{Value, json};
 use std::{
     sync::Arc,
@@ -85,26 +87,40 @@ END $$;";
 struct Harness {
     fixture: Fixture,
     commands: ObjectCommands,
+    args: Value,
 }
 
 impl Harness {
     async fn new() -> Self {
+        Self::build(None, args()).await
+    }
+
+    /// With `backend`, maintenance reads (such as a range digest) go there.
+    async fn build(backend: Option<&str>, args: Value) -> Self {
         let fixture = Fixture::new().await;
         execute(&fixture, SEED).await;
+        let objects = match backend {
+            Some(url) => objects_at(&fixture.pool, url),
+            None => offline_objects(&fixture.pool),
+        };
         let commands = ObjectCommands::new(
             fixture.service.clone(),
             fixture.pool.clone(),
-            Arc::new(offline_objects(&fixture.pool)),
+            Arc::new(objects),
         );
-        Self { fixture, commands }
+        Self {
+            fixture,
+            commands,
+            args,
+        }
     }
 
     async fn sign(&self) -> Signed {
-        sign_command(&self.fixture, "attachment_read", Some(PROJECT), &args()).await
+        sign_command(&self.fixture, "attachment_read", Some(PROJECT), &self.args).await
     }
 
     async fn read(&self, signed: &Signed) -> Result<Value, AttachmentCommandFailure> {
-        let command = AttachmentCommand::read(args())?;
+        let command = AttachmentCommand::read(self.args.clone())?;
         let owner = &self.fixture.owner.access_token;
         self.commands
             .attachment(owner, PROJECT, command, signed.mutation())
@@ -281,7 +297,10 @@ async fn wait_for_sleeping_lease(pool: &sqlx::PgPool) {
         if sleeping > 0 {
             return;
         }
-        assert!(Instant::now() < deadline, "the lease transaction never started");
+        assert!(
+            Instant::now() < deadline,
+            "the lease transaction never started"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

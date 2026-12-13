@@ -1,6 +1,11 @@
 //! Runs the real object crate, edge and Garage against the disposable 2F stack.
 
-use std::{env, fs, path::Path, process::Command, time::Instant};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
 
 #[test]
 fn object_lifecycle_on_postgres_19_and_garage_2_6() {
@@ -16,8 +21,12 @@ fn object_lifecycle_on_postgres_19_and_garage_2_6() {
         _ => panic!("set both disposable PostgreSQL and Garage service-gate endpoints"),
     };
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = workspace.join("target");
-    let harness = target.join("object-lifecycle-admission");
+    // The manifest's relative paths assume this harness location.
+    let harness = workspace.join("target/object-lifecycle-admission");
+    // Reuse the caller's warm target directory when one is set.
+    let target = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace.join("target"));
     fs::create_dir_all(&harness).expect("create the fixed 4A harness workspace");
     fs::write(
         harness.join("Cargo.toml"),

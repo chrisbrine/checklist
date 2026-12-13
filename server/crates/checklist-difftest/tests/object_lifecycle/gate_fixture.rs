@@ -228,7 +228,7 @@ impl Fixture {
             .await
             .unwrap();
         db.commit().await.unwrap();
-        grant.map(|(handle, _)| handle)
+        grant.ok().map(|(handle, _, _)| handle)
     }
 
     pub(super) async fn release(&self, owner: &str, lease: &Lease) -> &'static str {

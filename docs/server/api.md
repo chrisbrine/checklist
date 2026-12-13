@@ -1105,7 +1105,10 @@ failure reports `RECEIPT_UNAVAILABLE`; MCP adds `command_outcome: "unknown"`
 and `details` with `replayable: true`, `receipt_stored: true`, the `cause`
 code and `read_hold_id`, and the HTTP route returns the fixed
 unavailable-receipt envelope. A replay with the same command ID signs a fresh
-handle for the same stored lease and creates no second lease. A permanent
+handle for the same stored lease and creates no second lease. A lease for
+part of an object hashes its range for `chunk_sha256` before the GET grant
+transaction, so a failed range read commits no grant and the replay leaves
+exactly one grant on the hold. A permanent
 failure is a terminal refusal with its own code, `command_outcome: "rejected"`
 and `replayable: false`. A lease returned without a handle carries
 `transfer_unavailable.reason`.

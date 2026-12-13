@@ -288,6 +288,7 @@ async fn retryable_sqlstates_get_one_retry() {
     for (sql, state) in [
         ("DO $$ BEGIN RAISE SQLSTATE '40001'; END $$", "40001"),
         ("DO $$ BEGIN RAISE SQLSTATE '40P01'; END $$", "40P01"),
+        ("DO $$ BEGIN RAISE SQLSTATE '55P03'; END $$", "55P03"),
     ] {
         let admit = store.mint_command(caller(1), &Policy).await.unwrap();
         let id = admit.command_id.to_string();
