@@ -5,10 +5,10 @@ A server deploy is a coordinated rollout. It is finished only when Checklist web
 1. Deploy only a reviewed `origin/main` tip, as the release owner or with the owner's go-ahead.
 2. Run `/shared/bin/checklist-deploy <40-char sha> --wait`. It builds and switches the native server, and every switch closes the browser gate. Its last stage, `web_reopen` (Fleet CL-589), reopens the web by itself when two things hold:
    - The deploy applied no migration.
-   - The staged web release equals the open one except for the native switch.
+   - The staged web release, including the gateway image, equals the open one except for the native switch.
 
-   In that case the run ends `state=succeeded`.
-3. Otherwise the run ends `state=succeeded_web_closed`, and the command prints `WEB CLOSED: …` and exits 3. `web_action` names the web release to qualify. The web is closed until you reopen it (step 5). Never report such a deploy as done.
+   It reruns the stock-Caddy checks and writes an honest qualification record. In that case the run ends `state=succeeded`.
+3. Otherwise the run ends `state=succeeded_web_closed` (or `succeeded_web_failed`), and the command prints `WEB NOT OPEN …` and exits 3. `web_action` names the web release to qualify. The web is closed until you reopen it (step 5). Never report such a deploy as done.
 4. Check as root on Nalgrove with `cd /opt/fleet && bash stacks/checklist/manage.sh web-status`. Done means `web=open release=<sha> readiness=ready`.
    - A bare `curl` to `:8444/` answers 404 by design.
    - Probe with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`. That gives a 303 to the sign-in page.
