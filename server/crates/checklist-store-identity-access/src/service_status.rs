@@ -1,6 +1,6 @@
 use crate::{AgentAction, AuthError, IdentityService};
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
-use checklist_store_communication_service::communication::native_recovery;
+use checklist_store_communication_service::communication::service_project_reads;
 use checklist_store_core::Error;
 use checklist_store_identity_service::assembly::live_actions::live_agent_actions;
 use checklist_store_projects::Actor;
@@ -51,8 +51,8 @@ impl IdentityService {
             )
             .await?;
             let caller = (subject.issuer_id(), subject.generation());
-            result["native_recovery"] =
-                json!(native_recovery(&mut db, &live.project, caller, &triage).await?);
+            (result["native_recovery"], result["host_diagnostics"]) =
+                service_project_reads(&mut db, &live.project, caller, &triage).await?;
             result["caller"]["project_id"] = json!(live.project);
             result["caller"]["project_grant_generation"] = json!(live.generation);
             result["caller"]["orchestrated_triage"] = triage;

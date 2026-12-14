@@ -755,13 +755,65 @@ workspaces bound to the same project also produce the line. Read-only CLI
 channels keep their own rule and refuse such a directory. To end the conflict,
 change one provider's approved workspaces in the host configuration.
 
+The host runs as the systemd unit `checklist-container-host.service`. Read its
+route conflict lines on the host with:
+
+```sh
+journalctl -u checklist-container-host.service --grep 'route conflict'
+```
+
+The owner also sees each conflict without the journal (CL-626). When a provider
+whose own configured workspace participates in the conflict (`repo_bound` and
+listed in `routes`) enrolls a conversation, the host sends the conflict once per
+reporting workspace with that issuer's machine credential and configured binding
+(`POST /v1/auth/container-route-conflicts`, body: `binding`, `container`, `dir`
+and `routes`, each route with `issuer`, `kind` and `workspace`). An uninvolved
+provider on its fallback workspace does not file the conflict. The server checks
+that the authenticated machine issuer appears in `routes`, that `binding` belongs
+to that machine on an active project, that `container` and each `issuer` fit in
+128 bytes, and that `dir` and each `workspace` are absolute paths of at most
+1024 bytes (at most 16 routes). It keeps each conflict as one notice per target
+project:
+
+- The notice is a non-blocking human request without a ticket, requester
+  "Checklist container host", in the project of the reporting route's approved
+  workspace. It appears on the owner's Needs You list with the title
+  "Container route conflict: <dir>", and its explanation names the container,
+  the directory and each route. Because it has no ticket, request detail offers
+  only snooze/unsnooze and cancel (never answer actions).
+- `service_info` lists the open notices of the caller's bound project under
+  `host_diagnostics.route_conflicts` (at most 20, newest first): `request_id`,
+  `created_at`, `kind` `route_conflict`, `container`, `dir` and `routes`.
+- The notice ID is `route-conflict:<SHA-256>` of the target `project_id`, the
+  container, the directory and the sorted route set (which names each
+  participating machine issuer). Lookup and deduplication are scoped to
+  `(project_id, id)`: a repeated report for the same project, from any
+  participating provider or after a host restart, keeps that project's one
+  notice and returns `recorded: false` with its own project and state, without
+  disclosing or suppressing another project or host. When providers route the
+  same directory to approved workspaces in two different projects, each project
+  gets its own notice in Needs You and `service_info`. A changed route set is a
+  new notice. The server retains at most 64 open route-conflict notices per
+  project (past that cap, new reports return `recorded: false` with state
+  `capped` until existing notices are dismissed); the host also sends each
+  reporting workspace and route set once per process (remembering at most 256),
+  and past either bound only the journal line remains.
+- Dismiss the notice with the owner's ordinary cancel action on the request.
+  A dismissed notice stays dismissed for that project: the same route set is not
+  shown again.
+- The report changes no route, grant or binding, and both routes keep working.
+  A failed or slow send (5-second limit) writes
+  `checklist-container-host: route conflict notice not sent: <reason>` to the
+  journal and the channel serves as usual; a later channel sends it again.
+
 Limits:
 
 - A request that passed its last check can still finish against the old route.
   The check runs before each call, not during it, so the next request fails.
-- A route conflict appears only in the host journal, and only when a
-  conversation is admitted in that directory. It does not reach Needs You, and
-  the host has no command that scans for conflicts without a conversation.
+- A route conflict is detected only when a conversation is admitted in that
+  directory, and the notice is sent only when one enrolls on its configured
+  route. The host has no command that scans for conflicts without a
+  conversation.
 - A cached `tools/list` reply is not rechecked. Only executable calls are.
 
 To revoke a dynamic folder, use the signed owner command

@@ -16,6 +16,8 @@ mod http;
 mod notes;
 #[path = "revocation.rs"]
 mod revocation;
+#[path = "route_conflict.rs"]
+mod route_conflict;
 #[path = "setup.rs"]
 mod setup;
 #[path = "source.rs"]

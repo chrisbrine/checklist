@@ -18,7 +18,7 @@ const {core, skip} = await loadWebCore();
 const project = "project";
 const digest = "a".repeat(64);
 const wrap = data => JSON.stringify({data});
-const summary = {id: "ask", project_id: project, task_id: null, revision: "1", form_revision: "1", kind: "request",
+const summary = {id: "ask", project_id: project, task_id: "ticket", revision: "1", form_revision: "1", kind: "request",
   target_id: null, round_id: null, title: "Question", status: "open", blocking: true, created_at: "2026-12-01T00:00:00Z"};
 const ownerActions = ["human_request_answer", "human_request_cancel", "human_request_snooze", "message_send"];
 const textField = {id: "f", label: "Pick", kind: "text", required: true, multiple: false, allow_custom: false, options: []};

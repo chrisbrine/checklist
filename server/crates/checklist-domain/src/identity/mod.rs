@@ -5,6 +5,7 @@ mod binding;
 mod browser;
 mod container_workspace;
 mod proof;
+mod route_conflict;
 
 pub use crate::browser_write::ProofKind;
 pub use attestation::{AttestationError, Attestor, Installation};
@@ -20,6 +21,7 @@ pub use browser::{
     browser_login_valid,
 };
 pub use container_workspace::{ContainerFolder, ContainerWorkspace, FolderBind, FolderPeer};
+pub use route_conflict::{ConflictRoute, RouteConflictReport};
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
 
 pub const CODEX_HANDOFF_REPORT_CAPABILITY: &str = "codex_handoff_report";

@@ -66,6 +66,7 @@ enum Route {
     ReplaceMachineGrants,
     ContainerWorkspace,
     RevokeContainerWorkspace,
+    ContainerRouteConflict,
 }
 
 const PROJECT_GRANT_REVOKE: &str = "/v1/auth/project-grants/{project_id}/{issuer_id}/revoke";
@@ -117,6 +118,7 @@ const UNSCOPED_ROUTES: &[(&str, Route)] = &[
     ("/v1/auth/agents/challenge", Route::AgentChallenge),
     ("/v1/auth/agents/enroll", Route::AgentEnroll),
     ("/v1/auth/container-workspaces", Route::ContainerWorkspace),
+    ("/v1/auth/container-route-conflicts", Route::ContainerRouteConflict),
     ("/v1/auth/token/challenge", Route::RefreshChallenge),
     ("/v1/auth/token/refresh", Route::RefreshFinish),
     ("/v1/command-admissions", Route::Mint),

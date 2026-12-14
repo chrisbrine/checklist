@@ -55,19 +55,21 @@ pub async fn request_detail_from_row(
     if request.get("questions").is_none() {
         request["questions"] = json!([]);
     }
-    request["owner_actions"] = match request["state"].as_str() {
-        Some("pending") => json!([
+    let snooze = if request["owner_snoozed"] == true {
+        "unsnooze"
+    } else {
+        "snooze"
+    };
+    request["owner_actions"] = match (request["state"].as_str(), request["task_id"].as_str()) {
+        (Some("pending"), Some(_)) => json!([
             "answer",
             "partial",
             "clarification",
             "cannot_do",
-            if request["owner_snoozed"] == true {
-                "unsnooze"
-            } else {
-                "snooze"
-            },
+            snooze,
             "cancel"
         ]),
+        (Some("pending"), None) => json!([snooze, "cancel"]),
         _ => json!([]),
     };
     request["inspection_targets"] = json!(target.into_iter().collect::<Vec<_>>());

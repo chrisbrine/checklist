@@ -6,7 +6,9 @@ mod grant;
 use super::{AuthError, IdentityService};
 use checklist_domain::identity::{
     Audience, BrokerBinding, ContainerWorkspace, Digest, FolderBind, Installation,
+    RouteConflictReport,
 };
+use checklist_store_communication_service::communication::admit_route_conflict;
 use checklist_store_core::{Error, Lane};
 use checklist_store_identity::broker::{
     enrollment_target, lock_container_project_grants, machine_workspace,
@@ -37,6 +39,14 @@ impl IdentityService {
         let result = select(&mut db, caller, installation, &root, request).await?;
         db.commit().await?;
         Ok(result)
+    }
+
+    pub async fn record_route_conflict(
+        &self,
+        access: &str,
+        report: RouteConflictReport,
+    ) -> Result<Value, AuthError> {
+        admit_route_conflict(&self.primary, &self.credentials, access, &report).await
     }
 }
 

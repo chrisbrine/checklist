@@ -26,6 +26,37 @@ async fn selected_request_and_review_use_the_exact_form_and_target() {
     db.commit().await.unwrap();
 }
 
+#[tokio::test]
+async fn ticketless_host_notice_omits_answer_actions() {
+    let fixture = Fixture::new().await;
+    let mut db = fixture.pool.begin().await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO checklist.human_requests(project_id,id,revision,task_id,requester_kind,
+             requester_label,form_revision,blocking,state,created_at,form,details)
+           VALUES($1,'route-conflict:fixture',1,NULL,'system','Checklist container host',1,false,
+             'pending',now(),'{"title":"Container route conflict: /workspaces/x","questions":[],
+             "file_requests":[],"blocking":false}',
+             '{"host_diagnostic":{"kind":"route_conflict"}}')"#,
+    )
+    .bind(PROJECT)
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    let pending = json!({"project_id":PROJECT,"id":"route-conflict:fixture","task_id":null,
+        "state":"pending","owner_snoozed":false,"responses":[]});
+    assert_eq!(
+        request_detail(&mut db, pending).await.unwrap()["owner_actions"],
+        json!(["snooze", "cancel"])
+    );
+    let snoozed = json!({"project_id":PROJECT,"id":"route-conflict:fixture","task_id":null,
+        "state":"pending","owner_snoozed":true,"responses":[]});
+    assert_eq!(
+        request_detail(&mut db, snoozed).await.unwrap()["owner_actions"],
+        json!(["unsnooze", "cancel"])
+    );
+    db.commit().await.unwrap();
+}
+
 async fn seed_selected_review(fixture: &Fixture) {
     let mut db = fixture.pool.begin().await.unwrap();
     for statement in [

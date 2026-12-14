@@ -11,7 +11,7 @@ use crate::{
     conversation::codex_workspace::{Directory, SharedHost},
     procfs::Process,
 };
-use checklist_client::commands::ContainerFolder;
+use checklist_client::commands::{ConflictRoute, ContainerFolder};
 use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd},
     path::{Path, PathBuf},
@@ -153,8 +153,11 @@ pub(super) fn matching(process: &Process, issuer: &Issuer) -> Result<Option<Work
 
 /// CL-606: the checkout routes that the provider configurations of one container give
 /// this cwd, when they select different approved workspaces. Every route keeps working.
-pub(super) fn route_conflict(process: &Process, issuers: &[&Issuer]) -> Option<String> {
-    let (paths, routes): (Vec<_>, Vec<_>) = issuers
+/// A directory and the checkout routes that select different approved workspaces (CL-606).
+pub(crate) type RouteConflict = (String, Vec<ConflictRoute>);
+
+pub(super) fn route_conflict(process: &Process, issuers: &[&Issuer]) -> Option<RouteConflict> {
+    let routes: Vec<ConflictRoute> = issuers
         .iter()
         .filter_map(|issuer| {
             let ws = matching(process, issuer)
@@ -168,15 +171,12 @@ pub(super) fn route_conflict(process: &Process, issuers: &[&Issuer]) -> Option<S
             } else {
                 "linked"
             };
-            Some((
-                ws.path.clone(),
-                format!("{}:{kind}:{}", issuer.name, ws.path),
-            ))
+            Some(ConflictRoute { issuer: issuer.name.clone(), kind: kind.into(), workspace: ws.path })
         })
-        .unzip();
+        .collect();
     let dir = process.cwd().ok()?;
-    (!paths.windows(2).all(|pair| pair[0] == pair[1]))
-        .then(|| format!("dir={dir} routes={}", routes.join(",")))
+    (!routes.windows(2).all(|pair| pair[0].workspace == pair[1].workspace))
+        .then_some((dir, routes))
 }
 
 pub(super) struct Cwd {

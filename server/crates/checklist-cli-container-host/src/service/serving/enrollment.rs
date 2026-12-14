@@ -2,7 +2,8 @@
 
 use super::{Channel, MachineStore, Sessions, Stager, Workspace, proof::register_live};
 use checklist_cli_container_relay::{
-    ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey, resume_or_enroll,
+    ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey,
+    resume_or_enroll, route_conflict,
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{BrokerBinding, Machine, mcp::channel::SourceCapture};
@@ -68,6 +69,15 @@ impl Sessions<'_> {
                 (workspace, binding)
             });
         self.channel.mark_dynamic(selected.is_some());
+        if let (None, Some(conflict)) = (&selected, &self.channel.conflict) {
+            let ctx = (
+                self.channel.container.name.as_str(),
+                self.workspace.repo_bound,
+                self.channel.issuer.as_str(),
+                self.workspace.path.as_str(),
+            );
+            route_conflict::report_participant(&machine, &fallback, ctx, conflict).await;
+        }
         let location = Location { workspace, binding };
         let (active, mut schemas) = self.enroll_location(machine, target, &location).await?;
         self.add_folder_tool(&mut schemas);

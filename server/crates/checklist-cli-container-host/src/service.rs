@@ -70,6 +70,7 @@ pub struct Channel {
     proc: PathBuf,
     entry: Issuer,
     dynamic: std::sync::atomic::AtomicBool,
+    conflict: Option<workspace::RouteConflict>,
 }
 
 impl Channel {
@@ -248,23 +249,33 @@ impl Host {
             requests, replies,
             shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
             ends, net, proc: self.proc.clone(), entry: issuer.clone(), dynamic: Default::default(),
+            conflict: None,
         };
         channel.recheck()?;
         if !read_only {
             channel.workspace = workspace::select(&self.proc, admission, issuer)?;
-            self.report_route_conflict(&channel);
+            channel.conflict = self.route_conflict(&channel);
         }
         admission.recheck(&self.proc)?;
         Ok(channel)
     }
 
-    /// CL-606: log, never refuse, a directory that providers here route to different approved workspaces.
-    fn report_route_conflict(&self, channel: &Channel) {
-        let Some(ws) = channel.workspace.as_ref() else { return };
-        let issuers: Vec<&Issuer> = self.config.container_issuers(&channel.container.name).collect();
-        if let Some(conflict) = workspace::route_conflict(&channel.cwd_process(ws), &issuers) {
-            eprintln!("checklist-container-host: route conflict container={} {conflict}; each provider keeps its route (CL-606)", channel.container.name);
-        }
+    /// CL-606: log, never refuse, a directory that providers here route to different approved
+    /// workspaces. CL-626: serving also sends it once when this channel participates in it.
+    fn route_conflict(&self, channel: &Channel) -> Option<workspace::RouteConflict> {
+        let ws = channel.workspace.as_ref()?;
+        let issuers: Vec<_> = self
+            .config
+            .container_issuers(&channel.container.name)
+            .collect();
+        let (dir, routes) = workspace::route_conflict(&channel.cwd_process(ws), &issuers)?;
+        let ctx = (
+            channel.container.name.as_str(),
+            ws.repo_bound,
+            channel.issuer.as_str(),
+            ws.path.as_str(),
+        );
+        checklist_cli_container_relay::route_conflict::log_and_filter(ctx, dir, routes)
     }
 
     fn configured_workspaces(&self, container: &str) -> Vec<(String, String)> {

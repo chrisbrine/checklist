@@ -56,9 +56,9 @@ function answerItem(answer, fields) {
   });
 }
 
-/** True when every field is a plain question the browser may answer; files and bound targets need the Mac app. */
+/** True when this request belongs to a ticket and every field is a plain question the browser may answer. */
 export function browserAnswerable(detail) {
-  return !detail.target && detail.fields.every(field => answerKinds.has(field.kind));
+  return Boolean(detail.summary.task_id) && !detail.target && detail.fields.every(field => answerKinds.has(field.kind));
 }
 
 function fieldAnswer(field, draft) {
@@ -174,9 +174,9 @@ export function missingRequestNotices(project, id, ctx) {
   }).filter(Boolean);
 }
 
-/** The answer slot under the normal rules: the grant, then the browser form or the Mac-only notice. */
+/** The answer slot under the normal rules: ticketless notices cannot be answered; otherwise check grant and form. */
 function eligibleAnswer(detail, ctx) {
-  if (!ctx.can("human_request_answer")) return null;
+  if (!detail.summary.task_id || !ctx.can("human_request_answer")) return null;
   return browserAnswerable(detail) ? answerForm(detail, ctx) : macOnly();
 }
 
@@ -193,7 +193,10 @@ function ownerActions(detail, ctx) {
   if (unresolvedAnswer || unresolvedManage) {
     return [unresolvedAnswer ?? eligibleAnswer(detail, ctx), unresolvedManage ?? (detail.target ? null : requestControls(detail, ctx))];
   }
-  const any = ["human_request_answer", "human_request_snooze", "human_request_cancel"].some(action => ctx.can(action));
+  const relevant = detail.summary.task_id
+    ? ["human_request_answer", "human_request_snooze", "human_request_cancel"]
+    : ["human_request_snooze", "human_request_cancel"];
+  const any = relevant.some(action => ctx.can(action));
   if (!any) return [note("Read-only. This browser session cannot change this request; use the Checklist app.", "notice")];
   if (detail.target) return [macOnly()];
   return [eligibleAnswer(detail, ctx), requestControls(detail, ctx)];

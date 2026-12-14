@@ -17,7 +17,7 @@ use checklist_store_communication::records::{
 use checklist_store_identity::CredentialIdentity as Subject;
 use checklist_store_projects::{ReadError, ResourceView};
 use futures_util::TryStreamExt;
-pub use native_recovery::native_recovery;
+pub(super) use native_recovery::native_recovery;
 pub use pending_notes::{
     PendingSelection, attach_pending_notes, pending_notes, pending_notes_unavailable,
 };

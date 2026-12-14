@@ -92,6 +92,19 @@ impl Http {
         wire: &Value,
     ) -> (StatusCode, Value) {
         let project = logical["project_id"].as_str();
+        self.signed_in(fixture, path, (method, project), logical, wire)
+            .await
+    }
+
+    /// Sign `logical` for `project` separately, as project-scoped commands bind it.
+    pub(super) async fn signed_in(
+        &self,
+        fixture: &Fixture,
+        path: &str,
+        (method, project): (&str, Option<&str>),
+        logical: &Value,
+        wire: &Value,
+    ) -> (StatusCode, Value) {
         let signed = sign_command(fixture, method, project, logical).await;
         let admission = signed.mutation();
         let response = self
@@ -241,9 +254,19 @@ impl Http {
     }
 
     pub(super) async fn folder(&self, machine: &Credentials, body: &Value) -> (StatusCode, Value) {
+        self.machine_post(machine, "/v1/auth/container-workspaces", body)
+            .await
+    }
+
+    pub(super) async fn machine_post(
+        &self,
+        machine: &Credentials,
+        path: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
         let response = self
             .client
-            .post(format!("{}/v1/auth/container-workspaces", self.base))
+            .post(format!("{}{path}", self.base))
             .bearer_auth(&machine.access_token)
             .header("content-type", "application/json")
             .body(body.to_string())

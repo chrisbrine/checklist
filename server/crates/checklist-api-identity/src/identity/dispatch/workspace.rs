@@ -18,6 +18,11 @@ pub(super) async fn dispatch(
     match route {
         Route::ContainerWorkspace => select(&state.service, headers, body).await,
         Route::RevokeContainerWorkspace => revoke(&state.service, issuer, headers, body).await,
+        Route::ContainerRouteConflict => data(
+            (state.service)
+                .record_route_conflict(bearer(headers)?, typed(body)?)
+                .await?,
+        ),
         Route::ReplaceMachineGrants => grants::replace(state, issuer, headers, body).await,
         _ => Err(Error::InvalidInput.into()),
     }

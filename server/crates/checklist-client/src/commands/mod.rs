@@ -10,8 +10,8 @@ pub mod mcp;
 
 pub use checklist_domain::identity::{
     CODEX_HANDOFF_REPORT_CAPABILITY, ContainerFolder, ContainerWorkspace, ConversationProofTarget,
-    Digest, Envelope, FolderBind, FolderPeer, MachineHost, MachinePlatform, Signature,
-    encode_secret,
+    ConflictRoute, Digest, Envelope, FolderBind, FolderPeer, MachineHost, MachinePlatform,
+    RouteConflictReport, Signature, encode_secret,
 };
 pub use identity::{
     Attestor, BrokerBinding, Enrollment, Installation, Machine, PendingConversationProof,
