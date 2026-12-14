@@ -1,5 +1,13 @@
 //! Owner full ticket context through the assembled HTTP routes.
 
+#[path = "ticket_context_parity/eligibility.rs"]
+mod eligibility;
+#[path = "ticket_context_parity/eligibility_guards.rs"]
+mod eligibility_guards;
+#[path = "ticket_context_parity/eligibility_harness.rs"]
+mod eligibility_harness;
+#[path = "ticket_context_parity/eligibility_membership.rs"]
+mod eligibility_membership;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "object_support/offline.rs"]
@@ -227,9 +235,12 @@ async fn serve(fixture: &Fixture) -> (Client, Url, tokio::task::JoinHandle<()>) 
         |_, v| v.to_owned().into_response(),
         reserve_unused,
     );
+    serve_router(registry.routers().ordinary).await
+}
+
+async fn serve_router(router: axum::Router) -> (Client, Url, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-    let router = registry.routers().ordinary;
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (Client::builder().no_proxy().build().unwrap(), url, server)
 }

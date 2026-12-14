@@ -1,4 +1,7 @@
 //! Bounded context for a ticket already resolved under the caller's grant.
+#[path = "ticket_context/eligibility.rs"]
+mod eligibility;
+
 use super::{Error, PgConnection, ReadError, TicketHistory, Value, json};
 use checklist_domain::identity::identifier_valid;
 use checklist_store_projects::context::{applicable_decisions, array, pins};
@@ -63,13 +66,32 @@ async fn extend_worker_context(
         .bind(session)
         .bind(ticket["active_attempt_id"].as_str())
         .bind(ticket["current_manifest_id"].as_str())
-        .fetch_one(db)
+        .fetch_one(&mut *db)
         .await?;
     let open = result["open_review_requests"]
         .as_array()
         .ok_or(Error::Conflict)?;
+    let has_applicable_pins = context["pinned_decisions"]
+        .as_array()
+        .is_some_and(|pins| !pins.is_empty());
+    let evaluated = eligibility::evaluate_worker(
+        db,
+        &eligibility::ContextSnapshot {
+            project,
+            task,
+            session,
+            settings: &settings,
+            ticket,
+            open_requests: open,
+            direction_cursor: result["direction_cursor"].as_str(),
+            has_applicable_pins,
+        },
+    )
+    .await?;
     summary["review_requests"] = json!(open.iter().take(25).collect::<Vec<_>>());
-    summary["next_action"] = json!(next_action(ticket, &summary));
+    summary["next_action"] = json!(evaluated.next_action);
+    summary["next_responsible_role"] = json!(evaluated.next_responsible_role);
+    summary["allowed_actions"] = json!(evaluated.allowed_actions);
     summary["project"] = context;
     summary["source_revisions"] = revisions(&settings, ticket);
     summary["history_ref"] = json!({"method":"history_list",
@@ -112,33 +134,6 @@ fn revision(data: &Value, key: &str, default: i64) -> i64 {
     data[key].as_i64().unwrap_or(default)
 }
 
-fn next_action(ticket: &Value, summary: &Value) -> &'static str {
-    let counts = &summary["counts"];
-    if revision(counts, "unresolved_directions", 0) > 0 {
-        "address_owner_directions"
-    } else if revision(counts, "blocking_requests", 0) > 0 {
-        "await_human_answer"
-    } else if !summary["handler"].is_null() {
-        if summary["handler"]["phase"] == "review" {
-            "review_exact_target"
-        } else {
-            "continue_implementation"
-        }
-    } else if revision(counts, "blocking_findings", 0) > 0 {
-        "fix_unresolved_findings"
-    } else if revision(counts, "pending_reviews", 0) > 0 {
-        "claim_pending_review"
-    } else if !ticket["current_manifest_id"].is_null() {
-        "check_completion_gates"
-    } else if ticket["readiness"] != "ready" {
-        "refine_draft"
-    } else if ticket["prerequisites_satisfied"] == false {
-        "wait_for_prerequisites"
-    } else {
-        "claim_work"
-    }
-}
-
 async fn historical_project_context(
     db: &mut PgConnection,
     project: &str,
@@ -169,20 +164,6 @@ async fn historical_project_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn task_context_action_precedence_uses_exact_counts() {
-        let ready = json!({"readiness":"ready","prerequisites_satisfied":false});
-        let direction = json!({"counts":{"unresolved_directions":1,"blocking_requests":2},"handler":{"phase":"review"}});
-        assert_eq!(next_action(&ready, &direction), "address_owner_directions");
-        let blocking = json!({"counts":{"blocking_requests":1},"handler":{"phase":"review"}});
-        assert_eq!(next_action(&ready, &blocking), "await_human_answer");
-        assert_eq!(
-            next_action(&ready, &json!({"handler":{"phase":"review"}})),
-            "review_exact_target"
-        );
-        assert_eq!(next_action(&ready, &json!({})), "wait_for_prerequisites");
-    }
 
     #[test]
     fn worker_detail_level_accepts_only_advertised_levels() {
