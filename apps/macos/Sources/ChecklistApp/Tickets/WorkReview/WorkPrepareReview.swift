@@ -57,7 +57,7 @@ struct WorkPrepareReview: View {
                 Text(result.instruction).checklistFont(.code).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 220)
-            Text("Paste into a fresh, independent conversation. The reviewer connects and claims this gate.")
+            Text("Paste into a fresh, independent conversation. Copying starts no session or claim; the reviewer connects and claims this gate.")
                 .foregroundStyle(.secondary).checklistFont(.caption)
         }
     }

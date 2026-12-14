@@ -106,7 +106,7 @@ struct CodexHandoffPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: 155)
             draftButtons(draft)
-            Text(opened == draft.preparation ? "Draft opened. Press Send in Codex." : "Press Send in Codex when the draft opens.")
+            Text(draft.statusSummary(opened: opened))
                 .checklistFont(.caption).foregroundStyle(.secondary)
         }
     }

@@ -135,7 +135,7 @@ struct TriageNativeRequest: Identifiable, Sendable {
         return """
             Use the Checklist installation at \(origin.description).
             \(try callerInstruction(encoder))
-            Verify the active enrollment and coordinator eligibility for the exact project. Add a fresh UUID as `command_id` and use the Checklist MCP tool `triage_orchestrate` with these arguments. Report its receipt:
+            Verify the active enrollment and coordinator eligibility for this exact `project_id`. Omit `command_id` on a fresh MCP write so the broker obtains a server-issued ID, then call the Checklist MCP tool `triage_orchestrate` with these arguments. If a reply is lost, check `command_status` for this exact `project_id` and reuse the original `command_id` only with these identical arguments. Orchestration binds no folder and acquires no ticket claims (`work_claim` stays per ticket). Report its receipt:
             \(String(decoding: selectors, as: UTF8.self))
             """
     }

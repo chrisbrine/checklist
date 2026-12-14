@@ -9,6 +9,8 @@ public struct NewProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var identity = ProjectIdentity()
     @State private var operation = ProjectOperation()
+    @State private var copied = false
+    @State private var copyIssue: String?
 
     public init(client: ChecklistClient?, created: @escaping (String) -> Void) {
         self.client = client
@@ -20,11 +22,14 @@ public struct NewProjectSheet: View {
             heading("New project")
             ProjectIdentityFields(identity: $identity).disabled(operation.blocked)
             section("Workspace") { ProjectWorkspaceBinding(project: .null) }
+            if let copyIssue { Text(copyIssue).foregroundStyle(Color.checklistSecondaryText) }
             ProjectOperationFeedback(operation: operation, check: check)
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(!operation.canDismiss)
+                Button(copied ? "Copied MCP instruction" : "Copy MCP instruction", action: copySetupInstruction)
+                    .disabled(client == nil || operation.blocked || !identity.valid)
                 Spacer()
                 Button("Create project", action: create)
                     .buttonStyle(.borderedProminent)
@@ -34,9 +39,18 @@ public struct NewProjectSheet: View {
         }
         .padding(Spacing.page)
         .frame(width: 500)
+        .onChange(of: identity) { _, _ in copied = false; copyIssue = nil }
         .onDisappear { operation.close() }
         .onChange(of: client.map(ObjectIdentifier.init)) { _, _ in operation.detach() }
         .interactiveDismissDisabled(!operation.canDismiss)
+    }
+
+    private func copySetupInstruction() {
+        guard let client, let text = try? ProjectSetupGuidance.createInstruction(identity: identity, origin: client.origin) else {
+            return
+        }
+        copied = ProjectSetupGuidance.copy(text)
+        copyIssue = copied ? nil : "The instruction could not be copied."
     }
 
     private func create() {
@@ -131,7 +145,7 @@ struct ProjectWorkspaceBinding: View {
                 selectedName = try? result.get().lastPathComponent
             }
         if let selectedName { LabeledContent("Selected folder", value: selectedName) }
-        Text("A machine must verify the workspace before Checklist can bind the folder.")
+        Text(ProjectSetupGuidance.creationNote)
             .foregroundStyle(Color.checklistSecondaryText)
     }
 }

@@ -117,7 +117,15 @@ struct CodexComposerDraft {
         self.target = target
         self.preparation = preparation
         prompt = try target.ticketTarget.instruction(origin: origin) +
+            "\nUnsent composer draft: no session runs until you press Send in Codex." +
             "\nChecklist composer reference: \(preparation.uuidString.lowercased())"
+    }
+
+    func statusSummary(opened: UUID?) -> String {
+        if opened == preparation {
+            return "Unsent Codex draft opened. No session is running until you press Send in Codex."
+        }
+        return "Preparing or opening a draft starts no session. Press Send in Codex when the draft opens."
     }
 
     func instruction(for current: CodexHandoff?) throws -> String {

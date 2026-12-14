@@ -33,7 +33,7 @@ struct ManualContinuationView: View {
 
     private func prepared(_ instruction: String) -> some View {
         VStack(alignment: .leading, spacing: Spacing.row) {
-            Text("Paste this instruction into a conversation that has Checklist access. Opening the app leaves the instruction here.")
+            Text("Paste this instruction into a conversation that has Checklist access. Copying or opening the app starts no session or claim and leaves the instruction here.")
                 .checklistFont(.callout)
             ScrollView {
                 Text(instruction).textSelection(.enabled).checklistFont(.codeCallout)

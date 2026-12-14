@@ -88,9 +88,7 @@ pub fn prepare_review_reply(
 
     let target = json!({"project_id":request["project_id"],"task_id":request["task_id"],
         "review_request_id":request["id"],"target_manifest_id":request["manifest_id"],"gate":request["gate"]});
-    let instruction = format!(
-        "Open a fresh enrolled {provider} conversation for an independent non-contributor. Read review_context with {target}. Claim the exact request before reviewing, then refresh its context and review contract."
-    );
+    let instruction = review_instruction(provider, &target);
     result["provider"] = json!(provider);
     result["mode"] = json!("copy_instruction");
     result["instruction"] = json!(instruction);
@@ -99,6 +97,17 @@ pub fn prepare_review_reply(
     result["session_connected"] = json!(false);
     result["claim_acquired"] = json!(false);
     Ok(result)
+}
+
+fn review_instruction(provider: &str, target: &Value) -> String {
+    format!(
+        "Open a fresh enrolled {provider} conversation for an independent non-contributor. \
+         Read review_context with {target}. Claim the exact request with work_claim \
+         (omit command_id on a fresh MCP write so the broker obtains a server-issued ID; if a \
+         reply is lost, check command_status and reuse the original command_id only with \
+         identical arguments), then refresh its context and review contract. Copying this \
+         instruction starts no session, binds no folder, and acquires no claim."
+    )
 }
 
 pub async fn task_context_extras(
@@ -126,7 +135,11 @@ mod tests {
 
     #[test]
     fn missing_or_empty_provider_returns_field_detail() {
-        for args in [json!({}), json!({"provider": ""}), json!({"provider": "   "})] {
+        for args in [
+            json!({}),
+            json!({"provider": ""}),
+            json!({"provider": "   "}),
+        ] {
             let err = prepare_review_reply(fixture(), &args).unwrap_err();
             assert!(
                 matches!(err, ReadError::Rule("INVALID_INPUT", ref details)
@@ -138,8 +151,11 @@ mod tests {
 
     #[test]
     fn revision_conflict_names_review_request_target_and_current_revision() {
-        let err = prepare_review_reply(fixture(), &json!({"provider": "codex", "expected_revision": 4}))
-            .unwrap_err();
+        let err = prepare_review_reply(
+            fixture(),
+            &json!({"provider": "codex", "expected_revision": 4}),
+        )
+        .unwrap_err();
         assert!(
             matches!(err, ReadError::Rule("REVISION_CONFLICT", ref details)
                 if details["field"] == "expected_revision"
@@ -147,5 +163,29 @@ mod tests {
                     && details["current_revision"] == 1),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn prepared_review_instruction_omits_command_id_and_separates_copy_from_running_claim() {
+        let reply = prepare_review_reply(
+            fixture(),
+            &json!({"provider": "codex", "expected_revision": 1}),
+        )
+        .unwrap();
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(
+            instruction.contains("omit command_id on a fresh MCP write"),
+            "{instruction}"
+        );
+        assert!(instruction.contains("command_status"), "{instruction}");
+        assert!(instruction.contains("identical arguments"), "{instruction}");
+        assert!(
+            instruction.contains("starts no session, binds no folder, and acquires no claim"),
+            "{instruction}"
+        );
+        assert!(!instruction.contains("fresh UUID"), "{instruction}");
+        assert_eq!(reply["launch_available"], false);
+        assert_eq!(reply["session_connected"], false);
+        assert_eq!(reply["claim_acquired"], false);
     }
 }

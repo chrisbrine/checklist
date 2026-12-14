@@ -2,7 +2,8 @@ use super::{Error, PgConnection, SessionBinding, Uuid, Value, Workspace, json, s
 
 /// The Rust-backed Mac app shows Codex continuation only for a recorded non-start.
 const DRAFT_STEPS: &str = "open this ticket in Checklist. Under Codex continuation, choose \
-    Prepare Codex draft, then Open Codex draft (or Copy instruction), and press Send in Codex.";
+    Prepare Codex draft, then Open Codex draft (or Copy instruction), and press Send in Codex \
+    (an unsent composer draft is not a running session).";
 
 pub(super) async fn prepare_response(
     db: &mut PgConnection,
@@ -16,9 +17,13 @@ pub(super) async fn prepare_response(
     let membership = membership(db, (project, task), binding, &key).await?;
     let selectors = json!({"project_id":project,"task_id":task});
     let prompt = format!(
-        "Use Checklist for this ticket. Read the exact ticket and its project rules. \
-         Attach this verified conversation using session_attach_task with {selectors}. \
-         Attaching grants no claim or assignment. Checklist native start reference: {attempt}\n{}",
+        "Use Checklist for this ticket. Read the exact ticket (task_context) and its project rules \
+         for this exact project_id. Attach this verified conversation using session_attach_task \
+         with {selectors} (omit command_id on a fresh MCP write so the broker obtains a \
+         server-issued ID; if a reply is lost, check command_status and reuse the original \
+         command_id only with identical arguments). Attaching links context only and creates no \
+         project, binds no folder (project_workspace_bind is separate), and grants no claim \
+         (work_claim) or assignment. Checklist native start reference: {attempt}\n{}",
         membership["recipient_text"]
             .as_str()
             .ok_or(Error::Conflict)?

@@ -110,6 +110,12 @@ async fn binding_only_reenrollment_reports_the_recovery_required_orchestration()
         "{orchestration}"
     );
     assert_eq!(orchestration["recovery_step"], caller["recovery_step"]);
+    assert!(
+        !orchestration["recovery_step"]
+            .as_str()
+            .unwrap()
+            .contains("with a new command ID")
+    );
     server.abort();
 }
 
@@ -158,6 +164,17 @@ async fn codex_fallback_names_the_mac_draft_buttons() {
     let step = reply["fallback"]["owner_step"].as_str().unwrap();
     assert!(step.starts_with("Codex did not start."), "{step}");
     assert_mac_draft_steps(step);
+    let instruction = reply["fallback"]["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("omit command_id on a fresh MCP write"),
+        "{instruction}"
+    );
+    assert!(instruction.contains("command_status"), "{instruction}");
+    assert!(
+        instruction.contains("project_workspace_bind"),
+        "{instruction}"
+    );
+    assert!(instruction.contains("work_claim"), "{instruction}");
 }
 
 #[tokio::test]
@@ -291,6 +308,7 @@ fn assert_mac_draft_steps(step: &str) {
         "Prepare Codex draft",
         "Open Codex draft",
         "Send in Codex",
+        "an unsent composer draft is not a running session",
     ] {
         assert!(step.contains(label), "{step}");
     }

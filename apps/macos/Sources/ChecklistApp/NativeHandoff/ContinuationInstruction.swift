@@ -56,10 +56,10 @@ struct NativeTicketTarget: Equatable, Hashable, Sendable {
         return """
             Use Checklist for ticket \(key.rawValue).
             Ticket link: \(ticketURL.absoluteString)
-            Read this exact ticket and its project rules through Checklist.
-            Attach this verified conversation using the Checklist MCP tool `session_attach_task` with these selectors:
+            Read this exact ticket (`task_context`) and its project rules for this exact `project_id` through Checklist.
+            Attach this verified conversation using the Checklist MCP tool `session_attach_task` with these selectors (omit `command_id` on a fresh MCP write so the broker obtains a server-issued ID; if a reply is lost, check `command_status` and reuse the original `command_id` only with these identical selectors):
             \(String(decoding: selectors, as: UTF8.self))
-            Attachment leaves the ticket's claim and assignment unchanged.
+            Attaching links conversation context only: it creates no project, binds no folder (`project_workspace_bind` is separate), and leaves the ticket's claim (`work_claim`) and assignment unchanged.
             """
     }
 }

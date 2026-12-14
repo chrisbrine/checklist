@@ -56,7 +56,7 @@ private struct TriageOrchestrationSheet: View {
     var body: some View {
         GroupDialog(title: request.action.title, running: running) {
             Text(title).checklistFont(.bodyStrong)
-            Text("Copy this instruction into the eligible enrolled conversation. That conversation performs the action in Checklist.")
+            Text("Copy this instruction into the eligible enrolled conversation. Copying starts no session or claim; that conversation performs the action in Checklist.")
                 .checklistFont(.callout).foregroundStyle(.secondary)
             if !unavailable { fields }
             if let issue { Text(issue).foregroundStyle(.secondary) }

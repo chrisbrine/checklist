@@ -31,7 +31,7 @@ pub async fn caller_orchestration(
         "arguments":{"project_id":project,"triage_id":data["triage_id"],"expected_revision":data["expected_revision"],
         "action":"resume","reason":"Resume the same verified native conversation"}})));
     data["recovery_step"] = json!(if resumable {
-        "Run resume_command with a new command ID."
+        "Run resume_command without command_id on a fresh MCP write so the broker obtains a server-issued ID; if a reply is lost, check command_status and reuse the original command_id only with identical arguments."
     } else {
         "A verified resumption is unavailable. The owner may finish the Triage, or another eligible conversation may take it over."
     });

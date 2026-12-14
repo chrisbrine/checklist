@@ -61,6 +61,11 @@ final class TriageOrchestrationTests: XCTestCase {
             } catch ClientError.stale {} catch ClientError.invalidResponse where mode == "wrongID" {}
         }
         try await verifyRefusal(request, gateway: gateway, scope: scope, modes: modes)
+        let mismatchedGateway = GroupGateway(client: fixture.client, project: "other-project")
+        do {
+            _ = try await request.prepare(using: mismatchedGateway, scope: scope, text: "")
+            XCTFail("Accepted mismatched project gateway")
+        } catch ClientError.stale {}
         XCTAssertEqual(fixture.server.requests.filter { $0.path == "/v1/projects/p/triages" }.count, 7)
         await fixture.client.close()
     }
@@ -118,8 +123,14 @@ final class TriageOrchestrationTests: XCTestCase {
         let prepared = try await request.prepare(using: gateway, scope: scope, text: "  Continue safely  ")
         let instruction = try XCTUnwrap(prepared)
         XCTAssertTrue(instruction.contains(test.prompt))
+        XCTAssertTrue(instruction.contains("Omit `command_id` on a fresh MCP write"))
+        XCTAssertTrue(instruction.contains("command_status"))
+        XCTAssertTrue(instruction.contains("identical arguments"))
+        XCTAssertTrue(instruction.contains("work_claim"))
+        XCTAssertFalse(instruction.contains("fresh UUID"))
         let selectors = try XCTUnwrap(instruction.split(separator: "\n").last)
         let arguments = try JSONDecoder().decode([String: WatchValue].self, from: Data(selectors.utf8))
+        XCTAssertNil(arguments["command_id"])
         let textKey = test.action.requiresReason ? "reason" : "progress"
         XCTAssertEqual(arguments, ["project_id": .string("p"), "triage_id": .string("triage"),
                                    "expected_revision": .integer(12), "action": .string(test.action.rawValue),

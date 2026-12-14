@@ -26,13 +26,19 @@ final class CodexHandoffTests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue(draft.prompt.contains("https://checklist.example/v1/projects/project-a/tickets/ticket-a"))
             XCTAssertTrue(draft.prompt.contains(preparation))
             XCTAssertTrue(draft.prompt.contains("""
-                Attach this verified conversation using the Checklist MCP tool `session_attach_task` with these selectors:
+                Attach this verified conversation using the Checklist MCP tool `session_attach_task` with these selectors (omit `command_id` on a fresh MCP write so the broker obtains a server-issued ID; if a reply is lost, check `command_status` and reuse the original `command_id` only with these identical selectors):
                 {"project_id":"project-a","task_id":"ticket-a"}
-                Attachment leaves the ticket's claim and assignment unchanged.
+                Attaching links conversation context only: it creates no project, binds no folder (`project_workspace_bind` is separate), and leaves the ticket's claim (`work_claim`) and assignment unchanged.
                 """))
+            XCTAssertTrue(draft.prompt.contains("Unsent composer draft: no session runs until you press Send in Codex."))
+            XCTAssertFalse(draft.prompt.contains("fresh UUID"))
             XCTAssertFalse(draft.prompt.contains("connect"))
             XCTAssertFalse(draft.prompt.contains("other ticket's private brief"))
             XCTAssertFalse(draft.prompt.contains("other ticket's injected prompt"))
+            let unopened = draft.statusSummary(opened: nil)
+            let opened = draft.statusSummary(opened: draft.preparation)
+            XCTAssertTrue(unopened.contains("starts no session"))
+            XCTAssertTrue(opened.contains("No session is running until you press Send in Codex"))
             XCTAssertNil(current.sendReceipt)
         }
     }

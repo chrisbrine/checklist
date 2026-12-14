@@ -1,3 +1,5 @@
+import ChecklistOwner
+import Foundation
 import XCTest
 @testable import ChecklistProjectSettings
 @testable import ChecklistTransport
@@ -62,6 +64,41 @@ final class VerifiedWorkspaceTests: XCTestCase {
             }
         }
         XCTAssertEqual(cases.values.count, 2)
+    }
+
+    func testNewProjectAndFolderBindingInstructionsOmitCommandIDAndSeparateSteps() throws {
+        let origin = try ServerOrigin("https://checklist.example")
+        var identity = ProjectIdentity()
+        identity.name = "Orbit Studio"
+        identity.prefix = "orb"
+        let create = try ProjectSetupGuidance.createInstruction(identity: identity, origin: origin)
+        XCTAssertTrue(create.contains("Omit `command_id` on a fresh MCP write"))
+        XCTAssertTrue(create.contains("command_status"))
+        XCTAssertTrue(create.contains("project_resolve"))
+        XCTAssertTrue(create.contains("project_workspace_bind"))
+        XCTAssertTrue(create.contains("session_attach_task"))
+        XCTAssertTrue(create.contains("work_claim"))
+        XCTAssertFalse(create.contains("fresh UUID"))
+        let createPayload = try XCTUnwrap(create.split(separator: "\n").first { $0.hasPrefix("{") })
+        let createArgs = try JSONDecoder().decode([String: WatchValue].self, from: Data(createPayload.utf8))
+        XCTAssertEqual(createArgs, ["name": .string("Orbit Studio"), "key_prefix": .string("ORB"),
+                                    "icon": .string("folder"), "accent": .string("teal")])
+        XCTAssertThrowsError(try ProjectSetupGuidance.createInstruction(identity: ProjectIdentity(), origin: origin))
+
+        let projectID = "2121ffdc-c7d8-4b7c-bd06-dc05a6e966dd"
+        let bind = try ProjectSetupGuidance.workspaceBindInstruction(projectID: projectID, origin: origin)
+        XCTAssertTrue(bind.contains("project_workspace_bind"))
+        XCTAssertTrue(bind.contains("omit `command_id`"))
+        XCTAssertTrue(bind.contains("project_resolve"))
+        XCTAssertTrue(bind.contains("never repeat `project_create`"))
+        XCTAssertTrue(bind.contains("session_attach_task"))
+        XCTAssertTrue(bind.contains("work_claim"))
+        let bindPayload = try XCTUnwrap(bind.split(separator: "\n").first { $0.hasPrefix("{") })
+        let bindArgs = try JSONDecoder().decode([String: WatchValue].self, from: Data(bindPayload.utf8))
+        XCTAssertEqual(bindArgs, ["project_id": .string(projectID)])
+        for invalid in ["", "not-a-uuid", "../other", "release-workshop"] {
+            XCTAssertThrowsError(try ProjectSetupGuidance.workspaceBindInstruction(projectID: invalid, origin: origin))
+        }
     }
 
     private static let route = "/v1/projects/\(ProjectSettingsFixture.project)/settings"
