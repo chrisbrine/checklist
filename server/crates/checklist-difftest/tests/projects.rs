@@ -188,3 +188,8 @@ async fn ticket_contract_create() {
 async fn ticket_contract_saved_view() {
     scenarios::ticket_contract::saved_view().await;
 }
+
+#[tokio::test]
+async fn ticket_contract_key_lookup_refusals() {
+    scenarios::ticket_contract::key_lookup_refusals().await;
+}

@@ -201,8 +201,11 @@ pub async fn resolve_handoff_task(
     project: &str,
     raw: &str,
 ) -> Result<Result<String, Work>, Error> {
-    let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
+    if !checklist_domain::identity::identifier_valid(raw) {
+        return Ok(Err(task_lookup_failure("INVALID_INPUT")));
+    }
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT id, purged FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
     )
     .bind(project)
     .bind(raw)
@@ -210,18 +213,22 @@ pub async fn resolve_handoff_task(
     .await?;
     let code = if rows.is_empty() {
         Some("NOT_FOUND")
-    } else if rows.len() > 1 && rows[0] != raw {
+    } else if rows.len() > 1 && rows[0].0 != raw {
         Some("CONFLICT")
+    } else if rows[0].1 {
+        Some("NOT_FOUND")
     } else {
         None
     };
     if let Some(code) = code {
-        return Ok(Err(TransactionWork::new(CommandOutcome::Complete(
-            Terminal::Failure {
-                code: code.into(),
-                body: Some(ReceiptBody::Inline(json!({"field": "task_id"}))),
-            },
-        ))));
+        return Ok(Err(task_lookup_failure(code)));
     }
-    Ok(Ok(rows[0].clone()))
+    Ok(Ok(rows[0].0.clone()))
+}
+
+fn task_lookup_failure(code: &str) -> Work {
+    TransactionWork::new(CommandOutcome::Complete(Terminal::Failure {
+        code: code.into(),
+        body: Some(ReceiptBody::Inline(json!({"field": "task_id"}))),
+    }))
 }

@@ -391,4 +391,5 @@ assembled_cases! {
     project_create => assembled_agent_project_create_needs_no_owner_proof,
     policy => assembled_policy_and_session_methods_dispatch_and_enforce_scope,
     session_roles => session_roles_require_current_caller_claims,
+    key_lookups => assembled_key_lookups_preserve_field_details,
 }

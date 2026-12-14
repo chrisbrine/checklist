@@ -2,17 +2,18 @@ mod source_attempt;
 
 use super::*;
 
+fn ticket_field(read: Read<'_>) -> &'static str {
+    if matches!(read, Read::TicketKey(..)) {
+        "key"
+    } else {
+        "task_id"
+    }
+}
+
 struct ReadGrants {
     projects: Vec<(String, i64)>,
     roles: Vec<(&'static str, String)>,
     workspace_project: Option<String>,
-}
-
-fn ticket_read_error(error: Error) -> ReadError {
-    match error {
-        Error::NotFound => ReadError::Rule("NOT_FOUND", json!({"field": "task_id"})),
-        error => error.into(),
-    }
 }
 
 async fn owner_project_grants(
@@ -98,10 +99,15 @@ impl ProjectAccess<'_> {
         state: &ReadState<'_>,
     ) -> Result<(Value, Option<String>), ReadError> {
         let result = match read {
-            Read::Ticket(project, task) => {
-                let mut data = projects::cache::cached_ticket(self.primary, db, project, task)
-                    .await
-                    .map_err(ticket_read_error)?;
+            Read::Ticket(project, task) | Read::TicketKey(project, task) => {
+                let mut data = projects::cache::cached_ticket(
+                    self.primary,
+                    db,
+                    project,
+                    ticket_field(read),
+                    task,
+                )
+                .await?;
                 projects::project_ticket(
                     db,
                     project,

@@ -66,7 +66,7 @@ async fn visible_ticket(
     .bind(requires_writable)
     .fetch_optional(db)
     .await?
-    .ok_or_else(|| Error::NotFound.into())
+    .ok_or_else(|| Fault::Rule("NOT_FOUND", json!({"field": "task_id"})))
 }
 
 async fn verify_request(

@@ -24,9 +24,7 @@ struct ValidatedHistoryQuery<'a> {
 impl<'a> ValidatedHistoryQuery<'a> {
     fn validate(query: HistoryQuery<'a>) -> Result<Self, ReadError> {
         let (mode, id) = query.subject.parts(query.project);
-        if !identifier_valid(id) || !identifier_valid(query.project) {
-            return Err(Error::InvalidInput.into());
-        }
+        resolve::validate_subject(query.project, mode, id)?;
         Ok(Self {
             project: query.project,
             mode,

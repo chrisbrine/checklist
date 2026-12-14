@@ -25,7 +25,11 @@ pub(super) async fn run(
 pub(super) fn validate_selection(tasks: &[Value], membership: bool) -> Result<(), Fault> {
     let mut selected = HashSet::new();
     for task in tasks {
-        let id = id(&task["task_id"])?;
+        let obj = task
+            .as_object()
+            .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+        let id = checklist_store_projects::keys::raw_str("task_id", &task["task_id"])?;
+        checklist_store_projects::keys::check_ident("task_id", id)?;
         let snapshot = match task.get("expected_membership") {
             None => 0,
             Some(value)
@@ -35,7 +39,7 @@ pub(super) fn validate_selection(tasks: &[Value], membership: bool) -> Result<()
             }
             Some(_) => return Err(Fault::code("INVALID_INPUT")),
         };
-        if task.as_object().map_or(0, |v| v.len()) != 2 + snapshot
+        if obj.len() != 2 + snapshot
             || task["expected_revision"]
                 .as_i64()
                 .is_none_or(|rev| rev <= 0)
@@ -69,7 +73,7 @@ async fn preview_row(
     (mutation, effects): (&Mutation<'_>, &Effects<'_>),
     seen: &mut HashSet<String>,
 ) -> Result<Value, Fault> {
-    let raw_task = input["task_id"].as_str().ok_or(Error::InvalidInput)?;
+    let raw_task = checklist_store_projects::keys::raw_str("task_id", &input["task_id"])?;
     let mut row = json!({"task_id":raw_task,"eligible":false});
     let result = match resolve_bulk_task(db, p, raw_task).await {
         Ok(task) => {
@@ -146,7 +150,8 @@ async fn commit(
     let actor = effects.actor;
     let count = rows.len();
     for (input, row) in tasks.iter().zip(rows) {
-        let task = resolve_bulk_task(db, p, id(&input["task_id"])?).await?;
+        let raw = checklist_store_projects::keys::raw_str("task_id", &input["task_id"])?;
+        let task = resolve_bulk_task(db, p, raw).await?;
         let mut resolved_input = input.clone();
         resolved_input["task_id"] = json!(&task);
         let before = command_task(db, p, &resolved_input).await?;
@@ -178,4 +183,22 @@ async fn commit(
     event.entity_revision = None;
     effects.events.push(event);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_bulk_task_id_names_field() {
+        for bad in ["", "bad\nkey"] {
+            let tasks = [json!({"task_id": bad, "expected_revision": 1})];
+            match validate_selection(&tasks, false) {
+                Err(Fault::Rule("INVALID_INPUT", details)) => {
+                    assert_eq!(details, json!({"field": "task_id"}));
+                }
+                other => panic!("expected field-tagged INVALID_INPUT for {bad:?}, got {other:?}"),
+            }
+        }
+    }
 }

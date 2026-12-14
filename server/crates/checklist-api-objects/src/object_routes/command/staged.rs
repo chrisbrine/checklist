@@ -27,8 +27,13 @@ impl Add {
             return Err(Failure::invalid());
         }
         let request: Self = serde_json::from_value(value).map_err(|_| Failure::invalid())?;
+        if !identifier_valid(&request.task_id) {
+            return Err(Failure {
+                details: json!({"field": "task_id"}),
+                ..Failure::invalid()
+            });
+        }
         if request.staged_upload.is_nil()
-            || !identifier_valid(&request.task_id)
             || request.name.is_empty()
             || request.name.len() > 255
             || request
@@ -88,6 +93,11 @@ mod tests {
             args.as_object_mut().unwrap().remove(key);
             assert!(Add::parse(args).is_err(), "{key}");
         }
+        let mut bad_task = args.clone();
+        bad_task["task_id"] = json!("bad\nkey");
+        let failure = Add::parse(bad_task).err().unwrap();
+        assert_eq!(failure.code, "INVALID_INPUT");
+        assert_eq!(failure.details, json!({"field": "task_id"}));
         let mut local_path = args;
         local_path["path"] = json!("/local/file");
         assert!(Add::parse(local_path).is_err());

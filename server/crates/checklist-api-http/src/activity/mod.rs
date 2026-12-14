@@ -184,7 +184,7 @@ fn command_answer(
     ),
     Error,
 > {
-    if mutation.signature.is_some() || !checklist_domain::identity::identifier_valid(task) {
+    if mutation.signature.is_some() {
         return Err(Error::InvalidInput);
     }
     let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;

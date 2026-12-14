@@ -53,7 +53,7 @@ pub async fn read(
     args: &Value,
     state: &ReadState<'_>,
 ) -> CommandResult {
-    use checklist_store_projects::keys::{KeyKind, resolve_args, resolve_id, resolve_opt};
+    use checklist_store_projects::keys::{KeyKind, resolve_args, resolve_opt};
     match read {
         Read::Projects => read_helpers::read_projects(db, args, state).await,
         Read::Resolve => read_helpers::resolve_projects(db, args, state).await,
@@ -64,10 +64,8 @@ pub async fn read(
             epics::list(db, p, &resolved, state).await
         }
         Read::Tickets(_) | Read::Triages(_) => unreachable!("route supplies a content validator"),
-        Read::Ticket(p, t) => {
-            let id = resolve_id(db, p, KeyKind::Task, "task_id", t).await?;
-            Ok(tickets::get(db, p, &id).await?)
-        }
+        Read::Ticket(p, t) => read_helpers::read_ticket(db, p, "task_id", t).await,
+        Read::TicketKey(p, k) => read_helpers::read_ticket(db, p, "key", k).await,
         Read::Attachments(p, t) => attachments::page(db, p, t, args, state).await,
         Read::Relations(p, t) => {
             let resolved = resolve_opt(db, p, KeyKind::Task, "task_id", t).await?;
@@ -392,7 +390,7 @@ async fn read_policy(db: &mut PgConnection, p: &str, args: &Value) -> CommandRes
     let version = args["revision"].as_i64().unwrap_or(current);
     let policy = if args.get("revision").is_none() {
         let kind = match args.get("task_id") {
-            Some(task) => policy_task_kind(db, p, id(task)?).await?,
+            Some(task) => policy_task_kind(db, p, task).await?,
             None => String::new(),
         };
         effective_policy(&project["policy"], &kind)
@@ -414,9 +412,9 @@ async fn read_policy(db: &mut PgConnection, p: &str, args: &Value) -> CommandRes
 
 /// A ticket the project does not hold returns the shared key-lookup refusal,
 /// `NOT_FOUND` with `details.field` `task_id` (docs/mcp-contract.md, CL-621).
-async fn policy_task_kind(db: &mut PgConnection, p: &str, task: &str) -> Result<String, Fault> {
-    use checklist_store_projects::keys::{KeyKind, resolve_id};
-    let resolved = resolve_id(db, p, KeyKind::Task, "task_id", task).await?;
+async fn policy_task_kind(db: &mut PgConnection, p: &str, task: &Value) -> Result<String, Fault> {
+    use checklist_store_projects::keys::{KeyKind, raw_str, resolve_id};
+    let resolved = resolve_id(db, p, KeyKind::Task, "task_id", raw_str("task_id", task)?).await?;
     let task = tickets::raw(db, p, &resolved).await?;
     Ok(task["kind"].as_str().unwrap_or("work").to_owned())
 }

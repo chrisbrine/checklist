@@ -3,7 +3,7 @@ use checklist_domain::identity::{Digest, identifier_valid};
 use checklist_store_core::Error;
 use checklist_store_cursors::{open_page, seal_page};
 use checklist_store_projects::{
-    keys::{KeyKind, resolve_id},
+    keys::{KeyKind, check_ident, resolve_id},
     workspace,
 };
 use serde::Deserialize;
@@ -21,11 +21,11 @@ impl Input {
     fn parse(project: &str, ticket: &str, args: &Value) -> Result<Self, Fault> {
         let input: Self = serde_json::from_value(args.clone()).map_err(|_| Error::InvalidInput)?;
         if !identifier_valid(project)
-            || !identifier_valid(ticket)
             || input.limit.is_some_and(|limit| !(1..=200).contains(&limit))
         {
             return Err(Error::InvalidInput.into());
         }
+        check_ident("task_id", ticket)?;
         Ok(input)
     }
 
@@ -172,7 +172,14 @@ mod tests {
             assert!(Input::parse("project", "ticket", &args).is_err());
         }
         assert!(Input::parse("", "ticket", &json!({})).is_err());
-        assert!(Input::parse("project", "", &json!({})).is_err());
+        for bad in ["", "bad\nkey", &"x".repeat(513)] {
+            match Input::parse("project", bad, &json!({})).err() {
+                Some(Fault::Rule("INVALID_INPUT", details)) => {
+                    assert_eq!(details, json!({"field": "task_id"}));
+                }
+                other => panic!("expected field-tagged INVALID_INPUT for {bad:?}, got {other:?}"),
+            }
+        }
     }
 
     #[test]
