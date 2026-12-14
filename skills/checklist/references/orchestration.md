@@ -1,10 +1,10 @@
 # Run implementation and review orchestrators
 
-Choose a setup for the authorized cohort, name who owns each next action, and keep actual ticket claims separate from coordination. This is a working procedure for existing Codex/Claude conversations. The [Triage orchestrator contract](../../../docs/triage-orchestrators.md) (CL-269) defines the model: a Triage is the work list of one orchestrator conversation, a Triage with no orchestrator is a plan, a ticket is in at most one Triage, and ticket notes reach both the ticket holder and the orchestrator. CL-125 (ownership and membership), CL-248 (routing) and CL-126 (app view) implement it, in that order; see [current build limits](orchestration-round-review.md#current-build-limits). There is no separate project orchestrator registry or Orchestrators tab. Discover the running catalog before using any command below.
+Choose a setup for the authorized cohort, name who owns each next action, and keep actual ticket claims separate from coordination. This is a working procedure for existing Codex, Claude, and Gemini (Antigravity) conversations. The Triage orchestrator contract (CL-269; repo doc: `docs/triage-orchestrators.md`) defines the model: a Triage is the work list of one orchestrator conversation, a Triage with no orchestrator is a plan, a ticket is in at most one Triage, and ticket notes reach both the ticket holder and the orchestrator. CL-125 (ownership and membership), CL-248 (routing) and CL-126 (app view) implement it; see [current build limits](orchestration-round-review.md#current-build-limits). There is no separate project orchestrator registry or Orchestrators tab. Discover the running server catalog before using any command below.
 
 ## Parts
 
 - [Choose the setup](orchestration-setup.md) and [select the agent tool](orchestration-tools.md).
 - Divide work and run the round: [steps 1 to 3](orchestration-round.md), [steps 4 to 6](orchestration-round-build.md), and [steps 7 and 8 with the current build limits](orchestration-round-review.md).
 - [Communicate and hand over](orchestration-notes.md), then [hand over and resume](orchestration-handover.md).
-- [Running-server support checked 22 October 2026](orchestration-support.md) and [its remaining commands](orchestration-support-commands.md).
+- [Historical Swift catalog snapshot and live Rust server notes](orchestration-support.md) and [its remaining commands](orchestration-support-commands.md).

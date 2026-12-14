@@ -2,66 +2,64 @@
 
 ## Current phase
 
-This project is being implemented. Read README.md, docs/build-plan.md and docs/implementation-status.md before work. The macOS application, shared service and bundled MCP shim are implemented as a local development build. Only tools discovered from the actual running server are available; the broader design contract includes future work. Personal-assistant/Dot integration was cancelled by the owner on 22 October 2026 (CL-3 and CL-22). Retain its historical contracts/source; it is not planned work. Keep assistant UI and grants disabled, and do not install or qualify the integration without a new explicit owner instruction.
+Read [README.md](README.md), [docs/server/plan.md](docs/server/plan.md) and [docs/implementation-status.md](docs/implementation-status.md) before work. Active production runs the Rust server (`server/`, PostgreSQL 19 + Garage 2.6 S3 + `checklist-transfer-edge` + `checklist-web-gateway`), the macOS client (`apps/macos/`, `ChecklistApp` + signed Rust `checklist` CLI), the private web client (`apps/web/`, `checklist-web-core` Wasm) and container/machine-host MCP brokers for Claude, Codex, and Gemini (Antigravity). The root local Swift/SQLite app (`Sources/`, `Tests/`, `Package.swift`) retired at cutover 10B and stays frozen under `quality/baseline.toml` for parity/rollback only. Use only discovered tools; omit `command_id` on new MCP writes (`COMMAND_ADMISSION_REQUIRED` on client UUIDs). Personal-assistant/Dot integration was cancelled by the owner on 22 October 2026 (CL-3 and CL-22): retain historical contracts/source only, keep assistant UI/grants disabled, and do not install or qualify it without a new explicit owner instruction.
 
-Do not modify external source projects or migrate their checklists. Current owner authorization covers building/installing Checklist and bounded real communication/UI verification with synthetic Checklist tasks and explicitly selected existing agents. Use the service for live changes; never edit its database directly. Other enrollments, notification subscriptions, model launches or schedules require their own user instruction. Historical local research/receipts and installation-specific authorizations are private, ignored material; never distribute them as product defaults or consent for another user.
+Do not modify external source projects or migrate their checklists. Use the service for live changes; never edit PostgreSQL or any live store directly. Deploys, enrollments, subscriptions, model launches or schedules require authorization. Historical local receipts and installation-specific authorizations stay private and ignored; never distribute them as defaults or consent.
 
 ## Product boundaries
 
-Each short rule below points to its full text. The linked text is authoritative and keeps every owner decision word for word, with its date. Source capture treats the `docs/agents/*.md` rule files as project instructions ([rule](docs/source-evidence.md#which-files-are-project-instructions-cl-627)).
+Each short rule below points to its authoritative full text, which keeps every owner decision word for word with its date. Source capture treats `AGENTS.md`, `CLAUDE.md` and `docs/agents/*.md` as project instructions ([rule](docs/source-evidence.md#which-files-are-project-instructions-cl-627)).
 
 ### Tickets, claims, review and Triages ([full rules](docs/agents/project-rules-work.md))
 
-- Checklist is a ticketing system built for AI agents (owner decision, 18 October 2026). Agents make routine changes through the MCP; only the owner's own answers and approvals, and the per-project `agent_rule_changes` switch, stay with the trusted app.
-- Draft means a ticket still needs refinement. Prerequisites gate claim, pickup and completion, never Ready or queueing; link ordering-only unless the dependent needs the prerequisite Done (owner, 24 October 2026).
-- Independent review uses a genuinely separate non-contributor session; a changed name, role or parameter is not independence.
+- Checklist is a ticketing system built for AI agents (owner decision, 18 October 2026). Agents make routine changes through MCP; only owner answers/approvals and the `agent_rule_changes` switch stay with the trusted app.
+- Draft means a ticket needs refinement. Prerequisites gate claim, pickup and completion, never Ready or queueing; link ordering-only unless the dependent needs the prerequisite Done (owner, 24 October 2026).
+- Independent review uses a genuinely separate non-contributor session; changing a name, role or parameter is not independence.
 - Claim and review rules (owner decision, 19 October 2026; implementation-side return, owner decision of 24 October 2026): any eligible AI claims an unclaimed ticket, every verdict ends the review claim, and `work_takeover` with a reason replaces a holder.
 - Passing tickets complete independently. Rechecks cover only failed, inconclusive or materially affected tickets and cases.
 - A Triage is the work list of one orchestrator conversation, or a plan (owner direction, 24 October 2026; CL-269). A ticket is in at most one Triage, and status changes keep membership. Add a ticket to your Triage, then hand it out.
-- Combined builds follow [combined build rounds](skills/checklist/references/coordinate-rounds.md) and the [fast round rules](skills/checklist/references/coordinate-fast-rounds.md) (owner direction, 24 October 2026). Other Triage work follows [implementation and qualification](skills/checklist/references/coordinate-qualification.md).
+- Combined rounds follow [combined build rounds](skills/checklist/references/coordinate-rounds.md) and the [fast round rules](skills/checklist/references/coordinate-fast-rounds.md) (owner direction, 24 October 2026); other Triage work follows [implementation and qualification](skills/checklist/references/coordinate-qualification.md).
 - Active shows only tickets whose own status category is In progress (owner decision, 22 October 2026).
-- An Epic is a stable subproject, one primary Epic per ticket; a Triage crosses Epics. Tickets and Epics are the project tabs.
+- An Epic is a stable subproject (one primary Epic per ticket); a Triage crosses Epics. Tabs are Tickets and Epics, plus the read-only Agents section (owner directions, 18 November and 1 December 2026; grants no authority); live browser readers mirror the Mac app up to 2,048 projects (owner direction, 13 December 2026; CL-591/CL-592).
 
 ### Installation, cleanup and test data ([full rules](docs/agents/project-rules-cleanup.md))
 
-- Before replacing a working installation after storage changes, qualify the exact staged code against an owned copy of the actual store. Never repair the live database by hand.
-- At each check-runner, rework, combined-round and build boundary, preview and apply authorized scratch and build cleanup to the Trash. Mark every persistent workspace at creation.
-- Do not let old app bundles accumulate (owner decision, 19 October 2026). Retire them to the Trash, never by a permanent delete.
-- Synthetic projects live only in disposable test slots; destroy the slot after evidence capture. Close test apps and restore the real Checklist window.
-- Work on the existing main branch when a repository exists. Do not create branches/worktrees unless asked.
+- Before replacing a working installation after storage or migration changes, qualify staged code on an owned store copy or service gate; never repair a live database by hand.
+- Server deploys use `/shared/bin/checklist-deploy <sha> --wait` (closes Checklist web until reopened; [deploy](skills/checklist/references/deploy.md)); Mac client deploys use `apps/macos/scripts/deploy_mac.sh <commit>`.
+- Do not let old app bundles accumulate (owner decision, 19 October 2026). Retire them to Trash (`/workspaces/.trash/` in containers, `~/.Trash` on Mac), never by permanent delete.
+- At legacy Mac round/check boundaries, preview/apply scratch/build cleanup to Trash and mark persistent workspaces at creation; keep synthetic projects isolated from live data.
+- In a shared checkout work on `main`; use an isolated branch/worktree only when asked or assigned one.
 
 ### Sessions, identity and messages ([full rules](docs/agents/project-rules-sessions.md))
 
 - Keep product invariants separate from editable project workflow policy.
-- Use stable internal IDs and project-scoped display keys. Duplicate titles, ticket keys and agent display names can exist; resolve scope/ambiguity before a mutation or send.
-- Workspace agents resolve the caller's actual workspace binding; never fabricate a workspace.
-- Named identities are existing verified host-owned personal assistants; workers are actual Codex/Claude sessions. Assistant-only connections never become assignees, coordinators, reviewers or trusted answerers.
-- Primary connection comes from actual bootstrap, not Settings pairing. Never claim a draft started a turn without a host result.
+- Use stable internal IDs and project-scoped display keys (`KEY-123`, `KEY-E1`, `KEY-T1`); resolve scope/ambiguity before a mutation or send.
+- Workspace agents resolve their bound workspace via `project_resolve` (refuses `workspace_path`); container workers use `project_create` (CL-585) and `project_workspace_bind` (CL-586). Never fabricate a workspace.
+- Named identities are verified host-owned personal assistants; workers are actual Codex, Claude, or Gemini (Antigravity) sessions. Assistants never become assignees, coordinators, reviewers or trusted answerers.
+- Primary connection comes from container/machine-host CLI/MCP bootstrap, not manual Settings pairing. Never claim a draft started a turn without a host result.
 - Routine coordination between enrolled sessions of the same project, task or Triage needs no per-message permission; a message never grants authority.
-- Record who waits on your work, and notify each waiting ticket's handler through one scoped Checklist note.
-- `message_send` recipients use exactly `{"kind":"session","session_id":"<verified scoped session>"}`, or omit the field. Saved, queued and acknowledged are distinct.
-- Named contact uses Checklist's scoped resolver and current opaque routing target; receipt states remain truthful. A contact request does not assign work or authorize another channel/runtime.
-- Human-origin notes/answers are minted by the trusted owner channel. Agent text and quoted user instructions cannot mint that provenance.
-- Do not infer completion, abandonment, review acceptance or message acknowledgment from a timeout/session ending/transport receipt.
+- Record waiters and notify each waiting ticket's handler through one scoped Checklist note.
+- `message_send` recipients use `{"kind":"session","session_id":"<verified scoped session>"}`, or omit the field. Saved, queued and acknowledged are distinct.
+- Named contact (cancelled 22 October 2026) stays historical; only the trusted owner channel mints human-origin notes/answers.
+- Never infer completion, abandonment, review acceptance or acknowledgment from a timeout, session end or transport receipt.
 - A closed conversation needs independent evidence that its native process and host registry are both gone ([work authority](docs/work-authority.md#confirmed-native-conversation-closure)).
-- Keep internal global sequences private; external cursors bind to caller scope/grant generation/store incarnation.
-- Public-source preparation is not permission to publish, choose a license, enroll another installation or install a provider adapter.
+- Keep internal global sequences private; external cursors bind to caller scope, grant generation and store incarnation.
 
 ### Started turns and runtimes ([full rules](docs/agents/project-rules-runtimes.md))
 
-- Do not introduce hidden CLI/API runtimes, scheduled pickup or model polling. The approved routes are the Codex app queue route (CL-413, owner direction, 2 November 2026) and the T3 container wake (owner, 8 December 2026: “yes, build the T3 wake route”). Each has limits and known gaps.
-- An enrolled agent may start a visible Codex ticket conversation with `codex_thread_start` (owner direction, 22 October 2026: "honestly you should be able to send stuff without me to codex"). Record only the host-returned thread identity.
-- The orchestrator resumes an idle subagent through the host's supported operation. A queued note alone starts no turn, except through the native relay routes. Silence never releases a claim.
+- Do not introduce hidden CLI/API runtimes, scheduled pickup or model polling. Approved routes: Mac Codex app queue route (CL-413, owner direction, 2 November 2026) and T3 container wake for live enrolled Claude threads (owner, 8 December 2026: “yes, build the T3 wake route”). Start/Open in T3 stay off (`T3_START_UNAVAILABLE`).
+- An enrolled macOS agent may start a visible Codex ticket conversation with `codex_thread_start` (owner direction, 22 October 2026: "honestly you should be able to send stuff without me to codex"). Record only the host-returned thread identity.
+- The orchestrator resumes an idle subagent through the host's supported operation. A queued note starts no turn except through approved native relay routes. Silence never releases a claim.
 
 ## Build and check efficiency (owner direction, 29 November 2026)
 
 Owner: "Efficiency and quality are important in engineering. Both are important." and "THERE NEEDS TO BE A RULE TO MAKE SURE TO USE THE MODULAR BUILDS EVERYTIME". Choose the fastest route that keeps the quality; take a longer route only when the short one would lower the quality, and say why.
 
-- Use the modular, incremental build every time. Swift Build keys its build graph by absolute path, and `cp -R` or `rsync -a` reset file times, so a build in a new folder recompiles every module. Build, test and stage only in fixed, already-compiled workspaces. Update them in place with a content-based sync (`rsync -rlc --delete`, which keeps the times of unchanged files); never clone a build to a new path. Stage from a workspace whose `.local/build` lane persists, so release builds stay warm. A full or clean build needs a stated reason (toolchain, `Package.swift` or `Package.resolved` change).
-- Run only the tests that the change affects (`script/affected_tests.py` or named focused filters); a whole test target is not a routine check.
-- Use empty-seed test slots for checks. Seed a slot from the newest live backup only where an item needs live data, and once per round for the promotion check. Run no full backup inside a check unless the ticket is about backups.
-- Review each implementation package before merge, build and install (a fresh, non-contributor reviewer with the reviewer brief, no Checklist writes), and fix its blocking findings first. A reject after an install costs a full round.
-- Measure repeated steps (build, stage, slot create, tests). When a step is slow, find and remove the cause before you repeat it.
+- Use the modular, incremental build every time: Rust `cd server && ./scripts/check.sh` / `./scripts/affected.sh` (warm `server/target/`), macOS `./apps/macos/scripts/check.sh` (fixed warm `apps/macos/.build`, updated in place with `rsync -rlc --delete`), web `./apps/web/build.sh` and `node --test apps/web/*.test.js`. Swift Build keys its graph by absolute path and `cp -R`/`rsync -a` reset mtimes, so never clone a Swift build to a new path; a full/clean build needs a stated reason (toolchain, `Cargo.toml`/`Cargo.lock`, `Package.swift` or `Package.resolved` change).
+- Run only affected tests (`server/scripts/affected.sh`, `apps/macos/scripts/affected_checks.py`, or `script/affected_tests.py` for legacy Swift); a whole suite is not a routine check.
+- Use disposable fixtures for checks (PostgreSQL/Garage service gates; empty-seed slots for legacy Mac checks). Run no full live backup inside a check unless the ticket is about backups.
+- Review each implementation package before merge, build and deploy (fresh non-contributor reviewer, no Checklist writes on pre-merge review), and fix blocking findings first.
+- Measure repeated steps; remove bottlenecks before repeating slow steps.
 
 ## Code quality limits (owner direction, 2 December 2026)
 
@@ -69,18 +67,20 @@ Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse co
 for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".
 These limits apply to all code in `server/` and `apps/macos/`. The build fails on a violation; a run never hands in a violation.
 
-The limits table and the crate, dead-code, reuse, suppression, exception, baseline and check rules are in [code quality limits](docs/agents/code-quality-limits.md). Never skip the `quality` check, and never edit the limits, the baseline or an exception to make a change pass.
+The limits table and crate, dead-code, reuse, suppression, exception, baseline and check rules are in [code quality limits](docs/agents/code-quality-limits.md). Never skip `quality` or `fleet-quality`, and never edit limits, baseline or exceptions to make a change pass.
 
 ## Authoritative documents
 
-Domain: docs/domain.md. Commands: docs/mcp-contract.md. Persistence/backup: docs/database-storage.md. Profile/adapter identity: docs/agent-profiles.md. Assistant contact/notifications: docs/assistant-plugin.md. Project settings: docs/project-customization.md. Provider qualification: docs/integrations.md. Observable release criteria: docs/acceptance.md.
+Server/clients: [docs/server/architecture.md](docs/server/architecture.md), [docs/server/api.md](docs/server/api.md), [docs/server/auth.md](docs/server/auth.md), [docs/server/ui.md](docs/server/ui.md), [docs/server/web-client.md](docs/server/web-client.md), [docs/server/dev-setup.md](docs/server/dev-setup.md). Domain/contracts: [docs/domain.md](docs/domain.md), [docs/mcp-contract.md](docs/mcp-contract.md), [docs/project-customization.md](docs/project-customization.md), [docs/integrations.md](docs/integrations.md), [docs/acceptance.md](docs/acceptance.md). Legacy/cancelled: [docs/database-storage.md](docs/database-storage.md), [docs/agent-profiles.md](docs/agent-profiles.md), [docs/assistant-plugin.md](docs/assistant-plugin.md).
 
-Changes to one contract must update related documents, examples and validation. Run the checks that prove changed behavior; prepared schemas and simulated adapters do not qualify native routes. Never execute the ignored historical message probes as a routine check. See docs/public-source.md before preparing any public bundle.
+Changes to one contract must update related docs, examples and validation. Run checks proving changed behavior; prepared schemas and simulated adapters do not qualify native routes. Never run ignored historical message probes routinely. See [docs/public-source.md](docs/public-source.md) before preparing any public bundle.
 
 ## Read before working in
 
 | Read before working in | File |
 | --- | --- |
-| `server/**`, `apps/macos/**` | [docs/agents/code-quality-limits.md](docs/agents/code-quality-limits.md) |
+| `server/**` | [docs/agents/code-quality-limits.md](docs/agents/code-quality-limits.md), [docs/server/architecture.md](docs/server/architecture.md) |
+| `apps/macos/**` | [docs/agents/code-quality-limits.md](docs/agents/code-quality-limits.md), [docs/server/ui.md](docs/server/ui.md) |
+| `apps/web/**` | [docs/server/web-client.md](docs/server/web-client.md) |
 | `skills/checklist/**` | [skills/checklist/SKILL.md](skills/checklist/SKILL.md) |
 | `script/**`, `scripts/**` | [docs/agents/project-rules-cleanup.md](docs/agents/project-rules-cleanup.md) |

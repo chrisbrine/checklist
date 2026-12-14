@@ -3,7 +3,7 @@
 A server deploy is a coordinated rollout. It is finished only when Checklist web is open again.
 
 1. Deploy only a reviewed `origin/main` tip, as the release owner or with the owner's go-ahead.
-2. Run `/shared/bin/checklist-deploy <40-char sha> --wait`. It builds and switches the native server, and every switch closes the browser gate. Its last stage, `web_reopen` (Fleet CL-589), reopens the web by itself when two things hold:
+2. Run `/shared/bin/checklist-deploy <40-char sha> --wait`. It builds and switches the native Rust server (`checklist-server` + `checklist-transfer-edge`), and every switch closes the browser gate. Its last stage, `web_reopen` (Fleet CL-589), reopens the web by itself when two things hold:
    - The deploy applied no migration.
    - The staged web release, including the gateway image, equals the open one except for the native switch.
 
@@ -17,4 +17,5 @@ A server deploy is a coordinated rollout. It is finished only when Checklist web
    - Record fresh `native_controls` and `protected_copy` evidence for the new native build. State what you did not run. Never copy a native check you did not run.
    - A changed frontend or gateway needs fresh web checks; nothing carries.
 6. A web release's record pins its native slot, so after a switch only the newly staged release can open. The open release's gateway image stays tagged `checklist-web-gateway:open-retained` until the next release opens.
-7. Record the rollout and the web state in `/evidence/nalgrove/`. References: Fleet `stacks/checklist/README.md` and `/evidence/nalgrove/2026-12-13-nalgrove-checklist-web-reopen-after-cl585-deploy.md`.
+7. Client deploys: build and sign the current macOS client (`apps/macos/`) on adama via `apps/macos/scripts/deploy_mac.sh <commit>` (retires older bundles to Trash via `script/retire_old_bundles.py`). Package the shared web/macOS frontend with `./apps/web/build.sh --target web` (or `--target macos`).
+8. Record the rollout and the web state in your host deployment log (on Nalgrove, `/evidence/nalgrove/`; host-specific stack commands live in Fleet's `stacks/checklist/README.md`).

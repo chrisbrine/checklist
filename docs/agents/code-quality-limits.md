@@ -37,7 +37,7 @@ These limits apply to all code in `server/` and `apps/macos/`. The build fails o
   refactor" are not reasons. An exception is the last choice after a split or a reuse was tried, and the entry says why they failed.
 - Baseline: until the quality refactor finishes, `quality/baseline.toml` lists the violations that existed on 2 December 2026. A new
   violation, or a growth of a listed one, fails at once. The baseline only shrinks and is empty before the server 9A security review.
-- The legacy Swift app (`Sources/`, `Tests/`, `Package.swift` at the repository root) retires at cutover 10B. It is frozen under the
+- The legacy Swift app (`Sources/`, `Tests/`, `Package.swift` at the repository root) retired at cutover 10B. It remains frozen under the
   baseline rule: no new violation, no refactor.
-- Checks: `quality` runs in `cargo test --workspace`, `server/scripts/check.sh`, the service gates, the Swift app check and the staged-tree
-  commit check. Never skip it, and never edit the limits, the baseline or an exception to make a change pass.
+- Checks: `quality` runs in `cargo test --workspace`, `server/scripts/check.sh`, the service gates, `apps/macos/scripts/check.sh` and the staged-tree
+  commit check; `/shared/quality/fleet-quality check --changed` also checks changed files and `agents-md` budgets, and `apps/web/` runs `node --test apps/web/*.test.js`. Never skip quality checks, and never edit the limits, the baseline or an exception to make a change pass.

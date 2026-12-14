@@ -108,7 +108,8 @@ class SkillReferenceConsistencyTests(unittest.TestCase):
         self.assertIn('references/new.md', errors[0] + errors[1])
 
     def test_reference_index_links_its_parts(self):
-        for index in ('driven-sessions.md', 'coordinate.md', 'orchestration.md'):
+        for index in ('driven-sessions.md', 'coordinate.md', 'orchestration.md',
+                      'administration.md', 'review.md', 'recommended-practices.md'):
             with self.subTest(index=index), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 self.write_tree(root)

@@ -64,4 +64,5 @@ keep the original and report the refusal.
   report the code. Check the version and range before another read. A read
   failure does not justify another upload.
 - Cite the ID and SHA-256. Only after confirmation move your scratch and
-  temporary transfer copies to Trash. Leave managed storage to Checklist.
+  temporary transfer copies to Trash (`/workspaces/.trash/` in containers,
+  `~/.Trash` on macOS). Leave managed storage to Checklist.

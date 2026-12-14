@@ -1,6 +1,6 @@
 # Sessions that another agent starts (optional)
 
-Read this only when an orchestrator starts a provider session outside that provider's own desktop or terminal host, for example `codex exec` started from a Claude conversation or a script. A native Codex or Claude conversation, including a Triage that Codex itself orchestrates, uses its MCP connection; it needs only [helper hand-ins and call limits](driven-helpers.md), [reads that run as operations](driven-helpers.md#reads-that-run-as-operations) and the [brief templates](driven-briefs.md) from this reference. A native Codex or Claude orchestrator uses the brief templates for every helper session that it starts, on any host.
+Read this only when an orchestrator starts a provider session outside that provider's own desktop or terminal host, for example `codex exec` started from another conversation or a script. A native Codex, Claude, or Gemini (Antigravity) conversation — including a Triage that Codex, Claude, or Gemini orchestrates — uses its MCP connection; it needs only [helper hand-ins and call limits](driven-helpers.md), [reads that run as operations](driven-helpers.md#reads-that-run-as-operations) and the [brief templates](driven-briefs.md) from this reference. Every orchestrator uses the brief templates for helper sessions it starts, on any host.
 
 Each host has its own section. A host without a section here is not supported for this route until someone observes and records it.
 

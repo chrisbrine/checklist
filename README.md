@@ -1,74 +1,80 @@
 # Checklist
 
-A native macOS checklist app for independent game and app production, with coordinated agent work and a bundled MCP server.
+A single-owner production ticketing and review system for independent game and app work, built for coordinated AI agents with a deployed Rust service, native macOS and private web clients, and authenticated CLI/MCP brokers.
 
-**Status: local development implementation.** The app, SQLite service and official-SDK MCP executable are implemented. The [implementation status](docs/implementation-status.md) separates available features, observed verification and remaining release work from the full design target. No existing project boards have been migrated. Repository instructions do not authorize installation, external messages or automatic builds for another user.
+**Status: deployed Rust server and remote clients.** The active production stack consists of:
 
-Build and install with `./script/build_and_run.sh --verify` (or `CHECKLIST_BUILD_CONFIGURATION=debug` for a development build). This captures and verifies immutable inputs, signs the bundle and installs `/Applications/Checklist.app`. Existing or newly opened Codex/Claude conversations connect through the bundled CLI/MCP bootstrap using their actual host/session/workspace. Worker status/current-prior attempts and recovery stay on each ticket. No assistant connection/settings UI is active. The exact supported bootstrap/host capabilities are recorded in the implementation status. The Codex app Run action uses the same helper.
+- **Rust server (`server/`)**: `checklist-server` (HTTPS API, Streamable HTTP MCP, SSE events, domain rules and background workers over PostgreSQL 19), `checklist-transfer-edge` (exact-hash object serving over S3-compatible Garage 2.6), `checklist-web-gateway` (private browser session proxy) and the `checklist` CLI/MCP/container-host broker.
+- **macOS client (`apps/macos/`)**: `ChecklistApp` (`ChecklistRemoteMac`, SwiftUI front end with Secure Enclave signing and no local SQLite database) bundled with the signed Rust `checklist` CLI and machine host.
+- **Private web client (`apps/web/`)**: static frontend + `checklist-web-core` WebAssembly decoder behind Authelia, Caddy and `checklist-web-gateway`.
+- **Retained legacy local Swift app (`Sources/`, `Tests/`, `Package.swift` at repo root)**: the pre-cutover local macOS/SQLite `ChecklistService` + SMAppService Mach XPC bundle. It retired at cutover 10B and stays frozen under `quality/baseline.toml` for differential parity and rollback only.
 
-For disposable test-only verification, use `CHECKLIST_BUILD_SCOPE=test ./script/build_and_run.sh --stage --ticket CL-N`, then `./script/test_instances.py create --slot 1 --latest-stage --ticket CL-N` and `start --slot 1`. Creation requires the actual native session ID; if none is exported, use `CHECKLIST_SESSION_ID` or `create --session-id <actual session ID>`. Up to four test slots can run headless or with a clearly marked GUI. For a stage intended for later installation, use `CHECKLIST_BUILD_SCOPE=install` from the start. [Test instances](docs/test-instances.md) covers scopes, snapshot seeds, checks, promotion gates and cleanup.
+See [implementation status](docs/implementation-status.md) for current deployed capabilities, observed verification and the separated historical October–November 2026 local-Swift record. Repository instructions do not authorize installation, external messages, source-board migration or automatic builds for another user.
 
-Triages coordinate one **Implementation** or **Review** pass through an actual Codex or Claude conversation. Already in-progress tickets can join an implementation pass; Active attention also includes members of an actively orchestrated Triage. Submission moves a ticket into a separate review pass. Passing tickets complete independently, and only failed or remaining tickets return for more work, unless an explicit project policy overrides the shared completion default. Ticket claims and exact review gates remain per ticket.
+## Active connection, workspace and evidence paths
 
-Projects keep separate tickets, statuses, tags, rules and history. Epics are stable subprojects by task type; temporary Triages can handle tickets across those Epics. Real work attempts name their actual sessions; reviews bind to the exact work examined. Human notes and agent communication retain their source and honest delivery receipts. The local owner means the human controlling this installation; v1 is a single-user Mac app, not a hosted team system.
+- **Supported work providers**: **Claude**, **Codex**, and **Gemini (Antigravity)**. Conversations connect through the Rust `checklist` CLI/MCP broker (`checklist-cli-container-host` in containers or the bundled `checklist` machine host on macOS) using observed host/session/workspace provenance. In enrolled containers, read-only scripts also reach the 45 read-only tools through `/shared/bin/checklist` over `/shared/run/checklist-host-ro.sock` (mutating calls refuse with `READ_ONLY_CLI_CHANNEL`).
+- **Project binding**: `project_resolve` resolves the caller's actual bound workspace and refuses `workspace_path`. Enrolled workers create projects with `project_create` (no `project_id` or `root_path`; CL-585) and bind their top-level `/workspaces/<slug>` folder with `project_workspace_bind` (CL-586).
+- **Commands and keys**: Omit `command_id` on new MCP writes so the broker obtains a server-issued ID (`COMMAND_ADMISSION_REQUIRED` on client-generated UUIDs); reuse an existing `command_id` only for exact unknown-outcome retries. Project-scoped tools accept canonical UUIDs or project-scoped keys (`KEY-123`, `KEY-E1`, `KEY-T1`), returning `NOT_FOUND` with `details.field` on unknown keys.
+- **Evidence**: Write ticket output (reports, logs, screenshots, captures) outside the repository and attach cited files via `attachment_add` (`report_text` for bounded UTF-8 reports or managed copies). Move retired temporary files to `/workspaces/.trash/` in containers or `~/.Trash` on macOS, never by permanent delete.
 
-Personal-assistant integration, including Dot access, named contact and notifications, was **cancelled by the owner on 22 October 2026**. CL-3 "Revisit local personal-assistant access" and CL-22 "Revisit direct assistant identity and ticket notifications" are Canceled after the investigation did not qualify a supported, terms-compliant direct route under the required local-only constraints. Generic contracts, preparatory source and prior component evidence remain as historical reference, not planned work or release requirements. The app exposes no assistant settings/sidebar/grant controls; the development installation's assistant grants remain disabled and its plugin uninstalled. See the [cancellation record](docs/assistant-plugin.md#cancellation-decision).
+## Work model and boundaries
 
-Current work providers are Codex and Claude, using actual sessions attached to tickets. **Use in Codex** prepares a native composer; the user presses Send. A separate explicit native Codex thread-creation test also returned a real thread that automatically connected to its ticket; that association alone assigns no work and acquires no claim. Claude automatic creation remains unqualified. Other clients such as Muse require their own supported, qualified adapters; names and personalities confer no access.
+Triages coordinate one orchestrator conversation's work list across Claude, Codex, or Gemini (Antigravity) sessions, or hold an unstarted plan. A ticket is in at most one Triage, status changes keep membership, and Active shows only tickets whose own status category is In progress. Submission routes a ticket to independent non-contributor review. Passing tickets complete independently, and only failed or remaining tickets return for rework unless an explicit project policy overrides the default. Ticket claims and exact review gates remain per ticket.
 
-The versioned [bundled provider-plugin boundary](docs/provider-plugins.md) separates Codex/Claude metadata and supported native behavior from ticket/review policy. The [Triage orchestrator contract](docs/triage-orchestrators.md) (a Triage is the work list of one orchestrator conversation) and [conversation content](docs/conversation-content.md) are defined as contracts that CL-125, CL-248, CL-126 and CL-127 implement; there is no Orchestrators tab, and no rich-message command in the current build.
+Projects keep separate tickets, statuses, tags, rules and history. Epics are stable subprojects by task type (one primary Epic per ticket); temporary Triages handle tickets across Epics. The current Mac and web clients expose **Tickets**, **Epics**, **Needs You**, **Media** and the read-only **Agents** section (showing each agent, machine, state, ticket/Triage and received messages without granting authority); there is no Orchestrators tab and no manual worker pairing catalog. Checklist is single-owner, not a multi-tenant team system.
+
+Personal-assistant integration, including Dot access, named contact and notifications, was **cancelled by the owner on 22 October 2026**. CL-3 "Revisit local personal-assistant access" and CL-22 "Revisit direct assistant identity and ticket notifications" are Canceled after the investigation did not qualify a supported, terms-compliant direct route under the required local-only constraints. Generic contracts, preparatory source and prior component evidence remain as historical reference, not planned work or release requirements. The app exposes no assistant settings/sidebar/grant controls; assistant grants remain disabled and the assistant plugin uninstalled. See the [cancellation record](docs/assistant-plugin.md#cancellation-decision).
+
+Active host wake/start boundaries: container Claude threads in the pinned T3 container support the bounded pointer-only T3 wake route (owner direction, 8 December 2026); Codex and Gemini container threads use MCP pickup/inbox/ack. **Start in T3** (`T3_START_UNAVAILABLE`) and **Open in T3** remain off in this release. On macOS hosts, the versioned [bundled provider-plugin boundary](docs/provider-plugins.md) and historical local-mode Codex composer / `codex_thread_start` / `CodexQueueRelay` behavior remain documented with their exact limits in [integrations](docs/integrations.md).
 
 ## Start here
 
-1. [Product brief](docs/brief.md)
-2. [Interface and synthetic concepts](docs/interface.md)
-3. [Architecture](docs/architecture.md) and [database/storage](docs/database-storage.md)
-4. [Domain](docs/domain.md) and [MCP contract](docs/mcp-contract.md)
-5. [Personal assistants and future adapters](docs/agent-profiles.md)
+### Current server and clients
+1. [Server plan and status](docs/server/plan.md) and [stack decisions](docs/server/decisions.md)
+2. [Server architecture](docs/server/architecture.md), [API & MCP](docs/server/api.md) and [auth & container binding](docs/server/auth.md)
+3. [Local server development](docs/server/dev-setup.md), [macOS client](docs/server/ui.md) and [private web client](docs/server/web-client.md)
+4. [Implementation status](docs/implementation-status.md) and [project instructions](AGENTS.md)
+
+### Domain, contracts and retained reference
+1. [Product brief](docs/brief.md) and [interface](docs/interface.md)
+2. [Domain](docs/domain.md), [MCP contract](docs/mcp-contract.md) and [Triage orchestrators](docs/triage-orchestrators.md)
+3. [Project setup](docs/project-setup.md), [customization](docs/project-customization.md) and [workflow rules](docs/policies.md)
+4. [Task operations](docs/operations.md), [statuses/tags/live updates](docs/statuses-tags-live.md) and [attachments](docs/attachments.md)
+5. [Worker skill](skills/checklist/SKILL.md), [full workflow reference](docs/agents/checklist-workflow.md) and [code quality limits](docs/agents/code-quality-limits.md)
 6. [Cancelled assistant integration](docs/assistant-plugin.md) and [retained package](plugins/checklist/README.md)
-7. [Build sequence](docs/build-plan.md) and [acceptance scenarios](docs/acceptance.md)
-8. [Public-reuse overhaul and critique](docs/reviews/2026-10-16-public-overhaul.md)
-
-## Setup and operation
-
-Root development commands, package ownership and the current acyclic target graph are documented in [the monorepo workspace](docs/monorepo-workspace.md).
-
-- [Project setup](docs/project-setup.md), [customization](docs/project-customization.md), [workflow rules](docs/policies.md)
-- [Task operations](docs/operations.md), [statuses/tags/live updates](docs/statuses-tags-live.md), [attachments](docs/attachments.md)
-- [Later migration](docs/migration.md), [optional self-development](docs/self-hosting.md), [integration evidence and limits](docs/integrations.md)
-- [Worker skill](skills/checklist/SKILL.md), [cancelled assistant skill reference](plugins/checklist/skills/checklist-assistant/SKILL.md), [prepared contracts](contracts/README.md)
-- [Validation status](docs/preparation-review.md), [public source and release boundaries](docs/public-source.md)
-
-The build starts with one complete production task: capture, claim, note/image, human answer, immutable review/fix, completion and archive. Native packaging and each advertised communication route need actual installed-client evidence; static concepts and simulated adapters are not runtime qualification.
+7. [Retained legacy local Swift workspace](docs/monorepo-workspace.md), [database/storage](docs/database-storage.md), [test instances](docs/test-instances.md) and [build plan](docs/build-plan.md)
+8. [Integration evidence and limits](docs/integrations.md), [acceptance scenarios](docs/acceptance.md), [validation status](docs/preparation-review.md) and [public source boundaries](docs/public-source.md)
 
 Private source-project audits, native conversation receipts, old project-specific concepts and local authorization records are retained locally and excluded from the public source set. Public examples and screenshots use fictional projects.
 
 ## Project checks
 
-Run these from the repository root with the installed macOS Swift/Xcode toolchain:
+### Active stack checks and deploys
+
+| Component | Command |
+| --- | --- |
+| Rust server (affected Clippy, fmt, quality, tests) | `cd server && ./scripts/check.sh` |
+| Rust server service gates (PostgreSQL / Garage) | `cd server && ./scripts/service-gates.sh` |
+| Current macOS client (`apps/macos/`) | `./apps/macos/scripts/check.sh` |
+| Private web client tests (`apps/web/`) | `node --test apps/web/*.test.js` |
+| Private web / macOS WebApp bundle build | `./apps/web/build.sh --target web` (or `--target macos`) |
+| Skill install and standalone package tests | `python3 -m unittest discover -s scripts -p 'test_install_skill.py'` |
+| Skill references and link check | `python3 scripts/skill_references.py` |
+| Instruction and code quality ratchet | `/shared/quality/fleet-quality check --changed` |
+| Whitespace errors | `git diff --check` |
+
+Authorized deploys use `/shared/bin/checklist-deploy <40-char sha> --wait` for the Nalgrove Rust server (which closes Checklist web until reopened; see [deploy](skills/checklist/references/deploy.md)) and `apps/macos/scripts/deploy_mac.sh <commit>` for the macOS client on adama.
+
+### Retained legacy local Swift checks (retired at cutover 10B)
+
+The root SwiftPM package (`Package.swift`, `Sources/`, `Tests/`) and its local scripts (`./script/build_and_run.sh`, `./script/test_instances.py`) are frozen for parity and rollback only:
 
 | Check | Command |
 | --- | --- |
-| Shipping executables (compile only) | `swift build --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache --target ChecklistProducts` |
-| All Swift tests | `CHECKLIST_STORAGE_PROBE="$(swift build --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache --show-bin-path)/StorageCrashProbe" swift test --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache` |
-| Python script tests | `uv run --no-project --with jsonschema --with pyyaml python -m unittest discover -s scripts -p 'test_*.py'` |
+| Legacy root Swift products (macOS) | `swift build --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache --target ChecklistProducts` |
+| Legacy root Swift tests (macOS) | `CHECKLIST_STORAGE_PROBE="$(swift build --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache --show-bin-path)/StorageCrashProbe" swift test --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache` |
 | Plan, schemas and examples | `uv run --no-project --with jsonschema --with pyyaml python scripts/validate-plan.py` |
-| Whitespace errors | `git diff --check` |
-
-`swift test` discovers all thirteen test targets, including `ChecklistServiceTests`,
-`DesktopAlertsTests`, `RequestAnswerCompletionTests`, `RequestRowPresentationTests`,
-`TestResultEvidenceProjectionTests` and `TestResultParserTests`. To select one target,
-append `--filter '^ChecklistServiceTests\.'` (replace the target name as needed).
-The three older standalone check scripts remain usable; their checks also run under
-SwiftPM. Shared build-slot users must use their assigned warm `--scratch-path` and
-build-slot wrapper for every Swift build/test. The all-tests command supplies the
-required storage crash-probe path. For an
-assigned scratch layout, pass that same `--scratch-path` to both commands, or set
-`CHECKLIST_STORAGE_PROBE` to its built `StorageCrashProbe` executable explicitly.
-
-These checks support independent agent review. Installed app, signed owner-channel
-and native provider observations remain separate checks described in
-[acceptance](docs/acceptance.md) and [integration qualification](docs/integrations.md).
 
 ## License
 

@@ -1,22 +1,22 @@
 ---
 name: checklist
-description: Coordinate tickets via Checklist MCP tools (claims, captures, notes, attachments, triages, reviews) for Claude, Codex, and Gemini.
+description: Coordinate tickets via Checklist MCP for Claude, Codex, and Gemini.
 ---
 
 # Checklist
 
-1. Cite items as `KEY "Title"`. Tools accept UUIDs or keys (`HEIR-835`, `HEIR-E20`); bad keys return `NOT_FOUND` + `details.field`.
-2. Providers: Claude, Codex, Gemini (Antigravity). Use only discovered schemas.
-3. Omit `command_id` on new MCP writes; reuse an ID only for unknown-outcome retries.
-4. Claim before editing; reviews exclude contributors. Recover stale claims via `work_takeover`.
-5. Keep output outside the repo. [Attach reports](references/reports.md). Archive ticket-only threads on Done/Cancel.
+Active: Rust server (PostgreSQL, Garage S3), Mac (`apps/macos`), web (`apps/web`), host MCP brokers.
+
+1. Cite `KEY "Title"`. Tools take UUIDs or keys (`NOT_FOUND` + `details.field`).
+2. Providers: Claude, Codex, Gemini. Discovered schemas only; omit `command_id` on new writes.
+3. Workspace: `project_resolve` (no `workspace_path`); container setup: `project_create` + `project_workspace_bind`.
+4. Claim before edits; reviews exclude contributors; recover via `work_takeover`. Output outside repo ([reports](references/reports.md)); archive ticket-only threads on Done/Cancel.
+5. Triages (`docs/triage-orchestrators.md`): the orchestrator holds the Triage and gets all of its messages; each thread claims its own ticket and gets that ticket's messages. An orchestrator adds a ticket that it creates during a pass.
 
 ## Read next
 
-- [MCP usage](references/mcp-usage.md) and [setup](references/setup.md)
-- [Work and cleanup](references/work.md), [scope](references/start-work.md) and [claims](references/claims.md)
-- [Messages](references/messages.md) and [human requests](references/requests.md)
-- [Submission](references/submission.md) and [review](references/review.md)
-- [Coordination](references/coordinate.md), [orchestration](references/orchestration.md) and [driven sessions](references/driven-sessions.md)
-- [Administration](references/administration.md) and [recommended practices](references/recommended-practices.md)
-- [Full workflow](../../docs/agents/checklist-workflow.md)
+- [MCP](references/mcp-usage.md), [setup](references/setup.md), [deploy](references/deploy.md)
+- [Work](references/work.md), [scope](references/start-work.md), [claims](references/claims.md), [submit](references/submission.md)
+- [Messages](references/messages.md), [requests](references/requests.md), [review](references/review.md)
+- [Coordinate](references/coordinate.md), [orchestrate](references/orchestration.md), [driven](references/driven-sessions.md)
+- [Admin](references/administration.md), [practices](references/recommended-practices.md)

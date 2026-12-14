@@ -16,7 +16,7 @@ Two Claude subagents with a 50-call limit stopped before they wrote their hand-i
 
 ## Reads that run as operations
 
-A check of operation scheduling needs a call that really becomes an operation. The reply then has `command_outcome:"accepted"` and an `operation_id`; read the result with `operation_get`, in `result.data`. A synchronous reply observes no operation scheduling, so that check item is not shown. [Long command operations](../../../docs/mcp-contract.md#long-command-operations-cl-353) is the contract.
+A check of operation scheduling needs a call that really becomes an operation. The reply then has `command_outcome:"accepted"` and an `operation_id`; read the result with `operation_get`, in `result.data` (or `operation_wait`). A synchronous reply observes no operation scheduling, so that check item is not shown (repo contract: `docs/mcp-contract.md`, Long command operations CL-353).
 
 | Read | Route | When and who |
 | --- | --- | --- |
@@ -33,4 +33,4 @@ A check of operation scheduling needs a call that really becomes an operation. T
 | `review_prepare` | input | The same condition as `review_context`. |
 | `review_batch_inputs` | input | The same condition as `review_context`. |
 
-The table follows the contract route lists, which describe the legacy Swift local service until cutover 10B. A row names any Rust server difference. `scripts/validate-plan.py` compares the methods and routes of this table with the contract.
+The table follows the contract route lists (`docs/mcp-contract.md`), which describe the retained legacy Swift local service (retired at cutover 10B). A row names any deployed Rust server difference. `scripts/skill_references.py` and `scripts/validate-plan.py` compare the methods and routes of this table with the contract.

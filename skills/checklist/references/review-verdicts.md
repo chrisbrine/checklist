@@ -1,0 +1,18 @@
+# Review verdicts, implementation returns and completion
+
+Part of [review](review.md). Next: [batched review](review-batches.md).
+
+Record `pass`, `reject`, `evidence_missing`, `not_run` or `blocked` against the exact review target. The command finalizes and releases this review attempt and its capacity; other gates remain independent. Finding states are `open`, `resolved`, `rejected` and `waived`. Resolve verified fixes, reject an invalid finding with a reason, or use `finding_waive` with a reason while `agent_rule_changes=allowed` (`origin=agent,waiver_kind=agent_waiver`; owner waivers keep `human_ui/owner_waiver`). Superseding a verdict/request or submitting again does not clear findings. A resumed reviewer-side blocked review needs a new claim. Integration may satisfy several configured gates in one verdict without duplicate review.
+
+Choose the outcome that matches what you found:
+
+- `reject` for a defect in this ticket. Set each finding's severity: `blocking` (default) or `advice` (visible later, never blocks completion; a pass may add advice only). Use `same_cause_as` when a finding shares its cause with an earlier finding (resolved included).
+- `evidence_missing` with `reason` when required evidence is absent from the target (returns to implementation for a fresh submission).
+- `not_run` with `check` and `reason` when a required check could not run (returns to implementation; not a fail).
+- `blocked` with `blocked_on:"implementation"` and `reason` when the implementer must supply input; `blocked_on:"reviewer"` (default) keeps Review and queues the request for any eligible reviewer.
+
+A failed check can set `failure_cause`: `defect`, `environment` or `other_ticket` with `cause_task_id`. Add `final_report` when helpful. If you must stop before recording a verdict, save it with `review_draft_save` so your coordinator can submit it with `review_draft_submit` (still naming you as reviewer). Change severity between `blocking` and `advice` only via `finding_severity_set` with a reason.
+
+Every verdict ends your review claim (owner decision, 19 October 2026). A `reject` returns the ticket to Queued for any eligible agent and moves it back to its return Triage while that Triage has an orchestrator. Implementation-side returns (`evidence_missing`, `not_run`, `blocked_on:"implementation"`, owner decision of 24 October 2026) close the request as `returned`, supersede other open requests on the old target, clear the current target and move the ticket back to its return Triage while orchestrated (otherwise it leaves its Triage). The service returns the ticket to the submitted target’s exact native implementing holder as Active while authorization, policy, prerequisites and reservations permit; otherwise it queues the ticket for any eligible implementer with the reason. The original attempt and token stay ended. An automatically returned holder calls `work_claim` at the current revision without scopes for a fresh token, then `work_submit` for a fresh target. `implementation_return` records routing and notification ID; pickup is not acknowledgment or native wake.
+
+A `pass` on the last open required gate marks the ticket Done when completion checks hold; read `completion` (`completed` or `waiting_for`) and do not call `task_complete` after it. Under `review_batch_policy=hold_passing_for_batch`, passes stay in Review for a batch, Triage or `task_complete` call. By default, passing tickets complete independently and only failed or remaining tickets continue. Zero-gate completion records **No review required**; waived completion stays labeled waived. Any Done transition removes the ticket from its Triage.

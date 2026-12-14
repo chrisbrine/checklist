@@ -8,6 +8,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skill_references
+
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / 'script/install_skill.py'
@@ -259,12 +262,43 @@ class InstallSkillTests(unittest.TestCase):
 
     def run_install_hook(self):
         script = (REPO / 'script/build_and_run.sh').read_text()
-        hook = script[script.index('# CL-423:'):script.index('if ! python3 "$ROOT_DIR/script/retire_old_bundles.py"')]
+        hook = script[script.index('# CL-423:'):script.index('POST_INSTALL_CLEANUP_ATTEMPT=')]
         capture = self.root / 'capture';capture.mkdir()
         environment = dict(self.environment, ROOT_DIR=str(REPO),
                            DEST=str(self.source.parents[3]), CAPTURE_DIR=str(capture))
         return subprocess.run(['/bin/bash', '-e', '-c', hook], env=environment,
                               capture_output=True, text=True, timeout=60)
+
+    def test_real_skill_installs_standalone_with_valid_links_and_examples(self):
+        real_source = REPO / 'skills/checklist'
+        result, rows = self.run_script('--apply', source=real_source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({rows['claude']['action'], rows['codex']['action']}, {'installed'})
+        self.assertEqual(skill_references.index_errors(REPO), [])
+        self.assertEqual(skill_references.operation_table_errors(REPO), [])
+        self.assertEqual(skill_references.repo_link_errors(REPO), [])
+        for target in (real_source, self.claude, self.codex):
+            self.assertEqual(skill_references.example_errors(target), [])
+            # setup.md is edited by sibling ticket CL-634; every other installed file must be self-contained.
+            errors = skill_references.package_link_errors(target, ignore_files={'references/setup.md'})
+            self.assertEqual(errors, [], f'standalone package errors in {target}: {errors}')
+
+    def test_package_validator_rejects_escaping_links_private_receipts_and_bad_examples(self):
+        broken = self.root / 'broken-skill'
+        (broken / 'references').mkdir(parents=True)
+        (broken / 'SKILL.md').write_text(
+            SKILL + '[Bad](../../docs/outside.md)\n[Missing](references/nope.md)\n'
+                    '[BadAnchor](references/work.md#no-such-heading)\n')
+        (broken / 'references/work.md').write_text(
+            '# Work\nSee /evidence/nalgrove/2026-12-13-private-receipt.md\n\n'
+            '```json\n{"expected_sha256": "0000", "source": {"kind": "report_text", "text": "hi\\n"}}\n```\n')
+        link_errors = skill_references.package_link_errors(broken)
+        self.assertTrue(any('escapes standalone skill package' in e for e in link_errors), link_errors)
+        self.assertTrue(any('missing link target' in e for e in link_errors), link_errors)
+        self.assertTrue(any('missing heading anchor' in e for e in link_errors), link_errors)
+        self.assertTrue(any('concrete private receipt path' in e for e in link_errors), link_errors)
+        example_errors = skill_references.example_errors(broken)
+        self.assertTrue(any('expected_sha256 does not match' in e for e in example_errors), example_errors)
 
 
 if __name__ == '__main__':

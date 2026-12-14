@@ -1,8 +1,10 @@
-# Running-server support checked 22 October 2026
+# Historical Swift catalog snapshot and live Rust server notes
 
 Part of [orchestration](orchestration.md). Next: [remaining commands](orchestration-support-commands.md).
 
-The installed CLI catalog was read from the registered Checklist project folder, and these schemas were compared with `Catalog.swift`, `Groups.swift`, `Batches.swift`, `WorkAuthority.swift`, `TriageTransitions.swift` and `Communication.swift`. This was read-only inspection, not a new mutation or native-route qualification. The rows state the CL-125 membership and CL-248 routing rules of the [Triage orchestrator contract](../../../docs/triage-orchestrators.md) as installed in build 219 (27 October 2026); the older fixed-phase and ticket-only note behaviour of the 22 October build is superseded history. Re-discover on the installation used for a pass; some schemas leave nested member constraints to server validation.
+**Active deployed Rust server (`server/`, `checklist-api-registry`):** always inspect the live discovered MCP catalog (`tools/list` or `/shared/bin/checklist tools`). On the deployed server, omit `command_id` on new MCP writes (`COMMAND_ADMISSION_REQUIRED` on client UUIDs), project-scoped tools accept canonical UUIDs or keys (`KEY-123`, `KEY-E1`, `KEY-T1`), and the CL-125/CL-248 Triage orchestrator rules below remain in force.
+
+**Historical local Swift snapshot (22 & 27 October 2026, retired at cutover 10B):** the table below originally audited the legacy local Mac Swift CLI catalog against `Catalog.swift`, `Groups.swift`, `Batches.swift`, `WorkAuthority.swift`, `TriageTransitions.swift` and `Communication.swift`, reflecting CL-125 membership and CL-248 routing in build 219 (repo contract: `docs/triage-orchestrators.md`). Re-discover on the live server used for a pass; some schemas leave nested member constraints to server validation.
 
 | Discovered command | Supported use and boundary |
 | --- | --- |
