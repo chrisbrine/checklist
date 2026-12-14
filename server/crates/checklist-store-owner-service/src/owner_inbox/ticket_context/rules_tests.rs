@@ -2,6 +2,7 @@
 //! draft, blocked, and parked states + shared test fixtures).
 
 use super::*;
+use serde_json::json;
 
 pub(super) fn full_worker() -> CallerGrants {
     CallerGrants {
@@ -99,9 +100,13 @@ pub(super) fn active_attempt(phase: &str, holder_is_caller: bool) -> ActiveAttem
         holder_is_caller,
         bound_to_caller: holder_is_caller,
         same_store: true,
+        has_claim_token: true,
         returned_from_review: false,
         policy_authority_revoked: false,
-        pending_policy_revision: false,
+        has_pending_policy: false,
+        pending_policy_revision: None,
+        policy_ack_eligible: false,
+        policy_checkpoint_recorded: false,
         has_writable_children: false,
         has_active_source_execution: false,
         has_active_file_scopes: false,

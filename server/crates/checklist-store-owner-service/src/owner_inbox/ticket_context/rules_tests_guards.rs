@@ -4,6 +4,8 @@
 
 use super::tests::{active_attempt, assert_decision, base_input, review_request};
 use super::*;
+use checklist_domain::identity::Digest;
+use serde_json::json;
 
 #[test]
 fn human_assigned_and_held_by_other_enforce_guards() {
@@ -119,7 +121,6 @@ fn completion_release_set_and_draft_submit_follow_guards() {
         name: "r1".into(),
         all_members_ready: false,
         expected_task_revisions: revisions.clone(),
-        single_member: false,
     });
     assert_decision(
         &evaluate(&ready),
@@ -128,17 +129,22 @@ fn completion_release_set_and_draft_submit_follow_guards() {
         &[],
     );
 
+    revisions.insert("task-2".into(), json!(3));
     ready.completion.release_set = Some(ReleaseSetFacts {
         name: "r1".into(),
         all_members_ready: true,
         expected_task_revisions: revisions,
-        single_member: true,
     });
+    let rel = evaluate(&ready);
     assert_decision(
-        &evaluate(&ready),
+        &rel,
         ROLE_COORDINATOR,
         "complete_release_set",
         &["release_set_complete"],
+    );
+    assert_eq!(
+        rel.allowed_actions[0].arguments["direction_cursors"],
+        json!({"task": "cursor-1"})
     );
 }
 
@@ -168,10 +174,109 @@ fn review_draft_submit_and_manifest_evidence_validation_enforce_guards() {
     let bad_digest = Digest::canonical(&bad_art).unwrap();
     assert_eq!(
         (
-            manifest_evidence_valid(digest.as_bytes(), &decision),
-            manifest_evidence_valid(&[0; 32], &decision),
-            manifest_evidence_valid(bad_digest.as_bytes(), &bad_art),
+            manifest_valid(Some(&digest.to_string()), &decision),
+            manifest_valid(Some(&"0".repeat(64)), &decision),
+            manifest_valid(Some(&bad_digest.to_string()), &bad_art),
         ),
         (true, false, false)
     );
+}
+
+#[test]
+fn tokenless_returned_and_recovered_claims_enforce_token_guards() {
+    let mut input = base_input();
+    input.status_category = "active".into();
+    let mut att = active_attempt("implementation", true);
+    att.has_claim_token = false;
+    att.returned_from_review = true;
+    input.active_attempt = Some(att);
+    assert_decision(
+        &evaluate(&input),
+        ROLE_HOLDER,
+        "resume_returned_claim",
+        &["work_claim"],
+    );
+
+    input.active_attempt.as_mut().unwrap().has_claim_token = true;
+    assert_decision(
+        &evaluate(&input),
+        ROLE_HOLDER,
+        "continue_implementation",
+        &["work_checkpoint", "work_submit", "work_release"],
+    );
+
+    let att = input.active_attempt.as_mut().unwrap();
+    att.has_claim_token = false;
+    att.returned_from_review = false;
+    assert_decision(
+        &evaluate(&input),
+        ROLE_HOLDER,
+        "recover_claim",
+        &["work_takeover"],
+    );
+}
+
+#[test]
+fn pending_policy_draft_release_and_cross_workspace_takeover_enforce_guards() {
+    let mut input = base_input();
+    input.status_category = "active".into();
+    input.policy_revision = 9;
+    let mut att = active_attempt("implementation", true);
+    att.has_pending_policy = true;
+    att.pending_policy_revision = Some(4);
+    att.policy_ack_eligible = true;
+    input.active_attempt = Some(att);
+    assert_decision(
+        &evaluate(&input),
+        ROLE_HOLDER,
+        "checkpoint_work",
+        &["work_checkpoint", "work_release"],
+    );
+
+    input
+        .active_attempt
+        .as_mut()
+        .unwrap()
+        .policy_checkpoint_recorded = true;
+    let ack = evaluate(&input);
+    assert_decision(
+        &ack,
+        ROLE_HOLDER,
+        "acknowledge_policy",
+        &["work_checkpoint", "policy_acknowledge", "work_release"],
+    );
+    assert_eq!(ack.allowed_actions[1].arguments["policy_revision"], 4);
+
+    input.queued_status_exists = false;
+    assert_decision(
+        &evaluate(&input),
+        ROLE_HOLDER,
+        "acknowledge_policy",
+        &["work_checkpoint", "policy_acknowledge"],
+    );
+    input.active_attempt.as_mut().unwrap().policy_ack_eligible = false;
+    assert_decision(
+        &evaluate(&input),
+        ROLE_HOLDER,
+        "await_policy_acknowledgment",
+        &["work_checkpoint"],
+    );
+
+    let mut draft = base_input();
+    draft.status_category = "review".into();
+    let mut rev = active_attempt("review", false);
+    rev.draft_ready_for_orchestrator = true;
+    rev.draft_submittable_by_caller = true;
+    rev.has_writable_children = true;
+    rev.has_active_file_scopes = true;
+    rev.workspace_matches_caller = false;
+    draft.active_attempt = Some(rev);
+    let res = evaluate(&draft);
+    assert_decision(
+        &res,
+        ROLE_HOLDER,
+        "held_by_other_worker",
+        &["work_takeover"],
+    );
+    assert_eq!(res.allowed_actions[0].arguments["file_scopes"], json!([]));
 }

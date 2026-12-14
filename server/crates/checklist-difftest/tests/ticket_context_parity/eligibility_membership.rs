@@ -19,7 +19,9 @@ async fn changed_triage_and_release_set_membership_updates_suggestions() {
     verify_release_set_membership(&h).await;
 }
 
-async fn start_triage_with_saved_draft(h: &EligibilityHarness) -> (String, String, Value) {
+pub(super) async fn start_triage_with_saved_draft(
+    h: &EligibilityHarness,
+) -> (String, String, Value) {
     let task = h
         .create_ticket_kind("queued", "ready", "Draft submit flow", "question")
         .await;
@@ -199,7 +201,7 @@ pub(super) async fn claim_and_submit_decision(
     }
 }
 
-async fn pass_into_release_hold(h: &EligibilityHarness, task: &str, release_set: &str) {
+pub(super) async fn pass_into_release_hold(h: &EligibilityHarness, task: &str, release_set: &str) {
     let submitted = claim_and_submit_decision(h, &h.worker_a, task).await;
     let review_ctx = h.context(&h.worker_b, task, "summary").await;
     let claim = h
@@ -319,18 +321,8 @@ async fn seed_reviewer_evidence(
     .execute(&h.fixture.pool)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO checklist.object_references
-          (object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
-         VALUES($1,'attachment',$2,'original',$3,$4,true)",
-    )
-    .bind(obj_id)
-    .bind(&att_id)
-    .bind(PROJECT)
-    .bind(task)
-    .execute(&h.fixture.pool)
-    .await
-    .unwrap();
+    h.link_original_attachment_object(obj_id, &att_id, task)
+        .await;
     json!({"artifact_id": att_id, "sha256": digest.to_string()})
 }
 

@@ -15,10 +15,11 @@ mod tests_guards;
 #[path = "unclaimed_actions.rs"]
 mod unclaimed_actions;
 
-use checklist_domain::identity::{CODEX_HANDOFF_REPORT_CAPABILITY, Digest, FULL_AGENT_CAPABILITY};
+use checklist_domain::identity::{CODEX_HANDOFF_REPORT_CAPABILITY, FULL_AGENT_CAPABILITY};
 use checklist_domain::tickets::closing;
+pub(super) use review_actions::manifest_valid;
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 const ROLE_NONE: &str = "none";
 const ROLE_OWNER: &str = "owner";
@@ -106,9 +107,13 @@ pub(super) struct ActiveAttemptFacts {
     pub(super) holder_is_caller: bool,
     pub(super) bound_to_caller: bool,
     pub(super) same_store: bool,
+    pub(super) has_claim_token: bool,
     pub(super) returned_from_review: bool,
     pub(super) policy_authority_revoked: bool,
-    pub(super) pending_policy_revision: bool,
+    pub(super) has_pending_policy: bool,
+    pub(super) pending_policy_revision: Option<i64>,
+    pub(super) policy_ack_eligible: bool,
+    pub(super) policy_checkpoint_recorded: bool,
     pub(super) has_writable_children: bool,
     pub(super) has_active_source_execution: bool,
     pub(super) has_active_file_scopes: bool,
@@ -139,7 +144,6 @@ pub(super) struct ReleaseSetFacts {
     pub(super) name: String,
     pub(super) all_members_ready: bool,
     pub(super) expected_task_revisions: Map<String, Value>,
-    pub(super) single_member: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -223,38 +227,6 @@ pub(super) fn evaluate(input: &TicketEligibilityInput) -> ContextEligibility {
         next_responsible_role,
         allowed_actions,
     }
-}
-
-pub(super) fn manifest_evidence_valid(digest: &[u8], evidence: &Value) -> bool {
-    let Ok(calculated) = Digest::canonical(evidence) else {
-        return false;
-    };
-    if digest != calculated.as_bytes() {
-        return false;
-    }
-    let Some(artifacts) = evidence["artifact_refs"].as_array() else {
-        return false;
-    };
-    if artifacts.len() > 1_000 {
-        return false;
-    }
-    match evidence["kind"].as_str() {
-        Some("decision") => artifacts.is_empty() && decision_evidence_valid(evidence),
-        Some("source") => true,
-        Some("artifact") => !artifacts.is_empty(),
-        _ => false,
-    }
-}
-
-fn decision_evidence_valid(evidence: &Value) -> bool {
-    let Some(text) = evidence["decision"]["text"].as_str() else {
-        return false;
-    };
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.len() > 64_000 {
-        return false;
-    }
-    evidence["decision"]["sha256"] == json!(Digest::hash(trimmed.as_bytes()))
 }
 
 fn is_terminal(input: &TicketEligibilityInput) -> bool {

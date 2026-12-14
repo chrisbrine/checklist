@@ -1,11 +1,13 @@
 //! Review-request action eligibility matching `work_claim(review)`,
 //! `review_prepare`, and `review_request` guards.
 
+use super::actions::attach_direction_cursor;
 use super::{
-    AllowedAction, ROLE_COORDINATOR, ROLE_IMPLEMENTER, ROLE_REVIEWER, ReviewRequestFacts,
-    TicketEligibilityInput, preferred_reviewer_provider,
+    ActiveAttemptFacts, AllowedAction, ROLE_COORDINATOR, ROLE_IMPLEMENTER, ROLE_REVIEWER,
+    ReviewRequestFacts, TicketEligibilityInput, preferred_reviewer_provider,
 };
-use serde_json::json;
+use checklist_domain::identity::Digest;
+use serde_json::{Value, json};
 
 pub(super) fn push_review_actions(
     input: &TicketEligibilityInput,
@@ -156,4 +158,100 @@ fn supersede_review_action(
             "supersedes_request_id": request.id,
         }),
     }
+}
+
+pub(super) fn can_submit_review_draft(
+    input: &TicketEligibilityInput,
+    attempt: &ActiveAttemptFacts,
+) -> bool {
+    attempt.draft_submittable_by_caller
+        && !attempt.has_writable_children
+        && !attempt.has_active_source_execution
+        && input.unresolved_direction_count == 0
+        && input.caller.has_write_binding
+        && input.caller.permits("worker", true, "review_draft_submit")
+}
+
+pub(super) fn submit_review_draft_action(
+    input: &TicketEligibilityInput,
+    attempt: &ActiveAttemptFacts,
+) -> AllowedAction {
+    let mut args = json!({
+        "project_id": input.project_id,
+        "task_id": input.task_id,
+        "attempt_id": attempt.id,
+        "expected_revision": attempt.revision,
+    });
+    attach_direction_cursor(input, &mut args);
+    AllowedAction {
+        action: "submit_review_draft",
+        method: "review_draft_submit",
+        role: ROLE_COORDINATOR,
+        arguments: args,
+    }
+}
+
+pub(in super::super) fn manifest_valid(digest_hex: Option<&str>, evidence: &Value) -> bool {
+    decode_hex_32(digest_hex).is_some_and(|digest| manifest_evidence_valid(&digest, evidence))
+}
+
+fn decode_hex_32(hex: Option<&str>) -> Option<[u8; 32]> {
+    let hex = hex?;
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[idx * 2..idx * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn manifest_evidence_valid(digest: &[u8], evidence: &Value) -> bool {
+    let Ok(calculated) = Digest::canonical(evidence) else {
+        return false;
+    };
+    if digest != calculated.as_bytes() {
+        return false;
+    }
+    let Some(artifacts) = optional_array(evidence, "artifact_refs", 1_000) else {
+        return false;
+    };
+    if !acceptance_evidence_shape_valid(evidence) {
+        return false;
+    }
+    match evidence["kind"].as_str() {
+        Some("decision") => artifacts.is_empty() && decision_evidence_valid(evidence),
+        Some("source") => true,
+        Some("artifact") => !artifacts.is_empty(),
+        _ => false,
+    }
+}
+
+fn optional_array<'a>(value: &'a Value, key: &str, limit: usize) -> Option<&'a [Value]> {
+    match value.get(key) {
+        None => Some(&[]),
+        Some(items) => items
+            .as_array()
+            .filter(|entries| entries.len() <= limit)
+            .map(Vec::as_slice),
+    }
+}
+
+fn acceptance_evidence_shape_valid(evidence: &Value) -> bool {
+    optional_array(evidence, "acceptance_evidence", 1_000).is_some_and(|rows| {
+        rows.iter()
+            .all(|row| optional_array(row, "evidence_refs", 100).is_some())
+    })
+}
+
+fn decision_evidence_valid(evidence: &Value) -> bool {
+    let Some(text) = evidence["decision"]["text"].as_str() else {
+        return false;
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || text.len() > 64_000 {
+        return false;
+    }
+    evidence["decision"]["sha256"] == json!(Digest::hash(trimmed.as_bytes()))
 }

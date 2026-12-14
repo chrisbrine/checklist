@@ -1,5 +1,9 @@
 //! Separation between ticket-level `next_responsible_role` and caller-aware `next_action`.
 
+#[path = "decision_attempt.rs"]
+mod attempt;
+
+use self::attempt::{decide_active_attempt, non_holder_decision};
 use super::{
     ActiveAttemptFacts, AllowedAction, ROLE_COORDINATOR, ROLE_HOLDER, ROLE_IMPLEMENTER, ROLE_OWNER,
     ROLE_REVIEWER, TicketEligibilityInput, unclaimed_actions::completion_gates_met,
@@ -19,7 +23,7 @@ pub(super) fn decide(
         return (ROLE_OWNER, "await_human_answer");
     }
     if let Some(attempt) = &input.active_attempt {
-        return decide_active_attempt(attempt, allowed);
+        return decide_active_attempt(input, attempt, allowed);
     }
     if input.status_category == "parked" {
         return (parked_role(input), "parked");
@@ -86,56 +90,6 @@ fn direction_unclaimed_role(input: &TicketEligibilityInput) -> &'static str {
         ROLE_COORDINATOR,
         ROLE_OWNER,
     )
-}
-
-fn decide_active_attempt(
-    attempt: &ActiveAttemptFacts,
-    allowed: &[AllowedAction],
-) -> (&'static str, &'static str) {
-    if attempt.draft_ready_for_orchestrator {
-        let action = if has(allowed, "submit_review_draft") {
-            "submit_review_draft"
-        } else {
-            pick(
-                attempt.holder_is_caller,
-                "review_exact_target",
-                "held_by_other_worker",
-            )
-        };
-        return (ROLE_COORDINATOR, action);
-    }
-    if !attempt.holder_is_caller {
-        return non_holder_decision(attempt);
-    }
-    (ROLE_HOLDER, decide_caller_attempt(attempt, allowed))
-}
-
-fn decide_caller_attempt(attempt: &ActiveAttemptFacts, allowed: &[AllowedAction]) -> &'static str {
-    if attempt.returned_from_review && has(allowed, "resume_returned_claim") {
-        return "resume_returned_claim";
-    }
-    if attempt.pending_policy_revision {
-        return choose(allowed, "acknowledge_policy", "await_policy_acknowledgment");
-    }
-    if attempt.policy_authority_revoked {
-        return choose(allowed, "release_claim", "none");
-    }
-    if attempt.same_store && !attempt.bound_to_caller && has(allowed, "takeover_claim") {
-        return "recover_claim";
-    }
-    pick(
-        attempt.phase == "review",
-        "review_exact_target",
-        "continue_implementation",
-    )
-}
-
-fn non_holder_decision(attempt: &ActiveAttemptFacts) -> (&'static str, &'static str) {
-    if attempt.owner_held {
-        (ROLE_OWNER, "await_owner_work")
-    } else {
-        (ROLE_HOLDER, "held_by_other_worker")
-    }
 }
 
 fn decide_unclaimed(

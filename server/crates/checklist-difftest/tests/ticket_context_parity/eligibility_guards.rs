@@ -9,7 +9,6 @@ use super::eligibility_membership::{SubmittedTarget, claim_and_submit_decision, 
 use super::*;
 use checklist_domain::identity::encode_secret;
 use identity_fixture::sign_command;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn held_by_other_and_pending_owner_direction_enforce_live_guards() {
@@ -89,18 +88,7 @@ async fn verify_active_source_execution_blocks_takeover(
     attempt_id: &str,
     takeover: &Value,
 ) {
-    sqlx::query(
-        "INSERT INTO checklist.workflow_records
-          (project_id,id,task_id,family,revision,parent_id,state,created_at,details)
-         VALUES($1,$2,$3,'source_execution',1,$4,'running',clock_timestamp(),'{}')",
-    )
-    .bind(PROJECT)
-    .bind(Uuid::new_v4().to_string())
-    .bind(task)
-    .bind(attempt_id)
-    .execute(&h.fixture.pool)
-    .await
-    .unwrap();
+    h.seed_source_execution(task, attempt_id, "running").await;
     let blocked_takeover = h.context(&h.worker_b, task, "summary").await;
     assert!(!has_action(&blocked_takeover, "takeover_claim"));
     assert_eq!(

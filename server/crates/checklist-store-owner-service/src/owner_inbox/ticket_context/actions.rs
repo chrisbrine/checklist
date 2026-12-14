@@ -1,9 +1,10 @@
 //! Authoritative per-command action eligibility for active claims and dispatch.
 
+use super::review_actions::{can_submit_review_draft, submit_review_draft_action};
 use super::unclaimed_actions::{collect_unclaimed, push_queue_parked, push_waiver_actions};
 use super::{
-    ActiveAttemptFacts, AllowedAction, ROLE_COORDINATOR, ROLE_HOLDER, ROLE_IMPLEMENTER,
-    ROLE_REVIEWER, TicketEligibilityInput,
+    ActiveAttemptFacts, AllowedAction, ROLE_HOLDER, ROLE_IMPLEMENTER, ROLE_REVIEWER,
+    TicketEligibilityInput,
 };
 use serde_json::{Value, json};
 
@@ -67,7 +68,11 @@ fn collect_holder_actions(
             }),
         });
     }
-    if !attempt.bound_to_caller || !attempt.same_store || !input.caller.has_write_binding {
+    if !attempt.has_claim_token
+        || !attempt.bound_to_caller
+        || !attempt.same_store
+        || !input.caller.has_write_binding
+    {
         return;
     }
     let role = phase_grant_role(&attempt.phase);
@@ -83,7 +88,9 @@ fn collect_holder_actions(
             }),
         });
     }
-    if attempt.pending_policy_revision
+    if let Some(pending_rev) = attempt.pending_policy_revision
+        && attempt.policy_ack_eligible
+        && attempt.policy_checkpoint_recorded
         && !attempt.policy_authority_revoked
         && input.caller.permits(role, true, "policy_acknowledge")
     {
@@ -94,7 +101,7 @@ fn collect_holder_actions(
             arguments: json!({
                 "project_id": input.project_id,
                 "attempt_id": attempt.id,
-                "policy_revision": input.policy_revision,
+                "policy_revision": pending_rev,
             }),
         });
     }
@@ -107,10 +114,11 @@ fn push_holder_finish_actions(
     role: &str,
     actions: &mut Vec<AllowedAction>,
 ) {
-    let can_finish = !attempt.has_writable_children && !attempt.has_active_source_execution;
-    let can_advance = can_finish
-        && !attempt.policy_authority_revoked
-        && !attempt.pending_policy_revision
+    if attempt.has_writable_children || attempt.has_active_source_execution {
+        return;
+    }
+    let can_advance = !attempt.policy_authority_revoked
+        && !attempt.has_pending_policy
         && input.unresolved_direction_count == 0
         && input.blocking_request_count == 0;
     if can_advance && attempt.phase == "implementation" {
@@ -119,7 +127,21 @@ fn push_holder_finish_actions(
     if can_advance && attempt.phase == "review" {
         push_record_review(input, attempt, actions);
     }
-    if can_finish && input.caller.permits(role, true, "work_release") {
+    push_release_claim(input, attempt, role, actions);
+}
+
+fn push_release_claim(
+    input: &TicketEligibilityInput,
+    attempt: &ActiveAttemptFacts,
+    role: &str,
+    actions: &mut Vec<AllowedAction>,
+) {
+    let status_ok = if attempt.phase == "review" {
+        input.review_status_exists
+    } else {
+        input.queued_status_exists
+    };
+    if status_ok && input.caller.permits(role, true, "work_release") {
         actions.push(AllowedAction {
             action: "release_claim",
             method: "work_release",
@@ -191,26 +213,24 @@ fn push_record_review(
     }
 }
 
-fn can_resume_returned(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) -> bool {
+fn returned_attempt_resumable(attempt: &ActiveAttemptFacts) -> bool {
     attempt.phase == "implementation"
         && attempt.returned_from_review
+        && !attempt.has_claim_token
         && attempt.bound_to_caller
         && attempt.same_store
         && !attempt.policy_authority_revoked
-        && !attempt.pending_policy_revision
+        && !attempt.has_pending_policy
+}
+
+fn can_resume_returned(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) -> bool {
+    returned_attempt_resumable(attempt)
         && input.readiness == "ready"
         && input.prerequisites_satisfied
         && !input.assigned_to_human
         && input.caller.has_write_binding
         && input.caller.permits("worker", true, "work_claim")
         && input.caller.policy_allows(&input.effective_policy, false)
-}
-
-fn can_submit_review_draft(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) -> bool {
-    attempt.draft_submittable_by_caller
-        && input.unresolved_direction_count == 0
-        && input.caller.has_write_binding
-        && input.caller.permits("worker", true, "review_draft_submit")
 }
 
 fn can_takeover(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) -> bool {
@@ -231,7 +251,7 @@ fn can_takeover(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) ->
 
 fn can_takeover_base(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) -> bool {
     let blocked_self_takeover = attempt.holder_is_caller
-        && (attempt.bound_to_caller
+        && ((attempt.bound_to_caller && (attempt.has_claim_token || attempt.returned_from_review))
             || attempt.policy_authority_revoked
             || (attempt.has_active_file_scopes && !attempt.workspace_matches_caller));
     attempt.same_store
@@ -240,45 +260,33 @@ fn can_takeover_base(input: &TicketEligibilityInput, attempt: &ActiveAttemptFact
         && !blocked_self_takeover
 }
 
-fn submit_review_draft_action(
-    input: &TicketEligibilityInput,
-    attempt: &ActiveAttemptFacts,
-) -> AllowedAction {
-    let mut args = json!({
-        "project_id": input.project_id,
-        "task_id": input.task_id,
-        "attempt_id": attempt.id,
-        "expected_revision": attempt.revision,
-    });
-    attach_direction_cursor(input, &mut args);
-    AllowedAction {
-        action: "submit_review_draft",
-        method: "review_draft_submit",
-        role: ROLE_COORDINATOR,
-        arguments: args,
-    }
-}
-
 fn takeover_action(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) -> AllowedAction {
     let role = if attempt.phase == "review" {
         ROLE_REVIEWER
     } else {
         ROLE_IMPLEMENTER
     };
+    let mut args = json!({
+        "project_id": input.project_id,
+        "task_id": input.task_id,
+        "expected_revision": input.task_revision,
+        "policy_revision": input.policy_revision,
+    });
+    if !attempt.holder_is_caller
+        && attempt.has_active_file_scopes
+        && !attempt.workspace_matches_caller
+    {
+        args["file_scopes"] = json!([]);
+    }
     AllowedAction {
         action: "takeover_claim",
         method: "work_takeover",
         role,
-        arguments: json!({
-            "project_id": input.project_id,
-            "task_id": input.task_id,
-            "expected_revision": input.task_revision,
-            "policy_revision": input.policy_revision,
-        }),
+        arguments: args,
     }
 }
 
-fn phase_grant_role(phase: &str) -> &'static str {
+pub(super) fn phase_grant_role(phase: &str) -> &'static str {
     if phase == "review" {
         "reviewer"
     } else {

@@ -169,8 +169,7 @@ fn push_release_set_complete(
         "release_set": release_set.name,
         "expected_task_revisions": release_set.expected_task_revisions,
     });
-    if release_set.single_member
-        && input.direction_cursor_required
+    if input.direction_cursor_required
         && let Some(cursor) = input.direction_cursor.as_deref()
     {
         args["direction_cursors"] = json!({ input.task_id.as_str(): cursor });

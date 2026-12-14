@@ -5,12 +5,14 @@ mod rules;
 
 use self::rules::{
     ActiveAttemptFacts, CallerGrants, CompletionFacts, ContextEligibility, ReleaseSetFacts,
-    ReviewRequestFacts, TicketEligibilityInput, evaluate, manifest_evidence_valid,
+    ReviewRequestFacts, TicketEligibilityInput, evaluate, manifest_valid,
     provider_allowed_for_role,
 };
 use super::{Error, PgConnection, ReadError, Value, json};
 use checklist_store_projects::effective_policy;
 use serde_json::Map;
+
+const MANIFEST_REFS: &str = include_str!("manifest_refs.sql");
 
 pub(super) struct ContextSnapshot<'a> {
     pub project: &'a str,
@@ -28,7 +30,8 @@ pub(super) async fn evaluate_worker(
     snapshot: &ContextSnapshot<'_>,
 ) -> Result<ContextEligibility, ReadError> {
     let acceptance_rev = snapshot.ticket["acceptance_revision"].as_i64().unwrap_or(1);
-    let raw: Value = sqlx::query_scalar(include_str!("eligibility.sql"))
+    let sql = include_str!("eligibility.sql").replace("{manifest_refs_valid}", MANIFEST_REFS);
+    let raw: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(snapshot.project)
         .bind(snapshot.task)
         .bind(snapshot.session)
@@ -49,22 +52,23 @@ async fn load_release_set(
     let Some(name) = snapshot.ticket["release_hold"]["release_set"].as_str() else {
         return Ok(None);
     };
-    let rows: Vec<(String, i64, bool)> = sqlx::query_as(include_str!("release_set.sql"))
-        .bind(snapshot.project)
-        .bind(name)
-        .fetch_all(db)
-        .await?;
+    let sql = include_str!("release_set.sql").replace("{manifest_refs_valid}", MANIFEST_REFS);
+    let rows: Vec<(String, i64, bool, Option<String>, Value)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(snapshot.project)
+            .bind(name)
+            .fetch_all(db)
+            .await?;
     let mut expected_task_revisions = Map::new();
     let mut all_members_ready = !rows.is_empty();
-    for (id, revision, ready) in &rows {
+    for (id, revision, ready, digest_hex, evidence) in &rows {
         expected_task_revisions.insert(id.clone(), json!(revision));
-        all_members_ready &= *ready;
+        all_members_ready &= *ready && manifest_valid(digest_hex.as_deref(), evidence);
     }
     Ok(Some(ReleaseSetFacts {
         name: name.to_owned(),
         all_members_ready,
         expected_task_revisions,
-        single_member: rows.len() == 1,
     }))
 }
 
@@ -149,7 +153,7 @@ fn direction_cursor_required(snapshot: &ContextSnapshot<'_>, raw: &Value) -> boo
     raw["direction_count"].as_i64().unwrap_or(0) > 0
         || snapshot.settings["brief"]
             .as_str()
-            .is_some_and(|brief| !brief.is_empty())
+            .is_some_and(|b| !b.is_empty())
         || snapshot.has_applicable_pins
 }
 
@@ -188,8 +192,7 @@ fn build_completion(
         manifest.is_object() && manifest["acceptance_revision"].as_i64() == Some(acceptance_rev);
     let manifest_evidence_valid = manifest.is_object()
         && manifest["refs_valid"] == true
-        && decode_hex_32(manifest["digest_hex"].as_str())
-            .is_some_and(|digest| manifest_evidence_valid(&digest, &manifest["evidence"]));
+        && manifest_valid(manifest["digest_hex"].as_str(), &manifest["evidence"]);
     CompletionFacts {
         manifest_matches_current,
         manifest_evidence_valid,
@@ -200,6 +203,21 @@ fn build_completion(
         done_status_exists: raw["done_status_exists"] == true,
         release_set,
     }
+}
+
+fn draft_ready(value: &Value, effective_policy: &Value, active_review_target_valid: bool) -> bool {
+    let reviewer_allowed = value["draft_reviewer_provider"]
+        .as_str()
+        .is_some_and(|provider| {
+            value["draft_reviewer_roles"]
+                .as_array()
+                .is_some_and(|roles| roles.iter().any(|r| r == "reviewer"))
+                && provider_allowed_for_role(effective_policy, provider, true)
+        });
+    value["draft_binding_valid"] == true
+        && active_review_target_valid
+        && reviewer_allowed
+        && value["draft_reviewer_is_contributor"] != true
 }
 
 fn build_active_attempt(
@@ -214,36 +232,26 @@ fn build_active_attempt(
     }
     let active_review_target_valid =
         value["active_review_request_valid"] == true && manifest_evidence_valid;
-    let draft_reviewer_allowed =
-        value["draft_reviewer_provider"]
-            .as_str()
-            .is_some_and(|provider| {
-                value["draft_reviewer_roles"]
-                    .as_array()
-                    .is_some_and(|roles| roles.iter().any(|r| r == "reviewer"))
-                    && provider_allowed_for_role(effective_policy, provider, true)
-            });
-    let draft_ready_for_orchestrator = value["draft_binding_valid"] == true
-        && active_review_target_valid
-        && draft_reviewer_allowed
-        && value["draft_reviewer_is_contributor"] != true;
+    let draft_ready_for_orchestrator =
+        draft_ready(value, effective_policy, active_review_target_valid);
     let draft_submittable_by_caller = draft_ready_for_orchestrator
         && caller_orchestrates
         && value["draft_author_is_caller"] != true;
     Some(ActiveAttemptFacts {
         id: value["id"].as_str().unwrap_or_default().to_owned(),
         revision: value["revision"].as_i64().unwrap_or(1),
-        phase: value["phase"]
-            .as_str()
-            .unwrap_or("implementation")
-            .to_owned(),
+        phase: str_or(&value["phase"], "implementation").to_owned(),
         owner_held: value["owner_held"] == true,
         holder_is_caller: value["holder_is_caller"] == true,
         bound_to_caller: value["bound_to_caller"] == true,
         same_store: value["same_store"] == true,
+        has_claim_token: value["has_claim_token"] == true,
         returned_from_review: value["returned_from_review"] == true,
         policy_authority_revoked: value["policy_authority_revoked"] == true,
-        pending_policy_revision: value["pending_policy_revision"] == true,
+        has_pending_policy: value["has_pending_policy"] == true,
+        pending_policy_revision: value["pending_policy_revision"].as_i64(),
+        policy_ack_eligible: value["policy_ack_eligible"] == true,
+        policy_checkpoint_recorded: value["policy_checkpoint_recorded"] == true,
         has_writable_children: value["has_writable_children"] == true,
         has_active_source_execution: value["has_active_source_execution"] == true,
         has_active_file_scopes: value["has_active_file_scopes"] == true,
@@ -301,16 +309,4 @@ fn string_list(value: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|row| row.as_str().map(str::to_owned))
         .collect()
-}
-
-fn decode_hex_32(hex: Option<&str>) -> Option<[u8; 32]> {
-    let hex = hex?;
-    if hex.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (idx, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex[idx * 2..idx * 2 + 2], 16).ok()?;
-    }
-    Some(out)
 }

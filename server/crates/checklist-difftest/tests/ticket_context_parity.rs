@@ -8,6 +8,12 @@ mod eligibility_guards;
 mod eligibility_harness;
 #[path = "ticket_context_parity/eligibility_membership.rs"]
 mod eligibility_membership;
+#[path = "ticket_context_parity/eligibility_rework.rs"]
+mod eligibility_rework;
+#[path = "ticket_context_parity/eligibility_rework_evidence.rs"]
+mod eligibility_rework_evidence;
+#[path = "ticket_context_parity/eligibility_rework_guards.rs"]
+mod eligibility_rework_guards;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "object_support/offline.rs"]

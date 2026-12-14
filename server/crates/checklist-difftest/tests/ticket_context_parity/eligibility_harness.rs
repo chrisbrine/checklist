@@ -163,7 +163,6 @@ impl EligibilityHarness {
 
     pub(super) async fn seed_open_manifest_and_review(&self, task: &str, author: &str) -> String {
         let manifest_id = Uuid::new_v4().to_string();
-        let request_id = Uuid::new_v4().to_string();
         let decision = "Synthetic decision evidence";
         let evidence = json!({
             "kind": "decision",
@@ -190,12 +189,22 @@ impl EligibilityHarness {
         .execute(&self.fixture.pool)
         .await
         .unwrap();
+        self.attach_manifest_and_queue_review(task, &manifest_id)
+            .await
+    }
+
+    pub(super) async fn attach_manifest_and_queue_review(
+        &self,
+        task: &str,
+        manifest_id: &str,
+    ) -> String {
+        let request_id = Uuid::new_v4().to_string();
         sqlx::query(
             "UPDATE checklist.tickets SET current_manifest_id=$3 WHERE project_id=$1 AND id=$2",
         )
         .bind(PROJECT)
         .bind(task)
-        .bind(&manifest_id)
+        .bind(manifest_id)
         .execute(&self.fixture.pool)
         .await
         .unwrap();
@@ -207,11 +216,54 @@ impl EligibilityHarness {
         .bind(PROJECT)
         .bind(&request_id)
         .bind(task)
-        .bind(&manifest_id)
+        .bind(manifest_id)
         .execute(&self.fixture.pool)
         .await
         .unwrap();
         request_id
+    }
+
+    pub(super) async fn seed_source_execution(
+        &self,
+        task: &str,
+        attempt_id: &str,
+        state: &str,
+    ) -> String {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO checklist.workflow_records
+              (project_id,id,task_id,family,revision,parent_id,state,created_at,details)
+             VALUES($1,$2,$3,'source_execution',1,$4,$5,clock_timestamp(),'{}')",
+        )
+        .bind(PROJECT)
+        .bind(&id)
+        .bind(task)
+        .bind(attempt_id)
+        .bind(state)
+        .execute(&self.fixture.pool)
+        .await
+        .unwrap();
+        id
+    }
+
+    pub(super) async fn link_original_attachment_object(
+        &self,
+        obj_id: Uuid,
+        att_id: &str,
+        task: &str,
+    ) {
+        sqlx::query(
+            "INSERT INTO checklist.object_references
+              (object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
+             VALUES($1,'attachment',$2,'original',$3,$4,true)",
+        )
+        .bind(obj_id)
+        .bind(att_id)
+        .bind(PROJECT)
+        .bind(task)
+        .execute(&self.fixture.pool)
+        .await
+        .unwrap();
     }
 
     async fn attempt_count(&self) -> i64 {
