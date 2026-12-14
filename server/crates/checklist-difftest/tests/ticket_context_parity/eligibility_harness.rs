@@ -30,7 +30,11 @@ impl EligibilityHarness {
         seed_project_statuses(&fixture).await;
         let (worker_a, worker_b, reviewer_only, read_only) = enroll_agents(&fixture).await;
         let registry = fixture.registry(Origin::parse("https://identity.example").unwrap());
-        let (client, url, server) = serve_router(registry.routers().ordinary).await;
+        let routers = registry.routers();
+        let raw_cap = checklist_api_registry::registry::BOUNDED_RAW_BYTES;
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(raw_cap));
+        let router = registry.protect_mcp(routers.mcp).merge(routers.ordinary);
+        let (client, url, server) = serve_router(router.layer(axum::Extension(sem))).await;
         Self {
             fixture,
             client,
@@ -50,15 +54,9 @@ impl EligibilityHarness {
             .append_pair("project_id", PROJECT)
             .append_pair("task_id", task)
             .append_pair("detail_level", detail);
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(&caller.access_token)
-            .send()
-            .await
-            .unwrap();
-        let status = response.status();
-        let text = response.text().await.unwrap();
+        let req = self.client.get(url).bearer_auth(&caller.access_token);
+        let response = req.send().await.unwrap();
+        let (status, text) = (response.status(), response.text().await.unwrap());
         assert_eq!(status, StatusCode::OK, "task_context failed: {text}");
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
@@ -75,13 +73,12 @@ impl EligibilityHarness {
         method: &str,
         args: &Value,
     ) -> (StatusCode, Value) {
-        let minted = self
+        let admit_url = self.url.join("v1/command-admissions").unwrap();
+        let req = self
             .client
-            .post(self.url.join("v1/command-admissions").unwrap())
-            .bearer_auth(&caller.access_token)
-            .send()
-            .await
-            .unwrap();
+            .post(admit_url)
+            .bearer_auth(&caller.access_token);
+        let minted = req.send().await.unwrap();
         assert_eq!(minted.status(), StatusCode::OK);
         let minted: Value = serde_json::from_str(&minted.text().await.unwrap()).unwrap();
         let response = self

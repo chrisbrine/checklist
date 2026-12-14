@@ -4,7 +4,9 @@
 
 use super::eligibility_harness::{EligibilityHarness, assert_role_action, find_action, has_action};
 use super::eligibility_membership::{claim_and_submit_decision, start_triage_with_saved_draft};
-use super::eligibility_rework::{claim_new_ticket, enroll_workspace_worker};
+use super::eligibility_rework::{
+    apply_checkpoint_active_policy, claim_new_ticket, enroll_workspace_worker,
+};
 use super::*;
 use checklist_domain::identity::Digest;
 use uuid::Uuid;
@@ -13,7 +15,37 @@ use uuid::Uuid;
 async fn returned_and_tokenless_claims_enforce_token_verifier_guards() {
     let h = EligibilityHarness::new().await;
     verify_returned_claim_before_and_after_resume(&h).await;
+    verify_returned_tokenless_pending_policy_recovery(&h).await;
     verify_tokenless_non_returned_claim_recovery(&h).await;
+}
+
+async fn verify_returned_tokenless_pending_policy_recovery(h: &EligibilityHarness) {
+    let task = h
+        .create_ticket_kind("queued", "ready", "Returned pending policy", "question")
+        .await;
+    return_claim_via_evidence_missing(h, &task).await;
+    apply_checkpoint_active_policy(h).await;
+
+    let ctx = h.context(&h.worker_a, &task, "summary").await;
+    assert_role_action(&ctx, "holder", "recover_claim");
+    assert!(has_action(&ctx, "takeover_claim") && !has_action(&ctx, "resume_returned_claim"));
+    let mut takeover = find_action(&ctx, "takeover_claim")["arguments"].clone();
+    assert_eq!(
+        h.error_code(
+            &h.worker_a,
+            "work_claim",
+            &json!({"project_id":PROJECT,"task_id":task,"expected_revision":takeover["expected_revision"]}),
+        )
+        .await,
+        "POLICY_ACK_REQUIRED"
+    );
+    takeover["reason"] = json!("Recover returned claim after checkpoint_active policy");
+    h.ok(&h.worker_a, "work_takeover", &takeover).await;
+    assert_role_action(
+        &h.context(&h.worker_a, &task, "summary").await,
+        "holder",
+        "checkpoint_work",
+    );
 }
 
 async fn return_claim_via_evidence_missing(h: &EligibilityHarness, task: &str) -> String {

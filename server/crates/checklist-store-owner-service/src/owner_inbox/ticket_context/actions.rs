@@ -88,7 +88,7 @@ fn collect_holder_actions(
             }),
         });
     }
-    if let Some(pending_rev) = attempt.pending_policy_revision
+    if attempt.pending_policy_revision.is_some()
         && attempt.policy_ack_eligible
         && attempt.policy_checkpoint_recorded
         && !attempt.policy_authority_revoked
@@ -101,7 +101,6 @@ fn collect_holder_actions(
             arguments: json!({
                 "project_id": input.project_id,
                 "attempt_id": attempt.id,
-                "policy_revision": pending_rev,
             }),
         });
     }
@@ -251,7 +250,8 @@ fn can_takeover(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) ->
 
 fn can_takeover_base(input: &TicketEligibilityInput, attempt: &ActiveAttemptFacts) -> bool {
     let blocked_self_takeover = attempt.holder_is_caller
-        && ((attempt.bound_to_caller && (attempt.has_claim_token || attempt.returned_from_review))
+        && ((attempt.bound_to_caller
+            && (attempt.has_claim_token || can_resume_returned(input, attempt)))
             || attempt.policy_authority_revoked
             || (attempt.has_active_file_scopes && !attempt.workspace_matches_caller));
     attempt.same_store

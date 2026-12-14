@@ -40,7 +40,7 @@ pub(super) async fn claim_new_ticket(
     (task, claim)
 }
 
-async fn apply_checkpoint_active_policy(h: &EligibilityHarness) -> i64 {
+pub(super) async fn apply_checkpoint_active_policy(h: &EligibilityHarness) -> i64 {
     let rev: i64 =
         sqlx::query_scalar("SELECT revision::bigint FROM checklist.projects WHERE id=$1")
             .bind(PROJECT)
@@ -98,9 +98,10 @@ async fn verify_policy_before_and_after_checkpoint(
 
     let after = h.context(&h.worker_a, task, "summary").await;
     assert_role_action(&after, "holder", "acknowledge_policy");
-    assert_eq!(
-        find_action(&after, "acknowledge_policy")["arguments"]["policy_revision"],
-        pending_rev
+    assert!(
+        find_action(&after, "acknowledge_policy")["arguments"]
+            .get("policy_revision")
+            .is_none()
     );
 }
 
@@ -118,9 +119,10 @@ async fn verify_policy_revision_guards(
         .await
         .unwrap();
     let bumped = h.context(&h.worker_a, task, "summary").await;
-    assert_eq!(
-        find_action(&bumped, "acknowledge_policy")["arguments"]["policy_revision"],
-        pending_rev
+    assert!(
+        find_action(&bumped, "acknowledge_policy")["arguments"]
+            .get("policy_revision")
+            .is_none()
     );
     assert_eq!(
         h.error_code(
@@ -228,10 +230,45 @@ async fn verify_policy_ack_success(h: &EligibilityHarness, task: &str, token: &s
     let mut ack = find_action(&restored, "acknowledge_policy")["arguments"].clone();
     ack["claim_token"] = json!(token);
     ack["reason"] = json!("Reviewed updated policy after checkpoint");
-    h.ok(&h.worker_a, "policy_acknowledge", &ack).await;
+    mcp_tool_ok(h, &h.worker_a, "policy_acknowledge", &ack).await;
     let done = h.context(&h.worker_a, task, "summary").await;
     assert_role_action(&done, "holder", "continue_implementation");
     assert!(has_action(&done, "submit_work"));
+}
+
+async fn mcp_tool_ok(h: &EligibilityHarness, caller: &Credentials, tool: &str, args: &Value) {
+    let url = h.url.join("v1/command-admissions").unwrap();
+    let req = h.client.post(url).bearer_auth(&caller.access_token);
+    let admit = req.send().await.unwrap();
+    let minted: Value = serde_json::from_str(&admit.text().await.unwrap()).unwrap();
+    let mut arguments = args.clone();
+    arguments["command_id"] = minted["command_id"].clone();
+    let proto = "2026-07-28";
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments, "_meta": {
+            "checklist/command-admission": minted["command_admission"],
+            "io.modelcontextprotocol/protocolVersion": proto,
+            "io.modelcontextprotocol/clientInfo": {"name": "cl632-test", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }},
+    });
+    let mcp = h.client.post(h.url.join("mcp").unwrap());
+    let resp = mcp
+        .bearer_auth(&caller.access_token)
+        .header("Mcp-Protocol-Version", proto)
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", tool)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let (status, text) = (resp.status(), resp.text().await.unwrap());
+    assert_eq!(status, StatusCode::OK, "mcp {tool}: {text}");
+    let reply: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "mcp {tool}: {reply}");
 }
 
 async fn verify_policy_primary_workspace_guard(h: &EligibilityHarness) {

@@ -1,7 +1,7 @@
 SELECT t.id::text AS id, t.revision::bigint AS revision,
   (NOT t.archived AND NOT t.trashed AND COALESCE(t.details->>'disposition','')<>'superseded'
    AND t.readiness='ready' AND t.active_attempt_id IS NULL
-   AND t.details->'active_verification_request_id' IS NULL
+   AND t.details->>'active_verification_request_id' IS NULL
    AND t.current_manifest_id IS NOT NULL
    AND t.current_manifest_id=t.details->'release_hold'->>'manifest_id'
    AND EXISTS(SELECT 1 FROM checklist.statuses s WHERE s.project_id=$1 AND s.category='done' AND NOT s.retired)

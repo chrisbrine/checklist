@@ -207,7 +207,18 @@ fn tokenless_returned_and_recovered_claims_enforce_token_guards() {
 
     let att = input.active_attempt.as_mut().unwrap();
     att.has_claim_token = false;
+    att.returned_from_review = true;
+    att.has_pending_policy = true;
+    assert_decision(
+        &evaluate(&input),
+        ROLE_HOLDER,
+        "recover_claim",
+        &["work_takeover"],
+    );
+
+    let att = input.active_attempt.as_mut().unwrap();
     att.returned_from_review = false;
+    att.has_pending_policy = false;
     assert_decision(
         &evaluate(&input),
         ROLE_HOLDER,
@@ -245,7 +256,12 @@ fn pending_policy_draft_release_and_cross_workspace_takeover_enforce_guards() {
         "acknowledge_policy",
         &["work_checkpoint", "policy_acknowledge", "work_release"],
     );
-    assert_eq!(ack.allowed_actions[1].arguments["policy_revision"], 4);
+    assert!(
+        ack.allowed_actions[1]
+            .arguments
+            .get("policy_revision")
+            .is_none()
+    );
 
     input.queued_status_exists = false;
     assert_decision(
@@ -261,7 +277,10 @@ fn pending_policy_draft_release_and_cross_workspace_takeover_enforce_guards() {
         "await_policy_acknowledgment",
         &["work_checkpoint"],
     );
+}
 
+#[test]
+fn draft_blocker_and_cross_workspace_takeover_include_file_scopes() {
     let mut draft = base_input();
     draft.status_category = "review".into();
     let mut rev = active_attempt("review", false);

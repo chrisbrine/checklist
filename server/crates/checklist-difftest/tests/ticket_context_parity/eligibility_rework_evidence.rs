@@ -171,6 +171,22 @@ async fn verify_release_set_member_evidence_and_cursors(h: &EligibilityHarness) 
 
     verify_release_member_artifact_unlink(h, &t1, &t2, &m2_id, &orig_details, &complete_args).await;
     update_manifest(h, &m2_id, &orig_digest, &orig_details).await;
+    // Answered human_approval verification leaves JSONB null at active_verification_request_id.
+    sqlx::query(
+        "UPDATE checklist.tickets
+         SET details=jsonb_set(details, '{active_verification_request_id}', 'null'::jsonb, true)
+         WHERE project_id=$1 AND id=$2",
+    )
+    .bind(PROJECT)
+    .bind(&t2)
+    .execute(&h.fixture.pool)
+    .await
+    .unwrap();
+    assert_role_action(
+        &h.context(&h.worker_a, &t1, "summary").await,
+        "coordinator",
+        "complete_release_set",
+    );
     complete_release_pair(h, &t1, &t2).await;
 }
 
