@@ -66,7 +66,7 @@ fn expected_error(
     let code = step["code"].as_str().unwrap();
     assert_eq!(reply["error"]["code"], code, "3A {name}/{id}: {reply}");
     let mut error = json!({"code":code});
-    if let Some(expected) = step.get("details") {
+    if let Some(expected) = step.get("rust_details").or_else(|| step.get("details")) {
         let details = &reply["error"]["details"];
         assert_eq!(
             details,
@@ -76,6 +76,21 @@ fn expected_error(
         error["details"] = normalize(details, expected, bindings);
     }
     error
+}
+
+/// A step whose Rust refusal deliberately differs from the Swift reference keeps the
+/// Swift value in `details` and names the Rust target in `rust_details`. The paired
+/// gate checks the Swift trace against `details` and expects `rust_details` from Rust.
+pub(crate) fn paired_expectation(script: &str, id: &str, swift: &Value) -> Value {
+    let steps: Vec<Value> = serde_json::from_str(script).unwrap();
+    let step = steps.iter().find(|step| step["id"] == id);
+    let Some((step, target)) = step.and_then(|step| Some((step, step.get("rust_details")?))) else {
+        return swift.clone();
+    };
+    assert_eq!(swift["details"], step["details"], "3A Swift {id} details");
+    let mut expected = swift.clone();
+    expected["details"] = target.clone();
+    expected
 }
 
 fn capture_bindings(

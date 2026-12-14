@@ -1,11 +1,14 @@
 //! Scoped transfer effects inside the caller's existing transaction.
 
 mod epic;
+mod validate;
+
+pub use validate::validate;
 
 use crate::{history, materialize, state};
 use checklist_domain::{
-    identity::{Digest, identifier_valid},
-    project_transfer::{Bundle, HISTORICAL, Method, is_digest, string},
+    identity::Digest,
+    project_transfer::{Bundle, HISTORICAL, Method},
 };
 use checklist_store_admission::{
     CommandOutcome, ReceiptBody, Terminal, TransactionWork, body_for_storage, read_receipt_payload,
@@ -60,10 +63,21 @@ impl Work<'_> {
         self.command["epic_id"].as_str()
     }
 
-    fn digest(&self, bundle: &Bundle, destination: &str, epic: Option<&str>) -> Result<String, Error> {
-        Ok(Digest::canonical(&(&bundle.schema, self.namespace(), &bundle.source_hash, destination, epic))
-            .map_err(Error::from)?
-            .to_string())
+    fn digest(
+        &self,
+        bundle: &Bundle,
+        destination: &str,
+        epic: Option<&str>,
+    ) -> Result<String, Error> {
+        Ok(Digest::canonical(&(
+            &bundle.schema,
+            self.namespace(),
+            &bundle.source_hash,
+            destination,
+            epic,
+        ))
+        .map_err(Error::from)?
+        .to_string())
     }
 
     pub async fn preview(
@@ -383,68 +397,4 @@ async fn terminal(
         wake_jobs: false,
         protected_refcount: 0,
     })
-}
-
-pub fn validate(method: Method, project: &str, args: &Value) -> Result<(), Error> {
-    let fields = match method {
-        Method::Preview => &[
-            "staged_upload",
-            "source_format",
-            "source_namespace",
-            "epic_id",
-        ][..],
-        Method::Commit => &[
-            "staged_upload",
-            "source_format",
-            "source_namespace",
-            "epic_id",
-            "expected_revision",
-            "preview_digest",
-        ],
-        Method::Rollback => &["receipt_id", "expected_revision"],
-        Method::Receipt => &["receipt_id"],
-        Method::Export => &[],
-    };
-    let invalid = !identifier_valid(project)
-        || args
-            .as_object()
-            .is_none_or(|object| object.keys().any(|field| !fields.contains(&field.as_str())));
-    if invalid {
-        return Err(Error::InvalidInput);
-    }
-    if matches!(method, Method::Preview | Method::Commit)
-        && (string(&args["source_format"], 100).is_none()
-            || string(&args["source_namespace"], 500).is_none()
-            || !args["staged_upload"].as_str().is_some_and(opaque)
-            || args
-                .get("epic_id")
-                .is_some_and(|v| !v.as_str().is_some_and(identifier_valid)))
-    {
-        return Err(Error::InvalidInput);
-    }
-    if matches!(method, Method::Commit | Method::Rollback)
-        && args["expected_revision"]
-            .as_i64()
-            .is_none_or(|revision| revision <= 0)
-    {
-        return Err(Error::InvalidInput);
-    }
-    if matches!(method, Method::Receipt | Method::Rollback)
-        && !args["receipt_id"].as_str().is_some_and(identifier_valid)
-    {
-        return Err(Error::InvalidInput);
-    }
-    if method == Method::Commit && !args["preview_digest"].as_str().is_some_and(is_digest) {
-        return Err(Error::InvalidInput);
-    }
-    Ok(())
-}
-
-fn opaque(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 1_024
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        && !matches!(value, "." | "..")
 }

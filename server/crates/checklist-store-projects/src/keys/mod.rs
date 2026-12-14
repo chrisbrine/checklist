@@ -115,7 +115,13 @@ pub async fn resolve_live_task(
     Ok(resolved)
 }
 
-fn check_ident(field: &str, value: &str) -> Result<(), Fault> {
+pub fn raw_str<'a>(field: &str, value: &'a serde_json::Value) -> Result<&'a str, Fault> {
+    value
+        .as_str()
+        .ok_or_else(|| Fault::Rule("INVALID_INPUT", json!({"field": field})))
+}
+
+pub fn check_ident(field: &str, value: &str) -> Result<(), Fault> {
     if !identifier_valid(value) {
         return Err(Fault::Rule("INVALID_INPUT", json!({"field": field})));
     }
@@ -150,6 +156,19 @@ mod tests {
             pick_unique(vec!["id-1".into(), "id-2".into()], "task_id", "id-1").unwrap(),
             "id-1"
         );
+    }
+
+    #[test]
+    fn check_ident_names_field_on_malformed_reference() {
+        assert!(check_ident("key", "HEIR-835").is_ok());
+        for bad in ["", "bad\nkey", &"x".repeat(513)] {
+            match check_ident("key", bad) {
+                Err(Fault::Rule("INVALID_INPUT", details)) => {
+                    assert_eq!(details, json!({"field": "key"}));
+                }
+                other => panic!("expected INVALID_INPUT naming key for {bad:?}, got {other:?}"),
+            }
+        }
     }
 
     #[test]

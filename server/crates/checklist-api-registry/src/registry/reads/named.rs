@@ -1,4 +1,5 @@
 use super::super::Registry;
+use super::validation::ticket_read;
 use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
 use checklist_store_runtime::identity::{
@@ -305,23 +306,21 @@ impl Registry {
         args: &Value,
     ) -> Result<Value, ReadError> {
         let project = args["project_id"].as_str();
-        let task = || {
-            args["task_id"]
-                .as_str()
-                .or_else(|| args["key"].as_str())
-                .ok_or(Error::InvalidInput)
-        };
+        let task_id = args["task_id"].as_str();
         let read = match method {
             "project_list" => Read::Projects,
             "project_resolve" => Read::Resolve,
             "task_list" => Read::Tickets(project),
-            "task_get" => Read::Ticket(project.ok_or(Error::InvalidInput)?, task()?),
-            "attachment_list" => Read::Attachments(project.ok_or(Error::InvalidInput)?, task()?),
+            "task_get" => ticket_read(project.ok_or(Error::InvalidInput)?, args)?,
+            "attachment_list" => Read::Attachments(
+                project.ok_or(Error::InvalidInput)?,
+                task_id.ok_or(Error::InvalidInput)?,
+            ),
             "epic_list" => Read::Epics(project.ok_or(Error::InvalidInput)?),
             "triage_list" => Read::Triages(project.ok_or(Error::InvalidInput)?),
             "policy_get" => Read::Policy(project.ok_or(Error::InvalidInput)?),
             "taxonomy_get" => Read::Taxonomy(project.ok_or(Error::InvalidInput)?),
-            "relation_list" => Read::Relations(project.ok_or(Error::InvalidInput)?, task().ok()),
+            "relation_list" => Read::Relations(project.ok_or(Error::InvalidInput)?, task_id),
             _ => return Err(Error::NotFound.into()),
         };
         let mut query = args.clone();

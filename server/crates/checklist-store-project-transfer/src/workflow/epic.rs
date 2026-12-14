@@ -1,10 +1,17 @@
 use super::{Bundle, Work};
 use checklist_store_projects::{
     Fault,
-    keys::{KeyKind, resolve_opt},
+    keys::{KeyKind, check_ident, raw_str, resolve_opt},
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+
+pub(super) fn check_epic_arg(args: &Value) -> Result<(), Fault> {
+    if let Some(epic) = args.get("epic_id") {
+        check_ident("epic_id", raw_str("epic_id", epic)?)?;
+    }
+    Ok(())
+}
 
 pub(super) async fn resolve_epic(
     db: &mut PgConnection,

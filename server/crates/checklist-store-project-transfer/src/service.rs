@@ -63,7 +63,7 @@ impl Transfer<'_> {
         {
             return Err(Error::Conflict);
         }
-        validate(method, project, command)?;
+        validate(method, project, command).map_err(|_| Error::InvalidInput)?;
         let proof: Option<Uuid> = serde_json::from_value(intent["owner_proof_id"].clone())
             .map_err(|_| Error::Conflict)?;
         if owner(caller) != proof.is_some() || method == Method::Export && proof.is_none() {

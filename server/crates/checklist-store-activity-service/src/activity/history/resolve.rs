@@ -1,10 +1,25 @@
+use checklist_domain::identity::identifier_valid;
 use checklist_store_core::Error;
 use checklist_store_projects::{
     ReadError,
-    keys::{KeyKind, resolve_id},
+    keys::{KeyKind, check_ident, resolve_id},
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+
+pub(super) fn validate_subject(project: &str, mode: &str, id: &str) -> Result<(), ReadError> {
+    if !identifier_valid(project) {
+        return Err(Error::InvalidInput.into());
+    }
+    match mode {
+        "task" => check_ident("task_id", id)?,
+        "triage" => check_ident("triage_id", id)?,
+        "epic" => check_ident("epic_id", id)?,
+        _ if !identifier_valid(id) => return Err(Error::InvalidInput.into()),
+        _ => {}
+    }
+    Ok(())
+}
 
 pub(super) async fn resolve_and_subject(
     db: &mut PgConnection,
@@ -40,4 +55,35 @@ async fn resolve_history_subject(
         _ => return Ok(None),
     };
     Ok(Some(resolve_id(db, project, kind, field, id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_keyed_history_subject_names_its_field() {
+        for (mode, field) in [
+            ("task", "task_id"),
+            ("triage", "triage_id"),
+            ("epic", "epic_id"),
+        ] {
+            for bad in ["", "bad\nkey"] {
+                match validate_subject("project", mode, bad) {
+                    Err(ReadError::Rule("INVALID_INPUT", details)) => {
+                        assert_eq!(details, json!({"field": field}));
+                    }
+                    other => panic!("expected INVALID_INPUT naming {field}, got {other:?}"),
+                }
+            }
+        }
+        assert!(matches!(
+            validate_subject("", "task", ""),
+            Err(ReadError::Auth(_))
+        ));
+        assert!(matches!(
+            validate_subject("project", "conversation", ""),
+            Err(ReadError::Auth(_))
+        ));
+    }
 }

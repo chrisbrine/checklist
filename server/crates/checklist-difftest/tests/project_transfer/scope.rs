@@ -152,25 +152,31 @@ async fn check_worker_permission(
         signature: None,
     };
     let args = json!({"staged_upload":upload,"source_format":"checklist-project/1","source_namespace":"worker-check"});
+    let error_code = |err| match err {
+        checklist_store_projects::ReadError::Auth(auth) => auth.code(),
+        checklist_store_projects::ReadError::Rule(code, _) => code,
+    };
     assert_eq!(
-        api::submit(service, worker, PROJECT, Method::Preview, &args, mutation())
-            .await
-            .unwrap_err()
-            .code(),
+        error_code(
+            api::submit(service, worker, PROJECT, Method::Preview, &args, mutation())
+                .await
+                .unwrap_err()
+        ),
         "FORBIDDEN",
     );
     assert_eq!(
-        api::submit(
-            service,
-            worker,
-            PROJECT,
-            Method::Export,
-            &json!({}),
-            mutation()
-        )
-        .await
-        .unwrap_err()
-        .code(),
+        error_code(
+            api::submit(
+                service,
+                worker,
+                PROJECT,
+                Method::Export,
+                &json!({}),
+                mutation()
+            )
+            .await
+            .unwrap_err()
+        ),
         "FORBIDDEN",
     );
     sqlx::query("UPDATE checklist.projects SET agent_rule_changes='allowed' WHERE id=$1")

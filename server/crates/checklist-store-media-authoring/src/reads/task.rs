@@ -1,5 +1,5 @@
-use crate::{Fault, id};
-use checklist_store_projects::keys::resolve_live_task;
+use crate::Fault;
+use checklist_store_projects::keys::{raw_str, resolve_live_task};
 use serde_json::Value;
 use sqlx::PgConnection;
 
@@ -17,8 +17,9 @@ pub(super) async fn resolve_round_task(
     project: &str,
     value: Option<&Value>,
 ) -> Result<Option<String>, Fault> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    Ok(Some(resolve_live_task(db, project, "task_id", id(value)?).await?))
+    if let Some(value) = value {
+        let raw = raw_str("task_id", value)?;
+        return Ok(Some(resolve_live_task(db, project, "task_id", raw).await?));
+    }
+    Ok(None)
 }

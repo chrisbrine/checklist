@@ -2,7 +2,8 @@
 
 use checklist_store_core::cache::Key;
 use checklist_store_core::{Error, Lane, Primary};
-use serde_json::Value;
+use checklist_store_projects::Fault;
+use serde_json::{Value, json};
 
 const INVALIDATION_ROWS: i64 = 512;
 
@@ -17,11 +18,10 @@ pub async fn cached_ticket(
     primary: &Primary,
     db: &mut sqlx::PgConnection,
     project: &str,
+    field: &str,
     reference: &str,
-) -> Result<Value, Error> {
-    if !checklist_domain::identity::identifier_valid(reference) {
-        return Err(Error::InvalidInput);
-    }
+) -> Result<Value, Fault> {
+    checklist_store_projects::keys::check_ident(field, reference)?;
     let rows: Vec<(String, i64, Option<i64>)> = sqlx::query_as(
         "SELECT t.id::text,t.revision::bigint,s.revision::bigint FROM checklist.tickets t
              LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
@@ -32,9 +32,11 @@ pub async fn cached_ticket(
     .bind(reference)
     .fetch_all(&mut *db)
     .await?;
-    let (id, revision, status_revision) = rows.first().ok_or(Error::NotFound)?;
+    let (id, revision, status_revision) = rows
+        .first()
+        .ok_or_else(|| Fault::Rule("NOT_FOUND", json!({"field": field})))?;
     if rows.len() > 1 && id != reference {
-        return Err(Error::Conflict);
+        return Err(Fault::Rule("CONFLICT", json!({"field": field})));
     }
     let key = Key(
         primary.identity().incarnation,
@@ -52,9 +54,9 @@ pub async fn cached_ticket(
             value
         }
     };
-    let projection = checklist_store_tickets::projection(db, project, ticket).await;
+    let projection = checklist_store_tickets::projection(db, project, ticket).await?;
     drop(cached);
-    projection
+    Ok(projection)
 }
 
 pub async fn advance_cache(

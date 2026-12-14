@@ -8,10 +8,8 @@ use crate::{AgentAction, AgentCommand, AuthError, IdentityService, Mutation, Own
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
 use checklist_store_admission::{CommandId, Receipt, RemovalScope};
 use checklist_store_core::Error;
+use checklist_store_native::handoff::{self, Prepare, SessionBinding, resolve_handoff_task};
 pub use checklist_store_native::handoff::{project_checkpoint, project_ticket};
-use checklist_store_native::handoff::{
-    self, Prepare, SessionBinding, check_scope, resolve_handoff_task,
-};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -47,7 +45,9 @@ impl IdentityService {
     ) -> Result<Receipt, AuthError> {
         let action = agent_action(method).ok_or(Error::InvalidInput)?;
         let input: Task = serde_json::from_value(args.clone()).map_err(|_| Error::InvalidInput)?;
-        check_scope(project, &input.task_id)?;
+        if !identifier_valid(project) {
+            return Err(Error::InvalidInput.into());
+        }
         if mutation.signature.is_some() {
             return Err(Error::InvalidInput.into());
         }
@@ -84,7 +84,9 @@ impl IdentityService {
     ) -> Result<Receipt, AuthError> {
         let input: Prepare =
             serde_json::from_value(args.clone()).map_err(|_| Error::InvalidInput)?;
-        check_scope(project, &input.task_id)?;
+        if !identifier_valid(project) {
+            return Err(Error::InvalidInput.into());
+        }
         if input.provider != "codex"
             || input.expected_revision < 1
             || !identifier_valid(&input.attempt_id)

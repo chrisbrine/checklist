@@ -1,8 +1,21 @@
-use super::{CommandResult, Effects, ReadState, project_list, require_current_tag};
+use super::{CommandResult, Effects, ReadState, project_list, require_current_tag, tickets};
 use checklist_store_core::Error;
-use checklist_store_projects::Fault;
+use checklist_store_projects::{
+    Fault,
+    keys::{KeyKind, resolve_id},
+};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+
+pub(super) async fn read_ticket(
+    db: &mut PgConnection,
+    p: &str,
+    field: &str,
+    raw: &str,
+) -> CommandResult {
+    let id = resolve_id(db, p, KeyKind::Task, field, raw).await?;
+    Ok(tickets::get(db, p, &id).await?)
+}
 
 pub(super) async fn resolve_and_validate_tag(
     db: &mut PgConnection,

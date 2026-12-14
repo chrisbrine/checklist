@@ -101,3 +101,152 @@ async fn setup(server: &Server) -> (String, String) {
         .await;
     (project, epic["data"]["id"].as_str().unwrap().to_owned())
 }
+
+pub(crate) async fn key_lookup_refusals() {
+    let server = Server::start().await;
+    let (project, epic) = setup(&server).await;
+    let first = create_ticket(&server, &project, &epic, "First", "KL-1").await;
+    let second = create_ticket(&server, &project, &epic, "Second", "KL-2").await;
+    assert_policy_and_bulk_refusals(&server, &project).await;
+    assert_view_and_relation_refusals(&server, &project, &first).await;
+    assert_ticket_read_refusals(&server, &project, "KL-999", "NOT_FOUND").await;
+    assert_ticket_read_refusals(&server, &project, "", "INVALID_INPUT").await;
+    assert_ticket_read_refusals(&server, &project, "bad\nkey", "INVALID_INPUT").await;
+    sqlx::query("ALTER TABLE checklist.tickets DROP CONSTRAINT tickets_project_id_key_key")
+        .execute(&server.fixture.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE checklist.tickets SET key='DUP-1' WHERE project_id=$1 AND id IN ($2,$3)")
+        .bind(&project)
+        .bind(&first)
+        .bind(&second)
+        .execute(&server.fixture.pool)
+        .await
+        .unwrap();
+    assert_ticket_read_refusals(&server, &project, "DUP-1", "CONFLICT").await;
+    let conflict = server
+        .invoke(
+            "policy_get",
+            &json!({"project_id": project, "task_id": "DUP-1"}),
+        )
+        .await;
+    assert_eq!(conflict["error"]["code"], "CONFLICT", "{conflict}");
+    assert_eq!(conflict["error"]["details"], json!({"field": "task_id"}));
+}
+
+async fn create_ticket(
+    server: &Server,
+    project: &str,
+    epic: &str,
+    title: &str,
+    key: &str,
+) -> String {
+    let reply = server
+        .invoke(
+            "task_create",
+            &json!({"project_id": project, "epic_id": epic, "title": title, "key": key}),
+        )
+        .await;
+    reply["data"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn assert_policy_and_bulk_refusals(server: &Server, project: &str) {
+    for bad in ["", "bad\nkey"] {
+        let reply = server
+            .invoke(
+                "policy_get",
+                &json!({"project_id": project, "task_id": bad}),
+            )
+            .await;
+        assert_eq!(reply["error"]["code"], "INVALID_INPUT", "{bad:?}: {reply}");
+        assert_eq!(reply["error"]["details"], json!({"field": "task_id"}));
+    }
+    let bulk = server
+        .invoke(
+            "task_bulk_edit",
+            &json!({
+                "project_id": project,
+                "tasks": [{"task_id": "bad\nkey", "expected_revision": 1}],
+                "changes": {"kind": "status", "action": "queue"},
+            }),
+        )
+        .await;
+    assert_eq!(bulk["error"]["code"], "INVALID_INPUT", "{bulk}");
+    assert_eq!(bulk["error"]["details"], json!({"field": "task_id"}));
+}
+
+async fn assert_view_and_relation_refusals(server: &Server, project: &str, source: &str) {
+    let example: Value =
+        serde_json::from_str(include_str!("../../../../../examples/ticket-view.json")).unwrap();
+    for (field, bad) in [
+        ("epic_id", ""),
+        ("epic_id", "bad\0key"),
+        ("epic_id", "bad\nkey"),
+        ("triage_id", ""),
+        ("triage_id", "bad\0key"),
+        ("triage_id", "bad\nkey"),
+    ] {
+        let mut view = example.clone();
+        view[field] = json!(bad);
+        let reply = server
+            .invoke("task_list", &json!({"project_id": project, "view": view}))
+            .await;
+        assert_eq!(
+            reply["error"]["code"], "INVALID_INPUT",
+            "{field}={bad:?}: {reply}"
+        );
+        assert_eq!(reply["error"]["details"], json!({"field": field}));
+    }
+    let (other_project, other_epic) = setup(server).await;
+    let foreign = create_ticket(server, &other_project, &other_epic, "Foreign", "FG-1").await;
+    let rev: i64 =
+        sqlx::query_scalar("SELECT revision::bigint FROM checklist.projects WHERE id=$1")
+            .bind(project)
+            .fetch_one(&server.fixture.pool)
+            .await
+            .unwrap();
+    let imported = server
+        .invoke(
+            "relation_import",
+            &json!({
+                "project_id": project,
+                "expected_revision": rev,
+                "relations": [{
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "source_task_id": source,
+                    "target_task_id": foreign,
+                    "relation": "depends_on"
+                }]
+            }),
+        )
+        .await;
+    assert_eq!(imported["error"]["code"], "NOT_FOUND", "{imported}");
+    assert_eq!(
+        imported["error"]["details"],
+        json!({"field": "target_task_id"})
+    );
+}
+
+async fn assert_ticket_read_refusals(server: &Server, project: &str, raw: &str, expected: &str) {
+    use checklist_store_projects::{Read, ReadError};
+    let access = &server.fixture.owner.access_token;
+    for (read, field) in [
+        (Read::Ticket(project, raw), "task_id"),
+        (Read::TicketKey(project, raw), "key"),
+    ] {
+        let err = server
+            .fixture
+            .service
+            .read_project_resource(access, read, &json!({}))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("expected {expected} for {field}={raw:?}"));
+        match err {
+            ReadError::Rule(code, details) => {
+                assert_eq!(code, expected, "{field}={raw:?}");
+                assert_eq!(details, json!({"field": field}), "{field}={raw:?}");
+            }
+            other => panic!("expected Rule({expected}) for {field}={raw:?}, got {other:?}"),
+        }
+    }
+}

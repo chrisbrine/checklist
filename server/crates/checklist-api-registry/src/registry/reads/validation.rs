@@ -2,7 +2,7 @@ use axum::http::Uri;
 use checklist_api::base::{QueryJson, matches_query_field, named_query};
 use checklist_domain::identity::identifier_valid;
 use checklist_store_core::Error;
-use checklist_store_projects::ReadError;
+use checklist_store_projects::{Read, ReadError};
 use serde_json::{Value, json};
 
 pub(super) fn schema(method: &str) -> Option<Value> {
@@ -87,4 +87,16 @@ pub(super) fn query_arguments(
     }
     let item_filter = matches!(method, "media_item_page" | "media_item_counts");
     named_query(uri, &schema["properties"], item_filter, decoder)
+}
+
+pub(super) fn ticket_read<'a>(project: &'a str, args: &'a Value) -> Result<Read<'a>, Error> {
+    args["task_id"]
+        .as_str()
+        .map(|id| Read::Ticket(project, id))
+        .or_else(|| {
+            args["key"]
+                .as_str()
+                .map(|key| Read::TicketKey(project, key))
+        })
+        .ok_or(Error::InvalidInput)
 }

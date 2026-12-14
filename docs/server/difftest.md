@@ -6,6 +6,11 @@ Swift MCP shim, the Rust stdio shim and the new server's Streamable HTTP MCP end
 Use the HTTP/app transport for scoped projections and SSE. A deliberately distinct change
 in the plan gets an explicit comparator entry and its own target assertion. Do not
 silence changed domain behavior with a general exclusion.
+In a 3A scripted fixture, a step whose Rust refusal details deliberately differ
+keeps the Swift value in `details` and states the Rust target in `rust_details`. The
+Rust run asserts `rust_details`; the paired gate checks the Swift trace against
+`details` and expects `rust_details` from Rust. `reads-and-import/foreign-policy-task`
+uses it for the documented key-lookup `NOT_FOUND` field (CL-621).
 
 ## Fixture and runner
 

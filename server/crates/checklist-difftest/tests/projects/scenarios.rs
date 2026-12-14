@@ -369,7 +369,7 @@ mod seed;
 
 #[path = "scripted_comparison.rs"]
 mod scripted_comparison;
-pub(crate) use scripted_comparison::run;
+pub(crate) use scripted_comparison::{paired_expectation, run};
 
 #[path = "history_and_remap.rs"]
 mod history_and_remap;

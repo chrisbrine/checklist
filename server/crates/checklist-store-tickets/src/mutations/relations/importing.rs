@@ -110,6 +110,21 @@ async fn relation(
                     .bind(data["created_at"].as_str()).bind(&*data).execute(&mut *db).await?;
     Ok(())
 }
+fn target_field(supplied: &Value) -> Result<(&'static str, &str), Fault> {
+    use checklist_store_projects::keys::{check_ident, raw_str};
+    let (field, value) = if let Some(raw) = supplied.get("target_task_id") {
+        ("target_task_id", raw_str("target_task_id", raw)?)
+    } else if let Some(raw) = supplied["original_target_task_id"].as_str() {
+        ("original_target_task_id", raw)
+    } else if let Some(raw) = supplied["target_legacy_ref"].as_str() {
+        ("target_legacy_ref", raw)
+    } else {
+        return Err(Error::InvalidInput.into());
+    };
+    check_ident(field, value)?;
+    Ok((field, value))
+}
+
 async fn target<'a>(
     db: &mut PgConnection,
     p: &str,
@@ -117,14 +132,7 @@ async fn target<'a>(
     data: &mut Value,
     mut state: &'a str,
 ) -> Result<(&'a str, &'a str), Fault> {
-    let target = supplied.get("target_task_id").map(id).transpose()?;
-    let fallback = supplied["original_target_task_id"]
-        .as_str()
-        .or(supplied["target_legacy_ref"].as_str());
-    let target_ref = target.or(fallback).ok_or(Error::InvalidInput)?;
-    if !checklist_domain::identity::identifier_valid(target_ref) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
+    let (field, target_ref) = target_field(supplied)?;
     let exists: Option<bool> =
         sqlx::query_scalar("SELECT bool_or(project_id=$1) FROM checklist.tickets WHERE id=$2")
             .bind(p)
@@ -132,7 +140,7 @@ async fn target<'a>(
             .fetch_one(&mut *db)
             .await?;
     if exists == Some(false) {
-        return Err(Fault::code("NOT_FOUND"));
+        return Err(Fault::Rule("NOT_FOUND", json!({"field": field})));
     }
     if exists.is_none() {
         if state != "removed" {

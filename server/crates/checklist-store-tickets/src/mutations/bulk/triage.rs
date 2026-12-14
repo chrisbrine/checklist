@@ -1,6 +1,6 @@
 use super::*;
 use checklist_store_events::EventDraft;
-use checklist_store_projects::keys::{KeyKind, resolve_id};
+use checklist_store_projects::keys::{KeyKind, raw_str, resolve_id};
 use std::collections::BTreeMap;
 
 pub(super) fn validate(change: &Value) -> Result<(), Fault> {
@@ -89,7 +89,7 @@ pub(super) async fn apply(
             p,
             KeyKind::Triage,
             "triage_id",
-            id(&change["triage_id"])?,
+            raw_str("triage_id", &change["triage_id"])?,
         )
         .await?;
         let action = change["action"].as_str().ok_or(Error::InvalidInput)?;

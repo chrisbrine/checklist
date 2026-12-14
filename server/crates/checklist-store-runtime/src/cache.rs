@@ -10,8 +10,8 @@ impl Store {
         db: &mut sqlx::PgConnection,
         project: &str,
         reference: &str,
-    ) -> Result<Value, Error> {
-        service::cached_ticket(&self.primary, db, project, reference).await
+    ) -> Result<Value, checklist_store_projects::Fault> {
+        service::cached_ticket(&self.primary, db, project, "task_id", reference).await
     }
     pub fn cache_stats(&self) -> CacheStats {
         self.primary.cache().stats()

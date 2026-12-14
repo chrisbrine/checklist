@@ -122,7 +122,8 @@ async fn paired_3a() {
         let rust = scenarios::run(name, script).await;
         let swift = reference[name].as_object().expect("Swift reference case");
         for (id, expected) in swift {
-            assert_eq!(rust[id], *expected, "3A {name}, step {id}");
+            let expected = scenarios::paired_expectation(script, id, expected);
+            assert_eq!(rust[id], expected, "3A {name}, step {id}");
         }
         assert_eq!(rust.as_object().unwrap().len(), swift.len(), "3A {name}");
         println!(
@@ -130,6 +131,21 @@ async fn paired_3a() {
             start.elapsed()
         );
     }
+}
+
+#[test]
+fn paired_gate_expects_rust_key_lookup_details() {
+    let (_, script) = CASES[11];
+    let swift = serde_json::json!({"code":"NOT_FOUND","details":{}});
+    assert_eq!(
+        scenarios::paired_expectation(script, "foreign-policy-task", &swift),
+        serde_json::json!({"code":"NOT_FOUND","details":{"field":"task_id"}})
+    );
+    let same = serde_json::json!({"code":"IDENTITY_CONFLICT","details":{}});
+    assert_eq!(
+        scenarios::paired_expectation(script, "edge-id-conflict", &same),
+        same
+    );
 }
 
 #[tokio::test]
@@ -171,4 +187,9 @@ async fn ticket_contract_create() {
 #[tokio::test]
 async fn ticket_contract_saved_view() {
     scenarios::ticket_contract::saved_view().await;
+}
+
+#[tokio::test]
+async fn ticket_contract_key_lookup_refusals() {
+    scenarios::ticket_contract::key_lookup_refusals().await;
 }

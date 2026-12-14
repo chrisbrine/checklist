@@ -403,4 +403,5 @@ assembled_cases! {
     policy => assembled_policy_and_session_methods_dispatch_and_enforce_scope,
     schema_contract => assembled_published_schema_forms_reach_their_handlers,
     session_roles => session_roles_require_current_caller_claims,
+    key_lookups => assembled_key_lookups_preserve_field_details,
 }

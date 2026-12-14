@@ -280,3 +280,13 @@ fn review_prepare_and_task_context_name_missing_and_invalid_arguments() {
         }
     }
 }
+
+#[test]
+fn task_get_preserves_task_id_versus_key_argument() {
+    use checklist_store_core::Error;
+    use checklist_store_projects::Read;
+    assert!(matches!(ticket_read("p", &json!({"task_id": "t-1"})), Ok(Read::Ticket("p", "t-1"))));
+    assert!(matches!(ticket_read("p", &json!({"key": "CL-1"})), Ok(Read::TicketKey("p", "CL-1"))));
+    assert!(matches!(ticket_read("p", &json!({"task_id": "t-1", "key": "CL-1"})), Ok(Read::Ticket("p", "t-1"))));
+    assert!(matches!(ticket_read("p", &json!({})), Err(Error::InvalidInput)));
+}
