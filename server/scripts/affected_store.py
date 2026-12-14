@@ -45,6 +45,9 @@ STORE_GATE_SPECS = {
     "physical_host_enrollment": _HOST_ENROLLMENT,
     "catalog": ("asm_native", (), ()),
     "catalog_scoped": ("assembled", ("checklist-cli", "object_operations", "edge"), ()),
+    "mcp_error_recovery": ("registry", ("checklist-client",), (
+        "tickets", "authority", "communication", "activity", "project-service", "cursors",
+    )),
     "scenarios": ("assembled", ("checklist-cli", "object_operations", "edge"), (
         "tickets", "triage", "authority", "review", "review-mutations", "communication",
         "communication-service", "media-authoring", "media-decisions", "media-intake",
@@ -80,7 +83,8 @@ STORE_GATE_SPECS = {
     )),
     "projects": ("api", (), ("tickets", "project-service", "project-access", "activity-service")),
     "ticket_context_parity": ("registry", ("object_operations",), (
-        "tickets", "project-service", "review", "review-mutations", "communication", "activity",
+        "tickets", "project-service", "owner-service", "review", "review-mutations",
+        "communication", "activity",
     )),
     "triages": ("api", (), ("triage", "tickets", "project-service")),
     "authority": ("api", ("checklist-client",), (
@@ -136,7 +140,7 @@ STORE_GATE_SPECS = {
     "native_desktop": ("registry", ("checklist-cli", "native", "checklist-client"), (
         "native", "native-service", "agent-service",
     )),
-    "native_handoff": ("api", ("checklist-cli", "native", "checklist-client"), (
+    "native_handoff": ("registry", ("checklist-cli", "native", "checklist-client"), (
         "native", "native-service", "communication-service",
     )),
     "native_t3": ("asm_native", (), ("native", "agent-service")),

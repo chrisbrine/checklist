@@ -2,7 +2,7 @@
 
 Part of [coordination](coordinate.md).
 
-Route only to enrolled, eligible sessions in authorized roles. Planned provider preference and actual handling session are different. Display labels never grant a role, prove review independence or identify a routable endpoint; resolve stable session identity and current enrollment. Personal-assistant integration was cancelled on 22 October 2026 (CL-3 and CL-22); assistant grants stay disabled and its historical contracts remain in [assistant plugin](../../../docs/assistant-plugin.md). Do not enable an unqualified future provider, guess native endpoints or start model runtimes/recurring pickup unless the user explicitly enabled that mode. Check path/resource conflicts before launch or delegation.
+Route only to enrolled, eligible sessions in authorized roles. Planned provider preference and actual handling session are different. Display labels never grant a role, prove review independence or identify a routable endpoint; resolve stable session identity and current enrollment. Personal-assistant integration was cancelled on 22 October 2026 (CL-3 and CL-22); assistant grants stay disabled and its historical contracts remain in `docs/assistant-plugin.md` in the repository. Do not enable an unqualified future provider, guess native endpoints or start model runtimes/recurring pickup unless the user explicitly enabled that mode. Check path/resource conflicts before launch or delegation.
 
 ## Choosing the scoped tool
 

@@ -1,6 +1,6 @@
 # Setup and connection
 
-Full setup and deployment details live in [project setup](../../../docs/project-setup.md).
+Full setup and deployment details live in `docs/project-setup.md` in the repository.
 
 ## Live MCP writes and four distinct steps
 
@@ -18,6 +18,6 @@ Full setup and deployment details live in [project setup](../../../docs/project-
 
 ## Work model, Epics, resumed sessions, and handoff honesty
 
-- Every project uses one work model, with no per-project edit: the orchestrator holds the Triage and gets all of its messages; each thread claims its own ticket and gets that ticket's messages. See the [Triage orchestrator contract](../../../docs/triage-orchestrators.md). An orchestrator adds a ticket that it creates during a pass, with `task_create` `triage_id` or `group_membership`, or says why not. Never pre-create Epics or Triages; delete an empty Epic with `epic_delete` rather than archiving it.
+- Every project uses one work model, with no per-project edit: the orchestrator holds the Triage and gets all of its messages; each thread claims its own ticket and gets that ticket's messages. See the Triage orchestrator contract (`docs/triage-orchestrators.md` in the repository). An orchestrator adds a ticket that it creates during a pass, with `task_create` `triage_id` or `group_membership`, or says why not. Never pre-create Epics or Triages; delete an empty Epic with `epic_delete` rather than archiving it.
 - **Resumed sessions**: read `service_info` `native_recovery`, then `task_context`, and reclaim eligible tickets. Rebind a recovering Triage via `triage_orchestrate` `action=resume` with a `reason` (omit `command_id`), then page `checkpoint`. Respect `NATIVE_CLOSURE_PENDING`, `NATIVE_SESSION_MISMATCH`, and `CONNECTION_REVOKED`.
 - **Handoffs and composers**: never treat an unsent composer draft, copied prompt, or opened app as a running session, attached conversation, or claim; report ambiguous projects, changed revisions, and unavailable native routes honestly. Personal-assistant integration (CL-3/CL-22) is cancelled.
