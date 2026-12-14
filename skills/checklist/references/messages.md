@@ -4,7 +4,7 @@ Use `message_send` for attributed notes/replies and `session_list` for enrolled 
 
 ### Scoped lookup and direct notes
 
-Find active enrolled sessions with `session_list` (add `task_id` for one ticket; pass `next_cursor` to page):
+Find active enrolled sessions with `session_list` (add `task_id` for one ticket; pass `next_cursor` as `cursor` to page):
 
 ```json
 {"project_id": "<project-id>", "task_id": "CL-12"}

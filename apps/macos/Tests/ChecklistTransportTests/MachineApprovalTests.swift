@@ -30,6 +30,17 @@ final class MachineApprovalTests: XCTestCase {
         XCTAssertEqual(body["machine"]["workspaces"].array.first?["capabilities"].array.compactMap(\.string), capabilities)
     }
 
+    func testDisabledAssistantContactCapabilitiesAreRefused() throws {
+        XCTAssertTrue(AgentCapabilities.accepts(["message_send", "session_list"]))
+        for capability in ["agent_message_send", "agent_resolve"] {
+            XCTAssertFalse(AgentCapabilities.catalog.contains(capability))
+            XCTAssertFalse(AgentCapabilities.accepts([capability]))
+            XCTAssertFalse(AgentCapabilities.accepts(["message_send", capability]))
+            try assertRefused(capabilities: [capability])
+            XCTAssertThrowsError(try MachineAdministration.grants(issuer: "fixture", capabilities: [capability]))
+        }
+    }
+
     func testMacApprovalAcceptsCombinedDesktopGrant() throws {
         let choices = [["claude_desktop", "codex_desktop", "claude_mac", "codex_mac", "gemini_mac"],
                        ["claude_desktop"], ["codex_desktop"], ["claude_desktop", "codex_desktop", "codex_cli"]]

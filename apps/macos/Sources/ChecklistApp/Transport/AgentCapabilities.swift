@@ -10,7 +10,7 @@ package enum AgentCapabilities {
     // Explicit approval uses the server's agent catalog and typed agent actions.
     // Full resolves on the server against current actions.
     static let catalog: Set<String> = [
-        "agent_message_send", "archive_storage_settings", "attachment_add",
+        "archive_storage_settings", "attachment_add",
         "attachment_cleanup_preview", "attachment_list", "attachment_missing_list",
         "attachment_missing_settle", "attachment_read", "attachment_read_release",
         "attachment_update", "backup_create", "backup_incomplete_preview",

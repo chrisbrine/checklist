@@ -832,13 +832,13 @@ IDs or staged manifests. Route status/taxonomy writes use the original compound 
 
 ### Sessions, communication and service
 
-Both model catalogs exclude `codex_hook_confirm` and `codex_hook_pickup`. The
-`agent_resolve` and `agent_message_send` names remain subject to existing setup and role
-gates with the personal-assistant integration disabled. They confer no worker-name
-lookup or contact. Workers use `message_send` with
-`{"kind":"session","session_id":"<verified scoped session>"}` or omit the recipient for
-current handlers. Any future authorized target-issuing route must be a typed POST with
-scope, current generation and the exact 300 s lifetime.
+Published MCP catalogs exclude `codex_hook_confirm`, `codex_hook_pickup`, `agent_resolve` and
+`agent_message_send` across worker, reviewer and orchestrator roles; direct MCP `tools/call`
+fails closed with `TOOL_UNAVAILABLE` (zero writes). Neither is a known agent capability, and
+personal-assistant grants stay disabled (cancelled 22 Oct 2026, CL-3/CL-22); historical wire/HTTP
+contracts remain disabled only and confer no worker-name lookup or contact. Workers use
+`session_list`, `message_mentions_prepare` and `message_send` (`{"kind":"session","session_id":"<verified scoped session>"}`
+or omitted for current handlers); any future authorized target-issuing route must be a typed POST with scope, current generation and the exact 300 s lifetime.
 
 The owner-device roster at `GET /v1/agents/roster` accepts `project_id`,
 `include_quiet`, `cursor` and `limit`. The limit counts projects, defaults to 25
@@ -968,8 +968,8 @@ Acknowledgment retains its separate recipient receipt.
 | `tool_catalog` | MCP `tools/list`. No agent command route. | Shim IPC |
 | `profile_create`, `profile_edit`, `profile_archive` | Drop profile administration. The cancelled named profile system has no active route; keep historical attribution. | Retained handler |
 | `group_edit` | Handler alias. Use `epic_edit` or `triage_edit`; a group cannot change its kind. | Retained handler |
-| `agent_message_send` | POST /v1/commands/agent_message_send. Keep the disabled personal-assistant path and its scoped refusal. Workers use exact session references with message_send. | Catalog |
-| `agent_resolve` | GET /v1/queries/agent_resolve. Preserve gated historical not_found/unavailable or scope refusal. Create no routing target. | Catalog |
+| `agent_message_send` | Omitted from MCP discovery (`TOOL_UNAVAILABLE` on direct call) and removed from known agent capabilities; historical `POST /v1/commands/agent_message_send` stays disabled (not routed on public listener; fail-closed refusal, zero writes). Workers use `message_send` with exact session references or `mention_target`. | Catalog |
+| `agent_resolve` | Omitted from MCP discovery (`TOOL_UNAVAILABLE` on direct call) and not a known agent capability; historical `GET /v1/queries/agent_resolve` preserves scoped `not_found`/refusal only and creates no routing target. Workers use `session_list`. | Catalog |
 | `assistant_ack` | Drop. Cancelled assistant integration. |  |
 | `assistant_connect` | Drop. Cancelled assistant integration. |  |
 | `assistant_inbox` | Drop. Cancelled assistant integration. | Catalog |

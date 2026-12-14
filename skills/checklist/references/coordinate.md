@@ -11,7 +11,7 @@ Choose conversation roles and tools with [run implementation and review orchestr
 - [Implementation and qualification](coordinate-qualification.md).
 - Combined build rounds: [round boundaries](coordinate-rounds.md), [qualification runs, build scopes and round names](coordinate-rounds-builds.md), the [fast round rules](coordinate-fast-rounds.md) ([2 to 7](coordinate-fast-rounds-plan.md) and [8 to 11](coordinate-fast-rounds-tests.md)) and the round sequence ([steps 1 and 2](coordinate-sequence.md), [step 3](coordinate-sequence-checks.md) and [steps 4 to 9](coordinate-sequence-review.md)).
 - Round discipline: [submit only proven items](#submit-only-proven-items) below, then [scripts, estimates, lanes and turns](coordinate-round-discipline.md).
-- Coordination and communication: [Triages and batch release](coordinate-triages.md), [Epics](coordinate-epics.md), [routing and named contact](coordinate-contact.md), [waiting tickets and notices](coordinate-waiters.md), [messages that start a turn and the wake watcher](coordinate-wakes.md), [work health](coordinate-health.md), [rule changes and comment mentions](coordinate-policy.md) and [shared-file batches](coordinate-batches.md).
+- Coordination and communication: [Triages and batch release](coordinate-triages.md), [Epics](coordinate-epics.md), [routing and coworker contact](coordinate-contact.md), [waiting tickets and notices](coordinate-waiters.md), [messages that start a turn and the wake watcher](coordinate-wakes.md), [work health](coordinate-health.md), [rule changes and comment mentions](coordinate-policy.md) and [shared-file batches](coordinate-batches.md).
 
 ## Round discipline
 

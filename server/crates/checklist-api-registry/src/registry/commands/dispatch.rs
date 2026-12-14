@@ -73,19 +73,14 @@ impl Registry {
             .project
             .as_deref()
             .ok_or(Error::InvalidInput)?;
+        // Personal-assistant integration is disabled (CL-3/CL-22): no action is permitted,
+        // so scope validation still runs and every call fails closed without writing.
         self.0
             .config
             .identity
-            .agent_project_action(command.access, project, &agent_actions(command.method))
+            .agent_project_action(command.access, project, &[])
             .await?;
-        let args = &command.input.args;
-        if args["recipient_target"].as_str().is_none_or(str::is_empty)
-            || args["body"].as_str().is_none_or(str::is_empty)
-        {
-            return Err(Error::InvalidInput.into());
-        }
-        // Personal-assistant targets are unavailable while the integration is disabled.
-        Err(Error::NotFound.into())
+        Err(Error::Unauthorized.into())
     }
 
     async fn dispatch_identity(&self, command: Command<'_>) -> Result<Option<Receipt>, ReadError> {

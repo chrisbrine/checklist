@@ -6,7 +6,7 @@ Route only to enrolled, eligible sessions in authorized roles. Planned provider 
 
 ## Choosing the scoped tool
 
-- **Find enrolled coworkers**: call `session_list` with `project_id` (add `task_id` to narrow to sessions linked to or claiming one ticket; pass `next_cursor` to page). Active sessions only are returned unless `include_ended: true`.
+- **Find enrolled coworkers**: call `session_list` with `project_id` (add `task_id` to narrow to sessions linked to or claiming one ticket; pass `next_cursor` as `cursor` to page). Active sessions only are returned unless `include_ended: true`.
 - **Notify a ticket's current handlers or Triage orchestrator**: call `message_send` with `project_id`, `task_id` (or `triage_id`) and `body`, and omit `recipient`. Optionally set `audience: "holder"` or `"orchestrator"` on ordinary ticket notes.
 - **Contact one specific coworker session**: resolve the session via `session_list`, then call `message_send` with `recipient: {"kind":"session","session_id":"<verified-session-id>"}`. Prefer including `task_id` so the exchange builds ticket history; omit `task_id` for a project-scoped coworker message instead of creating a fake ticket.
 - **Tag coworkers or tickets inside a ticket note**: call `message_mentions_prepare` first, then pass the returned `mention_target` and unchanged `body` to `message_send` (see [messages](messages.md)).
