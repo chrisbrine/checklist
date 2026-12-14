@@ -16,12 +16,14 @@ import unittest
 from unittest.mock import patch
 
 import affected
+from affected_store import STORE_CORE, STORE_RUNTIME, FULL_CATALOG_GATES, gate_dependents, is_store_area
 
 
 REFERENCE = "efa9a1e9a6ceef390f5db3f1a14638fdcaee7772"
 MODES = ("build", "test", "check")
 STORE = "checklist-store"
-BUILD_AREAS = ("checklist-store-triage", "checklist-store-media-authoring")
+DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations",
+             "checklist-object-recovery", "checklist-move-json"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
 EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention"}
 
@@ -146,15 +148,15 @@ def missing_selections(required, actual, reference):
     return required - actual
 
 
-def map_successors(selections, current_packages):
+def map_successors(selections, current_packages, core_dependents):
+    store_successors = {name for name in core_dependents if name.startswith(f"{STORE}-")}
     for item in selections:
         if len(item) < 4 or item[1] != "package" or item[2] in current_packages:
             yield item
         elif item[2] == STORE:
-            successors = {name for name in current_packages if name.startswith(f"{STORE}-")}
-            if not successors:
+            if not store_successors:
                 raise AssertionError(f"No successor crates for {item[2]}")
-            yield from ((item[0], item[1], name, *item[3:]) for name in successors)
+            yield from ((item[0], item[1], name, *item[3:]) for name in store_successors)
         else:
             raise AssertionError(f"No successor crates for {item[2]}")
 
@@ -175,10 +177,15 @@ def dependent_packages(packages, owner):
     return seen - {affected.DIFFTEST}
 
 
-def explicit_package_scopes(packages, files):
-    expected = {area: dependent_packages(packages, area) for area in BUILD_AREAS}
-    return {path: expected[area] for path in files for area in BUILD_AREAS
-            if path.startswith(f"crates/{area}/src/")}
+def explicit_package_scopes(packages, files, excluded):
+    crates = {p["name"] for p in packages if p["name"].startswith(f"{STORE}-") or p["name"] in DECOUPLED}
+    expected = {crate: dependent_packages(packages, crate) for crate in crates}
+    return {
+        path: (crate, expected[crate])
+        for path in files - excluded
+        if affected.source_input(path) and path.startswith("crates/")
+        and (crate := path.split("/", 2)[1]) in expected
+    }
 
 
 def package_operations(mode):
@@ -190,13 +197,38 @@ def package_case(entry, mode):
     return operation in package_operations(mode) and kind == "package" and fields[1] == "default"
 
 
+def gate_case(entry):
+    return entry[0] == "service" or (
+        len(entry) >= 5 and entry[1:4] == ("package", affected.DIFFTEST, "test")
+    )
+
+
 def expected_packages(packages, mode):
     return {(op, "package", name, "default", *(("--all-targets",) if op == "clippy" else ()))
             for op in package_operations(mode) for name in packages}
 
 
-def source_package_requirements(prior, explicit, mode):
-    return explicit | {entry for entry in prior if not package_case(entry, mode)}
+def expected_gates(routes, crate, path, mode):
+    gates = routes.gates_for_path(path)
+    if mode != "build":
+        scoped = gate_dependents(crate, routes.dependencies)
+        gates |= {n for n in routes.targets if n in affected.GATE_PACKAGES and affected.GATE_PACKAGES[n] & scoped}
+        if is_store_area(crate) and STORE_RUNTIME in routes.package_dependents(crate):
+            gates |= FULL_CATALOG_GATES & routes.targets.keys()
+    required = set(selected_tests(gates, mode)) | {
+        ("service", g, affected.missing_service_input(g) or "") for g in gates & affected.SERVICE_GATES.keys()
+    }
+    if mode != "build" and gates & {"move_export", "move_import", "move_verify"}:
+        required.add(("build", "package", "checklist-cli", "bin", "checklist"))
+    return required
+
+
+def source_package_requirements(prior, explicit, mode, *, replace_gates=False):
+    cli_bin = ("build", "package", "checklist-cli", "bin", "checklist")
+    return explicit | {
+        e for e in prior
+        if not package_case(e, mode) and not (replace_gates and (gate_case(e) or e == cli_bin))
+    }
 
 
 def edge_fixture_requirements(mode):
@@ -254,7 +286,9 @@ class ReferencePlannerTests(unittest.TestCase):
         cls.inputs = sorted(cls.tracked | cls.current)
         cls.old_planner = load_reference(cls.reference)
         cls.new_packages = affected.workspace_packages(cls.root)
-        cls.package_scopes = explicit_package_scopes(cls.new_packages, cls.current)
+        cls.core_dependents = dependent_packages(cls.new_packages, STORE_CORE)
+        excluded_scopes = cls.edge_fixtures | set(affected.EDGE_QUALIFICATION_SQL)
+        cls.package_scopes = explicit_package_scopes(cls.new_packages, cls.current, excluded_scopes)
         cls.routes = affected.WorkspaceRoutes(cls.root, cls.new_packages)
         cls.old_targets = test_targets(cls.old_planner.workspace_packages(cls.reference))
         cls.current_targets = test_targets(cls.new_packages)
@@ -322,7 +356,7 @@ class ReferencePlannerTests(unittest.TestCase):
         @cache
         def before(path, mode):
             previous = selections(self.old_planner, self.reference, self.reference_inputs({path}), mode)
-            return set(map_successors(previous, current_packages))
+            return set(map_successors(previous, current_packages, self.core_dependents))
 
         for path in self.inputs:
             for mode in MODES:
@@ -333,8 +367,10 @@ class ReferencePlannerTests(unittest.TestCase):
                         yield f"{mode} {path} with {sorted(env)}: {sorted(missing)}"
                     continue
                 required = before(path, mode).union(*(before(old, mode) for old in origins[path]))
-                if packages := self.package_scopes.get(path):
-                    required = source_package_requirements(required, expected_packages(packages, mode), mode)
+                if scope := self.package_scopes.get(path):
+                    crate, packages = scope
+                    explicit = expected_packages(packages, mode) | expected_gates(self.routes, crate, path, mode)
+                    required = source_package_requirements(required, explicit, mode, replace_gates=True)
                 if path in self.new_test_inputs:
                     owners = self.new_test_inputs[path]
                     if not owners:
@@ -345,19 +381,11 @@ class ReferencePlannerTests(unittest.TestCase):
                     yield f"{mode} {path} with {sorted(env)}: {sorted(missing)}"
 
     def test_current_leaf_packages_use_the_exact_cargo_closure(self):
-        for path, packages in self.package_scopes.items():
+        for path, (_, packages) in self.package_scopes.items():
             for mode in MODES:
                 actual = self.select_current({path}, mode)
                 self.assertEqual({item for item in actual if package_case(item, mode)},
                                  expected_packages(packages, mode), path)
-
-    def test_unknown_leaf_and_mixed_inputs_keep_legacy_build_coverage(self):
-        existing = "crates/checklist-store-triage/src/lib.rs"
-        unknown = "crates/checklist-store-triage/src/unknown-source.rs"
-        focused = self.select_current({existing}, "build")
-        broad = self.select_current({unknown}, "build")
-        self.assertGreater(len(broad), len(focused))
-        self.assertEqual(self.select_current({existing, unknown}, "build"), focused | broad)
 
     def test_partial_prerequisites_preserve_the_reference_catalog_cases(self):
         diff = "crates/checklist-difftest/tests"
@@ -431,14 +459,17 @@ class ReferencePlannerTests(unittest.TestCase):
             for mode in MODES:
                 actual = self.select_current(paths, mode)
                 reference = selections(self.old_planner, self.reference, self.reference_inputs(paths), mode)
-                required = set(map_successors(reference, current_packages))
-                if paths & self.package_scopes.keys():
-                    packages = set().union(*(self.package_scopes.get(path, set()) for path in paths))
+                required = set(map_successors(reference, current_packages, self.core_dependents))
+                tight = paths & self.package_scopes.keys()
+                if tight:
+                    packages = set().union(*(self.package_scopes[path][1] for path in tight))
                     explicit = expected_packages(packages, mode)
+                    for path in tight:
+                        explicit.update(expected_gates(self.routes, self.package_scopes[path][0], path, mode))
                     legacy = paths - self.package_scopes.keys()
                     legacy_selection = selections(self.old_planner, self.reference, self.reference_inputs(legacy), mode)
-                    explicit.update(map_successors(legacy_selection, current_packages))
-                    required = source_package_requirements(required, explicit, mode)
+                    explicit.update(map_successors(legacy_selection, current_packages, self.core_dependents))
+                    required = source_package_requirements(required, explicit, mode, replace_gates=True)
                 singles = set().union(*(singleton(path, mode) for path in paths))
                 missing = missing_selections(required, actual, self.old_planner) | (singles - actual)
                 self.assertFalse(missing, f"{mode} {sorted(paths)} with {sorted(env)}: {missing}")

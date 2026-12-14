@@ -1,18 +1,183 @@
-"""Cargo package routing and compatibility routes for the retired store facade."""
+"""Cargo reverse-dependency and store-area gate routing for affected.py."""
 
 STORE_FACADE = "checklist-store"
-DIRECT_STORE_AREAS = {"checklist-store-triage", "checklist-store-media-authoring"}
-ROUTING_DEPENDENCIES = {
-    "checklist-api": {STORE_FACADE},
-    "checklist-api-registry": {STORE_FACADE},
-    "checklist-server": {STORE_FACADE},
-    STORE_FACADE: {"checklist-objects", "checklist-store-runtime"},
+STORE_PREFIX = f"{STORE_FACADE}-"
+STORE_CORE = "checklist-store-core"
+STORE_RUNTIME = "checklist-store-runtime"
+STORE_FOUNDATION = frozenset({
+    STORE_CORE,
+    "checklist-store-admission",
+    "checklist-store-events",
+    "checklist-store-identity",
+    STORE_RUNTIME,
+})
+# Cross-area dispatch and runtime facades. Package builds/tests propagate
+# through all Cargo reverse-dependents, while area store crates match difftest
+# gates through non-umbrella dependencies instead of fanning out to every gate.
+STORE_GATE_UMBRELLAS = frozenset({
+    "checklist-store-identity-service",
+    "checklist-store-identity-access",
+    STORE_RUNTIME,
+    "checklist-api-identity",
+    "checklist-api-objects",
+    "checklist-api",
+    "checklist-api-registry",
+    "checklist-server",
+    "checklist-difftest",
+})
+FULL_CATALOG_GATES = frozenset({"catalog", "catalog_scoped"})
+
+# (base_group, extra_non_store_keys_or_crates, store_area_suffixes)
+_HOST_ENROLLMENT = ("registry", (), ("native",))
+STORE_GATE_SPECS = {
+    "deployed_edge": (None, ("edge", "checklist-api", "checklist-server"), ()),
+    "mac_supervisor": (None, (), ()),
+    "assembly": ("identity", ("difftest", "checklist-client", "object_operations", "edge"), ()),
+    "store_admission": (None, (STORE_CORE, STORE_RUNTIME), (
+        "admission", "events", "activity-service", "backup-records", "records-service",
+    )),
+    "identity": ("registry", ("object_operations",), ("project-transfer",)),
+    "harness": ("api", ("difftest",), ("owner", "owner-service")),
+    "owner_slice": ("api", (), ("owner", "owner-service")),
+    "automatic_machine_host": _HOST_ENROLLMENT,
+    "existing_machine_host": _HOST_ENROLLMENT,
+    "existing_machine_grants": _HOST_ENROLLMENT,
+    "physical_host_enrollment": _HOST_ENROLLMENT,
+    "catalog": ("asm_native", (), ()),
+    "catalog_scoped": ("assembled", ("checklist-cli", "object_operations", "edge"), ()),
+    "scenarios": ("assembled", ("checklist-cli", "object_operations", "edge"), (
+        "tickets", "triage", "authority", "review", "review-mutations", "communication",
+        "communication-service", "media-authoring", "media-decisions", "media-intake",
+        "media-service", "backup-records", "records", "records-service", "retention",
+        "production-service", "native-service",
+    )),
+    "workflow_effort": ("registry", ("checklist-client", "object_operations", "edge"), (
+        "tickets", "triage", "authority", "review", "review-mutations", "communication",
+        "communication-service", "activity", "activity-service", "project-service", "media-service",
+    )),
+    "parity_projects": ("asm_native", (), (
+        "tickets", "project-service", "project-access", "owner", "owner-service",
+    )),
+    "parity_workflow": ("asm_native", (), (
+        "tickets", "triage", "authority", "review", "review-mutations",
+        "communication", "communication-service",
+    )),
+    "parity_communication": ("asm_native", (), (
+        "communication", "communication-service", "activity", "activity-service",
+    )),
+    "parity_media": ("asm_native", (), (
+        "media-authoring", "media-decisions", "media-intake", "media-inspection", "media-service",
+    )),
+    "parity_storage": ("asm_native", ("object_recovery",), (
+        "backup-records", "records", "records-service", "retention", "retention-effects",
+        "project-transfer", "operations", "production-service", "media-authoring", "media-decisions",
+    )),
+    "parity_storage_access": ("asm_native", (), (
+        "backup-records", "records-service", "retention", "production-service",
+    )),
+    "parity_streams": ("asm_native", (), (
+        "activity", "activity-service", "communication", "communication-service",
+    )),
+    "projects": ("api", (), ("tickets", "project-service", "project-access", "activity-service")),
+    "ticket_context_parity": ("registry", ("object_operations",), (
+        "tickets", "project-service", "review", "review-mutations", "communication", "activity",
+    )),
+    "triages": ("api", (), ("triage", "tickets", "project-service")),
+    "authority": ("api", ("checklist-client",), (
+        "authority", "tickets", "triage", "review", "review-mutations", "communication",
+    )),
+    "review": ("api", (), (
+        "review", "review-mutations", "authority", "triage", "tickets", "project-service",
+    )),
+    "review_prepare_parity": ("registry", (), ("review", "review-mutations", "authority", "tickets")),
+    "owner_attempt_policy_parity": ("registry", (), (
+        "authority", "review", "review-mutations", "owner", "owner-service",
+    )),
+    "communication": ("api", ("checklist-client",), ("communication", "communication-service")),
+    "activity": ("api", (), ("activity", "activity-service", "communication")),
+    "media_authoring": ("api", (), ("media-authoring", "media-service")),
+    "media_intake": ("api", ("object_operations", "edge"), (
+        "media-authoring", "media-intake", "media-inspection", "media-service",
+    )),
+    "media_decisions": ("api", (), ("media-authoring", "media-decisions", "media-intake", "media-service")),
+    "media_decisions_terminal": ("api", (), ("media-authoring", "media-decisions", "media-service")),
+    "media_example_read_parity": ("registry", ("object_operations",), (
+        "media-authoring", "media-intake", "media-service",
+    )),
+    "media_projection_parity": ("registry", (), ("media-authoring", "media-decisions", "media-service")),
+    "media_schema_contract": ("registry", ("checklist-client",), (
+        "media-authoring", "media-decisions", "media-intake", "media-service",
+    )),
+    "backup_records": ("api", ("checklist-server",), (
+        "backup-records", "records", "records-service", "production-service",
+    )),
+    "backup_attention_parity": ("registry", (), ("backup-records", "records-service", "production-service")),
+    "storage_catalog_settlement": ("registry", ("object_operations",), (
+        "backup-records", "records-service", "retention",
+    )),
+    "storage_incomplete_retirement": ("registry", (), ("backup-records", "records-service", "production-service")),
+    "storage_projection_parity": ("registry", (), (
+        "backup-records", "records-service", "retention", "owner-service",
+    )),
+    "retention_records": ("api", (), ("retention", "retention-effects", "records-service", "production-service")),
+    "project_transfer": ("api", (), ("project-transfer", "project-access", "records")),
+    "object_lifecycle": ("api", ("object_operations", "edge"), ()),
+    "object_retention": ("registry", ("object_operations", "object_recovery"), (
+        "backup-records", "records-service", "retention", "retention-effects", "production-service",
+    )),
+    "attachment_read_replay": ("api", ("object_operations",), ("records-service", "retention-effects")),
+    "upload_reissue_parity": ("registry", ("object_operations",), ("media-intake", "media-service")),
+    "move_import": ("identity", ("checklist-cli", "cli_move"), (
+        "records", "activity", "activity-service", "media-decisions",
+    )),
+    "move_verify": ("identity", ("checklist-cli", "cli_move"), ("records",)),
+    "native_capture": ("asm_native", (), ("native", "native-service", "authority")),
+    "native_cli": ("asm_native", (), ("native", "native-service", "agent-service")),
+    "native_desktop": ("registry", ("checklist-cli", "native", "checklist-client"), (
+        "native", "native-service", "agent-service",
+    )),
+    "native_handoff": ("api", ("checklist-cli", "native", "checklist-client"), (
+        "native", "native-service", "communication-service",
+    )),
+    "native_t3": ("asm_native", (), ("native", "agent-service")),
+    "native_container": ("registry", ("checklist-client", "object_operations"), (
+        "native", "native-service", "agent-service", "activity-service",
+        "communication-service", "owner-service",
+    )),
+    "native_proof_level": ("registry", (), ("native", "native-service", "activity-service")),
+    "conversation_proof": ("registry", ("checklist-client",), (
+        "native", "native-service", "activity-service", "communication-service",
+    )),
+    "proof_fix8_machine_fence": ("registry", (), ("native", "native-service")),
+    "proof_fix8_sender_notice": ("registry", (), ("native", "native-service", "communication-service")),
+    "provider_operability": ("registry", (), (
+        "native", "native-service", "activity", "operations", "production-service",
+    )),
+    "owner_agents": ("api", (), ("agent-service", "native-service", "activity", "communication")),
+    "owner_agent_roster": ("registry", (), ("agent-service", "native", "native-service")),
+    "owner_inbox": ("api", (), ("owner", "owner-service", "media-authoring")),
+    "owner_workspace_binding": ("registry", ("difftest",), ("owner", "owner-service", "native")),
+    "workspace_projection_parity": ("registry", (), (
+        "owner-service", "project-service", "project-access", "activity-service",
+    )),
+}
+WEB_GATE_STORE_AREAS = {
+    "browser_reader": ((), ("activity-service", "project-access")),
+    "browser_reader_m2": ((), ("activity-service", "project-access", "project-service", "tickets")),
+    "browser_reader_m3": (("object_operations",), ("activity-service", "media-service")),
+    "browser_owner_writes": ((), (
+        "activity-service", "owner-service", "tickets", "communication",
+        "media-decisions", "backup-records",
+    )),
 }
 
 
-def direct_store_source(root, path, package):
-    return (package in DIRECT_STORE_AREAS
-            and path.startswith(f"crates/{package}/src/") and (root / path).is_file())
+def is_store_area(package):
+    return (
+        bool(package)
+        and package.startswith(STORE_PREFIX)
+        and package not in STORE_GATE_UMBRELLAS
+    )
 
 
 def reverse_dependents(changed, dependencies):
@@ -24,16 +189,43 @@ def reverse_dependents(changed, dependencies):
         affected.update(new)
 
 
-def routing_dependents(changed, dependencies, direct=False):
-    if direct:
-        return reverse_dependents(changed, dependencies)
-    store_areas = {name for name in dependencies if name.startswith(f"{STORE_FACADE}-")}
-    origins = changed | ({STORE_FACADE} if changed & store_areas else set())
-    routing = {
-        name: dependencies.get(name, set()) | ROUTING_DEPENDENCIES.get(name, set())
-        for name in dependencies.keys() | ROUTING_DEPENDENCIES.keys()
+def gate_dependents(changed, dependencies):
+    if not changed:
+        return set()
+    if is_store_area(changed):
+        scoped = {
+            name: deps
+            for name, deps in dependencies.items()
+            if name not in STORE_GATE_UMBRELLAS
+        }
+        return reverse_dependents({changed}, scoped)
+    return reverse_dependents({changed}, dependencies)
+
+
+def _expand_tokens(tokens, packages):
+    expanded = set()
+    for token in tokens:
+        value = packages.get(token, token)
+        if isinstance(value, str):
+            expanded.add(value)
+        else:
+            expanded.update(value)
+    return expanded
+
+
+def register_store_gates(gate_packages, packages):
+    """Register store-area ownership for differential test targets."""
+    groups = {
+        **packages,
+        "asm_native": packages["assembled"] | {
+            "checklist-cli", *packages["native"], packages["object_operations"], packages["edge"],
+        },
     }
-    affected = reverse_dependents(origins, routing)
-    if STORE_FACADE in affected and STORE_FACADE not in dependencies:
-        affected.update(store_areas)
-    return affected
+    for gate, (base, extras, areas) in STORE_GATE_SPECS.items():
+        owners = set(groups[base]) if base else set()
+        owners.update(_expand_tokens(extras, groups))
+        owners.update(f"{STORE_PREFIX}{area}" for area in areas)
+        gate_packages[gate] = owners
+    for gate, (extras, areas) in WEB_GATE_STORE_AREAS.items():
+        gate_packages[gate].update(_expand_tokens(extras, groups))
+        gate_packages[gate].update(f"{STORE_PREFIX}{area}" for area in areas)

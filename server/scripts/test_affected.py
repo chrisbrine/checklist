@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from affected import (
-    GATE_PATHS, PARITY_GATES, SERVICE_GATES, STORE_BASELINE_PREFIX, STORE_LEDGER, WorkspaceRoutes,
-    git_changed_paths, main, plan,
+    GATE_PACKAGES, GATE_PATHS, PARITY_GATES, SERVICE_GATES, STORE_BASELINE_PREFIX, STORE_LEDGER,
+    WorkspaceRoutes, git_changed_paths, main, plan,
 )
 
 
@@ -294,18 +294,12 @@ class AffectedTests(unittest.TestCase):
                 allowed = {"s3_backend", "object_lifecycle"} if path in shared_migrations else {"s3_backend"}
                 self.assertEqual(gates, allowed)
 
-    def test_transfer_area_keeps_its_reference_store_consumers(self):
+    def test_transfer_area_uses_exact_cargo_consumers(self):
         packages, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(
             "crates/checklist-transfer-edge/src/lib.rs", build_only=False,
         )
-        self.assertEqual(packages, {
-            "checklist-transfer-edge", "checklist-objects", "checklist-store", "checklist-server",
-        })
-        self.assertEqual(gates, {
-            "catalog", "extra", "harness", "identity", "media_decisions_terminal",
-            "object_lifecycle", "owner_slice", "retention_records", "s3_backend",
-            "server_base", "store_admission", *PARITY_GATES,
-        })
+        self.assertEqual(packages, {"checklist-transfer-edge", "checklist-objects"})
+        self.assertEqual(gates, {"catalog", "object_lifecycle", "s3_backend", *PARITY_GATES})
 
     def test_retired_facade_ledger_path_does_not_route_as_a_live_sql_consumer(self):
         _, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(
@@ -313,10 +307,16 @@ class AffectedTests(unittest.TestCase):
         )
         self.assertEqual(gates, set())
 
-    def test_facade_change_keeps_reserved_assembly_and_server_routes(self):
-        _, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(
+    def test_retired_facade_path_routes_through_store_core_when_facade_absent(self):
+        without_facade = [
+            p for p in PACKAGES if p["name"] not in {"checklist-store", "checklist-server"}
+        ] + [package("checklist-server", ["checklist-store-runtime"])]
+        packages, _, gates = WorkspaceRoutes(ROOT, without_facade).for_path(
             "crates/checklist-store/src/lib.rs", build_only=False,
         )
+        self.assertEqual(packages, {
+            "checklist-store-core", "checklist-store-runtime", "checklist-server",
+        })
         self.assertEqual(gates, {
             "catalog", "extra", "harness", "identity", "media_decisions_terminal", "object_lifecycle",
             "owner_slice", "retention_records", "server_base", "store_admission", *PARITY_GATES,
@@ -346,7 +346,10 @@ class AffectedTests(unittest.TestCase):
         directory = "crates/checklist-transfer-edge/src/transfer_edge/qualification"
         expected = {"native_capture", "object_retention", "s3_backend"}
         path = f"{directory}/cases/exact.rs"
-        broad = FIXTURE_TARGETS - {"client_protocol", "move_export"}
+        broad = {
+            gate for gate in FIXTURE_TARGETS
+            if GATE_PACKAGES.get(gate, set()) & {"checklist-transfer-edge", "checklist-objects"}
+        } | {"object_retention"}
         self.assertEqual(self.fixture_targets(path), broad)
         with patch.object(Path, "is_file", autospec=True, side_effect=lambda file: file == ROOT / path):
             self.assertEqual(self.fixture_targets(path, "build"), expected)
@@ -375,21 +378,6 @@ class AffectedTests(unittest.TestCase):
             path = f"{DIFF_ROOT}/tests/assembly/{name}"
             with self.subTest(path=path):
                 self.assertTrue({"native_capture", "native_cli"} <= self.fixture_targets(path, "build"))
-
-    def test_deleted_store_fixtures_keep_the_prior_test_targets(self):
-        prior_targets = FIXTURE_TARGETS - {"client_protocol", "move_export", "s3_backend"}
-        for filename in (
-            "migrations/020000_baseline.sql", "migrations/020100_identity.sql",
-            "migrations/030100_projects.sql", "migrations/040100_object_lifecycle.sql",
-            "migrations/040200_object_retention.sql", "src/agents/received_page.sql",
-            "src/agents/roster.sql", "src/identity/source_archives.rs",
-        ):
-            path = f"crates/checklist-store/{filename}"
-            with self.subTest(path=path):
-                self.assertEqual(self.fixture_targets(path), prior_targets)
-                self.assertEqual(self.fixture_targets(path, "build"), set())
-                [compiled] = self.fixture_plan(path, "build")
-                self.assertIn("checklist-api", compiled[4::2])
 
     def test_test_edits_are_linted_and_run_as_named_targets(self):
         for path in ("tests/store_admission/main.rs", "tests/store_admission/helper.rs",

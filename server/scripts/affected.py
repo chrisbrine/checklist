@@ -9,7 +9,10 @@ import subprocess
 
 from affected_inputs import TestInputs
 from affected_paths import git_changed_paths, owns_test_path, within, workspace_packages
-from affected_store import STORE_FACADE, direct_store_source, routing_dependents
+from affected_store import (
+    FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_RUNTIME,
+    gate_dependents, is_store_area, register_store_gates, reverse_dependents,
+)
 from affected_web import WEB_APP_ROOT, add_web_paths, cargo_command, register_web_gates, web_commands
 
 
@@ -22,8 +25,6 @@ DIFFTEST = "checklist-difftest"
 DIFFTEST_FIXTURES = "crates/checklist-difftest/fixtures"
 DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", DIFFTEST_FIXTURES)
 MOVE_FIXTURE_ROOTS = tuple(f"{DIFFTEST_FIXTURES}/{group}" for group in ("7Aa", "7Ab", "7Ac"))
-STORE_CORE = "checklist-store-core"
-STORE_RUNTIME = "checklist-store-runtime"
 STORE_LEDGER = f"crates/{STORE_CORE}/migrations"
 STORE_BASELINE_PREFIX = tuple(
     f"{STORE_LEDGER}/{migration}" for migration in (
@@ -50,33 +51,11 @@ OBJECT_OPERATIONS = "checklist-object-operations"
 OBJECT_RECOVERY = "checklist-object-recovery"
 IDENTITY_FIXTURE = "crates/checklist-difftest/tests/identity/fixtures.rs"
 SWIFT_REFERENCE = "crates/checklist-difftest/tests/scenario_support/swift_reference.rs"
-IDENTITY_PACKAGES = {"checklist-domain", STORE_RUNTIME}
+IDENTITY_PACKAGES = {"checklist-domain", *STORE_FOUNDATION}
 API_FIXTURE_PACKAGES = IDENTITY_PACKAGES | {"checklist-api"}
+REGISTRY_FIXTURE_PACKAGES = API_FIXTURE_PACKAGES | {"checklist-api-registry"}
 NATIVE_PACKAGES = {"checklist-cli-native", "checklist-cli-host", "checklist-cli-capture"}
-ASSEMBLED_PACKAGES = API_FIXTURE_PACKAGES | {
-    "checklist-api-registry", "checklist-client", "checklist-server", STORE_FACADE,
-}
-REFERENCE_ASSEMBLY = NATIVE_PACKAGES | {
-    "checklist-api", "checklist-cli", "checklist-client", "checklist-domain",
-    "checklist-objects", "checklist-server", STORE_FACADE,
-}
-REFERENCE_STORE = {"checklist-api", "checklist-domain", STORE_FACADE}
-REFERENCE_GATE_PACKAGES = {
-    **dict.fromkeys((*PARITY_GATES, "catalog", "native_capture", "native_cli", "native_t3"),
-                    REFERENCE_ASSEMBLY),
-    **dict.fromkeys(("activity", "authority", "backup_records", "communication", "media_authoring",
-                     "media_decisions", "media_decisions_terminal", "owner_agents", "owner_inbox",
-                     "project_transfer", "retention_records"), REFERENCE_STORE),
-    **dict.fromkeys(("identity", "owner_slice", "projects", "review", "triages"),
-                    {"checklist-api", STORE_FACADE}),
-    **dict.fromkeys(("native_desktop", "native_handoff"),
-                    NATIVE_PACKAGES | {"checklist-api", "checklist-cli", STORE_FACADE}),
-    **dict.fromkeys(("media_intake", "object_lifecycle", "object_retention"),
-                    REFERENCE_STORE | {"checklist-objects"}),
-    **dict.fromkeys(("move_import", "move_verify"),
-                    {STORE_FACADE, "checklist-objects", "checklist-cli", CLI_MOVE_PACKAGE}),
-    "store_admission": {STORE_FACADE},
-}
+ASSEMBLED_PACKAGES = REGISTRY_FIXTURE_PACKAGES | {"checklist-client", "checklist-server"}
 ASSEMBLED_INPUTS = (
     "crates/checklist-difftest/tests/assembly",
     "crates/checklist-difftest/tests/identity/fixtures.rs",
@@ -95,32 +74,10 @@ ASSEMBLED_EXTERNAL = tuple(
 # Keep gate ownership in sync with docs/server/work-breakdown.md. A new gate
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
-    **dict.fromkeys(("catalog", "catalog_scoped", "scenarios"), ASSEMBLED_PACKAGES | {"checklist-cli"}),
-    **dict.fromkeys(PARITY_GATES, ASSEMBLED_PACKAGES),
-    **dict.fromkeys((
-        "activity", "authority", "backup_records", "communication", "identity", "media_authoring",
-        "media_decisions", "media_decisions_terminal", "native_handoff", "native_t3", "owner_agents",
-        "owner_inbox", "owner_slice", "project_transfer", "projects", "retention_records", "review",
-        "triages",
-    ), API_FIXTURE_PACKAGES),
     "client_protocol": {"checklist-cli", "checklist-cli-host", "checklist-client", "checklist-domain"},
-    "harness": API_FIXTURE_PACKAGES | {DIFFTEST},
     "move_export": {"checklist-cli", CLI_MOVE_PACKAGE},
-    "move_import": IDENTITY_PACKAGES | {"checklist-cli", CLI_MOVE_PACKAGE},
-    "move_verify": IDENTITY_PACKAGES | {"checklist-cli", CLI_MOVE_PACKAGE},
-    "native_capture": IDENTITY_PACKAGES | {"checklist-cli", OBJECT_OPERATIONS, EDGE_PACKAGE},
-    "native_cli": API_FIXTURE_PACKAGES | {
-        "checklist-api-registry", "checklist-cli", "checklist-client", OBJECT_OPERATIONS, EDGE_PACKAGE,
-    },
-    "native_desktop": API_FIXTURE_PACKAGES | {
-        "checklist-api-registry", "checklist-cli", "checklist-cli-native", "checklist-client",
-    },
-    "server_base": {"checklist-api", "checklist-client", "checklist-server"},
-    "store_admission": {STORE_RUNTIME},
-    "media_intake": API_FIXTURE_PACKAGES | {OBJECT_OPERATIONS, EDGE_PACKAGE},
     "s3_backend": {"checklist-objects", EDGE_PACKAGE},
-    "object_lifecycle": API_FIXTURE_PACKAGES | {OBJECT_OPERATIONS, EDGE_PACKAGE},
-    "object_retention": API_FIXTURE_PACKAGES | {"checklist-api-registry", OBJECT_OPERATIONS, OBJECT_RECOVERY},
+    "server_base": {"checklist-api", "checklist-client", "checklist-server", STORE_CORE},
 }
 GATE_PATHS = {
     "catalog": ASSEMBLED_INPUTS,
@@ -245,6 +202,18 @@ SERVICE_GATES = {
     "triages": (DATABASE_URL,),
 }
 register_web_gates(ASSEMBLED_PACKAGES, DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)
+register_store_gates(GATE_PACKAGES, {
+    "identity": IDENTITY_PACKAGES,
+    "api": API_FIXTURE_PACKAGES,
+    "registry": REGISTRY_FIXTURE_PACKAGES,
+    "assembled": ASSEMBLED_PACKAGES,
+    "native": NATIVE_PACKAGES,
+    "difftest": DIFFTEST,
+    "object_operations": OBJECT_OPERATIONS,
+    "object_recovery": OBJECT_RECOVERY,
+    "edge": EDGE_PACKAGE,
+    "cli_move": CLI_MOVE_PACKAGE,
+})
 
 
 class WorkspaceRoutes:
@@ -269,6 +238,7 @@ class WorkspaceRoutes:
             for name, target in self.targets.items()
         }
         self.dependents = {}
+        self.gate_dependents_cache = {}
         self.paths = {}
 
     def dependency_names(self, dependencies):
@@ -299,20 +269,32 @@ class WorkspaceRoutes:
         changed = self.changed_package(path)
         if self.is_edge_qualification_source(path):
             return set() if build_only else {EDGE_PACKAGE}, False, gates
-        direct = direct_store_source(self.root, path, changed)
-        affected = self.package_dependents(changed, direct and build_only)
-        if affected & self.target_difftest_dependencies:
+        packages = self.package_dependents(changed)
+        if packages & self.target_difftest_dependencies:
             gates.update(self.targets)
         if not build_only:
-            for name in self.targets:
-                owners = GATE_PACKAGES.get(name, {DIFFTEST}) | REFERENCE_GATE_PACKAGES.get(name, set())
-                if changed == DIFFTEST or owners & affected:
-                    gates.add(name)
+            gates.update(self.gates_for_package(changed, packages))
         # Linux transfer qualification includes this raw SQL without a Cargo edge.
-        packages = self.package_dependents(changed, direct=True) if direct and not build_only else affected
         if EDGE_PACKAGE in self.dependencies and path in EDGE_QUALIFICATION_SQL:
             packages.add(EDGE_PACKAGE)
         return (packages & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
+
+    def gates_for_package(self, changed, full_affected):
+        if changed == DIFFTEST:
+            return set(self.targets)
+        mapped = self._mapped_gates(self.gate_package_dependents(changed))
+        if is_store_area(changed) and STORE_RUNTIME in full_affected:
+            mapped = mapped or self._mapped_gates(full_affected)
+            mapped |= FULL_CATALOG_GATES & self.targets.keys()
+        if DIFFTEST in full_affected:
+            mapped |= self.targets.keys() - GATE_PACKAGES.keys()
+        return mapped
+
+    def _mapped_gates(self, affected):
+        return {
+            name for name in self.targets
+            if name in GATE_PACKAGES and GATE_PACKAGES[name] & affected
+        }
 
     def is_edge_qualification_source(self, path, *, include_shared=False):
         # The root also supplies Garage fixture constants to other runners.
@@ -334,13 +316,17 @@ class WorkspaceRoutes:
             gates.update(self.targets)
         return None
 
-    def package_dependents(self, changed, direct):
-        key = (changed, direct)
-        if key not in self.dependents:
-            self.dependents[key] = routing_dependents(
-                {changed} if changed else set(), self.dependencies, direct,
+    def package_dependents(self, changed):
+        if changed not in self.dependents:
+            self.dependents[changed] = reverse_dependents(
+                {changed} if changed else set(), self.dependencies,
             )
-        return self.dependents[key].copy()
+        return self.dependents[changed].copy()
+
+    def gate_package_dependents(self, changed):
+        if changed not in self.gate_dependents_cache:
+            self.gate_dependents_cache[changed] = gate_dependents(changed, self.dependencies)
+        return self.gate_dependents_cache[changed]
 
     def changed_package(self, path):
         retired_store = STORE_FACADE not in self.dependencies and within(path, f"crates/{STORE_FACADE}")
