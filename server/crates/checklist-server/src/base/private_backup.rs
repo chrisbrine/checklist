@@ -17,7 +17,8 @@ const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
 pub(super) async fn run(root: Option<OwnedFd>) -> Result<(), Box<dyn Error>> {
     let settings = Settings::load()?;
     let (recovery, descriptor_mode) = recovery_storage(&settings, root)?;
-    let pool = dependencies::database(&settings).await?;
+    let database = dependencies::database(&settings).await?;
+    let pool = database.as_ref().clone();
     let id = pinned_identity(&settings)?;
     let store = Store::for_verified_primary(
         pool.clone(),

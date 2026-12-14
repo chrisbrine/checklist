@@ -325,6 +325,17 @@ numeric loopback primary may use the identity already recorded in an initialized
 disposable store. Initialization on startup requires both pinned IDs. Configure
 `transfer_origin` only for a qualified private transfer edge.
 
+The API and private recovery process open PostgreSQL connections on demand.
+Their main SQLx pools start empty, allow 32 connections with an identity key
+or 8 without one, and keep the 5-second checkout timeout. SQLx periodically
+retires connections idle for 60 seconds. Its FIFO queue can rotate a few
+regular probes through all the connections left by a burst. On return, the
+pool also sheds capacity above the last minute's observed peak concurrent
+use plus one spare. The spare is eligible for normal idle retirement too.
+This leaves checked-out work, advisory locks, agent sessions and streams
+intact. The separate worker, listener and transfer-edge pools are unchanged.
+Keep the services running for first requests, delivery and scheduled backups.
+
 Use `GET /health/live` for process liveness. Keep the phase-0b `/healthz` and `/readyz`
 paths as aliases for existing probes. `GET /health/ready` also checks migration level,
 write mode, DB and object readiness with short deadlines. It returns 503 during startup or

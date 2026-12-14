@@ -1,3 +1,5 @@
+mod pool;
+
 use super::settings::{PEM_BYTES, Settings, numeric_loopback, read_file, read_secret};
 use axum::{body::HttpBody, http::header};
 use futures_util::StreamExt;
@@ -13,19 +15,22 @@ use reqwest::{Certificate, Client, Url, redirect::Policy};
 use sqlx::{
     PgConnection, PgPool,
     migrate::Migrator,
-    postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
+    postgres::{PgConnectOptions, PgSslMode},
 };
-use std::{env, io, time::Duration};
+use std::{env, io, sync::Arc, time::Duration};
 
 const S3_PROBE_BYTES: usize = 16 * 1024;
 static MIGRATIONS: Migrator = sqlx::migrate!("../checklist-store-core/migrations");
 type MigrationRow = (i64, Vec<u8>, bool);
 
-pub(super) async fn database(settings: &Settings) -> Result<PgPool, &'static str> {
+pub(super) async fn database(settings: &Settings) -> Result<Arc<PgPool>, &'static str> {
     database_at(settings, settings.database_url()?).await
 }
 
-pub(super) async fn database_at(settings: &Settings, url: Url) -> Result<PgPool, &'static str> {
+pub(super) async fn database_at(
+    settings: &Settings,
+    url: Url,
+) -> Result<Arc<PgPool>, &'static str> {
     // SQLx snapshots these variables when parsing a URL. The service uses only
     // the configured endpoint, trust roots and startup options.
     if [
@@ -70,14 +75,12 @@ pub(super) async fn database_at(settings: &Settings, url: Url) -> Result<PgPool,
             options = options.ssl_mode(PgSslMode::Disable);
         }
     }
-    Ok(PgPoolOptions::new()
-        .max_connections(if settings.identity_key_file.is_some() {
-            32
-        } else {
-            8
-        })
-        .acquire_timeout(Duration::from_secs(5))
-        .connect_lazy_with(options))
+    let limit = if settings.identity_key_file.is_some() {
+        32
+    } else {
+        8
+    };
+    Ok(pool::open(options, limit, Duration::from_secs(60)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -91,10 +91,11 @@ async fn serve(
     initialize_logging();
     let config = Settings::load()?;
     let tls = tls::configure(&config).await?;
-    let (postgres, objects) = tokio::try_join!(
+    let (database, objects) = tokio::try_join!(
         dependencies::database(&config),
         dependencies::objects(&config)
     )?;
+    let postgres = database.as_ref().clone();
     let mut probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
     let (client, operator, client_authority, operator_authority) = bind_listeners(&config).await?;
 
