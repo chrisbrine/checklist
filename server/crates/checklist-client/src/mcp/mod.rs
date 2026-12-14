@@ -1,39 +1,60 @@
 //! Checklist Streamable HTTP and broker-side tool admission.
 
-mod write;
-
-pub mod channel;
-
-pub(crate) use checklist_client_transport::call_metadata::CallMetadata;
-pub use checklist_client_transport::call_metadata::host_thread;
 mod catalog;
+pub mod channel;
 mod http;
 mod request_limits;
 #[cfg(test)]
 mod tests;
-use checklist_client_transport::transfer_commit::{self, proven_reply, write_reply};
-pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
+mod write;
 
 use crate::commands::{Admission, Digest, Error, REQUEST_TIME, Session, known_outcome};
 use channel::LiveBinding;
+pub(crate) use checklist_client_transport::call_metadata::CallMetadata;
+pub use checklist_client_transport::call_metadata::host_thread;
+pub use checklist_client_transport::mcp::{PROTOCOL, rpc_error, tool_error, tool_error_details};
 use checklist_client_transport::{
     command::COMMAND_ADMISSION,
     file_scopes,
     mcp::intent::{COMMAND_ID, ToolIntent, existing_id, intent_digest, place_id},
+    transfer_commit::{self, proven_reply, write_reply},
 };
+use checklist_domain::error_recovery::decorate_client_reply;
 use http::post;
+pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{collections::HashMap, io};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-pub use checklist_client_transport::mcp::PROTOCOL;
 const MAX_PENDING: usize = 32;
 
-pub use checklist_client_transport::mcp::{
-    rpc_error, tool_error, tool_error_details, unknown_outcome,
-};
+pub fn unknown_outcome(id: Value, command: Uuid) -> Value {
+    let raw = checklist_client_transport::mcp::unknown_outcome(id, command);
+    decorate_client_reply(raw, Some(&command.to_string()))
+}
+pub(super) fn decorated_tool_error(id: Value, code: &str, msg: &str) -> Value {
+    decorate_client_reply(tool_error(id, code, msg, None), None)
+}
+fn finish_exchange(id: Value, method: &str, outcome: Result<Value, Error>) -> Value {
+    use StatusCode as S;
+    match outcome {
+        Ok(reply) if method == "tools/call" => decorate_client_reply(reply, None),
+        Ok(reply) => reply,
+        Err(Error::Unknown(command)) => unknown_outcome(id, command),
+        Err(error) if method == "tools/call" => decorated_tool_error(
+            id,
+            match error {
+                Error::Invalid(_) => "INVALID_INPUT",
+                Error::Http(S::UNAUTHORIZED | S::FORBIDDEN) => "NOT_AUTHORIZED",
+                _ => "CHECKLIST_UNAVAILABLE",
+            },
+            &error.to_string(),
+        ),
+        Err(error) => rpc_error(id, -32000, &error.to_string()),
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Tool {
@@ -85,7 +106,7 @@ impl Mcp {
         .await
     }
 
-    async fn exchange_with_dispatch(
+    pub(super) async fn exchange_with_dispatch(
         &mut self,
         request: Value,
         deadline: Option<Instant>,
@@ -112,21 +133,7 @@ impl Mcp {
             }
             _ => return rpc_error(id, -32601, "Method not found"),
         };
-        match outcome {
-            Ok(reply) => reply,
-            Err(Error::Unknown(command)) => unknown_outcome(id, command),
-            Err(error) if method == "tools/call" => {
-                let code = match error {
-                    Error::Invalid(_) => "INVALID_INPUT",
-                    Error::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => {
-                        "NOT_AUTHORIZED"
-                    }
-                    _ => "CHECKLIST_UNAVAILABLE",
-                };
-                tool_error(id, code, &error.to_string(), None)
-            }
-            Err(error) => rpc_error(id, -32000, &error.to_string()),
-        }
+        finish_exchange(id, method, outcome)
     }
 
     async fn finish_write(

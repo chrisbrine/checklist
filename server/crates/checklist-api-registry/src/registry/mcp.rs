@@ -156,6 +156,8 @@ struct ToolOutput {
     raw: Option<String>,
     receipt_id: Option<String>,
     authority: Option<StreamAuthority>,
+    call: Option<(String, Value)>,
+    applied_receipt: bool,
 }
 mod transport;
 use transport::*;

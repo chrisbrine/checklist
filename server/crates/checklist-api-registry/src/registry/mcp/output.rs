@@ -1,26 +1,10 @@
 use super::*;
+use checklist_api::base::mcp::recovery::{CallHint, decorate_with, format_tool_error};
+pub(super) use checklist_api::base::mcp::{raw_tool_result, rpc_result, tool_result};
 use checklist_api::base::receipt::{self, ReceiptFault, ReceiptKind, explained_receipt};
-
-pub(super) fn rpc_result(id: &Value, result: &str, sse: bool) -> String {
-    let id = id.to_string();
-    let (prefix, suffix) = if sse {
-        (
-            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":",
-            "}\n\n",
-        )
-    } else {
-        ("{\"jsonrpc\":\"2.0\",\"id\":", "}")
-    };
-    let mid = ",\"result\":";
-    let mut out =
-        String::with_capacity(prefix.len() + id.len() + mid.len() + result.len() + suffix.len());
-    out.push_str(prefix);
-    out.push_str(&id);
-    out.push_str(mid);
-    out.push_str(result);
-    out.push_str(suffix);
-    out
-}
+use checklist_domain::authority::FILE_SCOPE_PROOF_META;
+use checklist_domain::catalog_rules::ignored_revision;
+use checklist_domain::error_recovery::{intent_policy, write_outcome};
 
 impl Registry {
     pub(super) fn render_result(
@@ -38,7 +22,8 @@ impl Registry {
         };
         if !response.status().is_success() {
             let status = response.status();
-            let refusal = projection_refusal(&result, output.receipt_id.as_deref(), status);
+            let refusal = projection_refusal(&result, output.receipt_id.as_deref(), status)
+                .map(|r| decorate_projection(&result, output.call.as_ref(), r));
             if let Some(refusal) = refusal {
                 // The bounded refusal must still be delivered when the normal
                 // output pool is exhausted. Only the caller's RPC ID is echoed.
@@ -115,11 +100,15 @@ pub(super) fn settled_reply(
     output: &mut ToolOutput,
 ) -> Value {
     if commands::is_bulk_receipt(&value) {
+        if value["command_outcome"] == "succeeded" {
+            value["write_outcome"] = json!("applied");
+        }
         let raw = commands::bulk_wire(value, super::super::BOUNDED_RAW_BYTES / 4);
         output.raw = Some(raw_tool_result(&raw));
         return Value::Null;
     }
     if !receipt::bound_receipt(&mut value) {
+        output.applied_receipt = value["command_outcome"] == "succeeded";
         let id = value["command_id"].as_str().unwrap_or_default();
         let kind = ReceiptKind::of_receipt(&value);
         return tool_result(true, explained_receipt(id, ReceiptFault::TooLarge, kind));
@@ -137,38 +126,76 @@ pub(super) fn tool_failure(error: ReadError) -> Value {
         ReadError::Auth(error) => (error.code(), json!({})),
         ReadError::Rule(code, details) => (code, details),
     };
-    tool_result(true, json!({"error":tool_error(code, details)}))
+    tool_result(true, json!({"error": format_tool_error(code, details)}))
 }
 
-fn tool_error(code: &str, mut details: Value) -> Value {
-    let message = details
-        .get_mut("valid_fields")
-        .and_then(Value::as_array_mut)
-        .map(|fields| {
-            fields.sort_unstable_by(|left, right| left.as_str().cmp(&right.as_str()));
-            let valid = fields
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("Unknown field name. Valid fields: {valid}.")
-        });
-    let mut error = json!({"code":code,"details":details});
-    if let Some(message) = message {
-        error["message"] = json!(message);
+pub(super) fn decorate_reply(
+    tool: &str,
+    read_only: bool,
+    args: &Value,
+    mut result: Value,
+    applied: bool,
+) -> Value {
+    let hint = CallHint {
+        tool,
+        read_only,
+        args,
+    };
+    decorate_with(&mut result, &hint, applied, |code, out, det, err, id| {
+        let w = write_outcome(code, out, det, err);
+        let (retry, policy) = intent_policy(code.unwrap_or("OPERATION_ACCEPTED"), w, det, id);
+        (json!(w), retry, json!(policy))
+    });
+    result
+}
+
+fn decorate_projection(original: &Value, call: Option<&(String, Value)>, refusal: Value) -> Value {
+    let (tool, args) = call.map_or(("", &Value::Null), |(t, a)| (t.as_str(), a));
+    let permanent = refusal["structuredContent"]["error"]["details"]["retryable"] == false;
+    let applied = permanent
+        && original["isError"] == false
+        && original["structuredContent"]["command_outcome"] == "succeeded";
+    decorate_reply(tool, false, args, refusal, applied)
+}
+
+pub(super) fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
+    if name == "command_status" {
+        args["command_id"]
+            .as_str()
+            .ok_or(Error::InvalidInput)
+            .and_then(str::parse)
+            .map(ReceiptLocator::Command)
+    } else {
+        args["operation_id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .map(ReceiptLocator::Operation)
+            .ok_or(Error::InvalidInput)
     }
-    error
 }
 
-pub(super) fn tool_result(error: bool, data: Value) -> Value {
-    json!({"isError":error,"content":[{"type":"text","text":data.to_string()}],"structuredContent":data})
-}
-
-pub(super) fn raw_tool_result(data: &str) -> String {
-    let text = serde_json::to_string(data).expect("serialization of a string is infallible");
-    format!(
-        "{{\"isError\":false,\"content\":[{{\"type\":\"text\",\"text\":{text}}}],\"structuredContent\":{data}}}"
-    )
+pub(super) fn command_input(
+    tool: &Tool,
+    params: &Value,
+    raw: &str,
+) -> Result<commands::Input, Error> {
+    let transport_id = params["_meta"]
+        .get("checklist/command-id")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or(Error::InvalidInput)?
+                .parse::<CommandId>()
+        })
+        .transpose();
+    let mut input = commands::Input::decode_mcp(
+        tool.name,
+        raw.as_bytes(),
+        transport_id?,
+        ignored_revision(tool.name, tool.read_only),
+    )?;
+    input.file_scope_proof = params["_meta"].get(FILE_SCOPE_PROOF_META).cloned();
+    Ok(input)
 }
 
 #[cfg(test)]

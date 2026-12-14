@@ -1,4 +1,7 @@
 use super::*;
+pub(super) use checklist_api::base::mcp::{
+    accepts_only_sse, modern_headers, resource, sse_headers,
+};
 
 pub(in crate::registry) fn router(registry: Registry) -> Router {
     Router::new()
@@ -128,35 +131,6 @@ async fn legacy_stream(State(registry): State<Registry>, request: Request) -> Re
     response
 }
 
-pub(super) fn accepts_only_sse(headers: &HeaderMap) -> bool {
-    let accepts: Vec<&str> = headers
-        .get_all(header::ACCEPT)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(|kind| kind.split(';').next())
-        .map(str::trim)
-        .collect();
-    accepts.contains(&"text/event-stream")
-        && !accepts.contains(&"application/json")
-        && !accepts.contains(&"*/*")
-}
-
-pub(super) fn modern_headers(headers: &HeaderMap, method: &str, params: &Value) -> bool {
-    if single(headers, "mcp-session-id").ok() != Some(None)
-        || single(headers, "mcp-method").ok().flatten() != Some(method)
-        || params["_meta"]["io.modelcontextprotocol/protocolVersion"] != MODERN
-    {
-        return false;
-    }
-    let expected = match method {
-        "tools/call" => params["name"].as_str(),
-        "resources/read" => params["uri"].as_str(),
-        _ => None,
-    };
-    single(headers, "mcp-name").is_ok_and(|actual| actual == expected)
-}
-
 pub(super) fn initialize(
     registry: &Registry,
     ext: &Extensions,
@@ -217,19 +191,4 @@ pub(super) fn rpc_error(
         &json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}),
         status,
     )
-}
-
-pub(super) fn resource(uri: &str, name: &str) -> Value {
-    json!({"uri":uri,"name":name,"mimeType":"application/json"})
-}
-
-pub(super) fn sse_headers(response: &mut Response) {
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/event-stream"),
-    );
-    response
-        .headers_mut()
-        .insert("x-accel-buffering", HeaderValue::from_static("no"));
-    no_store(response);
 }

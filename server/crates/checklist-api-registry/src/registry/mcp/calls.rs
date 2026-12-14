@@ -1,10 +1,11 @@
+mod attachments;
 #[cfg(test)]
 mod file_scopes_tests;
-mod attachments;
-use attachments::{metadata_representation, object_mutation};
+use super::output::{command_input, receipt_locator};
 use super::*;
-use checklist_domain::authority::FILE_SCOPE_PROOF_META;
-use checklist_domain::catalog_rules::{ignored_revision, normalize_read};
+use attachments::{metadata_representation, object_mutation};
+use checklist_api::base::mcp::recovery::apply_applied_raw;
+use checklist_domain::catalog_rules::normalize_read;
 
 pub(super) struct ToolCall<'a> {
     pub(super) name: &'a str,
@@ -16,6 +17,19 @@ pub(super) struct ToolCall<'a> {
 
 impl Registry {
     pub(super) async fn call_tool(
+        &self,
+        access: &str,
+        call: ToolCall<'_>,
+        output: &mut ToolOutput,
+    ) -> Value {
+        let args = call.params.get("arguments").cloned().unwrap_or(json!({}));
+        let read_only = find_tool(call.name).is_some_and(|tool| tool.read_only);
+        output.call = Some((call.name.to_owned(), args.clone()));
+        let name = call.name;
+        let reply = self.dispatch_tool(access, call, output).await;
+        decorate_reply(name, read_only, &args, reply, output.applied_receipt)
+    }
+    async fn dispatch_tool(
         &self,
         access: &str,
         call: ToolCall<'_>,
@@ -81,14 +95,19 @@ impl Registry {
             };
         }
         let result = match tool.name {
-            "service_info" => self.service_info(Some(access), args["project_id"].as_str()).await,
+            "service_info" => {
+                self.service_info(Some(access), args["project_id"].as_str())
+                    .await
+            }
             "command_status" | "operation_get" | "operation_wait" => {
                 return self
                     .receipt_tool(access, tool.name, args, call.transport, output)
                     .await;
             }
             "attachment_missing_list" | "storage_missing_list" => {
-                return self.read_attachment_tool(access, tool.name, args.clone()).await;
+                return self
+                    .read_attachment_tool(access, tool.name, args.clone())
+                    .await;
             }
             _ => self.read_named(access, tool.name, args).await,
         };
@@ -137,7 +156,7 @@ impl Registry {
             Ok((receipt, raw, finished, waiting_reason)) => {
                 output.receipt_id = Some(receipt.command_id.clone());
                 if let Some(raw) = raw {
-                    output.raw = Some(raw_tool_result(&raw));
+                    output.raw = Some(raw_tool_result(&apply_applied_raw(raw)));
                     return Value::Null;
                 }
                 let (status, value) =
@@ -170,7 +189,15 @@ impl Registry {
                 params["_meta"]["checklist/bounded-attachment-read"] == true,
                 params["_meta"]["checklist/stream-attachment-read"] == true,
             );
-            return self.attachment_tool(access, tool.name, (&input.project, input.args, modes), mutation, output).await;
+            return self
+                .attachment_tool(
+                    access,
+                    tool.name,
+                    (&input.project, input.args, modes),
+                    mutation,
+                    output,
+                )
+                .await;
         }
         let receipt = match self
             .dispatch_command(access, tool.name, &input, mutation)
@@ -189,7 +216,7 @@ impl Registry {
                 .await
             {
                 Ok(Some(raw)) => {
-                    output.raw = Some(raw_tool_result(&raw));
+                    output.raw = Some(raw_tool_result(&apply_applied_raw(raw)));
                     return Value::Null;
                 }
                 Ok(None) => (),
@@ -205,22 +232,6 @@ fn check_tool_arguments(tool: &Tool, args: &Value) -> Result<(), Value> {
     checklist_domain::catalog_rules::validate_arguments(&tool.schema, args)
 }
 
-fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
-    if name == "command_status" {
-        args["command_id"]
-            .as_str()
-            .ok_or(Error::InvalidInput)
-            .and_then(str::parse)
-            .map(ReceiptLocator::Command)
-    } else {
-        args["operation_id"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .map(ReceiptLocator::Operation)
-            .ok_or(Error::InvalidInput)
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn every_scoped_tool_rejects_present_invalid_projects() {
@@ -228,10 +239,7 @@ fn every_scoped_tool_rejects_present_invalid_projects() {
         .iter()
         .filter(|tool| tool.schema["properties"].get("project_id").is_some())
     {
-        assert!(check_tool_arguments(
-            tool,
-            &json!({"project_id":"old-project-id"})
-        ).is_ok());
+        assert!(check_tool_arguments(tool, &json!({"project_id":"old-project-id"})).is_ok());
         assert!(check_tool_arguments(tool, &json!({})).is_ok());
         for project in [
             Value::Null,
@@ -263,24 +271,4 @@ pub(super) fn receipt_wait(name: &str, args: &Value) -> Result<Option<Duration>,
         None
     };
     Ok(wait)
-}
-
-fn command_input(tool: &Tool, params: &Value, raw: &str) -> Result<commands::Input, Error> {
-    let transport_id = params["_meta"]
-        .get("checklist/command-id")
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or(Error::InvalidInput)?
-                .parse::<CommandId>()
-        })
-        .transpose();
-    let mut input = commands::Input::decode_mcp(
-        tool.name,
-        raw.as_bytes(),
-        transport_id?,
-        ignored_revision(tool.name, tool.read_only),
-    )?;
-    input.file_scope_proof = params["_meta"].get(FILE_SCOPE_PROOF_META).cloned();
-    Ok(input)
 }

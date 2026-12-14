@@ -1,7 +1,7 @@
 use super::*;
 
-pub(super) mod upload_retry;
 mod scoped_batch;
+pub(super) mod upload_retry;
 
 #[test]
 fn transfer_in_flight_keeps_the_code_and_command_outcome_on_replay() {
@@ -99,5 +99,31 @@ fn recovery_without_admission_names_the_code_and_the_new_command_route() {
     assert_eq!(
         proven_reply(Ok(other), command, true),
         Err(Error::Unknown(command))
+    );
+}
+
+#[test]
+fn client_unknown_outcome_exposes_reconcile_recovery_contract() {
+    let command = Uuid::from_u128(99);
+    let reply = unknown_outcome(json!(1), command);
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(
+        json!([
+            &data["error"]["code"],
+            &data["command_outcome"],
+            &data["write_outcome"],
+            &data["recovery"]["retry"]["intent_policy"],
+            &data["recovery"]["next_action"]["tool"],
+            &data["recovery"]["next_action"]["arguments"],
+        ]),
+        json!([
+            "COMMAND_OUTCOME_UNKNOWN",
+            "unknown",
+            "unknown",
+            "reconcile_original_intent",
+            "command_status",
+            {"command_id": command},
+        ])
     );
 }
