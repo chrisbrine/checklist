@@ -130,3 +130,13 @@ fn the_helper_side_refuses_another_pin_or_another_user() {
     assert_eq!(code(&refused), "FILE_ACCESS_REQUIRED");
     assert_eq!(output.metadata().unwrap().len(), 0);
 }
+
+#[test]
+fn missing_additional_file_code_survives_helper_boundary() {
+    let reason = "SOURCE_ADDITIONAL_FILE_REQUIRED";
+    assert_eq!(code(&super::super::known(reason)), reason);
+    assert_eq!(
+        code(&super::super::known("unexpected")),
+        "FILE_ACCESS_REQUIRED"
+    );
+}

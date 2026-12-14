@@ -193,12 +193,11 @@ mod tests {
     fn malformed_bulk_task_id_names_field() {
         for bad in ["", "bad\nkey"] {
             let tasks = [json!({"task_id": bad, "expected_revision": 1})];
-            match validate_selection(&tasks, false) {
-                Err(Fault::Rule("INVALID_INPUT", details)) => {
-                    assert_eq!(details, json!({"field": "task_id"}));
-                }
-                other => panic!("expected field-tagged INVALID_INPUT for {bad:?}, got {other:?}"),
-            }
+            let err = validate_selection(&tasks, false).unwrap_err();
+            assert!(
+                matches!(&err, Fault::Rule("INVALID_INPUT", details) if details == &json!({"field": "task_id"})),
+                "expected field-tagged INVALID_INPUT for {bad:?}, got {err:?}"
+            );
         }
     }
 }

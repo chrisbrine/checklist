@@ -225,29 +225,32 @@ fn label(value: &str) -> bool {
             .any(|ch| matches!(ch, '/' | '\\') || ch.is_control())
 }
 
+fn canonical_u64(value: &str, min: u64) -> bool {
+    value
+        .parse::<u64>()
+        .is_ok_and(|number| number >= min && number.to_string() == value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn malformed_task_id_reports_field_on_save_and_reveal() {
-        for method in [SAVE, REVEAL] {
-            for bad in [json!(""), json!("bad\nkey"), json!(123)] {
-                let err = Input::parse(method, &json!({"task_id": bad}))
-                    .err()
-                    .expect("expected field error");
-                assert!(
-                    matches!(err, Fault::Rule("INVALID_INPUT", ref d) if *d == json!({"field": "task_id"})),
-                    "{method} {bad}: {err:?}"
-                );
-            }
+    fn assert_malformed_task_id(method: &str) {
+        for bad in [json!(""), json!("bad\nkey"), json!(123)] {
+            let err = Input::parse(method, &json!({"task_id": bad}))
+                .err()
+                .expect("expected field error");
+            assert!(
+                matches!(&err, Fault::Rule("INVALID_INPUT", details) if details == &json!({"field": "task_id"})),
+                "{method} {bad}: {err:?}"
+            );
         }
     }
-}
 
-fn canonical_u64(value: &str, min: u64) -> bool {
-    value
-        .parse::<u64>()
-        .is_ok_and(|number| number >= min && number.to_string() == value)
+    #[test]
+    fn malformed_task_id_reports_field_on_save_and_reveal() {
+        assert_malformed_task_id(SAVE);
+        assert_malformed_task_id(REVEAL);
+    }
 }

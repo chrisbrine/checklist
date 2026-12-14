@@ -3,9 +3,8 @@ use super::{
     source::{PendingCapture, REPLAY_WINDOW, SourceSelection, execution::run_source},
 };
 use crate::commands::{
-    Admission, BrokerBinding, Session, canonical_id, known_outcome,
+    Admission, BrokerBinding, Session, canonical_id,
     mcp::{Mcp, rpc_error, tool_error},
-    read_reply,
 };
 use checklist_client_transport::mcp::setup_result;
 use serde_json::{Value, json};
@@ -21,6 +20,7 @@ use uuid::Uuid;
 use super::SourceCapture;
 
 mod read;
+pub(super) use read::authorize_result;
 use read::{read_deadline, read_result};
 
 impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> super::Renewal<'_, V> {
@@ -274,40 +274,11 @@ pub(super) async fn read(
         .source_operations
         .wait(command, end, &mut mcp.source_stages)
         .await;
-    if let Err(error) = authorize_result(&mcp.session, command, &selection, &result, check).await {
-        return Some(super::source::failure_reply(id.clone(), error));
-    }
-    Some(json!({"jsonrpc":"2.0","id":id,"result":read_result(command, result, wait)}))
-}
-
-pub(super) async fn authorize_result(
-    session: &Session,
-    command: Uuid,
-    selection: &SourceSelection,
-    result: &Value,
-    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-) -> Result<(), super::source::CaptureFailure> {
-    let applied = |value| {
-        matches!(
-            known_outcome(value, command),
-            Some("succeeded" | "committed")
-        )
+    let result = match authorize_result(&mcp.session, command, &selection, result, check).await {
+        Ok(result) => result,
+        Err(error) => return Some(super::source::failure_reply(id.clone(), error)),
     };
-    if !applied(&result["structuredContent"]) {
-        selection.read_ticket(session, check).await?;
-        return Ok(());
-    }
-    let query = [("project_id".into(), selection.project_id.clone())];
-    let request = session.request_with_query(
-        reqwest::Method::GET,
-        &["v1", "commands", &command.to_string()],
-        &query,
-    );
-    let receipt = check.send(read_reply(request)).await?;
-    if !applied(&receipt) {
-        return Err(super::source::refusal("OPERATION_NOT_FOUND"));
-    }
-    Ok(())
+    Some(json!({"jsonrpc":"2.0","id":id,"result":read_result(command, result, wait)}))
 }
 
 #[cfg(test)]

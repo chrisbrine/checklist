@@ -122,23 +122,13 @@ async fn route_conflict_keeps_one_owner_notice_per_project_with_valid_owner_acti
     let case = Case::new("claude", false, false).await;
     let (_, peer_machine, peer_binding, _) =
         enroll_peer_machine(&case, SECOND_MACHINE, "codex", PROJECT, "peer-same-project").await;
-    let first = record_with(
-        &case,
-        &case.machine,
-        &report_for(&case.binding, MACHINE_ID, SECOND_MACHINE, "linked"),
-    )
-    .await;
+    let first = record_linked(&case, &case.machine, &case.binding).await;
     assert_eq!(
         (first["recorded"].as_bool(), first["project_id"].as_str()),
         (Some(true), Some(PROJECT))
     );
     let id = first["notice_id"].as_str().unwrap().to_owned();
-    let peer_dup = record_with(
-        &case,
-        &peer_machine,
-        &report_for(&peer_binding, MACHINE_ID, SECOND_MACHINE, "linked"),
-    )
-    .await;
+    let peer_dup = record_linked(&case, &peer_machine, &peer_binding).await;
     assert_eq!(
         (
             peer_dup["notice_id"].as_str(),
@@ -162,10 +152,11 @@ async fn route_conflict_keeps_one_owner_notice_per_project_with_valid_owner_acti
         &fresh(&case.binding),
     )
     .await;
-    exercise_snooze_and_dismiss(&case, &id).await;
+    exercise_snooze(&case, &id).await;
+    exercise_dismissal(&case, &id).await;
 }
 
-async fn exercise_snooze_and_dismiss(case: &Case, id: &str) {
+async fn exercise_snooze(case: &Case, id: &str) {
     assert_eq!(
         request_detail(case, PROJECT, id).await["owner_actions"],
         json!(["snooze", "cancel"])
@@ -189,6 +180,9 @@ async fn exercise_snooze_and_dismiss(case: &Case, id: &str) {
         &json!({"request_id":id,"expected_revision":2,"snoozed":false}),
     )
     .await;
+}
+
+async fn exercise_dismissal(case: &Case, id: &str) {
     signed_request_cmd(
         case,
         "human_request_cancel",
@@ -202,12 +196,8 @@ async fn exercise_snooze_and_dismiss(case: &Case, id: &str) {
     );
     assert!(needs_you(case, "open").await.is_empty());
     assert_eq!(notices_for(case, &case.root).await, json!([]));
-    let dismissed = record_with(
-        case,
-        &case.machine,
-        &report_for(&case.binding, MACHINE_ID, SECOND_MACHINE, "linked"),
-    )
-    .await;
+
+    let dismissed = record_linked(case, &case.machine, &case.binding).await;
     assert_eq!(
         (dismissed["recorded"].as_bool(), dismissed["state"].as_str()),
         (Some(false), Some("canceled"))

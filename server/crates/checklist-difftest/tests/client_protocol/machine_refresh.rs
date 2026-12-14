@@ -16,22 +16,21 @@ async fn machine_refresh_transport_failure_leaves_saved_chain_intact() {
     assert_eq!(machine.machine_enrollment().unwrap(), old);
 }
 
+async fn fail_refresh(State(hits): State<Arc<AtomicUsize>>) -> StatusCode {
+    hits.fetch_add(1, Ordering::SeqCst);
+    StatusCode::BAD_GATEWAY
+}
+
 #[tokio::test]
 async fn machine_refresh_never_dispatches_without_a_durable_fence() {
     let installation = installation();
     let hits = Arc::new(AtomicUsize::new(0));
     let tls = Tls::spawn(|origin| {
         let envelope = challenge(installation, origin, "token_refresh", FINISH);
-        let calls = hits.clone();
         Router::new()
             .route(START, post(async move || Json(json!({"data":envelope}))))
-            .route(
-                FINISH,
-                post(async move || {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::BAD_GATEWAY
-                }),
-            )
+            .route(FINISH, post(fail_refresh))
+            .with_state(hits.clone())
     })
     .await;
     let mut machine = identity_send::resume(&tls, installation);

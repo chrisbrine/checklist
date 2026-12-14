@@ -152,3 +152,31 @@ fn repository_hooks_fsmonitor_and_filters_do_not_run() {
     assert!(captured.bytes > 0);
     assert!(!marker.exists(), "a repository program ran during capture");
 }
+
+#[test]
+fn additional_paths_include_ignored_files_and_require_existing_entries() {
+    let fixture = Fixture::new();
+    fixture.setup();
+    let workspace = BoundWorkspace::from_pinned_root(&fixture.repo, pin(&fixture.repo)).unwrap();
+    let paths = ["extra.txt".to_owned(), "private.txt".to_owned()];
+    let (mut file, capture) = stage(&workspace, &paths, || Ok(())).unwrap();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    let (manifest, index) = catalog(&bytes);
+    assert_eq!(index["additional_paths"], serde_json::json!(paths));
+    assert_eq!(capture.sha256, sha(manifest));
+    assert_eq!(
+        index["files"]["private.txt"]["sha256"],
+        sha(b"ignored synthetic bytes\n")
+    );
+    assert_eq!(
+        index["files"]["extra.txt"]["sha256"],
+        sha(b"untracked bytes\n")
+    );
+    for path in ["manual", "missing.txt"] {
+        assert_eq!(
+            refusal(stage(&workspace, &[path.into()], || Ok(()))),
+            "SOURCE_ADDITIONAL_FILE_REQUIRED"
+        );
+    }
+}

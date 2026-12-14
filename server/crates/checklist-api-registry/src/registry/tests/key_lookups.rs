@@ -43,7 +43,10 @@ pub(super) async fn run() {
     assert_prevalidation_writes(&fixture, &token).await;
     assert_bulk_and_health_writes(&fixture, &token).await;
     assert_import_epic_refusals(&fixture, &token).await;
+    assert_duplicate_key_conflict(&fixture, &token).await;
+}
 
+async fn assert_duplicate_key_conflict(fixture: &Fixture, token: &str) {
     sqlx::query("ALTER TABLE checklist.tickets DROP CONSTRAINT tickets_project_id_key_key")
         .execute(&fixture.pool)
         .await
@@ -55,7 +58,7 @@ pub(super) async fn run() {
     .execute(&fixture.pool)
     .await
     .unwrap();
-    assert_task_get(&fixture, &token, "DUP-1", "CONFLICT").await;
+    assert_task_get(fixture, token, "DUP-1", "CONFLICT").await;
 }
 
 async fn seed_tickets(fixture: &Fixture) {

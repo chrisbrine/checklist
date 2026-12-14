@@ -1,46 +1,31 @@
 use super::super::LiveBinding;
 use super::super::source_upload::{StagedCapture, prepare_source_upload, send_put};
 use super::*;
+use checklist_client_transport::source::selection;
 
-impl SourceSelection {
-    pub(in crate::commands::mcp::channel) async fn read_ticket(
-        &self,
-        session: &Session,
-        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    ) -> Result<Value, CaptureFailure> {
-        let path = ["v1", "projects", &self.project_id, "tickets", &self.task_id];
-        let request = session.request_with_query(
-            reqwest::Method::GET,
-            &path,
-            &[("source_attempt".into(), "true".into())],
-        );
-        let ticket: Value = check.send(crate::commands::read_success(request)).await?;
-        if ticket["id"] != self.task_id || ticket["project_id"] != self.project_id {
-            return Err(refusal("INVALID_INPUT"));
-        }
-        Ok(ticket)
-    }
-
-    pub(super) async fn check_attempt(
-        &self,
-        session: &Session,
-        binding: &BrokerBinding,
-        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    ) -> Result<(), CaptureFailure> {
-        let ticket = self.read_ticket(session, check).await?;
-        if ticket["active_attempt_id"] != self.attempt_id {
-            return Err(refusal("STALE_CLAIM"));
-        }
-        if ticket["revision"] != self.ticket_revision {
-            return Err(refusal("REVISION_CONFLICT"));
-        }
-        check_source_attempt(
-            &ticket,
-            &self.attempt_id,
-            &self.project_id,
-            &binding.workspace_id,
-        )
-    }
+pub(in crate::commands::mcp::channel) async fn read_ticket(
+    selection: &SourceSelection,
+    session: &Session,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Result<Value, CaptureFailure> {
+    let path = [
+        "v1",
+        "projects",
+        &selection.project_id,
+        "tickets",
+        selection.ticket_id(),
+    ];
+    let request = session.request_with_query(
+        reqwest::Method::GET,
+        &path,
+        &[("source_attempt".into(), "true".into())],
+    );
+    let ticket: Value = check
+        .send(crate::commands::read_success(request))
+        .await
+        .map_err(selection::lookup_failure)?;
+    selection.validate_ticket(&ticket)?;
+    Ok(ticket)
 }
 
 pub(in crate::commands::mcp::channel) async fn run_source(
@@ -130,7 +115,7 @@ async fn stage_and_upload(
     let (upload, put) = prepare_source_upload(
         session,
         &selection.project_id,
-        &selection.task_id,
+        selection.ticket_id(),
         staged,
         deadline,
         check,

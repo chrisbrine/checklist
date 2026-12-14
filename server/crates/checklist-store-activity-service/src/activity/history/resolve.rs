@@ -61,22 +61,21 @@ async fn resolve_history_subject(
 mod tests {
     use super::*;
 
+    fn assert_malformed_subject(mode: &str, field: &str) {
+        for bad in ["", "bad\nkey"] {
+            let err = validate_subject("project", mode, bad).unwrap_err();
+            assert!(
+                matches!(&err, ReadError::Rule("INVALID_INPUT", details) if details == &json!({"field": field})),
+                "{mode} {bad:?}: {err:?}"
+            );
+        }
+    }
+
     #[test]
     fn malformed_keyed_history_subject_names_its_field() {
-        for (mode, field) in [
-            ("task", "task_id"),
-            ("triage", "triage_id"),
-            ("epic", "epic_id"),
-        ] {
-            for bad in ["", "bad\nkey"] {
-                match validate_subject("project", mode, bad) {
-                    Err(ReadError::Rule("INVALID_INPUT", details)) => {
-                        assert_eq!(details, json!({"field": field}));
-                    }
-                    other => panic!("expected INVALID_INPUT naming {field}, got {other:?}"),
-                }
-            }
-        }
+        assert_malformed_subject("task", "task_id");
+        assert_malformed_subject("triage", "triage_id");
+        assert_malformed_subject("epic", "epic_id");
         assert!(matches!(
             validate_subject("", "task", ""),
             Err(ReadError::Auth(_))

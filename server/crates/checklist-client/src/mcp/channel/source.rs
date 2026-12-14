@@ -9,9 +9,8 @@ use super::{
 use crate::commands::{Admission, BrokerBinding, CommandRequest, Error, Session, known_outcome};
 pub(super) use availability::source_enabled;
 use checklist_client_transport::mcp::setup_result;
-use checklist_domain::identity::identifier_valid;
+pub(super) use checklist_client_transport::source::selection::SourceSelection;
 use reqwest::StatusCode;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{io, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -19,8 +18,8 @@ use uuid::Uuid;
 
 pub(super) mod execution;
 pub(super) use checklist_client_transport::source::failure::{
-    CaptureFailure, RESTART_REQUIRED, check_source_attempt, failure_reply, receipt_failure,
-    refusal, sign_refusal, stage_failure,
+    CaptureFailure, RESTART_REQUIRED, failure_reply, receipt_failure, refusal, sign_refusal,
+    stage_failure,
 };
 pub use checklist_client_transport::source::{ChannelOptions, FileScopeCommand, SourceCapture};
 
@@ -155,34 +154,7 @@ fn parse_selection(request: &Value, id: &Value) -> Result<(SourceSelection, Opti
     if replay.is_none() && meta.get(super::super::COMMAND_ID).is_some() {
         return Err(invalid_input("Invalid command ID."));
     }
-    serde_json::from_value::<SourceSelection>(params["arguments"].clone())
-        .ok()
-        .filter(SourceSelection::valid)
-        .map(|selection| (selection, replay))
-        .ok_or_else(|| invalid_input("Invalid source selection."))
-}
-
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct SourceSelection {
-    pub(super) project_id: String,
-    task_id: String,
-    attempt_id: String,
-    ticket_revision: i64,
-    attempt_revision: i64,
-    #[serde(default)]
-    additional_paths: Vec<String>,
-}
-
-impl SourceSelection {
-    fn valid(&self) -> bool {
-        crate::commands::canonical_id(&self.attempt_id).is_ok_and(|id| !id.is_nil())
-            && self.ticket_revision > 0
-            && self.attempt_revision > 0
-            && [&self.project_id, &self.task_id]
-                .into_iter()
-                .all(|id| identifier_valid(id))
-    }
+    SourceSelection::parse(&params["arguments"], id).map(|selection| (selection, replay))
 }
 
 async fn replay_source(
@@ -198,18 +170,24 @@ async fn replay_source(
     check.verify().await?;
     mcp.source_operations.prune(&mut mcp.source_stages);
     if let Some(operation) = mcp.source_operations.get(command) {
-        if operation.selection != selection {
+        if !operation.selection.matches_request(selection) {
             return Err(refusal("OPERATION_NOT_FOUND"));
         }
+        let selection = operation.selection.clone();
         dispatch(Some(command)).await?;
         let result = mcp
             .source_operations
             .wait(command, deadline, &mut mcp.source_stages)
             .await;
         if !mcp.source_stages.contains_key(&command) {
-            source_operation::authorize_result(&mcp.session, command, &selection, &result, check)
-                .await?;
-            return Ok(result);
+            return source_operation::authorize_result(
+                &mcp.session,
+                command,
+                &selection,
+                result,
+                check,
+            )
+            .await;
         }
         return resume_source(mcp, binding, command, deadline, check).await;
     }
@@ -217,7 +195,7 @@ async fn replay_source(
         .source_stages
         .get(&command)
         .ok_or(Error::Unknown(command))?;
-    if pending.selection != selection {
+    if !pending.selection.matches_request(selection) {
         return Err(refusal("INVALID_INPUT"));
     }
     dispatch(Some(command)).await?;
@@ -293,16 +271,15 @@ pub(in crate::commands::mcp) struct PendingCapture {
 async fn begin_source(
     mcp: &mut Mcp,
     binding: &BrokerBinding,
-    selection: SourceSelection,
+    mut selection: SourceSelection,
     (deadline, source): (Instant, &Arc<dyn SourceCapture>),
     (dispatch, check): (
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
 ) -> Result<Value, CaptureFailure> {
-    selection
-        .check_attempt(&mcp.session, binding, check)
-        .await?;
+    let ticket = execution::read_ticket(&selection, &mcp.session, check).await?;
+    selection.bind_attempt(&ticket, &binding.workspace_id)?;
     mcp.source_operations.prune(&mut mcp.source_stages);
     if mcp.source_operations.busy() {
         return Err(refusal("SOURCE_CAPTURE_IN_PROGRESS"));
@@ -329,8 +306,7 @@ async fn begin_source(
         .source_operations
         .wait(command, deadline, &mut mcp.source_stages)
         .await;
-    source_operation::authorize_result(&mcp.session, command, &selection, &result, check).await?;
-    Ok(result)
+    source_operation::authorize_result(&mcp.session, command, &selection, result, check).await
 }
 
 async fn register_source(
@@ -369,7 +345,7 @@ fn sign_registration(
     let project = &selection.project_id;
     let registration = &pending.registration;
     let report = json!({
-        "task_id":selection.task_id,"attempt_id":selection.attempt_id,
+        "task_id":selection.ticket_id(),"attempt_id":selection.attempt_id,
         "ticket_revision":selection.ticket_revision,"attempt_revision":selection.attempt_revision,
         "workspace_id":binding.workspace_id,"root_fingerprint":binding.root_fingerprint,
         "object_id":object.id,"object_version":object.version,"capture":pending.upload.details

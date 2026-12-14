@@ -161,16 +161,18 @@ pub const SOURCE_TOOL: &str = "work_source_capture";
 pub fn source_tool() -> Value {
     json!({
             "name":SOURCE_TOOL,
-            "description":"Capture the enrolled Git workspace for the current implementation attempt. If accepted, use operation_wait with the returned ID on this broker.",
+            "description":"Capture the enrolled Git workspace for the current implementation attempt. Use the project-scoped ticket key or internal task ID, the attempt UUID and both current revisions. Nonignored untracked files are automatic. If accepted, use operation_wait with the returned operation_id and project_id on this broker.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
                 "properties":{
                     "project_id":{"type":"string"},
-                    "task_id":{"type":"string"},
+                    "task_id":{"type":"string","description":"Exact ticket key in this project or the internal ID from the claim."},
                     "attempt_id":{"type":"string","format":"uuid"},
                     "ticket_revision":{"type":"integer","minimum":1},
                     "attempt_revision":{"type":"integer","minimum":1},
-                    "additional_paths":{"type":"array","items":{"type":"string"}}
+                    "additional_paths":{"type":"array","maxItems":crate::source::MAX_SOURCE_FILES,
+                        "description":"Optional extra files, including ignored files. Use workspace-relative paths such as src/file.rs, with / separators and no empty, dot, parent or .git components.",
+                        "items":{"type":"string","minLength":1,"maxLength":1024}}
                 }
             },
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}

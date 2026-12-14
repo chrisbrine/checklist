@@ -107,27 +107,24 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn assert_malformed_task_id(method: Method, mut args: Value) {
+        for bad in ["", "bad\nkey"] {
+            args["task_id"] = json!(bad);
+            let err = validate(method, &args).unwrap_err();
+            assert!(
+                matches!(&err, Fault::Rule("INVALID_INPUT", details) if details == &json!({"field": "task_id"})),
+                "{method:?} {bad:?}: {err:?}"
+            );
+        }
+    }
+
     #[test]
     fn malformed_task_id_names_field_across_retention_methods() {
         let digest = "a".repeat(64);
-        for (method, mut args) in [
-            (Method::PurgePreview, json!({})),
-            (Method::Purge, json!({"preview_digest": digest})),
-            (Method::ArchivePreview, json!({})),
-            (Method::CleanupList, json!({})),
-            (Method::ArchiveWithCleanup, json!({"cleanup": true})),
-        ] {
-            for bad in ["", "bad\nkey"] {
-                args["task_id"] = json!(bad);
-                match validate(method, &args) {
-                    Err(Fault::Rule("INVALID_INPUT", details)) => {
-                        assert_eq!(details, json!({"field": "task_id"}), "{method:?}");
-                    }
-                    other => panic!(
-                        "{method:?} {bad:?}: expected field-tagged INVALID_INPUT, got {other:?}"
-                    ),
-                }
-            }
-        }
+        assert_malformed_task_id(Method::PurgePreview, json!({}));
+        assert_malformed_task_id(Method::Purge, json!({"preview_digest": digest}));
+        assert_malformed_task_id(Method::ArchivePreview, json!({}));
+        assert_malformed_task_id(Method::CleanupList, json!({}));
+        assert_malformed_task_id(Method::ArchiveWithCleanup, json!({"cleanup": true}));
     }
 }

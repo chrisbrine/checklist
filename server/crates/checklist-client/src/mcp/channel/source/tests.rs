@@ -1,3 +1,4 @@
+mod recovery;
 mod round_two;
 mod source_scope;
 
@@ -22,16 +23,6 @@ pub(super) fn binding(provider: &str, scope: &str) -> BrokerBinding {
         "workspace_id": "fixture-workspace", "root_ref": "fixture-root", "root_fingerprint": "ab".repeat(32),
         "binding_scope": scope, "roles": ["worker"], "capabilities": ["work_submit", "attachment_add", "task_get"],
     })).unwrap()
-}
-
-#[test]
-fn malformed_attempt_is_refused_before_dispatch() {
-    let mut request = capture_request(None);
-    request["params"]["arguments"]["attempt_id"] = json!("none");
-    let reply = parse_selection(&request, &json!(1))
-        .err()
-        .expect("invalid attempt accepted");
-    assert_eq!(structured(&reply)["error"]["code"], "INVALID_INPUT");
 }
 
 #[tokio::test]

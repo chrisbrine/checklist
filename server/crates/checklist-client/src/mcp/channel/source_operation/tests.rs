@@ -20,10 +20,13 @@ fn revoked_scope() -> Reply {
 }
 
 fn operation(state: State) -> Operation {
-    let selection = serde_json::from_value(json!({
-        "project_id":"project","task_id":"task","attempt_id":Uuid::new_v4(),
-        "ticket_revision":1,"attempt_revision":1
-    }))
+    let selection = SourceSelection::parse(
+        &json!({
+            "project_id":"project","task_id":"task","attempt_id":Uuid::new_v4(),
+            "ticket_revision":1,"attempt_revision":1
+        }),
+        &json!(1),
+    )
     .unwrap();
     Operation {
         selection,
@@ -32,21 +35,25 @@ fn operation(state: State) -> Operation {
     }
 }
 
-async fn assert_revoked(local: Operation, command: Uuid, method: &str) {
-    let (session, requests) = scripted_server(vec![revoked_scope()]).await;
-    let mut mcp = Mcp::new(session);
-    mcp.source_operations.insert(command, local);
-    assert!(!mcp.can_release_checkout());
+async fn read_local(mcp: &mut Mcp, command: Uuid, method: &str) -> Value {
     let mut verify = |_| std::future::ready(Ok(None));
     let mut check = LiveBinding::new(None, &mut verify);
-    let reply = read(
-        &mut mcp,
+    read(
+        mcp,
         &operation_request(command, method),
         Instant::now() + Duration::from_secs(2),
         &mut check,
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn assert_revoked(local: Operation, command: Uuid, method: &str) {
+    let (session, requests) = scripted_server(vec![revoked_scope()]).await;
+    let mut mcp = Mcp::new(session);
+    mcp.source_operations.insert(command, local);
+    assert!(!mcp.can_release_checkout());
+    let reply = read_local(&mut mcp, command, method).await;
     let data = &reply["result"]["structuredContent"];
     assert_eq!(data["error"]["code"], "NOT_AUTHORIZED");
     assert!(data.get("state").is_none());
@@ -112,4 +119,65 @@ async fn source_operation_rechecks_server_scope_after_the_wait() {
     )
     .await;
     assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn completed_capture_never_exposes_unverified_evidence() {
+    let command = Uuid::new_v4();
+    let receipt = json!({"command_id":command,"command_outcome":"succeeded",
+        "data":{"capture_id":"private","sha256":"ab".repeat(32)}});
+    let denied = || Reply::Json("403 Forbidden", json!({"error":{"code":"NOT_AUTHORIZED"}}));
+    let mut mismatch = receipt.clone();
+    mismatch["data"]["sha256"] = json!("cd".repeat(32));
+    let (session, requests) = scripted_server(vec![
+        denied(),
+        Reply::Json("404 Not Found", json!({"error":{"code":"NOT_FOUND"}})),
+        Reply::Json("200 OK", mismatch),
+        Reply::Json(
+            "409 Conflict",
+            json!({"command_id":command,"error":{"code":"RECEIPT_UNAVAILABLE","details":{
+                "reason":"output_busy","retryable":true,"next_step":"Retry the same read."}}}),
+        ),
+        revoked_scope(),
+    ])
+    .await;
+    let mut mcp = Mcp::new(session);
+    let done = operation(State::Finished(setup_result(receipt)));
+    mcp.source_operations.insert(command, done);
+    for code in [
+        "NOT_AUTHORIZED",
+        "OPERATION_NOT_FOUND",
+        "OPERATION_NOT_FOUND",
+        "NOT_AUTHORIZED",
+    ] {
+        let result = read_local(&mut mcp, command, "operation_wait").await;
+        let content = &result["result"]["structuredContent"];
+        assert_eq!(content["error"]["code"], code);
+        assert!(content.get("operation_id").is_none());
+        assert!(!result.to_string().contains("private"));
+    }
+    assert_eq!(requests.await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn permanent_receipt_refusal_preserves_guidance_without_releasing_capture() {
+    let command = Uuid::new_v4();
+    let details = json!({"reason":"authority_changed","retryable":false,
+        "next_step":"Read the changed records with current access."});
+    let refusal = json!({"command_id":command,
+        "error":{"code":"RECEIPT_UNAVAILABLE","details":details}});
+    let (session, requests) = scripted_server(vec![Reply::Json("409 Conflict", refusal)]).await;
+    let mut mcp = Mcp::new(session);
+    let cached = setup_result(json!({"command_id":command,"command_outcome":"succeeded",
+        "data":{"capture_id":"private"}}));
+    mcp.source_operations
+        .insert(command, operation(State::Finished(cached)));
+    let result = read_local(&mut mcp, command, "operation_wait").await;
+    let content = &result["result"]["structuredContent"];
+    assert_eq!(content["error"]["code"], "RECEIPT_UNAVAILABLE");
+    assert_eq!(content["error"]["details"], details);
+    assert!(content.get("operation_id").is_none());
+    assert!(content.get("state").is_none());
+    assert!(!result.to_string().contains("private"));
+    assert_eq!(requests.await.unwrap().len(), 1);
 }

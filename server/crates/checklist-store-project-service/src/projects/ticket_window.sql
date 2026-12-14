@@ -67,12 +67,34 @@ WITH input AS (
     FROM search_budget b CROSS JOIN search_notes n
     JOIN checklist.messages m ON m.project_id=n.project_id AND m.id=n.id
     WHERE b.fits GROUP BY n.project_id,n.task_id
+), worker_search AS (
+    SELECT q->>'text' AS needle, regexp_count(q->>'text',' ') AS gaps,
+        split_part(replace(lower(locale),'_','-'),'-',1) NOT IN ('az','tr') AS standard,
+        (q->>'text') COLLATE "C" !~ E'[^ -~\t\r\n]' AS plain,
+        (q->>'text') COLLATE "C" !~ E'[^ -~\t\r\nÀ-ÖØ-öø-ÿ]' AS latin
+    FROM input
 ), matching AS MATERIALIZED (
     SELECT f.* FROM facets f CROSS JOIN input
     LEFT JOIN triages g ON include_triages AND g.project_id=f.project_id AND g.id=f.triage_id
     LEFT JOIN search_bodies n ON n.project_id=f.project_id AND n.task_id=f.id
-    WHERE q->>'text'='' OR CASE WHEN NOT owner_view THEN
-        checklist.ticket_contains(COALESCE(f.title,'') || ' ' || COALESCE(f.brief,'') || ' ' || COALESCE(f.key,''), pattern, locale)
+    CROSS JOIN worker_search
+    CROSS JOIN LATERAL (SELECT COALESCE(f.title,'') || ' ' || COALESCE(f.brief,'') ||
+        ' ' || COALESCE(f.key,'') AS worker_text) w
+    WHERE needle='' OR CASE WHEN NOT owner_view THEN CASE
+        -- Default ICU differs only by case on this ASCII subset.
+        WHEN standard AND plain AND worker_text COLLATE "C" !~ E'[^ -~\t\r\n]' THEN
+            strpos(lower(worker_text COLLATE "C"),lower(needle COLLATE "C"))>0
+        -- ICU LIKE with leading % tries longer substrings at each offset.
+        -- A literal Latin phrase can cross at most its own number of ASCII
+        -- spaces. Keep empty parts and overlap by that many words so even
+        -- matches across fields and repeated spaces have a complete window.
+        WHEN standard AND latin AND gaps <= 8 THEN EXISTS (
+            SELECT FROM (
+                SELECT string_agg(part,' ') OVER (ORDER BY ord
+                    ROWS BETWEEN CURRENT ROW AND gaps FOLLOWING) AS fragment
+                FROM string_to_table(worker_text,' ') WITH ORDINALITY AS words(part,ord)
+            ) fragments WHERE fragment COLLATE checklist.ticket_search_default LIKE pattern)
+        ELSE checklist.ticket_contains(worker_text, pattern, locale) END
         ELSE checklist.ticket_contains(COALESCE(f.title,'') || ' ' || COALESCE(f.key,'') || ' ' || COALESCE(f.brief,'') ||
           ' ' || f.project_name || COALESCE(' ' || n.bodies,''),pattern,locale)
         OR (g.id IS NOT NULL AND (q->>'surface'='archived' OR NOT g.archived) AND

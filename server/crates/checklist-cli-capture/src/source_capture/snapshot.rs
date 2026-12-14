@@ -14,11 +14,13 @@ use std::{
 };
 
 mod instructions;
+mod scan;
 use instructions::instructions;
+use scan::scan;
 
 // Owner limits for the source capture (8 Dec 2026). The client upload limit
 // and the server `source_capture` object limit must accept MAX_BYTES too.
-const MAX_FILES: usize = 50_000;
+use checklist_client::transport::MAX_SOURCE_FILES as MAX_FILES;
 const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_LINKS: usize = 32;
 const MAGIC: &[u8] = b"checklist-source/1\n";
@@ -164,46 +166,6 @@ fn capture(
             .to_owned(),
         git_version,
         instruction_refs,
-    })
-}
-
-fn scan(
-    root: &File,
-    git: &Git,
-    additional: &[String],
-    destination: &mut ArchiveWriter<impl Write>,
-) -> io::Result<Catalog> {
-    let index_sha256 = git_boundary(root, git)?;
-    let base_revision = git.head(root)?;
-    let mut paths = BTreeMap::new();
-    if let Some(base) = &base_revision {
-        let tree = git.run(root, &["ls-tree", "-rz", base])?;
-        tracked(root, &mut paths, &tree, false)?;
-    }
-    let index = git.run(root, &["ls-files", "--stage", "-z"])?;
-    tracked(root, &mut paths, &index, true)?;
-    let untracked = git.run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    insert_untracked(root, &mut paths, records(&untracked)?)?;
-    let mut additional_paths = BTreeSet::new();
-    for path in additional {
-        paths.insert(path.clone(), false);
-        additional_paths.insert(path.clone());
-    }
-    if paths.len() > MAX_FILES {
-        return Err(refused("SOURCE_LIMIT_EXCEEDED"));
-    }
-    let files = paths
-        .into_iter()
-        .map(|(path, may_be_deleted)| {
-            let entry = capture_entry(root, &path, may_be_deleted, destination)?;
-            Ok((path, entry))
-        })
-        .collect::<io::Result<BTreeMap<_, _>>>()?;
-    Ok(Catalog {
-        base_revision,
-        index_sha256,
-        additional_paths: additional_paths.into_iter().collect(),
-        files,
     })
 }
 

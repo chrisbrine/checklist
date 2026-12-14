@@ -37,10 +37,7 @@ pub fn prepare<'a>(
     transport: Transport<'a>,
 ) -> Result<(OwnerCommand<'a>, Apply), Fault> {
     let (command_id, admission, signature) = transport;
-    let id = command_id
-        .parse::<CommandId>()
-        .map_err(Error::from)?
-        .as_uuid();
+    let id = command_id.parse::<CommandId>()?.as_uuid();
     let operation = Arc::new(Command::new(method, origin, project, id, admission, args)?);
     let command = OwnerCommand {
         method,

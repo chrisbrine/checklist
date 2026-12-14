@@ -40,7 +40,7 @@ fn refusal_with_details(code: &str, message: impl Into<String>, details: Value) 
     }
 }
 
-pub fn check_source_attempt(
+pub(super) fn check_source_attempt(
     ticket: &Value,
     attempt_id: &str,
     project_id: &str,
@@ -169,6 +169,13 @@ pub fn failure_reply(id: Value, failure: CaptureFailure) -> Value {
 
 pub fn stage_failure(error: io::Error) -> CaptureFailure {
     let code = error.to_string();
+    if code == "SOURCE_ADDITIONAL_FILE_REQUIRED" {
+        return refusal_with_details(
+            "INVALID_INPUT",
+            "Use existing individual workspace-relative files for additional_paths. Check for missing files, folders or unsupported entries.",
+            json!({"field":"additional_paths","expected":"existing individual files under the workspace root"}),
+        );
+    }
     refusal(if short_code(&code) {
         &code
     } else {

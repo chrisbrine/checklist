@@ -19,14 +19,7 @@ pub(super) fn refused(reason: &'static str) -> io::Error {
 }
 
 pub(super) fn relative(path: &str) -> io::Result<()> {
-    if path.is_empty()
-        || path.len() > 1024
-        || path.contains(['\\', ':'])
-        || path.chars().any(char::is_control)
-        || path
-            .split('/')
-            .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
-    {
+    if !checklist_client::transport::valid_source_path(path) {
         return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE"));
     }
     Ok(())

@@ -1447,8 +1447,21 @@ The native broker captures the enrolled Git worktree for a live, top-level
 implementation claim. The archive contains tracked files and deletions, nonignored
 untracked files, and explicitly selected additional paths. It excludes the Git
 object database. The broker requires `task_get`, `attachment_add` and `work_submit`
-access. An invalid UUID gives `INVALID_INPUT`. A different active attempt gives
-`STALE_CLAIM`. Both checks run before staging or upload. The broker uses the normal ticket-scoped upload reservation and
+access. For `task_id`, use the internal ID from the claim or the exact ticket key
+in `project_id`. Before admission the broker verifies the project and selector
+against the scoped ticket read. It pins the returned internal ID for upload,
+signature and further reads. An exact replay uses the original selector.
+`attempt_id` must be a canonical nonzero UUID. Both revisions must be positive
+integers. A different active attempt gives `STALE_CLAIM`.
+
+`additional_paths` is optional. Supply an array of individual files under the
+enrolled workspace, for example `["src/generated/version.rs"]`. Each path must
+be 1–1,024 UTF-8 bytes, relative to that root, with forward slashes and no empty,
+`.`, `..` or `.git` components, backslashes, colons or control characters.
+The helper checks filesystem confinement and verifies the inventory twice.
+A malformed selection or a missing or unsupported explicit file gives
+`INVALID_INPUT` with `details.field` and `details.expected`. Input values stay
+out of the diagnostic. The broker uses the normal ticket-scoped upload reservation and
 commit with `kind=source_capture` and a new object series. A `source_capture` object may be up to 1 GiB (1,073,741,824 bytes) and the capture up to 50,000 files; every other object kind keeps its own limit (500 MiB, project icons 5 MiB). A larger capture gives `SOURCE_LIMIT_EXCEEDED` before upload; a larger reservation or registration is refused. The archive bytes
 move only through the object transfer edge. The broker then sends
 `POST /v1/commands/source_capture_register` with an agent bearer, command
@@ -1476,6 +1489,17 @@ A closed channel cancels further broker requests and releases its container-host
 slot. The host bounds and reaps any helper that already started. After
 registration reaches the server, its command receipt is available through the
 server.
+
+If the broker has a successful registration but the scoped command receipt
+is temporarily unavailable, it checks ticket access again before returning
+`command_outcome:"accepted"` and `waiting_reason:"receipt_unavailable"`.
+Use the same broker's `operation_wait` with the returned ID. While verification
+is pending, a wait reports `wait.finished:false`. The broker keeps the result
+private until the current server receipt confirms the same command and data.
+This read does not repeat the upload or registration. Access denial, missing
+receipts and mismatches cannot release cached evidence. The broker defers an
+explicit `RECEIPT_UNAVAILABLE` only when `details.retryable` is true. Otherwise
+it returns the refusal with its recovery guidance and no cached evidence.
 
 If `work_source_capture` reports an unknown outcome or an in-flight transfer,
 repeat the original selection on the same broker channel.

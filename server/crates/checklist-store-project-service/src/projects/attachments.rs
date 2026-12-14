@@ -173,12 +173,11 @@ mod tests {
         }
         assert!(Input::parse("", "ticket", &json!({})).is_err());
         for bad in ["", "bad\nkey", &"x".repeat(513)] {
-            match Input::parse("project", bad, &json!({})).err() {
-                Some(Fault::Rule("INVALID_INPUT", details)) => {
-                    assert_eq!(details, json!({"field": "task_id"}));
-                }
-                other => panic!("expected field-tagged INVALID_INPUT for {bad:?}, got {other:?}"),
-            }
+            let err = Input::parse("project", bad, &json!({})).err();
+            assert!(
+                matches!(&err, Some(Fault::Rule("INVALID_INPUT", details)) if details == &json!({"field": "task_id"})),
+                "expected field-tagged INVALID_INPUT for {bad:?}, got {err:?}"
+            );
         }
     }
 

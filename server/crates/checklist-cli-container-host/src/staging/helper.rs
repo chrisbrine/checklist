@@ -48,7 +48,7 @@ pub(super) const FILE_LIMIT: u64 = 500 * 1024 * 1024;
 /// File jobs can hold at most 1 GiB in /tmp at once, including uploads.
 static FILE_STAGES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 /// The codes that the helper may report. Any other failure is `FILE_ACCESS_REQUIRED`.
-const CODES: [&str; 15] = [
+const CODES: [&str; 16] = [
     "FILE_ACCESS_REQUIRED",
     "FILE_TOO_LARGE",
     "SOURCE_CHANGED",
@@ -64,6 +64,7 @@ const CODES: [&str; 15] = [
     "SOURCE_GIT_UNTRUSTED",
     "SOURCE_LIMIT_EXCEEDED",
     "SOURCE_UNSUPPORTED_ENTRY",
+    "SOURCE_ADDITIONAL_FILE_REQUIRED",
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -426,20 +427,18 @@ fn outside(error: io::Error) -> io::Error {
 }
 
 pub(super) fn code(error: &io::Error) -> &'static str {
-    let text = error.to_string();
-    CODES
-        .into_iter()
-        .find(|code| *code == text)
-        .unwrap_or(CODES[0])
+    allowed_code(&error.to_string())
 }
 
 fn known(code: &str) -> io::Error {
-    refused(
-        CODES
-            .into_iter()
-            .find(|known| *known == code)
-            .unwrap_or(CODES[0]),
-    )
+    refused(allowed_code(code))
+}
+
+fn allowed_code(value: &str) -> &'static str {
+    CODES
+        .into_iter()
+        .find(|code| *code == value)
+        .unwrap_or(CODES[0])
 }
 
 fn access() -> io::Error {

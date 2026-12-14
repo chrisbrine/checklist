@@ -404,6 +404,16 @@ CLI uses its configured binding. [Owner revocation](server/auth.md#container-fol
 
 Local files: `attachment_add` (a `path`, or `source` of kind `workspace_file`) and `project_icon_import` with a `path` stage one file from the provider's approved workspace, as on a Mac or Linux machine. The host opens that workspace inside the container's root through `/proc/<pid>/root` without following symlinks or magic links; a directory with another device or inode than the workspace that admission matched gives `ROOT_MISMATCH`. The provider's real and effective user and group IDs must match the host configuration at admission and staging. A helper drops to the configured UID and GID to read one regular file beneath the workspace; it refuses with `FILE_ACCESS_REQUIRED` unless its permitted, effective and ambient capability sets are empty and its only supplementary group is the configured GID after the drop; `..`, symlinks, other file types, hard-linked files and files over the size limit are refused, and a file whose size, link count, mode, modification or change time changes during the copy gives `SOURCE_CHANGED`. A helper that passes the request's time limit is killed and the call gives `SOURCE_CAPTURE_TIMEOUT`. The channel recheck runs before and after each copy. Eligible container workers see `work_source_capture` when the host can run trusted Git under Landlock with the required unit capabilities. The host checks the pinned workspace root's owner against the provider UID; a mismatch gives `SOURCE_PATH_OUTSIDE_SCOPE`. The server records `binding_scope` and `proof_level` `container_host` for the signed capture. What it does not prove: one container is one trust domain. Any process with the container user can start its own provider, write transcript files and use the shim, so the proof cannot tell sessions in one container apart against a hostile process in that container. It does not isolate workspaces, and it does not pin the provider executable hash.
 
+For `work_source_capture`, supply the exact project-scoped ticket key or internal
+ID as `task_id`, the current attempt UUID as `attempt_id`, and both positive
+revisions. The broker already includes nonignored untracked files. Use
+`additional_paths` for explicit files such as `["src/generated/version.rs"]`.
+Invalid selections name the field and expected format. If verification of the
+registration receipt is temporarily blocked, use `operation_wait` with the
+returned `operation_id` and original `project_id` on the same broker.
+See [machine source evidence](server/api.md#machine-source-evidence) for
+the path rules, scope checks and replay limits.
+
 The host reserves one source archive slot and two staged file slots across all channels. The slots last until the files close, including through upload. A full set of slots gives `SOURCE_CAPTURE_IN_PROGRESS`. An attachment may be up to 500 MiB and a project icon up to 5 MiB. The source helper and each Git subprocess run with a 2 GiB address-space ceiling. A source helper that aborts without a report gives `SOURCE_CAPTURE_HELPER_ABORTED`.
 
 ## Connection, context and communication tools

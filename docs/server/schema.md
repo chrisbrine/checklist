@@ -339,6 +339,15 @@ before text search; content outside that caller's authorized project, subject or
 no candidates, rows or counts. Apply the same predicate to all page/count projections and preserve
 the source scope before facet filtering and Triage header/member ordering.
 
+Worker searches using the default ICU profile use a literal, case-insensitive
+substring check when both strings contain only printable ASCII, tabs and line
+breaks. For a short Latin phrase in mixed text the SQL compares overlapping
+fragments with the same ICU collation. A phrase containing N spaces can cross
+at most N ASCII spaces, so each window includes the current part and the next
+N parts, including empty parts. Longer phrases (over eight spaces), other
+scripts in the query, Turkish and Azeri keep the whole-text ICU comparison.
+Owner views retain the full localized predicate and note visibility checks.
+
 Use a non-lossy scoped fallback using project/status/ticket, membership and note
 indexes. The `ticket_search_grams` candidate index may narrow the scan only for
 a matcher profile with a proved no-false-negative fold and a complete published

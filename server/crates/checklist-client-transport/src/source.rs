@@ -1,4 +1,5 @@
 pub mod failure;
+pub mod selection;
 
 use crate::StagedFile;
 use checklist_domain::authority::{FileScopeBinding, RequestedFile, SignedFileScopes};
@@ -6,6 +7,19 @@ use serde_json::{Map, Value};
 use std::{io, sync::Arc};
 use tokio::time::Instant;
 use uuid::Uuid;
+
+/// Lexical rules shared by the broker and the descriptor-based capture helper.
+pub fn valid_source_path(path: &str) -> bool {
+    !(path.is_empty()
+        || path.len() > 1024
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git")))
+}
+
+pub const MAX_SOURCE_FILES: usize = 50_000;
 
 pub struct FileScopeCommand<'a> {
     pub method: &'a str,

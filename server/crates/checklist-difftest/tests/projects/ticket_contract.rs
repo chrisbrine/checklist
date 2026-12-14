@@ -112,18 +112,22 @@ pub(crate) async fn key_lookup_refusals() {
     assert_ticket_read_refusals(&server, &project, "KL-999", "NOT_FOUND").await;
     assert_ticket_read_refusals(&server, &project, "", "INVALID_INPUT").await;
     assert_ticket_read_refusals(&server, &project, "bad\nkey", "INVALID_INPUT").await;
+    assert_duplicate_key_conflicts(&server, &project, &first, &second).await;
+}
+
+async fn assert_duplicate_key_conflicts(server: &Server, project: &str, first: &str, second: &str) {
     sqlx::query("ALTER TABLE checklist.tickets DROP CONSTRAINT tickets_project_id_key_key")
         .execute(&server.fixture.pool)
         .await
         .unwrap();
     sqlx::query("UPDATE checklist.tickets SET key='DUP-1' WHERE project_id=$1 AND id IN ($2,$3)")
-        .bind(&project)
-        .bind(&first)
-        .bind(&second)
+        .bind(project)
+        .bind(first)
+        .bind(second)
         .execute(&server.fixture.pool)
         .await
         .unwrap();
-    assert_ticket_read_refusals(&server, &project, "DUP-1", "CONFLICT").await;
+    assert_ticket_read_refusals(server, project, "DUP-1", "CONFLICT").await;
     let conflict = server
         .invoke(
             "policy_get",

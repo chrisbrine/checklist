@@ -142,16 +142,20 @@ fn pick_unique(mut rows: Vec<String>, field: &str, value: &str) -> Result<String
 mod tests {
     use super::*;
 
+    fn assert_field_error(err: Fault, expected: &str, field: &str) {
+        let Fault::Rule(code, details) = err else {
+            panic!("expected {expected} naming {field}, got {err:?}");
+        };
+        assert_eq!(code, expected);
+        assert_eq!(details, json!({"field": field}));
+    }
+
     #[test]
     fn pick_unique_names_field_on_missing_or_ambiguous_key() {
-        match pick_unique(Vec::new(), "epic_id", "HEIR-E20") {
-            Err(Fault::Rule("NOT_FOUND", details)) => assert_eq!(details, json!({"field": "epic_id"})),
-            other => panic!("expected NOT_FOUND naming epic_id, got {other:?}"),
-        }
-        match pick_unique(vec!["id-1".into(), "id-2".into()], "task_id", "HEIR-835") {
-            Err(Fault::Rule("CONFLICT", details)) => assert_eq!(details, json!({"field": "task_id"})),
-            other => panic!("expected CONFLICT naming task_id, got {other:?}"),
-        }
+        let missing = pick_unique(Vec::new(), "epic_id", "HEIR-E20").unwrap_err();
+        assert_field_error(missing, "NOT_FOUND", "epic_id");
+        let ambiguous = pick_unique(vec!["id-1".into(), "id-2".into()], "task_id", "HEIR-835");
+        assert_field_error(ambiguous.unwrap_err(), "CONFLICT", "task_id");
         assert_eq!(
             pick_unique(vec!["id-1".into(), "id-2".into()], "task_id", "id-1").unwrap(),
             "id-1"
@@ -162,12 +166,7 @@ mod tests {
     fn check_ident_names_field_on_malformed_reference() {
         assert!(check_ident("key", "HEIR-835").is_ok());
         for bad in ["", "bad\nkey", &"x".repeat(513)] {
-            match check_ident("key", bad) {
-                Err(Fault::Rule("INVALID_INPUT", details)) => {
-                    assert_eq!(details, json!({"field": "key"}));
-                }
-                other => panic!("expected INVALID_INPUT naming key for {bad:?}, got {other:?}"),
-            }
+            assert_field_error(check_ident("key", bad).unwrap_err(), "INVALID_INPUT", "key");
         }
     }
 
