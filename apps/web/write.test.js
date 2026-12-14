@@ -184,7 +184,7 @@ test("receipt text reports delivery honestly and never claims acknowledgment", (
 const field = (id, kind, extra = {}) => ({id, label: `Q ${id}`, kind, required: true, multiple: false, allow_custom: false, options: [], ...extra});
 const options = [{id: "a", label: "Alpha"}, {id: "b", label: "Beta"}];
 function request(fields, extra = {}) {
-  return {summary: {id: "ask", project_id: project, status: "open", revision: "7", form_revision: "3", blocking: true, task_id: null,
+  return {summary: {id: "ask", project_id: project, status: "open", revision: "7", form_revision: "3", blocking: true, task_id: "ticket",
     created_at: null}, description: "", fields, answers: [], target: null, ...extra};
 }
 
@@ -202,6 +202,9 @@ test("answer arguments follow the native human_request_answer contract", () => {
   assert.ok(browserAnswerable(detail));
   assert.equal(browserAnswerable(request([field("f", "file")])), false);
   assert.equal(browserAnswerable(request([field("t", "text")], {target: {sha256: "a"}})), false);
+  const notice = request([]);
+  notice.summary.task_id = null;
+  assert.equal(browserAnswerable(notice), false);
 });
 
 function context(granted, calls = []) {
@@ -225,6 +228,13 @@ test("request detail shows only granted owner actions and the honest Mac notice"
   assert.match(text(nodes), /Unsnooze/);
   assert.doesNotMatch(text(nodes), /Send answer|Cancel request/);
   assert.doesNotMatch(text(requestDetail({...snoozed, summary: {...snoozed.summary, status: "answered"}}, context(allActions))), /Snooze|Send answer/);
+  const notice = request([]);
+  notice.summary.task_id = null;
+  const noticeText = text(requestDetail(notice, context(allActions)));
+  assert.match(noticeText, /Snooze/);
+  assert.match(noticeText, /Cancel request/);
+  assert.doesNotMatch(noticeText, /Send answer|require the Mac app/);
+  assert.match(text(requestDetail(notice, context(["human_request_answer"]))), /Read-only/);
 });
 
 test("the answer form validates required questions before sending and submits typed answers", () => {

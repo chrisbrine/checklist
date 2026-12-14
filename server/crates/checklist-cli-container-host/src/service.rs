@@ -261,14 +261,21 @@ impl Host {
     }
 
     /// CL-606: log, never refuse, a directory that providers here route to different approved
-    /// workspaces. CL-626: serving also sends it to the server once, as an owner notice.
+    /// workspaces. CL-626: serving also sends it once when this channel participates in it.
     fn route_conflict(&self, channel: &Channel) -> Option<workspace::RouteConflict> {
         let ws = channel.workspace.as_ref()?;
-        let issuers: Vec<&Issuer> = self.config.container_issuers(&channel.container.name).collect();
+        let issuers: Vec<_> = self
+            .config
+            .container_issuers(&channel.container.name)
+            .collect();
         let (dir, routes) = workspace::route_conflict(&channel.cwd_process(ws), &issuers)?;
-        let summary = checklist_client::commands::ConflictRoute::summary(&routes);
-        eprintln!("checklist-container-host: route conflict container={} dir={dir} routes={summary}; each provider keeps its route (CL-606)", channel.container.name);
-        Some((dir, routes))
+        let ctx = (
+            channel.container.name.as_str(),
+            ws.repo_bound,
+            channel.issuer.as_str(),
+            ws.path.as_str(),
+        );
+        checklist_cli_container_relay::route_conflict::log_and_filter(ctx, dir, routes)
     }
 
     fn configured_workspaces(&self, container: &str) -> Vec<(String, String)> {

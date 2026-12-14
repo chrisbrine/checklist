@@ -181,7 +181,9 @@ async fn require_no_active_work(db: &mut PgConnection, pid: &str) -> Result<(), 
              WHERE a.project_id=$1 AND a.state='active' ORDER BY 1),
            ARRAY(SELECT key FROM checklist.tickets WHERE project_id=$1
              AND details ? 'active_verification_request_id' ORDER BY key),
-           ARRAY(SELECT DISTINCT COALESCE(t.key,'a ticket') FROM checklist.human_requests r
+           ARRAY(SELECT DISTINCT COALESCE(t.key,
+               CASE WHEN r.details ? 'host_diagnostic' THEN 'a host notice' ELSE 'a ticket' END)
+             FROM checklist.human_requests r
              LEFT JOIN checklist.tickets t ON t.project_id=r.project_id AND t.id=r.task_id
              WHERE r.project_id=$1 AND r.state IN ('pending','open') ORDER BY 1)",
     )

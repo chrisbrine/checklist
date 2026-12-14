@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 
 /// Summarize the caller's latest verified resumption in the selected project.
 /// `triage` is the caller's orchestration as `caller_orchestration` returned it.
-pub async fn native_recovery(
+pub(in crate::communication) async fn native_recovery(
     db: &mut PgConnection,
     project: &str,
     (session, generation): (&str, i64),

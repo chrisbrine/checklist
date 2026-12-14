@@ -5,7 +5,7 @@
 //! process sends each set once. A failed send only logs, and the channel serves as
 //! usual: the report adds no restriction.
 
-use checklist_client::commands::{Machine, RouteConflictReport};
+use checklist_client::commands::{BrokerBinding, ConflictRoute, Machine, RouteConflictReport};
 use std::{
     collections::BTreeSet,
     sync::{Mutex, PoisonError},
@@ -17,9 +17,51 @@ const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
 const REMEMBERED: usize = 256;
 static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Send `report` with the reporting issuer's machine credential, once per route set.
-pub async fn report_once(machine: &Machine, report: &RouteConflictReport) {
-    let Some(id) = report.notice_id().ok().filter(|id| remember(id)) else {
+/// True only when this channel's repo-bound approved workspace is one of `routes`.
+fn participates(repo_bound: bool, issuer: &str, workspace: &str, routes: &[ConflictRoute]) -> bool {
+    repo_bound
+        && routes
+            .iter()
+            .any(|route| route.issuer == issuer && route.workspace == workspace)
+}
+
+/// Log the CL-606 conflict line and return `Some((dir, routes))` only when this
+/// channel's repo-bound approved workspace participates in the conflict.
+pub fn log_and_filter(
+    (container, repo_bound, issuer, workspace): (&str, bool, &str, &str),
+    dir: String,
+    routes: Vec<ConflictRoute>,
+) -> Option<(String, Vec<ConflictRoute>)> {
+    let summary = ConflictRoute::summary(&routes);
+    eprintln!(
+        "checklist-container-host: route conflict container={container} dir={dir} routes={summary}; each provider keeps its route (CL-606)"
+    );
+    participates(repo_bound, issuer, workspace, &routes).then_some((dir, routes))
+}
+
+/// Send the route conflict once per reporting workspace when this channel participates.
+pub async fn report_participant(
+    machine: &Machine,
+    binding: &BrokerBinding,
+    (container, repo_bound, issuer, workspace): (&str, bool, &str, &str),
+    (dir, routes): &(String, Vec<ConflictRoute>),
+) {
+    if !participates(repo_bound, issuer, workspace, routes) {
+        return;
+    }
+    let report = RouteConflictReport {
+        binding: binding.clone(),
+        container: container.to_owned(),
+        dir: dir.clone(),
+        routes: routes.clone(),
+    };
+    report_once(machine, &report).await;
+}
+
+/// Send `report` with the reporting issuer's machine credential, once per
+/// reporting workspace and route set.
+async fn report_once(machine: &Machine, report: &RouteConflictReport) {
+    let Some(id) = report.dedup_key().ok().filter(|id| remember(id)) else {
         return;
     };
     let sent = tokio::time::timeout(REPORT_TIMEOUT, machine.report_route_conflict(report));
