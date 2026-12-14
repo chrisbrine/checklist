@@ -14,7 +14,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Mcp, decorated_tool_error, rpc_error, tool_error, unknown_outcome};
+use super::{Mcp, rpc_error, tool_error, unknown_outcome};
 use source::broker_exchange;
 #[cfg(unix)]
 mod attachment;
@@ -451,5 +451,5 @@ fn refresh_failure(request: &Value) -> Value {
     if let Some(command) = requested_write_id(request) {
         return unknown_outcome(id, command);
     }
-    decorated_tool_error(id, "SESSION_REFRESH_FAILED", message)
+    tool_error(id, "SESSION_REFRESH_FAILED", message, None)
 }

@@ -140,9 +140,11 @@ pub fn tool_error_details(
         data["command_id"] = json!(command);
         data["command_outcome"] = json!("unknown");
     }
-    json!({"jsonrpc":"2.0", "id":id, "result":{
+    let reply = json!({"jsonrpc":"2.0", "id":id, "result":{
         "isError":true, "content":[{"type":"text","text":message}], "structuredContent":data
-    }})
+    }});
+    let cmd = command.map(|id| id.to_string());
+    checklist_domain::error_recovery::decorate_client_reply(reply, cmd.as_deref())
 }
 
 pub fn unknown_outcome(id: Value, command: Uuid) -> Value {

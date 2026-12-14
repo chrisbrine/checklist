@@ -198,3 +198,52 @@ fn client_decorator_shapes_unknown_and_changed_intent_and_stays_idempotent() {
         server_decorated
     );
 }
+
+#[test]
+fn client_admission_required_matches_advice_to_write_outcome() {
+    let pre = decorate_client_reply(
+        json!({"jsonrpc":"2.0","id":4,"result":{"isError":true,"structuredContent":{
+            "error":{"code":"COMMAND_ADMISSION_REQUIRED","message":"missing admission","details":{}}
+        }}}),
+        None,
+    );
+    let pdata = &pre["result"]["structuredContent"];
+    assert_eq!(pdata["write_outcome"], "rejected_before_execution");
+    let pre_advice = pdata["recovery"]["retry"]["advice"].as_str().unwrap();
+    assert!(!pre_advice.contains("Outcome is unknown"), "{pre_advice}");
+    assert!(
+        pre_advice.contains("Omit client-supplied command_id"),
+        "{pre_advice}"
+    );
+    assert_eq!(pdata["recovery"]["next_action"]["tool"], "service_info");
+
+    let cmd = "22222222-2222-4222-8222-222222222222";
+    let unk = decorate_client_reply(
+        json!({"jsonrpc":"2.0","id":5,"result":{"isError":true,"structuredContent":{
+            "command_id":cmd,"command_outcome":"unknown",
+            "error":{"code":"COMMAND_ADMISSION_REQUIRED","message":"no admission","details":{}}
+        }}}),
+        Some(cmd),
+    );
+    let udata = &unk["result"]["structuredContent"];
+    assert_eq!(
+        json!([
+            &udata["write_outcome"],
+            &udata["recovery"]["retry"]["intent_policy"],
+            &udata["recovery"]["next_action"]["tool"],
+            &udata["recovery"]["next_action"]["arguments"],
+        ]),
+        json!([
+            "unknown",
+            "reconcile_original_intent",
+            "command_status",
+            {"command_id": cmd},
+        ])
+    );
+    assert!(
+        udata["recovery"]["retry"]["advice"]
+            .as_str()
+            .unwrap()
+            .contains("Outcome is unknown")
+    );
+}

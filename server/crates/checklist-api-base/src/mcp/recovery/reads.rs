@@ -78,6 +78,9 @@ pub(super) fn resource_read(
         "review" => review_read(project, hint.args, details, bad),
         "batch" => batch_read(project, hint.args, data, bad),
         "epic" => group_read("epic_list", "epic_id", project, hint.args, bad),
+        "group" if hint.args["kind"] == "epic" => {
+            group_read("epic_list", "epic_id", project, hint.args, bad)
+        }
         "triage" | "group" => group_read("triage_list", "triage_id", project, hint.args, bad),
         "attachment" | "storage" => attachment_read(project, hint.args, bad),
         "media" => media_read(project, hint.args, bad),
@@ -141,14 +144,19 @@ fn task_or_list_read(project: &str, args: &Value, details: &Value, bad: Option<&
 fn review_read(project: &str, args: &Value, details: &Value, bad: Option<&str>) -> Value {
     let mut query = Map::new();
     query.insert("project_id".into(), json!(project));
-    for key in ["review_request_id", "task_id", "target_manifest_id", "gate"] {
+    for key in ["review_request_id", "target_manifest_id", "gate"] {
         if bad != Some(key)
             && let Some(val) = safe_id(&args[key])
         {
             query.insert(key.into(), json!(val));
         }
     }
-    if query.len() > 1 {
+    if bad != Some("task_id")
+        && let Some(task) = task_selector(args, details, bad)
+    {
+        query.insert("task_id".into(), json!(task));
+    }
+    if query.len() == 5 {
         return action(
             "review_context",
             "read",
@@ -196,7 +204,7 @@ fn group_read(tool: &str, key: &str, project: &str, args: &Value, bad: Option<&s
         .then(|| safe_id(&args[key]))
         .flatten()
         .or_else(|| {
-            (key == "triage_id" && bad != Some("group_id"))
+            (bad != Some("group_id"))
                 .then(|| safe_id(&args["group_id"]))
                 .flatten()
         });

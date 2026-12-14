@@ -56,6 +56,8 @@ async fn assert_revoked(local: Operation, command: Uuid, method: &str) {
     let reply = read_local(&mut mcp, command, method).await;
     let data = &reply["result"]["structuredContent"];
     assert_eq!(data["error"]["code"], "NOT_AUTHORIZED");
+    assert_eq!(data["write_outcome"], "rejected_before_execution");
+    assert_eq!(data["recovery"]["retry"]["intent_policy"], "do_not_retry");
     assert!(data.get("state").is_none());
     assert!(data.get("operation_id").is_none());
     assert_eq!(requests.await.unwrap().len(), 1);
@@ -176,6 +178,13 @@ async fn permanent_receipt_refusal_preserves_guidance_without_releasing_capture(
     let content = &result["result"]["structuredContent"];
     assert_eq!(content["error"]["code"], "RECEIPT_UNAVAILABLE");
     assert_eq!(content["error"]["details"], details);
+    assert_eq!(content["write_outcome"], "unknown");
+    assert_eq!(content["recovery"]["code"], "RECEIPT_UNAVAILABLE");
+    assert_eq!(content["recovery"]["retry"]["retryable"], false);
+    assert_eq!(
+        content["recovery"]["retry"]["intent_policy"],
+        "do_not_retry"
+    );
     assert!(content.get("operation_id").is_none());
     assert!(content.get("state").is_none());
     assert!(!result.to_string().contains("private"));

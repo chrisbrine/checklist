@@ -22,9 +22,10 @@ impl Registry {
         };
         if !response.status().is_success() {
             let status = response.status();
-            let refusal = projection_refusal(&result, output.receipt_id.as_deref(), status)
-                .map(|r| decorate_projection(&result, output.call.as_ref(), r));
-            if let Some(refusal) = refusal {
+            let raw_refusal = projection_refusal(&result, output.receipt_id.as_deref(), status);
+            if let Some(r) = raw_refusal {
+                let refusal =
+                    decorate_projection(&result, output.call.as_ref(), output.applied_receipt, r);
                 // The bounded refusal must still be delivered when the normal
                 // output pool is exhausted. Only the caller's RPC ID is echoed.
                 response = Response::new(Body::from(rpc_result(id, &refusal.to_string(), sse)));
@@ -101,6 +102,7 @@ pub(super) fn settled_reply(
 ) -> Value {
     if commands::is_bulk_receipt(&value) {
         if value["command_outcome"] == "succeeded" {
+            output.applied_receipt = true;
             value["write_outcome"] = json!("applied");
         }
         let raw = commands::bulk_wire(value, super::super::BOUNDED_RAW_BYTES / 4);
@@ -149,13 +151,18 @@ pub(super) fn decorate_reply(
     result
 }
 
-fn decorate_projection(original: &Value, call: Option<&(String, Value)>, refusal: Value) -> Value {
+fn decorate_projection(
+    original: &Value,
+    call: Option<&(String, Value)>,
+    applied_receipt: bool,
+    refusal: Value,
+) -> Value {
     let (tool, args) = call.map_or(("", &Value::Null), |(t, a)| (t.as_str(), a));
     let permanent = refusal["structuredContent"]["error"]["details"]["retryable"] == false;
-    let applied = permanent
-        && original["isError"] == false
-        && original["structuredContent"]["command_outcome"] == "succeeded";
-    decorate_reply(tool, false, args, refusal, applied)
+    let succeeded = applied_receipt
+        || (original["isError"] == false
+            && original["structuredContent"]["command_outcome"] == "succeeded");
+    decorate_reply(tool, false, args, refusal, permanent && succeeded)
 }
 
 pub(super) fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
@@ -225,4 +232,38 @@ async fn composed_egress_checks_every_captured_authority() {
         let proof = response.extensions().get::<StreamAuthority>().unwrap();
         assert_eq!(proof.check().await, outer && inner);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn raw_committed_receipt_hitting_413_is_classified_as_applied_do_not_retry() {
+    let cmd = Uuid::new_v4().to_string();
+    let bulk_data = json!({"kind": "task_bulk_edit", "rows": []});
+    let mut output = ToolOutput::default();
+    let ok_body = json!({"command_id": cmd, "command_outcome": "succeeded", "data": bulk_data});
+    let reply = settled_reply(StatusCode::OK, ok_body, &mut output);
+    assert!(reply.is_null() && output.raw.is_some() && output.applied_receipt);
+
+    let call = ("task_bulk_edit".to_owned(), json!({"project_id": "proj-1"}));
+    let refusal = projection_refusal(&reply, Some(&cmd), StatusCode::PAYLOAD_TOO_LARGE).unwrap();
+    let decorated = decorate_projection(&reply, Some(&call), output.applied_receipt, refusal);
+    let data = &decorated["structuredContent"];
+    assert_eq!(data["error"]["code"], "RECEIPT_UNAVAILABLE");
+    assert_eq!(data["write_outcome"], "applied");
+    assert_eq!(data["recovery"]["write_outcome"], "applied");
+    assert_eq!(data["recovery"]["retry"]["retryable"], false);
+    assert_eq!(data["recovery"]["retry"]["intent_policy"], "do_not_retry");
+
+    let busy = projection_refusal(&reply, Some(&cmd), StatusCode::SERVICE_UNAVAILABLE).unwrap();
+    let transient = decorate_projection(&reply, Some(&call), output.applied_receipt, busy);
+    assert_eq!(transient["structuredContent"]["write_outcome"], "unknown");
+    assert_eq!(
+        transient["structuredContent"]["recovery"]["retry"]["intent_policy"],
+        "reconcile_original_intent"
+    );
+
+    let mut failed_out = ToolOutput::default();
+    let rej_body = json!({"command_id": cmd, "command_outcome": "rejected", "data": bulk_data});
+    let _ = settled_reply(StatusCode::CONFLICT, rej_body, &mut failed_out);
+    assert!(!failed_out.applied_receipt);
 }

@@ -288,7 +288,8 @@ fn not_found_next_action(hint: &CallHint<'_>, details: &Value) -> Value {
         );
     }
     let list_tool = match field {
-        Some("epic_id") => "epic_list",
+        Some("epic_id" | "from_epic_id") => "epic_list",
+        Some("group_id") if hint.args["kind"] == "epic" => "epic_list",
         Some("triage_id" | "group_id") => "triage_list",
         Some("batch_id") => "batch_list",
         Some("round_id") => "media_round_list",

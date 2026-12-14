@@ -14,6 +14,7 @@ async fn unavailable_receipt_and_dropped_reply_reconcile_without_duplicate_write
     let mut worker = env.mcp_client(&env.worker_a);
     check_temporary_503_receipt(&env, &mut worker).await;
     check_permanent_413_receipt(&env).await;
+    check_raw_message_413_receipt(&env).await;
     check_dropped_reply_reconciliation(&env, &mut worker).await;
 }
 
@@ -72,6 +73,61 @@ async fn check_permanent_413_receipt(env: &RecoveryEnv) {
     );
     assert_eq!(data["recovery"]["retry"]["retryable"], false);
     assert_eq!(env.ticket_revision(TASK).await, 3);
+}
+
+async fn check_raw_message_413_receipt(env: &RecoveryEnv) {
+    let (cmd, proof) = env.mint_admission(&env.worker_a).await;
+    env.next_raw_status(413);
+    let args = json!({
+        "command_id": cmd,
+        "project_id": PROJECT,
+        "task_id": TASK,
+        "body": "Committed raw message behind 413"
+    });
+    let big = env
+        .direct_call(
+            &env.worker_a,
+            "message_send",
+            args,
+            json!({"checklist/command-admission": proof}),
+        )
+        .await;
+    assert_eq!(big["isError"], true, "{big}");
+    assert_server_text_synced(&big);
+    assert_recovery(
+        &big["structuredContent"],
+        "RECEIPT_UNAVAILABLE",
+        "applied",
+        "do_not_retry",
+        "task_list",
+    );
+    assert_eq!(
+        big["structuredContent"]["recovery"]["retry"]["retryable"],
+        false
+    );
+    assert_eq!(env.command_count("message_send").await, 1);
+
+    env.next_raw_status(413);
+    let status_big = env
+        .direct_call(
+            &env.worker_a,
+            "command_status",
+            json!({"project_id": PROJECT, "command_id": cmd}),
+            json!({}),
+        )
+        .await;
+    assert_eq!(status_big["isError"], true, "{status_big}");
+    assert_recovery(
+        &status_big["structuredContent"],
+        "RECEIPT_UNAVAILABLE",
+        "applied",
+        "do_not_retry",
+        "task_list",
+    );
+    assert_eq!(
+        status_big["structuredContent"]["recovery"]["retry"]["retryable"],
+        false
+    );
 }
 
 async fn check_dropped_reply_reconciliation(env: &RecoveryEnv, worker: &mut Mcp) {

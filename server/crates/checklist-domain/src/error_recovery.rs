@@ -33,11 +33,9 @@ pub fn write_outcome(code: Option<&str>, out: Option<&str>, d: &Value, err: bool
     }
 }
 fn error_write_outcome(code: &str, out: Option<&str>, rec: bool) -> WriteOutcome {
-    let rej = matches!(out, Some("rejected" | "failed"));
     match code {
         "OPERATION_INTERRUPTED" if rec => RejectedBeforeExecution,
-        "OPERATION_INTERRUPTED" | "OPERATION_RESTORED" => TerminalFailure,
-        "NOT_FOUND" if !rej => RejectedBeforeExecution,
+        "NOT_FOUND" if !matches!(out, Some("rejected" | "failed")) => RejectedBeforeExecution,
         c if has(STALE, c) => StaleInputs,
         c if has(UNKNOWN, c) => Unknown,
         c if has(PRE, c) => RejectedBeforeExecution,
@@ -51,11 +49,9 @@ pub fn intent_policy(code: &str, out: WriteOutcome, d: &Value, id: bool) -> (boo
         StaleInputs => (true, NewIntentAfterChange),
         Unknown => unknown_policy(code, d),
         RejectedBeforeExecution => rejected_policy(code, id),
-        TerminalFailure => match code {
-            "IDEMPOTENCY_CONFLICT" => (false, ReconcileOriginalIntent),
-            "REVIEW_INDEPENDENCE" | "POLICY_DENIED" => (false, DoNotRetry),
-            _ => (false, NewIntentAfterChange),
-        },
+        TerminalFailure if code == "IDEMPOTENCY_CONFLICT" => (false, ReconcileOriginalIntent),
+        TerminalFailure if has("REVIEW_INDEPENDENCE POLICY_DENIED", code) => (false, DoNotRetry),
+        TerminalFailure => (false, NewIntentAfterChange),
     }
 }
 fn unknown_policy(code: &str, d: &Value) -> (bool, IntentPolicy) {
@@ -80,41 +76,45 @@ pub fn decorate_client_reply(mut reply: Value, command: Option<&str>) -> Value {
     if !is_err || !data.is_object() || data.get("recovery").is_some() {
         return reply;
     }
-    let err = data["error"].clone();
-    let d = &err["details"];
-    let code = err["code"].as_str().unwrap_or("INVALID_INPUT");
-    let msg = err["message"].as_str().unwrap_or_default();
+    let e = &data["error"];
+    let code = e["code"].as_str().unwrap_or("INVALID_INPUT");
+    let (d, msg) = (&e["details"], e["message"].as_str().unwrap_or(""));
     let cmd = command.or(data["command_id"].as_str()).map(str::to_owned);
     let out = write_outcome(Some(code), data["command_outcome"].as_str(), d, true);
-    let (retry, policy) = intent_policy(code, out, d, cmd.is_some());
-    let [field, res, tool, advice, desc] = client_rule(code, msg, cmd.is_some());
+    let (retry, pol) = intent_policy(code, out, d, cmd.is_some());
+    let [f, res, t, advice, desc] = client_rule(code, msg, (out, pol, cmd.is_some()));
     let mut rec = json!({"code":code,"write_outcome":out,"affected":{"resource":res},
-        "retry":{"retryable":retry,"intent_policy":policy,"advice":advice}});
-    if !field.is_empty() {
-        rec["affected"]["field"] = json!(field);
+        "retry":{"retryable":retry,"intent_policy":pol,"advice":advice}});
+    if let Some(f) = (!f.is_empty()).then_some(f).or_else(|| d["field"].as_str()) {
+        rec["affected"]["field"] = json!(f);
     }
-    if !tool.is_empty() {
-        let mut next = json!({"tool":tool,"kind":"read","arguments":{},"description":desc});
-        if tool == "command_status" {
-            next["arguments"]["command_id"] = json!(cmd);
-        }
-        rec["next_action"] = next;
+    if !t.is_empty() {
+        let a = (t == "command_status").then(|| json!({"command_id": cmd}));
+        rec["next_action"] =
+            json!({"tool":t,"kind":"read","arguments":a.unwrap_or(json!({})),"description":desc});
     }
-    data["write_outcome"] = json!(out);
-    data["recovery"] = rec;
+    (data["write_outcome"], data["recovery"]) = (json!(out), rec);
     reply
 }
-fn client_rule(code: &str, msg: &str, cmd: bool) -> [&'static str; 5] {
-    let (f, c, s) = ("command_id", "command_status", "service_info");
-    match code {
-        "COMMAND_OUTCOME_UNKNOWN" => [f, "command", if cmd { c } else { "" }, A_UNK, D_CMD],
-        "COMMAND_ADMISSION_REQUIRED" if cmd => [f, "command", c, A_ADM, D_CMD],
-        "COMMAND_ADMISSION_REQUIRED" => [f, "command", s, A_ADM, D_SVC],
-        "FILE_ACCESS_REQUIRED" => ["file_scopes", "workspace", "project_resolve", A_FILE, D_PRJ],
+fn client_rule(c: &str, msg: &str, ctx: (WriteOutcome, IntentPolicy, bool)) -> [&'static str; 5] {
+    let ((out, pol, cmd), f, cs, s) = (ctx, "command_id", "command_status", "service_info");
+    let (u0, ut, ud) = if cmd { (cs, cs, D_CMD) } else { ("", s, D_SVC) };
+    match c {
+        "COMMAND_OUTCOME_UNKNOWN" | "OBJECT_TRANSFER_IN_FLIGHT" => [f, "command", u0, A_UNK, D_CMD],
+        "COMMAND_ADMISSION_REQUIRED" if out == Unknown => [f, "command", ut, A_ADM, ud],
+        "COMMAND_ADMISSION_REQUIRED" => [f, "command", s, A_ADM_PRE, D_SVC],
         "INVALID_INPUT" if msg.contains("original tool") => [f, "command", s, A_CHG, D_SVC],
-        "NOT_AUTHORIZED" | "SESSION_REFRESH_FAILED" => ["", "authorization", s, A_AUTH, D_SVC],
-        "PAYLOAD_TOO_LARGE" => ["", "request", "", A_BIG, ""],
-        _ => ["", "request", s, A_DEF, D_SVC],
+        _ => fall(c, out, out == Unknown && pol == DoNotRetry, (ut, ud)),
+    }
+}
+fn fall<'a>(c: &str, o: WriteOutcome, auth: bool, u: (&'a str, &'a str)) -> [&'a str; 5] {
+    match c {
+        "FILE_ACCESS_REQUIRED" => ["file_scopes", "workspace", "project_resolve", A_FILE, D_PRJ],
+        "PAYLOAD_TOO_LARGE" => ["", "request", "", A_DEF, ""],
+        c if has(NO_RETRY, c) => ["", "workspace", "project_resolve", A_FILE, D_PRJ],
+        c if auth || has(AUTH, c) => ["", "authorization", "service_info", A_AUTH, D_SVC],
+        _ if o == Unknown => ["", "command", u.0, A_UNK, u.1],
+        _ => ["", "request", "service_info", A_DEF, D_SVC],
     }
 }
 fn has(list: &str, code: &str) -> bool {
@@ -125,17 +125,17 @@ const D_PRJ: &str = "Resolve the bound workspace project before retrying as a ne
 const D_SVC: &str = "Inspect active session scope, status, and grants.";
 const A_UNK: &str = "Write outcome is unknown; it may have applied. Call command_status first, reuse command_id only with identical arguments, or omit command_id for a new intent only after confirming non-application.";
 const A_ADM: &str = "Outcome is unknown because no valid command admission matched this command_id. Call command_status first; reuse command_id only with identical arguments and admission, or omit command_id for a new intent.";
-const A_FILE: &str = "Rejected before execution; no write occurred. Check your bound workspace with project_resolve, or omit file_scopes and submit a new intent (omit command_id).";
+const A_ADM_PRE: &str = "Rejected before execution; no write occurred. Omit client-supplied command_id on a fresh write so the broker obtains a server-issued admission.";
+const A_FILE: &str = "Rejected before execution; no write occurred. Check your bound workspace and file or path scope with project_resolve, then submit a new intent (omit command_id).";
 const A_CHG: &str = "Rejected before execution; no write occurred. Reusing a pending command_id requires identical tool and arguments; omit command_id to start a new intent.";
-const A_AUTH: &str = "Rejected before execution; no write occurred. Do not retry with current credentials; retries cannot broaden authority. Inspect active access with service_info.";
-const A_BIG: &str = "Rejected before execution; no write occurred. Reduce request size and submit a new intent (omit command_id).";
-const A_DEF: &str = "Rejected before execution; no write occurred. Fix the input or check service_info, then submit a new intent (omit command_id).";
+const A_AUTH: &str = "Do not retry with current credentials; retries cannot broaden authority. Inspect active access with service_info.";
+const A_DEF: &str = "No write applied. Fix inputs, scope, or request size (check service_info if needed), then submit a new intent (omit command_id).";
 const STALE: &str = "REVISION_CONFLICT CURSOR_RESET CLAIM_CONFLICT STALE_CLAIM CLAIM_RECOVERY_REQUIRED EVIDENCE_STALE REVIEW_TARGET_MISMATCH POLICY_CHANGED POLICY_ACK_REQUIRED CHECKPOINT_REQUIRED RECIPIENT_CHANGED TARGET_CHANGED MEDIA_BASIS_CHANGED MEMBERSHIP_CONFLICT BULK_CONFLICT DEPENDENCY_UNSATISFIED IMPORT_ROLLBACK_CHANGED RECOVERY_REQUIRED";
 const UNKNOWN: &str = "RECEIPT_UNAVAILABLE COMMAND_OUTCOME_UNKNOWN EFFECT_REQUIRES_RECONCILIATION OBJECT_TRANSFER_IN_FLIGHT COMMAND_RESULT_EXPIRED";
 const RECONCILE_NO_RETRY: &str = "COMMAND_RESULT_EXPIRED COMMAND_ADMISSION_REQUIRED";
 const TRANSIENT: &str = "BATCH_REVIEW_RETRY OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY STORE_UNAVAILABLE CHECKLIST_UNAVAILABLE";
-const AUTH: &str = "FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE SESSION_REFRESH_FAILED";
+const AUTH: &str = "FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE SESSION_REFRESH_FAILED PROJECT_SETUP_REFUSED";
 const NO_RETRY: &str = "PAYLOAD_TOO_LARGE SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE";
-const PRE: &str = "INVALID_INPUT REVISION_REQUIRED FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE FILE_ACCESS_REQUIRED BROKER_REQUIRED SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE SOURCE_CAPTURE_IN_PROGRESS SOURCE_CAPTURE_REPLAY_REQUIRED SESSION_REFRESH_FAILED PAYLOAD_TOO_LARGE OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY CHECKLIST_UNAVAILABLE STORE_UNAVAILABLE STORE_FENCED STORE_CONTINUITY_UNPROVED BATCH_REVIEW_RETRY COMMAND_ADMISSION_REQUIRED";
+const PRE: &str = "INVALID_INPUT REVISION_REQUIRED FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE FILE_ACCESS_REQUIRED BROKER_REQUIRED SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE SOURCE_CAPTURE_IN_PROGRESS SOURCE_CAPTURE_REPLAY_REQUIRED SESSION_REFRESH_FAILED PAYLOAD_TOO_LARGE OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY CHECKLIST_UNAVAILABLE STORE_UNAVAILABLE STORE_FENCED STORE_CONTINUITY_UNPROVED BATCH_REVIEW_RETRY COMMAND_ADMISSION_REQUIRED PROJECT_SETUP_REQUIRED WORKSPACE_MISMATCH PROJECT_SETUP_REFUSED OPERATION_NOT_FOUND";
 #[cfg(test)]
 mod tests;

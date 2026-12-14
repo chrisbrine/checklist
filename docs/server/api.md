@@ -1914,3 +1914,42 @@ A registry test fails on a published top-level combinator, on a lifted tool with
 sentence and on a sentence for a tool with no top-level combinator.
 The catalog difftest accepts the removed combinator and the appended sentence for these
 tools only.
+
+## MCP write outcomes and error recovery (CL-636)
+
+Every Rust MCP tool reply (`POST /mcp` and Rust broker channels) preserves existing `error.code`, `error.details`, `command_id`, and `command_outcome` fields while adding structured `write_outcome` and `recovery` metadata to `structuredContent` (and keeping `content[0].text` in sync on server-emitted replies). Pure read-only successes — including `attachment_read` with the default `representation: "metadata"`, which executes without command admission — omit `write_outcome` and `recovery`. Tool errors from reads and writes always include both.
+
+### `write_outcome` values
+
+- `rejected_before_execution`: validation, scope, authorization, busy/transient pre-execution refusal, or recoverable queued `OPERATION_INTERRUPTED`; no semantic write occurred.
+- `accepted`: durable long-command operation accepted and in flight (`command_outcome: "accepted"`).
+- `unknown`: outcome could not be confirmed (`COMMAND_OUTCOME_UNKNOWN`, `OBJECT_TRANSFER_IN_FLIGHT`, `COMMAND_RESULT_EXPIRED`, `EFFECT_REQUIRES_RECONCILIATION`, running `OPERATION_INTERRUPTED`, `COMMAND_ADMISSION_REQUIRED` with `command_outcome: "unknown"`, or transient/non-applied `RECEIPT_UNAVAILABLE`).
+- `stale_inputs`: supplied revision, claim, cursor, evidence, policy, membership, bulk row, or prerequisite precondition is stale; nothing applied.
+- `terminal_failure`: terminal domain or idempotency rejection (`IDEMPOTENCY_CONFLICT`, `REVIEW_INDEPENDENCE`, `POLICY_DENIED`, non-recoverable `OPERATION_INTERRUPTED`, `OPERATION_RESTORED`, or other terminal refusal); nothing applied.
+- `applied`: mutation committed and applied, including ordinary succeeded writes, raw succeeded replies (`message_send`, `task_bulk_edit`, `task_bulk_undo`, raw receipt reads), and permanent `413 PAYLOAD_TOO_LARGE` (`result_too_large`) projection refusals on committed writes.
+
+### `recovery` shape, `intent_policy`, and safe `next_action`
+
+`recovery` is emitted on errors, `accepted` operations, and `unknown` outcomes with fields:
+
+- `code`: stable error code (or `OPERATION_ACCEPTED` / `COMMAND_OUTCOME_UNKNOWN` on accepted/unknown non-error receipts).
+- `write_outcome`: matches top-level `write_outcome`.
+- `affected`: `{field?, resource}`.
+- `current_revision` (optional): non-negative integer when authorized and applicable; omitted on auth denials and `NOT_FOUND`.
+- `retry`: `{retryable, intent_policy, advice}` where `intent_policy` is one of `do_not_retry`, `reuse_original_intent`, `reconcile_original_intent`, `new_intent_after_change`, or `wait_for_operation`.
+- `next_action` (optional): `{tool, kind: "read" | "command", arguments, description}`.
+
+`next_action.arguments` is built strictly from allowlisted, validated selectors:
+
+- Secrets (`claim_token`, bearer tokens, command admission proofs, opaque cursors), malformed inputs, and foreign or missing identifiers are never echoed.
+- Authorization denials omit foreign IDs and direct callers to `project_list` or `service_info`; `NOT_FOUND` omits the missing ID and directs callers to the matching scoped list read.
+- `review_context` is emitted only when all five required fields (`project_id`, `review_request_id`, `task_id`, `target_manifest_id`, `gate`) are safely present; otherwise recovery falls back to `task_context` (with a valid task selector) or `task_list`.
+- `group_membership` with `kind: "epic"` routes to `epic_list` (with `epic_id` when valid) rather than `triage_list`.
+- `CURSOR_RESET` on reads strips the stale cursor and keeps safe filters; on writes (`direction_cursor`) it points to `task_context` (or `batch_get`/`task_list`).
+- `CLAIM_RECOVERY_REQUIRED` and self-held `CLAIM_CONFLICT` suggest `work_takeover` (`kind: "command"`) without echoing `claim_token`; peer-held `CLAIM_CONFLICT` points to read-only `task_context`.
+
+### Client/broker decoration and safe replay
+
+All broker-handled error paths in `checklist-client-transport` and `checklist-client` (`work_source_capture`, `local_asset`, `source_operation`, workspace setup, attachment refusals, file-scope refusals, refresh failures, and `COMMAND_OUTCOME_UNKNOWN` / `COMMAND_ADMISSION_REQUIRED`) pass through idempotent client recovery decoration without modifying already-decorated server replies.
+
+For safe replay: omit `command_id` on every fresh write so the broker obtains a server-issued admission (`COMMAND_ADMISSION_REQUIRED` rejected before execution advises omitting client `command_id`); reconcile `unknown` outcomes with `command_status` before retrying; reuse an original `command_id` only with identical tool and arguments; and start any changed write as a new intent (omit `command_id`). Retries never duplicate committed writes or broaden authority. See the full [MCP error recovery contract](../mcp-contract.md#error-recovery-and-write-outcomes-cl-636).

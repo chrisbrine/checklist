@@ -73,6 +73,12 @@ async fn unavailable_reservation_reaches_managed_attachment_caller_before_dispat
     );
     assert_eq!(data["error"]["code"], "RECEIPT_UNAVAILABLE");
     assert_eq!(data["error"]["details"]["reservation_receipt"], receipt);
+    assert_eq!(data["write_outcome"], "unknown");
+    assert_eq!(data["recovery"]["code"], "RECEIPT_UNAVAILABLE");
+    assert_eq!(
+        data["recovery"]["retry"]["intent_policy"],
+        "reconcile_original_intent"
+    );
     assert!(data.get("command_id").is_none() && data.get("command_outcome").is_none());
     let requests = requests.await.unwrap();
     let paths: Vec<_> = requests
@@ -266,6 +272,19 @@ async fn check_report_refusal(
     .await;
     let data = &reply["result"]["structuredContent"];
     assert_eq!(data["error"]["code"], code);
+    let expected_outcome = if code == "SOURCE_CHANGED" {
+        "terminal_failure"
+    } else {
+        "rejected_before_execution"
+    };
+    let expected_policy = if code == "FORBIDDEN" {
+        "do_not_retry"
+    } else {
+        "new_intent_after_change"
+    };
+    assert_eq!(data["write_outcome"], expected_outcome);
+    assert_eq!(data["recovery"]["code"], code);
+    assert_eq!(data["recovery"]["retry"]["intent_policy"], expected_policy);
     assert!(data.get("command_id").is_none());
     assert!(!reply.to_string().contains("original"));
 }

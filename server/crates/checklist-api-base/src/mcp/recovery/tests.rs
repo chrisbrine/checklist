@@ -224,3 +224,149 @@ fn accepted_and_applied_writes_get_distinct_write_outcomes() {
         r#"{"write_outcome":"applied","command_id":"c","data":{"n":1.2300e+03}}"#
     );
 }
+
+fn next_action_for(tool: &str, read_only: bool, args: Value, code: &str, details: Value) -> Value {
+    let mut reply = tool_err(json!({"error": {"code": code, "details": details}}));
+    decorate_tool_reply(
+        &mut reply,
+        &CallHint {
+            tool,
+            read_only,
+            args: &args,
+        },
+        OutcomeSpec {
+            code: code.into(),
+            write_outcome: json!("stale_inputs"),
+            retryable: true,
+            intent_policy: json!("new_intent_after_change"),
+        },
+    );
+    reply["structuredContent"]["recovery"]["next_action"].clone()
+}
+
+#[test]
+fn review_read_emits_review_context_only_with_all_five_required_fields() {
+    let full = json!({
+        "project_id": "proj-1",
+        "review_request_id": "req-1",
+        "task_id": "CORE-1",
+        "target_manifest_id": "man-1",
+        "gate": "review"
+    });
+    let complete = next_action_for(
+        "review_context",
+        true,
+        full.clone(),
+        "EVIDENCE_STALE",
+        json!({}),
+    );
+    assert_eq!(complete["tool"], "review_context");
+    assert_eq!(complete["arguments"], full);
+
+    let bad_gate = next_action_for(
+        "review_context",
+        true,
+        full.clone(),
+        "INVALID_INPUT",
+        json!({"field": "gate"}),
+    );
+    assert_eq!(bad_gate["tool"], "task_context");
+    assert_eq!(
+        bad_gate["arguments"],
+        json!({"project_id": "proj-1", "task_id": "CORE-1", "detail_level": "full"})
+    );
+
+    let bad_task = next_action_for(
+        "review_context",
+        true,
+        full,
+        "INVALID_INPUT",
+        json!({"field": "task_id"}),
+    );
+    assert_eq!(bad_task["tool"], "task_list");
+    assert_eq!(bad_task["arguments"], json!({"project_id": "proj-1"}));
+}
+
+#[test]
+fn review_read_falls_back_for_partial_review_mutations_and_fills_task_from_details() {
+    let record_no_task = next_action_for(
+        "review_record",
+        false,
+        json!({"project_id": "proj-1", "review_request_id": "req-1", "manifest_id": "man-1", "gate": "review"}),
+        "REVISION_CONFLICT",
+        json!({}),
+    );
+    assert_eq!(record_no_task["tool"], "task_list");
+    assert_eq!(record_no_task["arguments"], json!({"project_id": "proj-1"}));
+
+    let request_partial = next_action_for(
+        "review_request",
+        false,
+        json!({"project_id": "proj-1", "task_id": "CORE-1", "manifest_id": "man-1", "gate": "review"}),
+        "REVISION_CONFLICT",
+        json!({}),
+    );
+    assert_eq!(request_partial["tool"], "task_context");
+    assert_eq!(
+        request_partial["arguments"],
+        json!({"project_id": "proj-1", "task_id": "CORE-1", "detail_level": "full"})
+    );
+
+    let draft_with_task = next_action_for(
+        "review_draft_save",
+        false,
+        json!({"project_id": "proj-1", "review_request_id": "req-1", "target_manifest_id": "man-1", "gate": "review"}),
+        "EVIDENCE_STALE",
+        json!({"task_id": "CORE-1"}),
+    );
+    assert_eq!(draft_with_task["tool"], "review_context");
+    assert_eq!(
+        draft_with_task["arguments"],
+        json!({
+            "project_id": "proj-1",
+            "review_request_id": "req-1",
+            "task_id": "CORE-1",
+            "target_manifest_id": "man-1",
+            "gate": "review"
+        })
+    );
+}
+
+#[test]
+fn group_membership_routes_epic_kind_to_epic_list_and_triage_to_triage_list() {
+    let epic = next_action_for(
+        "group_membership",
+        false,
+        json!({"project_id": "proj-1", "kind": "epic", "group_id": "epic-2", "task_id": "CORE-1"}),
+        "REVISION_CONFLICT",
+        json!({}),
+    );
+    assert_eq!(epic["tool"], "epic_list");
+    assert_eq!(
+        epic["arguments"],
+        json!({"project_id": "proj-1", "epic_id": "epic-2"})
+    );
+
+    let epic_missing = next_action_for(
+        "group_membership",
+        false,
+        json!({"project_id": "proj-1", "kind": "epic", "group_id": "missing-epic"}),
+        "NOT_FOUND",
+        json!({"field": "group_id"}),
+    );
+    assert_eq!(epic_missing["tool"], "epic_list");
+    assert_eq!(epic_missing["arguments"], json!({"project_id": "proj-1"}));
+
+    let triage = next_action_for(
+        "group_membership",
+        false,
+        json!({"project_id": "proj-1", "group_id": "tri-1", "task_id": "CORE-1"}),
+        "REVISION_CONFLICT",
+        json!({}),
+    );
+    assert_eq!(triage["tool"], "triage_list");
+    assert_eq!(
+        triage["arguments"],
+        json!({"project_id": "proj-1", "triage_id": "tri-1"})
+    );
+}

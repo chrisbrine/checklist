@@ -23,7 +23,7 @@ impl Registry {
         output: &mut ToolOutput,
     ) -> Value {
         let args = call.params.get("arguments").cloned().unwrap_or(json!({}));
-        let read_only = find_tool(call.name).is_some_and(|tool| tool.read_only);
+        let read_only = is_read_only_call(call.name, &args);
         output.call = Some((call.name.to_owned(), args.clone()));
         let name = call.name;
         let reply = self.dispatch_tool(access, call, output).await;
@@ -156,8 +156,7 @@ impl Registry {
             Ok((receipt, raw, finished, waiting_reason)) => {
                 output.receipt_id = Some(receipt.command_id.clone());
                 if let Some(raw) = raw {
-                    output.raw = Some(raw_tool_result(&apply_applied_raw(raw)));
-                    return Value::Null;
+                    return raw_applied(output, raw);
                 }
                 let (status, value) =
                     commands::wire_receipt(receipt, false, finished, waiting_reason);
@@ -215,10 +214,7 @@ impl Registry {
                 .message_wire(access, input.project.as_deref(), &receipt)
                 .await
             {
-                Ok(Some(raw)) => {
-                    output.raw = Some(raw_tool_result(&apply_applied_raw(raw)));
-                    return Value::Null;
-                }
+                Ok(Some(raw)) => return raw_applied(output, raw),
                 Ok(None) => (),
                 Err(error) => return tool_failure(error.into()),
             }
@@ -228,8 +224,40 @@ impl Registry {
     }
 }
 
+fn raw_applied(output: &mut ToolOutput, raw: String) -> Value {
+    output.applied_receipt = true;
+    output.raw = Some(raw_tool_result(&apply_applied_raw(raw)));
+    Value::Null
+}
+
+fn is_read_only_call(name: &str, args: &Value) -> bool {
+    find_tool(name).is_some_and(|tool| tool.read_only)
+        || (name == "attachment_read" && metadata_representation(args))
+}
+
 fn check_tool_arguments(tool: &Tool, args: &Value) -> Result<(), Value> {
     checklist_domain::catalog_rules::validate_arguments(&tool.schema, args)
+}
+
+#[cfg(test)]
+#[test]
+fn metadata_attachment_read_is_read_only_and_never_stamped_applied() {
+    let dec = |a: &Value, r| {
+        let ro = is_read_only_call("attachment_read", a);
+        decorate_reply("attachment_read", ro, a, r, false)["structuredContent"].take()
+    };
+    let meta = json!({"project_id": "p", "representation": "metadata"});
+    for a in [json!({"project_id": "p"}), meta] {
+        assert!(is_read_only_call("attachment_read", &a));
+        let ok = dec(&a, tool_result(false, json!({})));
+        assert!(ok.get("write_outcome").is_none());
+        let nf = tool_failure(ReadError::Rule("NOT_FOUND", json!({"field": "id"})));
+        assert_eq!(dec(&a, nf)["write_outcome"], "rejected_before_execution");
+    }
+    let orig = json!({"project_id": "p", "representation": "original"});
+    let ok = tool_result(false, json!({"command_outcome": "succeeded"}));
+    assert!(!is_read_only_call("attachment_read", &orig));
+    assert_eq!(dec(&orig, ok)["write_outcome"], "applied");
 }
 
 #[cfg(test)]
