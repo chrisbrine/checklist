@@ -22,6 +22,7 @@ use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_identity_access::{
     AgentAction, AgentCommand, AuthError, IdentityService, Mutation, OwnerCommand,
 };
+use checklist_store_projects::ReadError;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -54,16 +55,15 @@ impl ProjectTransfer {
         method: Method,
         args: &'a Value,
         mutation: Mutation<'a>,
-    ) -> Result<Receipt, AuthError> {
+    ) -> Result<Receipt, ReadError> {
         validate(method, project, args)?;
         if method == Method::Receipt {
             return Err(Error::InvalidInput.into());
         }
         match audience(access)? {
-            Audience::Owner => {
-                self.owner_submit(access, project, method, args, mutation)
-                    .await
-            }
+            Audience::Owner => Ok(self
+                .owner_submit(access, project, method, args, mutation)
+                .await?),
             Audience::Agent if method != Method::Export && mutation.signature.is_none() => Ok(self
                 .identity
                 .submit_agent_boxed(
@@ -90,7 +90,7 @@ impl ProjectTransfer {
         project: &str,
         args: &Value,
     ) -> Result<Value, AuthError> {
-        validate(Method::Receipt, project, args)?;
+        validate(Method::Receipt, project, args).map_err(|_| Error::InvalidInput)?;
         let id = args["receipt_id"].as_str().ok_or(Error::InvalidInput)?;
         if audience(access)? == Audience::Agent {
             return self.agent_receipt(access, project, id).await;

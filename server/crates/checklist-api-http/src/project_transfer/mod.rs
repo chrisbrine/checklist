@@ -7,6 +7,7 @@ use checklist_store_admission::Receipt;
 use checklist_store_core::AuthError;
 #[cfg(feature = "difftest-fixture")]
 use checklist_store_core::Error;
+use checklist_store_projects::ReadError;
 use checklist_store_runtime::{identity::Mutation, project_transfer::ProjectTransfer};
 use serde_json::Value;
 
@@ -38,7 +39,7 @@ pub async fn submit<'a>(
     method: Method,
     args: &'a Value,
     mutation: Mutation<'a>,
-) -> Result<Receipt, AuthError> {
+) -> Result<Receipt, ReadError> {
     service
         .submit(access, project, method, args, mutation)
         .await

@@ -14,6 +14,8 @@ const KEY_CAPABILITIES: &[&str] = &[
     "task_bulk_edit",
     "task_bulk_undo",
     "work_health_respond",
+    "import_preview",
+    "import_commit",
 ];
 
 pub(super) async fn run() {
@@ -40,6 +42,7 @@ pub(super) async fn run() {
     assert_prevalidation_reads(&fixture, &token).await;
     assert_prevalidation_writes(&fixture, &token).await;
     assert_bulk_and_health_writes(&fixture, &token).await;
+    assert_import_epic_refusals(&fixture, &token).await;
 
     sqlx::query("ALTER TABLE checklist.tickets DROP CONSTRAINT tickets_project_id_key_key")
         .execute(&fixture.pool)
@@ -168,6 +171,30 @@ async fn assert_bulk_and_health_writes(fixture: &Fixture, token: &str) {
     for (tool, args, field) in cases {
         let (reply, _) = fixture.admitted_call(token, tool, args, (JSON, "")).await;
         assert_field_error(&reply, tool, "INVALID_INPUT", field);
+    }
+}
+
+async fn assert_import_epic_refusals(fixture: &Fixture, token: &str) {
+    let digest = "0".repeat(64);
+    for bad in ["", "bad\nkey"] {
+        let preview = json!({
+            "project_id": PROJECT, "staged_upload": "upload-1",
+            "source_format": "checklist-project/1", "source_namespace": "ns",
+            "epic_id": bad,
+        });
+        let (reply, _) = fixture
+            .admitted_call(token, "import_preview", preview, (JSON, ""))
+            .await;
+        assert_field_error(&reply, "import_preview", "INVALID_INPUT", "epic_id");
+        let commit = json!({
+            "project_id": PROJECT, "staged_upload": "upload-1",
+            "source_format": "checklist-project/1", "source_namespace": "ns",
+            "expected_revision": 1, "preview_digest": digest, "epic_id": bad,
+        });
+        let (reply, _) = fixture
+            .admitted_call(token, "import_commit", commit, (JSON, ""))
+            .await;
+        assert_field_error(&reply, "import_commit", "INVALID_INPUT", "epic_id");
     }
 }
 

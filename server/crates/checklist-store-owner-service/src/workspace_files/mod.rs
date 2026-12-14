@@ -35,9 +35,12 @@ pub fn prepare<'a>(
     project: &'a str,
     args: &'a Value,
     transport: Transport<'a>,
-) -> Result<(OwnerCommand<'a>, Apply), Error> {
+) -> Result<(OwnerCommand<'a>, Apply), Fault> {
     let (command_id, admission, signature) = transport;
-    let id = command_id.parse::<CommandId>()?.as_uuid();
+    let id = command_id
+        .parse::<CommandId>()
+        .map_err(Error::from)?
+        .as_uuid();
     let operation = Arc::new(Command::new(method, origin, project, id, admission, args)?);
     let command = OwnerCommand {
         method,
@@ -77,7 +80,7 @@ impl Command {
         id: Uuid,
         admission: Option<&str>,
         args: &Value,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Fault> {
         let input = Input::parse(method, args)?;
         let mut unsigned = args.as_object().cloned().ok_or(Error::InvalidInput)?;
         unsigned.remove("machine_proof");

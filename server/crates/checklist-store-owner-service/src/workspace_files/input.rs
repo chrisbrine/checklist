@@ -1,6 +1,10 @@
 use super::{BIND, REVEAL, SAVE};
 use checklist_domain::identity::{Digest, Signature, identifier_valid};
 use checklist_store_core::Error;
+use checklist_store_projects::{
+    Fault,
+    keys::{check_ident, raw_str},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -100,22 +104,27 @@ pub(super) enum Input {
 }
 
 impl Input {
-    pub(super) fn parse(method: &str, args: &Value) -> Result<Self, Error> {
+    pub(super) fn parse(method: &str, args: &Value) -> Result<Self, Fault> {
+        check_task_id(method, args)?;
         let parsed = match method {
             BIND => Self::Bind(parse(args)?),
             SAVE => Self::Save(parse(args)?),
             REVEAL => Self::Reveal(parse(args)?),
-            _ => return Err(Error::NotFound),
+            _ => return Err(Error::NotFound.into()),
         };
-        let operation_valid = match &parsed {
+        if !parsed.valid()? {
+            return Err(Error::InvalidInput.into());
+        }
+        Ok(parsed)
+    }
+
+    fn valid(&self) -> Result<bool, Error> {
+        let operation_valid = match self {
             Self::Bind(input) => positive(input.expected_revision) && input.root.valid()?,
             Self::Save(input) => input.valid(),
             Self::Reveal(input) => input.valid(),
         };
-        if !operation_valid || !parsed.proof().valid() {
-            return Err(Error::InvalidInput);
-        }
-        Ok(parsed)
+        Ok(operation_valid && self.proof().valid())
     }
 
     pub(super) fn proof(&self) -> &Proof {
@@ -158,8 +167,7 @@ impl Save {
             (Some(id), Some(revision)) => identifier_valid(id) && positive(revision),
             _ => false,
         };
-        identifier_valid(&self.task_id)
-            && positive(self.expected_ticket_revision)
+        positive(self.expected_ticket_revision)
             && positive(self.workspace_revision)
             && attachment_ok
             && !self.file.local_ref.is_nil()
@@ -183,12 +191,20 @@ impl Request {
 
 impl Reveal {
     fn valid(&self) -> bool {
-        identifier_valid(&self.task_id)
-            && identifier_valid(&self.execution_id)
+        identifier_valid(&self.execution_id)
             && positive(self.expected_revision)
             && positive(self.workspace_revision)
             && !self.local_ref.is_nil()
     }
+}
+
+fn check_task_id(method: &str, args: &Value) -> Result<(), Fault> {
+    if matches!(method, SAVE | REVEAL)
+        && let Some(raw) = args.get("task_id")
+    {
+        check_ident("task_id", raw_str("task_id", raw)?)?;
+    }
+    Ok(())
 }
 
 fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, Error> {
@@ -207,6 +223,27 @@ fn label(value: &str) -> bool {
         && !value
             .chars()
             .any(|ch| matches!(ch, '/' | '\\') || ch.is_control())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn malformed_task_id_reports_field_on_save_and_reveal() {
+        for method in [SAVE, REVEAL] {
+            for bad in [json!(""), json!("bad\nkey"), json!(123)] {
+                let err = Input::parse(method, &json!({"task_id": bad}))
+                    .err()
+                    .expect("expected field error");
+                assert!(
+                    matches!(err, Fault::Rule("INVALID_INPUT", ref d) if *d == json!({"field": "task_id"})),
+                    "{method} {bad}: {err:?}"
+                );
+            }
+        }
+    }
 }
 
 fn canonical_u64(value: &str, min: u64) -> bool {

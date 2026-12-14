@@ -6,18 +6,10 @@ pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault
     if owner_view && !state.owner {
         return Err(Error::Unauthorized.into());
     }
-    if view.is_some_and(|view| !view.valid()) {
-        return Err(Error::InvalidInput.into());
+    if let Some(view) = view {
+        validate_view(view)?;
     }
-    let locale = input.locale();
-    if locale.len() > 64
-        || locale.is_empty()
-        || !locale
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err(Error::InvalidInput.into());
-    }
+    validate_locale(input.locale())?;
     let query = if owner_view {
         input.text.trim()
     } else {
@@ -80,6 +72,32 @@ pub(super) async fn resolve_groups(
             view.triage_id =
                 Some(resolve_in_projects(db, ids, KeyKind::Triage, "triage_id", triage).await?);
         }
+    }
+    Ok(())
+}
+
+fn validate_locale(locale: &str) -> Result<(), Fault> {
+    if locale.len() > 64
+        || locale.is_empty()
+        || !locale
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return Err(Error::InvalidInput.into());
+    }
+    Ok(())
+}
+
+fn validate_view(view: &View) -> Result<(), Fault> {
+    use checklist_store_projects::keys::check_ident;
+    if let Some(epic) = group_reference(view.epic_id.as_deref()) {
+        check_ident("epic_id", epic)?;
+    }
+    if let Some(triage) = group_reference(view.triage_id.as_deref()) {
+        check_ident("triage_id", triage)?;
+    }
+    if !view.valid() {
+        return Err(Error::InvalidInput.into());
     }
     Ok(())
 }
