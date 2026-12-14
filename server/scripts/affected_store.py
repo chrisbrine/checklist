@@ -68,10 +68,12 @@ STORE_GATE_SPECS = {
     )),
     "parity_projects": ("asm_native", (), (
         "tickets", "project-service", "project-access", "owner", "owner-service",
+        "agent-service", "production-service",
     )),
     "parity_workflow": ("asm_native", (), (
         "tickets", "triage", "authority", "review", "review-mutations",
-        "communication", "communication-service", "project-access", "owner-service", "operations",
+        "communication", "communication-service", "project-access", "owner-service",
+        "agent-service", "operations",
     )),
     "parity_communication": ("asm_native", (), (
         "communication", "communication-service", "activity", "activity-service",
@@ -79,12 +81,12 @@ STORE_GATE_SPECS = {
     )),
     "parity_media": ("asm_native", (), (
         "media-authoring", "media-decisions", "media-intake", "media-inspection", "media-service",
-        "project-access", "owner-service",
+        "project-access", "owner-service", "agent-service", "production-service", "records-service",
     )),
     "parity_storage": ("asm_native", ("object_recovery",), (
         "backup-records", "records", "records-service", "retention", "retention-effects",
         "project-transfer", "operations", "production-service", "media-authoring",
-        "media-decisions", "media-service", "project-access", "owner-service",
+        "media-decisions", "media-service", "project-access", "owner-service", "agent-service",
     )),
     "parity_storage_access": ("asm_native", (), (
         "backup-records", "records-service", "retention", "production-service",
@@ -93,7 +95,8 @@ STORE_GATE_SPECS = {
         "activity", "activity-service", "communication", "communication-service", "project-access",
     )),
     "projects": ("registry", (), (
-        "tickets", "project-service", "project-access", "owner-service", "activity-service",
+        "tickets", "project-service", "project-access", "owner-service", "agent-service",
+        "activity-service", "operations",
     )),
     "ticket_context_parity": ("registry", ("object_operations",), (
         "tickets", "project-service", "project-access", "owner-service", "agent-service",
@@ -123,7 +126,7 @@ STORE_GATE_SPECS = {
     )),
     "activity": ("registry", (), ("activity", "activity-service", "communication", "communication-service")),
     "media_authoring": ("registry", (), (
-        "media-authoring", "media-service", "project-access", "activity-service",
+        "media-authoring", "media-service", "project-access", "activity-service", "operations",
     )),
     "media_intake": ("registry", ("object_operations", "edge"), (
         "media-authoring", "media-intake", "media-inspection", "media-service", "activity-service",
@@ -180,7 +183,8 @@ STORE_GATE_SPECS = {
         "native", "native-service", "agent-service", "project-access", "activity-service",
     )),
     "native_handoff": ("registry", ("checklist-cli", "native", "checklist-client"), (
-        "native", "native-service", "communication-service", "project-access", "activity-service",
+        "native", "native-service", "agent-service", "communication-service", "project-access",
+        "activity-service",
     )),
     "native_t3": ("asm_native", (), ("native", "agent-service")),
     "native_container": ("registry", ("checklist-client", "object_operations"), (
