@@ -77,7 +77,7 @@ GATE_PACKAGES = {
     "client_protocol": {"checklist-cli", "checklist-cli-host", "checklist-client", "checklist-domain"},
     "move_export": {"checklist-cli", CLI_MOVE_PACKAGE},
     "s3_backend": {"checklist-objects", EDGE_PACKAGE},
-    "server_base": {"checklist-api", "checklist-client", "checklist-server", STORE_CORE},
+    "server_base": {"checklist-api", "checklist-client", "checklist-server", *STORE_FOUNDATION},
 }
 GATE_PATHS = {
     "catalog": ASSEMBLED_INPUTS,

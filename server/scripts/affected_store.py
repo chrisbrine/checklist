@@ -28,149 +28,200 @@ STORE_GATE_UMBRELLAS = frozenset({
 FULL_CATALOG_GATES = frozenset({"catalog", "catalog_scoped"})
 
 # (base_group, extra_non_store_keys_or_crates, store_area_suffixes)
-_HOST_ENROLLMENT = ("registry", (), ("native",))
 STORE_GATE_SPECS = {
     "deployed_edge": (None, ("edge", "checklist-api", "checklist-server"), ()),
     "mac_supervisor": (None, (), ()),
     "assembly": ("identity", ("difftest", "checklist-client", "object_operations", "edge"), ()),
     "store_admission": (None, (STORE_CORE, STORE_RUNTIME), (
         "admission", "events", "activity-service", "backup-records", "records-service",
+        "production-service", "project-service", "owner-service", "communication-service",
     )),
-    "identity": ("registry", ("object_operations",), ("project-transfer",)),
-    "harness": ("api", ("difftest",), ("owner", "owner-service")),
-    "owner_slice": ("api", (), ("owner", "owner-service")),
-    "automatic_machine_host": _HOST_ENROLLMENT,
-    "existing_machine_host": _HOST_ENROLLMENT,
-    "existing_machine_grants": _HOST_ENROLLMENT,
-    "physical_host_enrollment": _HOST_ENROLLMENT,
+    "identity": ("registry", ("object_operations",), (
+        "project-transfer", "project-access", "backup-records", "records-service",
+        "activity-service", "communication-service",
+    )),
+    "harness": ("registry", ("difftest",), ("owner", "owner-service", "communication-service")),
+    "owner_slice": ("registry", (), ("owner", "owner-service", "communication-service")),
+    "automatic_machine_host": ("registry", (), (
+        "native", "native-service", "agent-service", "activity-service",
+    )),
+    "existing_machine_host": ("registry", (), ("native", "agent-service", "activity-service")),
+    "existing_machine_grants": ("registry", (), ("native", "project-access", "activity-service")),
+    "physical_host_enrollment": ("registry", (), ("native",)),
     "catalog": ("asm_native", (), ()),
     "catalog_scoped": ("assembled", ("checklist-cli", "object_operations", "edge"), ()),
     "mcp_error_recovery": ("registry", ("checklist-client",), (
-        "tickets", "authority", "communication", "activity", "project-service", "cursors",
+        "tickets", "authority", "communication", "communication-service", "activity",
+        "activity-service", "project-service", "project-access", "owner-service",
+        "backup-records", "records-service", "cursors",
     )),
     "scenarios": ("assembled", ("checklist-cli", "object_operations", "edge"), (
         "tickets", "triage", "authority", "review", "review-mutations", "communication",
         "communication-service", "media-authoring", "media-decisions", "media-intake",
         "media-service", "backup-records", "records", "records-service", "retention",
-        "production-service", "native-service",
+        "production-service", "native-service", "project-access", "owner-service", "agent-service",
     )),
     "workflow_effort": ("registry", ("checklist-client", "object_operations", "edge"), (
         "tickets", "triage", "authority", "review", "review-mutations", "communication",
-        "communication-service", "activity", "activity-service", "project-service", "media-service",
+        "communication-service", "activity", "activity-service", "project-service",
+        "project-access", "owner-service", "media-service",
     )),
     "parity_projects": ("asm_native", (), (
         "tickets", "project-service", "project-access", "owner", "owner-service",
     )),
     "parity_workflow": ("asm_native", (), (
         "tickets", "triage", "authority", "review", "review-mutations",
-        "communication", "communication-service",
+        "communication", "communication-service", "project-access", "owner-service", "operations",
     )),
     "parity_communication": ("asm_native", (), (
         "communication", "communication-service", "activity", "activity-service",
+        "project-access", "owner-service", "agent-service",
     )),
     "parity_media": ("asm_native", (), (
         "media-authoring", "media-decisions", "media-intake", "media-inspection", "media-service",
+        "project-access", "owner-service",
     )),
     "parity_storage": ("asm_native", ("object_recovery",), (
         "backup-records", "records", "records-service", "retention", "retention-effects",
-        "project-transfer", "operations", "production-service", "media-authoring", "media-decisions",
+        "project-transfer", "operations", "production-service", "media-authoring",
+        "media-decisions", "media-service", "project-access", "owner-service",
     )),
     "parity_storage_access": ("asm_native", (), (
         "backup-records", "records-service", "retention", "production-service",
     )),
     "parity_streams": ("asm_native", (), (
-        "activity", "activity-service", "communication", "communication-service",
+        "activity", "activity-service", "communication", "communication-service", "project-access",
     )),
-    "projects": ("api", (), ("tickets", "project-service", "project-access", "activity-service")),
+    "projects": ("registry", (), (
+        "tickets", "project-service", "project-access", "owner-service", "activity-service",
+    )),
     "ticket_context_parity": ("registry", ("object_operations",), (
-        "tickets", "project-service", "owner-service", "review", "review-mutations",
-        "communication", "activity",
+        "tickets", "project-service", "project-access", "owner-service", "agent-service",
+        "review", "review-mutations", "communication", "communication-service", "activity",
     )),
-    "triages": ("api", (), ("triage", "tickets", "project-service")),
-    "authority": ("api", ("checklist-client",), (
+    "triages": ("registry", (), (
+        "triage", "tickets", "project-service", "project-access", "owner-service", "agent-service",
+    )),
+    "authority": ("registry", ("checklist-client",), (
         "authority", "tickets", "triage", "review", "review-mutations", "communication",
+        "communication-service", "activity-service", "project-service",
     )),
-    "review": ("api", (), (
-        "review", "review-mutations", "authority", "triage", "tickets", "project-service",
+    "review": ("registry", (), (
+        "review", "review-mutations", "authority", "triage", "tickets",
+        "project-service", "project-access", "owner-service",
     )),
-    "review_prepare_parity": ("registry", (), ("review", "review-mutations", "authority", "tickets")),
+    "review_prepare_parity": ("registry", (), (
+        "review", "review-mutations", "authority", "tickets",
+        "owner-service", "agent-service", "project-service",
+    )),
     "owner_attempt_policy_parity": ("registry", (), (
         "authority", "review", "review-mutations", "owner", "owner-service",
+        "communication-service", "project-service",
     )),
-    "communication": ("api", ("checklist-client",), ("communication", "communication-service")),
-    "activity": ("api", (), ("activity", "activity-service", "communication")),
-    "media_authoring": ("api", (), ("media-authoring", "media-service")),
-    "media_intake": ("api", ("object_operations", "edge"), (
-        "media-authoring", "media-intake", "media-inspection", "media-service",
+    "communication": ("registry", ("checklist-client",), (
+        "communication", "communication-service", "activity-service", "project-service",
     )),
-    "media_decisions": ("api", (), ("media-authoring", "media-decisions", "media-intake", "media-service")),
-    "media_decisions_terminal": ("api", (), ("media-authoring", "media-decisions", "media-service")),
+    "activity": ("registry", (), ("activity", "activity-service", "communication", "communication-service")),
+    "media_authoring": ("registry", (), (
+        "media-authoring", "media-service", "project-access", "activity-service",
+    )),
+    "media_intake": ("registry", ("object_operations", "edge"), (
+        "media-authoring", "media-intake", "media-inspection", "media-service", "activity-service",
+    )),
+    "media_decisions": ("api", (), (
+        "media-authoring", "media-decisions", "media-intake", "media-service", "activity-service",
+    )),
+    "media_decisions_terminal": ("registry", (), (
+        "media-authoring", "media-decisions", "media-service", "production-service",
+    )),
     "media_example_read_parity": ("registry", ("object_operations",), (
         "media-authoring", "media-intake", "media-service",
     )),
-    "media_projection_parity": ("registry", (), ("media-authoring", "media-decisions", "media-service")),
+    "media_projection_parity": ("registry", (), (
+        "media-authoring", "media-decisions", "media-service", "activity-service",
+    )),
     "media_schema_contract": ("registry", ("checklist-client",), (
         "media-authoring", "media-decisions", "media-intake", "media-service",
     )),
-    "backup_records": ("api", ("checklist-server",), (
-        "backup-records", "records", "records-service", "production-service",
+    "backup_records": ("registry", ("checklist-server",), (
+        "backup-records", "records", "records-service", "production-service", "communication-service",
     )),
     "backup_attention_parity": ("registry", (), ("backup-records", "records-service", "production-service")),
     "storage_catalog_settlement": ("registry", ("object_operations",), (
-        "backup-records", "records-service", "retention",
+        "backup-records", "records-service", "retention", "activity-service",
     )),
     "storage_incomplete_retirement": ("registry", (), ("backup-records", "records-service", "production-service")),
     "storage_projection_parity": ("registry", (), (
-        "backup-records", "records-service", "retention", "owner-service",
+        "backup-records", "records-service", "retention", "owner-service", "project-access",
     )),
-    "retention_records": ("api", (), ("retention", "retention-effects", "records-service", "production-service")),
-    "project_transfer": ("api", (), ("project-transfer", "project-access", "records")),
+    "retention_records": ("registry", (), (
+        "retention", "retention-effects", "records-service", "production-service", "project-access",
+    )),
+    "project_transfer": ("registry", (), (
+        "project-transfer", "project-access", "records", "activity-service",
+    )),
     "object_lifecycle": ("api", ("object_operations", "edge"), ()),
     "object_retention": ("registry", ("object_operations", "object_recovery"), (
         "backup-records", "records-service", "retention", "retention-effects", "production-service",
     )),
     "attachment_read_replay": ("api", ("object_operations",), ("records-service", "retention-effects")),
     "upload_reissue_parity": ("registry", ("object_operations",), ("media-intake", "media-service")),
-    "move_import": ("identity", ("checklist-cli", "cli_move"), (
+    "move_import": ("identity", ("checklist-api-registry", "checklist-cli", "cli_move"), (
         "records", "activity", "activity-service", "media-decisions",
     )),
     "move_verify": ("identity", ("checklist-cli", "cli_move"), ("records",)),
-    "native_capture": ("asm_native", (), ("native", "native-service", "authority")),
-    "native_cli": ("asm_native", (), ("native", "native-service", "agent-service")),
+    "native_capture": ("asm_native", (), (
+        "native", "native-service", "authority", "project-access", "owner-service",
+    )),
+    "native_cli": ("asm_native", (), (
+        "native", "native-service", "agent-service", "project-access", "owner-service",
+    )),
     "native_desktop": ("registry", ("checklist-cli", "native", "checklist-client"), (
-        "native", "native-service", "agent-service",
+        "native", "native-service", "agent-service", "project-access", "activity-service",
     )),
     "native_handoff": ("registry", ("checklist-cli", "native", "checklist-client"), (
-        "native", "native-service", "communication-service",
+        "native", "native-service", "communication-service", "project-access", "activity-service",
     )),
     "native_t3": ("asm_native", (), ("native", "agent-service")),
     "native_container": ("registry", ("checklist-client", "object_operations"), (
         "native", "native-service", "agent-service", "activity-service",
-        "communication-service", "owner-service",
+        "communication-service", "owner-service", "project-access",
     )),
     "native_proof_level": ("registry", (), ("native", "native-service", "activity-service")),
     "conversation_proof": ("registry", ("checklist-client",), (
         "native", "native-service", "activity-service", "communication-service",
     )),
-    "proof_fix8_machine_fence": ("registry", (), ("native", "native-service")),
-    "proof_fix8_sender_notice": ("registry", (), ("native", "native-service", "communication-service")),
-    "provider_operability": ("registry", (), (
-        "native", "native-service", "activity", "operations", "production-service",
+    "proof_fix8_machine_fence": ("registry", (), ("native", "native-service", "activity-service")),
+    "proof_fix8_sender_notice": ("registry", (), (
+        "native", "native-service", "communication-service", "activity-service",
     )),
-    "owner_agents": ("api", (), ("agent-service", "native-service", "activity", "communication")),
-    "owner_agent_roster": ("registry", (), ("agent-service", "native", "native-service")),
-    "owner_inbox": ("api", (), ("owner", "owner-service", "media-authoring")),
-    "owner_workspace_binding": ("registry", ("difftest",), ("owner", "owner-service", "native")),
+    "provider_operability": ("registry", (), (
+        "native", "native-service", "activity", "operations", "production-service", "project-access",
+    )),
+    "owner_agents": ("registry", (), (
+        "agent-service", "native-service", "activity", "activity-service", "communication",
+    )),
+    "owner_agent_roster": ("registry", (), ("agent-service", "native", "native-service", "activity-service")),
+    "owner_inbox": ("registry", (), ("owner", "owner-service", "media-authoring", "communication-service")),
+    "owner_workspace_binding": ("registry", ("difftest",), (
+        "owner", "owner-service", "native", "project-access",
+    )),
     "workspace_projection_parity": ("registry", (), (
         "owner-service", "project-service", "project-access", "activity-service",
     )),
 }
 WEB_GATE_STORE_AREAS = {
-    "browser_reader": ((), ("activity-service", "project-access")),
-    "browser_reader_m2": ((), ("activity-service", "project-access", "project-service", "tickets")),
-    "browser_reader_m3": (("object_operations",), ("activity-service", "media-service")),
+    "browser_reader": ((), ("activity-service", "project-access", "owner-service")),
+    "browser_reader_m2": ((), (
+        "activity-service", "project-access", "project-service", "tickets",
+        "agent-service", "owner-service",
+    )),
+    "browser_reader_m3": (("object_operations",), (
+        "activity-service", "media-service", "project-access", "owner-service",
+    )),
     "browser_owner_writes": ((), (
-        "activity-service", "owner-service", "tickets", "communication",
+        "activity-service", "owner-service", "project-access", "agent-service",
+        "media-service", "records-service", "tickets", "communication",
         "media-decisions", "backup-records",
     )),
 }

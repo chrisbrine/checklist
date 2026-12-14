@@ -16,7 +16,8 @@ import unittest
 from unittest.mock import patch
 
 import affected
-from affected_store import STORE_CORE, STORE_RUNTIME, FULL_CATALOG_GATES, gate_dependents, is_store_area
+from affected_store import STORE_CORE, STORE_FOUNDATION, is_store_area
+from test_affected_store import independent_required_gates
 
 
 REFERENCE = "efa9a1e9a6ceef390f5db3f1a14638fdcaee7772"
@@ -24,6 +25,7 @@ MODES = ("build", "test", "check")
 STORE = "checklist-store"
 DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations",
              "checklist-object-recovery", "checklist-move-json"}
+DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
 EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention"}
 
@@ -208,13 +210,15 @@ def expected_packages(packages, mode):
             for op in package_operations(mode) for name in packages}
 
 
-def expected_gates(routes, crate, path, mode):
-    gates = routes.gates_for_path(path)
-    if mode != "build":
-        scoped = gate_dependents(crate, routes.dependencies)
-        gates |= {n for n in routes.targets if n in affected.GATE_PACKAGES and affected.GATE_PACKAGES[n] & scoped}
-        if is_store_area(crate) and STORE_RUNTIME in routes.package_dependents(crate):
-            gates |= FULL_CATALOG_GATES & routes.targets.keys()
+def narrowed_gate_crates(packages):
+    return {p["name"] for p in packages if p["name"] in DECOUPLED_GATES or (
+        is_store_area(p["name"]) and p["name"] not in STORE_FOUNDATION
+    )}
+
+
+def expected_gates(routes, crate, path, mode, required_gates):
+    """Build non-tautological gate expectations from Rust sources, not affected.GATE_PACKAGES."""
+    gates = routes.gates_for_path(path) | (required_gates.get(crate, set()) & routes.targets.keys() if mode != "build" else set())
     required = set(selected_tests(gates, mode)) | {
         ("service", g, affected.missing_service_input(g) or "") for g in gates & affected.SERVICE_GATES.keys()
     }
@@ -290,6 +294,8 @@ class ReferencePlannerTests(unittest.TestCase):
         excluded_scopes = cls.edge_fixtures | set(affected.EDGE_QUALIFICATION_SQL)
         cls.package_scopes = explicit_package_scopes(cls.new_packages, cls.current, excluded_scopes)
         cls.routes = affected.WorkspaceRoutes(cls.root, cls.new_packages)
+        cls.narrowed_crates = narrowed_gate_crates(cls.new_packages)
+        cls.required_gates = independent_required_gates(cls.root, cls.routes)
         cls.old_targets = test_targets(cls.old_planner.workspace_packages(cls.reference))
         cls.current_targets = test_targets(cls.new_packages)
         # The reference's unknown-test fallback covers its own tree. New
@@ -369,8 +375,11 @@ class ReferencePlannerTests(unittest.TestCase):
                 required = before(path, mode).union(*(before(old, mode) for old in origins[path]))
                 if scope := self.package_scopes.get(path):
                     crate, packages = scope
-                    explicit = expected_packages(packages, mode) | expected_gates(self.routes, crate, path, mode)
-                    required = source_package_requirements(required, explicit, mode, replace_gates=True)
+                    narrowed = crate in self.narrowed_crates
+                    explicit = expected_packages(packages, mode)
+                    if narrowed:
+                        explicit |= expected_gates(self.routes, crate, path, mode, self.required_gates)
+                    required = source_package_requirements(required, explicit, mode, replace_gates=narrowed)
                 if path in self.new_test_inputs:
                     owners = self.new_test_inputs[path]
                     if not owners:
@@ -448,6 +457,20 @@ class ReferencePlannerTests(unittest.TestCase):
               f"{elapsed:.2f}s", flush=True)
         self.assertLess(elapsed, 90.0)
 
+    def tight_path_requirements(self, required, paths, tight, mode, current_packages):
+        packages = set().union(*(self.package_scopes[path][1] for path in tight))
+        explicit = expected_packages(packages, mode)
+        narrowed = {p for p in tight if self.package_scopes[p][0] in self.narrowed_crates}
+        if narrowed:
+            for path in narrowed:
+                explicit.update(expected_gates(self.routes, self.package_scopes[path][0], path, mode, self.required_gates))
+            legacy = selections(self.old_planner, self.reference, self.reference_inputs(paths - self.package_scopes.keys()), mode)
+            explicit.update(map_successors(legacy, current_packages, self.core_dependents))
+            if preserved := tight - narrowed:
+                pres = selections(self.old_planner, self.reference, self.reference_inputs(preserved), mode)
+                explicit.update(e for e in map_successors(pres, current_packages, self.core_dependents) if not package_case(e, mode))
+        return source_package_requirements(required, explicit, mode, replace_gates=bool(narrowed))
+
     def assert_path_coverage(self, samples, env):
         current_packages = crate_names(self.new_packages)
 
@@ -460,16 +483,8 @@ class ReferencePlannerTests(unittest.TestCase):
                 actual = self.select_current(paths, mode)
                 reference = selections(self.old_planner, self.reference, self.reference_inputs(paths), mode)
                 required = set(map_successors(reference, current_packages, self.core_dependents))
-                tight = paths & self.package_scopes.keys()
-                if tight:
-                    packages = set().union(*(self.package_scopes[path][1] for path in tight))
-                    explicit = expected_packages(packages, mode)
-                    for path in tight:
-                        explicit.update(expected_gates(self.routes, self.package_scopes[path][0], path, mode))
-                    legacy = paths - self.package_scopes.keys()
-                    legacy_selection = selections(self.old_planner, self.reference, self.reference_inputs(legacy), mode)
-                    explicit.update(map_successors(legacy_selection, current_packages, self.core_dependents))
-                    required = source_package_requirements(required, explicit, mode, replace_gates=True)
+                if tight := paths & self.package_scopes.keys():
+                    required = self.tight_path_requirements(required, paths, tight, mode, current_packages)
                 singles = set().union(*(singleton(path, mode) for path in paths))
                 missing = missing_selections(required, actual, self.old_planner) | (singles - actual)
                 self.assertFalse(missing, f"{mode} {sorted(paths)} with {sorted(env)}: {missing}")
