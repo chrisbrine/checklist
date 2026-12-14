@@ -24,6 +24,8 @@ REFERENCE_INDEXES = (
 OPERATION_READ_TABLE = f'{REFERENCES}/driven-helpers.md'
 REPO_ENTRY_POINTS = ('README.md', 'AGENTS.md', 'docs/implementation-status.md')
 PRIVATE_RECEIPT_PATH = re.compile(r'/evidence/[A-Za-z0-9_.-]+/\d{4}-\d{2}-\d{2}-[A-Za-z0-9_.-]+\.(?:md|log|json)')
+SKILL_MAX_BYTES = 1_500
+REFERENCE_MAX_BYTES = 4_096
 
 
 def backticked(text: str) -> set[str]:
@@ -65,15 +67,61 @@ def rule_errors(root: Path, rule_text: dict[str, tuple[str, ...]]) -> list[str]:
     return errors
 
 
-def index_errors(root: Path) -> list[str]:
-    """SKILL.md links every reference, directly or through a reference index that it links."""
-    index = (root / 'skills/checklist/SKILL.md').read_text()
+def package_root_errors(skill_root: Path) -> list[str]:
+    """Fail closed when a skill package path does not exist, is not a directory, or lacks SKILL.md."""
+    root = skill_root.resolve()
+    if not root.exists():
+        return [f'{root}: skill package directory does not exist']
+    if not root.is_dir():
+        return [f'{root}: skill package path is not a directory']
+    if not (root / 'SKILL.md').is_file():
+        return [f'{root}: missing SKILL.md']
+    return []
+
+
+def package_index_errors(skill_root: Path, *, skill_label: str = 'SKILL.md') -> list[str]:
+    """SKILL.md links every reference in references/, directly or through a linked reference index."""
+    root_errors = package_root_errors(skill_root)
+    if root_errors:
+        return root_errors
+    root = skill_root.resolve()
+    references = root / 'references'
+    if not references.is_dir():
+        return []
+    index = (root / 'SKILL.md').read_text()
     linked = [name for name in REFERENCE_INDEXES if f'references/{name}' in index]
     for name in linked:
-        parts = re.findall(r'\]\(([a-z0-9-]+\.md)', (root / REFERENCES / name).read_text())
-        index += ' '.join(f'references/{part}' for part in parts)
-    return [f'skills/checklist/SKILL.md: does not link references/{path.name}'
-            for path in sorted((root / REFERENCES).glob('*.md')) if f'references/{path.name}' not in index]
+        part_index = references / name
+        if part_index.is_file():
+            parts = re.findall(r'\]\(([a-z0-9-]+\.md)', part_index.read_text())
+            index += ' '.join(f'references/{part}' for part in parts)
+    return [f'{skill_label}: does not link {path.relative_to(root).as_posix()}'
+            for path in sorted(references.rglob('*.md')) if path.relative_to(root).as_posix() not in index]
+
+
+def package_budget_errors(skill_root: Path) -> list[str]:
+    """Ensure SKILL.md and reference files stay within standalone size budgets."""
+    root_errors = package_root_errors(skill_root)
+    if root_errors:
+        return root_errors
+    root = skill_root.resolve()
+    errors: list[str] = []
+    skill_size = (root / 'SKILL.md').stat().st_size
+    if skill_size > SKILL_MAX_BYTES:
+        errors.append(f'SKILL.md: exceeds {SKILL_MAX_BYTES} B budget ({skill_size} B)')
+    references = root / 'references'
+    if references.is_dir():
+        for path in sorted(references.rglob('*.md')):
+            size = path.stat().st_size
+            if size > REFERENCE_MAX_BYTES:
+                rel = path.relative_to(root).as_posix()
+                errors.append(f'{rel}: exceeds {REFERENCE_MAX_BYTES} B budget ({size} B)')
+    return errors
+
+
+def index_errors(root: Path) -> list[str]:
+    """SKILL.md links every reference, directly or through a reference index that it links."""
+    return package_index_errors(root / 'skills/checklist', skill_label='skills/checklist/SKILL.md')
 
 
 def operation_table_errors(root: Path) -> list[str]:
@@ -96,56 +144,72 @@ def operation_table_errors(root: Path) -> list[str]:
     return errors
 
 
-def example_errors(skill_root: Path) -> list[str]:
-    """Check JSON code blocks and report_text expected_sha256 examples inside a skill package."""
-    errors: list[str] = []
+def _check_package_files(
+    skill_root: Path,
+    checker,
+    *,
+    ignore_files: set[str] | frozenset[str] = frozenset(),
+) -> list[str]:
+    root_errors = package_root_errors(skill_root)
+    if root_errors:
+        return root_errors
     root = skill_root.resolve()
+    errors: list[str] = []
     for path in sorted(root.rglob('*.md')):
         rel = path.relative_to(root).as_posix()
-        body = path.read_text()
-        for match in re.finditer(r'```json\n(.*?)\n```', body, re.S):
-            line = body.count('\n', 0, match.start()) + 1
-            try:
-                value = json.loads(match.group(1))
-            except json.JSONDecodeError as error:
-                errors.append(f'{rel}:{line}: invalid JSON example: {error}')
-                continue
-            if isinstance(value, dict) and isinstance(value.get('source'), dict):
-                source = value['source']
-                if source.get('kind') == 'report_text' and isinstance(source.get('text'), str):
-                    digest = hashlib.sha256(source['text'].encode('utf-8')).hexdigest()
-                    if value.get('expected_sha256') != digest:
-                        errors.append(f'{rel}:{line}: report_text expected_sha256 does not match text digest')
+        if rel not in ignore_files:
+            errors += checker(path, root, rel)
+    return errors
+
+
+def _file_example_errors(path: Path, _root: Path, rel: str) -> list[str]:
+    errors: list[str] = []
+    body = path.read_text()
+    for match in re.finditer(r'```json\n(.*?)\n```', body, re.S):
+        line = body.count('\n', 0, match.start()) + 1
+        try:
+            value = json.loads(match.group(1))
+        except json.JSONDecodeError as error:
+            errors.append(f'{rel}:{line}: invalid JSON example: {error}')
+            continue
+        if isinstance(value, dict) and isinstance(value.get('source'), dict):
+            source = value['source']
+            if source.get('kind') == 'report_text' and isinstance(source.get('text'), str):
+                digest = hashlib.sha256(source['text'].encode('utf-8')).hexdigest()
+                if value.get('expected_sha256') != digest:
+                    errors.append(f'{rel}:{line}: report_text expected_sha256 does not match text digest')
+    return errors
+
+
+def example_errors(skill_root: Path) -> list[str]:
+    """Check JSON code blocks and report_text expected_sha256 examples inside a skill package."""
+    return _check_package_files(skill_root, _file_example_errors)
+
+
+def _file_link_errors(path: Path, root: Path, rel: str) -> list[str]:
+    errors: list[str] = []
+    body = path.read_text()
+    for label, match in private_identifiers(body):
+        line = body.count('\n', 0, match.start()) + 1
+        errors.append(f'{rel}:{line}: concrete private identifier ({label})')
+    for match in PRIVATE_RECEIPT_PATH.finditer(body):
+        line = body.count('\n', 0, match.start()) + 1
+        errors.append(f'{rel}:{line}: concrete private receipt path')
+    for line, raw in markdown_links(body):
+        target, _, fragment = raw.partition('#')
+        destination = (path.parent / target).resolve() if target else path
+        if not destination.is_relative_to(root):
+            errors.append(f'{rel}:{line}: link escapes standalone skill package: {raw}')
+        elif not destination.exists():
+            errors.append(f'{rel}:{line}: missing link target: {raw}')
+        elif fragment and destination.suffix == '.md' and fragment not in markdown_anchors(destination):
+            errors.append(f'{rel}:{line}: missing heading anchor: {raw}')
     return errors
 
 
 def package_link_errors(skill_root: Path, *, ignore_files: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """Validate that a skill package is self-contained with valid internal links and no private receipts."""
-    errors: list[str] = []
-    root = skill_root.resolve()
-    for path in sorted(root.rglob('*.md')):
-        rel = path.relative_to(root).as_posix()
-        if rel in ignore_files:
-            continue
-        body = path.read_text()
-        for label, match in private_identifiers(body):
-            line = body.count('\n', 0, match.start()) + 1
-            errors.append(f'{rel}:{line}: concrete private identifier ({label})')
-        for match in PRIVATE_RECEIPT_PATH.finditer(body):
-            line = body.count('\n', 0, match.start()) + 1
-            errors.append(f'{rel}:{line}: concrete private receipt path')
-        for line, raw in markdown_links(body):
-            target, _, fragment = raw.partition('#')
-            destination = (path.parent / target).resolve() if target else path
-            if not destination.is_relative_to(root):
-                errors.append(f'{rel}:{line}: link escapes standalone skill package: {raw}')
-                continue
-            if not destination.exists():
-                errors.append(f'{rel}:{line}: missing link target: {raw}')
-                continue
-            if fragment and destination.suffix == '.md' and fragment not in markdown_anchors(destination):
-                errors.append(f'{rel}:{line}: missing heading anchor: {raw}')
-    return errors
+    return _check_package_files(skill_root, _file_link_errors, ignore_files=ignore_files)
 
 
 def repo_link_errors(root: Path) -> list[str]:
@@ -170,6 +234,19 @@ def repo_link_errors(root: Path) -> list[str]:
     return errors
 
 
+def package_errors(skill_root: Path, *, ignore_files: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Validate a standalone skill package root, reference index, size budgets, internal links and examples."""
+    root_errors = package_root_errors(skill_root)
+    if root_errors:
+        return root_errors
+    return (
+        package_index_errors(skill_root)
+        + package_budget_errors(skill_root)
+        + package_link_errors(skill_root, ignore_files=ignore_files)
+        + example_errors(skill_root)
+    )
+
+
 def skill_reference_errors(root: Path, rule_text: dict[str, tuple[str, ...]]) -> list[str]:
     """Keep the shared skill rules, its reference index and its operation read table consistent."""
     return rule_errors(root, rule_text) + index_errors(root) + operation_table_errors(root)
@@ -186,16 +263,20 @@ def main(argv: list[str] | None = None) -> int:
     errors: list[str] = []
     if args.package is not None:
         package = args.package.resolve()
-        errors += package_link_errors(package, ignore_files=ignore)
-        errors += example_errors(package)
+        errors += package_errors(package, ignore_files=ignore)
     else:
         repo = args.repo.resolve()
         skill = repo / 'skills/checklist'
-        errors += index_errors(repo)
         errors += operation_table_errors(repo)
         errors += repo_link_errors(repo)
-        errors += package_link_errors(skill, ignore_files=ignore)
-        errors += example_errors(skill)
+        root_errors = package_root_errors(skill)
+        if root_errors:
+            errors += root_errors
+        else:
+            errors += index_errors(repo)
+            errors += package_budget_errors(skill)
+            errors += package_link_errors(skill, ignore_files=ignore)
+            errors += example_errors(skill)
     if errors:
         for item in errors:
             print(item, file=sys.stderr)

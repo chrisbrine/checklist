@@ -2,6 +2,8 @@
 
 Part of [coordination](coordinate.md). Next: [combined round sequence](coordinate-sequence.md).
 
+Legacy Mac Swift scope: `script/affected_tests.py`, `.local/build/test-impact-map.json` and signed test-slot qualification details below apply to the retired root Swift package; active Rust server, Mac (`apps/macos/`) and web (`apps/web/`) work uses `server/scripts/affected.sh` / `check.sh`, `apps/macos/scripts/check.sh` and `node --test apps/web/*.test.js`.
+
 8. Decide and cite. Before any owner request, search the owner's records; when one covers the point, cite its request and response IDs. Ask only when no record covers an irreversible decision, with one request that covers every affected and later ticket.
 9. Report to the owner only when a pass finishes, an owner decision is needed, or the plan changes by more than an hour.
 10. Watch without blocking. The orchestrator runs exactly one background watcher with a limit of at most 10 minutes, re-arms it when it reports, checks each runner's progress, stops a runner that passes its time limit and stops leftover slots. It never blocks the thread with a long foreground wait and never restarts a task the owner moved to the background.

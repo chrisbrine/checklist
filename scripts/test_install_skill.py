@@ -277,11 +277,14 @@ class InstallSkillTests(unittest.TestCase):
         self.assertEqual(skill_references.index_errors(REPO), [])
         self.assertEqual(skill_references.operation_table_errors(REPO), [])
         self.assertEqual(skill_references.repo_link_errors(REPO), [])
+        validator = REPO / 'scripts/skill_references.py'
         for target in (real_source, self.claude, self.codex):
-            self.assertEqual(skill_references.example_errors(target), [])
-            # setup.md is edited by sibling ticket CL-634; every other installed file must be self-contained.
-            errors = skill_references.package_link_errors(target, ignore_files={'references/setup.md'})
+            errors = skill_references.package_errors(target)
             self.assertEqual(errors, [], f'standalone package errors in {target}: {errors}')
+            cli = subprocess.run([sys.executable, str(validator), '--package', str(target)],
+                                 env=self.environment, capture_output=True, text=True, timeout=60)
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            self.assertIn('skill_references ok:', cli.stdout)
 
     def test_package_validator_rejects_escaping_links_private_receipts_and_bad_examples(self):
         broken = self.root / 'broken-skill'
@@ -299,6 +302,43 @@ class InstallSkillTests(unittest.TestCase):
         self.assertTrue(any('concrete private receipt path' in e for e in link_errors), link_errors)
         example_errors = skill_references.example_errors(broken)
         self.assertTrue(any('expected_sha256 does not match' in e for e in example_errors), example_errors)
+
+    def test_package_cli_rejects_missing_non_dir_and_empty_directories(self):
+        validator = REPO / 'scripts/skill_references.py'
+        missing = self.root / 'definitely-missing-skill'
+        file_path = self.root / 'not-a-dir.md'
+        file_path.write_text('# Not a directory\n')
+        empty = self.root / 'empty-skill'
+        empty.mkdir()
+        cases = (
+            (missing, 'does not exist'),
+            (file_path, 'not a directory'),
+            (empty, 'missing SKILL.md'),
+        )
+        for target, expected in cases:
+            with self.subTest(target=target.name):
+                self.assertTrue(any(expected in e for e in skill_references.package_errors(target)))
+                self.assertTrue(any(expected in e for e in skill_references.package_link_errors(target)))
+                cli = subprocess.run([sys.executable, str(validator), '--package', str(target)],
+                                     env=self.environment, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(cli.returncode, 0, cli.stdout)
+                self.assertIn(expected, cli.stderr)
+
+    def test_package_cli_rejects_unlinked_reference_oversized_files_and_escaping_links(self):
+        validator = REPO / 'scripts/skill_references.py'
+        pkg = self.root / 'standalone-negative'
+        (pkg / 'references').mkdir(parents=True)
+        (pkg / 'SKILL.md').write_text(
+            SKILL + '[Work](references/work.md)\n[Escape](../../docs/outside.md)\n' + ('x' * 1500) + '\n')
+        (pkg / 'references/work.md').write_text('# Work\n' + ('y' * 4100) + '\n')
+        (pkg / 'references/orphan.md').write_text('# Orphan\n')
+        cli = subprocess.run([sys.executable, str(validator), '--package', str(pkg)],
+                             env=self.environment, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(cli.returncode, 0, cli.stdout)
+        self.assertIn('does not link references/orphan.md', cli.stderr)
+        self.assertIn('SKILL.md: exceeds 1500 B budget', cli.stderr)
+        self.assertIn('references/work.md: exceeds 4096 B budget', cli.stderr)
+        self.assertIn('escapes standalone skill package', cli.stderr)
 
 
 if __name__ == '__main__':

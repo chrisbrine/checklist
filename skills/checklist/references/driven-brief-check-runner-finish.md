@@ -8,4 +8,4 @@ Part of [driven sessions](driven-sessions.md).
 
 9. Finish with the [scratch cleanup and cache settings](driven-scratch.md) step after the test GUI closes and evidence is preserved. Include the preview/apply result and retained bytes in the report.
 
-Final report: actual Codex thread identity; build ID and slot; each acceptance item shown yes/no with the key observed values; report and screenshot attachment IDs with SHA-256; synthetic data final states; cleanup result; anything not checked and why. These are observations, not review verdicts.
+Final report: actual Claude, Codex, or Gemini conversation/session identity; build ID and slot; each acceptance item shown yes/no with the key observed values; report and screenshot attachment IDs with SHA-256; synthetic data final states; cleanup result; anything not checked and why. These are observations, not review verdicts.
