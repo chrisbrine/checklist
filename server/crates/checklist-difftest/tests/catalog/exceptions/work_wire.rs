@@ -1,4 +1,4 @@
-use super::{EVIDENCE_MANIFEST, WireException, connected, omitted_tool};
+use super::{EVIDENCE_MANIFEST, REVIEWER_WRITES, WireException, connected, reviewer_omission};
 use serde_json::Value;
 
 #[rustfmt::skip]
@@ -26,17 +26,41 @@ pub(super) const WIRE: &[WireException] = &[
     WireException::new(None, "work_submit", "/inputSchema/required", r####"["command_id","project_id"]"####, r####"["project_id","evidence_manifest","command_id"]"####, EVIDENCE_MANIFEST),
 ];
 
+#[rustfmt::skip]
+const ALWAYS_OMITTED: &[(&str, &str)] = &[
+    ("agent_message_send", "docs/assistant-plugin.md:3–9 and docs/server/api.md:835–841, 971"),
+    ("agent_resolve", "docs/assistant-plugin.md:3–9 and docs/server/api.md:835–841, 972"),
+    ("project_create", "docs/server/api.md:554–569, 1015"),
+    ("session_register", "docs/server/api.md:654 and docs/server/auth.md:169–174"),
+    ("source_review_execute", "docs/server/api.md:697–698, 957–986"),
+    ("triage_orchestrate", "docs/server/api.md:1051 and docs/server/ui.md:370–372"),
+];
+
 pub(super) fn catalog_membership(
     scope: &str,
     tool: &str,
     swift: Option<&Value>,
     rust: Option<&Value>,
 ) -> Option<&'static str> {
+    if !connected(scope) {
+        return None;
+    }
     match (swift, rust) {
-        (Some(_), None) => omitted_tool(scope, tool),
-        (None, Some(_)) if tool == "work_handoff" && connected(scope) => {
+        (None, Some(_)) if tool == "work_handoff" => {
             Some("docs/mcp-contract.md#task-and-work-tools")
         }
+        (Some(_), None) => ALWAYS_OMITTED
+            .iter()
+            .find_map(|(name, contract)| (*name == tool).then_some(*contract))
+            .or_else(|| {
+                (scope == "enrolled" && REVIEWER_WRITES.contains(&tool))
+                    .then_some("docs/mcp-contract.md:169–175, 346–351, 435–436")
+            })
+            .or_else(|| {
+                (scope == "reviewer")
+                    .then(|| reviewer_omission(tool))
+                    .flatten()
+            }),
         _ => None,
     }
 }

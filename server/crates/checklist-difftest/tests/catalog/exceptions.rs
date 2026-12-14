@@ -132,26 +132,8 @@ fn admitted_preview(tool: &str) -> Option<&'static str> {
     }
 }
 
-fn omitted_tool(scope: &str, tool: &str) -> Option<&'static str> {
-    if !connected(scope) {
-        return None;
-    }
-    match tool {
-        "project_create" => Some("docs/server/api.md:554–569, 1015"),
-        "session_register" => Some("docs/server/api.md:654 and docs/server/auth.md:169–174"),
-        "source_review_execute" => Some("docs/server/api.md:697–698, 957–986"),
-        "triage_orchestrate" => Some("docs/server/api.md:1051 and docs/server/ui.md:370–372"),
-        _ if scope == "enrolled" && REVIEWER_WRITES.contains(&tool) => {
-            Some("docs/mcp-contract.md:169–175, 346–351, 435–436")
-        }
-        _ if scope == "reviewer" => reviewer_omission(tool),
-        _ => None,
-    }
-}
-
 fn reviewer_omission(tool: &str) -> Option<&'static str> {
     [
-        (ASSISTANT_ROUTES, "docs/server/api.md:581–586, 621–628"),
         (STORAGE_ADMIN, "docs/server/ui.md:374–378, 388–390"),
         (
             IMPLEMENTATION_AND_ADMIN,
@@ -212,9 +194,6 @@ const REVIEWER_WRITES: &[&str] = &[
     "review_evidence_add",
     "review_record",
 ];
-
-// docs/server/api.md:581–586, 621–628 and docs/server/ui.md:403.
-const ASSISTANT_ROUTES: &[&str] = &["agent_message_send", "agent_resolve"];
 
 // docs/mcp-contract.md:1035–1049 and docs/server/ui.md:374–378, 388–390.
 
@@ -485,6 +464,15 @@ fn catalog_exceptions_apply_only_to_the_approved_role_and_shape() {
     assert!(reason("enrolled", &omission, None).is_some());
     for scope in ["reviewer", "combined", "setup", "disconnected"] {
         assert_eq!(reason(scope, &omission, None), None, "{scope}");
+    }
+    for name in ["agent_message_send", "agent_resolve"] {
+        let diff = (name, String::new(), Some(&legacy), None);
+        for scope in ["enrolled", "reviewer", "combined"] {
+            assert!(reason(scope, &diff, None).is_some(), "{scope}/{name}");
+        }
+        for scope in ["setup", "disconnected"] {
+            assert_eq!(reason(scope, &diff, None), None, "{scope}/{name}");
+        }
     }
     let bounded = json!({"type":"number","minimum":0,"maximum":45});
     let unbounded = json!({"type":"number","minimum":0});

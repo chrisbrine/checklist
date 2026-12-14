@@ -2,6 +2,8 @@
 pub mod assembly;
 #[path = "catalog/attachment_fixture.rs"]
 mod attachment_fixture;
+#[path = "catalog/disabled_contact.rs"]
+mod disabled_contact;
 #[path = "identity_support/core.rs"]
 pub mod identity_fixture;
 #[path = "catalog/owner_proof.rs"]

@@ -16,18 +16,20 @@ async fn disabled_assistant_resolution_never_returns_a_routing_target() {
             &binding("worker", "disabled-resolution", &caps),
         )
         .await;
-    assert!(
-        direct_catalog(&server, &caller.access_token)
-            .await
-            .contains_key("agent_resolve")
-    );
+    let catalog = direct_catalog(&server, &caller.access_token).await;
+    assert!(catalog.contains_key("message_send"));
+    assert!(!catalog.contains_key("agent_resolve"));
+    assert!(!catalog.contains_key("agent_message_send"));
     for (selector, target) in [("name", "Synthetic"), ("agent_profile_id", "synthetic")] {
         let mut args = json!({"project_id":PROJECT, (selector):target});
-        let reply = catalog_tool(&server, &caller, "agent_resolve", args.clone()).await;
-        let data = &reply["result"]["structuredContent"];
-        assert_eq!(data["state"], "not_found");
-        assert_eq!(data["candidates"], json!([]));
-        assert!(data.get("recipient_target").is_none());
+        assert_assembled_refusal(
+            &server,
+            &caller.access_token,
+            "agent_resolve",
+            args.clone(),
+            "TOOL_UNAVAILABLE",
+        )
+        .await;
         let path = "/v1/queries/agent_resolve";
         let (_, http) = json_response(
             server.get_query(
@@ -38,7 +40,9 @@ async fn disabled_assistant_resolution_never_returns_a_routing_target() {
             StatusCode::OK,
         )
         .await;
-        assert_eq!(&http["data"], data);
+        assert_eq!(http["data"]["state"], "not_found");
+        assert_eq!(http["data"]["candidates"], json!([]));
+        assert!(http["data"].get("recipient_target").is_none());
         json_response(
             server.get_query(
                 path,
@@ -54,7 +58,7 @@ async fn disabled_assistant_resolution_never_returns_a_routing_target() {
             &caller.access_token,
             "agent_resolve",
             args,
-            "FORBIDDEN",
+            "TOOL_UNAVAILABLE",
         )
         .await;
     }

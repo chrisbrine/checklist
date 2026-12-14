@@ -95,6 +95,17 @@ async fn assert_role_tools(server: &Assembly, caller: &Credentials, column: usiz
         };
         assert_assembled_refusal(server, access, tool, json!({"unknown_field":true}), code).await;
     }
+    for disabled in ["agent_resolve", "agent_message_send"] {
+        assert!(!catalog.contains_key(disabled), "{label}/{disabled}");
+        assert_assembled_refusal(
+            server,
+            access,
+            disabled,
+            json!({"project_id":PROJECT}),
+            "TOOL_UNAVAILABLE",
+        )
+        .await;
+    }
     for (tool, arguments) in [
         ("service_info", json!({})),
         ("session_list", json!({"project_id":PROJECT})),

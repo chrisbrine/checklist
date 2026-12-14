@@ -1,4 +1,4 @@
-use super::{AgentAction, Permission, Tool, Value, json, read_roles, worker_read};
+use super::{Tool, Value, json, read_roles, worker_read};
 use crate::registry::mcp::pickup_actions;
 
 const PICKUP_ROLES: [&str; 3] = ["worker", "reviewer", "orchestrator"];
@@ -13,14 +13,6 @@ pub(super) fn extend(tools: &mut Vec<Tool>) {
 
 fn messages(tools: &mut Vec<Tool>) {
     tools.extend([
-        Tool::read("agent_resolve", &["project_id", "name", "agent_profile_id", "task_id"], &["project_id"])
-            .with_actions([AgentAction {
-                capability: "message_send",
-                permission: Permission::Write,
-                ..worker_read("agent_resolve")
-            }]),
-        Tool::command("agent_message_send", &[], &["expected_revision", "recipient_target", "body", "expects_reply", "task_id", "reply_to", "owner_request_ref"])
-            .described("Save a message to a freshly resolved opaque recipient target. Stored pickup is not model acknowledgment."),
         Tool::write("message_send", &["command_id", "project_id", "task_id", "triage_id", "epic_id", "body", "recipient", "kind", "reply_to", "mention_target", "owner_request_ref", "audience", "correction_of", "content"], &["command_id", "project_id", "body"])
             .roles(&["worker", "reviewer"])
             .property("recipient", json!({"type":"object","properties":{"kind":{"const":"session"},"session_id":{"type":"string"}},
@@ -270,10 +262,11 @@ mod tests {
 #[cfg(test)]
 mod capability_tests {
     const FAMILY_CAPS: &[(&str, &str, [bool; 3])] = &[
+        ("agent_resolve", "agent_resolve", [false, false, false]),
         (
             "agent_message_send",
             "agent_message_send",
-            [true, false, false],
+            [false, false, false],
         ),
         ("message_send", "message_send", [true, true, false]),
         (
@@ -358,10 +351,30 @@ mod capability_tests {
             }
         }
         let assistant = catalog_capabilities("assistant");
+        assert!(assistant.is_empty());
         assert!(
             FAMILY_CAPS
                 .iter()
                 .all(|(_, cap, _)| !assistant.contains(cap))
         );
+    }
+
+    #[test]
+    fn disabled_assistant_contact_routes_stay_out_of_discovery_and_grants() {
+        use crate::registry::mcp::{
+            find_tool, known_agent_capability, named_read_schema, schema::wire_definition,
+        };
+        for route in ["agent_resolve", "agent_message_send"] {
+            assert!(find_tool(route).is_none(), "{route} must not be published");
+            assert!(
+                !known_agent_capability(route),
+                "{route} must not be grantable"
+            );
+            assert!(
+                wire_definition(route).is_some(),
+                "{route} historical wire contract must stay preserved"
+            );
+        }
+        assert!(named_read_schema("agent_resolve").is_some());
     }
 }

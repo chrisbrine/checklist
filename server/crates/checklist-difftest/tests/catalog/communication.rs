@@ -117,38 +117,29 @@ fn rich_message_wire(issued: &assembly::Admission, task: &Value, token: &str) ->
 )]
 async fn disabled_assistant_send_keeps_worker_scope_and_creates_no_message() {
     let server = Assembly::start().await;
-    let caps = ["agent_message_send"];
-    let (key, machine) = server.machine(&caps).await;
-    let worker = server
-        .enroll(
-            &machine,
-            &key,
-            &binding("worker", "disabled-assistant", &caps),
-        )
-        .await;
-    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.messages")
+    let (key, machine) = server.machine(&["full"]).await;
+    let spec = binding("worker", "disabled-assistant", &["full"]);
+    let worker = server.enroll(&machine, &key, &spec).await;
+    let catalog = direct_catalog(&server, &worker.access_token).await;
+    assert!(!catalog.contains_key("agent_message_send") && !catalog.contains_key("agent_resolve"));
+    let sql = "SELECT count(*) FROM checklist.messages";
+    let before: i64 = sqlx::query_scalar(sql)
         .fetch_one(&server.db.pool)
         .await
         .unwrap();
+    let body = json!({"recipient_target":"synthetic-unavailable","body":"Synthetic"});
+    let (tool, code) = ("agent_message_send", "TOOL_UNAVAILABLE");
+    let token = &worker.access_token;
+    for project in [PROJECT, OTHER_PROJECT] {
+        let mut args = body.clone();
+        args["project_id"] = json!(project);
+        support::assert_admitted_refusal(&server, &worker, tool, args.clone(), code).await;
+        assert_assembled_refusal(&server, token, tool, args, code).await;
+    }
     let issued = server.mint(&worker).await;
-    let (_, reply) = json_response(metadata_tool(&server, &worker.access_token,
-        "agent_message_send", issued.id, Some(&issued.proof),
-        json!({"project_id":PROJECT,"recipient_target":"synthetic-unavailable","body":"Synthetic"})),
-        StatusCode::OK).await;
-    assert_eq!(
-        reply["result"]["structuredContent"]["error"]["code"],
-        "NOT_FOUND"
-    );
-    assert!(reply["result"]["structuredContent"]["data"].is_null());
-    super::support::assert_admitted_refusal(
-        &server,
-        &worker,
-        "agent_message_send",
-        json!({"project_id":OTHER_PROJECT,"recipient_target":"synthetic-unavailable","body":"Synthetic"}),
-        "FORBIDDEN",
-    )
-    .await;
-    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.messages")
+    let req = server.command(tool, Some(PROJECT), &body, &worker, &issued);
+    assert_eq!(send(req).await.status(), StatusCode::NOT_FOUND);
+    let after: i64 = sqlx::query_scalar(sql)
         .fetch_one(&server.db.pool)
         .await
         .unwrap();

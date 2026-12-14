@@ -60,6 +60,7 @@ fn assert_public_catalog_shape(tools: &BTreeMap<String, Value>) {
     for name in OWNER_ONLY.iter().chain(PRIVATE_HOOKS) {
         assert!(!tools.contains_key(*name), "unexpected model tool {name}");
     }
+    assert!(!tools.contains_key("agent_resolve") && !tools.contains_key("agent_message_send"));
     for (name, tool) in tools {
         assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
         assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{name}");
@@ -260,13 +261,13 @@ async fn signed_grant_validates_catalog_without_a_count_limit() {
     for rejected in [
         json!(["not_in_the_catalog"]),
         json!(["human_request_answer"]),
+        json!(["agent_message_send"]),
+        json!(["agent_resolve"]),
         json!(["full", "project_list"]),
         json!(["project_list", "project_list"]),
     ] {
-        assert_eq!(
-            signed_machine_grant(&server, rejected).await,
-            StatusCode::BAD_REQUEST
-        );
+        let status = signed_machine_grant(&server, rejected).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }
 
@@ -335,7 +336,6 @@ async fn assert_reduced_catalog(
     assert_eq!(
         reload.keys().map(String::as_str).collect::<Vec<_>>(),
         [
-            "agent_resolve",
             "command_status",
             "message_send",
             "operation_get",

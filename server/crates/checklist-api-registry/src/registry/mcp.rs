@@ -179,6 +179,12 @@ pub(super) fn named_read_schema(method: &str) -> Option<&'static Value> {
     find_tool(method)
         .filter(|tool| tool.read_only)
         .map(|tool| &tool.schema)
+        .or_else(|| {
+            (method == "agent_resolve")
+                .then(|| schema::wire_definition(method))
+                .flatten()
+                .and_then(|definition| definition.get("inputSchema"))
+        })
 }
 
 #[cfg(test)]
