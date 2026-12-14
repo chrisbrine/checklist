@@ -1,7 +1,8 @@
-//! Portable browser request, response and projection types.
+//! Portable wire JSON admission, MCP catalog contracts and browser types.
 
 pub mod browser_media;
 pub mod browser_selector;
 pub mod browser_write;
+pub mod catalog_contract;
 pub mod json_input;
 pub mod protocol;
