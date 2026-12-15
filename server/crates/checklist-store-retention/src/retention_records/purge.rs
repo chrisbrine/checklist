@@ -1,8 +1,12 @@
 mod graph;
+mod job_edges;
+mod ownership;
 mod planning;
 mod removal;
 
 pub(super) use graph::references;
+pub(super) use job_edges::JobScan;
+pub(super) use ownership::{Exclusive, exclusive, job_prescan};
 use removal::remove_records;
 
 use super::{LIMIT, Ticket, bytes, digest, failure, receipts, safe_ticket, ticket};
@@ -50,21 +54,33 @@ pub(super) struct Plan {
     shared_count: usize,
 }
 
+/// Who asks for a purge plan.
+pub(super) enum Caller<'a> {
+    /// The closed-ticket sweep, with any storage-job match it made before
+    /// taking the corpus fence.
+    Sweep(Option<&'a JobScan>),
+    /// An owner purge command: its principal and command ID.
+    Command(&'a str, &'a str),
+}
+
 pub(super) async fn plan(
     db: &mut PgConnection,
     project: &str,
     lookup: &str,
     incarnation: Uuid,
-    automatic: bool,
-    current_command: Option<(&str, &str)>,
+    caller: Caller<'_>,
 ) -> Result<Plan, Fault> {
     let task = ticket(db, project, lookup).await?;
     safe_ticket(db, project, &task, true).await?;
-    if !automatic && task.data["trashed"] != true {
-        return Err(failure("TRASH_REQUIRED"));
-    }
+    let (current_command, earlier) = match caller {
+        Caller::Sweep(earlier) => (None, earlier),
+        Caller::Command(..) if task.data["trashed"] != true => {
+            return Err(failure("TRASH_REQUIRED"));
+        }
+        Caller::Command(principal, command) => (Some((principal, command)), None),
+    };
     require_settled_work(db, project, &task.id).await?;
-    let selection = planning::select(db, project, &task, current_command).await?;
+    let selection = planning::select(db, project, &task, current_command, earlier).await?;
     let shared = &selection.graph.shared;
     let counts = selection.counts()?;
     let shared_count = counts.shared_count;
@@ -215,35 +231,6 @@ fn display_family(table: &str) -> &str {
     }
 }
 
-/// These normalized membership and object pointers either leave with the
-/// ticket or retain the exact indexed byte version separately. They are not
-/// shared content owners. Other references, including foreign ones, count.
-async fn ignored_sources(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-) -> Result<HashSet<String>, Fault> {
-    let sources: Vec<String> = sqlx::query_scalar(
-        "SELECT checklist.epic_reference_source_id(family,'record',doc)::text
-         FROM (
-           SELECT 'tickets' AS family,to_jsonb(t) AS doc FROM checklist.tickets t WHERE project_id=$1 AND id=$2
-           UNION ALL SELECT 'ticket_tags',to_jsonb(t) FROM checklist.ticket_tags t WHERE project_id=$1 AND ticket_id=$2
-           UNION ALL SELECT 'triage_memberships',to_jsonb(t) FROM checklist.triage_memberships t WHERE project_id=$1 AND task_id=$2
-           UNION ALL SELECT 'batch_members',to_jsonb(t) FROM checklist.batch_members t WHERE project_id=$1 AND task_id=$2
-           UNION ALL SELECT 'objects',to_jsonb(o) FROM checklist.objects o WHERE project_id=$1 AND ticket_id=$2
-           UNION ALL SELECT 'object_references',to_jsonb(r) FROM checklist.object_references r
-               WHERE project_id=$1 AND ticket_id=$2 AND
-                   (NOT active OR (ref_kind='attachment' AND EXISTS (
-                       SELECT FROM checklist.objects own WHERE own.id=r.object_id
-                         AND own.project_id=$1 AND own.ticket_id=$2 AND own.bucket_role='managed')))
-         ) pointers LIMIT $3",
-    ).bind(project).bind(task).bind(LIMIT + 1).fetch_all(db).await?;
-    if sources.len() as i64 > LIMIT {
-        return Err(failure("PURGE_LIMIT"));
-    }
-    Ok(sources.into_iter().collect())
-}
-
 pub(super) async fn apply(
     db: &mut PgConnection,
     project: &str,
@@ -348,54 +335,4 @@ async fn scrub_ticket_records(
         return Err(Error::Conflict.into());
     }
     Ok(sequences.len())
-}
-
-pub(super) struct Exclusive {
-    pub ids: Vec<String>,
-    pub sources: Vec<String>,
-    pub previews: HashSet<String>,
-}
-
-impl Exclusive {
-    fn from_rows(owned: &[Owned], shared: &HashSet<String>) -> Self {
-        let (ids, sources) = owned
-            .iter()
-            .filter(|item| item.is_exclusive(shared))
-            .map(|item| (item.id.clone(), item.source_id.clone()))
-            .unzip();
-        let previews = owned
-            .iter()
-            .filter(|item| item.family == "cleanup_preview" && item.is_exclusive(shared))
-            .map(|item| item.source_id.clone())
-            .collect();
-        Self {
-            ids,
-            sources,
-            previews,
-        }
-    }
-}
-
-pub(super) async fn exclusive(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-) -> Result<Exclusive, Fault> {
-    let owned = owned_rows(db, project, task).await?;
-    let ignored = ignored_sources(db, project, task).await?;
-    let graph = references(db, project, &owned, Some(task), &ignored).await?;
-    Ok(Exclusive::from_rows(&owned, &graph.shared))
-}
-
-async fn owned_rows(db: &mut PgConnection, project: &str, task: &str) -> Result<Vec<Owned>, Fault> {
-    let owned = sqlx::query_as::<_, Owned>(include_str!("owned.sql"))
-        .bind(project)
-        .bind(task)
-        .bind(LIMIT + 1)
-        .fetch_all(&mut *db)
-        .await?;
-    if owned.len() as i64 > LIMIT {
-        return Err(failure("PURGE_LIMIT"));
-    }
-    Ok(owned)
 }

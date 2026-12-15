@@ -1,3 +1,4 @@
+use super::ownership::{ignored_sources, owned_rows};
 use super::*;
 
 pub(super) struct Selection {
@@ -16,10 +17,11 @@ pub(super) async fn select(
     project: &str,
     task: &Ticket,
     current_command: Option<(&str, &str)>,
+    earlier: Option<&JobScan>,
 ) -> Result<Selection, Fault> {
     let owned = owned_rows(db, project, &task.id).await?;
     let ignored = ignored_sources(db, project, &task.id).await?;
-    let graph = references(db, project, &owned, Some(&task.id), &ignored).await?;
+    let graph = references(db, project, &owned, Some(&task.id), &ignored, earlier).await?;
     let shared = &graph.shared;
     let own = Exclusive::from_rows(&owned, shared);
     let objects = bytes::inventory(

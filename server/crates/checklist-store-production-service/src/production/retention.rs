@@ -9,6 +9,7 @@ use checklist_store_operations::maintenance::{
 use checklist_store_records_service::retention_records::{
     closed_turn, closed_turn_bound, due_tickets, requeue_backup_waiters, retire_cleanup_previews,
 };
+use std::ops::ControlFlow;
 use uuid::Uuid;
 
 const CLOSED_EVIDENCE: &str = "closed_evidence";
@@ -131,8 +132,12 @@ pub async fn retention_scan_turn(primary: &Primary) -> Result<(), Error> {
     failure.map_or(Ok(()), Err)
 }
 
-fn is_lock_contention(error: &Error) -> bool {
-    matches!(error.sqlstate(), Some("55P03" | "57014"))
+/// Only a lock wait that ran out (55P03) is retried from the same position on
+/// the next turn. A statement timeout (57014) or any other failure moves the
+/// sweep past the item and is returned, so an item that always fails cannot
+/// hold back the rest of the sweep.
+fn retry_in_place(error: &Error) -> bool {
+    error.sqlstate() == Some("55P03")
 }
 
 async fn scan_due_tickets(
@@ -144,16 +149,32 @@ async fn scan_due_tickets(
     next.tickets_complete = due.len() <= 4;
     let mut failure = None;
     for ticket in due.into_iter().take(4) {
-        if let Err(error) = closed_turn(primary, project, &ticket.id).await {
-            if is_lock_contention(&error) {
-                next.tickets_complete = false;
-                return Ok(Some(error));
-            }
-            failure = Some(error);
+        let outcome = closed_turn(primary, project, &ticket.id).await.err();
+        match settle_ticket(next, ticket.id, outcome) {
+            ControlFlow::Break(error) => return Ok(Some(error)),
+            ControlFlow::Continue(error) => failure = error.or(failure),
         }
-        next.ticket = Some(ticket.id);
     }
     Ok(failure)
+}
+
+/// Record one ticket's turn in the sweep. `Break` leaves the cursor before the
+/// ticket so the next turn retries it.
+fn settle_ticket(
+    next: &mut Sweep,
+    ticket: String,
+    error: Option<Error>,
+) -> ControlFlow<Error, Option<Error>> {
+    match error {
+        Some(error) if retry_in_place(&error) => {
+            next.tickets_complete = false;
+            ControlFlow::Break(error)
+        }
+        error => {
+            next.ticket = Some(ticket);
+            ControlFlow::Continue(error)
+        }
+    }
 }
 
 async fn scan_previews(
@@ -161,15 +182,144 @@ async fn scan_previews(
     project: &str,
     next: &mut Sweep,
 ) -> (bool, Option<Error>) {
-    match retire_cleanup_previews(primary, project, next.preview.as_deref()).await {
-        Ok((_, cursor)) => {
+    let outcome = retire_cleanup_previews(primary, project, next.preview.as_deref()).await;
+    settle_previews(next, outcome.map(|(_, cursor)| cursor))
+}
+
+/// Record one preview page in the sweep. Returns whether the project is
+/// finished and any failure. A failure that is not retried finishes the
+/// project's previews for this round, as before.
+fn settle_previews(
+    next: &mut Sweep,
+    outcome: Result<Option<String>, Error>,
+) -> (bool, Option<Error>) {
+    match outcome {
+        Ok(cursor) => {
             next.preview = cursor;
             (next.preview.is_none(), None)
         }
-        Err(error) if is_lock_contention(&error) => (false, Some(error)),
+        Err(error) if retry_in_place(&error) => (false, Some(error)),
         Err(error) => {
             next.preview = None;
             (true, Some(error))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::error::{DatabaseError, ErrorKind};
+    use std::{borrow::Cow, error::Error as StdError, fmt};
+
+    /// A PostgreSQL refusal that carries one SQLSTATE.
+    #[derive(Debug)]
+    struct Refusal(&'static str);
+
+    impl fmt::Display for Refusal {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "sweep fixture SQLSTATE {}", self.0)
+        }
+    }
+
+    impl StdError for Refusal {}
+
+    impl DatabaseError for Refusal {
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.0))
+        }
+
+        fn message(&self) -> &str {
+            "sweep fixture refusal"
+        }
+
+        fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn StdError + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn StdError + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    const LOCK_TIMEOUT: &str = "55P03";
+    const STATEMENT_TIMEOUT: &str = "57014";
+
+    fn refused(code: &'static str) -> Error {
+        Error::from(sqlx::Error::Database(Box::new(Refusal(code))))
+    }
+
+    fn sweep() -> Sweep {
+        Sweep {
+            project: Some("project".into()),
+            ticket: Some("earlier".into()),
+            preview: Some("page".into()),
+            tickets_complete: true,
+        }
+    }
+
+    fn state(error: Option<&Error>) -> Option<&str> {
+        error.and_then(Error::sqlstate)
+    }
+
+    #[test]
+    fn statement_timeout_moves_the_ticket_cursor_past_the_ticket() {
+        let mut next = sweep();
+        let flow = settle_ticket(&mut next, "slow".into(), Some(refused(STATEMENT_TIMEOUT)));
+        let ControlFlow::Continue(failure) = flow else {
+            panic!("a statement timeout must not hold the sweep on the ticket");
+        };
+        assert_eq!(state(failure.as_ref()), Some(STATEMENT_TIMEOUT));
+        assert_eq!(next.ticket.as_deref(), Some("slow"));
+        assert!(next.tickets_complete);
+    }
+
+    #[test]
+    fn other_failures_and_success_move_the_ticket_cursor() {
+        let mut next = sweep();
+        let flow = settle_ticket(&mut next, "conflict".into(), Some(Error::Conflict));
+        assert!(matches!(flow, ControlFlow::Continue(Some(Error::Conflict))));
+        assert_eq!(next.ticket.as_deref(), Some("conflict"));
+        let flow = settle_ticket(&mut next, "done".into(), None);
+        assert!(matches!(flow, ControlFlow::Continue(None)));
+        assert_eq!(next.ticket.as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn lock_timeout_keeps_the_ticket_for_the_next_turn() {
+        let mut next = sweep();
+        let flow = settle_ticket(&mut next, "held".into(), Some(refused(LOCK_TIMEOUT)));
+        let ControlFlow::Break(failure) = flow else {
+            panic!("a lock timeout must retry the ticket");
+        };
+        assert_eq!(failure.sqlstate(), Some(LOCK_TIMEOUT));
+        assert_eq!(next.ticket.as_deref(), Some("earlier"));
+        assert!(!next.tickets_complete);
+    }
+
+    #[test]
+    fn statement_timeout_finishes_the_preview_pages() {
+        let mut next = sweep();
+        let (finished, failure) = settle_previews(&mut next, Err(refused(STATEMENT_TIMEOUT)));
+        assert!(finished);
+        assert_eq!(state(failure.as_ref()), Some(STATEMENT_TIMEOUT));
+        assert_eq!(next.preview, None);
+    }
+
+    #[test]
+    fn lock_timeout_keeps_the_preview_page() {
+        let mut next = sweep();
+        let (finished, failure) = settle_previews(&mut next, Err(refused(LOCK_TIMEOUT)));
+        assert!(!finished);
+        assert_eq!(state(failure.as_ref()), Some(LOCK_TIMEOUT));
+        assert_eq!(next.preview.as_deref(), Some("page"));
     }
 }

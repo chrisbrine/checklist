@@ -2,13 +2,14 @@ use super::identity_fixture::{Fixture, OTHER_PROJECT, OWNER_ID, OWNER_PRINCIPAL,
 use checklist_domain::retention_records::ClosedPolicy;
 use checklist_store_retention::retention_records as retention;
 use checklist_store_runtime::retention_records as store;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 static LOCK_GATE: Mutex<()> = Mutex::const_new(());
 
-async fn init_fixture() -> Fixture {
+pub(crate) async fn init_fixture() -> Fixture {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     for project in [PROJECT, OTHER_PROJECT] {
@@ -37,7 +38,7 @@ async fn init_fixture() -> Fixture {
     f
 }
 
-async fn insert_ticket(f: &Fixture, project: &str, id: &str, key: &str, status: &str) {
+pub(crate) async fn insert_ticket(f: &Fixture, project: &str, id: &str, key: &str, status: &str) {
     sqlx::query(
         "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness,
              created_at,updated_at,closed_at,close_activity_at)
@@ -54,7 +55,7 @@ async fn insert_ticket(f: &Fixture, project: &str, id: &str, key: &str, status: 
     .unwrap();
 }
 
-async fn check_sql(f: &Fixture, sql: &'static str) -> bool {
+pub(crate) async fn check_sql(f: &Fixture, sql: &'static str) -> bool {
     sqlx::query_scalar(sql).fetch_one(&f.pool).await.unwrap()
 }
 
@@ -163,7 +164,7 @@ pub(crate) async fn retention_scan_with_large_storage_jobs_keeps_concurrent_writ
     let _serial = LOCK_GATE.lock().await;
     let f = init_fixture().await;
     let att_id = seed_done_tickets_and_shared_object(&f).await;
-    seed_bulk_storage_jobs(&f, att_id).await;
+    seed_bulk_storage_jobs(&f, att_id, 600).await;
     let (grant_id, hold_id) = seed_transfer_fixture(&f).await;
 
     let started = Instant::now();
@@ -193,7 +194,7 @@ pub(crate) async fn retention_scan_with_large_storage_jobs_keeps_concurrent_writ
     );
 }
 
-async fn seed_done_tickets_and_shared_object(f: &Fixture) -> &'static str {
+pub(crate) async fn seed_done_tickets_and_shared_object(f: &Fixture) -> &'static str {
     insert_ticket(f, PROJECT, "done-no-obj", "RT-10", "done").await;
     insert_ticket(f, PROJECT, "done-with-obj", "RT-11", "done").await;
     insert_ticket(f, PROJECT, "holder-ticket", "RT-12", "open").await;
@@ -215,43 +216,56 @@ async fn seed_done_tickets_and_shared_object(f: &Fixture) -> &'static str {
     .await
     .unwrap();
 
-    let object = Uuid::new_v4();
     let att_id = "shared-att-via-job";
+    seed_managed_attachment(f, "done-with-obj", att_id).await;
+    att_id
+}
+
+/// Give `ticket` one available managed attachment object named `att_id`. Its
+/// only reference is the attachment link, which a closed turn ignores, so the
+/// object is exclusive unless another record names `att_id`.
+pub(crate) async fn seed_managed_attachment(f: &Fixture, ticket: &str, att_id: &str) {
+    let object = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO checklist.objects(id,object_series_id,project_id,ticket_id,kind,revision,object_version,
              bucket,object_key,bucket_role,display_name,size,sha256,state,created_at,updated_at)
-         VALUES ($1,$1,$2,'done-with-obj','attachment',1,1,'fixture','fixture/done-shared','managed',
-                 'shared.bin',8,sha256('fixture'::bytea),'available',clock_timestamp(),clock_timestamp())",
+         VALUES ($1,$1,$2,$3,'attachment',1,1,'fixture','fixture/'||$4,'managed',
+                 $4||'.bin',8,sha256('fixture'::bytea),'available',clock_timestamp(),clock_timestamp())",
     )
     .bind(object)
     .bind(PROJECT)
+    .bind(ticket)
+    .bind(att_id)
     .execute(&f.pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO checklist.attachments(project_id,id,revision,task_id,artifact_id,name,mode,availability,sha256,size,created_at)
-         VALUES ($1,$2,1,'done-with-obj',$2,'shared.bin','managed','available',sha256('fixture'::bytea),8,clock_timestamp())",
+         VALUES ($1,$2,1,$3,$2,$2||'.bin','managed','available',sha256('fixture'::bytea),8,clock_timestamp())",
     )
     .bind(PROJECT)
     .bind(att_id)
+    .bind(ticket)
     .execute(&f.pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
-         VALUES ($1,'attachment',$2,'original',$3,'done-with-obj',true),
-                ($1,'object_series',$2,'current',$3,'done-with-obj',true)",
+         VALUES ($1,'attachment',$2,'original',$3,$4,true)",
     )
     .bind(object)
     .bind(att_id)
     .bind(PROJECT)
+    .bind(ticket)
     .execute(&f.pool)
     .await
     .unwrap();
-    att_id
 }
 
-async fn seed_bulk_storage_jobs(f: &Fixture, att_id: &str) {
+/// Seed completed cleanup passes, `retained` archive jobs with six item
+/// descriptors each, a foreign job that references `att_id` and one preview
+/// token, and two expired previews.
+pub(crate) async fn seed_bulk_storage_jobs(f: &Fixture, att_id: &str, retained: i32) {
     sqlx::query(
         "INSERT INTO checklist.storage_jobs(id,project_id,revision,kind,state,details,summary)
          SELECT 'pass-job-'||n,$1,1,CASE WHEN n%2=0 THEN 'ticket_cleanup_pass' ELSE 'ticket_object_delete' END,
@@ -267,9 +281,10 @@ async fn seed_bulk_storage_jobs(f: &Fixture, att_id: &str) {
          SELECT 'ret-job-'||n,$1,1,'archive_cleanup','completed',
                 jsonb_build_object('seq',n,'note','synthetic-job-'||n),
                 jsonb_build_object('pending_count',0,'retained_count',0)
-         FROM generate_series(1,600) n",
+         FROM generate_series(1,$2) n",
     )
     .bind(PROJECT)
+    .bind(retained)
     .execute(&f.pool)
     .await
     .unwrap();
@@ -277,8 +292,9 @@ async fn seed_bulk_storage_jobs(f: &Fixture, att_id: &str) {
         "INSERT INTO checklist.storage_job_items(job_id,section,ordinal,state,descriptor)
          SELECT 'ret-job-'||j,'objects',i,'removed',
                 jsonb_build_object('object_id',gen_random_uuid()::text,'attachment_id','att-'||j||'-'||i,'kind','attachment_original')
-         FROM generate_series(1,600) j CROSS JOIN generate_series(0,5) i",
+         FROM generate_series(1,$1) j CROSS JOIN generate_series(0,5) i",
     )
+    .bind(retained)
     .execute(&f.pool)
     .await
     .unwrap();
@@ -355,19 +371,8 @@ async fn run_concurrent_foreground_writes(
     hold_id: &str,
 ) -> Result<(), sqlx::Error> {
     for round in 0..6 {
-        let mut tx = f.pool.begin().await?;
-        sqlx::query("SET LOCAL lock_timeout = '1500ms'")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO checklist.commands(principal,command_id,project_id,method,legacy_digest,state)
-             VALUES ($1,$2,$3,'fixture_write','hash','accepted')",
-        )
-        .bind(OWNER_PRINCIPAL)
-        .bind(Uuid::new_v4().to_string())
-        .bind(PROJECT)
-        .execute(&mut *tx)
-        .await?;
+        let mut tx = bounded_write(&f.pool).await?;
+        insert_fixture_command(&mut tx).await?;
         sqlx::query(
             "INSERT INTO checklist.worker_jobs(id,kind,dedupe_key,project_id,target_id,state,available_at)
              VALUES ($1,'closed_evidence',$2,$3,'holder-ticket','ready',clock_timestamp())",
@@ -395,5 +400,31 @@ async fn run_concurrent_foreground_writes(
         tx.commit().await?;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    Ok(())
+}
+
+/// A foreground write transaction with the store's 1.5 s lock wait bound.
+pub(crate) async fn bounded_write(
+    pool: &PgPool,
+) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '1500ms'")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// A command row. Its insert takes the corpus fence `FOR SHARE` through the
+/// `retention_proof_lock` trigger.
+pub(crate) async fn insert_fixture_command(tx: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO checklist.commands(principal,command_id,project_id,method,legacy_digest,state)
+         VALUES ($1,$2,$3,'fixture_write','hash','accepted')",
+    )
+    .bind(OWNER_PRINCIPAL)
+    .bind(Uuid::new_v4().to_string())
+    .bind(PROJECT)
+    .execute(tx)
+    .await?;
     Ok(())
 }

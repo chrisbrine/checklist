@@ -69,8 +69,7 @@ impl Work<'_> {
                 project,
                 lookup,
                 incarnation,
-                false,
-                Some((&self.actor, self.ingress.command_id)),
+                purge::Caller::Command(&self.actor, self.ingress.command_id),
             )
             .await
         }

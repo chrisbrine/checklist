@@ -127,7 +127,7 @@ pub async fn recheck(
     validate_ticket(db, project, &task, &cause, &detail, archive).await?;
     let own = if !archive && cause != "task_purge" {
         Some(
-            purge::exclusive(db, project, &task)
+            purge::exclusive(db, project, &task, None)
                 .await
                 .map_err(|_| Error::RetentionUnproved)?,
         )

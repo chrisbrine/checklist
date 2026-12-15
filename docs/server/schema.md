@@ -311,7 +311,11 @@ Mark invalid or oversized sources in `epic_unproven_sources`. An explicit
 repair or authorized retirement can clear that marker with reindexing.
 Take a shared lock on
 `epic_reference_fence` before any such write. For a deletion or index proof/rebuild
-take it exclusively. A writer after deletion rechecks retired Epic/event IDs and
+take it exclusively. Storage-job headers and items are outside the index, and every
+writer of them takes the shared lock too. A retention proof matches their documents
+at a snapshot before it takes the exclusive lock. Under that lock it rereads only the
+jobs written since that snapshot's xmin and the jobs the snapshot matched (CL-676).
+A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed.
 

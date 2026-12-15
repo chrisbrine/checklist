@@ -213,8 +213,11 @@ fn is_ambiguous_write_reply(value: &Value, command: Uuid) -> bool {
     let http_status = data["error"]["http_status"].as_u64();
     let outcome = data["command_outcome"].as_str();
     let recoverable = data["error"]["details"]["recoverable"] == true;
-    code == Some("STORE_UNAVAILABLE")
-        || http_status == Some(503)
+    // A server that states the command did not commit has settled it. Only an
+    // unavailable store without that statement leaves the outcome open.
+    let settled = matches!(outcome, Some("rejected" | "not_committed"));
+    let unavailable = code == Some("STORE_UNAVAILABLE") || http_status == Some(503);
+    (unavailable && !settled)
         || (code == Some("OPERATION_INTERRUPTED") && !(outcome == Some("rejected") && recoverable))
 }
 
@@ -233,3 +236,6 @@ fn preserve_unknown_reply(mut value: Value, command: Uuid) -> Value {
     }
     decorated
 }
+
+#[cfg(test)]
+mod tests;
