@@ -314,5 +314,6 @@ pub mod compatibility_policy;
 pub mod context;
 pub mod epics;
 pub mod keys;
+pub mod resolution;
 
 pub use actor::{Actor, ReadState};

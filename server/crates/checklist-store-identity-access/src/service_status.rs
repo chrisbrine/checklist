@@ -3,7 +3,7 @@ use checklist_domain::identity::{Audience, Permission, identifier_valid};
 use checklist_store_communication_service::communication::service_project_reads;
 use checklist_store_core::Error;
 use checklist_store_identity_service::assembly::live_actions::live_agent_actions;
-use checklist_store_projects::Actor;
+use checklist_store_projects::{Actor, resolution};
 use serde_json::{Value, json};
 
 impl IdentityService {
@@ -21,12 +21,11 @@ impl IdentityService {
         }
         let (mut db, subject) = self.snapshot(access, Audience::Agent, true).await?;
         let live = live_agent_actions(&mut db, subject.issuer_id(), project).await?;
-        if project.is_some() && live.is_none() {
-            return Err(Error::Unauthorized.into());
-        }
+        // CL-637: the same resolution that project_resolve returns. It refuses an
+        // explicit project_id without live access, as live_agent_actions found none.
+        let resolved = resolution::resolve(&mut db, subject.issuer_id(), project).await?;
         result["authority_epoch"] = json!(subject.authority_epoch());
-        result["caller"] = json!({"session_id":subject.issuer_id(),"authorization_generation":subject.generation(),
-            "project_id":null,"orchestrated_triage":null});
+        result["caller"] = resolution::caller(subject.issuer_id(), subject.generation(), &resolved);
         result["native_recovery"] = json!([]);
         if let Some(live) = live {
             let actor = Actor {
@@ -53,8 +52,6 @@ impl IdentityService {
             let caller = (subject.issuer_id(), subject.generation());
             (result["native_recovery"], result["host_diagnostics"]) =
                 service_project_reads(&mut db, &live.project, caller, &triage).await?;
-            result["caller"]["project_id"] = json!(live.project);
-            result["caller"]["project_grant_generation"] = json!(live.generation);
             result["caller"]["orchestrated_triage"] = triage;
         }
         db.commit().await?;

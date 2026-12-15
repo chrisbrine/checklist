@@ -801,7 +801,10 @@ and [legacy transport](https://modelcontextprotocol.io/specification/2025-11-25/
 were checked 1 December 2026.
 
 Scoped MCP `service_info` checks the explicit project against the live broker grant
-and uses the actual enrolled workspace project when the selector is omitted.
+and uses the enrollment's home project for its Triage, recovery and host notice reads
+when the selector is omitted. `caller.project_resolution` is the resolution that
+`project_resolve` returns (CL-637); `caller.project_id` is set only when that
+resolution selects a project, and `caller.home_project_id` names the home project.
 `GET /v1/service` remains an unscoped installation diagnostic. The Rust diagnostic
 observes writer transaction age from PostgreSQL and does not collect completed holds.
 A modern MCP status request authenticates and reads on a committed snapshot
@@ -1701,7 +1704,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `project_icon_import` | `POST /v1/commands/project_icon_import` | Catalog, App |
 | Project icon lease | `GET /v1/projects/{project_id}/icon/lease` with `object_id`, `object_version` and `sha256` from the authorized catalog row. The owner or an agent with the project's current `project_list` authorization can lease the exact active icon. The no-store reply returns the project and object IDs, version, digest, size and short-lived transfer URL, expiry and headers. The transfer rechecks the grant and active icon. | Catalog, App |
 | `project_list` | `GET /v1/projects` returns each authorized row's `grant_generation` and, for an available managed icon, `icon_asset.object_id`, `object_version`, `sha256` and `availability`. | Catalog, App |
-| `project_resolve` | `GET /v1/queries/project_resolve. Resolve a registered workspace from host proof/binding; no server path discovery.` | Catalog |
+| `project_resolve` | `GET /v1/queries/project_resolve[?project_id=]`. The caller's project resolution from its live binding and grants, with an optional explicit `project_id` (CL-637); no server path discovery. | Catalog |
 | `project_workspace_bind` | `POST /v1/commands/project_workspace_bind`. Signed bind or rebind to a canonical enrolled-machine root. | App |
 | `project_settings_get` | `GET /v1/projects/{project_id}/settings`. Optional `revision` must equal the current `settings_revision`. Another revision returns HTTP 404 / `NOT_FOUND` with the current `settings_revision` in error details. The app's authorized owner projection includes the stored validated `archive_storage` policy or its default. Its ETag changes with the project and settings revisions. | Catalog, App |
 | `project_settings_save` | `POST /v1/commands/project_settings_save` | Catalog, App. Signed owners can save project brief and pinned decisions against the current revision. |

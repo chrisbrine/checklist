@@ -84,6 +84,19 @@ async fn assert_primary(case: &Case, agent: &Credentials, project: &str) {
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["data"]["state"], "registered", "{result}");
     assert_project_ids(&result, &[project]);
+    assert_same_info(case, agent, &result["data"]).await;
+}
+
+/// CL-637: service_info reports the resolution that project_resolve gave.
+async fn assert_same_info(case: &Case, agent: &Credentials, resolved: &Value) {
+    let info = case
+        .http
+        .mcp(agent, "service_info", &json!({}), json!({}))
+        .await;
+    let caller = &info["caller"];
+    assert_eq!(caller["project_id"], resolved["project_id"], "{info}");
+    let source = &caller["project_resolution"]["binding_source"];
+    assert_eq!(source, &resolved["binding_source"], "{info}");
 }
 
 #[tokio::test]
@@ -109,6 +122,9 @@ async fn folder_bind_promotes_creator_grant_and_new_conversation_captures_its_pr
     assert_ne!(selected.root_fingerprint, case.binding.root_fingerprint);
     let worker = enroll(&case.fixture, &case.machine, &case.key, &selected).await;
     assert_primary(&case, &worker, &project).await;
+    let (_, resolved) = case.http.get(&worker, "/v1/queries/project_resolve").await;
+    assert_eq!(resolved["data"]["binding_source"], "folder", "{resolved}");
+    assert_eq!(resolved["data"]["selected_by"], "binding", "{resolved}");
     let task = "folder-capture-work";
     let claim = work::claim(&case, &project, &worker, task).await;
     let path = format!("/v1/projects/{project}/tickets/{task}?source_attempt=true");
@@ -152,12 +168,8 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
     assert_eq!(second.root_ref, original.root_ref);
     assert_eq!(second.root_fingerprint, original.root_fingerprint);
     assert_ne!(second.workspace_id, original.workspace_id);
-    assert_primary(
-        &case,
-        &enroll(&case.fixture, &machine, &key, &second).await,
-        &project,
-    )
-    .await;
+    let bound = enroll(&case.fixture, &machine, &key, &second).await;
+    assert_primary(&case, &bound, &project).await;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.projects")
         .fetch_one(&case.fixture.pool)
         .await
@@ -178,6 +190,9 @@ async fn sibling_issuer_attaches_only_in_the_same_container_and_owner_revokes_bo
         .await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["data"]["revoked_grants"], 2);
+    // CL-637: the bound conversation's next call is refused; its binding is gone.
+    let (status, refused) = case.http.get(&bound, "/v1/queries/project_resolve").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{refused}");
     assert!(
         resolve(&case, &machine, &fresh(&fallback), 'a')
             .await

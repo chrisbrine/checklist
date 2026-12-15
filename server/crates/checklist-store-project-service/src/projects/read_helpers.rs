@@ -1,5 +1,4 @@
 use super::{CommandResult, Effects, ReadState, project_list, require_current_tag, tickets};
-use checklist_store_core::Error;
 use checklist_store_projects::{
     Fault,
     keys::{KeyKind, resolve_id},
@@ -42,24 +41,4 @@ pub(super) async fn read_projects(
         rows.retain(|row| row["archived"] != true);
     }
     Ok(json!({"projects":rows}))
-}
-
-pub(super) async fn resolve_projects(
-    db: &mut PgConnection,
-    args: &Value,
-    state: &ReadState<'_>,
-) -> CommandResult {
-    if state.owner || args.get("root_path").is_some() || args.get("workspace_path").is_some() {
-        return Err(Error::InvalidInput.into());
-    }
-    let mut rows = project_list(db, state).await?;
-    if let Some(project) = state.workspace_project {
-        rows.retain(|row| row["id"] == project);
-    }
-    let status = match rows.len() {
-        0 => "unregistered",
-        1 => "registered",
-        _ => "ambiguous",
-    };
-    Ok(json!({"state":status,"projects":rows}))
 }
