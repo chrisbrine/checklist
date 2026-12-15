@@ -88,7 +88,7 @@ fn setup_response(method: Option<&str>, params: &Value, id: Value) -> Value {
     let status = json!({
         "connected": false, "state": "project_setup_required", "native_context_verified": true,
         "server_contract": {"server_version": env!("CARGO_PKG_VERSION"), "mcp_protocol": crate::commands::mcp::PROTOCOL},
-        "worker_skill_check": "Run `python3 script/install_skill.py --status` to inspect per-host skill availability and contract drift."
+        "worker_skill_check": "Run `python3 /workspaces/checklist/script/install_skill.py --status` inside this workspace container (any folder) to inspect per-host skill availability and drift."
     });
     let success = |result| json!({"jsonrpc":"2.0","id":id,"result":result});
     match (method, params["name"].as_str()) {
@@ -377,7 +377,7 @@ mod tests {
             sc["worker_skill_check"]
                 .as_str()
                 .unwrap()
-                .contains("install_skill.py --status")
+                .contains("`python3 /workspaces/checklist/script/install_skill.py --status`")
         );
     }
 }

@@ -59,7 +59,7 @@ Private source-project audits, native conversation receipts, old project-specifi
 | Current macOS client (`apps/macos/`) | `./apps/macos/scripts/check.sh` |
 | Private web client tests (`apps/web/`) | `node --test apps/web/*.test.js` |
 | Private web / macOS WebApp bundle build | `./apps/web/build.sh --target web` (or `--target macos`) |
-| Skill install and standalone package tests | `python3 -m unittest discover -s scripts -p 'test_install_skill.py'` |
+| Skill install and standalone package tests | `python3 -m unittest discover -s scripts -p 'test_install_skill*.py'` |
 | Skill references and link check | `python3 scripts/skill_references.py` |
 | Instruction and code quality ratchet | `/shared/quality/fleet-quality check --changed` |
 | Whitespace errors | `git diff --check` |

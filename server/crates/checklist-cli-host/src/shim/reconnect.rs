@@ -1,7 +1,7 @@
 //! A supervised shim that started before its machine host could admit it
 //! connects again before a later request, at most once in `RETRY_SPACING`.
 
-use super::{Channel, StdioInput, disconnected, unavailable};
+use super::{Channel, StdioInput, skill_status::disconnected, unavailable};
 use checklist_client::commands::mcp::{channel::requested_write_id, unknown_outcome};
 use serde_json::Value;
 use std::{future::Future, io, pin::Pin, time::Duration};

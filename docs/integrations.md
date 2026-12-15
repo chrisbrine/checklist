@@ -376,12 +376,22 @@ Owned-store component tests exercise mixed routing, recipient isolation, replay,
 
 ## Worker skill delivery and drift diagnostics (CL-330)
 
-Supported MCP installations deliver and diagnose the matching `checklist` worker skill package (`skills/checklist`) across host discovery routes without launching runtimes or changing permissions:
+No server deploy, Mac client deploy or MCP enrollment copies the `checklist` worker skill (`skills/checklist`). `script/install_skill.py` in a Checklist source checkout installs it, run by absolute path from any folder. The legacy `script/build_and_run.sh` app install also runs it after each verified install. In Nalgrove containers:
 
-| Host | Managed discovery path | Availability check |
+```sh
+python3 /workspaces/checklist/script/install_skill.py --status   # read only
+python3 /workspaces/checklist/script/install_skill.py --apply
+```
+
+The installer and the MCP shim's `service_info` `worker_skill` report use the same routes. A route is available only when its host folder exists, so nothing is installed for a host that is not set up (`route_available=false`, `status="unavailable"`).
+
+| Host | Route | Managed folder |
 |---|---|---|
-| Claude (`claude`) | `~/.claude/skills/checklist` | User skills route (`claude_user_skills`); inspects regular copies and reports symlinked installs without clobbering them |
-| Codex (`codex`) | `~/.agents/skills/checklist` | User skills route (`codex_user_skills`); also observes `~/.codex/skills/checklist` read-only when present |
-| Gemini / Antigravity (`gemini`) | `~/.gemini/config/skills/checklist` | Global Antigravity config route (`gemini_antigravity_skills`); available only when `~/.gemini/config` exists as a directory, and inspects `~/.t3/userdata/providers/antigravity/<64hex>/config/skills` to report whether T3 profiles link to the global skills folder. Absent roots report `route_available=false`, `availability="unavailable"`, and are never fabricated |
+| Claude (`claude`) | `claude_user_skills` | `~/.claude/skills/checklist`, when `~/.claude` exists |
+| Codex (`codex`) | `codex_user_agent_skills` or `codex_home_skills` | Codex reads both `~/.agents/skills` and `~/.codex/skills`. An existing copy is managed where it is; a new copy goes to `~/.agents` when that folder exists, otherwise to `~/.codex`. The installer reports a second copy as `duplicate_discovery` and never adds one |
+| Gemini/Antigravity (`gemini`) | `gemini_antigravity_skills` | `~/.gemini/config/skills/checklist`, when `~/.gemini/config` exists. The installer counts T3 Antigravity profiles whose `config/skills` links there (`t3_profiles`) |
 
-`python3 script/install_skill.py --status` (read-only) and `--preview`/`--apply` compute the deterministic SHA-256 manifest digest (`scripts/skill_references.py`), build `skill_version` (`<version>+<12-hex-digest>`), match it against the server contract (`server_version`, `mcp_protocol`), and verify the entire package manifest including all linked `references/*.md` files. `--apply` preserves receipted copies with local user edits (`action="skip"`, `status="locally_modified"`), moves replaced copies to the Trash with a unique name, preserves read-only permissions on replaced copies, and re-verifies the installed manifest on disk. Every missing, drifted, modified, or unavailable state reports a single actionable `recovery_instruction`. A missing skill never starts another runtime or changes permissions.
+- **Digest and version.** The digest is SHA-256 over sorted `path NUL sha256 LF` lines of the package files; the receipt and `.DS_Store` are left out. `scripts/skill_manifest.py` and the shim compute it the same way, and a shared test vector checks both. `skill_version` is `<server_version>+<first 12 digest hex>`. The installer reads the server contract (`server_version`, `mcp_protocol`) from its checkout, not from the live server; `--server-version` and `--mcp-protocol` override it. The shim uses its own build's contract.
+- **Apply.** A receipted copy with local edits is kept (`locally_modified`). A replaced copy moves to the Trash with a unique name: `/workspaces/.trash/` in containers and `~/.Trash` on macOS. Another Linux host without `/workspaces/.trash` refuses the replacement. A read-only copy stays read-only. The installed manifest, including every linked reference, is verified again on disk. Each receipt records the installer, source, version, digest, contract, linked references and file hashes.
+- **Recovery.** The installer gives one `recovery_instruction` per host and one for the whole report; the shim gives the one for the report. Each names the installer and the source by absolute path, so it works from any folder. A missing skill never starts another runtime or changes permissions.
+- **Shim drift check.** A local shim compares each copy with the skill that `python3 <installer> --status` uses: `CHECKLIST_SKILL_SOURCE` when set, otherwise the `skills/checklist` of the installer that a receipt records or of `/workspaces/checklist`. Without any of them a receipted copy is `unverified`, never `current`. A root container-host shim cannot read the container user's home, so it reports `inspection="unavailable_from_host_context"` with the absolute container command.

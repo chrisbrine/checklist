@@ -1,4 +1,5 @@
-//! Bounded read-only file walking, deterministic SHA-256 tree digest, and receipt parsing.
+//! Bounded read-only skill folder hashing and receipt reading (CL-330). The digest is SHA-256
+//! over sorted `relative/path NUL sha256 LF` lines, as `scripts/skill_manifest.py` computes it.
 
 use ring::digest::{Context, SHA256, digest};
 use serde_json::Value;
@@ -9,74 +10,79 @@ use std::{
 };
 
 pub(super) const SKILL_NAME: &str = "checklist";
-pub(super) const RECEIPT_NAME: &str = ".checklist-skill-receipt.json";
+const RECEIPT_NAME: &str = ".checklist-skill-receipt.json";
 const MAX_FILES: usize = 256;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-pub(super) fn tree_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
-    let (mut files, mut budget) = (BTreeMap::new(), (0usize, 0u64));
-    walk_dir(root, root, &mut files, &mut budget)?;
-    Ok(files)
+pub(super) type Files = BTreeMap<String, String>;
+
+/// The skill content that host copies should match.
+pub(super) struct Expected {
+    pub(super) source: PathBuf,
+    pub(super) digest: String,
 }
 
-fn walk_dir(
-    root: &Path,
-    dir: &Path,
-    files: &mut BTreeMap<String, String>,
-    budget: &mut (usize, u64),
-) -> Result<(), String> {
+impl Expected {
+    pub(super) fn from_source(source: &Path) -> Option<Self> {
+        let source = fs::canonicalize(source).ok()?;
+        if skill_name(&source).as_deref() != Some(SKILL_NAME) {
+            return None;
+        }
+        let digest = tree_hash(&tree_files(&source).ok()?);
+        Some(Self { source, digest })
+    }
+}
+
+pub(super) fn tree_files(root: &Path) -> Result<Files, String> {
+    let mut walk = Walk::default();
+    walk_dir(root, root, &mut walk)?;
+    Ok(walk.files)
+}
+
+/// The files hashed so far and their total size, bounded by the inspection budget.
+#[derive(Default)]
+struct Walk {
+    files: Files,
+    bytes: u64,
+}
+
+fn walk_dir(root: &Path, dir: &Path, walk: &mut Walk) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("cannot read skill folder: {e}"))?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
     paths.sort();
     for path in paths {
-        walk_entry(root, &path, files, budget)?;
+        let meta =
+            fs::symlink_metadata(&path).map_err(|e| format!("cannot inspect skill entry: {e}"))?;
+        if meta.is_dir() {
+            walk_dir(root, &path, walk)?;
+        } else if meta.is_file() {
+            add_file(root, &path, meta.len(), walk)?;
+        } else {
+            let error = format!("not a regular file in skill folder: {}", path.display());
+            return Err(error);
+        }
     }
     Ok(())
 }
 
-fn walk_entry(
-    root: &Path,
-    path: &Path,
-    files: &mut BTreeMap<String, String>,
-    budget: &mut (usize, u64),
-) -> Result<(), String> {
-    let meta =
-        fs::symlink_metadata(path).map_err(|e| format!("cannot inspect skill entry: {e}"))?;
-    if meta.file_type().is_symlink() {
-        return Err(format!("symbolic link in skill folder: {}", path.display()));
-    }
-    if meta.is_dir() {
-        return walk_dir(root, path, files, budget);
-    }
-    let rel = relative_posix(root, path)?;
-    if rel == RECEIPT_NAME || path.file_name().is_some_and(|n| n == ".DS_Store") {
+/// Hash one regular file of `len` bytes unless it is the receipt or `.DS_Store`.
+fn add_file(root: &Path, path: &Path, len: u64, walk: &mut Walk) -> Result<(), String> {
+    let rel = path.strip_prefix(root).ok().and_then(Path::to_str);
+    let rel = rel.ok_or("non-UTF-8 path in skill folder")?.to_owned();
+    if rel == RECEIPT_NAME || path.file_name().is_some_and(|name| name == ".DS_Store") {
         return Ok(());
     }
-    if !meta.is_file() {
-        return Err(format!(
-            "not a regular file in skill folder: {}",
-            path.display()
-        ));
-    }
-    budget.0 += 1;
-    budget.1 = budget.1.saturating_add(meta.len());
-    if budget.0 > MAX_FILES || budget.1 > MAX_BYTES {
+    walk.bytes = walk.bytes.saturating_add(len);
+    if walk.files.len() >= MAX_FILES || walk.bytes > MAX_BYTES {
         return Err("skill folder exceeded inspection budget".into());
     }
-    let bytes = fs::read(path).map_err(|e| format!("cannot read skill file: {e}"))?;
-    files.insert(rel, hex_lower(digest(&SHA256, &bytes).as_ref()));
+    let content = fs::read(path).map_err(|e| format!("cannot read skill file: {e}"))?;
+    walk.files
+        .insert(rel, hex_lower(digest(&SHA256, &content).as_ref()));
     Ok(())
 }
 
-fn relative_posix(root: &Path, path: &Path) -> Result<String, String> {
-    let rel = path
-        .strip_prefix(root)
-        .map_err(|_| "invalid relative path")?;
-    let parts: Option<Vec<&str>> = rel.iter().map(|c| c.to_str()).collect();
-    Ok(parts.ok_or("non-UTF-8 path in skill folder")?.join("/"))
-}
-
-pub(super) fn tree_hash(files: &BTreeMap<String, String>) -> String {
+pub(super) fn tree_hash(files: &Files) -> String {
     let mut ctx = Context::new(&SHA256);
     for (rel, sha) in files {
         ctx.update(rel.as_bytes());
@@ -104,20 +110,29 @@ pub(super) fn skill_name(folder: &Path) -> Option<String> {
     })
 }
 
-pub(super) fn parse_file_map(value: Option<&Value>) -> Option<BTreeMap<String, String>> {
+/// The parsed receipt of a skill folder: `Ok(None)` without one, `Err` when it is unreadable.
+pub(super) fn read_receipt(target: &Path) -> Result<Option<Value>, String> {
+    let path = target.join(RECEIPT_NAME);
+    if fs::symlink_metadata(&path).is_err() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path).map_err(|e| format!("the receipt is unreadable ({e})"))?;
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| format!("the receipt is unreadable ({e})"))
+}
+
+/// The absolute installer path that a readable receipt records.
+pub(super) fn receipt_installer(target: &Path) -> Option<PathBuf> {
+    let receipt = read_receipt(target).ok()??;
+    let installer = PathBuf::from(receipt.get("installer")?.as_str()?);
+    installer.is_absolute().then_some(installer)
+}
+
+pub(super) fn parse_file_map(value: Option<&Value>) -> Option<Files> {
     value?
         .as_object()?
         .iter()
         .map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
         .collect()
-}
-
-pub(super) fn receipt_refs_present(receipt: &Value, files: &BTreeMap<String, String>) -> bool {
-    receipt
-        .get("linked_references")
-        .and_then(Value::as_array)
-        .is_none_or(|refs| {
-            refs.iter()
-                .all(|i| i.as_str().is_some_and(|r| files.contains_key(r)))
-        })
 }

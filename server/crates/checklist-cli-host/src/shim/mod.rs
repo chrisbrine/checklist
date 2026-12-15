@@ -32,7 +32,7 @@ pub const DEFAULT_TIMEOUT: u32 = 60;
 const REPLY_MARGIN: Duration = Duration::from_secs(1);
 const STDOUT_MARGIN: Duration = Duration::from_millis(250);
 const MAX_QUEUED: usize = 16;
-const INSTRUCTIONS: &str = "Checklist coordinates project-scoped work and agent communication. Use only discovered tools. For Checklist workflow rules, load the installed checklist worker skill; run `python3 script/install_skill.py --status` to inspect per-host skill availability and contract drift. For message_send, provide exactly recipient={\"kind\":\"session\",\"session_id\":\"<verified scoped session>\"} or omit recipient for the ticket's current handlers. Verify returned deliveries for the intended session. A queued delivery does not establish acknowledgment. In Claude, until Checklist links this conversation, it offers only checklist_conversation_proof. Checklist then sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call checklist_conversation_proof at once with that exact value. The value goes back only to Checklist on this machine.";
+const INSTRUCTIONS: &str = "Checklist coordinates project-scoped work and agent communication. Use only discovered tools. For Checklist workflow rules, load the installed checklist worker skill; service_info worker_skill reports its version, per-host availability and one recovery command with absolute paths. For message_send, provide exactly recipient={\"kind\":\"session\",\"session_id\":\"<verified scoped session>\"} or omit recipient for the ticket's current handlers. Verify returned deliveries for the intended session. A queued delivery does not establish acknowledgment. In Claude, until Checklist links this conversation, it offers only checklist_conversation_proof. Checklist then sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call checklist_conversation_proof at once with that exact value. The value goes back only to Checklist on this machine.";
 const DISCONNECTED: &str =
     "Checklist needs a verified conversation channel from its trusted machine host.";
 
@@ -281,9 +281,12 @@ pub async fn run_supervised(
     serve(channel, tool_timeout_secs, reconnect).await
 }
 
-pub(super) struct ServeMode {
-    pub(super) initialized: bool,
-    pub(super) local_skills: bool,
+/// A local shim may read its user's home for worker skill status; a container host can't, and
+/// its client may skip `initialize` (see the `container` module notes).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ServeMode {
+    Local,
+    ContainerHost,
 }
 
 async fn serve(
@@ -292,10 +295,7 @@ async fn serve(
     reconnect: Reconnect,
 ) -> io::Result<()> {
     let stdio = (tokio::io::stdin(), tokio::io::stdout());
-    let mode = ServeMode {
-        initialized: false,
-        local_skills: true,
-    };
+    let mode = ServeMode::Local;
     serve_on(channel, tool_timeout_secs, reconnect, stdio, mode).await
 }
 
@@ -307,14 +307,18 @@ async fn serve_on(
         impl AsyncRead + Unpin + Send + 'static,
         impl AsyncWrite + Unpin,
     ),
-    mut mode: ServeMode,
+    mode: ServeMode,
 ) -> io::Result<()> {
-    let mut input = StdioInput::new(
-        reader,
-        tool_timeout_secs,
-        channel.as_ref(),
-        mode.local_skills,
-    );
+    let mut initialized = mode == ServeMode::ContainerHost;
+    let mut input = StdioInput {
+        reader: BufReader::new(Box::new(reader)),
+        buffer: Vec::new(),
+        budget: Duration::from_secs(tool_timeout_secs.into()),
+        queued: VecDeque::new(),
+        queued_bytes: 0,
+        shared_proof: channel.as_ref().is_some_and(|channel| channel.shared_proof),
+        local_skills: mode == ServeMode::Local,
+    };
     loop {
         let request = if let Some(request) = input.queued.pop_front() {
             input.queued_bytes -= request.bytes;
@@ -326,15 +330,12 @@ async fn serve_on(
         };
         let deadline = container::attachment_deadline(channel.as_ref(), &request, input.budget);
         let call = container::is_call(&request.value);
-        let info = request
-            .value
-            .as_ref()
-            .is_ok_and(skill_status::is_service_info_call);
+        let info = skill_status::is_service_info_call(&request.value);
         let mut reply = match request.value {
             Ok(request) => {
                 handle(
                     &mut channel,
-                    &mut mode.initialized,
+                    &mut initialized,
                     &request,
                     deadline,
                     &mut input,
@@ -471,10 +472,6 @@ fn unavailable(request: &Value, error: &io::Error) -> Value {
     } else {
         rpc_error(request["id"].clone(), -32000, message)
     }
-}
-
-fn disconnected(id: &Value, method: &str, params: &Value, local_skills: bool) -> Value {
-    skill_status::disconnected(id, method, params, local_skills, DISCONNECTED)
 }
 
 mod skill_status;

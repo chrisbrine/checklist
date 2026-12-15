@@ -24,4 +24,4 @@ Full setup and deployment details live in `docs/project-setup.md` in the reposit
 
 ## Worker skill delivery and drift
 
-- Run `python3 script/install_skill.py --status` for skill digest, server contract, and Claude/Codex/Gemini discovery (`--apply` installs/updates via Trash, keeping local edits; missing skills never start runtimes or change permissions).
+- `service_info` `worker_skill` reports the skill version, each host's status and one recovery command. In a container, run `python3 /workspaces/checklist/script/install_skill.py --status` from any folder. `--apply` updates copies through the Trash and keeps local edits.
