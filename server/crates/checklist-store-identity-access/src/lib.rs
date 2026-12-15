@@ -7,6 +7,7 @@ mod container_workspace;
 mod credential_routes;
 pub mod desktop_observations;
 mod inbox_snapshot;
+mod mcp_auth;
 pub mod native_handoff;
 pub mod owner;
 mod pending_notes;
@@ -118,17 +119,15 @@ impl IdentityService {
         project: &str,
         actions: &[AgentAction],
     ) -> Result<(Subject, AgentAction, i64), AuthError> {
-        use checklist_store_identity_service::assembly::live_actions::live_agent_actions;
-        let (mut tx, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
-        let live = live_agent_actions(&mut tx, subject.issuer_id(), Some(project))
-            .await?
-            .ok_or(Error::Unauthorized)?;
-        let action = actions
-            .iter()
-            .copied()
-            .find(|action| live.permits(*action))
-            .ok_or(Error::Unauthorized)?;
-        tx.commit().await?;
-        Ok((subject, action, live.generation))
+        let (identity, action, generation) =
+            checklist_store_identity_service::assembly::mcp_auth::authorize_project_actions(
+                &self.read_context(),
+                self.primary_id(),
+                access,
+                project,
+                actions,
+            )
+            .await?;
+        Ok((Subject::from_credential(identity)?, action, generation))
     }
 }

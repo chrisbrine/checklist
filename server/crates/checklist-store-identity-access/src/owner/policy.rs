@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_identity_service::assembly::authorization::check_verified_agent_project as check_verified;
 
 fn owner_work_project<'a>(authority: &Authority<'a>) -> Option<&'a str> {
     match authority {
@@ -107,7 +108,7 @@ impl Authorize for Policy<'_> {
                 if let Some(Preparation::Workflow(preparation)) = self.preparation {
                     preparation.check_role(db, action.role).await?;
                 }
-                check_agent_project(db, &subject, scope, action).await
+                check_verified(db, &credential_identity(&subject), scope, action).await
             }
             _ => Err(Error::Unauthorized),
         }

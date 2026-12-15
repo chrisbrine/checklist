@@ -114,13 +114,9 @@ pub async fn check_agent_project(
     scope: Scope<'_>,
     action: AgentAction,
 ) -> Result<(), Error> {
-    let Scope::Project {
-        id,
-        grant_generation,
-    } = scope
-    else {
+    if !matches!(scope, Scope::Project { .. }) {
         return Err(Error::Unauthorized);
-    };
+    }
     checklist_store_identity::broker::verify_broker_session(
         db,
         &subject.id,
@@ -128,6 +124,24 @@ pub async fn check_agent_project(
         None,
     )
     .await?;
+    check_verified_agent_project(db, subject, scope, action).await
+}
+
+/// Check target project grants when `check_access` already verified and locked
+/// the caller's broker session in this same transaction.
+pub async fn check_verified_agent_project(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    scope: Scope<'_>,
+    action: AgentAction,
+) -> Result<(), Error> {
+    let Scope::Project {
+        id,
+        grant_generation,
+    } = scope
+    else {
+        return Err(Error::Unauthorized);
+    };
     let live = project_actions(db, &subject.id, id, grant_generation)
         .await?
         .ok_or(Error::Unauthorized)?;
@@ -162,26 +176,52 @@ pub async fn grants(
         return Ok(candidates);
     }
     let action = action.ok_or(Error::Unauthorized)?;
-    let mut permitted = Vec::new();
-    for (id, generation) in candidates {
-        match check_agent_project(
-            db,
-            subject,
-            Scope::Project {
-                id: &id,
-                grant_generation: generation,
-            },
-            action,
-        )
-        .await
-        {
-            Ok(()) => permitted.push((id, generation)),
-            Err(Error::Unauthorized) if project.is_none() => (),
-            Err(error) => return Err(error),
-        }
+    if let Some(id) = project {
+        let Some((_, generation)) = candidates.into_iter().next() else {
+            return Err(Error::Unauthorized);
+        };
+        let scope = Scope::Project {
+            id,
+            grant_generation: generation,
+        };
+        check_agent_project(db, subject, scope, action).await?;
+        return Ok(vec![(id.to_owned(), generation)]);
     }
-    if project.is_some() && permitted.is_empty() {
-        return Err(Error::Unauthorized);
+    filter_agent_grants(db, subject, candidates, action).await
+}
+
+async fn filter_agent_grants(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    candidates: Vec<(String, i64)>,
+    action: AgentAction,
+) -> Result<Vec<(String, i64)>, Error> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(permitted)
+    match checklist_store_identity::broker::verify_broker_session(
+        db,
+        &subject.id,
+        subject.generation,
+        None,
+    )
+    .await
+    {
+        Ok(_) => (),
+        Err(Error::Unauthorized) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    let live: std::collections::HashMap<_, _> =
+        super::live_actions::live_agent_actions_all(db, &subject.id)
+            .await?
+            .into_iter()
+            .map(|row| (row.project.clone(), row))
+            .collect();
+    Ok(candidates
+        .into_iter()
+        .filter(|(id, generation)| {
+            live.get(id)
+                .is_some_and(|row| row.generation == *generation && row.permits(action))
+        })
+        .collect())
 }

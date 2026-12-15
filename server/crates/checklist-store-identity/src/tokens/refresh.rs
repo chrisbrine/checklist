@@ -135,24 +135,10 @@ async fn verify_and_consume_refresh(
     let signature = &request.signature;
     match audience {
         Audience::Owner => {
-            let signing = current_key(
-                db,
-                &row.issuer_id,
-                row.issuer_generation,
-                KeyPurpose::OwnerSigning,
-            )
-            .await?;
-            if signing.verify(envelope, signature).is_err() {
-                let transport = current_key(
-                    db,
-                    &row.issuer_id,
-                    row.issuer_generation,
-                    KeyPurpose::OwnerTransport,
-                )
-                .await?;
-                transport
-                    .verify(envelope, signature)
-                    .map_err(|_| Error::Unauthorized)?;
+            if let Err(Error::Unauthorized) =
+                verify_key(db, row, KeyPurpose::OwnerSigning, envelope, signature).await
+            {
+                verify_key(db, row, KeyPurpose::OwnerTransport, envelope, signature).await?;
             }
         }
         Audience::Machine => {

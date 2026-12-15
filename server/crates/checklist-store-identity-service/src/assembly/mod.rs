@@ -6,6 +6,7 @@ mod compatibility_reads;
 pub mod file_scopes;
 pub mod keys;
 pub mod live_actions;
+pub mod mcp_auth;
 mod messages;
 mod projection;
 mod receipts;

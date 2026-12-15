@@ -200,7 +200,7 @@ pub async fn serve_browser_ingress_fixture(
     settings.authority = Some(super::settings::AuthoritySetting(authority.clone()));
     let native = routing::client_allowlist(registry.routers().ordinary);
     let router = layer(native, registry, &settings, wakes, FrameBudget::default());
-    let router = routing::authority_ingress(router, authority);
+    let router = super::listener::client_connection(routing::authority_ingress(router, authority));
     let listener = super::bounded_server(
         socket,
         super::CLIENT_CONNECTIONS,

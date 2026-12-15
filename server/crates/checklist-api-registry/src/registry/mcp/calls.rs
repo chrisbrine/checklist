@@ -66,7 +66,7 @@ impl Registry {
             return tool_failure(ReadError::Rule("INVALID_INPUT", details));
         }
         if name == "attachment_read" && metadata_representation(&args) {
-            return self.read_attachment_tool(access, name, args).await;
+            return self.read_attachment_uncached(access, name, args).await;
         }
         if tool.read_only {
             normalize_read(name, &mut args);
@@ -106,7 +106,7 @@ impl Registry {
             }
             "attachment_missing_list" | "storage_missing_list" => {
                 return self
-                    .read_attachment_tool(access, tool.name, args.clone())
+                    .read_attachment_uncached(access, tool.name, args.clone())
                     .await;
             }
             _ => self.read_named(access, tool.name, args).await,
@@ -115,6 +115,11 @@ impl Registry {
             Ok(data) => tool_result(false, data),
             Err(error) => tool_failure(error),
         }
+    }
+    async fn read_attachment_uncached(&self, access: &str, name: &str, args: Value) -> Value {
+        let id = &self.0.config.identity;
+        id.without_mcp_scope(self.read_attachment_tool(access, name, args))
+            .await
     }
     async fn receipt_tool(
         &self,
@@ -188,15 +193,14 @@ impl Registry {
                 params["_meta"]["checklist/bounded-attachment-read"] == true,
                 params["_meta"]["checklist/stream-attachment-read"] == true,
             );
-            return self
-                .attachment_tool(
-                    access,
-                    tool.name,
-                    (&input.project, input.args, modes),
-                    mutation,
-                    output,
-                )
-                .await;
+            let run = self.attachment_tool(
+                access,
+                tool.name,
+                (&input.project, input.args, modes),
+                mutation,
+                output,
+            );
+            return self.0.config.identity.without_mcp_scope(run).await;
         }
         let receipt = match self
             .dispatch_command(access, tool.name, &input, mutation)

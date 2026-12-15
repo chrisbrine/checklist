@@ -1,12 +1,16 @@
 //! Role and capability selection for authenticated read snapshots.
-use super::authorization::MAX_PROJECTS;
+#[path = "live_actions_sql.rs"]
+mod sql;
+
 use super::{
     AgentAction, Audience, CredentialIdentity, Error, Permission, PgConnection, Value, grants,
 };
 use checklist_domain::identity::{CODEX_HANDOFF_REPORT_CAPABILITY, FULL_AGENT_CAPABILITY};
 use checklist_store_identity::broker::workspace_permits;
+pub use sql::describe_session_proof;
+use sql::{fetch_actions, fetch_actions_with_primary};
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct LiveAgentActions {
     pub project: String,
     pub generation: i64,
@@ -50,6 +54,24 @@ fn is_full(values: &Value) -> bool {
 }
 
 impl LiveAgentActions {
+    pub(super) fn from_row(
+        project: String,
+        generation: i64,
+        permission: String,
+        roles: Value,
+        capabilities: [Value; 4],
+        owner_capabilities: Option<Value>,
+    ) -> Self {
+        Self {
+            project,
+            generation,
+            permission,
+            roles,
+            capabilities,
+            owner_capabilities,
+        }
+    }
+
     pub fn permits(&self, action: AgentAction) -> bool {
         let [attested, agent, workspace, machine] = &self.capabilities;
         let worker_attested = self
@@ -101,49 +123,13 @@ pub(super) async fn project_actions(
     fetch_actions(db, issuer, Some(project)).await
 }
 
-async fn fetch_actions(
+/// Read the live broker capability intersection for every accessible project,
+/// together with the session's primary project identifier when present.
+pub async fn live_agent_actions_with_primary(
     db: &mut PgConnection,
     issuer: &str,
-    project: Option<&str>,
-) -> Result<Option<LiveAgentActions>, Error> {
-    let statement = format!("{LIVE_ACTIONS_SELECT} WHERE project_id=COALESCE($2,primary_project)");
-    let row: Option<Grants> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
-        .bind(issuer)
-        .bind(project)
-        .fetch_optional(db)
-        .await?;
-    Ok(row.map(Into::into))
-}
-
-const LIVE_ACTIONS_SELECT: &str =
-    "SELECT project_id::text AS project,generation::bigint,permission,roles,
-            attested,owner_capabilities,agent,workspace,machine
-     FROM checklist.broker_project_access($1,NULL)";
-
-#[derive(sqlx::FromRow)]
-struct Grants {
-    project: String,
-    generation: i64,
-    permission: String,
-    roles: Value,
-    attested: Value,
-    owner_capabilities: Option<Value>,
-    agent: Value,
-    workspace: Value,
-    machine: Value,
-}
-
-impl From<Grants> for LiveAgentActions {
-    fn from(row: Grants) -> Self {
-        Self {
-            project: row.project,
-            generation: row.generation,
-            permission: row.permission,
-            roles: row.roles,
-            capabilities: [row.attested, row.agent, row.workspace, row.machine],
-            owner_capabilities: row.owner_capabilities,
-        }
-    }
+) -> Result<(Option<String>, Vec<LiveAgentActions>), Error> {
+    fetch_actions_with_primary(db, issuer).await
 }
 
 /// Read the live broker capability intersection for every accessible project.
@@ -151,16 +137,7 @@ pub async fn live_agent_actions_all(
     db: &mut PgConnection,
     issuer: &str,
 ) -> Result<Vec<LiveAgentActions>, Error> {
-    let statement = format!("{LIVE_ACTIONS_SELECT} ORDER BY project_id LIMIT $2");
-    let rows: Vec<Grants> = sqlx::query_as(sqlx::AssertSqlSafe(statement))
-        .bind(issuer)
-        .bind(MAX_PROJECTS + 1)
-        .fetch_all(db)
-        .await?;
-    if rows.len() > MAX_PROJECTS as usize {
-        return Err(Error::Conflict);
-    }
-    Ok(rows.into_iter().map(Into::into).collect())
+    Ok(fetch_actions_with_primary(db, issuer).await?.1)
 }
 
 pub fn read_action(method: &'static str) -> AgentAction {
@@ -265,16 +242,16 @@ pub async fn workflow_grant(
     project: &str,
     method: &'static str,
 ) -> Result<Option<AgentAction>, Error> {
-    let action = if subject.audience == Audience::Owner {
-        None
-    } else {
-        let live = live_agent_actions(db, &subject.id, Some(project))
-            .await?
-            .ok_or(Error::Unauthorized)?;
-        Some(workflow_action(&live, method).ok_or(Error::Unauthorized)?)
-    };
-    grants(db, subject, Some(project), action).await?;
-    Ok(action)
+    if subject.audience == Audience::Owner {
+        grants(db, subject, Some(project), None).await?;
+        return Ok(None);
+    }
+    let generation = super::authorization::project_generation(db, subject, project).await?;
+    let live = project_actions(db, &subject.id, project, generation)
+        .await?
+        .ok_or(Error::Unauthorized)?;
+    let action = workflow_action(&live, method).ok_or(Error::Unauthorized)?;
+    Ok(Some(action))
 }
 
 fn workflow_action(live: &LiveAgentActions, method: &'static str) -> Option<AgentAction> {
@@ -304,184 +281,5 @@ fn workflow_actions(method: &'static str) -> Vec<AgentAction> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    const METHODS: [&str; 7] = [
-        "task_context",
-        "batch_get",
-        "batch_list",
-        "review_request_get",
-        "review_context",
-        "review_prepare",
-        "review_batch_inputs",
-    ];
-
-    #[test]
-    fn each_workflow_read_keeps_its_exact_capability_and_explicit_roles() {
-        for method in METHODS {
-            let actions = workflow_actions(method);
-            assert_eq!(actions.len(), 2, "{method}");
-            for (action, role) in actions.iter().zip(["worker", "reviewer"]) {
-                assert_eq!(action.method, method);
-                assert_eq!(action.capability, method);
-                assert_eq!(action.role, role);
-                assert!(matches!(action.permission, Permission::Read));
-            }
-        }
-        assert_eq!(workflow_actions("unregistered")[0].role, "worker");
-    }
-
-    fn live(role: &str, method: &str) -> LiveAgentActions {
-        LiveAgentActions {
-            project: "synthetic-project".into(),
-            generation: 1,
-            permission: "read".into(),
-            roles: json!([role]),
-            capabilities: std::array::from_fn(|_| json!([method])),
-            owner_capabilities: None,
-        }
-    }
-
-    fn assert_grant_layers(role: &str, method: &'static str) {
-        assert!(
-            workflow_action(&live(role, method), method).is_some(),
-            "{role}/{method}"
-        );
-        for denied in 0..4 {
-            let mut fixture = live(role, method);
-            fixture.capabilities[denied] = json!([]);
-            assert!(
-                workflow_action(&fixture, method).is_none(),
-                "{role}/{method}/{denied}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_workflow_read_requires_each_capability_intersection_and_explicit_role() {
-        for method in METHODS {
-            for role in ["worker", "reviewer"] {
-                assert_grant_layers(role, method);
-            }
-            for role in ["assistant", "orchestrator"] {
-                assert!(
-                    workflow_action(&live(role, method), method).is_none(),
-                    "{role}/{method}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn owner_override_extends_worker_calls_without_adding_roles_or_native_report_authority() {
-        let action = read_action("project_list");
-        let mut grants = live("worker", "project_list");
-        grants.capabilities[0] = json!([]);
-        grants.owner_capabilities = Some(json!(["full"]));
-        assert!(grants.permits(action));
-
-        let report = CODEX_HANDOFF_REPORT_CAPABILITY;
-        grants.capabilities[1..].fill(json!([report]));
-        assert!(!grants.permits(read_action(report)));
-
-        grants.roles = json!(["reviewer"]);
-        grants.capabilities[1..].fill(json!(["project_list"]));
-        assert!(!grants.permits(action));
-        assert!(!grants.permits(AgentAction {
-            role: "reviewer",
-            ..action
-        }));
-    }
-
-    fn write_action(method: &'static str, role: &'static str) -> AgentAction {
-        AgentAction {
-            role,
-            permission: Permission::Write,
-            ..read_action(method)
-        }
-    }
-
-    fn full_worker(permission: &str) -> LiveAgentActions {
-        LiveAgentActions {
-            permission: permission.into(),
-            capabilities: std::array::from_fn(|_| json!([FULL_AGENT_CAPABILITY])),
-            ..live("worker", "unused")
-        }
-    }
-
-    const FULL_ROLE_ACTIONS: [(&str, &str); 5] = [
-        ("review_record", "reviewer"),
-        ("batch_review_record", "reviewer"),
-        ("review_draft_save", "reviewer"),
-        ("review_evidence_add", "reviewer"),
-        ("triage_orchestrate", "orchestrator"),
-    ];
-
-    #[test]
-    fn full_worker_session_holds_reviewer_and_orchestrator_actions() {
-        let grants = full_worker("write");
-        for (method, role) in FULL_ROLE_ACTIONS {
-            assert!(grants.permits(write_action(method, role)), "{method}");
-        }
-        assert!(grants.permits(write_action("work_claim", "worker")));
-        assert!(!grants.permits(write_action(FULL_AGENT_CAPABILITY, "reviewer")));
-        assert!(!grants.permits(write_action("review_record", "assistant")));
-    }
-
-    #[test]
-    fn full_roles_keep_workspace_permission_and_machine_ceiling() {
-        let read_only = full_worker("read");
-        for (method, role) in FULL_ROLE_ACTIONS {
-            assert!(!read_only.permits(write_action(method, role)), "{method}");
-        }
-        assert!(read_only.permits(AgentAction {
-            role: "reviewer",
-            ..read_action("review_context")
-        }));
-        let mut ceiling = full_worker("write");
-        ceiling.capabilities[3] = json!(["work_claim"]);
-        assert!(!ceiling.permits(write_action("review_record", "reviewer")));
-        ceiling.capabilities[3] = json!(["review_record"]);
-        assert!(ceiling.permits(write_action("review_record", "reviewer")));
-    }
-
-    #[test]
-    fn explicit_grants_keep_their_exact_roles() {
-        let action = write_action("review_record", "reviewer");
-        let mut worker = live("worker", "review_record");
-        worker.permission = "write".into();
-        assert!(!worker.permits(action));
-        for layer in 0..3 {
-            let mut partial = full_worker("write");
-            partial.capabilities[layer] = json!(["review_record"]);
-            assert!(!partial.permits(action), "{layer}");
-        }
-        let mut reviewer = live("reviewer", "review_record");
-        reviewer.permission = "write".into();
-        assert!(reviewer.permits(action));
-        assert!(!reviewer.permits(write_action("review_record", "orchestrator")));
-        let mut no_worker = full_worker("write");
-        no_worker.roles = json!(["reviewer"]);
-        assert!(!no_worker.permits(write_action("triage_orchestrate", "orchestrator")));
-    }
-
-    #[test]
-    fn full_session_with_an_attested_reviewer_role_records_reviews() {
-        let mut grants = full_worker("write");
-        grants.roles = json!(["reviewer", "worker"]);
-        assert!(grants.permits(write_action("review_record", "reviewer")));
-        assert!(grants.permits(write_action("triage_orchestrate", "orchestrator")));
-    }
-
-    #[test]
-    fn owner_full_replacement_supplies_the_full_roles() {
-        let mut grants = full_worker("write");
-        grants.capabilities[0] = json!(["work_claim"]);
-        let action = write_action("review_record", "reviewer");
-        assert!(!grants.permits(action));
-        grants.owner_capabilities = Some(json!([FULL_AGENT_CAPABILITY]));
-        assert!(grants.permits(action));
-    }
-}
+#[path = "live_actions_tests.rs"]
+mod tests;

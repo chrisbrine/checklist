@@ -1,6 +1,8 @@
 //! PostgreSQL component gate for the authority fragment.
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "authority/mcp_auth_collapse.rs"]
+mod mcp_auth_collapse;
 #[path = "authority/scenarios.rs"]
 mod scenarios;
 

@@ -26,6 +26,7 @@ async fn assert_transport_authentication(server: &Assembly, access: &str, machin
         .body("{invalid");
     let anonymous = send(malformed.try_clone().unwrap()).await;
     assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(anonymous.headers()[header::CONNECTION], "close");
     let bad_origin = send(
         malformed
             .try_clone()
@@ -35,8 +36,10 @@ async fn assert_transport_authentication(server: &Assembly, access: &str, machin
     )
     .await;
     assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+    assert_eq!(bad_origin.headers()[header::CONNECTION], "close");
     let wrong_audience = send(malformed.bearer_auth(machine_access)).await;
     assert_eq!(wrong_audience.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong_audience.headers()[header::CONNECTION], "close");
 }
 
 async fn assert_modern_https_catalog(server: &Assembly, worker: &Credentials) {
@@ -50,7 +53,7 @@ async fn assert_modern_https_catalog(server: &Assembly, worker: &Credentials) {
     assert_eq!(modern_get.status(), StatusCode::NOT_FOUND);
     let modern_reply = send(modern(server, access, "tools/list", json!({}))).await;
     assert_eq!(modern_reply.status(), StatusCode::OK);
-    assert_eq!(modern_reply.headers()[header::CONNECTION], "close");
+    assert!(!modern_reply.headers().contains_key(header::CONNECTION));
     assert!(!modern_reply.headers().contains_key("mcp-session-id"));
     let json_catalog: Value = serde_json::from_slice(&modern_reply.bytes().await.unwrap()).unwrap();
     assert_request_sse_catalog(server, access, &json_catalog).await;
@@ -66,7 +69,7 @@ async fn assert_request_sse_catalog(server: &Assembly, access: &str, json_catalo
     let reply = client.execute(request).await.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
     assert_eq!(reply.headers()[header::CONTENT_TYPE], "text/event-stream");
-    assert_eq!(reply.headers()[header::CONNECTION], "close");
+    assert!(!reply.headers().contains_key(header::CONNECTION));
     let body = reply.bytes().await.unwrap();
     let body = std::str::from_utf8(&body).unwrap();
     let data = body

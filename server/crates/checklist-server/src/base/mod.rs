@@ -112,7 +112,8 @@ async fn serve(
         operator_authority,
         composed.then_some(&config),
     );
-    let client_routes = routing::authority_ingress(client_routes, client_authority);
+    let client_routes =
+        listener::client_connection(routing::authority_ingress(client_routes, client_authority));
 
     let shutdown = shutdown_signal()?;
     let control = Control::new();

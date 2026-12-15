@@ -81,7 +81,8 @@ impl CredentialsStore {
             peer.check(db, &first.issuer_id)
                 .await
                 .map_err(AuthError::credential)?;
-            crate::tokens::access::browser_key(db, &first.issuer_id, &issuer).await?;
+            let (id, p, g) = (&first.issuer_id, &issuer.principal, issuer.generation);
+            crate::tokens::access::browser_key(db, id, p, g).await?;
         }
         let binding = if token.audience == Audience::Agent {
             Some(

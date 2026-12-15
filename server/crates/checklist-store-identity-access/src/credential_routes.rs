@@ -86,6 +86,9 @@ impl IdentityService {
         access: &str,
         audience: Audience,
     ) -> Result<Subject, AuthError> {
+        if let Some(subject) = self.scoped_mcp_subject(access, audience) {
+            return Ok(subject);
+        }
         self.credentials
             .authenticate(access, audience)
             .await

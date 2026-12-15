@@ -1,27 +1,21 @@
+#[path = "listener/egress.rs"]
+mod egress;
 #[path = "listener/io.rs"]
 mod io_traits;
-use axum::extract::connect_info::Connected;
 use axum_server::{AddrListener, Address};
 use checklist_api::activity::{SEND_BUDGET, StreamAuthority};
-use checklist_api_registry::registry::{ReceiptWaitDeadline, ReceiptWaitState};
+use checklist_api_registry::registry::ReceiptWaitState;
+pub(super) use egress::{TransportOutput, client_connection, finish_response};
 use futures_util::future::BoxFuture;
-use std::{
-    future::Future,
-    io,
-    net::SocketAddr,
-    pin::Pin,
-    sync::{Arc, OnceLock},
-    task::{Context, Poll, ready},
-    time::Duration,
-};
-use tokio::{
-    net::{TcpListener, TcpStream},
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::{Instant, Sleep},
-};
+use std::task::{Context, Poll, ready};
+use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::{Instant, Sleep};
 
 const CONNECTION_IDLE: Duration = Duration::from_secs(15);
 const STREAM_IDLE: Duration = Duration::from_secs(30);
+const FINITE_WRITE_WINDOW: Duration = Duration::from_millis(50);
 
 pub(super) struct LimitedListener {
     socket: TcpListener,
@@ -58,27 +52,23 @@ impl AddrListener<LimitedStream, Peer> for LimitedListener {
             .acquire_owned()
             .await
             .expect("open listener");
-        let (stream, addr) = self.socket.accept().await?;
-        let output = TransportOutput {
-            addresses: Some((stream.local_addr()?, addr)),
-            ..TransportOutput::default()
+        let (stream, address) = self.socket.accept().await?;
+        let _ = stream.set_nodelay(true);
+        let output = TransportOutput::with_addresses(stream.local_addr()?, address);
+        let limited = LimitedStream {
+            stream,
+            _slot: slot,
+            idle: Box::pin(tokio::time::sleep(CONNECTION_IDLE)),
+            write_deadline: None,
+            output: output.clone(),
+            authority_generation: 0,
+            active_authority: None,
+            authorized_burst_at: None,
+            write_check: None,
+            interrupt: None,
+            write_refused: false,
         };
-        Ok((
-            LimitedStream {
-                stream,
-                _slot: slot,
-                idle: Box::pin(tokio::time::sleep(CONNECTION_IDLE)),
-                write_deadline: None,
-                output: output.clone(),
-                write_check: None,
-                interrupt: None,
-                write_refused: false,
-            },
-            Peer {
-                address: addr,
-                output,
-            },
-        ))
+        Ok((limited, Peer { address, output }))
     }
 
     fn get_local_addr(&self) -> io::Result<Peer> {
@@ -95,43 +85,26 @@ pub(super) struct Peer {
     output: TransportOutput,
 }
 
-#[derive(Clone, Default)]
-pub(super) struct TransportOutput {
-    pub(super) addresses: Option<(SocketAddr, SocketAddr)>,
-    authority: Arc<OnceLock<ResponseAuthority>>,
-    pub(super) receipt_wait: ReceiptWaitDeadline,
-    #[cfg(test)]
-    probe: Arc<tests::WriteProbe>,
-}
-
-struct ResponseAuthority {
-    check: StreamAuthority,
-    streaming: bool,
-}
-
-impl TransportOutput {
-    pub(super) fn install(&self, check: StreamAuthority, streaming: bool) -> bool {
-        self.authority
-            .set(ResponseAuthority { check, streaming })
-            .is_ok()
-    }
-}
-
-impl Connected<Peer> for TransportOutput {
-    fn connect_info(peer: Peer) -> Self {
-        peer.output
-    }
-}
-
 pub(super) struct LimitedStream {
     stream: TcpStream,
     _slot: OwnedSemaphorePermit,
     idle: Pin<Box<Sleep>>,
     write_deadline: Option<Pin<Box<Sleep>>>,
     output: TransportOutput,
+    authority_generation: u64,
+    active_authority: Option<(StreamAuthority, bool)>,
+    authorized_burst_at: Option<Instant>,
     write_check: Option<BoxFuture<'static, bool>>,
     interrupt: Option<BoxFuture<'static, ()>>,
     write_refused: bool,
+}
+
+fn refused_error() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "stream authority lost")
+}
+
+fn stalled_error() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "connection write stalled")
 }
 
 impl LimitedStream {
@@ -141,9 +114,7 @@ impl LimitedStream {
             // The handler owns the wait timer. Expiring the socket here could
             // close it before HTTP/1 polls the handler for its timeout reply.
             ReceiptWaitState::Waiting => return Ok(()),
-            ReceiptWaitState::Finished(at) => {
-                self.idle.as_mut().reset(at + CONNECTION_IDLE);
-            }
+            ReceiptWaitState::Finished(at) => self.idle.as_mut().reset(at + CONNECTION_IDLE),
             ReceiptWaitState::Idle => {}
         }
         if self.idle.as_mut().poll(context).is_pending() {
@@ -152,95 +123,107 @@ impl LimitedStream {
         Err(io::Error::new(io::ErrorKind::TimedOut, "connection idle"))
     }
 
-    fn check_interrupt(&mut self, context: &mut Context<'_>) -> io::Result<()> {
-        if self.write_refused {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "stream authority lost",
-            ));
+    fn sync_authority(&mut self) {
+        match self.output.sync(self.authority_generation) {
+            Ok(None) => {}
+            Err(()) => {
+                self.write_refused = true;
+                self.active_authority = None;
+            }
+            Ok(Some((generation, authority))) => {
+                self.authority_generation = generation;
+                self.authorized_burst_at = None;
+                self.write_check = None;
+                self.interrupt = authority.as_ref().and_then(|(check, _)| check.interrupt());
+                self.active_authority = authority;
+            }
         }
-        if self.interrupt.is_none() {
-            self.interrupt = self
-                .output
-                .authority
-                .get()
-                .and_then(|authority| authority.check.interrupt());
+    }
+
+    fn check_interrupt(&mut self, context: &mut Context<'_>) -> io::Result<()> {
+        self.sync_authority();
+        if self.write_refused {
+            return Err(refused_error());
         }
         if self
             .interrupt
             .as_mut()
             .is_some_and(|future| future.as_mut().poll(context).is_ready())
         {
-            self.write_refused = true;
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "stream authority lost",
-            ));
+            return Err(self.refuse_writes());
         }
         Ok(())
     }
 
+    fn refuse_writes(&mut self) -> io::Error {
+        self.write_refused = true;
+        self.output.mark_refused();
+        refused_error()
+    }
+
     fn record_activity(&mut self) {
-        let idle = if self
-            .output
-            .authority
-            .get()
-            .is_some_and(|authority| authority.streaming)
-        {
-            STREAM_IDLE
-        } else {
-            CONNECTION_IDLE
-        };
-        self.idle.as_mut().reset(Instant::now() + idle);
+        self.sync_authority();
+        let streaming = self
+            .active_authority
+            .as_ref()
+            .is_some_and(|(_, streaming)| *streaming);
+        self.idle.as_mut().reset(
+            Instant::now()
+                + if streaming {
+                    STREAM_IDLE
+                } else {
+                    CONNECTION_IDLE
+                },
+        );
     }
 
     fn check_write(&mut self, context: &mut Context<'_>) -> io::Result<()> {
-        if self.write_refused {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "stream authority lost",
-            ));
-        }
         self.check_idle(context)?;
         if self
             .write_deadline
             .as_mut()
             .is_some_and(|timer| timer.as_mut().poll(context).is_ready())
         {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "connection write stalled",
-            ));
+            return Err(stalled_error());
         }
         Ok(())
     }
 
-    fn authorize_write(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn burst_authorized(&self, streaming: bool, is_flush: bool) -> bool {
+        // Streaming writes always re-verify live authority; flush follows an already-authorized write.
+        self.authorized_burst_at
+            .is_some_and(|at| (!streaming || is_flush) && at.elapsed() < FINITE_WRITE_WINDOW)
+    }
+
+    fn authorize_write(
+        &mut self,
+        context: &mut Context<'_>,
+        is_flush: bool,
+    ) -> Poll<io::Result<()>> {
         self.check_write(context)?;
-        let Some(authority) = self.output.authority.get() else {
+        let Some((authority, streaming)) = self.active_authority.clone() else {
             return Poll::Ready(Ok(()));
         };
+        if self.burst_authorized(streaming, is_flush) {
+            return Poll::Ready(Ok(()));
+        }
         // Wait for socket capacity before checking the primary. Never reuse
         // that check after WouldBlock, including for ciphertext held by TLS.
         let writable = self.stream.poll_write_ready(context);
         if writable.is_pending() {
             self.write_check = None;
+            self.authorized_burst_at = None;
             #[cfg(test)]
             self.output.probe.blocked.notify_one();
         }
         ready!(writable)?;
-        let check = self
-            .write_check
-            .get_or_insert_with(|| authority.check.check());
+        let check = self.write_check.get_or_insert_with(|| authority.check());
         let allowed = ready!(check.as_mut().poll(context));
         self.write_check = None;
         if !allowed {
-            self.write_refused = true;
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "stream authority lost",
-            )));
+            return Poll::Ready(Err(self.refuse_writes()));
         }
+        self.authorized_burst_at = Some(Instant::now());
         Poll::Ready(Ok(()))
     }
 
@@ -250,19 +233,16 @@ impl LimitedStream {
         write: Poll<io::Result<T>>,
         pending: bool,
     ) -> Poll<io::Result<T>> {
-        if pending {
-            let timer = self
-                .write_deadline
-                .get_or_insert_with(|| Box::pin(tokio::time::sleep(SEND_BUDGET)));
-            // Register the transport's waker even when the socket stays unwritable.
-            if timer.as_mut().poll(context).is_ready() && write.is_pending() {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "connection write stalled",
-                )));
-            }
-        } else {
+        if !pending {
             self.write_deadline = None;
+            return write;
+        }
+        let timer = self
+            .write_deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(SEND_BUDGET)));
+        // Register the transport's waker even when the socket stays unwritable.
+        if timer.as_mut().poll(context).is_ready() && write.is_pending() {
+            return Poll::Ready(Err(stalled_error()));
         }
         write
     }
@@ -285,10 +265,20 @@ impl LimitedStream {
         }
         let pending =
             write.is_pending() || matches!(write, Poll::Ready(Ok(bytes)) if bytes < requested);
+        if pending {
+            self.authorized_burst_at = None;
+        }
+        #[cfg(test)]
+        if write.is_pending() {
+            self.output.probe.blocked.notify_one();
+        }
         self.record_write(context, write, pending)
     }
 }
 
+#[cfg(test)]
+#[path = "listener_keepalive_tests.rs"]
+mod keepalive_tests;
 #[cfg(test)]
 #[path = "listener_tests.rs"]
 mod tests;

@@ -4,15 +4,17 @@ use checklist_store_core::Lane;
 
 use super::*;
 
+type VerifiedRow = (String, Uuid, String, i64, Vec<u8>, i32);
+
 impl CredentialsStore {
     pub async fn authenticate(
         &self,
         access: &str,
         audience: Audience,
     ) -> Result<CredentialIdentity, AuthError> {
-        let (mut tx, installation) = self.primary.begin(Lane::Read).await?;
+        let (mut tx, state) = self.primary.begin(Lane::Read).await?;
         let subject = self
-            .check_access(&mut tx, access, audience, installation.authority_epoch)
+            .check_access(&mut tx, access, audience, state.authority_epoch)
             .await?;
         tx.commit().await?;
         Ok(subject)
@@ -28,7 +30,7 @@ impl CredentialsStore {
         if audience == Audience::Browser {
             return Err(Error::Unauthorized.into());
         }
-        Ok(self.verified_access(db, access, audience, epoch).await?.0)
+        Ok(self.verify_access(db, access, audience, epoch).await?.0)
     }
 
     pub async fn check_browser_credential(
@@ -37,7 +39,7 @@ impl CredentialsStore {
         access: &str,
         epoch: i64,
     ) -> Result<(CredentialIdentity, uuid::Uuid), AuthError> {
-        self.verified_access(db, access, Audience::Browser, epoch)
+        self.verify_access(db, access, Audience::Browser, epoch)
             .await
     }
 
@@ -50,20 +52,16 @@ impl CredentialsStore {
         if token.audience != Audience::Browser {
             return Err(Error::Unauthorized.into());
         }
-        let millis: i64 = sqlx::query_scalar(
-            "SELECT floor(extract(epoch FROM (LEAST(expires_at,absolute_expires_at)
-                 - clock_timestamp()))*1000)::bigint
-             FROM checklist.auth_tokens WHERE id=$1 AND NOT (used_at IS NOT NULL OR revoked_at IS NOT NULL)",
-        )
-        .bind(token.id)
-        .fetch_optional(db)
-        .await?
-        .filter(|millis| *millis > 0)
-        .ok_or(AuthError::Unauthenticated)?;
+        let millis: i64 = sqlx::query_scalar(include_str!("browser_millis.sql"))
+            .bind(token.id)
+            .fetch_optional(db)
+            .await?
+            .filter(|millis| *millis > 0)
+            .ok_or(AuthError::Unauthenticated)?;
         u64::try_from(millis).map_err(|_| AuthError::Unauthenticated)
     }
 
-    async fn verified_access(
+    async fn verify_access(
         &self,
         db: &mut PgConnection,
         access: &str,
@@ -72,10 +70,9 @@ impl CredentialsStore {
     ) -> Result<(CredentialIdentity, uuid::Uuid), AuthError> {
         let token = Presented::parse(access, TokenKind::Access)?;
         let subject = self.verify_unexpired(db, &token, epoch).await?;
-        if subject.0.audience != audience {
-            return Err(Error::Unauthorized.into());
-        }
-        Ok(subject)
+        (subject.0.audience == audience)
+            .then_some(subject)
+            .ok_or_else(|| Error::Unauthorized.into())
     }
 
     pub async fn inspect_bearer(
@@ -89,8 +86,11 @@ impl CredentialsStore {
         } else {
             TokenKind::Access
         };
-        let token = Presented::parse(wire, kind)?;
-        Ok(self.verify_unexpired(db, &token, epoch).await?.0.audience)
+        Ok(self
+            .verify_unexpired(db, &Presented::parse(wire, kind)?, epoch)
+            .await?
+            .0
+            .audience)
     }
 
     async fn verify_unexpired(
@@ -98,31 +98,44 @@ impl CredentialsStore {
         db: &mut PgConnection,
         token: &Presented,
         epoch: i64,
-    ) -> Result<(CredentialIdentity, uuid::Uuid), AuthError> {
-        let (first, issuer) = self.token_issuer(db, token).await?;
-        if token.audience == Audience::Agent {
-            crate::broker::verify_broker_session(db, &first.issuer_id, issuer.generation, None)
-                .await
-                .map_err(AuthError::credential)?;
-        }
-        self.lock_family(db, first.family_id, &first.issuer_id, epoch, false)
-            .await?;
-        let current = self.lookup_token(db, token).await?;
-        if !current.unexpired || current.used_at.is_some() || current.revoked_at.is_some() {
-            return Err(AuthError::Unauthenticated);
-        }
+    ) -> Result<(CredentialIdentity, Uuid), AuthError> {
+        let sql = match token.audience {
+            Audience::Agent => include_str!("verify_agent.sql"),
+            _ => include_str!("verify_token.sql"),
+        };
+        let (id, family, principal, generation, verifier, version) =
+            sqlx::query_as::<_, VerifiedRow>(sql)
+                .bind(token.id)
+                .bind(token.audience.issuer_kind())
+                .bind(token.audience.as_str())
+                .bind(token.kind.as_str())
+                .bind(self.primary.identity().incarnation)
+                .bind(epoch)
+                .fetch_optional(&mut *db)
+                .await?
+                .ok_or(AuthError::Unauthenticated)?;
+        let (purpose, secret) = (token.purpose(), &token.secret);
+        self.check_verifier(&purpose, token.id, secret, version, &verifier)
+            .map_err(AuthError::credential)?;
+        sqlx::query_scalar::<_, bool>(include_str!("token_current.sql"))
+            .bind(token.id)
+            .fetch_optional(&mut *db)
+            .await?
+            .filter(|ok| *ok)
+            .ok_or(AuthError::Unauthenticated)?;
         if token.audience == Audience::Browser {
-            browser_key(db, &first.issuer_id, &issuer).await?;
+            browser_key(db, &id, &principal, generation).await?;
         }
+        let audience = token.audience;
         Ok((
             CredentialIdentity {
-                audience: token.audience,
-                id: first.issuer_id,
-                principal: issuer.principal,
-                generation: issuer.generation,
+                audience,
+                id,
+                principal,
+                generation,
                 epoch,
             },
-            first.family_id,
+            family,
         ))
     }
 }
@@ -130,12 +143,13 @@ impl CredentialsStore {
 pub(super) async fn browser_key(
     db: &mut PgConnection,
     id: &str,
-    issuer: &crate::pairing::LiveIssuer,
+    principal: &str,
+    generation: i64,
 ) -> Result<(), AuthError> {
-    if issuer.principal != id || !checklist_domain::identity::browser_issuer_valid(id) {
+    if principal != id || !checklist_domain::identity::browser_issuer_valid(id) {
         return Err(AuthError::Unauthenticated);
     }
-    current_key(db, id, issuer.generation, KeyPurpose::BrowserGatewaySigning)
+    current_key(db, id, generation, KeyPurpose::BrowserGatewaySigning)
         .await
         .map_err(AuthError::credential)?;
     Ok(())

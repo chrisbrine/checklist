@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_identity_service::assembly::authorization::check_verified_agent_project as check_verified;
 
 impl IdentityService {
     pub async fn submit_agent<'a, F>(
@@ -232,6 +233,9 @@ impl IdentityService {
         project: &str,
         action: AgentAction,
     ) -> Result<(Subject, AgentScope), AuthError> {
+        if let Some(scoped) = self.scoped_agent_command_scope(access, project) {
+            return Ok(scoped);
+        }
         let (mut tx, installation) = self.primary.begin(Lane::Read).await?;
         let subject = self
             .check_access(
@@ -266,16 +270,11 @@ impl IdentityService {
             )
             .await?;
         let generation = project_generation(&mut tx, &subject, project).await?;
-        check_agent_project(
-            &mut tx,
-            &subject,
-            Scope::Project {
-                id: project,
-                grant_generation: generation,
-            },
-            action,
-        )
-        .await?;
+        let scope = Scope::Project {
+            id: project,
+            grant_generation: generation,
+        };
+        check_verified(&mut tx, &credential_identity(&subject), scope, action).await?;
         let result = read(&mut tx).await?;
         tx.commit().await?;
         Ok(result)
@@ -287,6 +286,9 @@ impl IdentityService {
         audience: Audience,
         project: Option<&'a str>,
     ) -> Result<(Subject, Scope<'a>), AuthError> {
+        if let Some(scoped) = self.scoped_agent_scope(access, audience, project) {
+            return Ok(scoped);
+        }
         let (mut tx, installation) = self.primary.begin(Lane::Read).await?;
         let subject = self
             .check_access(&mut tx, access, audience, installation.authority_epoch)

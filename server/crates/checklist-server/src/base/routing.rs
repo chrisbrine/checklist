@@ -5,18 +5,19 @@ use authority::target_too_long;
 use super::framing::{
     BudgetedOutput, FrameBudget, FrameKind, JsonFrame, check_encoding, declared_length,
 };
-use super::listener::TransportOutput;
+use super::listener::{TransportOutput, finish_response};
 use axum::{
     Router,
     body::{Body, Bytes, HttpBody},
     extract::{ConnectInfo, Request},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use checklist_api::{
     activity::StreamAuthority,
     base::limits::{ORDINARY_OUTPUT_BYTES, STREAM_OUTPUT_BYTES},
+    desktop_observations::HINTS_PATH,
 };
 use checklist_api_registry::registry::Registry;
 use std::{future::poll_fn, pin::Pin, sync::Arc};
@@ -44,12 +45,11 @@ async fn admit_stream(mut request: Request, next: Next, budget: FrameBudget) -> 
     if let Err(error) = check_encoding(request.headers()) {
         return error.status().into_response();
     }
-    if !request.body().is_end_stream()
-        || declared_length(request.headers())
-            .ok()
-            .flatten()
-            .is_some_and(|n| n != 0)
-    {
+    let len = declared_length(request.headers())
+        .ok()
+        .flatten()
+        .unwrap_or(0);
+    if !request.body().is_end_stream() || len != 0 {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let stream = stream_path(request.uri().path());
@@ -64,17 +64,19 @@ async fn admit_stream(mut request: Request, next: Next, budget: FrameBudget) -> 
     if !response.status().is_success() {
         return response;
     }
-    let permit = Arc::new(permit);
     let (parts, body) = response.into_parts();
+    Response::from_parts(parts, guarded_stream(body, Arc::new(permit)))
+}
+
+fn guarded_stream<T: Send + Sync + 'static>(body: Body, guard: Arc<T>) -> Body {
     let stream = futures_util::StreamExt::map(body.into_data_stream(), move |frame| {
-        frame.map(|bytes| {
-            Bytes::from_owner(StreamBytes {
-                bytes,
-                _permit: permit.clone(),
-            })
-        })
+        frame.map(|bytes| guarded_bytes(bytes, guard.clone()))
     });
-    Response::from_parts(parts, Body::from_stream(stream))
+    Body::from_stream(stream)
+}
+
+fn guarded_bytes<T: Send + Sync + 'static>(bytes: Bytes, _guard: Arc<T>) -> Bytes {
+    Bytes::from_owner(GuardedBytes { bytes, _guard })
 }
 
 pub(super) fn client_egress(router: Router) -> Router {
@@ -82,10 +84,7 @@ pub(super) fn client_egress(router: Router) -> Router {
 }
 
 fn stream_path(path: &str) -> bool {
-    matches!(
-        path,
-        "/v1/events" | "/mcp" | checklist_api::desktop_observations::HINTS_PATH
-    )
+    matches!(path, "/v1/events" | "/mcp" | HINTS_PATH)
 }
 
 async fn fence_response(request: Request, next: Next) -> Response {
@@ -101,24 +100,20 @@ async fn fence_response(request: Request, next: Next) -> Response {
         .extensions()
         .get::<ConnectInfo<TransportOutput>>()
         .cloned();
+    if let Some(ConnectInfo(output)) = &transport {
+        output.clear();
+    }
     let mut response = next.run(request).await;
     let Some(authority) = response.extensions_mut().remove::<StreamAuthority>() else {
         if !proof_required || !response.status().is_success() {
-            return response;
+            return finish_response(response, false);
         }
-        return closed_response(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        return finish_response(StatusCode::SERVICE_UNAVAILABLE.into_response(), false);
     };
     if !transport.is_some_and(|ConnectInfo(output)| output.install(authority, streaming)) {
-        return closed_response(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        return finish_response(StatusCode::SERVICE_UNAVAILABLE.into_response(), false);
     }
-    closed_response(response)
-}
-
-fn closed_response(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CONNECTION, HeaderValue::from_static("close"));
-    response
+    finish_response(response, streaming)
 }
 
 pub(super) fn client_allowlist(router: Router) -> Router {
@@ -135,12 +130,12 @@ pub(super) fn client_allowlist(router: Router) -> Router {
     ))
 }
 
-struct StreamBytes {
+struct GuardedBytes<T> {
     bytes: Bytes,
-    _permit: Arc<OwnedSemaphorePermit>,
+    _guard: Arc<T>,
 }
 
-impl AsRef<[u8]> for StreamBytes {
+impl<T> AsRef<[u8]> for GuardedBytes<T> {
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
@@ -203,17 +198,6 @@ async fn admit_application(
     bounded_response(next.run(request).await, admission).await
 }
 
-struct QueuedResponse {
-    bytes: Bytes,
-    _request: Arc<Admission>,
-}
-
-impl AsRef<[u8]> for QueuedResponse {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
 async fn bounded_response(response: Response, admission: Arc<Admission>) -> Response {
     let (mut parts, mut body) = response.into_parts();
     if body.is_end_stream() {
@@ -224,15 +208,7 @@ async fn bounded_response(response: Response, admission: Arc<Admission>) -> Resp
         .remove::<checklist_api::base::BoundedRawOutput>()
         .is_some()
     {
-        let frames = futures_util::StreamExt::map(body.into_data_stream(), move |frame| {
-            frame.map(|bytes| {
-                Bytes::from_owner(QueuedResponse {
-                    bytes,
-                    _request: admission.clone(),
-                })
-            })
-        });
-        return Response::from_parts(parts, Body::from_stream(frames));
+        return Response::from_parts(parts, guarded_stream(body, admission));
     }
     if parts.extensions.remove::<BudgetedOutput>().is_some() {
         // The projection body owns exactly one already charged data frame.
@@ -242,7 +218,9 @@ async fn bounded_response(response: Response, admission: Arc<Admission>) -> Resp
         };
         return match frame.into_data() {
             Ok(bytes) if body.is_end_stream() && bytes.len() <= ORDINARY_OUTPUT_BYTES => {
-                queued_response(parts, bytes, admission)
+                parts.headers.remove(header::TRANSFER_ENCODING);
+                parts.headers.remove(header::CONTENT_LENGTH);
+                Response::from_parts(parts, Body::from(guarded_bytes(bytes, admission)))
             }
             _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
@@ -253,20 +231,6 @@ async fn bounded_response(response: Response, admission: Arc<Admission>) -> Resp
     // An application handler must reserve and encode through FrameBudget.
     // A status with an empty body needs no projection.
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
-}
-
-fn queued_response(
-    mut parts: axum::http::response::Parts,
-    bytes: Bytes,
-    admission: Arc<Admission>,
-) -> Response {
-    parts.headers.remove(header::TRANSFER_ENCODING);
-    parts.headers.remove(header::CONTENT_LENGTH);
-    let bytes = Bytes::from_owner(QueuedResponse {
-        bytes,
-        _request: admission,
-    });
-    Response::from_parts(parts, Body::from(bytes))
 }
 
 pub(super) fn health_ingress(router: Router) -> Router {
@@ -281,17 +245,13 @@ pub(super) fn health_ingress(router: Router) -> Router {
 }
 
 fn check_health_request(request: &Request) -> Result<(), StatusCode> {
-    if request.uri().query().is_some() {
+    let headers = request.headers();
+    if request.uri().query().is_some() || headers.contains_key(header::TRANSFER_ENCODING) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    check_encoding(request.headers()).map_err(|error| error.status())?;
-    if declared_length(request.headers())
-        .map_err(|error| error.status())?
-        .unwrap_or(0)
-        != 0
-        || request.headers().contains_key(header::TRANSFER_ENCODING)
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    Ok(())
+    check_encoding(headers).map_err(|e| e.status())?;
+    let len = declared_length(headers)
+        .map_err(|e| e.status())?
+        .unwrap_or(0);
+    (len == 0).then_some(()).ok_or(StatusCode::BAD_REQUEST)
 }

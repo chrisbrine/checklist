@@ -58,7 +58,7 @@ async fn fill_socket(stream: &mut LimitedStream) -> io::Result<()> {
     Ok(())
 }
 
-async fn serve_https(
+pub(super) async fn serve_https(
     router: Router,
     method: Method,
     path: &str,
@@ -171,7 +171,10 @@ async fn pipelined_read_preserves_receipt_wait_deadline() {
     assert!(reply.ends_with("pipeline completed"), "{reply}");
 }
 
-fn revocable_authority(allowed: Arc<AtomicBool>, refused: Arc<Notify>) -> StreamAuthority {
+pub(super) fn revocable_authority(
+    allowed: Arc<AtomicBool>,
+    refused: Arc<Notify>,
+) -> StreamAuthority {
     StreamAuthority::new(move || {
         let (allowed, refused) = (allowed.clone(), refused.clone());
         async move {
@@ -184,7 +187,7 @@ fn revocable_authority(allowed: Arc<AtomicBool>, refused: Arc<Notify>) -> Stream
     })
 }
 
-async fn stream_response(
+pub(super) async fn stream_response(
     output: TransportOutput,
     probes: mpsc::Sender<Arc<WriteProbe>>,
     authority: StreamAuthority,
@@ -201,34 +204,7 @@ async fn stream_response(
 
 #[tokio::test]
 async fn pending_https_write_drops_buffered_bytes_when_authority_is_revoked() {
-    let allowed = Arc::new(AtomicBool::new(true));
-    let refused = Arc::new(Notify::new());
-    let authority = revocable_authority(allowed.clone(), refused.clone());
-    let (probes, mut probe) = mpsc::channel(1);
-    let router = Router::new().route(
-        "/v1/events",
-        get(move |ConnectInfo(output): ConnectInfo<TransportOutput>| {
-            stream_response(output, probes, authority)
-        }),
-    );
-    let (control, server, request) = serve_https(router, Method::GET, "/v1/events").await;
-    let mut reply = request.send().await.unwrap();
-    assert!(reply.status().is_success());
-    let probe = probe.recv().await.unwrap();
-    timeout(Duration::from_secs(3), probe.blocked.notified())
-        .await
-        .expect("TLS must have bytes waiting on a full TCP socket");
-    let sent = probe.bytes.load(Ordering::Relaxed);
-    allowed.store(false, Ordering::Release);
-    let drain = async { while let Ok(Some(_)) = reply.chunk().await {} };
-    timeout(Duration::from_secs(3), async {
-        tokio::join!(drain, refused.notified());
-    })
-    .await
-    .expect("the next HTTPS write must check authority and abort");
-    assert_eq!(probe.bytes.load(Ordering::Relaxed), sent);
-    control.shutdown();
-    server.await.unwrap().unwrap();
+    super::keepalive_tests::assert_backpressure_revocation(Method::GET, "/v1/events").await;
 }
 
 async fn heartbeat_response() -> Response {
@@ -351,7 +327,7 @@ async fn assert_fenced_response(
     let (control, server, request) = serve_https(router, method, path).await;
     let allowed = request.try_clone().unwrap().send().await.unwrap();
     assert_eq!(allowed.status(), status);
-    assert_eq!(allowed.headers()[header::CONNECTION], "close");
+    assert!(!allowed.headers().contains_key(header::CONNECTION));
     assert_eq!(allowed.text().await.unwrap(), marker);
 
     proof.paused.store(true, Ordering::Release);

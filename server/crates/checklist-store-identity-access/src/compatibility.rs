@@ -1,12 +1,12 @@
-use super::{
-    AgentAction, CommandFuture, IdentityService, Mutation, OwnerCommand, owner::check_agent_project,
-};
+use super::{AgentAction, CommandFuture, IdentityService, Mutation, OwnerCommand};
 use checklist_domain::identity::Audience;
 use checklist_store_admission::{
     Access, Authorize, Caller, Command, CommandDigest, Receipt, RemovalScope, Scope,
 };
 use checklist_store_core::{Error, lock_project_work};
-use checklist_store_identity_service::assembly::{audience, compatibility::CompatibilityWrite};
+use checklist_store_identity_service::assembly::{
+    audience, authorization::check_verified_agent_project, compatibility::CompatibilityWrite,
+};
 use checklist_store_projects::{Actor, ReadError};
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -45,15 +45,7 @@ impl IdentityService {
         &self,
         request: &CompatibilityRequest<'_>,
     ) -> Result<Receipt, ReadError> {
-        let CompatibilityRequest {
-            access,
-            project,
-            method,
-            args,
-            mutation,
-            ..
-        } = request;
-        if *method == "session_update" {
+        if request.method == "session_update" {
             return Err(Error::Unauthorized.into());
         }
         let input = self.compatibility_input(
@@ -64,19 +56,19 @@ impl IdentityService {
                 generation: 0,
                 key_version: self.key_version,
                 proof: None,
-                command_id: mutation.command_id.to_owned(),
+                command_id: request.mutation.command_id.to_owned(),
             },
         );
         Ok(self
             .submit_owner_with_work_fence(
-                access,
+                request.access,
                 OwnerCommand {
-                    method,
-                    project: Some(project),
-                    command_id: mutation.command_id,
-                    admission: mutation.admission,
-                    signature: mutation.signature,
-                    args,
+                    method: request.method,
+                    project: Some(request.project),
+                    command_id: request.mutation.command_id,
+                    admission: request.mutation.admission,
+                    signature: request.mutation.signature,
+                    args: request.args,
                     legacy_digest: None,
                     removal_scope: RemovalScope::Project,
                     removes_content: false,
@@ -96,19 +88,11 @@ impl IdentityService {
         &self,
         request: &CompatibilityRequest<'_>,
     ) -> Result<Receipt, ReadError> {
-        let CompatibilityRequest {
-            access,
-            project,
-            method,
-            actions,
-            args,
-            mutation,
-        } = request;
-        if mutation.signature.is_some() {
+        if request.mutation.signature.is_some() {
             return Err(Error::InvalidInput.into());
         }
         let (subject, action, grant_generation) = self
-            .authorize_project_actions(access, project, actions)
+            .authorize_project_actions(request.access, request.project, request.actions)
             .await?;
         let mut input = self.compatibility_input(
             request,
@@ -118,7 +102,7 @@ impl IdentityService {
                 generation: subject.generation(),
                 key_version: self.key_version,
                 proof: None,
-                command_id: mutation.command_id.to_owned(),
+                command_id: request.mutation.command_id.to_owned(),
             },
         );
         input.role = action.role;
@@ -126,21 +110,25 @@ impl IdentityService {
         let command = Command {
             caller: subject.caller(),
             scope: Scope::Project {
-                id: project,
+                id: request.project,
                 grant_generation,
             },
-            method,
-            wire_id: mutation.command_id,
-            proof: mutation.admission,
-            digest: CommandDigest::from_normalized(method, Some(project), args)?,
+            method: request.method,
+            wire_id: request.mutation.command_id,
+            proof: request.mutation.admission,
+            digest: CommandDigest::from_normalized(
+                request.method,
+                Some(request.project),
+                request.args,
+            )?,
             legacy_digest: None,
             removal_scope: RemovalScope::Project,
             removes_content: false,
         };
         let authority = CompatibilityAuthority {
             identity: self,
-            access,
-            project,
+            access: request.access,
+            project: request.project,
             action,
         };
         Ok(self
@@ -202,7 +190,13 @@ impl Authorize for CompatibilityAuthority<'_> {
         {
             return Err(Error::Unauthorized);
         }
-        check_agent_project(db, &subject, scope, self.action).await
+        check_verified_agent_project(
+            db,
+            &super::owner::credential_identity(&subject),
+            scope,
+            self.action,
+        )
+        .await
     }
 }
 

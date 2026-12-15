@@ -23,7 +23,7 @@ impl AsyncWrite for LimitedStream {
         context: &mut Context<'_>,
         input: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let write = match self.authorize_write(context) {
+        let write = match self.authorize_write(context, false) {
             Poll::Ready(Ok(())) => Pin::new(&mut self.stream).poll_write(context, input),
             Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
             Poll::Pending => Poll::Pending,
@@ -36,7 +36,7 @@ impl AsyncWrite for LimitedStream {
         context: &mut Context<'_>,
         input: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let write = match self.authorize_write(context) {
+        let write = match self.authorize_write(context, false) {
             Poll::Ready(Ok(())) => Pin::new(&mut self.stream).poll_write_vectored(context, input),
             Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
             Poll::Pending => Poll::Pending,
@@ -49,7 +49,7 @@ impl AsyncWrite for LimitedStream {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let flush = match self.authorize_write(context) {
+        let flush = match self.authorize_write(context, true) {
             Poll::Ready(Ok(())) => Pin::new(&mut self.stream).poll_flush(context),
             Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
             Poll::Pending => Poll::Pending,

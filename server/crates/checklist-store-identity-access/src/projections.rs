@@ -75,7 +75,7 @@ impl IdentityService {
             &page,
         )
         .await?;
-        describe_session_proof(&mut tx, &mut sessions).await?;
+        live_actions::describe_session_proof(&mut tx, &mut sessions).await?;
         tx.commit().await?;
         checklist_store_identity_service::assembly::session_views::session_projection(
             sessions, &page,
@@ -100,44 +100,6 @@ impl IdentityService {
         tx.commit().await?;
         Ok(result)
     }
-}
-
-async fn describe_session_proof(
-    db: &mut PgConnection,
-    sessions: &mut [Value],
-) -> Result<(), ReadError> {
-    if sessions.is_empty() {
-        return Ok(());
-    }
-    let ids: Vec<&str> = sessions
-        .iter()
-        .map(|session| session["id"].as_str().ok_or(Error::Database(None)))
-        .collect::<Result<_, _>>()?;
-    let levels: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT checklist.native_proof_level(s.conversation_proof_location,b.attestation->>'binding_scope'),
-                COALESCE(s.conversation_proof_location->>'binding',
-                    CASE WHEN s.conversation_proof_location->>'proof_level'='app_level'
-                         AND b.attestation->>'binding_scope'='claude_desktop' THEN 'exclusive_stdio' END)
-         FROM unnest($1::text[]) WITH ORDINALITY input(id,idx)
-         JOIN checklist.sessions s ON s.id=input.id
-         LEFT JOIN checklist.identity_broker_sessions b ON b.session_id=s.id ORDER BY input.idx",
-    )
-    .bind(ids)
-    .fetch_all(db)
-    .await
-    .map_err(Error::from)?;
-    if levels.len() != sessions.len() {
-        return Err(Error::Database(None).into());
-    }
-    for (session, (level, binding)) in sessions.iter_mut().zip(levels) {
-        if let Some(level) = level {
-            session["proof_level"] = json!(level);
-        }
-        if let Some(binding) = binding {
-            session["binding"] = json!(binding);
-        }
-    }
-    Ok(())
 }
 
 impl IdentityService {
@@ -212,17 +174,18 @@ impl IdentityService {
         access: &str,
         tools: &[Vec<AgentAction>],
     ) -> Result<(Option<String>, Vec<bool>), AuthError> {
+        if let Some(entry) = self.scoped_mcp_entry(access) {
+            return Ok(entry.catalog_permissions(tools));
+        }
         let (mut tx, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
         let live = live_actions::live_agent_actions(&mut tx, subject.issuer_id(), None).await?;
         tx.commit().await?;
-        let permissions = tools
-            .iter()
-            .map(|actions| {
-                live.as_ref()
-                    .is_some_and(|live| actions.iter().any(|action| live.permits(*action)))
-            })
-            .collect();
-        Ok((live.map(|actions| actions.project), permissions))
+        Ok(
+            checklist_store_identity_service::assembly::mcp_auth::catalog_permissions_from(
+                live.as_ref(),
+                tools,
+            ),
+        )
     }
 
     /// Resolve only the caller's canonical journal row. The resulting
@@ -279,7 +242,9 @@ impl IdentityService {
             .await
     }
 
-    fn read_context(&self) -> checklist_store_identity_service::assembly::ReadContext<'_> {
+    pub(crate) fn read_context(
+        &self,
+    ) -> checklist_store_identity_service::assembly::ReadContext<'_> {
         checklist_store_identity_service::assembly::ReadContext {
             primary: &self.primary,
             credentials: self.credentials(),
