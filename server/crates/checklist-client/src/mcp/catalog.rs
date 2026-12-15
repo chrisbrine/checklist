@@ -6,6 +6,8 @@ use tokio::time::Instant;
 
 const MAX_TOOLS: usize = 512;
 const MAX_PAGES: usize = 16;
+const COMMAND_ID_HELP: &str =
+    "Omit for a new command; reuse the original ID only to retry identical input.";
 
 pub(super) async fn tool_definitions(
     mcp: &mut Mcp,
@@ -129,9 +131,6 @@ fn describe_command_id(tool: &mut Value) {
         required.retain(|field| field != "command_id");
     }
     if let Some(field) = schema["properties"]["command_id"].as_object_mut() {
-        field.insert(
-            "description".into(),
-            json!("Omit for a new command; reuse the original ID only to retry identical input."),
-        );
+        field.insert("description".into(), COMMAND_ID_HELP.into());
     }
 }
