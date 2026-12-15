@@ -30,6 +30,7 @@ struct Input {
     status_ids: Vec<String>,
     keys: Option<Vec<String>>,
     fields: Vec<String>,
+    detail_level: Option<Value>,
     epic_id: Option<String>,
     triage_id: Option<String>,
     http_summary: Option<String>,
@@ -105,7 +106,7 @@ pub async fn page(
     };
     let ids = scope::ids(project, input.owner_view(), &projects, state)?;
     scope::resolve_groups(db, &mut input, &ids).await?;
-    let fields = scope::selected_fields(db, &ids, &input.fields).await?;
+    let (fields, compact) = scope::selected_fields(db, &ids, &input).await?;
     let query_input = query::input(db, &input).await?;
     let context = QueryContext {
         input: &input,
@@ -121,6 +122,7 @@ pub async fn page(
     } else {
         json!({"tasks":projected.tasks,"total":page.matched,"has_more":page.more,"next_cursor":page.next,"previous_cursor":page.previous})
     };
+    scope::compact_reply(&mut data, compact);
     etag::tag_response(&mut data, &input, state, project, &validator)?;
     Ok((data, validator))
 }

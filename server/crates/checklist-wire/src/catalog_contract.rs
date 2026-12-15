@@ -19,6 +19,10 @@ pub fn ignored_revision(name: &str, read_only: bool) -> bool {
         )
 }
 
+/// The list tools whose MCP default is the compact row projection (CL-639). The store
+/// default stays `full`, so owner and HTTP query reads keep their complete rows.
+const COMPACT_LISTS: [&str; 3] = ["project_list", "task_list", "triage_list"];
+
 pub fn normalize_read(name: &str, args: &mut Value) {
     let Some(fields) = args.as_object_mut() else {
         return;
@@ -28,6 +32,9 @@ pub fn normalize_read(name: &str, args: &mut Value) {
     }
     if ignored_revision(name, true) {
         fields.remove("expected_revision");
+    }
+    if COMPACT_LISTS.contains(&name) && !fields.contains_key("detail_level") {
+        fields.insert("detail_level".into(), json!("compact"));
     }
 }
 
@@ -251,3 +258,23 @@ const REQUIRED_FIELDS: &[(&[&str], &[&str])] = &[
         &["task_id", "expected_revision", "reason"],
     ),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_list_reads_default_to_compact_rows_and_keep_an_explicit_level() {
+        for name in COMPACT_LISTS {
+            let mut omitted = json!({"project_id":"p","fields":["title"]});
+            normalize_read(name, &mut omitted);
+            assert_eq!(omitted["detail_level"], "compact", "{name}");
+            let mut full = json!({"detail_level":"full"});
+            normalize_read(name, &mut full);
+            assert_eq!(full, json!({"detail_level":"full"}), "{name}");
+        }
+        let mut other = json!({"project_id":"p"});
+        normalize_read("epic_list", &mut other);
+        assert_eq!(other, json!({"project_id":"p"}));
+    }
+}

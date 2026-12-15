@@ -9,7 +9,7 @@ use checklist_domain::protocol::MAX_PROJECTS;
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The most compact candidates that one resolution lists; `candidate_count` gives the total.
 pub const CANDIDATE_LIMIT: usize = 100;
@@ -21,6 +21,7 @@ struct Candidate {
     name: String,
     key_prefix: String,
     archived: bool,
+    revision: i64,
     home: bool,
     all_projects: bool,
     folder: bool,
@@ -55,6 +56,10 @@ pub async fn resolve(
     issuer: &str,
     explicit: Option<&str>,
 ) -> Result<Resolution, Error> {
+    resolution(candidates(db, issuer).await?, explicit)
+}
+
+async fn candidates(db: &mut PgConnection, issuer: &str) -> Result<Vec<Candidate>, Error> {
     let rows: Vec<Candidate> = sqlx::query_as(include_str!("resolution.sql"))
         .bind(issuer)
         .bind(MAX_PROJECTS as i64 + 1)
@@ -63,7 +68,7 @@ pub async fn resolve(
     if rows.len() > MAX_PROJECTS {
         return Err(Error::Conflict);
     }
-    resolution(rows, explicit)
+    Ok(rows)
 }
 
 /// `folder`: a verified CL-586 folder binding. `workspace`: an approved workspace
@@ -133,18 +138,48 @@ fn resolution(mut rows: Vec<Candidate>, explicit: Option<&str>) -> Result<Resolu
 
 /// One choice without policy, brief or decisions; only the selected project supplies those.
 fn compact(row: &Candidate) -> Value {
-    let access = match (row.home, row.all_projects) {
-        (true, _) => "binding",
-        (false, true) => "all_projects",
-        (false, false) => "workspace",
-    };
-    json!({
+    let project = json!({
         "id": row.id,
         "name": row.name,
         "key_prefix": row.key_prefix,
         "archived": row.archived,
-        "access": access,
-    })
+        "revision": row.revision,
+    });
+    choice(&project, access(row))
+}
+
+fn access(row: &Candidate) -> &'static str {
+    match (row.home, row.all_projects) {
+        (true, _) => "binding",
+        (false, true) => "all_projects",
+        (false, false) => "workspace",
+    }
+}
+
+/// The fields of a project choice besides `access`.
+const CHOICE_FIELDS: [&str; 5] = ["id", "name", "key_prefix", "archived", "revision"];
+
+/// One project choice: the compact `project_resolve` candidate and the compact
+/// `project_list` row (CL-639). It names the project and how the caller reaches it, and
+/// leaves policy, rules, brief and pinned decisions to the full row.
+pub fn choice(project: &Value, access: &str) -> Value {
+    let mut choice = json!({"access": access});
+    for field in CHOICE_FIELDS {
+        choice[field] = project[field].clone();
+    }
+    choice
+}
+
+/// Each accessible project's route (`binding`, `workspace` or `all_projects`) for this session.
+pub async fn access_routes(
+    db: &mut PgConnection,
+    issuer: &str,
+) -> Result<HashMap<String, &'static str>, Error> {
+    Ok(candidates(db, issuer)
+        .await?
+        .iter()
+        .map(|row| (row.id.clone(), access(row)))
+        .collect())
 }
 
 /// Key prefixes that two or more candidates share, so a display key such as

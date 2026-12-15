@@ -312,6 +312,7 @@ pub async fn owner_task_project(
 mod actor;
 pub mod compatibility_policy;
 pub mod context;
+pub mod detail;
 pub mod epics;
 pub mod keys;
 pub mod resolution;

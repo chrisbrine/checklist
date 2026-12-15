@@ -9,6 +9,7 @@ fn row(id: &str, prefix: &str, home: bool) -> Candidate {
         name: format!("Project {id}"),
         key_prefix: prefix.into(),
         archived: false,
+        revision: 7,
         home,
         all_projects: false,
         folder: false,
@@ -67,7 +68,11 @@ fn a_container_home_with_other_choices_is_ambiguous_and_exposes_no_default() {
     assert_eq!(value["candidates"][2]["access"], "all_projects");
     for candidate in value["candidates"].as_array().unwrap() {
         let keys: Vec<_> = candidate.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["access", "archived", "id", "key_prefix", "name"]);
+        assert_eq!(
+            keys,
+            ["access", "archived", "id", "key_prefix", "name", "revision"]
+        );
+        assert_eq!(candidate["revision"], 7);
     }
 }
 

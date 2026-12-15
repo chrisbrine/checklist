@@ -1,0 +1,36 @@
+{
+  "task_list": {
+    "tasks": [
+      {"id": "7d1f8f3e-2a51-4b0e-9b67-3a1d1c0e5f10", "key": "EX-12", "revision": 6, "title": "Fix parser timeout",
+        "status_name": "Queued", "status_category": "queued", "priority": "high", "effective_readiness": "ready",
+        "pickup_eligible": true, "epic_id": "0c4b7e9a-58f2-4d36-a1e8-6b2f9d3c7a41"},
+      {"id": "c2a9e7b4-1f36-4d58-8e0a-5b7c3d2f9e61", "key": "EX-13", "revision": 2, "title": "Report parser timings",
+        "status_name": "Queued", "status_category": "queued", "priority": "normal", "effective_readiness": "blocked",
+        "pickup_eligible": false, "epic_id": "0c4b7e9a-58f2-4d36-a1e8-6b2f9d3c7a41",
+        "blockers": [{"task_id": "7d1f8f3e-2a51-4b0e-9b67-3a1d1c0e5f10", "key": "EX-12", "status_name": "Queued"}]}
+    ],
+    "total": 9,
+    "has_more": true,
+    "next_cursor": "opaque-continuation-token",
+    "previous_cursor": null,
+    "detail_level": "compact"
+  },
+  "triage_list": {
+    "groups": [
+      {"id": "4e8b2c6d-9a13-4f7e-b5d0-1c3a7e9f2b84", "key": "EX-T3", "revision": 11, "name": "Pass 3 · Parser",
+        "archived": false, "plan": false,
+        "orchestrator": {"session_id": "9f2d4b6a-3c81-4e57-a0b9-7d1e5c3f8a26", "orchestration_id": "1a7c9e3b-5d24-4f86-b0e1-3c5a7d9f2b48",
+          "provider": "claude", "actor_display": "Claude", "started_at": "2026-12-15T09:30:00Z"},
+        "status_name": "Mixed", "status_category": "mixed", "member_count": 2,
+        "member_counts_by_status": {"active": 1, "queued": 1}, "active_attention": true}
+    ],
+    "detail_level": "compact"
+  },
+  "project_list": {
+    "projects": [
+      {"id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", "name": "Example", "key_prefix": "EX", "archived": false,
+        "revision": 32, "access": "binding"}
+    ],
+    "detail_level": "compact"
+  }
+}
