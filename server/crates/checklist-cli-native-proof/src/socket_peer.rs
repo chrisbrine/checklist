@@ -7,10 +7,13 @@
 //! The kernel looks a Unix socket inode up only in the network namespace of the asking
 //! netlink socket. A container's sockets therefore need `peer_inode_in`, which makes the
 //! netlink socket inside the container's network namespace.
+//!
+//! `peer_credentials` and `peer_pidfd` read what the kernel recorded about the peer
+//! process when it connected.
 
 use std::{
     fs, io,
-    mem::size_of_val,
+    mem::{size_of, size_of_val, zeroed},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
         unix::fs::MetadataExt,
@@ -72,9 +75,66 @@ fn diag_socket_in(net: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     diag_socket()
 }
 
-fn identity(fd: BorrowedFd<'_>) -> io::Result<(u64, u64)> {
+/// The device and inode of an open descriptor.
+pub fn identity(fd: BorrowedFd<'_>) -> io::Result<(u64, u64)> {
     let meta = fs::File::from(fd.try_clone_to_owned()?).metadata()?;
     Ok((meta.dev(), meta.ino()))
+}
+
+/// The peer process of a connected socket, as the kernel recorded it at `connect`.
+pub struct PeerCredentials {
+    /// The PID in this process's PID namespace.
+    pub pid: i32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// `SO_PEERCRED` of `socket`. A peer without a PID in this namespace refuses.
+pub fn peer_credentials(socket: impl AsFd) -> io::Result<PeerCredentials> {
+    // SAFETY: all-zero is a valid ucred.
+    let mut cred: libc::ucred = unsafe { zeroed() };
+    option(socket.as_fd(), libc::SO_PEERCRED, &mut cred)?;
+    if cred.pid <= 0 {
+        return Err(unavailable());
+    }
+    Ok(PeerCredentials {
+        pid: cred.pid,
+        uid: cred.uid,
+        gid: cred.gid,
+    })
+}
+
+/// A pidfd for the peer process of `socket`, taken by the kernel at `connect`
+/// (`SO_PEERPIDFD`, Linux 6.5).
+pub fn peer_pidfd(socket: impl AsFd) -> io::Result<OwnedFd> {
+    let mut fd: libc::c_int = -1;
+    option(socket.as_fd(), libc::SO_PEERPIDFD, &mut fd)?;
+    if fd < 0 {
+        return Err(unavailable());
+    }
+    // SAFETY: the kernel returned a new descriptor that this process owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn option<T>(socket: BorrowedFd<'_>, name: libc::c_int, value: &mut T) -> io::Result<()> {
+    let mut len = size_of::<T>() as libc::socklen_t;
+    // SAFETY: `value` is a valid buffer of `len` bytes for this socket option.
+    let status = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            name,
+            std::ptr::from_mut(value).cast(),
+            &mut len,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len as usize != size_of::<T>() {
+        return Err(unavailable());
+    }
+    Ok(())
 }
 
 fn query(socket: &OwnedFd, local: u32) -> io::Result<u32> {
@@ -232,6 +292,23 @@ mod tests {
         assert!(peer_inode(local).is_err());
         let (datagram, _other) = UnixDatagram::pair().unwrap();
         assert!(peer_inode(socket_inode(datagram.as_fd()).unwrap()).is_err());
+    }
+
+    #[test]
+    fn peer_credentials_and_pidfd_name_the_connecting_process() {
+        let (host, _provider) = UnixStream::pair().unwrap();
+        let cred = peer_credentials(&host).unwrap();
+        // SAFETY: getuid and getgid have no preconditions.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let pid = std::process::id().cast_signed();
+        assert_eq!((cred.pid, cred.uid, cred.gid), (pid, uid, gid));
+        let pidfd = peer_pidfd(&host).unwrap();
+        let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd()));
+        let pid_line = format!("Pid:\t{}", std::process::id());
+        assert!(fdinfo.unwrap().lines().any(|line| line == pid_line));
+        let meta = fs::metadata("/proc/self/ns/net").unwrap();
+        let net = fs::File::open("/proc/self/ns/net").unwrap();
+        assert_eq!(identity(net.as_fd()).unwrap(), (meta.dev(), meta.ino()));
     }
 
     fn pair_in_new_namespace() -> ((UnixStream, UnixStream), OwnedFd) {

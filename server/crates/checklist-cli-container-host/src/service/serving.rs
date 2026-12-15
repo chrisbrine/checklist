@@ -1,32 +1,42 @@
 //! MCP serving on an admitted channel.
 //!
 //! The shim front end runs on the provider's own stdio; the container broker runs on
-//! the other end of a socket pair. Unpaired issuers stay in diagnostics mode.
+//! the other end of a socket pair. An issuer without stored machine state stays in
+//! diagnostics mode.
 
 mod enrollment;
 mod folder;
-mod notice;
 mod proof;
-use notice::{CatalogNotice, NoticeWriter};
 use proof::{claude, codex, required_thread};
 
-use super::{Channel, diagnostics, workspace::Workspace};
-use crate::admission::ProviderKind;
-use crate::broker::{self, Enrollment, Host};
-use crate::machine::{Issuers, MachineStore};
-use crate::{Refusal, conversation, procfs::Process, relay, staging::Stager};
+use super::{
+    Channel, diagnostics,
+    workspace::{Cwd, Workspace},
+};
+use crate::{
+    Refusal,
+    admission::ProviderKind,
+    broker::{self, Enrollment, Host},
+    conversation,
+    machine::{Issuers, MachineStore},
+    procfs::Process,
+    relay,
+    staging::Stager,
+};
 use checklist_cli_container_relay::{ActiveSession, ConversationTarget, Registry};
-use checklist_cli_host::shim::{self, container::run_diagnostics_on, container::run_on};
+use checklist_cli_host::shim::{
+    self,
+    container::{run_diagnostics_on, run_on},
+};
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::mcp::channel::{BeforeDispatch, BrokerIo, BrokerReply};
 use serde_json::Value;
-use std::cell::Cell;
-use std::collections::BTreeSet;
-use std::io;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
-use tokio::{net::UnixStream, time::Instant};
+use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc};
+use tokio::{
+    io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader},
+    net::UnixStream,
+    time::Instant,
+};
 use uuid::Uuid;
 
 /// The directory that holds one machine state directory for each issuer.
@@ -36,8 +46,10 @@ pub const STATE_ROOT: &str = "/var/lib/checklist-container-host";
 pub struct Stores(Arc<Issuers>, Registry);
 
 impl Stores {
-    /// Check `<root>/<issuer>/machine.json` of each issuer. Unpaired issuers stay in
-    /// diagnostics mode until pairing writes the file; malformed files refuse that issuer.
+    /// Check `<root>/<issuer>/machine.json` of each issuer. An issuer without that file
+    /// stays in diagnostics mode until its pairing writes it; no restart is needed. A
+    /// file that is not private or does not parse is logged; the other issuers serve,
+    /// and that issuer's connections refuse until the file is right.
     pub fn open<'a>(root: &Path, issuers: impl Iterator<Item = &'a str>) -> Self {
         let (stores, registry) = (Arc::new(Issuers::new(root)), Registry::default());
         let names: Vec<&str> = issuers.collect();
@@ -50,64 +62,69 @@ impl Stores {
             }
         }
         if !unpaired.is_empty() {
-            let list = unpaired.join(", ");
-            eprintln!("checklist-container-host: issuers not paired yet: {list}");
+            let names = unpaired.join(", ");
+            eprintln!("checklist-container-host: issuers not paired yet: {names}");
         }
         Self(stores, registry)
     }
 
     /// Serve MCP on the channel until the provider or the broker closes it.
-    pub fn serve(&self, ch: &Arc<Channel>) -> Result<(), Refusal> {
-        let mut rt = tokio::runtime::Builder::new_current_thread();
-        let rt = rt.enable_all().build()?;
-        let Some(ws) = &ch.workspace else {
-            ch.recheck()?;
-            let diag = run_diagnostics_on(ch.requests.reader()?, ch.replies.writer()?);
-            return rt.block_on(diag).map_err(Refusal::from);
+    pub fn serve(&self, channel: &Arc<Channel>) -> Result<(), Refusal> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let Some(workspace) = &channel.workspace else {
+            channel.recheck()?;
+            let diagnostics =
+                run_diagnostics_on(channel.requests.reader()?, channel.replies.writer()?);
+            return runtime.block_on(diagnostics).map_err(Refusal::from);
         };
-        let store = match self.0.get(&ch.issuer) {
+        let issuer = &channel.issuer;
+        let store = match self.0.get(issuer) {
             Ok(Some(store)) => store,
-            Ok(None) => return diagnostics(ch),
+            Ok(None) => return diagnostics(channel),
             Err(error) => {
-                eprintln!("checklist-container-host: issuer {}: {error}", ch.issuer);
+                eprintln!("checklist-container-host: issuer {issuer}: {error}");
                 return Err(Refusal::Unavailable);
             }
         };
-        let res = rt.block_on(serve(ch, ws, &store, self));
-        res.map_err(Refusal::from)
+        runtime
+            .block_on(serve(channel, workspace, &store, self))
+            .map_err(Refusal::from)
     }
 }
 
 async fn serve(
-    ch: &Arc<Channel>,
-    ws: &Workspace,
+    channel: &Arc<Channel>,
+    workspace: &Workspace,
     store: &Arc<MachineStore>,
-    s: &Stores,
+    stores: &Stores,
 ) -> io::Result<()> {
-    let notice = Arc::new(Mutex::new(CatalogNotice::default()));
-    let out = NoticeWriter::new(ch.replies.writer()?, Arc::clone(&notice));
+    let input = channel.requests.reader()?;
+    let output = channel.replies.writer()?;
     let mut host = Sessions {
-        channel: ch,
-        workspace: ws,
+        channel,
+        workspace,
         store,
-        issuers: &s.0,
-        registry: &s.1,
+        issuers: &stores.0,
+        registry: &stores.1,
         pinned_claude: Cell::new(None),
         host_can_capture: Stager::host_can_capture,
-        notice,
+        read_cwd: Cwd::read,
     };
-    let (input, origin, shared) = (ch.requests.reader()?, store.origin(), ws.shared.is_some());
-    serve_io(&mut host, (origin, shared), input, out).await
+    let shared = workspace.shared.is_some();
+    serve_io(&mut host, (store.origin(), shared), input, output).await
 }
 
-async fn serve_io<H: Host>(
-    host: &mut H,
-    (origin, shared): (&str, bool),
+/// Run the shim front end on the provider's stdio and the broker on `host`.
+async fn serve_io(
+    host: &mut impl Host,
+    (origin, shared_codex): (&str, bool),
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
     let (front, back) = UnixStream::pair()?;
-    let shim = shim::Channel::from_container_stream(front, origin, shared);
+    let shim = shim::Channel::from_container_stream(front, origin, shared_codex);
     let front_end = run_on(shim, shim::DEFAULT_TIMEOUT, input, output);
     let (reader, mut writer) = back.into_split();
     let mut reader = BufReader::new(reader);
@@ -125,8 +142,10 @@ struct Sessions<'a> {
     issuers: &'a Issuers,
     registry: &'a Registry,
     pinned_claude: Cell<Option<Uuid>>,
+    /// `Stager::host_can_capture`: the host can run Git capture.
     host_can_capture: fn() -> bool,
-    notice: Arc<Mutex<CatalogNotice>>,
+    /// `Cwd::read`: the provider's cwd from the kernel's `/proc/<pid>/cwd` link.
+    read_cwd: fn(&Process) -> Result<Cwd, Refusal>,
 }
 
 impl Host for Sessions<'_> {
@@ -135,9 +154,10 @@ impl Host for Sessions<'_> {
 
     fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
         if self.channel.read_only {
-            let name = &self.channel.container.name;
-            let id = super::read_only::conversation_id(name, &self.workspace.path);
-            return Ok(ConversationTarget::root(id));
+            return Ok(ConversationTarget::root(super::read_only::conversation_id(
+                &self.channel.container.name,
+                &self.workspace.path,
+            )));
         }
         if let Some(shared) = &self.workspace.shared {
             let thread = required_thread(request)?;
@@ -168,19 +188,22 @@ impl Host for Sessions<'_> {
         false
     }
 
+    /// A bindable folder lists its own stored catalog, else the approved workspace's.
     fn stored_catalog(&self) -> Vec<Value> {
-        let dyn_path = self.dynamic_folder_path();
-        let dynamic = dyn_path
-            .map(|p| self.store.catalogs.get(&p))
-            .filter(|s| !s.is_empty());
-        let mut schemas = dynamic.unwrap_or_else(|| self.store.catalogs.get(&self.workspace.path));
+        let folder = self.dynamic_folder_path();
+        let own = folder.map(|path| self.store.catalogs.get(&path));
+        let mut schemas = own
+            .filter(|schemas| !schemas.is_empty())
+            .unwrap_or_else(|| self.store.catalogs.get(&self.workspace.path));
         self.add_folder_tool(&mut schemas);
         schemas
     }
 
+    /// CL-677: a bindable folder offers Git capture before its first call enrolls it.
     fn git_capture_available(&self) -> bool {
-        let allowed = self.workspace.git_capture_allowed() || self.dynamic_folder_path().is_some();
-        !self.channel.read_only && allowed && (self.host_can_capture)()
+        !self.channel.read_only
+            && (self.workspace.git_capture_allowed() || self.dynamic_folder_path().is_some())
+            && (self.host_can_capture)()
     }
 
     fn read_only(&self) -> bool {
@@ -188,13 +211,16 @@ impl Host for Sessions<'_> {
     }
 
     fn held_conversations(&self, deadline: Instant) -> Option<BTreeSet<Uuid>> {
-        let shared = self.workspace.shared.as_ref()?;
-        shared.held_threads(deadline.into_std())
+        self.workspace
+            .shared
+            .as_ref()?
+            .held_threads(deadline.into_std())
     }
 
     fn can_release_checkout(&self, session: &mut Self::Session) -> bool {
-        let parts = session.parts();
-        parts.is_some_and(|(_, _, s)| s.can_release_checkout())
+        session
+            .parts()
+            .is_some_and(|(_, _, session)| session.can_release_checkout())
     }
 
     async fn enroll(
@@ -224,19 +250,23 @@ impl Host for Sessions<'_> {
             return Ok(None);
         };
         if request["params"]["name"] == checklist_cli_container_relay::workspace_bind::TOOL {
-            let enrolled = &session.enrolled;
             return self
-                .bind_folder(thread, enrolled, io, request, deadline)
+                .bind_folder(thread, &session.enrolled, io, request, deadline)
                 .await;
         }
         let verify = async |reenroll| self.current(thread, reenroll);
-        let name = request["params"]["name"].as_str().unwrap_or("").to_owned();
+        let name = request["params"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let reply = session
             .exchange(machine, io, verify, request, deadline)
             .await?;
-        if let (Some(r), Some((val, _))) = (NativeRecipient::enrolled(&session.enrolled), &reply) {
+        if let (Some(recipient), Some((value, _))) =
+            (NativeRecipient::enrolled(&session.enrolled), &reply)
+        {
             self.registry
-                .observe_pickup(r.session, r.generation, &name, val);
+                .observe_pickup(recipient.session, recipient.generation, &name, value);
         }
         Ok(reply)
     }
@@ -247,8 +277,12 @@ impl Host for Sessions<'_> {
 }
 
 impl Sessions<'_> {
-    fn prove_claude(&self, proc: &Process, req: &Value) -> Result<ConversationTarget, Refusal> {
-        let target = claude(proc, req, self.pinned_claude.get())?;
+    fn prove_claude(
+        &self,
+        process: &Process,
+        request: &Value,
+    ) -> Result<ConversationTarget, Refusal> {
+        let target = claude(process, request, self.pinned_claude.get())?;
         if target.subagent.is_none() {
             self.pinned_claude.set(Some(target.conversation));
         }
@@ -261,17 +295,15 @@ impl Sessions<'_> {
             return Err(io::Error::other("container conversation must enroll again"));
         }
         let shared = self.workspace.shared.as_ref();
-        let check_t = |()| shared.map_or(Ok(()), |s| s.check(thread));
-        self.recheck()
-            .and_then(check_t)
-            .map(|()| None)
-            .map_err(|r| {
-                let c = r.code();
-                eprintln!(
-                    "checklist-container-host: native proof failed thread={thread} reason={c}"
-                );
-                io::Error::other(c)
-            })
+        let check_thread = |()| shared.map_or(Ok(()), |s| s.check(thread));
+        let check = self.recheck().and_then(check_thread);
+        check.map(|()| None).map_err(|refusal| {
+            let code = refusal.code();
+            eprintln!(
+                "checklist-container-host: native proof failed thread={thread} reason={code}"
+            );
+            io::Error::other(code)
+        })
     }
 }
 

@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::Read,
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd},
+        fd::{AsFd, BorrowedFd},
         unix::fs::MetadataExt,
     },
     path::Path,
@@ -35,12 +35,12 @@ pub(super) fn verify(
     checkout: &str,
     dir: BorrowedFd<'_>,
 ) -> Option<Workspace> {
-    let checkout_id = peer::identity(dir.as_raw_fd()).ok()?;
+    let checkout_id = peer::identity(dir).ok()?;
     let (gitfile, content, gitfile_id) = checkout_pointer(dir)?;
     let target = content.strip_prefix("gitdir: ")?.strip_suffix('\n')?;
     let approved = approved_root(target).filter(|path| approved(path))?;
     let approved_dir = contained::open_dir(&cwd.root, approved).ok()?;
-    let approved_id = peer::identity(approved_dir.as_raw_fd()).ok()?;
+    let approved_id = peer::identity(approved_dir.as_fd()).ok()?;
     let relative_target = child_path(approved, target)?;
     verify_backlink(&cwd.root, approved_dir.as_fd(), relative_target, gitfile_id)?;
     drop(gitfile);

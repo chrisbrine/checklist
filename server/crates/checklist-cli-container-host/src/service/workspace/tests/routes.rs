@@ -106,7 +106,7 @@ fn linked_worktree_and_nested_cwd_use_approved_binding_and_observed_checkout() {
         let checkout_fd = contained::open_dir(Path::new("/"), &workspace.observed_path).unwrap();
         assert_eq!(
             workspace.observed_identity,
-            peer::identity(checkout_fd.as_raw_fd()).unwrap()
+            peer::identity(checkout_fd.as_fd()).unwrap()
         );
         assert_eq!(
             workspace.directory_pins()[2].identity,

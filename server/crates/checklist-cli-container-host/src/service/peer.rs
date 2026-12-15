@@ -8,51 +8,18 @@ use crate::{
     procfs::fdinfo_pid,
     stdio::{Kind, Stdio},
 };
+pub(super) use checklist_cli_native_proof::socket_peer::{
+    identity, peer_credentials as credentials, peer_pidfd as pidfd,
+};
 use checklist_cli_native_proof::socket_peer::{peer_inode_in, socket_inode};
 use std::{
     io,
-    mem::{size_of, zeroed},
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
-        unix::{fs::MetadataExt, net::UnixStream},
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::fs::MetadataExt,
     },
     path::Path,
 };
-
-/// `SO_PEERPIDFD` (Linux 6.5).
-const SO_PEERPIDFD: libc::c_int = 77;
-
-/// The peer's PID, UID and GID in the host namespaces.
-pub(super) struct Credentials {
-    pub(super) pid: i32,
-    pub(super) uid: u32,
-    pub(super) gid: u32,
-}
-
-pub(super) fn credentials(stream: &UnixStream) -> Result<Credentials, Refusal> {
-    // SAFETY: all-zero is a valid ucred.
-    let mut cred: libc::ucred = unsafe { zeroed() };
-    option(stream, libc::SO_PEERCRED, &mut cred)?;
-    if cred.pid <= 0 {
-        return Err(Refusal::Unavailable);
-    }
-    Ok(Credentials {
-        pid: cred.pid,
-        uid: cred.uid,
-        gid: cred.gid,
-    })
-}
-
-/// A pidfd for the peer process, taken by the kernel at `connect`.
-pub(super) fn pidfd(stream: &UnixStream) -> Result<OwnedFd, Refusal> {
-    let mut fd: libc::c_int = -1;
-    option(stream, SO_PEERPIDFD, &mut fd)?;
-    if fd < 0 {
-        return Err(Refusal::Unavailable);
-    }
-    // SAFETY: the kernel returned a new descriptor that this process owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
 
 /// The PID that `pidfd` pins. An ended process refuses.
 pub(super) fn pidfd_pid(pidfd: &OwnedFd) -> Result<i32, Refusal> {
@@ -153,17 +120,6 @@ fn own_link(fd: &OwnedFd) -> Result<String, Refusal> {
     }
 }
 
-/// Device and inode of an open descriptor.
-pub(super) fn identity(fd: RawFd) -> io::Result<(u64, u64)> {
-    // SAFETY: all-zero is a valid stat buffer for fstat to fill.
-    let mut stat: libc::stat = unsafe { zeroed() };
-    // SAFETY: `fd` is open for the call and `stat` is a valid buffer.
-    if unsafe { libc::fstat(fd, &mut stat) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((stat.st_dev, stat.st_ino))
-}
-
 /// Pin the current shim file and the previous one from `config`. The previous entry
 /// keeps the shims of the last release through a restart. A missing previous file is
 /// not an error (nothing runs it); any other fault of either file stops the start.
@@ -207,24 +163,6 @@ pub(super) fn pinned_shim(path: &Path, sha256: &str) -> io::Result<(u64, u64)> {
         ));
     }
     Ok((meta.dev(), meta.ino()))
-}
-
-fn option<T>(stream: &UnixStream, name: libc::c_int, value: &mut T) -> Result<(), Refusal> {
-    let mut len = size_of::<T>() as libc::socklen_t;
-    // SAFETY: `value` is a valid buffer of `len` bytes for this socket option.
-    let status = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            name,
-            std::ptr::from_mut(value).cast(),
-            &mut len,
-        )
-    };
-    if status != 0 || len as usize != size_of::<T>() {
-        return Err(Refusal::Unavailable);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

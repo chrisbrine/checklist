@@ -94,7 +94,8 @@ impl Channel {
         })?;
         let Some(ws) = self.workspace.as_ref().filter(|_| !self.read_only) else { return Ok(()) };
         let process = self.cwd_process(ws);
-        if self.is_dynamic() && ws.folder(&process, &self.container.id, &self.configured).is_err() { return Err(Refusal::FolderRouteChanged) }
+        let folder = |cwd| ws.folder(cwd, &self.container.id, &self.configured);
+        if self.is_dynamic() && workspace::Cwd::read(&process).and_then(folder).is_err() { return Err(Refusal::FolderRouteChanged) }
         let same = |f: workspace::Workspace| f.path == ws.path && f.identity == ws.identity && f.observed_path == ws.observed_path && f.observed_identity == ws.observed_identity && f.repo_bound == ws.repo_bound;
         workspace::matching(&process, &self.entry).ok().flatten().is_some_and(same).then_some(()).ok_or(Refusal::FolderRouteChanged)
     }
