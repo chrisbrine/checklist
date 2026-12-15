@@ -157,6 +157,19 @@ pub async fn validate(
     verify(store, db, work, &snapshot, value).await
 }
 
+pub(in crate::work) async fn verify_supplied(
+    store: Option<&DirectionProof<'_>>,
+    db: &mut PgConnection,
+    work: &DirectionScope<'_>,
+    args: &Value,
+) -> Result<()> {
+    let Some(cursor) = args.get("direction_cursor") else {
+        return Ok(());
+    };
+    let snapshot = current(db, work).await?;
+    verify(store, db, work, &snapshot, cursor).await
+}
+
 pub(in crate::work) async fn validate_checkpoint(
     store: Option<&DirectionProof<'_>>,
     db: &mut PgConnection,

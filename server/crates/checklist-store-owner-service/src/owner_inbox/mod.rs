@@ -5,6 +5,7 @@ mod admission;
 mod overview;
 mod readiness;
 mod request_search;
+mod review_projection;
 mod ticket_history;
 mod workspace_page;
 
@@ -14,6 +15,7 @@ pub use overview::{WorkspaceOverviewQuery, overview_surface, workspace_overview}
 pub use readiness::DRAFT_READINESS;
 use readiness::retained_draft_ready;
 pub use request_search::{WorkspaceRequestSearch, workspace_request_search};
+pub use review_projection::{OwnerReviewRead, review_projection};
 pub use ticket_history::{TicketHistory, extend_ticket_history};
 
 use checklist_store_owner::inbox_cursor as cursor;
@@ -30,10 +32,6 @@ use checklist_store_activity_service::activity::{
 };
 use checklist_store_core::{AuthError, Error, Identity, Lane, Primary};
 use checklist_store_projects::ReadError;
-use checklist_store_review_mutations::review::{
-    Archives, DirectionProof, owner_context_with_archives, owner_direction_cursor,
-    prepare_review_reply,
-};
 use ring::digest::{Context, SHA256};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -229,67 +227,6 @@ async fn append_retained_drafts(
         .0
         .sort_unstable_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
     Ok(())
-}
-
-/// Select the canonical review context shape after owner project admission.
-pub struct OwnerReviewRead<'a> {
-    pub project: &'a str,
-    pub request: &'a str,
-    pub principal: &'a str,
-    pub args: &'a Value,
-    pub method: &'static str,
-    pub archives: &'a Archives,
-}
-
-pub async fn review_projection(
-    proof: &DirectionProof<'_>,
-    db: &mut PgConnection,
-    read: OwnerReviewRead<'_>,
-) -> Result<Value, ReadError> {
-    if read.method == "review_context"
-        && read.args.as_object().is_some_and(|args| {
-            args.keys()
-                .all(|key| matches!(key.as_str(), "review_request_id" | "project_id"))
-        })
-    {
-        return review_context(proof, db, read.project, read.request, read.principal).await;
-    }
-    let result = owner_context_with_archives(
-        db,
-        read.project,
-        read.request,
-        read.args,
-        read.principal,
-        read.archives,
-    )
-    .await?;
-    if read.method == "review_prepare" {
-        return prepare_review_reply(result, read.args);
-    }
-    Ok(result)
-}
-
-async fn review_context(
-    proof: &DirectionProof<'_>,
-    db: &mut PgConnection,
-    project: &str,
-    review: &str,
-    principal: &str,
-) -> Result<Value, ReadError> {
-    let mut projection = checklist_store_owner::request_detail::review_target(db, project, review)
-        .await?
-        .ok_or(Error::NotFound)?;
-    let task = projection["task"]["id"].as_str().ok_or(Error::Conflict)?;
-    let manifest = projection["target_manifest"]["id"]
-        .as_str()
-        .ok_or(Error::Conflict)?;
-    let previous =
-        checklist_store_owner::retained_inspection::prior_review(db, project, task, manifest)
-            .await?;
-    projection["direction_cursor"] =
-        json!(owner_direction_cursor(proof, db, project, task, principal).await?);
-    projection["previous_inspection_targets"] = json!(previous);
-    Ok(projection)
 }
 
 pub struct WorkspaceSnapshot {

@@ -8,18 +8,21 @@ fn lazy() -> Value {
     }})
 }
 
+fn now_rfc3339() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
 fn write_finished_transcript() -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("cl-gemini-budget-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("finished.jsonl");
-    let now = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap();
     std::fs::write(
         &path,
         format!(
             "{}\n{}\n",
-            json!({"type":"PLANNER_RESPONSE","created_at":now,"tool_calls":[{"name":"service_info","args":{}}]}),
+            json!({"type":"PLANNER_RESPONSE","created_at":now_rfc3339(),"tool_calls":[{"name":"service_info","args":{}}]}),
             json!({"type":"TOOL_RESULT"})
         ),
     )
@@ -30,29 +33,30 @@ fn write_finished_transcript() -> (PathBuf, PathBuf) {
 #[test]
 fn checks_exact_tool_server_and_structured_arguments() {
     let empty = json!({});
+    let check = |call: &Value, args: &Value, full: bool| {
+        call_matches(
+            call,
+            &CallTarget {
+                name: "service_info",
+                arguments: args,
+                empty: &empty,
+            },
+            full,
+        )
+    };
     let mut call = lazy();
-    assert!(call_matches(&call, "service_info", &empty, &empty));
+    assert!(check(&call, &empty, false));
     call["args"]["Arguments"] = json!("{\"ticket\":\"CL-572\"}");
-    assert!(!call_matches(&call, "service_info", &empty, &empty));
-    assert!(call_matches(
-        &call,
-        "service_info",
-        &json!({"ticket":"CL-572"}),
-        &empty
-    ));
+    assert!(!check(&call, &empty, false));
+    assert!(check(&call, &json!({"ticket":"CL-572"}), false));
     call["args"]["ServerName"] = json!("\"checklist-other\"");
-    assert!(!call_matches(
-        &call,
-        "service_info",
-        &json!({"ticket":"CL-572"}),
-        &empty
-    ));
-    assert!(call_matches(
-        &json!({"name":"service_info"}),
-        "service_info",
-        &empty,
-        &empty
-    ));
+    assert!(!check(&call, &json!({"ticket":"CL-572"}), false));
+    assert!(check(&json!({"name":"service_info"}), &empty, false));
+    let full = json!({"name":"call_mcp_tool","args":{
+        "ServerName":"checklist","ToolName":"service_info","Arguments":{"ticket":"CL-673"}
+    }});
+    assert!(!check(&full, &json!({"ticket":"CL-673"}), false));
+    assert!(check(&full, &json!({"ticket":"CL-673"}), true));
 }
 
 #[test]
@@ -64,13 +68,13 @@ fn final_rescan_enforces_the_proof_budget_deadline() {
     let calls = std::cell::Cell::new(0usize);
     let started = Instant::now();
     let result = select(
-        |id| {
+        |id, file| {
             let count = calls.get();
             calls.set(count + 1);
             if count >= held.len() {
                 thread::sleep(Duration::from_millis(5));
             }
-            if id == held[0] {
+            if id == held[0] && file == TranscriptFile::Compact {
                 File::open(&finished)
             } else {
                 Err(io::Error::from(io::ErrorKind::NotFound))
@@ -96,12 +100,9 @@ fn final_rescan_enforces_the_proof_budget_deadline() {
 
 #[test]
 fn transcript_parse_aborts_when_live_deadline_expires_mid_scan() {
-    let now = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap();
     let planner_line = format!(
         "{}\n",
-        json!({"type":"PLANNER_RESPONSE","created_at":now,"tool_calls":[{"name":"service_info","args":{}}]})
+        json!({"type":"PLANNER_RESPONSE","created_at":now_rfc3339(),"tool_calls":[{"name":"service_info","args":{}}]})
     );
     let filler = "{\"type\":\"TOOL_RESULT\",\"payload\":\"padding-padding-padding-padding\"}\n";
 

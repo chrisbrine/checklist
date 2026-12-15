@@ -13,6 +13,7 @@ use super::{
     required_text, reservations, scope_input,
 };
 use crate::{
+    WorkProofs,
     projects::{Fault, effective_policy, id},
     tickets,
 };
@@ -149,7 +150,7 @@ pub(super) async fn claim(
     db: &mut PgConnection,
     work: &mut Work<'_>,
     args: &Value,
-    proof: Option<&VerifiedFiles>,
+    proofs: WorkProofs<'_>,
     frozen: Option<&FrozenClaim<'_>>,
 ) -> Result<Value> {
     arg_revision(args, &work.ticket)?;
@@ -181,19 +182,15 @@ pub(super) async fn claim(
         json!({"policy_snapshot":work.settings["policy"]}),
     );
     if phase == "review" {
-        acquire::review_attempt(db, work, args, &mut attempt).await?;
+        acquire::review_attempt(db, work, args, &mut attempt, proofs.directions.as_ref()).await?;
     }
-    let scopes = scope_input(args, proof, Scopes::default())?;
+    let scopes = scope_input(args, proofs.files, Scopes::default())?;
     if let Some(frozen) = frozen {
         reservations::pin_frozen(db, work.project, &mut attempt, &scopes, frozen).await?;
     }
     reservations::validate(db, work, &attempt, &scopes, &BTreeSet::new()).await?;
-    if let Some(request) = attempt.request.as_deref() {
-        change_request(db, work.project, request, "queued", "active").await?;
-    }
-    let token = attempts::insert(db, work.project, &attempt).await?;
-    reservations::replace(db, work, &attempt, &scopes).await?;
-    acquire::publish(db, work, &attempt, &scopes, token, phase).await
+    let dirs = proofs.directions.as_ref();
+    acquire::publish(db, work, &attempt, &scopes, args, dirs).await
 }
 
 pub(super) fn claim_view(work: &Work<'_>, a: &Attempt, scopes: &Scopes, token: String) -> Value {

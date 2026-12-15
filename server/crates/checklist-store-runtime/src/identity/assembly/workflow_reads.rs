@@ -198,25 +198,31 @@ impl IdentityService {
             .await;
         }
         if input.method == "review_prepare" {
-            crate::review::prepare_review_with_archives(
+            return crate::review::prepare_review_with_archives(
                 db,
                 input.project,
                 input.args,
                 &input.agent(),
                 input.archives,
             )
-            .await
-        } else {
-            crate::review::context_with_archives(
-                db,
-                input.project,
-                request,
-                input.args,
-                &input.agent(),
-                input.archives,
-            )
-            .await
+            .await;
         }
+        let agent = input.agent();
+        let mut result = crate::review::context_with_archives(
+            db,
+            input.project,
+            request,
+            input.args,
+            &agent,
+            input.archives,
+        )
+        .await?;
+        let task = result["task"]["id"].as_str().ok_or(Error::Conflict)?;
+        let cursor =
+            crate::review::mint_direction_cursor(&self.store, db, input.project, task, &agent)
+                .await?;
+        result["direction_cursor"] = json!(cursor);
+        Ok(result)
     }
     async fn batch_projection(
         &self,

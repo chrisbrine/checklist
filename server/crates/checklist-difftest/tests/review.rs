@@ -4,6 +4,8 @@
 mod batches;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "review/review_cursor.rs"]
+mod review_cursor;
 #[path = "review/runner_publication.rs"]
 mod runner_publication;
 #[path = "review/scenarios.rs"]
@@ -162,4 +164,14 @@ async fn finding_evidence_refs_accept_exactly_the_published_forms() {
 #[tokio::test]
 async fn review_draft_schema_accepts_and_publishes_a_pass_reason() {
     scenarios::review_draft_with_reason().await;
+}
+
+#[tokio::test]
+async fn review_context_refreshes_direction_cursor_without_task_context() {
+    review_cursor::review_context_refreshes_direction_cursor_without_task_context().await;
+}
+
+#[tokio::test]
+async fn review_work_claim_refreshes_verified_direction_cursor() {
+    review_cursor::review_work_claim_refreshes_verified_direction_cursor().await;
 }

@@ -41,10 +41,10 @@ fn select(
     budget: Duration,
 ) -> Result<Uuid, Refusal> {
     checklist_cli_container_relay::gemini_transcripts::select(
-        |id| {
+        |id, file| {
             contained::open_regular(
                 root,
-                &format!("{brain}{id}/.system_generated/logs/transcript.jsonl"),
+                &format!("{brain}{id}/.system_generated/logs/{}", file.file_name()),
             )
         },
         held,

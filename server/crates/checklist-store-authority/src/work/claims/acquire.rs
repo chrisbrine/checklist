@@ -54,16 +54,31 @@ pub(super) async fn resume_returned(
         }),
     ))
 }
+fn direction_scope<'a>(work: &'a Work<'a>) -> crate::directions::DirectionScope<'a> {
+    crate::directions::DirectionScope {
+        project: work.project,
+        task: work.task,
+        actor: &work.actor,
+        ticket: &work.ticket,
+        settings: &work.settings,
+    }
+}
+
 pub(super) async fn review_attempt(
     db: &mut PgConnection,
     work: &Work<'_>,
     args: &Value,
     attempt: &mut Attempt,
+    direction_proof: Option<&crate::directions::DirectionProof<'_>>,
 ) -> Result<()> {
     attempt.request = Some(id(&args["review_request_id"])?.into());
     attempt.manifest = Some(id(&args["target_manifest_id"])?.into());
     attempt.gate = Some(required_text(args, "gate", 100)?.into());
     review_target(db, work, attempt, "queued").await?;
+    if args.get("direction_cursor").is_some() {
+        let scope = direction_scope(work);
+        crate::directions::verify_supplied(direction_proof, db, &scope, args).await?;
+    }
     let (revision, snapshot): (Option<i64>, Option<Value>) = sqlx::query_as(
             "SELECT m.policy_revision::bigint,COALESCE(m.details->'policy_snapshot',a.details->'policy_snapshot')
              FROM checklist.manifests m LEFT JOIN checklist.attempts a ON a.project_id=m.project_id AND a.id=m.attempt_id
@@ -82,9 +97,15 @@ pub(super) async fn publish(
     work: &mut Work<'_>,
     attempt: &Attempt,
     scopes: &Scopes,
-    token: String,
-    phase: &str,
+    args: &Value,
+    direction_proof: Option<&crate::directions::DirectionProof<'_>>,
 ) -> Result<Value> {
+    if let Some(request) = attempt.request.as_deref() {
+        change_request(db, work.project, request, "queued", "active").await?;
+    }
+    let token = attempts::insert(db, work.project, attempt).await?;
+    reservations::replace(db, work, attempt, scopes).await?;
+    let phase = attempt.phase.as_str();
     let status = if phase == "review" {
         "review"
     } else {
@@ -105,5 +126,13 @@ pub(super) async fn publish(
         rev,
         json!({"attempt_id":attempt.id,"phase":phase}),
     );
-    Ok(claim_view(work, attempt, scopes, token))
+    let mut reply = claim_view(work, attempt, scopes, token);
+    if phase == "review"
+        && args.get("direction_cursor").is_some()
+        && let Some(proof) = direction_proof
+    {
+        let scope = direction_scope(work);
+        reply["direction_cursor"] = json!(crate::directions::mint(proof, db, &scope).await?);
+    }
+    Ok(reply)
 }
