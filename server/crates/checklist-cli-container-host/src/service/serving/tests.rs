@@ -236,7 +236,7 @@ fn catalog(tool: &str) -> Vec<Value> {
 
 fn remember_everywhere(store: &MachineStore, paths: &[&str]) {
     for path in paths {
-        store.catalogs.remember(path, &catalog("tool"));
+        store.catalogs.remember(path, catalog("tool"));
     }
 }
 
@@ -249,11 +249,11 @@ async fn a_bindable_folder_lists_its_catalog_and_work_source_capture_before_any_
     let fixture = Fixture::new();
     let serving = fixture.channel(FOLDER, false, false);
     assert!(!serving.1.repo_bound && !serving.0.is_dynamic());
-    serving.2.catalogs.remember(FOLDER, &catalog("folder_tool"));
+    serving.2.catalogs.remember(FOLDER, catalog("folder_tool"));
     serving
         .2
         .catalogs
-        .remember(APPROVED, &catalog("approved_tool"));
+        .remember(APPROVED, catalog("approved_tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     for name in [
         "folder_tool",
@@ -274,7 +274,7 @@ async fn a_bindable_folder_without_its_own_catalog_lists_the_approved_workspace_
     serving
         .2
         .catalogs
-        .remember(APPROVED, &catalog("approved_tool"));
+        .remember(APPROVED, catalog("approved_tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     assert!(lists(&tools, "approved_tool") && lists(&tools, "work_source_capture"));
 }
@@ -304,7 +304,7 @@ async fn read_only_channels_and_other_folders_list_no_work_source_capture() {
         assert!(!lists(&tools, "work_source_capture"), "{label}");
     }
     let serving = fixture.channel(APPROVED, false, false);
-    serving.2.catalogs.remember(APPROVED, &catalog("tool"));
+    serving.2.catalogs.remember(APPROVED, catalog("tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     assert!(lists(&tools, "work_source_capture"));
 }
@@ -313,7 +313,7 @@ async fn read_only_channels_and_other_folders_list_no_work_source_capture() {
 async fn a_bindable_folder_whose_cwd_moved_after_admission_lists_no_work_source_capture() {
     let fixture = Fixture::new();
     let serving = fixture.channel(FOLDER, false, false);
-    serving.2.catalogs.remember(FOLDER, &catalog("tool"));
+    serving.2.catalogs.remember(FOLDER, catalog("tool"));
     fixture.set_cwd(SCRATCH);
     let tools = fixture.initial_tools(&serving, || true).await;
     assert!(!lists(&tools, "work_source_capture"));

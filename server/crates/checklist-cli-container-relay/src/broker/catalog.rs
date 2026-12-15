@@ -1,6 +1,6 @@
 //! Tool discovery and read-only filtering for a broker channel.
 
-use super::{ConversationTarget, Enrolled, Host};
+use super::{ConversationTarget, Enrolled, Host, Tools};
 use checklist_client::commands::mcp::channel::CONVERSATION_PROOF_TOOL;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -17,27 +17,31 @@ pub(super) fn list<H: Host>(
     let stored = if enrolled.is_empty() {
         host.stored_catalog()
     } else {
-        Vec::new()
+        Tools::default()
     };
     let unique = unique_schema_slices(enrolled);
     catalog(
         id,
-        unique.into_iter().chain(std::iter::once(stored.as_slice())),
+        unique
+            .into_iter()
+            .chain([stored.shared.as_ref(), &stored.host]),
         host.git_capture_available(),
         host.read_only(),
     )
 }
 
-/// Each shared catalog once, however many enrolled conversations hold it.
+/// Each shared catalog once, however many enrolled conversations hold it, and the
+/// tools that the host added for each conversation.
 fn unique_schema_slices<S>(enrolled: &BTreeMap<ConversationTarget, Enrolled<S>>) -> Vec<&[Value]> {
     let mut seen = Vec::new();
     let mut unique = Vec::new();
-    for entry in enrolled.values() {
-        let address = Arc::as_ptr(&entry.schemas);
+    for Enrolled { tools, .. } in enrolled.values() {
+        let address = Arc::as_ptr(&tools.shared);
         if !seen.contains(&address) {
             seen.push(address);
-            unique.push(entry.schemas.as_ref());
+            unique.push(tools.shared.as_ref());
         }
+        unique.push(tools.host.as_slice());
     }
     unique
 }
@@ -74,12 +78,12 @@ fn is_read_only_tool(tool: &Value) -> bool {
         && tool["name"].as_str() != Some("work_source_capture")
 }
 
-pub(super) fn is_allowed_read_only_call(request: &Value, schemas: &[Value]) -> bool {
+pub(super) fn is_allowed_read_only_call(request: &Value, tools: &Tools) -> bool {
     let Some(name) = request["params"]["name"].as_str() else {
         return false;
     };
     name == "service_info"
-        || schemas
+        || tools
             .iter()
             .any(|t| t["name"].as_str() == Some(name) && is_read_only_tool(t))
 }

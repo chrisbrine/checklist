@@ -29,7 +29,7 @@ mod session_reuse;
 mod t3;
 pub mod workspace_bind;
 
-pub use catalog::{Catalogs, write_private};
+pub use catalog::{Catalogs, Tools, write_private};
 pub use consumer::{MachineSource, spawn};
 pub use gate::{Gate, Permit};
 pub use refusal::{Refusal, retry_transient_holder};

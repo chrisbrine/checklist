@@ -1,6 +1,6 @@
 use super::{Sessions, Workspace};
 use crate::Refusal;
-use checklist_cli_container_relay::workspace_bind;
+use checklist_cli_container_relay::{Tools, workspace_bind};
 use checklist_client::commands::{
     BrokerBinding, ContainerFolder, ContainerWorkspace, Enrollment, FolderBind, FolderPeer,
     Machine,
@@ -10,7 +10,7 @@ use checklist_client::commands::{
     },
 };
 use serde_json::Value;
-use std::{collections::BTreeSet, io};
+use std::{collections::BTreeSet, io, sync::Arc};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
     time::Instant,
@@ -27,9 +27,12 @@ impl Sessions<'_> {
         self.observed_folder().ok().map(|folder| folder.path)
     }
 
-    pub(super) fn add_folder_tool(&self, schemas: &mut Vec<Value>) {
-        if !self.channel.read_only {
-            schemas.push(workspace_bind::schema());
+    /// The shared catalog as it is, and `workspace_bind` after it on a writable channel.
+    pub(super) fn with_folder_tool(&self, shared: Arc<[Value]>) -> Tools {
+        let host = (!self.channel.read_only).then(workspace_bind::schema);
+        Tools {
+            shared,
+            host: host.into_iter().collect(),
         }
     }
 

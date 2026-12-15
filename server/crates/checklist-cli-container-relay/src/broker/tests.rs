@@ -1,11 +1,13 @@
 use super::*;
+use crate::Catalogs;
 use checklist_client::commands::mcp::channel::{stamp_deadline, write_frame};
-use std::{cell::RefCell, collections::VecDeque, time::Duration};
+use std::{cell::RefCell, collections::VecDeque, sync::Arc, time::Duration};
 use tokio::io::{BufReader, DuplexStream, duplex};
 
 const ORIGIN: &str = "https://checklist.example.test";
 const A: &str = "11111111-2222-4333-8444-555555555555";
 const B: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+const WORKSPACE: &str = "/workspaces/project";
 
 #[derive(Default)]
 struct Fake {
@@ -22,6 +24,14 @@ struct Fake {
     enrolls: Vec<ConversationTarget>,
     revoked: Vec<Uuid>,
     exchanges: usize,
+    /// Each enrollment discovers a new copy of this catalog when it is set.
+    discovered: Option<Vec<Value>>,
+    /// The stored catalogs that keep each discovered catalog, as `resume_or_enroll` does.
+    catalogs: Option<Catalogs>,
+    /// The tools that the host adds to each enrollment, as the container host does.
+    host_tools: Vec<Value>,
+    /// The shared catalog that each enrollment handed to the broker.
+    handed: Vec<Arc<[Value]>>,
 }
 
 impl Host for Fake {
@@ -52,8 +62,11 @@ impl Host for Fake {
         !self.hide_catalog
     }
 
-    fn stored_catalog(&self) -> Vec<Value> {
-        self.stored.clone()
+    fn stored_catalog(&self) -> Tools {
+        Tools {
+            shared: Arc::from(self.stored.as_slice()),
+            host: Vec::new(),
+        }
     }
 
     fn git_capture_available(&self) -> bool {
@@ -85,16 +98,25 @@ impl Host for Fake {
         if self.fail_enroll {
             return Ok(BeforeDispatch::Finished(Err(Box::new("test_enrollment"))));
         }
-        let mut tools = vec![
-            json!({"name":"ticket_get","annotations":{"readOnlyHint":true}}),
-            json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
-        ];
+        let mut tools = self.discovered.clone().unwrap_or_else(|| {
+            vec![
+                json!({"name":"ticket_get","annotations":{"readOnlyHint":true}}),
+                json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
+            ]
+        });
         tools.extend(
             self.stored
                 .iter()
                 .filter(|tool| tool["name"] == "work_source_capture")
                 .cloned(),
         );
+        let shared = match &self.catalogs {
+            Some(catalogs) => catalogs.remember(WORKSPACE, tools),
+            None => Arc::from(tools),
+        };
+        self.handed.push(Arc::clone(&shared));
+        let host = self.host_tools.clone();
+        let tools = Tools { shared, host };
         Ok(BeforeDispatch::Finished(Ok((conversation.clone(), tools))))
     }
 

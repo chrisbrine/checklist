@@ -23,7 +23,7 @@ use crate::{
     relay,
     staging::Stager,
 };
-use checklist_cli_container_relay::{ActiveSession, ConversationTarget, Registry};
+use checklist_cli_container_relay::{ActiveSession, ConversationTarget, Registry, Tools};
 use checklist_cli_host::shim::{
     self,
     container::{run_diagnostics_on, run_on},
@@ -189,14 +189,13 @@ impl Host for Sessions<'_> {
     }
 
     /// A bindable folder lists its own stored catalog, else the approved workspace's.
-    fn stored_catalog(&self) -> Vec<Value> {
+    fn stored_catalog(&self) -> Tools {
         let folder = self.dynamic_folder_path();
         let own = folder.map(|path| self.store.catalogs.get(&path));
-        let mut schemas = own
+        let schemas = own
             .filter(|schemas| !schemas.is_empty())
             .unwrap_or_else(|| self.store.catalogs.get(&self.workspace.path));
-        self.add_folder_tool(&mut schemas);
-        schemas
+        self.with_folder_tool(schemas)
     }
 
     /// CL-677: a bindable folder offers Git capture before its first call enrolls it.

@@ -2,7 +2,7 @@
 
 use super::{Channel, MachineStore, Sessions, Stager, Workspace, proof::register_live};
 use checklist_cli_container_relay::{
-    ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey,
+    ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey, Tools,
     resume_or_enroll, route_conflict,
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
@@ -11,7 +11,8 @@ use serde_json::Value;
 use std::{fmt, sync::Arc};
 use uuid::Uuid;
 
-type Enrolled = (ActiveSession, Vec<Value>);
+/// An enrolled session and its shared catalog, interned once by `resume_or_enroll`.
+type Enrolled = (ActiveSession, Arc<[Value]>);
 
 struct Location<'a> {
     workspace: &'a Workspace,
@@ -45,7 +46,7 @@ impl Sessions<'_> {
         &self,
         machine: Machine,
         target: &ConversationTarget,
-    ) -> Result<Enrolled, Box<dyn fmt::Display>> {
+    ) -> Result<(ActiveSession, Tools), Box<dyn fmt::Display>> {
         self.enroll_target_inner(machine, target)
             .await
             .map_err(|error| Box::new(error) as Box<dyn fmt::Display>)
@@ -55,7 +56,7 @@ impl Sessions<'_> {
         &self,
         machine: Machine,
         target: &ConversationTarget,
-    ) -> Result<Enrolled, EnrollError> {
+    ) -> Result<(ActiveSession, Tools), EnrollError> {
         let fallback = self
             .fallback_binding(target.conversation)
             .ok_or_else(|| EnrollError::other("workspace_binding"))?;
@@ -79,9 +80,8 @@ impl Sessions<'_> {
             route_conflict::report_participant(&machine, &fallback, ctx, conflict).await;
         }
         let location = Location { workspace, binding };
-        let (active, mut schemas) = self.enroll_location(machine, target, &location).await?;
-        self.add_folder_tool(&mut schemas);
-        Ok((active, schemas))
+        let (active, schemas) = self.enroll_location(machine, target, &location).await?;
+        Ok((active, self.with_folder_tool(schemas)))
     }
 
     async fn enroll_location(

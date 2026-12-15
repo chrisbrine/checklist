@@ -10,7 +10,7 @@
 mod catalog;
 mod refusal;
 
-use crate::{ConversationTarget, Refusal};
+use crate::{ConversationTarget, Refusal, Tools};
 use catalog::{is_allowed_read_only_call, list};
 use checklist_client::commands::mcp::{
     channel::{
@@ -25,7 +25,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     ops::ControlFlow,
-    sync::Arc,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
@@ -36,7 +35,7 @@ use uuid::Uuid;
 /// The most conversation enrollments one channel holds at once.
 const CONVERSATION_LIMIT: usize = 64;
 
-pub type Enrollment<S> = BeforeDispatch<Result<(S, Vec<Value>), Box<dyn std::fmt::Display>>>;
+pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), Box<dyn std::fmt::Display>>>;
 
 /// The host side of one admitted channel. The service uses a current-thread runtime.
 pub trait Host {
@@ -54,7 +53,7 @@ pub trait Host {
     }
 
     /// The tools that the last enrollment in this workspace read; empty before any.
-    fn stored_catalog(&self) -> Vec<Value>;
+    fn stored_catalog(&self) -> Tools;
 
     fn git_capture_available(&self) -> bool;
 
@@ -67,7 +66,8 @@ pub trait Host {
     fn held_conversations(&self, deadline: Instant) -> Option<BTreeSet<Uuid>>;
     fn can_release_checkout(&self, session: &mut Self::Session) -> bool;
 
-    /// Enroll the conversation and read its tool catalog.
+    /// Enroll the conversation and read its tool catalog. The shared part is already
+    /// interned, so the broker keeps it as it is.
     fn enroll(
         &mut self,
         conversation: &ConversationTarget,
@@ -90,7 +90,7 @@ pub trait Host {
 
 struct Enrolled<S> {
     session: S,
-    schemas: Arc<[Value]>,
+    tools: Tools,
 }
 
 /// Serve the broker end of a channel until the front end closes it.
@@ -206,7 +206,7 @@ async fn execute_enrolled<H: Host>(
             "Checklist broker lost its enrollment before dispatch",
         ));
     };
-    if let Some(reply) = read_only_refusal(host.read_only(), &id, &request, &entry.schemas) {
+    if let Some(reply) = read_only_refusal(host.read_only(), &id, &request, &entry.tools) {
         return Ok(Some((reply, Disposition::Continue)));
     }
     let reply = host
@@ -222,13 +222,8 @@ async fn execute_enrolled<H: Host>(
     Ok(reply)
 }
 
-fn read_only_refusal(
-    read_only: bool,
-    id: &Value,
-    request: &Value,
-    schemas: &[Value],
-) -> Option<Value> {
-    (read_only && !is_allowed_read_only_call(request, schemas)).then(|| {
+fn read_only_refusal(read_only: bool, id: &Value, request: &Value, tools: &Tools) -> Option<Value> {
+    (read_only && !is_allowed_read_only_call(request, tools)).then(|| {
         reject(id.clone(), "READ_ONLY_CLI_CHANNEL", "This container CLI channel is read-only. Run mutating tools from an active agent MCP session.")
     })
 }
@@ -240,9 +235,8 @@ fn retain_enrollment<S>(
     id: &Value,
 ) -> ControlFlow<Option<BrokerReply>> {
     let reply = match outcome {
-        BeforeDispatch::Finished(Ok((session, schemas))) => {
-            let schemas = crate::catalog::intern_owned(schemas);
-            enrolled.insert(conversation, Enrolled { session, schemas });
+        BeforeDispatch::Finished(Ok((session, tools))) => {
+            enrolled.insert(conversation, Enrolled { session, tools });
             return ControlFlow::Continue(());
         }
         BeforeDispatch::Finished(Err(reason)) => enrollment_refusal(id.clone(), reason),

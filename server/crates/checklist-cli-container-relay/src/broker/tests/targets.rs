@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog::tests::{Dir, deep_comparisons};
 
 #[tokio::test]
 async fn keeps_root_and_each_subagent_in_separate_broker_entries() {
@@ -44,7 +45,7 @@ fn shared_capacity_keeps_children_of_held_conversations() {
                 target.clone(),
                 Enrolled {
                     session: target,
-                    schemas: Arc::from([]),
+                    tools: Tools::default(),
                 },
             )
         })
@@ -117,55 +118,47 @@ fn conversation_call(id: u64, number: usize) -> Value {
     request(id, "tools/call", Some(&thread))
 }
 
-#[test]
-fn enrolled_conversations_share_interned_schema_allocation_and_deduplicate_list() {
-    let marker = Uuid::new_v4().to_string();
-    let shared_tools = || {
-        vec![
-            json!({"name": "ticket_get", "description": marker, "annotations": {"readOnlyHint": true}}),
-            json!({"name": "task_create", "annotations": {"readOnlyHint": false}}),
-        ]
-    };
-    let mut enrolled = BTreeMap::new();
-    let first = ConversationTarget::root(Uuid::new_v4());
-    let second = ConversationTarget::root(Uuid::new_v4());
-    let subagent = ConversationTarget {
-        conversation: first.conversation,
-        subagent: Some("worker-a".into()),
-    };
-    let distinct = ConversationTarget::root(Uuid::new_v4());
-    let id = json!(1);
-
-    for target in [&first, &second, &subagent] {
-        let outcome = BeforeDispatch::Finished(Ok((target.clone(), shared_tools())));
-        assert!(retain_enrollment(&mut enrolled, target.clone(), outcome, &id).is_continue());
-    }
-    let extra_tools = vec![
-        json!({"name": "ticket_get", "description": marker, "annotations": {"readOnlyHint": true}}),
-        json!({"name": "epic_list", "annotations": {"readOnlyHint": true}}),
+/// The production path: each enrollment discovers a new `Vec`, which the relay interns
+/// once while it stores it (`resume_or_enroll` calls `Catalogs::remember`); the container
+/// host adds `workspace_bind`, and the broker keeps that shared copy as it is.
+#[tokio::test]
+async fn each_enrollment_compares_its_catalog_once_and_the_broker_keeps_the_stored_copy() {
+    let dir = Dir::new();
+    let ticket_get = format!("ticket_get_{}", Uuid::new_v4());
+    let discovered = vec![
+        json!({"name": ticket_get, "annotations": {"readOnlyHint": true}}),
+        json!({"name": "task_create", "annotations": {"readOnlyHint": false}}),
     ];
-    let distinct_outcome = BeforeDispatch::Finished(Ok((distinct.clone(), extra_tools)));
-    assert!(
-        retain_enrollment(&mut enrolled, distinct.clone(), distinct_outcome, &id).is_continue()
-    );
-
-    assert!(Arc::ptr_eq(
-        &enrolled[&first].schemas,
-        &enrolled[&second].schemas
-    ));
-    assert!(Arc::ptr_eq(
-        &enrolled[&first].schemas,
-        &enrolled[&subagent].schemas
-    ));
-    assert!(!Arc::ptr_eq(
-        &enrolled[&first].schemas,
-        &enrolled[&distinct].schemas
-    ));
-
-    let host = Fake::default();
-    let listed = list(&host, json!(9), &enrolled);
+    let mut host = Fake {
+        discovered: Some(discovered.clone()),
+        catalogs: Some(Catalogs::open(&dir.0, dir.uid())),
+        host_tools: vec![crate::workspace_bind::schema()],
+        ..Fake::default()
+    };
+    let compared = deep_comparisons();
+    let replies = drive(
+        &mut host,
+        vec![
+            conversation_call(1, 1),
+            conversation_call(2, 2),
+            conversation_call(3, 3),
+            request(4, "tools/list", None),
+        ],
+    )
+    .await;
+    // The first catalog is new; each later enrollment compares it once, never twice.
+    assert_eq!(deep_comparisons() - compared, 2);
+    let stored = host.catalogs.as_ref().unwrap().get(WORKSPACE);
+    assert_eq!(*stored, discovered);
+    assert_eq!(host.handed.len(), 3);
+    assert!(host.handed.iter().all(|kept| Arc::ptr_eq(kept, &stored)));
     assert_eq!(
-        names(&listed),
-        ["service_info", "epic_list", "task_create", "ticket_get"]
+        names(&replies[3]),
+        [
+            "service_info",
+            "project_workspace_bind",
+            "task_create",
+            &ticket_get
+        ]
     );
 }

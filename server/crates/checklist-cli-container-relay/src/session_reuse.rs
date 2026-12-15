@@ -118,7 +118,8 @@ impl std::fmt::Display for EnrollmentFailure {
 }
 
 /// Resume a cached enrollment for `target.key` (refreshing if due) or enroll a new one,
-/// persist the discovered catalog for `workspace`, and return the live `ActiveSession`.
+/// persist the discovered catalog for `workspace`, and return the live `ActiveSession`
+/// with the shared copy of that catalog, interned once for this enrollment.
 pub async fn resume_or_enroll(
     target: ReuseTarget<'_>,
     machine: Machine,
@@ -126,7 +127,7 @@ pub async fn resume_or_enroll(
     mut verify: impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
     make_source: impl Fn() -> Option<Arc<dyn SourceCapture>>,
     register: impl FnOnce(&SharedEnrollment) -> Option<Registration>,
-) -> Result<(ActiveSession, Vec<Value>), EnrollmentFailure> {
+) -> Result<(ActiveSession, Arc<[Value]>), EnrollmentFailure> {
     let ReuseTarget {
         sessions,
         catalogs,
@@ -151,7 +152,7 @@ pub async fn resume_or_enroll(
                 fresh,
             })?,
     };
-    catalogs.remember_discovered(&key.0, &schemas);
+    let schemas = catalogs.remember(&key.0, schemas);
     let registration = register(&session);
     let active = ActiveSession {
         parent_identity: None,
