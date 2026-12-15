@@ -179,6 +179,17 @@ def verify_no_keychain_imports(binary):
         raise ValueError("The app executable imports a Keychain API")
 
 
+def bundle_version(bundle_id):
+    """Give Launch Services a newer build when the production executable changes."""
+    if bundle_id != PROD_ID or not INSTALLED.is_dir():
+        return "1"
+    info = plistlib.loads((INSTALLED / "Contents/Info.plist").read_bytes())
+    version = info.get("CFBundleVersion")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+        raise ValueError("Installed Checklist build number is invalid")
+    return str(int(version.split(".")[0]) + 1)
+
+
 def stage(args):
     identity = signing_identity()
     installed_team = team(INSTALLED) if INSTALLED.is_dir() else None
@@ -262,7 +273,7 @@ def stage(args):
 
         info = plistlib.loads((PACKAGE / "Bundle/Info.plist").read_bytes())
         info.update({"CFBundleIdentifier": bundle_id, "CFBundleName": name, "CFBundleDisplayName": name,
-                     "CFBundleVersion": "1", "ChecklistSourceFingerprint": capture["source_sha256"]})
+                     "CFBundleVersion": bundle_version(bundle_id), "ChecklistSourceFingerprint": capture["source_sha256"]})
         info.update(permits)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         resources = contents / "Resources"

@@ -45,6 +45,8 @@ class StageTests(unittest.TestCase):
         contents, = fixture.glob("stage-*/*.app/Contents")
         info = plistlib.loads((contents / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], stage.PROD_ID)
+        self.assertEqual(info["CFBundleVersion"], "1")
+        self.assertIn("local network", info["NSLocalNetworkUsageDescription"])
         self.assertEqual(info["CFBundleIconFile"], "AppIcon")
         self.assertEqual((contents / "Resources/AppIcon.icns").read_bytes(), (stage.ROOT / "Resources/AppIcon.icns").read_bytes())
         self.assertEqual({item.name for item in contents.iterdir()}, {"Info.plist", "MacOS", "Resources"})
@@ -58,6 +60,21 @@ class StageTests(unittest.TestCase):
         self.assertEqual(info["ChecklistMachineApprovalPermits"], permit_rows["ChecklistMachineApprovalPermits"])
         runtime_displays = [call.args for call in run.call_args_list if "--verbose=4" in call.args]
         self.assertEqual([call[3] for call in runtime_displays], ["arm64", "x86_64", "arm64", "x86_64"])
+
+    def test_upgrade_advances_production_build_without_changing_test_identity(self):
+        fixture = Path(tempfile.mkdtemp(prefix="stage-test-", dir=stage.LANE))
+        self.addCleanup(self.retire, fixture)
+        contents = fixture / "Contents"
+        contents.mkdir()
+        with patch.object(stage, "INSTALLED", fixture):
+            for before, after in [("1", "2"), ("9", "10"), ("23.4.1", "24")]:
+                (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": before}))
+                self.assertEqual(stage.bundle_version(stage.PROD_ID), after)
+                self.assertEqual(stage.bundle_version(stage.SMOKE_ID), "1")
+                self.assertEqual(stage.bundle_version(stage.DEV_ID), "1")
+            (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": "unknown"}))
+            with self.assertRaisesRegex(ValueError, "build number"):
+                stage.bundle_version(stage.PROD_ID)
 
     def test_runtime_and_entitlements_checked_for_each_executable_slice(self):
         requirement = stage.production_requirement(stage.PROD_ID)

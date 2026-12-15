@@ -364,6 +364,13 @@ Checklist ticket or decision workflow.
 
 ### Connection
 
+The signed Mac app declares its local network use for ticket reads, live updates
+and attachments. Each production upgrade advances the installed build number
+while keeping the same app identifier and signing team. If Checklist is offline
+but the server is reachable, check Checklist under System Settings → Privacy
+& Security → Local Network. A successful command-line probe alone does not
+verify the app's access. Confirm that the app receives updates over HTTPS.
+
 Use the same Connection view on first run and from Settings. Enter the server
 origin and show the current connection or pairing step. Show trust failure,
 pairing required, resynchronizing, revoked and offline when they apply. Read

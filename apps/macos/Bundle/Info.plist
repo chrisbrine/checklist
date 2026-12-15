@@ -12,6 +12,8 @@
     <string>0.1.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Checklist connects to your server on the local network to load tickets, receive live updates, and transfer attachments.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
