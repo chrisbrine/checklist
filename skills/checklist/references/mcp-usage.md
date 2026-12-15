@@ -38,8 +38,8 @@ Each `EVIDENCE_STALE` error returns `reason`, `expected`, `actual` and `next_ste
 ## Reviews (`review_context` and `review_record`)
 
 - `review_context` needs 5 fields: `project_id`, `task_id`, `review_request_id`, `target_manifest_id`, `gate`.
-- Claim via `work_claim` (`phase:"review"`, `review_request_id`, `target_manifest_id`, `gate`, `expected_revision`), then re-read `review_context` for post-claim `contract_sha256` and `project_instruction_refs` (`AGENTS.md`, `CLAUDE.md`, `docs/agents/*.md`, CL-627).
-- On `review_record`, pass fresh `direction_cursor` at top level. A `pass` `review_assessment` needs 8 exact keys: `target_manifest_id`, `contract_sha256`, `acceptance`, `project_requirements`, `evidence_refs` (`{"artifact_id","sha256"}` or `{"source_capture_id","sha256"}`, >=1 reviewer-owned), `instruction_coverage` (verbatim per `project_instruction_refs`), `all_applicable_project_requirements_assessed: true`, `additional_requirements` (non-empty when `project_instruction_refs` is non-empty).
+- Claim via `work_claim` (`phase:"review"`, `review_request_id`, `target_manifest_id`, `gate`, `expected_revision`), then re-read `review_context` for post-claim `contract_sha256`, `direction_cursor` and `project_instruction_refs` (`AGENTS.md`, `CLAUDE.md`, `docs/agents/*.md`, CL-627).
+- On `review_record`, pass that `direction_cursor` at top level. A `pass` `review_assessment` needs 8 exact keys: `target_manifest_id`, `contract_sha256`, `acceptance`, `project_requirements`, `evidence_refs` (`{"artifact_id","sha256"}` or `{"source_capture_id","sha256"}`, >=1 reviewer-owned), `instruction_coverage` (verbatim per `project_instruction_refs`), `all_applicable_project_requirements_assessed: true`, `additional_requirements` (non-empty when `project_instruction_refs` is non-empty).
 
 ## Recovery, attachments, providers and deploys
 

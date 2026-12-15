@@ -10,6 +10,12 @@ use std::{
 const TAIL: u64 = 4 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
 
+/// True when a tail read of a `file_len`-byte file returned the whole file,
+/// so its first line is complete rather than cut at the tail boundary.
+pub(crate) fn covers_whole_file(file_len: u64, tail: &[u8]) -> bool {
+    file_len < TAIL && (tail.len() as u64) < TAIL
+}
+
 pub(crate) fn read_tail(file: &mut File) -> io::Result<Vec<u8>> {
     let len = file.metadata()?.len();
     file.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;

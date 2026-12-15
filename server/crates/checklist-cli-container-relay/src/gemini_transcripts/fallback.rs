@@ -4,7 +4,10 @@ use super::{
     CallTarget, TranscriptFile, call_matches, check_deadline, decode_name, is_checklist_server,
     latest_planner, planner_time,
 };
-use crate::{Refusal, file_tail::read_tail_until};
+use crate::{
+    Refusal,
+    file_tail::{covers_whole_file, read_tail_until},
+};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -12,8 +15,6 @@ use std::{
     time::{Instant, SystemTime},
 };
 use uuid::Uuid;
-
-pub(super) const TAIL_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub(super) struct CompactPlanner {
     pub(super) value: Value,
@@ -50,7 +51,7 @@ pub(super) fn full_fallback_match(
         Err(Refusal::AmbiguousSession) => return Err(Refusal::AmbiguousSession),
         Err(_) => return Ok(None),
     };
-    let complete = meta.len() < TAIL_LIMIT && (tail.len() as u64) < TAIL_LIMIT;
+    let complete = covers_whole_file(meta.len(), &tail);
     let Some(record) = find_matching_planner(&tail, complete, compact, deadline)? else {
         return Ok(None);
     };

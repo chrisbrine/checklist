@@ -2,8 +2,12 @@
 
 mod fallback;
 
-use crate::{Refusal, file_tail::read_tail_until, gemini_paths::transcript_timestamp};
-use fallback::{CompactPlanner, TAIL_LIMIT, full_fallback_match, needs_full_fallback};
+use crate::{
+    Refusal,
+    file_tail::{covers_whole_file, read_tail_until},
+    gemini_paths::transcript_timestamp,
+};
+use fallback::{CompactPlanner, full_fallback_match, needs_full_fallback};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -180,7 +184,7 @@ fn read_compact_planner(
     let Some(planner_time) = planner_time(&planner) else {
         return Ok(None);
     };
-    let complete = meta.len() < TAIL_LIMIT && (tail.len() as u64) < TAIL_LIMIT;
+    let complete = covers_whole_file(meta.len(), &tail);
     Ok(Some(CompactRead {
         line_index,
         following,

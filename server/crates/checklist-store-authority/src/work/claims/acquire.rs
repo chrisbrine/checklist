@@ -54,15 +54,6 @@ pub(super) async fn resume_returned(
         }),
     ))
 }
-fn direction_scope<'a>(work: &'a Work<'a>) -> crate::directions::DirectionScope<'a> {
-    crate::directions::DirectionScope {
-        project: work.project,
-        task: work.task,
-        actor: &work.actor,
-        ticket: &work.ticket,
-        settings: &work.settings,
-    }
-}
 
 pub(super) async fn review_attempt(
     db: &mut PgConnection,
@@ -75,10 +66,8 @@ pub(super) async fn review_attempt(
     attempt.manifest = Some(id(&args["target_manifest_id"])?.into());
     attempt.gate = Some(required_text(args, "gate", 100)?.into());
     review_target(db, work, attempt, "queued").await?;
-    if args.get("direction_cursor").is_some() {
-        let scope = direction_scope(work);
-        crate::directions::verify_supplied(direction_proof, db, &scope, args).await?;
-    }
+    let scope = work.direction_scope();
+    crate::directions::verify_supplied(direction_proof, db, &scope, args).await?;
     let (revision, snapshot): (Option<i64>, Option<Value>) = sqlx::query_as(
             "SELECT m.policy_revision::bigint,COALESCE(m.details->'policy_snapshot',a.details->'policy_snapshot')
              FROM checklist.manifests m LEFT JOIN checklist.attempts a ON a.project_id=m.project_id AND a.id=m.attempt_id
@@ -131,7 +120,7 @@ pub(super) async fn publish(
         && args.get("direction_cursor").is_some()
         && let Some(proof) = direction_proof
     {
-        let scope = direction_scope(work);
+        let scope = work.direction_scope();
         reply["direction_cursor"] = json!(crate::directions::mint(proof, db, &scope).await?);
     }
     Ok(reply)

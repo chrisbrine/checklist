@@ -1,6 +1,6 @@
 use super::{Result, Work, attempts, eligible, required_text, reservations, scope_input};
 use crate::WorkProofs;
-use crate::directions::{self, DirectionProof, DirectionScope};
+use crate::directions::{self, DirectionProof};
 use checklist_domain::authority::{Access, Scopes, VerifiedFiles};
 use checklist_store_projects::{Fault, ReadError, new_id};
 use serde_json::{Value, json};
@@ -92,13 +92,7 @@ async fn record_checkpoint(
     proof: Option<&DirectionProof<'_>>,
     value: &mut Value,
 ) -> Result<()> {
-    let scope = DirectionScope {
-        project: work.project,
-        task: work.task,
-        actor: &work.actor,
-        ticket: &work.ticket,
-        settings: &work.settings,
-    };
+    let scope = work.direction_scope();
     directions::validate_checkpoint(proof, db, &scope, args).await?;
     let checkpoint = new_id();
     sqlx::query(

@@ -34,6 +34,19 @@ impl DirectionScope<'_> {
     }
 }
 
+impl super::Work<'_> {
+    /// The direction snapshot scope that claim, checkpoint and cursor checks share.
+    pub(super) fn direction_scope(&self) -> DirectionScope<'_> {
+        DirectionScope {
+            project: self.project,
+            task: self.task,
+            actor: &self.actor,
+            ticket: &self.ticket,
+            settings: &self.settings,
+        }
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct Directions {
     count: i64,
