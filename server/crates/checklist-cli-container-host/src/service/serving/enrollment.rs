@@ -1,9 +1,8 @@
 //! Enroll a proved container conversation, establishing its parent first when needed.
 
-use super::{Channel, MachineStore, Sessions, Stager, Workspace, proof::register_live};
+use super::{Channel, Host, MachineStore, Sessions, Stager, Workspace, proof::register_live};
 use checklist_cli_container_relay::{
-    ActiveSession, ConversationTarget, EnrollmentFailure, ReuseTarget, SessionKey,
-    resume_or_enroll, route_conflict,
+    ActiveSession, ConversationTarget, ReuseTarget, SessionKey, resume_or_enroll, route_conflict,
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{BrokerBinding, Machine, mcp::channel::SourceCapture};
@@ -12,25 +11,13 @@ use std::{fmt, sync::Arc};
 use uuid::Uuid;
 
 type Enrolled = (ActiveSession, Vec<Value>);
-
-struct Location<'a> {
-    workspace: &'a Workspace,
-    binding: &'a BrokerBinding,
-}
+type Loc<'a> = (&'a Workspace, &'a BrokerBinding);
 
 struct EnrollError(String, bool);
 
 impl EnrollError {
-    fn other(error: impl fmt::Display) -> Self {
-        Self(error.to_string(), false)
-    }
-
-    fn from_enrollment(error: EnrollmentFailure) -> Self {
-        Self(error.to_string(), error.may_be_stale_parent())
-    }
-
-    fn may_be_stale_parent(&self) -> bool {
-        self.1
+    fn other(e: impl fmt::Display) -> Self {
+        Self(e.to_string(), false)
     }
 }
 
@@ -46,41 +33,42 @@ impl Sessions<'_> {
         machine: Machine,
         target: &ConversationTarget,
     ) -> Result<Enrolled, Box<dyn fmt::Display>> {
-        self.enroll_target_inner(machine, target)
-            .await
-            .map_err(|error| Box::new(error) as Box<dyn fmt::Display>)
+        let res = self.enroll_inner(machine, target).await;
+        res.map_err(|e| Box::new(e) as Box<dyn fmt::Display>)
     }
 
-    async fn enroll_target_inner(
+    async fn enroll_inner(
         &self,
         machine: Machine,
         target: &ConversationTarget,
     ) -> Result<Enrolled, EnrollError> {
-        let fallback = self
-            .fallback_binding(target.conversation)
-            .ok_or_else(|| EnrollError::other("workspace_binding"))?;
+        let err = || EnrollError::other("workspace_binding");
+        let fallback = self.fallback_binding(target.conversation).ok_or_else(err)?;
         let selected = self
             .resolve_folder(&machine, &fallback, target.conversation)
-            .await
-            .map_err(EnrollError::other)?;
-        let (workspace, binding) = selected
+            .await;
+        let selected = selected.map_err(EnrollError::other)?;
+        let loc = selected
             .as_ref()
-            .map_or((self.workspace, &fallback), |(workspace, binding)| {
-                (workspace, binding)
-            });
+            .map_or((self.workspace, &fallback), |(w, b)| (w, b));
         self.channel.mark_dynamic(selected.is_some());
         if let (None, Some(conflict)) = (&selected, &self.channel.conflict) {
+            let ch = self.channel;
             let ctx = (
-                self.channel.container.name.as_str(),
+                ch.container.name.as_str(),
                 self.workspace.repo_bound,
-                self.channel.issuer.as_str(),
+                ch.issuer.as_str(),
                 self.workspace.path.as_str(),
             );
             route_conflict::report_participant(&machine, &fallback, ctx, conflict).await;
         }
-        let location = Location { workspace, binding };
-        let (active, mut schemas) = self.enroll_location(machine, target, &location).await?;
+        let (active, mut schemas) = self.enroll_location(machine, target, loc).await?;
         self.add_folder_tool(&mut schemas);
+        if selected.is_some()
+            && let Ok(mut notice) = self.notice.lock()
+        {
+            notice.observe_dynamic(&schemas, self.git_capture_available());
+        }
         Ok((active, schemas))
     }
 
@@ -88,54 +76,43 @@ impl Sessions<'_> {
         &self,
         machine: Machine,
         target: &ConversationTarget,
-        location: &Location<'_>,
+        loc: Loc<'_>,
     ) -> Result<Enrolled, EnrollError> {
-        let key = self.key(location.workspace, target.clone());
+        let key = self.key(loc.0, target.clone());
         if self.channel.read_only {
-            return self.enroll_agent(machine, key, location, None).await;
+            return self.enroll_agent(machine, key, loc, None).await;
         }
         let sessions = &self.store.sessions;
         if target.subagent.is_none() {
             let _lease = sessions.acquire_parent_lease(&key).await;
-            return self.enroll_agent(machine, key, location, None).await;
+            return self.enroll_agent(machine, key, loc, None).await;
         }
-        let root_key = self.key(
-            location.workspace,
-            ConversationTarget::root(target.conversation),
-        );
-        let mut first_machine = Some(machine);
+        let root_key = self.key(loc.0, ConversationTarget::root(target.conversation));
+        let mut first = Some(machine);
+        let enroll_root = async || {
+            let m = self.store.machine().await.map_err(EnrollError::other)?;
+            drop(self.enroll_agent(m, root_key.clone(), loc, None).await?);
+            let err = || EnrollError::other("unverified parent enrollment");
+            sessions.parent_session(&root_key).ok_or_else(err)
+        };
+        let enroll_child = async |parent| {
+            let m = match first.take() {
+                Some(m) => m,
+                None => self.store.machine().await.map_err(EnrollError::other)?,
+            };
+            self.enroll_agent(m, key.clone(), loc, Some(parent)).await
+        };
         sessions
-            .enroll_child(
-                &root_key,
-                async || {
-                    let machine = self.store.machine().await.map_err(EnrollError::other)?;
-                    let (root, _) = self
-                        .enroll_agent(machine, root_key.clone(), location, None)
-                        .await?;
-                    drop(root);
-                    sessions
-                        .parent_session(&root_key)
-                        .ok_or_else(|| EnrollError::other("unverified parent enrollment"))
-                },
-                async |parent| {
-                    let machine = match first_machine.take() {
-                        Some(machine) => machine,
-                        None => self.store.machine().await.map_err(EnrollError::other)?,
-                    };
-                    self.enroll_agent(machine, key.clone(), location, Some(parent))
-                        .await
-                },
-                EnrollError::may_be_stale_parent,
-            )
+            .enroll_child(&root_key, enroll_root, enroll_child, |e: &EnrollError| e.1)
             .await
     }
 
     fn key(&self, workspace: &Workspace, target: ConversationTarget) -> SessionKey {
-        let scope = self.channel.provider.container_scope();
+        let s = self.channel.provider.container_scope();
         let scope = if self.channel.read_only {
-            format!("{scope}:ro")
+            format!("{s}:ro")
         } else {
-            scope.to_owned()
+            s.into()
         };
         (workspace.path.clone(), scope, target)
     }
@@ -144,68 +121,63 @@ impl Sessions<'_> {
         &self,
         machine: Machine,
         key: SessionKey,
-        location: &Location<'_>,
+        (ws, tmpl): Loc<'_>,
         parent: Option<Uuid>,
     ) -> Result<Enrolled, EnrollError> {
-        let conversation = key.2.conversation;
-        let mut binding = location.binding.clone();
+        let thread = key.2.conversation;
+        let mut binding = tmpl.clone();
         binding.subagent = key.2.subagent.clone();
         binding.parent_session = parent.map(|id| id.to_string());
         binding.validate().map_err(EnrollError::other)?;
-        let verify = async |reenroll| self.current(conversation, reenroll);
-        let make_source = || stager(self.channel, location.workspace, self.store, conversation);
+        let verify = async |reenroll| self.current(thread, reenroll);
+        let make_source = || stager(self.channel, ws, self.store, thread);
+        let sessions = Arc::clone(&self.store.sessions);
         let target = ReuseTarget {
-            sessions: Arc::clone(&self.store.sessions),
+            sessions,
             catalogs: &self.store.catalogs,
             key,
         };
+        let reg = |s: &_| register_live(self.channel, self.registry, s);
+        let res = resume_or_enroll(target, machine, &binding, verify, make_source, reg).await;
         let (mut active, schemas) =
-            resume_or_enroll(target, machine, &binding, verify, make_source, |session| {
-                register_live(self.channel, self.registry, session)
-            })
-            .await
-            .map_err(EnrollError::from_enrollment)?;
-        let recipient = active
+            res.map_err(|e| EnrollError(e.to_string(), e.may_be_stale_parent()))?;
+        let Some(r) = active
             .parts()
-            .and_then(|(_, _, session)| NativeRecipient::enrolled(&session.enrolled));
-        if let Some(recipient) = recipient {
-            active.record_parent(recipient.session, recipient.generation);
-        } else {
+            .and_then(|(_, _, s)| NativeRecipient::enrolled(&s.enrolled))
+        else {
             active.revoke();
             return Err(EnrollError::other("unverified enrollment identity"));
-        }
+        };
+        active.record_parent(r.session, r.generation);
         Ok((active, schemas))
     }
 }
 
 fn stager(
-    channel: &Arc<Channel>,
-    workspace: &Workspace,
+    ch: &Arc<Channel>,
+    ws: &Workspace,
     store: &Arc<MachineStore>,
     thread: Uuid,
 ) -> Option<Arc<dyn SourceCapture>> {
-    if channel.read_only {
+    if ch.read_only {
         return None;
     }
-    let root = workspace.capture_root()?;
-    let stager = Stager::new(
-        channel.proc.clone(),
-        channel.parent,
-        &channel.container.name,
+    let root = ws.capture_root()?;
+    let s = Stager::new(
+        ch.proc.clone(),
+        ch.parent,
+        &ch.container.name,
         root,
-        channel.user,
+        ch.user,
         Arc::clone(store),
     );
-    match stager {
-        Ok(stager) => Some(Arc::new(stager.with_channel(
-            channel,
-            workspace.shared.clone(),
-            thread,
-            workspace.git_capture_allowed(),
-        ))),
-        Err(error) => {
-            eprintln!("checklist-container-host: no file staging: {error}");
-            None
-        }
-    }
+    let s = s
+        .map_err(|e| eprintln!("checklist-container-host: no file staging: {e}"))
+        .ok()?;
+    Some(Arc::new(s.with_channel(
+        ch,
+        ws.shared.clone(),
+        thread,
+        ws.git_capture_allowed(),
+    )))
 }
