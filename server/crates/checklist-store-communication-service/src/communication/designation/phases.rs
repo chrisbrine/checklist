@@ -1,3 +1,4 @@
+use super::form::{GRANT, designation_grant};
 use super::*;
 
 pub(super) async fn load_answer(
@@ -49,14 +50,16 @@ pub(super) async fn load_answer(
     Ok(answer)
 }
 
-pub(super) async fn validate_answer<'a>(
+/// The fixed designation question for the requesting session, answered `Grant`
+/// (CL-532); returns the recorded answer text, the owner proof and its event.
+pub(super) async fn validate_answer(
     db: &mut PgConnection,
     project: &str,
     request: &str,
     response: &str,
-    answer: &'a Answer,
+    answer: &Answer,
     head: &Head,
-) -> Result<(&'a str, Uuid, i64), Fault> {
+) -> Result<(&'static str, Uuid, i64), Fault> {
     let latest: Option<String> = sqlx::query_scalar(
         "SELECT id::text FROM checklist.request_responses WHERE project_id=$1 AND request_id=$2
            AND payload @> '{\"complete\":true}' ORDER BY created_at DESC,id DESC LIMIT 1",
@@ -68,8 +71,10 @@ pub(super) async fn validate_answer<'a>(
     if latest.as_deref() != Some(response) {
         return Err(refusal("answer_superseded"));
     }
-    let grant =
-        answer_grant(&answer.form, &answer.payload).ok_or_else(|| refusal("no_grant_in_answer"))?;
+    // load_answer verified that the caller created this request.
+    let session = answer.requester.as_deref().unwrap_or_default();
+    designation_grant(&answer.form, &answer.payload, session)
+        .map_err(|refused| refusal(refused.reason()))?;
     let (proof, sequence) = answer
         .proof
         .zip(answer.event)
@@ -78,34 +83,7 @@ pub(super) async fn validate_answer<'a>(
         return Err(refusal("revoked_after_answer"));
     }
 
-    Ok((grant, proof, sequence))
-}
-
-pub(super) fn record_grants<'a>(values: Vec<&'a str>, grant: &mut Option<&'a str>) -> Option<()> {
-    let refuses = values.iter().any(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "no" | "not now" | "keep"
-        )
-    });
-    for value in values {
-        if grants_all_projects(value) {
-            if grant.is_some() || refuses {
-                return None;
-            }
-            *grant = Some(value);
-        } else {
-            let words = value
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .to_lowercase();
-            if words.contains("all projects") || words.contains("every project") {
-                return None;
-            }
-        }
-    }
-    Some(())
+    Ok((GRANT.1, proof, sequence))
 }
 
 pub(super) async fn owner_change(

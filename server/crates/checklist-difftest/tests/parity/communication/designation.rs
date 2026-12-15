@@ -79,9 +79,15 @@ async fn foreign_call(
 }
 
 async fn create_foreign_request(server: &Assembly, worker: &Credentials) -> (Value, Value, String) {
+    // The fixed designation question (CL-532, docs/mcp-contract.md).
+    let session = &worker.issuer_id;
+    let prompt = format!(
+        "Grant this session ({session}) access to all projects as the Checklist orchestrator?"
+    );
     let creation = json!({
         "task_id":"foreign-request-ticket","title":"Designation authorization",
-        "questions":[{"id":"access","prompt":"Grant scoped access?"}],
+        "questions":[{"id":"access","type":"choice","prompt":prompt,
+            "options":[{"id":"grant","label":"Grant"},{"id":"decline","label":"Decline"}]}],
     });
     let creation_id = server.mint(worker).await;
     let (_, requested) = json_response(
@@ -135,7 +141,7 @@ async fn answer_foreign_request(
             Some(OTHER_PROJECT),
             &json!({
                 "request_id":request["id"],"expected_revision":request["revision"],
-                "answers":[{"question_id":"access","text":"This session can use all projects"}],
+                "answers":[{"question_id":"access","option_ids":["grant"]}],
             }),
         )
         .await;

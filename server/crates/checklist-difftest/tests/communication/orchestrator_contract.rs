@@ -1,29 +1,16 @@
 use super::*;
+#[path = "designation_grants.rs"]
+mod designation_grants;
+pub(super) use designation_grants::designation_questions;
+use designation_grants::{
+    assert_designated_view, assert_designation_stays_narrow, grant_designation, orchestrator_view,
+};
 
 pub(super) async fn assert_answer_designation_and_revocation(c: &Case) {
-    let request = c
-        .new_request("Designation authorization", "What access do you grant?")
-        .await;
-    let answer = c
-        .owner(
-            Some(PROJECT),
-            "human_request_answer",
-            json!({"request_id":id(&request),
-            "expected_revision":request["revision"],"answers":[
-                {"question_id":"owner-choice","text":"This session can use all projects"},
-                {"question_id":"evidence","result":"passed"}
-            ]}),
-        )
-        .await
-        .unwrap();
-    let args = json!({"request_id":id(&request),"response_id":id(&answer["responses"][0])});
-    let applied = c
-        .worker(OTHER, "orchestrator_designation_apply_answer", args.clone())
-        .await
-        .unwrap();
-    assert_eq!(applied["status"], "designated_from_answer");
-    assert_eq!(applied["already_applied"], false);
+    let (request, answer, args) = grant_designation(c).await;
     assert_confirmation(c, &args).await;
+    assert_designated_view(c).await;
+    assert_designation_stays_narrow(c).await;
     assert_eq!(
         c.worker(OTHER, "orchestrator_designation_apply_answer", args.clone())
             .await
@@ -40,6 +27,7 @@ pub(super) async fn assert_answer_designation_and_revocation(c: &Case) {
         .unwrap()["designation"],
         Value::Null
     );
+    assert_eq!(orchestrator_view(c, OTHER).await, Value::Null, "revoked");
     assert_eq!(
         c.worker(OTHER, "orchestrator_designation_apply_answer", args)
             .await
@@ -79,10 +67,7 @@ async fn assert_confirmation(c: &Case, args: &Value) {
         designation["owner_confirmation"]["response_id"],
         args["response_id"]
     );
-    assert_eq!(
-        designation["owner_confirmation"]["answer_text"],
-        "This session can use all projects"
-    );
+    assert_eq!(designation["owner_confirmation"]["answer_text"], "Grant");
     assert_orchestrator_sample("current", &current);
 }
 

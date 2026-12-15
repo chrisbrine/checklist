@@ -1,9 +1,11 @@
 use super::*;
+mod form;
 mod phases;
-use checklist_domain::communication::grants_all_projects;
+mod view;
 use checklist_domain::identity::Audience;
 use checklist_store_routing::designation::current;
 use phases::{Home, home};
+pub use view::designation_view;
 
 pub async fn current_designation(
     db: &mut PgConnection,
@@ -146,38 +148,6 @@ pub(super) async fn apply_answer(
             "origin":"agent","answer_text":grant,"home_project_id":home.project}),
     );
     Ok(result)
-}
-
-fn answer_grant<'a>(form: &'a Value, response: &'a Value) -> Option<&'a str> {
-    let mut grant = None;
-    for a in response["answers"].as_array()? {
-        let Some(q) = form["questions"]
-            .as_array()?
-            .iter()
-            .find(|q| q["id"] == a["question_id"])
-        else {
-            continue;
-        };
-        let values: Vec<_> = a["option_ids"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|id| {
-                q["options"]
-                    .as_array()?
-                    .iter()
-                    .find(|option| option["id"] == *id)?["label"]
-                    .as_str()
-            })
-            .chain(
-                [a["custom_text"].as_str(), a["text"].as_str()]
-                    .into_iter()
-                    .flatten(),
-            )
-            .collect();
-        phases::record_grants(values, &mut grant)?;
-    }
-    grant
 }
 
 struct NewDesignation<'a> {

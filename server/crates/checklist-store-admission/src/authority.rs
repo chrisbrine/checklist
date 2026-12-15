@@ -155,10 +155,7 @@ impl<'a> CommandScope<'a> {
 }
 
 pub fn designated_request_method(method: &str) -> bool {
-    matches!(
-        method,
-        "human_request_create" | "orchestrator_designation_apply_answer" | "message_ack"
-    )
+    checklist_domain::communication::designation::DESIGNATED_METHODS.contains(&method)
 }
 
 /// Identity obtained by authenticating the request. The command store rechecks

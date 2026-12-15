@@ -16,7 +16,7 @@ use checklist_store_routing::routing;
 pub use checklist_store_communication::destination::owner_note_destination;
 pub use checklist_store_routing::designation::Designation;
 pub use checklist_store_routing::designation::request_designation;
-pub use designation::{current_designation, set_owner};
+pub use designation::{current_designation, designation_view, set_owner};
 pub use host_notices::{admit_route_conflict, service_project_reads};
 pub use messages::{NativeRefusalNotice, native_refusal_notice};
 
