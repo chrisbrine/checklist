@@ -668,6 +668,11 @@ because the tools that `tools/list` gives changed: the first enrollment on a cha
 that has not listed, a later enrollment that grows or shrinks the list, or a lost
 enrollment. An `isError` reply that still enrolled is marked too, and the shim
 strips the mark before it writes the reply (see the MCP contract's tool catalog).
+The shim drops the reply to a call that the client cancelled, so the broker marks
+the change of that call on the next reply that the client receives. When the
+cancel crosses the reply, the broker marks the next reply in any case. A broker that
+never marks, the Mac broker in Local mode, gets one reload request after the first
+successful call.
 
 The Linux container host can include its configured current shim SHA-256 after an
 `UNKNOWN_SHIM` refusal. The CLI accepts that pin from the kernel-identified root

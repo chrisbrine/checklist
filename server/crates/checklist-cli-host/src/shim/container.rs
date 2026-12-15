@@ -14,16 +14,13 @@ pub mod control;
 
 use super::{Channel, Reconnect, Request, ServeMode, serve_on};
 use checklist_client::commands::mcp::channel::{ATTACHMENT_BUDGET, attachment_byte_call};
+use checklist_client::commands::mcp::take_catalog_mark;
 use serde_json::Value;
 use std::{io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::Instant,
 };
-
-/// The reply key that the container broker in `checklist-cli-container-relay` adds
-/// after a call that changed the tools that `tools/list` gives.
-pub(super) const CATALOG_CHANGED: &str = "checklist_catalog_changed";
 
 impl Channel {
     /// A channel to the container broker over a stream that the host made itself.
@@ -34,18 +31,25 @@ impl Channel {
     ) -> Self {
         let mut channel = Self::from_verified_stream(socket, origin);
         channel.resources = false;
-        channel.catalog_marks = true;
+        channel.refresh_on_call = true;
         channel.shared_proof = shared_codex;
         channel
     }
 
-    /// A `list_changed` notice follows a catalog change or a reply that the broker
-    /// marked. The shim strips the mark, so it never reaches the client.
+    /// A `list_changed` notice follows a catalog change, a reply that the broker marked
+    /// (the shim strips the mark), or the first successful call on a broker that never
+    /// marks (the Mac broker in Local mode).
     pub(super) fn notice_due(&mut self, reply: Option<&mut Value>) -> bool {
-        let marked = reply
-            .and_then(Value::as_object_mut)
-            .is_some_and(|reply| reply.remove(CATALOG_CHANGED).is_some());
-        std::mem::take(&mut self.refresh_catalog) || marked
+        let Some(reply) = reply else {
+            return std::mem::take(&mut self.refresh_catalog);
+        };
+        // Of the replies, only a `tools/call` result has `content`.
+        let successful_call =
+            reply["result"]["content"].is_array() && reply["result"]["isError"] != true;
+        let marked = take_catalog_mark(reply);
+        // A broker that marks decides every notice, so its first mark ends the fallback.
+        let first = (successful_call || marked) && std::mem::take(&mut self.refresh_on_call);
+        std::mem::take(&mut self.refresh_catalog) || marked || first
     }
 }
 

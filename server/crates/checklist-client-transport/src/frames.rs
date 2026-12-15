@@ -220,6 +220,18 @@ pub fn cancel_request(id: &Value) -> Value {
     json!({"cancel_request_id":id})
 }
 
+/// The member that the container broker adds to a reply after which `tools/list`
+/// gives other tools. The shim removes it before the client sees the reply and
+/// sends one `notifications/tools/list_changed`.
+pub const CATALOG_CHANGED: &str = "checklist_catalog_changed";
+
+/// Remove the broker's catalog change mark from `reply` and report whether it was there.
+pub fn take_catalog_mark(reply: &mut Value) -> bool {
+    reply
+        .as_object_mut()
+        .is_some_and(|reply| reply.remove(CATALOG_CHANGED).is_some())
+}
+
 pub async fn while_shim_idle<T>(
     reader: &mut (impl AsyncBufRead + Unpin),
     effect: impl Future<Output = T>,

@@ -1,21 +1,24 @@
 //! Tool discovery, list change marks and read-only filtering for a broker channel.
 
-use super::{ConversationTarget, Enrolled, Host, Tools};
+use super::{ConversationTarget, Enrolled, Host, REQUEST_CANCELLED, Tools};
+use checklist_client::commands::mcp::CATALOG_CHANGED;
 use checklist_client::commands::mcp::channel::{BrokerReply, CONVERSATION_PROOF_TOOL};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The reply key that marks a call after which `tools/list` gives other tool names.
-/// The container shim in `checklist-cli-host` uses the same key: it strips the mark
-/// and sends one `notifications/tools/list_changed`, so the client never sees it.
-pub(super) const CATALOG_CHANGED: &str = "checklist_catalog_changed";
-
 type Enrollments<S> = BTreeMap<ConversationTarget, Enrolled<S>>;
 
-/// The tool names that a channel last listed or announced. `None` before either,
-/// because the client may keep a list from an earlier channel of the same shim.
+/// What a channel's client knows of its tools.
 #[derive(Default)]
-pub(super) struct Announced(Option<Vec<String>>);
+pub(super) struct Announced {
+    /// The tool names that the channel last listed or announced. `None` before
+    /// either, because the client may keep a list from an earlier channel of the
+    /// same shim.
+    names: Option<Vec<String>>,
+    /// A change waits for a reply that the client receives: the shim drops the
+    /// reply of a call that the client cancelled.
+    pending: bool,
+}
 
 impl Announced {
     /// The enrolled conversations' tools, or the host's stored catalog before the
@@ -28,7 +31,8 @@ impl Announced {
     ) -> Value {
         let stored = stored(host, enrolled);
         let tools = listed(host, enrolled, &stored);
-        self.0 = Some(names(&tools));
+        self.names = Some(names(&tools));
+        self.pending = false;
         let mut list = vec![json!({
             "name":"service_info",
             "description":"Read Checklist status for this container conversation.",
@@ -39,9 +43,17 @@ impl Announced {
         json!({"jsonrpc":"2.0","id":id,"result":{"tools":list}})
     }
 
+    /// The shim dropped the last reply, a list or a marked call among them, so the
+    /// client may lack the tools that it gave: mark the next reply that it receives.
+    pub(super) fn reply_dropped(&mut self) {
+        self.names = None;
+        self.pending = true;
+    }
+
     /// Mark the reply of a call that `changed` the enrollments when `tools/list`
     /// would now give other names than the channel last listed or announced, by
-    /// growth or by shrink, so that the shim sends one notice for each change.
+    /// growth or by shrink, so that the shim sends one notice for each change. The
+    /// change of a cancelled call marks the next reply that the client receives.
     pub(super) fn mark_change<H: Host>(
         &mut self,
         host: &H,
@@ -49,14 +61,21 @@ impl Announced {
         mut reply: Option<BrokerReply>,
         changed: bool,
     ) -> Option<BrokerReply> {
+        let changed = changed || self.pending;
         let Some((Value::Object(fields), _)) = reply.as_mut().filter(|_| changed) else {
             return reply;
         };
+        self.pending = fields
+            .get("error")
+            .is_some_and(|error| error["code"] == REQUEST_CANCELLED);
+        if self.pending {
+            return reply;
+        }
         let stored = stored(host, enrolled);
         let current = names(&listed(host, enrolled, &stored));
-        if self.0.as_ref() != Some(&current) {
+        if self.names.as_ref() != Some(&current) {
             fields.insert(CATALOG_CHANGED.to_owned(), Value::Bool(true));
-            self.0 = Some(current);
+            self.names = Some(current);
         }
         reply
     }

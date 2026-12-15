@@ -47,7 +47,7 @@ pub struct Channel {
     shared_proof: bool,
     resources: bool,
     refresh_catalog: bool,
-    catalog_marks: bool,
+    refresh_on_call: bool,
 }
 
 impl Channel {
@@ -91,7 +91,7 @@ impl Channel {
             shared_proof: false,
             resources: true,
             refresh_catalog: false,
-            catalog_marks: false,
+            refresh_on_call: false,
         }
     }
 
@@ -424,7 +424,7 @@ fn initialize(
     };
     // A shim that may connect later tells the client to list its tools again then.
     let tools = if channel.map_or(reconnects, |channel| {
-        channel.pending_proof || channel.shared_proof || channel.catalog_marks
+        channel.pending_proof || channel.shared_proof || channel.refresh_on_call
     }) {
         json!({"listChanged":true})
     } else {

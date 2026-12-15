@@ -1,15 +1,20 @@
 use super::{
     Channel,
-    container::{CATALOG_CHANGED, run_diagnostics_on, run_on},
+    container::{run_diagnostics_on, run_on},
 };
-use checklist_client::commands::mcp::channel::{read_value, write_frame};
+use checklist_client::commands::mcp::{
+    CATALOG_CHANGED,
+    channel::{read_value, write_frame},
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+use tokio::time::{Duration, timeout};
 
 const ORIGIN: &str = "https://checklist.example.test";
+const LINE_WAIT: Duration = Duration::from_secs(10);
 
-/// A broker that answers each request with `isError` and, when marked, the mark of a
-/// changed tool list.
+/// A broker that answers `tools/list` with a list and each call with `isError`, and,
+/// when marked, adds the mark of a changed tool list.
 async fn fake_broker(socket: tokio::net::UnixStream, replies: &[(bool, bool)]) {
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
@@ -22,9 +27,12 @@ async fn fake_broker(socket: tokio::net::UnixStream, replies: &[(bool, bool)]) {
         .unwrap();
     for (error, marked) in replies {
         let request = read_value(&mut reader).await.unwrap();
-        let mut reply = json!({
-            "jsonrpc":"2.0","id":request["id"],"result":{"content":[],"isError":error}
-        });
+        let result = if request["method"] == "tools/list" {
+            json!({"tools":[]})
+        } else {
+            json!({"content":[],"isError":error})
+        };
+        let mut reply = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
         if *marked {
             reply[CATALOG_CHANGED] = json!(true);
         }
@@ -56,7 +64,12 @@ async fn provider(
     let mut lines_in = BufReader::new(output).lines();
     let mut seen = Vec::new();
     while seen.len() < lines {
-        let text = lines_in.next_line().await.unwrap().unwrap();
+        // A missing line fails the test instead of holding it open.
+        let next = timeout(LINE_WAIT, lines_in.next_line()).await;
+        let text = next
+            .unwrap_or_else(|_| panic!("line {} did not arrive: {seen:?}", seen.len()))
+            .unwrap()
+            .unwrap();
         seen.push(serde_json::from_str::<Value>(&text).unwrap());
     }
     drop(input);
@@ -102,6 +115,30 @@ async fn container_channel_sends_one_notice_for_each_marked_reply_and_strips_the
     assert_eq!(seen[3]["id"], 3);
     assert_eq!(seen[4]["method"], "notifications/tools/list_changed");
     assert!(seen.iter().all(|line| line.get(CATALOG_CHANGED).is_none()));
+}
+
+/// The Mac broker in Local mode never marks its replies. Its channel still asks for
+/// the tool list once, after the first successful call, and not after a list.
+#[tokio::test]
+async fn unmarked_channel_asks_for_the_tool_list_after_the_first_successful_call() {
+    let requests = [
+        (1, "tools/list"),
+        (2, "tools/call"),
+        (3, "tools/call"),
+        (4, "tools/call"),
+    ];
+    let replies = [
+        (false, false),
+        (true, false),
+        (false, false),
+        (false, false),
+    ];
+    let seen = serve(&requests, 5, &replies).await;
+    assert_eq!(seen[0]["id"], 1);
+    assert_eq!(seen[1]["result"]["isError"], true);
+    assert_eq!(seen[2]["id"], 3);
+    assert_eq!(seen[3]["method"], "notifications/tools/list_changed");
+    assert_eq!(seen[4]["id"], 4);
 }
 
 /// A shim that reconnects after a host restart brings a client that finished

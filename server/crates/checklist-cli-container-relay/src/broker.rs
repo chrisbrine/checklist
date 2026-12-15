@@ -35,6 +35,10 @@ use uuid::Uuid;
 /// The most conversation enrollments one channel holds at once.
 const CONVERSATION_LIMIT: usize = 64;
 
+/// The JSON-RPC code of the reply to a call that the shim cancelled. The shim drops
+/// that reply, as `checklist-client` does for its own broker channel.
+const REQUEST_CANCELLED: i64 = -32800;
+
 pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), Box<dyn std::fmt::Display>>>;
 
 /// The host side of one admitted channel. The service uses a current-thread runtime.
@@ -111,6 +115,8 @@ pub async fn serve<H: Host>(
     let mut announced = Announced::default();
     while let Some(request) = io.next_request().await? {
         if request == cancel_request(&request["cancel_request_id"]) {
+            // A cancel that comes after the reply means that the shim dropped it.
+            announced.reply_dropped();
             continue;
         }
         let channel = (&mut enrolled, &mut announced);
@@ -256,7 +262,11 @@ fn retain_enrollment<S>(
         }
         BeforeDispatch::Finished(Err(reason)) => enrollment_refusal(id.clone(), reason),
         BeforeDispatch::Closed => return ControlFlow::Break(None),
-        BeforeDispatch::Cancelled => rpc_error(id.clone(), -32800, "Checklist request cancelled."),
+        BeforeDispatch::Cancelled => rpc_error(
+            id.clone(),
+            REQUEST_CANCELLED,
+            "Checklist request cancelled.",
+        ),
         BeforeDispatch::Expired => deadline_expired(id.clone()),
     };
     ControlFlow::Break(Some((reply, Disposition::Continue)))

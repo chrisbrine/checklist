@@ -15,7 +15,13 @@ struct Fake {
     hide_catalog: bool,
     cancel_enroll: bool,
     fail_enroll: bool,
+    /// Each enrollment after this many fails, as `fail_enroll` makes every one fail.
+    fail_after: Option<usize>,
     revoke_exchange: bool,
+    /// Only the exchange with this number (from 1) is revoked.
+    revoke_at: Option<usize>,
+    /// The client cancels the exchange with this number (from 1).
+    cancel_at: Option<usize>,
     git: bool,
     ro: bool,
     stored: Vec<Value>,
@@ -95,7 +101,11 @@ impl Host for Fake {
             return Ok(BeforeDispatch::Cancelled);
         }
         self.enrolls.push(conversation.clone());
-        if self.fail_enroll {
+        if self.fail_enroll
+            || self
+                .fail_after
+                .is_some_and(|after| self.enrolls.len() > after)
+        {
             return Ok(BeforeDispatch::Finished(Err(Box::new("test_enrollment"))));
         }
         let mut tools = self.discovered.clone().unwrap_or_else(|| {
@@ -128,8 +138,12 @@ impl Host for Fake {
         _deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         self.exchanges += 1;
+        if self.cancel_at == Some(self.exchanges) {
+            let cancelled = rpc_error(request["id"].clone(), REQUEST_CANCELLED, "cancelled");
+            return Ok(Some((cancelled, Disposition::Continue)));
+        }
         let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session.conversation,"subagent":session.subagent}});
-        let disposition = if self.revoke_exchange {
+        let disposition = if self.revoke_exchange || self.revoke_at == Some(self.exchanges) {
             Disposition::Revoked
         } else {
             Disposition::Continue
@@ -200,6 +214,10 @@ async fn front_end(front: DuplexStream, requests: Vec<Value>) -> Vec<Value> {
         // A closed broker refuses the write or the read.
         if write_frame(&mut front_writer, &request).await.is_err() {
             break;
+        }
+        if request.get("cancel_request_id").is_some() {
+            // A cancel gets no reply of its own.
+            continue;
         }
         let Ok(reply) = read_value(&mut front_reader).await else {
             break;
