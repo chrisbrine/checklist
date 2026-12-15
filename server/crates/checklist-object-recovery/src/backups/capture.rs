@@ -1,22 +1,15 @@
 use super::{Error, ExactStorage, FileProof, StoredObject};
-use crate::{
-    backend::Locator,
-    cleanup::{exclusive_effect, lock, primary},
-};
-use sqlx::{
-    Connection, PgConnection, PgPool, Postgres, pool::PoolConnection,
-    postgres::PgAdvisoryLockGuard, types::Json,
-};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    sync::{Mutex, OwnedMutexGuard},
-    time::{Instant, timeout_at},
-};
+use crate::backend::Locator;
+use crate::cleanup::{exclusive_effect, lock, primary};
+use checklist_object_operations::backups::evict_page_cache;
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::PgAdvisoryLockGuard;
+use sqlx::{Connection, PgConnection, PgPool, Postgres, types::Json};
+use std::path::{Path, PathBuf};
+use std::{sync::Arc, time::Duration};
+use tokio::io::BufReader;
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 mod managed;
@@ -27,29 +20,33 @@ mod snapshot;
 mod spool;
 mod staging;
 
+use manifest::{ManifestHeader, ManifestWriter, verify_manifest_file};
+use publication::{RecoveryFile, reserve_manifest};
 pub use retirement::VerifiedRetirement;
+use snapshot::CaptureMetadata;
 pub use snapshot::{PgDump, SnapshotWriter};
 pub(super) use spool::create_private;
+use spool::{attempt_path, complete_file, open_private, path_exists, retire_spool};
 pub use staging::StagedRecovery;
 
-use manifest::{ManifestHeader, verify_manifest_file, write_line};
-use publication::{RecoveryFile, reserve_manifest};
-use snapshot::CaptureMetadata;
-use spool::{attempt_path, complete_file, open_private, path_exists, retire_spool};
-
-const PAGE: i64 = 128;
+const PAGE: i64 = 256;
+pub(super) const MANIFEST_BUFFER_BYTES: usize = 64 * 1024;
 const MAX_CAPTURE_OBJECTS: i64 = 500_000;
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(1800);
 // The copy and verification pass does per-body work on the recovery store.
 const CAPTURE_PER_BODY: Duration = Duration::from_millis(100);
+type Res<T> = Result<T, Error>;
+fn unproved<E>(_: E) -> Error {
+    Error::Unproved
+}
 struct CaptureLease {
     db: Mutex<PgAdvisoryLockGuard<PoolConnection<Postgres>>>,
     _local: OwnedMutexGuard<()>,
 }
 type CaptureEffect = Arc<CaptureLease>;
 
-fn materialization_timeout(objects: i64) -> Result<Duration, Error> {
-    let count = u32::try_from(objects).map_err(|_| Error::Unproved)?;
+fn materialization_timeout(objects: i64) -> Res<Duration> {
+    let count = u32::try_from(objects).map_err(unproved)?;
     if objects > MAX_CAPTURE_OBJECTS {
         return Err(Error::CaptureObjectCapacity);
     }
@@ -113,11 +110,10 @@ impl Captures {
 
     /// Commit the coarse fence first. Previously admitted effects stay
     /// eligible for exact reconciliation. They must drain before snapshot.
-    pub async fn begin(&self, operation: Uuid) -> Result<(), Error> {
-        let mut tx = self.primary.begin().await?;
+    pub async fn begin(&self, operation: Uuid) -> Res<()> {
+        let (id, mut tx) = (operation.to_string(), self.primary.begin().await?);
         primary(&mut tx, self.incarnation).await?;
         lock(&mut tx).await?;
-        let id = operation.to_string();
         let running: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM checklist.operations WHERE id=$1 AND incarnation=$2
                            AND method='backup_create' AND state='running')",
@@ -139,20 +135,14 @@ impl Captures {
         if other {
             return Err(Error::Busy);
         }
-        sqlx::query(
+        for sql in [
             "INSERT INTO checklist.backup_generations(id,revision,state,created_at)
              VALUES($1,1,'capturing',clock_timestamp()) ON CONFLICT(id) DO NOTHING",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
             "INSERT INTO checklist.backup_capture_barriers(backup_id,state) VALUES($1,'draining')
              ON CONFLICT(backup_id) DO NOTHING",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+        ] {
+            sqlx::query(sql).bind(&id).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -164,14 +154,12 @@ impl Captures {
         operation: Uuid,
         files: CaptureFiles<'_>,
         writer: &impl SnapshotWriter,
-    ) -> Result<VerifiedCapture, Error> {
+    ) -> Res<VerifiedCapture> {
         let started = Instant::now();
         let (effect, metadata) = timeout_at(started + CAPTURE_TIMEOUT, async {
             let local = self.materializing.clone().lock_owned().await;
-            let effect = Arc::new(CaptureLease {
-                db: Mutex::new(exclusive_effect(&self.primary, operation).await?),
-                _local: local,
-            });
+            let db = Mutex::new(exclusive_effect(&self.primary, operation).await?);
+            let effect = Arc::new(CaptureLease { db, _local: local });
             let metadata = {
                 let mut db = effect.db.lock().await;
                 self.capture_database(&mut db, operation, files.database, writer)
@@ -181,66 +169,53 @@ impl Captures {
         })
         .await
         .map_err(|_| Error::CaptureDeadline)??;
-
-        timeout_at(
-            started + materialization_timeout(metadata.objects)?,
+        let deadline = started + materialization_timeout(metadata.objects)?;
+        let result = timeout_at(
+            deadline,
             self.publish_capture(&effect, operation, files.manifest, metadata),
         )
         .await
-        .map_err(|_| Error::CaptureDeadline)?
+        .map_err(|_| Error::CaptureDeadline);
+        if let Ok(lease) = Arc::try_unwrap(effect) {
+            let _ = lease.db.into_inner().release_now().await;
+        }
+        result?
     }
-
     async fn publish_capture(
         &self,
         effect: &CaptureEffect,
         operation: Uuid,
         manifest: &Path,
         metadata: CaptureMetadata,
-    ) -> Result<VerifiedCapture, Error> {
-        let mut db = effect.db.lock().await;
-        let id = operation.to_string();
-        let (staged, manifest_proof) = self
+    ) -> Res<VerifiedCapture> {
+        let (mut db, id) = (effect.db.lock().await, operation.to_string());
+        let (staged, proof) = self
             .write_manifest(&mut db, operation, manifest, &metadata, effect)
             .await?;
-        let manifest_object = reserve_manifest(
-            &mut db,
-            self.incarnation,
-            &self.recovery,
-            operation,
-            manifest_proof,
-        )
-        .await?;
+        let obj =
+            reserve_manifest(&mut db, self.incarnation, &self.recovery, operation, proof).await?;
         complete_file(&staged, manifest).await?;
-        let manifest_locator = self.recovery.locator(&format!(
-            "system/backups/{operation}/manifest/{manifest_object}"
-        ))?;
-        self.publish_file(
-            &mut db,
-            &id,
-            RecoveryFile::Manifest(manifest_object),
-            manifest,
-            &StoredObject {
-                locator: manifest_locator,
-                proof: manifest_proof,
-            },
-        )
-        .await?;
+        let locator = self
+            .recovery
+            .locator(&format!("system/backups/{operation}/manifest/{obj}"))?;
+        let file = StoredObject { locator, proof };
+        self.publish_file(&mut db, &id, RecoveryFile::Manifest(obj), manifest, &file)
+            .await?;
         Ok(VerifiedCapture {
-            manifest_object,
-            manifest_sha256: manifest_proof.sha256,
+            manifest_object: obj,
+            manifest_sha256: proof.sha256,
             object_count: metadata.objects,
             logical_bytes: metadata.logical_bytes,
             captured_project_ids: metadata.projects,
         })
     }
-
     async fn capture_database(
         &self,
         db: &mut PgConnection,
         operation: Uuid,
         path: &Path,
         writer: &impl SnapshotWriter,
-    ) -> Result<CaptureMetadata, Error> {
+    ) -> Res<CaptureMetadata> {
         let id = operation.to_string();
         let state: String = sqlx::query_scalar(
             "SELECT state FROM checklist.backup_capture_barriers WHERE backup_id=$1",
@@ -254,7 +229,6 @@ impl Captures {
         } else if state != "capturing" {
             return Err(Error::Changed);
         }
-
         let (database_id, Json(metadata)): (Uuid, Json<CaptureMetadata>) = sqlx::query_as(
             "SELECT database_part,capture_metadata FROM checklist.backup_capture_barriers
              WHERE backup_id=$1 AND state='capturing'",
@@ -300,30 +274,23 @@ impl Captures {
         retire_spool(path).await?;
         let staged = attempt_path(path, operation)?;
         let mut encrypted = create_private(&staged).await?;
-        let mut manifest = self.recovery.spool_writer(&mut encrypted).await?;
-        write_line(&mut manifest, &header).await?;
+        let mut manifest = ManifestWriter::new(self.recovery.spool_writer(&mut encrypted).await?);
+        manifest.write_line(&header).await?;
         self.copy_managed_objects(db, operation, metadata.objects, &mut manifest, effect)
             .await?;
-        manifest.shutdown().await.map_err(|_| Error::Unproved)?;
-        drop(manifest);
-        encrypted.sync_all().await.map_err(|_| Error::Unproved)?;
+        manifest.shutdown().await?;
+        encrypted.sync_all().await.map_err(unproved)?;
+        evict_page_cache(&encrypted);
         drop(encrypted);
-        let manifest_proof =
-            verify_manifest_file(db, BufReader::new(self.open_spool(&staged).await?), &header)
-                .await?;
-        Ok((staged, manifest_proof))
+        let r = BufReader::with_capacity(MANIFEST_BUFFER_BYTES, self.open_spool(&staged).await?);
+        Ok((staged, verify_manifest_file(db, r, &header).await?))
     }
-
-    async fn open_spool(
-        &self,
-        path: &Path,
-    ) -> Result<impl tokio::io::AsyncRead + Unpin + use<>, Error> {
+    async fn open_spool(&self, path: &Path) -> Res<impl tokio::io::AsyncRead + Unpin + use<>> {
         self.recovery.spool_reader(open_private(path).await?).await
     }
-
     /// An explicit service abort after the original I/O has stopped. Aborted
     /// private parts stay quarantined for exact-locator retirement.
-    pub async fn abort(&self, operation: Uuid) -> Result<(), Error> {
+    pub async fn abort(&self, operation: Uuid) -> Res<()> {
         let _local = self.materializing.lock().await;
         let mut db = exclusive_effect(&self.primary, operation).await?;
         let mut tx = db.begin().await?;
@@ -341,20 +308,14 @@ impl Captures {
         if changed != 1 {
             return Err(Error::Changed);
         }
-        sqlx::query(
+        for sql in [
             "UPDATE checklist.backup_capture_locators SET released_at=clock_timestamp()
-                     WHERE backup_id=$1 AND released_at IS NULL",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
+             WHERE backup_id=$1 AND released_at IS NULL",
             "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1
-                     WHERE id=$1 AND state='capturing'",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+             WHERE id=$1 AND state='capturing'",
+        ] {
+            sqlx::query(sql).bind(&id).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(())
     }

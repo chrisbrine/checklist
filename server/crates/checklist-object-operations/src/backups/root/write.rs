@@ -1,176 +1,184 @@
-use super::{
-    BackupKey, BackupRoot, Error, File, FileProof, StdFile, StoredObject, copy_verified,
-    disk::{disk, file_at, last_parent, new_file_at, remove_file, rename_file, sync, sync_parents},
-    encrypt,
-};
-use crate::{backend::Locator, backups::ExactStorage};
-use futures_util::future::join_all;
-use std::{ffi::CStr, sync::Arc};
-use tokio::{io::AsyncRead, runtime::Handle};
+use super::crypto::{IO_BUFFER_BYTES, encrypt_bytes, encrypt_stream, verify_age_file};
+use super::{BackupKey, BackupRoot, Error, FileProof, Res, StdFile, disk::*, unproved};
+use crate::backend::Locator;
+use std::{ffi::CStr, io::BufReader, path::Path, sync::Arc};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::{runtime::Handle, sync::mpsc};
 
+pub(super) const INLINE_OBJECT_LIMIT: u64 = 256 * 1024;
+pub(super) type StageSpec = (Arc<Vec<StdFile>>, BackupKey, FileProof, Option<Publication>);
 #[derive(Clone)]
-struct Publication {
-    // The caller's fence outlives cancellation while blocking jobs mutate the directory.
-    _effect: Arc<dyn Send + Sync>,
-    runtime: Handle,
+pub(super) struct Publication {
+    pub(super) _effect: Arc<dyn Send + Sync>,
+    pub(super) runtime: Handle,
 }
-
 impl BackupRoot {
     pub(in crate::backups) async fn write(
         &self,
-        locator: &Locator,
-        reader: impl AsyncRead + Unpin,
-        expected: FileProof,
-    ) -> Result<(), Error> {
-        let mut pending = self
-            .prepare(BackupKey::new(locator)?, reader, expected, None)
-            .await?;
-        let root = self.directory.clone();
-        disk(move || {
-            pending.publish()?;
-            sync_parents(&root, &pending.parents)
-        })
-        .await
-    }
-
-    pub(in crate::backups) async fn write_managed(
-        &self,
-        garage: &ExactStorage,
-        copies: &[(StoredObject, StoredObject)],
-        effect: Arc<dyn Send + Sync>,
-    ) -> Result<(), Error> {
-        let directory = managed_directory(copies)?;
-        let publication = Publication {
-            _effect: effect,
-            runtime: Handle::current(),
-        };
-        let results = join_all(
-            copies
-                .iter()
-                .map(|(source, target)| self.stage_managed(garage, source, target, &publication)),
-        )
-        .await;
-        let staged: Vec<_> = results.into_iter().collect::<Result<_, _>>()?;
-        let root = self.clone();
-        disk(move || {
-            let _publication = publication;
-            let parents = root.parents(&directory, false)?.ok_or(Error::Unproved)?;
-            staged
-                .into_iter()
-                .flatten()
-                .try_for_each(|mut pending| pending.publish())?;
-            sync_parents(&root.directory, &parents)
-        })
-        .await
-    }
-
-    async fn stage_managed(
-        &self,
-        garage: &ExactStorage,
-        source: &StoredObject,
-        target: &StoredObject,
-        publication: &Publication,
-    ) -> Result<Option<PendingFile>, Error> {
-        if !self.absent(&target.locator).await? {
-            let stream = self.read(&target.locator).await?;
-            copy_verified(stream, tokio::io::sink(), target.proof).await?;
-            return Ok(None);
-        }
-        let key = BackupKey::new(&target.locator)?;
-        let (body, _) = garage.open(source).await.map_err(|error| match error {
-            Error::Storage(crate::backend::Error::Missing) => {
-                uuid::Uuid::try_parse_ascii(key.name.as_bytes())
-                    .map_or(Error::Unproved, Error::CaptureSourceMissing)
-            }
-            other => other,
-        })?;
-        self.prepare(
-            key,
-            body.into_async_read(),
-            target.proof,
-            Some(publication.clone()),
-        )
-        .await
-        .map(Some)
-    }
-
-    async fn prepare(
-        &self,
-        key: BackupKey,
-        reader: impl AsyncRead + Unpin,
-        expected: FileProof,
-        publication: Option<Publication>,
-    ) -> Result<PendingFile, Error> {
-        let root = self.clone();
-        let (pending, file) = disk(move || PendingFile::create(&root, key, publication)).await?;
-        let mut file = File::from_std(file);
-        encrypt(&self.identity, reader, &mut file, expected).await?;
-        file.sync_all().await.map_err(|_| Error::Unproved)?;
-        let (pending, staged) = disk(move || {
-            let staged = file_at(last_parent(&pending.parents), &pending.key.pending)?
-                .ok_or(Error::Unproved)?;
-            Ok((pending, staged))
+        l: &Locator,
+        r: impl AsyncRead + Unpin,
+        e: FileProof,
+    ) -> Res<()> {
+        let (key, root) = (BackupKey::new(l)?, self.clone());
+        let (parents, key) = disk(move || {
+            Ok((
+                Arc::new(root.parents(&key, true)?.ok_or(Error::Unproved)?),
+                key,
+            ))
         })
         .await?;
-        copy_verified(self.decrypt(staged).await?, tokio::io::sink(), expected).await?;
-        Ok(pending)
+        let pending = self
+            .stage_reader((parents.clone(), key, e, None), r)
+            .await?;
+        let root = self.directory.clone();
+        disk(move || publish_single(&root, &parents, pending)).await
     }
-}
-
-fn managed_directory(copies: &[(StoredObject, StoredObject)]) -> Result<BackupKey, Error> {
-    let (_, first) = copies.first().ok_or(Error::Forbidden)?;
-    let directory = BackupKey::new(&first.locator)?;
-    if copies.len() > ExactStorage::MANAGED_COPY_BATCH
-        || directory.parents[3].as_c_str() != c"managed"
-        || !copies
-            .windows(2)
-            .all(|pair| pair[0].1.locator.key() < pair[1].1.locator.key())
-    {
-        return Err(Error::Forbidden);
+    pub(in crate::backups) async fn publish_spool(
+        &self,
+        l: &Locator,
+        s: &Path,
+        e: FileProof,
+    ) -> Res<()> {
+        let (key, spool, root) = (BackupKey::new(l)?, s.to_path_buf(), self.clone());
+        disk(move || publish_spool_sync(&root, key, &spool, e)).await
     }
-    for (source, target) in copies {
-        if source.proof != target.proof
-            || BackupKey::new(&target.locator)?.parents != directory.parents
-        {
-            return Err(Error::Forbidden);
+    pub(super) async fn stage_reader(
+        &self,
+        s: StageSpec,
+        r: impl AsyncRead + Unpin,
+    ) -> Res<PendingFile> {
+        if s.2.bytes <= INLINE_OBJECT_LIMIT {
+            stage_inline(self.clone(), s, r).await
+        } else {
+            stage_stream(self.clone(), s, r).await
         }
     }
-    Ok(directory)
 }
-
-struct PendingFile {
+fn publish_spool_sync(root: &BackupRoot, key: BackupKey, spool: &Path, exp: FileProof) -> Res<()> {
+    let parents = Arc::new(root.parents(&key, true)?.ok_or(Error::Unproved)?);
+    let pending = write_pending(root, (parents.clone(), key, exp, None), |d| {
+        copy_spool(spool, d)
+    })?;
+    publish_single(&root.directory, &parents, pending)
+}
+fn copy_spool(spool: &Path, mut dest: StdFile) -> Res<()> {
+    let src = open_read(spool)?;
+    if !src.metadata().map_err(unproved)?.is_file() {
+        return Err(Error::Unproved);
+    }
+    let mut r = BufReader::with_capacity(IO_BUFFER_BYTES, &src);
+    std::io::copy(&mut r, &mut dest).map_err(unproved)?;
+    evict_page_cache(&src);
+    Ok(())
+}
+async fn stage_inline(
+    root: BackupRoot,
+    spec: StageSpec,
+    r: impl AsyncRead + Unpin,
+) -> Res<PendingFile> {
+    let exp = spec.2;
+    let mut data = Vec::with_capacity(exp.bytes as usize);
+    r.take(exp.bytes + 1)
+        .read_to_end(&mut data)
+        .await
+        .map_err(unproved)?;
+    if data.len() as u64 != exp.bytes || FileProof::of(&data) != exp {
+        return Err(Error::Unproved);
+    }
+    disk(move || {
+        write_pending(&root, spec, |f| {
+            encrypt_bytes(root.recipient.as_ref(), &f, &data)
+        })
+    })
+    .await
+}
+async fn stage_stream(
+    root: BackupRoot,
+    spec: StageSpec,
+    r: impl AsyncRead + Unpin,
+) -> Res<PendingFile> {
+    let (bytes, (tx, rx)) = (spec.2.bytes, mpsc::channel::<Vec<u8>>(2));
+    let w = tokio::task::spawn_blocking(move || {
+        write_pending(&root, spec, |f| {
+            encrypt_stream(root.recipient.as_ref(), &f, rx, bytes)
+        })
+    });
+    let pump = pump_reader(r, tx, bytes).await;
+    let pending = w.await.map_err(unproved)??;
+    pump?;
+    Ok(pending)
+}
+fn publish_single(root: &StdFile, parents: &[StdFile], mut pending: PendingFile) -> Res<()> {
+    let staged = pending.staged.take().ok_or(Error::Unproved)?;
+    sync(&staged)?;
+    evict_page_cache(&staged);
+    drop(staged);
+    pending.publish()?;
+    sync_parents(root, parents)
+}
+fn write_pending(
+    root: &BackupRoot,
+    (p, key, exp, ctx): StageSpec,
+    wr: impl FnOnce(StdFile) -> Res<()>,
+) -> Res<PendingFile> {
+    let (mut pending, file) = PendingFile::create(p.clone(), key, ctx)?;
+    wr(file)?;
+    let staged = file_at(last_parent(&p), &pending.key.pending)?.ok_or(Error::Unproved)?;
+    verify_age_file(&root.identity, &staged, exp)?;
+    pending.staged = Some(staged);
+    Ok(pending)
+}
+async fn pump_reader(
+    mut r: impl AsyncRead + Unpin,
+    tx: mpsc::Sender<Vec<u8>>,
+    mut rem: u64,
+) -> Res<()> {
+    while rem > 0 {
+        let mut chunk = vec![0u8; rem.min(IO_BUFFER_BYTES as u64) as usize];
+        let count = r.read(&mut chunk).await.map_err(unproved)?;
+        if count == 0 {
+            return Err(Error::Unproved);
+        }
+        chunk.truncate(count);
+        rem -= count as u64;
+        tx.send(chunk).await.map_err(unproved)?;
+    }
+    if r.read(&mut [0]).await.map_err(unproved)? != 0 {
+        return Err(Error::Unproved);
+    }
+    tx.send(Vec::new()).await.map_err(unproved)
+}
+pub(super) struct PendingFile {
     key: BackupKey,
-    parents: Vec<StdFile>,
+    parents: Arc<Vec<StdFile>>,
+    pub(super) staged: Option<StdFile>,
     armed: bool,
-    // Blocking file jobs retain the permit even if the capture future times out.
-    publication: Option<Publication>,
+    pub_ctx: Option<Publication>,
 }
-
 impl PendingFile {
     fn create(
-        root: &BackupRoot,
+        parents: Arc<Vec<StdFile>>,
         key: BackupKey,
-        publication: Option<Publication>,
-    ) -> Result<(Self, StdFile), Error> {
-        let parents = root.parents(&key, true)?.ok_or(Error::Unproved)?;
-        let parent = last_parent(&parents);
-        if file_at(parent, &key.name)?.is_some() {
+        pub_ctx: Option<Publication>,
+    ) -> Res<(Self, StdFile)> {
+        let p = last_parent(&parents);
+        if file_at(p, &key.name)?.is_some() {
             return Err(Error::Changed);
         }
-        remove_file(parent, &key.pending)?;
-        let file = new_file_at(parent, &key.pending)?;
+        remove_file(p, &key.pending)?;
+        let file = new_file_at(p, &key.pending)?;
         Ok((
             Self {
                 key,
                 parents,
+                staged: None,
                 armed: true,
-                publication,
+                pub_ctx,
             },
             file,
         ))
     }
-
-    fn publish(&mut self) -> Result<(), Error> {
+    pub(super) fn publish(&mut self) -> Res<()> {
         let parent = last_parent(&self.parents);
         if file_at(parent, &self.key.name)?.is_some() {
             return Err(Error::Changed);
@@ -180,28 +188,23 @@ impl PendingFile {
         Ok(())
     }
 }
-
 impl Drop for PendingFile {
     fn drop(&mut self) {
-        // The file holds ciphertext even if the task or its reader stops.
-        // A process stop leaves its exact path for retry or retirement.
         if !self.armed {
             return;
         }
-        let Some(publication) = self.publication.take() else {
-            discard_pending(last_parent(&self.parents), &self.key.pending);
-            return;
+        self.staged.take();
+        let Some(ctx) = self.pub_ctx.take() else {
+            return discard_pending(last_parent(&self.parents), &self.key.pending);
         };
-        let parent = self.parents.pop().expect("backup locator has four parents");
-        let name = std::mem::take(&mut self.key.pending);
-        let runtime = publication.runtime.clone();
-        drop(runtime.spawn_blocking(move || {
-            let _publication = publication;
-            discard_pending(&parent, &name);
+        let (parents, name) = (self.parents.clone(), std::mem::take(&mut self.key.pending));
+        let rt = ctx.runtime.clone();
+        drop(rt.spawn_blocking(move || {
+            let _hold = ctx;
+            discard_pending(last_parent(&parents), &name);
         }));
     }
 }
-
 fn discard_pending(parent: &StdFile, name: &CStr) {
     if remove_file(parent, name).is_ok() {
         let _ = sync(parent);

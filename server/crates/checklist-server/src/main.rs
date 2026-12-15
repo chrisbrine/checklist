@@ -98,10 +98,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{message}");
         return Ok(());
     }
-    let mut builder = if matches!(mode, Mode::MigrateOnly | Mode::ProtectUpgradeBackup(_)) {
-        tokio::runtime::Builder::new_current_thread()
-    } else {
-        tokio::runtime::Builder::new_multi_thread()
+    let mut builder = match &mode {
+        Mode::MigrateOnly | Mode::ProtectUpgradeBackup(_) => {
+            tokio::runtime::Builder::new_current_thread()
+        }
+        Mode::PrivateWorker(_) => {
+            let mut worker = tokio::runtime::Builder::new_multi_thread();
+            worker.worker_threads(4).max_blocking_threads(16);
+            worker
+        }
+        _ => tokio::runtime::Builder::new_multi_thread(),
     };
     let runtime = builder.enable_all().build()?;
     run_mode(mode, &runtime, &args)

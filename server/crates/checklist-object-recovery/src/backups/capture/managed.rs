@@ -1,7 +1,7 @@
 use super::{
-    CaptureEffect, Captures, Error, ExactStorage, FileProof, Locator, PAGE, StoredObject,
-    manifest::{ManifestObject, write_line},
-    primary,
+    CaptureEffect, Captures, Error, ExactStorage, FileProof, Locator, PAGE, Res, StoredObject,
+    manifest::{ManifestObject, ManifestWriter},
+    primary, unproved,
 };
 use sqlx::{Connection, PgConnection, types::Json};
 use tokio::io::AsyncWrite;
@@ -16,46 +16,39 @@ struct Captured {
     dispatch_at: Option<time::OffsetDateTime>,
     copied: bool,
 }
-
 type ManagedCopy = (StoredObject, StoredObject);
-
 impl Captured {
-    fn copy_to(&self, recovery: &ExactStorage, operation: Uuid) -> Result<ManagedCopy, Error> {
+    fn copy_to(&self, recovery: &ExactStorage, operation: Uuid) -> Res<ManagedCopy> {
         let proof = FileProof {
-            bytes: self.size.try_into().map_err(|_| Error::Unproved)?,
-            sha256: self
-                .sha256
-                .as_slice()
-                .try_into()
-                .map_err(|_| Error::Unproved)?,
+            bytes: self.size.try_into().map_err(unproved)?,
+            sha256: self.sha256.as_slice().try_into().map_err(unproved)?,
         };
+        let dst = recovery.locator(&format!(
+            "system/backups/{operation}/managed/{}",
+            self.object_id
+        ))?;
         Ok((
             StoredObject {
                 locator: self.locator.0.clone(),
                 proof,
             },
             StoredObject {
-                locator: recovery.locator(&format!(
-                    "system/backups/{operation}/managed/{}",
-                    self.object_id
-                ))?,
+                locator: dst,
                 proof,
             },
         ))
     }
 }
-
 impl Captures {
     pub(super) async fn copy_managed_objects(
         &self,
         db: &mut PgConnection,
         operation: Uuid,
         objects: i64,
-        manifest: &mut (impl AsyncWrite + Unpin),
+        manifest: &mut ManifestWriter<impl AsyncWrite + Unpin>,
         effect: &CaptureEffect,
-    ) -> Result<(), Error> {
-        let id = operation.to_string();
-        let mut observed = 0;
+    ) -> Res<()> {
+        let (id, mut observed) = (operation.to_string(), 0);
         let mut page = capture_page(db, &id, None).await?;
         while let Some(last) = page.last() {
             self.copy_managed_page(db, operation, &page, manifest, effect)
@@ -63,39 +56,34 @@ impl Captures {
             observed += page.len() as i64;
             page = capture_page(db, &id, Some(last.object_id)).await?;
         }
-        if observed != objects {
-            return Err(Error::Unproved);
-        }
-        Ok(())
+        (observed == objects).then_some(()).ok_or(Error::Unproved)
     }
-
     async fn copy_managed_page(
         &self,
         db: &mut PgConnection,
         operation: Uuid,
         page: &[Captured],
-        manifest: &mut (impl AsyncWrite + Unpin),
+        manifest: &mut ManifestWriter<impl AsyncWrite + Unpin>,
         effect: &CaptureEffect,
-    ) -> Result<(), Error> {
+    ) -> Res<()> {
         for group in page.chunks(ExactStorage::MANAGED_COPY_BATCH) {
             self.copy_managed_group(db, operation, group, manifest, effect)
                 .await?;
         }
         Ok(())
     }
-
     async fn copy_managed_group(
         &self,
         db: &mut PgConnection,
         operation: Uuid,
         entries: &[Captured],
-        manifest: &mut (impl AsyncWrite + Unpin),
+        manifest: &mut ManifestWriter<impl AsyncWrite + Unpin>,
         effect: &CaptureEffect,
-    ) -> Result<(), Error> {
+    ) -> Res<()> {
         let copies: Vec<_> = entries
             .iter()
-            .map(|entry| entry.copy_to(&self.recovery, operation))
-            .collect::<Result<_, _>>()?;
+            .map(|e| e.copy_to(&self.recovery, operation))
+            .collect::<Res<_>>()?;
         let id = operation.to_string();
         self.dispatch_managed_group(db, &id, entries).await?;
         self.managed
@@ -108,21 +96,20 @@ impl Captures {
                 source: source.locator,
                 backup,
             };
-            write_line(manifest, &item).await?;
+            manifest.write_line(&item).await?;
         }
         Ok(())
     }
-
     async fn dispatch_managed_group(
         &self,
         db: &mut PgConnection,
         id: &str,
         entries: &[Captured],
-    ) -> Result<(), Error> {
+    ) -> Res<()> {
         let pending: Vec<_> = entries
             .iter()
-            .filter(|entry| entry.dispatch_at.is_none())
-            .map(|entry| entry.object_id)
+            .filter(|e| e.dispatch_at.is_none())
+            .map(|e| e.object_id)
             .collect();
         if pending.is_empty() {
             return Ok(());
@@ -145,12 +132,7 @@ impl Captures {
         Ok(())
     }
 }
-
-async fn capture_page(
-    db: &mut PgConnection,
-    id: &str,
-    after: Option<Uuid>,
-) -> Result<Vec<Captured>, Error> {
+async fn capture_page(db: &mut PgConnection, id: &str, after: Option<Uuid>) -> Res<Vec<Captured>> {
     Ok(sqlx::query_as(
         "SELECT c.object_id,c.locator::jsonb,c.size::bigint,c.sha256::bytea,c.dispatch_at,
                 b.object_id IS NOT NULL AS copied
@@ -165,18 +147,17 @@ async fn capture_page(
     .fetch_all(db)
     .await?)
 }
-
 async fn remember_group(
     db: &mut PgConnection,
     id: &str,
     entries: &[Captured],
     copies: &[ManagedCopy],
-) -> Result<(), Error> {
+) -> Res<()> {
     let (ids, keys): (Vec<_>, Vec<_>) = entries
         .iter()
         .zip(copies)
-        .filter(|(entry, _)| !entry.copied)
-        .map(|(entry, (_, target))| (entry.object_id, target.locator.key()))
+        .filter(|(e, _)| !e.copied)
+        .map(|(e, (_, target))| (e.object_id, target.locator.key()))
         .unzip();
     if ids.is_empty() {
         return Ok(());
@@ -194,8 +175,7 @@ async fn remember_group(
     .execute(db)
     .await?
     .rows_affected();
-    if changed != ids.len() as u64 {
-        return Err(Error::Changed);
-    }
-    Ok(())
+    (changed == ids.len() as u64)
+        .then_some(())
+        .ok_or(Error::Changed)
 }

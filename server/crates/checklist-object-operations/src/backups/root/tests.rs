@@ -1,7 +1,17 @@
 use super::*;
 use age::secrecy::ExposeSecret;
-use std::{os::unix::fs::DirBuilderExt, path::PathBuf, process::Stdio};
-use tokio::{fs, io::AsyncReadExt, process::Command};
+use std::{
+    fs::OpenOptions,
+    io::ErrorKind,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::PathBuf,
+    process::Stdio,
+};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 fn private_directory(path: &Path) {
     std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -165,7 +175,9 @@ async fn recovery_stays_on_the_open_directory_after_path_replacement() {
         .await
         .unwrap();
     assert_eq!(restored, input);
-    root.remove(&locator).await.unwrap();
+    root.remove_batch(std::slice::from_ref(&locator))
+        .await
+        .unwrap();
     assert!(root.absent(&locator).await.unwrap());
 }
 
@@ -242,3 +254,6 @@ async fn recovery_retry_replaces_only_encrypted_staging() {
     .await
     .unwrap();
 }
+
+#[path = "batch_tests.rs"]
+mod batch_tests;
