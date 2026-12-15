@@ -14,6 +14,7 @@ use checklist_client::commands::{
             cancel_request, decode_frame, dispatch_acknowledgment, dispatched_command,
             read_frame_into, requested_write_id, stamp_deadline, write_frame,
         },
+        instructions::session_instructions,
         rpc_error, tool_error, unknown_outcome,
     },
 };
@@ -32,7 +33,6 @@ pub const DEFAULT_TIMEOUT: u32 = 60;
 const REPLY_MARGIN: Duration = Duration::from_secs(1);
 const STDOUT_MARGIN: Duration = Duration::from_millis(250);
 const MAX_QUEUED: usize = 16;
-const INSTRUCTIONS: &str = "Checklist coordinates project-scoped work and agent communication. Use only discovered tools. For Checklist workflow rules, load the installed checklist worker skill; service_info worker_skill reports its version, per-host availability and one recovery command with absolute paths. For message_send, provide exactly recipient={\"kind\":\"session\",\"session_id\":\"<verified scoped session>\"} or omit recipient for the ticket's current handlers. Verify returned deliveries for the intended session. A queued delivery does not establish acknowledgment. In Claude, until Checklist links this conversation, it offers only checklist_conversation_proof. Checklist then sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call checklist_conversation_proof at once with that exact value. The value goes back only to Checklist on this machine.";
 const DISCONNECTED: &str =
     "Checklist needs a verified conversation channel from its trusted machine host.";
 
@@ -417,11 +417,11 @@ fn initialize(
         _ => PROTOCOL,
     };
     *initialized = true;
-    let instructions = if channel.is_some() {
-        INSTRUCTIONS.to_owned()
-    } else {
-        format!("{INSTRUCTIONS} {DISCONNECTED}")
-    };
+    // Only a channel that still needs a conversation proof shows its steps (CL-638).
+    let instructions = channel.map_or_else(
+        || format!("{} {DISCONNECTED}", session_instructions(false)),
+        |channel| session_instructions(channel.pending_proof || channel.shared_proof),
+    );
     // A shim that may connect later tells the client to list its tools again then.
     let tools = if channel.map_or(reconnects, |channel| {
         channel.pending_proof || channel.shared_proof || channel.refresh_on_call

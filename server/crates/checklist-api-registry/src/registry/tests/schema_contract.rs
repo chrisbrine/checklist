@@ -1,6 +1,7 @@
 //! Exercise the published argument contract against the assembled MCP handlers.
 
 use super::*;
+use checklist_domain::catalog_rules::ignored_field;
 use serde_json::Map;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,10 +71,13 @@ impl Mcp<'_> {
                 field => assert!(fields.contains_key(field), "{tool} requires {field}"),
             }
         }
+        // Ignored compatibility arguments are unpublished (CL-638) but still accepted.
+        let read_only = self.catalog[tool]["annotations"]["readOnlyHint"] == true;
         assert!(
             fields
                 .keys()
-                .all(|key| schema["properties"].get(key).is_some()),
+                .all(|key| schema["properties"].get(key).is_some()
+                    || ignored_field(tool, read_only, key)),
             "{tool}: {fields:?}"
         );
         Value::Object(fields)

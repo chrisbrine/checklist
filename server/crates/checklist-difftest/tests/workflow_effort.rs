@@ -210,6 +210,7 @@ fn sample_discovery(role: &str, tools: u64, wire: u64) -> DiscoverySample {
             tools_array_bytes: wire - 100,
             description_prose_bytes: wire / 3,
             input_schema_bytes: wire / 2,
+            set_counts: [tools, 0, 0, 0, 0],
         },
         client_us: 4_000,
         service_us: 3_000,

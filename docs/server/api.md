@@ -1920,8 +1920,11 @@ It appends one rule sentence to the tool's description from a fixed table:
 The handlers still refuse every excluded combination with `INVALID_INPUT`.
 A registry test fails on a published top-level combinator, on a lifted tool with no
 sentence and on a sentence for a tool with no top-level combinator.
-The catalog difftest accepts the removed combinator and the appended sentence for these
-tools only.
+The catalog difftest accepts the removed combinator for these tools only. Since CL-638
+every published description starts with the tool's set label (`Work: `, `Coordination: `,
+`Review: ` or `Admin: `) before this sentence, and the difftest accepts a changed
+description only when it starts with that label
+([tool sets](../mcp-contract.md#tool-sets-and-descriptions-cl-638)).
 
 ## MCP write outcomes and error recovery (CL-636)
 

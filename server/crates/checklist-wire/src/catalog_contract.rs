@@ -1,7 +1,9 @@
+pub use crate::catalog_sets::{ToolSet, tool_set};
 use serde_json::{Value, json};
 
-// Compatibility fields from the first catalog are still accepted by MCP.
-// Policy previews and review preparation have optional freshness guards, too.
+// Compatibility fields from the first catalog are still accepted by MCP, but the
+// published catalog omits them (CL-638). Policy previews and review preparation
+// have optional freshness guards, too.
 pub fn ignored_revision(name: &str, read_only: bool) -> bool {
     (read_only && !matches!(name, "policy_preview" | "review_prepare"))
         || matches!(
@@ -38,19 +40,25 @@ pub fn normalize_read(name: &str, args: &mut Value) {
     }
 }
 
+/// Whether a call's `field` is accepted and ignored, so the published schema omits it.
+pub fn ignored_field(name: &str, read_only: bool, field: &str) -> bool {
+    match field {
+        "command_id" => read_only && name != "command_status",
+        "expected_revision" => ignored_revision(name, read_only),
+        _ => false,
+    }
+}
+
 pub fn publish_input_contract(name: &str, read_only: bool, definition: &mut Value) {
     let schema = &mut definition["inputSchema"];
     let properties = schema["properties"].as_object_mut().unwrap();
-    for (field, ignored) in [
-        ("command_id", read_only && name != "command_status"),
-        ("expected_revision", ignored_revision(name, read_only)),
-    ] {
-        if ignored && let Some(property) = properties.get_mut(field) {
-            property["description"] = json!("Accepted for compatibility and ignored.");
-            property["deprecated"] = json!(true);
-        }
-    }
+    properties.retain(|field, _| !ignored_field(name, read_only, field));
     let required = schema["required"].as_array_mut().unwrap();
+    required.retain(|field| {
+        !field
+            .as_str()
+            .is_some_and(|f| ignored_field(name, read_only, f))
+    });
     for field in required_fields(name) {
         if !required.iter().any(|existing| existing == *field) {
             required.push(json!(field));
@@ -62,6 +70,7 @@ pub fn publish_input_contract(name: &str, read_only: bool, definition: &mut Valu
             definition["description"].as_str().unwrap()
         ));
     }
+    crate::catalog_sets::label_description(name, definition);
 }
 
 fn input_rule(name: &str) -> Option<&'static str> {

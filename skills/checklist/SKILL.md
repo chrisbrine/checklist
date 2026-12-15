@@ -15,7 +15,7 @@ description: Coordinate tickets via Checklist MCP for Claude, Codex, and Gemini.
 - [Quick start](references/quick-start.md) — discover, read, claim, checkpoint, note, submit, recover
 - [Worker](references/worker-guide.md) ([work](references/work.md)) | [Coordinator](references/coordinator-guide.md) ([coordinate](references/coordinate.md), [orchestrate](references/orchestration.md)) | [Reviewer](references/reviewer-guide.md) ([review](references/review.md))
 
-## Optional & reference
+## Reference
 
-- [MCP](references/mcp-usage.md), [setup](references/setup.md), [admin](references/administration.md), [practices](references/recommended-practices.md)
-- Optional (deploy, scratch, historical hosts): [deploy](references/deploy.md), [driven & scratch](references/driven-sessions.md)
+- [MCP](references/mcp-usage.md), [tool sets](references/tool-sets.md), [setup](references/setup.md), [admin](references/administration.md), [practices](references/recommended-practices.md)
+- Optional (deploy, scratch, past hosts): [deploy](references/deploy.md), [driven & scratch](references/driven-sessions.md)

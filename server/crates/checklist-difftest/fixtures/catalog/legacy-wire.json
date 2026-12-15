@@ -18,27 +18,6 @@
     }
   },
   {
-    "tool": "project_icon_import",
-    "field": "/description",
-    "contract": "docs/project-customization.md#icons-that-remain-readable-and-portable and docs/mcp-contract.md#remaining-agent-project-commands-cl-135",
-    "swift": "Import a PNG, JPEG or WebP up to 5 MiB from inside the caller's enrolled workspace. Requires current project revision and allowed agent_rule_changes. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
-    "rust": "Import a still PNG, JPEG or WebP up to 5 MiB and 2,048 pixels per edge. The server stores a metadata-free PNG up to 256 pixels per edge. A verified native broker stages a file inside the caller's enrolled workspace; the server accepts the scoped staged_upload ID. Requires current project revision and allowed agent_rule_changes. Returns command_outcome=accepted with operation_id; use operation_wait or operation_get for the final receipt. Reuse the original command_id for replay."
-  },
-  {
-    "tool": "codex_thread_start",
-    "field": "/description",
-    "contract": "docs/server/api.md:787–821",
-    "swift": "Start a visible ticket conversation in the owner's Codex app through your own Codex host tool codex_app.create_thread, without the owner pressing Send (owner direction, 22 October 2026). Without host_outcome, returns the scoped prompt (host_request) and the composer fallback; nothing starts. After the host call, call again with host_outcome created and the host-returned thread_id, or unavailable, refused or failed with host_detail. Records that exact outcome on the ticket. The new thread attaches itself through connect --task; this command never claims, assigns or attaches, and never starts a model, app-server or CLI runtime. On any outcome other than created, use the returned fallback: the owner presses Send in the prepared composer. Orchestrators add a ticket to their own Triage before they hand it out; a helper's claim does not group a ticket, and the claim reply's triage_membership says where the ticket is.",
-    "rust": "Prepare the exact open ticket for your enrolled Codex host. Supply expected_revision to guard the selected ticket. A prepared reply includes the verified workspace binding, ticket prompt, Triage guidance and composer fallback. A verified desktop broker reports the actual host result separately. The new conversation enrolls and links itself to the ticket. Preparation and context attachment acquire no claim or assignment."
-  },
-  {
-    "tool": "command_status",
-    "field": "/description",
-    "contract": "docs/server/api.md:309–316",
-    "swift": "Read this caller's durable long operation (queued/running/succeeded/failed), or original backup-queued write (queued/applied/failed/unknown). Finished states include the original result envelope or actual error. Supply the original command_id and project_id. Queue acceptance is not completion; never replace the original command UUID while waiting.",
-    "rust": "Read this caller's durable command receipt by its original command_id in the original project. Read its current state and any original result or error. Queue acceptance does not establish completion. Use exact same-intent replay for claim recovery."
-  },
-  {
     "tool": "epic_list",
     "field": "/inputSchema/properties/limit",
     "contract": "docs/mcp-contract.md:426",
@@ -46,40 +25,6 @@
       "minimum": 0,
       "type": "integer"
     }
-  },
-  {
-    "tool": "history_list",
-    "field": "/inputSchema/properties/command_id",
-    "contract": "docs/mcp-contract.md:183, 312 and docs/server/api.md:648",
-    "swift": {
-      "description": "A new random UUID for each distinct command. Reuse the same UUID only to retry the same command with the same input.",
-      "format": "uuid",
-      "maxLength": 4000,
-      "type": "string"
-    }
-  },
-  {
-    "tool": "history_list",
-    "field": "/inputSchema/properties/expected_revision",
-    "contract": "docs/mcp-contract.md:312 and docs/server/api.md:648",
-    "swift": {
-      "minimum": 0,
-      "type": "integer"
-    }
-  },
-  {
-    "tool": "media_intake_preview",
-    "field": "/description",
-    "contract": "docs/server/api.md:1095, 1144–1149, 1635–1656 and docs/mcp-contract.md:772–774",
-    "swift": "Prepare a frozen intake for a Draft round from explicit workspace files, literal text or TSV and finite type-defined metadata mapping. Files are copied and hash-checked during capture; preview publishes and decides nothing. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
-    "rust": "Prepare a frozen intake for a Draft round using exactly one of scoped source objects, literal text or TSV. Supply a finite type-defined metadata mapping where needed. Preview publishes and decides nothing. Read the accepted operation for its final plan. Reuse the original command ID for replay. Give exactly one of sources, text or tsv."
-  },
-  {
-    "tool": "media_round_deletion_get",
-    "field": "/description",
-    "contract": "docs/mcp-contract.md#permanent-media-round-deletion-cl-446",
-    "swift": "Read the content-free deletion summary of this project's deleted media round: actor, reason, per-family record counts, byte cleanup receipt and current file outcomes (moved, held or kept with reasons). Pending cleanup is held with pending_cleanup. This read writes nothing and has no agent_rule_changes gate. The original media_round_get remains NOT_FOUND after deletion.",
-    "rust": "Read the content-free deletion summary of this project's deleted media round: actor, reason, per-family record counts, byte cleanup receipt and current file outcomes (moved, held or kept with reasons). Pending cleanup is held with pending_cleanup. File outcomes page with limit (default 50, maximum 200) and cursor. Follow next_cursor while has_more is true. This read writes nothing and has no agent_rule_changes gate. The original media_round_get remains NOT_FOUND after deletion."
   },
   {
     "tool": "media_round_deletion_get",
@@ -101,13 +46,6 @@
       "maximum": 200,
       "default": 50
     }
-  },
-  {
-    "tool": "media_round_publish",
-    "field": "/description",
-    "contract": "docs/server/api.md:1119, 1133–1142 and docs/server/api.md:1635–1656",
-    "swift": "Publish exact Draft targets of a round with the round's expected_revision, observed_context_token and, per item, the item revision, Draft target and its publication preview review_basis_signature from media_round_get. The same frozen preview, intake and target checks as the owner's Publish apply; the first publication needs approved project context. Agent callers require allowed agent_rule_changes; owner_only refuses with HUMAN_CHANNEL_REQUIRED. Recorded as an agent action. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
-    "rust": "Publish exact Draft targets of a round with its expected_revision and observed_context_token. Supply items with their revisions, exact target IDs and publication preview review basis signatures from media_round_get. The frozen preview, intake, project context and target checks stay in force. Agent callers require allowed agent_rule_changes. Read the accepted operation for its final receipt. Reuse the original command ID for replay."
   },
   {
     "tool": "service_info",
@@ -133,13 +71,6 @@
       "minimum": 1,
       "type": "integer"
     }
-  },
-  {
-    "tool": "attachment_read",
-    "field": "/description",
-    "contract": "docs/server/api.md:682 and docs/server/objects.md:58–67",
-    "swift": "Read one attachment of this project. representation is metadata (default), preview or original. Whole-file preview and original return an operation; result_expires_at is 24 hours after completion. Each result read rechecks access and original bytes; expiry is ATTACHMENT_READ_EXPIRED and cleanup is explicitly unavailable. File bytes are not journaled. Preview and original return content_base64, at most 8 MiB per file for an agent; a larger file returns FILE_TOO_LARGE with limit_bytes and size_bytes and stays available. To read a larger managed original, pass representation=original with offset and length (at most 8 MiB per range), join the ranges until eof is true and compare them with sha256. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.",
-    "rust": "Read scoped attachment metadata by default, or lease original or preview bytes. A preview fallback identifies the returned representation as original. Supply its exact object_version to select retained bytes. Offset and length select a range of at most 8 MiB. Container brokers return verified content inline or by workspace path and close the holds. Direct clients get a lease and use attachment_read_release."
   },
   {
     "tool": "attachment_read",

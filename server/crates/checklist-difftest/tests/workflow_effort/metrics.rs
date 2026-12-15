@@ -73,6 +73,8 @@ pub(super) struct DiscoveryCounts {
     pub(super) tools_array_bytes: u64,
     pub(super) description_prose_bytes: u64,
     pub(super) input_schema_bytes: u64,
+    /// Listed tools by description set label (CL-638): Work, Coordination, Review, Admin, none.
+    pub(super) set_counts: [u64; 5],
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +102,8 @@ impl DiscoverySummary {
             "response_wire_bytes": c.response_wire_bytes,
             "tools_array_bytes": c.tools_array_bytes,
             "description_prose_bytes": c.description_prose_bytes,
-            "input_schema_bytes": c.input_schema_bytes, "timing": self.timing.to_json(),
+            "input_schema_bytes": c.input_schema_bytes, "set_counts": c.set_counts,
+            "timing": self.timing.to_json(),
         })
     }
 }
