@@ -4,6 +4,7 @@ pub mod browser_media;
 pub mod browser_selector;
 pub mod browser_write;
 pub mod catalog_contract;
+mod catalog_gates;
 mod catalog_sets;
 pub mod json_input;
 pub mod protocol;

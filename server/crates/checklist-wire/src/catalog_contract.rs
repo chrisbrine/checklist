@@ -1,3 +1,4 @@
+pub use crate::catalog_gates::{RULE_CHANGE_GATES, rule_change_marker, rule_change_refusal};
 pub use crate::catalog_sets::{ToolSet, tool_set};
 use serde_json::{Value, json};
 
@@ -63,6 +64,7 @@ pub fn publish_input_contract(name: &str, read_only: bool, definition: &mut Valu
             definition["description"].as_str().unwrap()
         ));
     }
+    crate::catalog_gates::mark_rule_gate(name, definition);
     crate::catalog_sets::label_description(name, definition);
 }
 

@@ -3,9 +3,7 @@
 //! description; the handlers keep enforcing it (docs/server/api.md, "Top-level
 //! schema rules in the published catalog").
 
-pub use checklist_wire::catalog_contract::{
-    ToolSet, ignored_field, ignored_revision, normalize_read, publish_input_contract, tool_set,
-};
+pub use checklist_wire::catalog_contract::*;
 
 use crate::{
     authority::{FILE_SCOPE_LIMIT, PATH_BYTE_LIMIT},
