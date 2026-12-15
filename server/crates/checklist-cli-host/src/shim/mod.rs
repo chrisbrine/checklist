@@ -47,7 +47,7 @@ pub struct Channel {
     shared_proof: bool,
     resources: bool,
     refresh_catalog: bool,
-    refresh_on_call: bool,
+    catalog_marks: bool,
 }
 
 impl Channel {
@@ -91,7 +91,7 @@ impl Channel {
             shared_proof: false,
             resources: true,
             refresh_catalog: false,
-            refresh_on_call: false,
+            catalog_marks: false,
         }
     }
 
@@ -329,7 +329,6 @@ async fn serve_on(
             return Ok(());
         };
         let deadline = container::attachment_deadline(channel.as_ref(), &request, input.budget);
-        let call = container::is_call(&request.value);
         let info = skill_status::is_service_info_call(&request.value);
         let mut reply = match request.value {
             Ok(request) => {
@@ -346,12 +345,13 @@ async fn serve_on(
             Err(_) => Some(pending_channel::invalid_request(&mut channel)),
         };
         skill_status::maybe_attach(&mut reply, info, input.local_skills);
+        let list_changed = channel
+            .as_mut()
+            .is_some_and(|channel| channel.notice_due(reply.as_mut()));
         if let Some(reply) = &reply {
             timeout_at(deadline, write_frame(&mut output, reply)).await??;
         }
-        if let Some(channel) = &mut channel
-            && channel.notice_due(call, reply.as_ref())
-        {
+        if list_changed {
             let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
             timeout_at(deadline, write_frame(&mut output, &notice)).await??;
         }
@@ -424,7 +424,7 @@ fn initialize(
     };
     // A shim that may connect later tells the client to list its tools again then.
     let tools = if channel.map_or(reconnects, |channel| {
-        channel.pending_proof || channel.shared_proof || channel.refresh_on_call
+        channel.pending_proof || channel.shared_proof || channel.catalog_marks
     }) {
         json!({"listChanged":true})
     } else {

@@ -1,38 +1,104 @@
-//! Tool discovery and read-only filtering for a broker channel.
+//! Tool discovery, list change marks and read-only filtering for a broker channel.
 
 use super::{ConversationTarget, Enrolled, Host, Tools};
-use checklist_client::commands::mcp::channel::CONVERSATION_PROOF_TOOL;
+use checklist_client::commands::mcp::channel::{BrokerReply, CONVERSATION_PROOF_TOOL};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The enrolled conversations' tools, or the host's stored catalog before the first enrollment.
-pub(super) fn list<H: Host>(
-    host: &H,
-    id: Value,
-    enrolled: &BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-) -> Value {
-    if !host.discovery_current() {
-        return catalog(id, std::iter::empty(), false, host.read_only());
+/// The reply key that marks a call after which `tools/list` gives other tool names.
+/// The container shim in `checklist-cli-host` uses the same key: it strips the mark
+/// and sends one `notifications/tools/list_changed`, so the client never sees it.
+pub(super) const CATALOG_CHANGED: &str = "checklist_catalog_changed";
+
+type Enrollments<S> = BTreeMap<ConversationTarget, Enrolled<S>>;
+
+/// The tool names that a channel last listed or announced. `None` before either,
+/// because the client may keep a list from an earlier channel of the same shim.
+#[derive(Default)]
+pub(super) struct Announced(Option<Vec<String>>);
+
+impl Announced {
+    /// The enrolled conversations' tools, or the host's stored catalog before the
+    /// first enrollment. The channel remembers the names that it listed.
+    pub(super) fn list<H: Host>(
+        &mut self,
+        host: &H,
+        id: Value,
+        enrolled: &Enrollments<H::Session>,
+    ) -> Value {
+        let stored = stored(host, enrolled);
+        let tools = listed(host, enrolled, &stored);
+        self.0 = Some(names(&tools));
+        let mut list = vec![json!({
+            "name":"service_info",
+            "description":"Read Checklist status for this container conversation.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"openWorldHint":false}
+        })];
+        list.extend(tools.into_values().cloned());
+        json!({"jsonrpc":"2.0","id":id,"result":{"tools":list}})
     }
-    let stored = if enrolled.is_empty() {
+
+    /// Mark the reply of a call that `changed` the enrollments when `tools/list`
+    /// would now give other names than the channel last listed or announced, by
+    /// growth or by shrink, so that the shim sends one notice for each change.
+    pub(super) fn mark_change<H: Host>(
+        &mut self,
+        host: &H,
+        enrolled: &Enrollments<H::Session>,
+        mut reply: Option<BrokerReply>,
+        changed: bool,
+    ) -> Option<BrokerReply> {
+        let Some((Value::Object(fields), _)) = reply.as_mut().filter(|_| changed) else {
+            return reply;
+        };
+        let stored = stored(host, enrolled);
+        let current = names(&listed(host, enrolled, &stored));
+        if self.0.as_ref() != Some(&current) {
+            fields.insert(CATALOG_CHANGED.to_owned(), Value::Bool(true));
+            self.0 = Some(current);
+        }
+        reply
+    }
+}
+
+/// The host's stored catalog before the first enrollment, and nothing after it or
+/// while discovery is not current.
+fn stored<H: Host>(host: &H, enrolled: &Enrollments<H::Session>) -> Tools {
+    if enrolled.is_empty() && host.discovery_current() {
         host.stored_catalog()
     } else {
         Tools::default()
-    };
+    }
+}
+
+/// The tools that `tools/list` gives after `service_info`, by name.
+fn listed<'a, H: Host>(
+    host: &H,
+    enrolled: &'a Enrollments<H::Session>,
+    stored: &'a Tools,
+) -> BTreeMap<&'a str, &'a Value> {
+    if !host.discovery_current() {
+        return BTreeMap::new();
+    }
     let unique = unique_schema_slices(enrolled);
-    catalog(
-        id,
+    selected(
         unique
             .into_iter()
-            .chain([stored.shared.as_ref(), &stored.host]),
+            .chain([stored.shared.as_ref(), stored.host.as_slice()]),
         host.git_capture_available(),
         host.read_only(),
     )
 }
 
+/// The names of `tools`, which `tools/list` gives in this order after `service_info`.
+fn names(tools: &BTreeMap<&str, &Value>) -> Vec<String> {
+    tools.keys().map(|name| (*name).to_owned()).collect()
+}
+
 /// Each shared catalog once, however many enrolled conversations hold it, and the
 /// tools that the host added for each conversation.
-fn unique_schema_slices<S>(enrolled: &BTreeMap<ConversationTarget, Enrolled<S>>) -> Vec<&[Value]> {
+fn unique_schema_slices<S>(enrolled: &Enrollments<S>) -> Vec<&[Value]> {
     let mut seen = Vec::new();
     let mut unique = Vec::new();
     for Enrolled { tools, .. } in enrolled.values() {
@@ -46,13 +112,13 @@ fn unique_schema_slices<S>(enrolled: &BTreeMap<ConversationTarget, Enrolled<S>>)
     unique
 }
 
-/// `service_info` and each tool of `schemas`, each name once.
-fn catalog<'a>(
-    id: Value,
+/// Each tool of `schemas` that the channel lists, each name once, other than
+/// `service_info`, which the list always gives first.
+fn selected<'a>(
     schemas: impl Iterator<Item = &'a [Value]>,
     git: bool,
     read_only: bool,
-) -> Value {
+) -> BTreeMap<&'a str, &'a Value> {
     let mut tools = BTreeMap::new();
     for tool in schemas.flatten() {
         if let Some(name) = tool["name"].as_str()
@@ -63,14 +129,7 @@ fn catalog<'a>(
             tools.entry(name).or_insert(tool);
         }
     }
-    let mut list = vec![json!({
-        "name":"service_info",
-        "description":"Read Checklist status for this container conversation.",
-        "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-        "annotations":{"readOnlyHint":true,"openWorldHint":false}
-    })];
-    list.extend(tools.into_values().cloned());
-    json!({"jsonrpc":"2.0","id":id,"result":{"tools":list}})
+    tools
 }
 
 fn is_read_only_tool(tool: &Value) -> bool {

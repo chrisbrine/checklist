@@ -255,6 +255,8 @@ async fn each_conversation_enrolls_once_and_the_catalog_grows_after_the_first_ca
         ["service_info", "task_create", "ticket_get"]
     );
     assert!(replies[5].to_string().contains("NO_SESSION_ID"));
+    let marks = replies.iter().map(list_changes::marked).collect::<Vec<_>>();
+    assert_eq!(marks, [false, true, false, false, false, false]);
     let expected = [A, B].map(|id| ConversationTarget::root(Uuid::parse_str(id).unwrap()));
     assert_eq!(host.enrolls, expected);
     assert_eq!(host.exchanges, 3);
@@ -380,4 +382,5 @@ async fn read_only_channel_filters_catalog_and_refuses_mutations() {
     assert_eq!(host.exchanges, 1);
 }
 
+mod list_changes;
 mod targets;

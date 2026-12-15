@@ -3,7 +3,7 @@
 //! The root container host runs this loop on the stdio that it received from the
 //! container shim. The broker enrolls a conversation at its first call, so the
 //! channel offers `service_info` until then and asks the provider to list the tools
-//! again after the first successful call.
+//! again after each reply that the broker marks because the listed tools changed.
 //!
 //! A container channel needs no `initialize`. The shim connects again with the same
 //! stdio after a host restart, and the provider finished its `initialize` with the
@@ -21,6 +21,10 @@ use tokio::{
     time::Instant,
 };
 
+/// The reply key that the container broker in `checklist-cli-container-relay` adds
+/// after a call that changed the tools that `tools/list` gives.
+pub(super) const CATALOG_CHANGED: &str = "checklist_catalog_changed";
+
 impl Channel {
     /// A channel to the container broker over a stream that the host made itself.
     pub fn from_container_stream(
@@ -30,20 +34,18 @@ impl Channel {
     ) -> Self {
         let mut channel = Self::from_verified_stream(socket, origin);
         channel.resources = false;
-        channel.refresh_on_call = true;
+        channel.catalog_marks = true;
         channel.shared_proof = shared_codex;
         channel
     }
 
-    /// A `list_changed` notice follows a catalog change or the first successful call.
-    pub(super) fn notice_due(&mut self, call: bool, reply: Option<&Value>) -> bool {
-        let successful_call = call
-            && reply.is_some_and(|reply| {
-                reply["result"].is_object() && reply["result"]["isError"] != true
-            });
-        let first = successful_call && std::mem::take(&mut self.refresh_on_call);
-        let refresh = std::mem::take(&mut self.refresh_catalog);
-        refresh || first
+    /// A `list_changed` notice follows a catalog change or a reply that the broker
+    /// marked. The shim strips the mark, so it never reaches the client.
+    pub(super) fn notice_due(&mut self, reply: Option<&mut Value>) -> bool {
+        let marked = reply
+            .and_then(Value::as_object_mut)
+            .is_some_and(|reply| reply.remove(CATALOG_CHANGED).is_some());
+        std::mem::take(&mut self.refresh_catalog) || marked
     }
 }
 
@@ -74,10 +76,6 @@ pub async fn run_on(
     let stdio = (input, output);
     let mode = ServeMode::ContainerHost;
     serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, mode).await
-}
-
-pub(super) fn is_call(request: &Result<Value, serde_json::Error>) -> bool {
-    matches!(request, Ok(request) if request["method"] == "tools/call")
 }
 
 pub(super) fn attachment_deadline(

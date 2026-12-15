@@ -11,7 +11,7 @@ mod catalog;
 mod refusal;
 
 use crate::{ConversationTarget, Refusal, Tools};
-use catalog::{is_allowed_read_only_call, list};
+use catalog::{Announced, is_allowed_read_only_call};
 use checklist_client::commands::mcp::{
     channel::{
         BeforeDispatch, BrokerIo, BrokerReply, Disposition, broker_deadline, cancel_request,
@@ -108,11 +108,13 @@ pub async fn serve<H: Host>(
     let mut io = BrokerIo::new(reader, writer);
     io.reply(&json!({"ready":true})).await?;
     let mut enrolled = BTreeMap::new();
+    let mut announced = Announced::default();
     while let Some(request) = io.next_request().await? {
         if request == cancel_request(&request["cancel_request_id"]) {
             continue;
         }
-        let Some((reply, disposition)) = call(host, &mut io, &mut enrolled, request).await? else {
+        let channel = (&mut enrolled, &mut announced);
+        let Some((reply, disposition)) = call(host, &mut io, channel, request).await? else {
             return Ok(());
         };
         io.reply(&reply).await?;
@@ -123,10 +125,15 @@ pub async fn serve<H: Host>(
     Ok(())
 }
 
+/// Answer one request. A call that enrolls its conversation or loses its enrollment
+/// marks its reply when the tools that the channel lists change.
 async fn call<H: Host>(
     host: &mut H,
     io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
+    (enrolled, announced): (
+        &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
+        &mut Announced,
+    ),
     request: Value,
 ) -> io::Result<Option<BrokerReply>> {
     let id = request["id"].clone();
@@ -136,7 +143,7 @@ async fn call<H: Host>(
         Err(reply) => return respond(reply),
     };
     match request["method"].as_str() {
-        Some("tools/list") => return respond(list(host, id, enrolled)),
+        Some("tools/list") => return respond(announced.list(host, id, enrolled)),
         Some("tools/call") => {}
         _ => return respond(rpc_error(id, -32601, "Method not found")),
     }
@@ -152,7 +159,9 @@ async fn call<H: Host>(
         Ok(conversation) => conversation,
         Err(refusal) => return respond(unidentified(id, refusal)),
     };
-    if !enrolled.contains_key(&conversation) {
+    let enrolling = !enrolled.contains_key(&conversation);
+    let held = enrolled.len();
+    if enrolling {
         if let Some(status) = capacity_failure(host, enrolled, deadline) {
             let reason = format!("channel_capacity: {} enrolled ({status})", enrolled.len());
             return respond(enrollment_refusal(id, reason));
@@ -161,10 +170,16 @@ async fn call<H: Host>(
         if let ControlFlow::Break(reply) =
             retain_enrollment(enrolled, conversation.clone(), outcome, &id)
         {
-            return Ok(reply);
+            // An enrollment that failed after an eviction still changed the list.
+            let evicted = enrolled.len() < held;
+            return Ok(announced.mark_change(host, enrolled, reply, evicted));
         }
     }
-    execute_enrolled(host, io, enrolled, &conversation, request, deadline).await
+    let reply = execute_enrolled(host, io, enrolled, &conversation, request, deadline).await?;
+    let revoked = reply
+        .as_ref()
+        .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked);
+    Ok(announced.mark_change(host, enrolled, reply, enrolling || revoked))
 }
 
 fn request_deadline(request: &Value, id: &Value) -> Result<Instant, Value> {

@@ -1,6 +1,6 @@
 use super::{
     Channel,
-    container::{run_diagnostics_on, run_on},
+    container::{CATALOG_CHANGED, run_diagnostics_on, run_on},
 };
 use checklist_client::commands::mcp::channel::{read_value, write_frame};
 use serde_json::{Value, json};
@@ -8,7 +8,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex}
 
 const ORIGIN: &str = "https://checklist.example.test";
 
-async fn fake_broker(socket: tokio::net::UnixStream, errors: &[bool]) {
+/// A broker that answers each request with `isError` and, when marked, the mark of a
+/// changed tool list.
+async fn fake_broker(socket: tokio::net::UnixStream, replies: &[(bool, bool)]) {
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
     assert_eq!(
@@ -18,11 +20,14 @@ async fn fake_broker(socket: tokio::net::UnixStream, errors: &[bool]) {
     write_frame(&mut writer, &json!({"ready":true}))
         .await
         .unwrap();
-    for error in errors {
+    for (error, marked) in replies {
         let request = read_value(&mut reader).await.unwrap();
-        let reply = json!({
+        let mut reply = json!({
             "jsonrpc":"2.0","id":request["id"],"result":{"content":[],"isError":error}
         });
+        if *marked {
+            reply[CATALOG_CHANGED] = json!(true);
+        }
         write_frame(&mut writer, &reply).await.unwrap();
     }
 }
@@ -60,22 +65,22 @@ async fn provider(
 }
 
 /// Serve `requests` on a new container channel and return the lines that came back.
-async fn serve(requests: &[(u64, &str)], lines: usize, errors: &[bool]) -> Vec<Value> {
+async fn serve(requests: &[(u64, &str)], lines: usize, replies: &[(bool, bool)]) -> Vec<Value> {
     let (front, back) = tokio::net::UnixStream::pair().unwrap();
     let (provider_in, shim_in) = duplex(64 * 1024);
     let (shim_out, provider_out) = duplex(64 * 1024);
     let channel = Channel::from_container_stream(front, ORIGIN, false);
     let requests = provider(provider_in, provider_out, requests, lines);
     let shim = run_on(channel, 30, shim_in, shim_out);
-    let (seen, served, ()) = tokio::join!(requests, shim, fake_broker(back, errors));
+    let (seen, served, ()) = tokio::join!(requests, shim, fake_broker(back, replies));
     served.unwrap();
     seen
 }
 
 #[tokio::test]
-async fn container_channel_asks_for_the_tool_list_once_after_the_first_call() {
+async fn container_channel_asks_for_the_tool_list_after_a_marked_reply_only() {
     let requests = [(1, "initialize"), (2, "tools/call"), (3, "tools/call")];
-    let seen = serve(&requests, 4, &[false, false]).await;
+    let seen = serve(&requests, 4, &[(false, true), (false, false)]).await;
     assert_eq!(
         seen[0]["result"]["capabilities"]["tools"],
         json!({"listChanged":true})
@@ -87,20 +92,24 @@ async fn container_channel_asks_for_the_tool_list_once_after_the_first_call() {
 }
 
 #[tokio::test]
-async fn container_channel_refreshes_tools_when_a_later_call_recovers() {
+async fn container_channel_sends_one_notice_for_each_marked_reply_and_strips_the_mark() {
     let requests = [(1, "tools/call"), (2, "tools/call"), (3, "tools/call")];
-    let seen = serve(&requests, 4, &[true, false, false]).await;
+    let replies = [(true, true), (false, false), (false, true)];
+    let seen = serve(&requests, 5, &replies).await;
     assert_eq!(seen[0]["result"]["isError"], true);
-    assert_eq!(seen[1]["id"], 2);
-    assert_eq!(seen[2]["method"], "notifications/tools/list_changed");
+    assert_eq!(seen[1]["method"], "notifications/tools/list_changed");
+    assert_eq!(seen[2]["id"], 2);
     assert_eq!(seen[3]["id"], 3);
+    assert_eq!(seen[4]["method"], "notifications/tools/list_changed");
+    assert!(seen.iter().all(|line| line.get(CATALOG_CHANGED).is_none()));
 }
 
 /// A shim that reconnects after a host restart brings a client that finished
 /// `initialize` with the earlier host. The new channel serves it without one.
 #[tokio::test]
 async fn container_channel_serves_a_client_that_initialized_earlier() {
-    let seen = serve(&[(7, "tools/list"), (8, "tools/call")], 3, &[false, false]).await;
+    let replies = [(false, false), (false, true)];
+    let seen = serve(&[(7, "tools/list"), (8, "tools/call")], 3, &replies).await;
     assert_eq!(seen[0]["id"], 7);
     assert!(seen[0].get("result").is_some(), "{}", seen[0]);
     assert_eq!(seen[1]["id"], 8);

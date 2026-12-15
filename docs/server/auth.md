@@ -663,8 +663,11 @@ this ID to find the failed stage in the container-host journal. Deadline
 and machine-store I/O failures retain their existing reply paths.
 The journal distinguishes a failed local proof recheck from an upstream HTTP
 refusal and includes a failed cached attempt when the fresh attempt also fails.
-The shim requests a tool catalog reload after the first successful call, including
-when a prior call failed during enrollment.
+The shim requests a tool catalog reload after each reply that the broker marks
+because the tools that `tools/list` gives changed: the first enrollment on a channel
+that has not listed, a later enrollment that grows or shrinks the list, or a lost
+enrollment. An `isError` reply that still enrolled is marked too, and the shim
+strips the mark before it writes the reply (see the MCP contract's tool catalog).
 
 The Linux container host can include its configured current shim SHA-256 after an
 `UNKNOWN_SHIM` refusal. The CLI accepts that pin from the kernel-identified root
