@@ -32,16 +32,33 @@ pub struct ReplyGrant {
     pub designation: Option<DesignationFence>,
 }
 
+/// The row locks that fence a routed write against a concurrent revocation.
+pub(crate) const LIVE_SESSION_LOCK: &str =
+    "FOR SHARE OF s,i,b,sp,g,bw,bwc,machine,im,pg_primary,mg_primary,mg";
+
 pub async fn live_session(
     db: &mut PgConnection,
     project: &str,
     session: &str,
     capability: Option<&str>,
 ) -> Result<Option<LiveSession>, Fault> {
+    live_session_holding(db, project, session, capability, LIVE_SESSION_LOCK).await
+}
+
+/// `lock` is [`LIVE_SESSION_LOCK`], or empty for a plain read of the caller's snapshot:
+/// a report that fences no effect must not wait for a concurrent revocation (CL-532).
+pub(crate) async fn live_session_holding(
+    db: &mut PgConnection,
+    project: &str,
+    session: &str,
+    capability: Option<&str>,
+    lock: &str,
+) -> Result<Option<LiveSession>, Fault> {
     // Capability is either inbox pickup or the admitted designated worker action.
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         include_str!("routing/live_session.sql"),
-        binding = BROKER_PROJECT_BINDING
+        binding = BROKER_PROJECT_BINDING,
+        lock = lock
     )))
     .bind(project)
     .bind(session)

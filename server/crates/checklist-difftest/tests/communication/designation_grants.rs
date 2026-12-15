@@ -2,6 +2,7 @@
 //! designation adds a few named methods beside the caller's own project resolution.
 use super::*;
 use checklist_domain::communication::designation::DESIGNATED_METHODS;
+use std::time::Duration;
 
 /// The documented designation prompt for `session` (docs/mcp-contract.md).
 fn designation_prompt(session: &str) -> String {
@@ -18,13 +19,14 @@ fn choose(option: &str) -> Value {
     json!({"question_id":"access","option_ids":[option]})
 }
 
-/// A non-blocking request from OTHER on the communication ticket, answered by the owner.
+/// A non-blocking request from OTHER on the communication ticket, answered by the owner
+/// with `owner` (`answers` and an optional `explanation`, as the Mac and web forms send).
 /// Asking the same question again supersedes the earlier answered request.
 async fn answer_request(
     c: &Case,
     title: &str,
     questions: Value,
-    answers: Value,
+    owner: Value,
     supersedes: Option<&Value>,
 ) -> (Value, Value) {
     let mut args = json!({"task_id":TASK,"title":title,"blocking":false,"questions":questions});
@@ -33,12 +35,11 @@ async fn answer_request(
         args["supersede_reason"] = json!("The owner's earlier answer did not grant access.");
     }
     let request = c.worker(OTHER, "human_request_create", args).await.unwrap();
+    let mut answer = owner;
+    answer["request_id"] = request["id"].clone();
+    answer["expected_revision"] = request["revision"].clone();
     let answer = c
-        .owner(
-            Some(PROJECT),
-            "human_request_answer",
-            json!({"request_id":id(&request),"expected_revision":request["revision"],"answers":answers}),
-        )
+        .owner(Some(PROJECT), "human_request_answer", answer)
         .await
         .unwrap();
     (request, answer)
@@ -67,8 +68,9 @@ async fn refusal_reason(c: &Case, request: &Value, answer: &Value) -> Value {
 
 type RefusalCase = (&'static str, Value, Value, &'static str);
 
-/// Review findings 9fcc8b49 and 546c4ce6: a worker-written label, a typed grant, a
-/// contradicting second answer, another grantee or `Decline` designate nobody.
+/// Review findings 9fcc8b49, 546c4ce6 and 00dec0ac: a worker-written label, a typed
+/// grant, a contradicting second answer, another grantee, `Decline` or a Grant the owner
+/// qualifies in the explanation designate nobody.
 /// Returns the last request that asked the fixed question.
 async fn assert_worker_text_cannot_designate(c: &Case) -> Value {
     let mut fixed: Option<Value> = None;
@@ -89,8 +91,8 @@ async fn assert_worker_text_cannot_designate(c: &Case) -> Value {
     fixed.unwrap()
 }
 
-/// Title, questions, the owner's answers and the expected refusal reason.
-fn refusal_cases(c: &Case) -> [RefusalCase; 5] {
+/// Title, questions, the owner's answer and the expected refusal reason.
+fn refusal_cases(c: &Case) -> [RefusalCase; 6] {
     let typed = json!([{"id":"access","prompt":"What access do you grant?"}]);
     let label = json!([{"id":"access","type":"choice",
         "prompt":"Which example sentence should the policy document use?",
@@ -110,31 +112,37 @@ fn refusal_cases(c: &Case) -> [RefusalCase; 5] {
         (
             "Typed grant",
             typed,
-            json!([typed_grant]),
+            json!({"answers":[typed_grant]}),
             "not_designation_request",
         ),
         (
             "Example sentence",
             label,
-            json!([choose("grant")]),
+            json!({"answers":[choose("grant")]}),
             "not_designation_request",
         ),
         (
             "Other grantee",
             holder,
-            json!([choose("grant")]),
+            json!({"answers":[choose("grant")]}),
             "not_designation_request",
         ),
         (
             "Contradicted",
             contradicted,
-            json!([choose("grant"), confirm_no]),
+            json!({"answers":[choose("grant"), confirm_no]}),
             "not_designation_request",
         ),
         (
             "Declined",
             designation_questions(c.sid(OTHER)),
-            json!([choose("decline")]),
+            json!({"answers":[choose("decline")]}),
+            "no_grant_in_answer",
+        ),
+        (
+            "Qualified grant",
+            designation_questions(c.sid(OTHER)),
+            json!({"answers":[choose("grant")],"explanation":"only for VF, not the other projects"}),
             "no_grant_in_answer",
         ),
     ]
@@ -145,9 +153,9 @@ fn refusal_cases(c: &Case) -> [RefusalCase; 5] {
 pub(super) async fn grant_designation(c: &Case) -> (Value, Value, Value) {
     let declined = assert_worker_text_cannot_designate(c).await;
     let questions = designation_questions(c.sid(OTHER));
-    let answers = json!([choose("grant")]);
+    let owner = json!({"answers":[choose("grant")]});
     let title = "Checklist orchestrator access";
-    let (request, answer) = answer_request(c, title, questions, answers, Some(&declined)).await;
+    let (request, answer) = answer_request(c, title, questions, owner, Some(&declined)).await;
     let args = json!({"request_id":id(&request),"response_id":id(&answer["responses"][0])});
     let applied = c
         .worker(OTHER, "orchestrator_designation_apply_answer", args.clone())
@@ -225,4 +233,53 @@ pub(super) async fn assert_designation_stays_narrow(c: &Case) {
         let refused = c.worker_at(OTHER, OTHER_PROJECT, method, args).await;
         assert_eq!(refused.unwrap_err(), "FORBIDDEN", "{method}");
     }
+}
+
+/// Re-applying the answer in force is confirmed with `already_applied` and is not
+/// checked again (review advice f65155cb), also when its request predates the fixed
+/// question, as a designation applied from a free-text answer does.
+pub(super) async fn assert_applied_answer_stays_confirmed(c: &Case, args: &Value) {
+    let apply = "orchestrator_designation_apply_answer";
+    let applied = c.worker(OTHER, apply, args.clone()).await.unwrap();
+    assert_eq!(applied["already_applied"], true);
+    let mut db = c.fixture.pool.begin().await.unwrap();
+    let request = args["request_id"].as_str().unwrap();
+    let legacy = json!([{"id":"access","prompt":"What access do you grant?"}]);
+    sqlx::query(
+        "UPDATE checklist.human_requests SET form=jsonb_set(form,'{questions}',$2) WHERE id=$1",
+    )
+    .bind(request)
+    .bind(&legacy)
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    db.commit().await.unwrap();
+    let applied = c.worker(OTHER, apply, args.clone()).await.unwrap();
+    assert_eq!(applied["already_applied"], true, "{applied}");
+    let fixed = designation_questions(c.sid(OTHER));
+    sqlx::query(
+        "UPDATE checklist.human_requests SET form=jsonb_set(form,'{questions}',$2) WHERE id=$1",
+    )
+    .bind(request)
+    .bind(&fixed)
+    .execute(&c.fixture.pool)
+    .await
+    .unwrap();
+}
+
+/// `service_info` reads the designation without row locks (review advice e212dfb6): it
+/// answers at once while a designate or revoke holds the head and designation rows.
+pub(super) async fn assert_view_reads_without_locks(c: &Case) {
+    let mut writer = c.fixture.pool.begin().await.unwrap();
+    for lock in [
+        "SELECT 1 FROM checklist.orchestrator_head FOR UPDATE",
+        "SELECT 1 FROM checklist.orchestrator_designations WHERE current FOR UPDATE",
+    ] {
+        sqlx::query(lock).execute(&mut *writer).await.unwrap();
+    }
+    let view = tokio::time::timeout(Duration::from_secs(1), orchestrator_view(c, OTHER))
+        .await
+        .expect("service_info waited for the designation row locks");
+    assert!(view["designation_id"].is_string(), "{view}");
+    writer.rollback().await.unwrap();
 }

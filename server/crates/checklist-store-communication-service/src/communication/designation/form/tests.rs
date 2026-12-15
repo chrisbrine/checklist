@@ -145,3 +145,67 @@ fn refusal_reasons_are_the_documented_codes() {
     );
     assert_eq!(Refusal::NoGrantInAnswer.reason(), "no_grant_in_answer");
 }
+
+/// Review finding 00dec0ac: the owner's explanation, files and image marks are part of
+/// the decision. The Mac form sends `explanation` (often empty) and `files` with every
+/// answer, and the web form sends `explanation` when it is filled in.
+#[test]
+fn grant_with_an_explanation_files_or_marks_grants_nothing() {
+    let with = |key: &str, value: Value| {
+        let mut response = choose(&["grant"]);
+        response[key] = value;
+        response
+    };
+    for blank in [
+        with("explanation", json!("")),
+        with("explanation", json!("  \n")),
+        with("files", json!([])),
+        with("inspected_images", json!([])),
+        with("inspected_images", Value::Null),
+    ] {
+        assert_eq!(
+            designation_grant(&designation_form(), &blank, SESSION),
+            Ok(()),
+            "{blank}"
+        );
+    }
+    for qualified in [
+        with("explanation", json!("only for VF, not the other projects")),
+        with("explanation", json!("not yet, after CL-600")),
+        with("files", json!([{"file_request_id":"f","object_refs":[]}])),
+        with(
+            "inspected_images",
+            json!([{"attachment_id":"a","marks":[]}]),
+        ),
+    ] {
+        assert_eq!(
+            designation_grant(&designation_form(), &qualified, SESSION),
+            Err(Refusal::NoGrantInAnswer),
+            "{qualified}"
+        );
+    }
+}
+
+/// A target attachment or review gate on the request is not part of the fixed question.
+#[test]
+fn target_and_review_fields_refuse() {
+    for key in [
+        "target_attachment_id",
+        "review_request_id",
+        "target_manifest_id",
+    ] {
+        let mut form = designation_form();
+        form[key] = json!("4f8b6c4e-0f5e-4b8e-9d55-2a4f0f6f1c12");
+        assert_eq!(
+            designation_grant(&form, &choose(&["grant"]), SESSION),
+            Err(Refusal::NotDesignationRequest),
+            "{key}"
+        );
+    }
+    let mut explained = designation_form();
+    explained["explanation"] = json!("I need this to coordinate Pass 30.");
+    assert_eq!(
+        designation_grant(&explained, &choose(&["grant"]), SESSION),
+        Ok(())
+    );
+}

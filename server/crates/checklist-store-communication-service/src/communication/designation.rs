@@ -101,13 +101,10 @@ pub(super) async fn apply_answer(
     let (session, generation) = work.actor.worker()?;
     let request = required_id(args, "request_id")?;
     let response = required_id(args, "response_id")?;
-    let home = home(db, session).await.map_err(|error| match error {
-        Fault::Rule("UNVERIFIED_SESSION", _) => refusal("session_not_registered"),
-        error => error,
-    })?;
+    let home = phases::applicant_home(db, session).await?;
     let head = lock_head(db).await?;
     let answer = phases::load_answer(db, work, request, response, session, generation).await?;
-    let (grant, proof, sequence) =
+    let (proof, sequence) =
         phases::validate_answer(db, work.project, request, response, &answer, &head).await?;
     let already_applied = phases::already_applied(
         db,
@@ -121,8 +118,10 @@ pub(super) async fn apply_answer(
     let result = json!({"status":"designated_from_answer","request_id":request,"response_id":response,
                          "session_id":session,"already_applied":already_applied});
     if already_applied {
+        // A designation in force stays confirmed, also one applied before the fixed question.
         return Ok(result);
     }
+    let grant = phases::granted(&answer)?;
     if head
         .confirmation
         .is_some_and(|confirmation| confirmation > sequence)
