@@ -1,5 +1,7 @@
 //! Owner full ticket context through the assembled HTTP routes.
 
+#[path = "ticket_context_parity/context_versions.rs"]
+mod context_versions;
 #[path = "ticket_context_parity/eligibility.rs"]
 mod eligibility;
 #[path = "ticket_context_parity/eligibility_guards.rs"]
