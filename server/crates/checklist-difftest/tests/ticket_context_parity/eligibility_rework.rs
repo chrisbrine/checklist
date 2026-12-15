@@ -243,32 +243,10 @@ async fn mcp_tool_ok(h: &EligibilityHarness, caller: &Credentials, tool: &str, a
     let minted: Value = serde_json::from_str(&admit.text().await.unwrap()).unwrap();
     let mut arguments = args.clone();
     arguments["command_id"] = minted["command_id"].clone();
-    let proto = "2026-07-28";
-    let body = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": tool, "arguments": arguments, "_meta": {
-            "checklist/command-admission": minted["command_admission"],
-            "io.modelcontextprotocol/protocolVersion": proto,
-            "io.modelcontextprotocol/clientInfo": {"name": "cl632-test", "version": "1"},
-            "io.modelcontextprotocol/clientCapabilities": {},
-        }},
-    });
-    let mcp = h.client.post(h.url.join("mcp").unwrap());
-    let resp = mcp
-        .bearer_auth(&caller.access_token)
-        .header("Mcp-Protocol-Version", proto)
-        .header("Mcp-Method", "tools/call")
-        .header("Mcp-Name", tool)
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .body(body.to_string())
-        .send()
-        .await
-        .unwrap();
-    let (status, text) = (resp.status(), resp.text().await.unwrap());
-    assert_eq!(status, StatusCode::OK, "mcp {tool}: {text}");
-    let reply: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(reply["result"]["isError"], false, "mcp {tool}: {reply}");
+    let result = h
+        .mcp(caller, tool, &arguments, Some(&minted["command_admission"]))
+        .await;
+    assert_eq!(result["isError"], false, "mcp {tool}: {result}");
 }
 
 async fn verify_policy_primary_workspace_guard(h: &EligibilityHarness) {

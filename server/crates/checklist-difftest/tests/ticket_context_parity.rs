@@ -6,6 +6,8 @@ mod eligibility;
 mod eligibility_guards;
 #[path = "ticket_context_parity/eligibility_harness.rs"]
 mod eligibility_harness;
+#[path = "ticket_context_parity/eligibility_mcp.rs"]
+mod eligibility_mcp;
 #[path = "ticket_context_parity/eligibility_membership.rs"]
 mod eligibility_membership;
 #[path = "ticket_context_parity/eligibility_rework.rs"]

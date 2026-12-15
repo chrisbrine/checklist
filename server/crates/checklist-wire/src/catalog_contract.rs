@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 
 // Compatibility fields from the first catalog are still accepted by MCP.
-// Revision guards for commands that actually use them stay in their payload.
+// Policy previews and review preparation have optional freshness guards, too.
 pub fn ignored_revision(name: &str, read_only: bool) -> bool {
-    read_only
+    (read_only && !matches!(name, "policy_preview" | "review_prepare"))
         || matches!(
             name,
             "attachment_cleanup_preview"
@@ -15,7 +15,6 @@ pub fn ignored_revision(name: &str, read_only: bool) -> bool {
                 | "import_preview"
                 | "message_mentions_prepare"
                 | "message_send"
-                | "policy_propose"
                 | "session_attach_task"
         )
 }
@@ -27,7 +26,9 @@ pub fn normalize_read(name: &str, args: &mut Value) {
     if name != "command_status" {
         fields.remove("command_id");
     }
-    fields.remove("expected_revision");
+    if ignored_revision(name, true) {
+        fields.remove("expected_revision");
+    }
 }
 
 pub fn publish_input_contract(name: &str, read_only: bool, definition: &mut Value) {

@@ -28,9 +28,12 @@ fn recipe(name: &str) -> Option<Recipe> {
         "human_request_cancel" | "human_request_revise" | "human_request_snooze" => {
             Recipe::HumanRequest
         }
-        "policy_apply" | "project_archive" | "project_edit" | "project_settings_save" => {
-            Recipe::Project
-        }
+        "policy_apply"
+        | "policy_preview"
+        | "policy_propose"
+        | "project_archive"
+        | "project_edit"
+        | "project_settings_save" => Recipe::Project,
         "status_edit" | "status_retire" => Recipe::Status,
         "tag_edit" | "tag_retire" => Recipe::Tag,
         "task_complete" | "task_edit" => Recipe::Ticket,

@@ -130,6 +130,7 @@ async fn verify_contributor_excluded(
     let prep = find_action(&contrib, "prepare_independent_review")["arguments"].clone();
     let prepared = h.ok(&h.worker_a, "review_prepare", &prep).await;
     assert_eq!(prepared["claim_acquired"], false);
+    check_mcp_review_revision(h, prep, &prepared["review_request"]["revision"]).await;
     assert_eq!(
         h.error_code(
             &h.worker_a,
@@ -144,6 +145,24 @@ async fn verify_contributor_excluded(
         .await,
         "REVIEW_INDEPENDENCE"
     );
+}
+
+async fn check_mcp_review_revision(h: &EligibilityHarness, mut args: Value, revision: &Value) {
+    let current = revision.as_i64().unwrap();
+    args.as_object_mut().unwrap().remove("expected_revision");
+    for expected in [None, Some(current), Some(current + 1)] {
+        if let Some(value) = expected {
+            args["expected_revision"] = json!(value);
+        }
+        let reply = h.mcp(&h.worker_a, "review_prepare", &args, None).await;
+        let data = &reply["structuredContent"];
+        if expected.is_some_and(|value| value != current) {
+            assert_eq!(data["error"]["code"], "REVISION_CONFLICT", "{reply}");
+        } else {
+            assert_eq!(data["review_request"]["revision"], current, "{reply}");
+            assert_eq!(data["claim_acquired"], false);
+        }
+    }
 }
 
 async fn verify_independent_review_pass(

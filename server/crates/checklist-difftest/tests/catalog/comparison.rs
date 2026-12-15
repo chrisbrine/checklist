@@ -1,9 +1,61 @@
+use exceptions::evolution::{self, Source};
+
 fn compare_swift_catalog(role: &str, rust: &BTreeMap<String, Value>, swift: &Value) -> usize {
+    compare_source(role, rust, swift, Source::Broker)
+}
+
+fn compare_source(
+    role: &str,
+    rust: &BTreeMap<String, Value>,
+    swift: &Value,
+    source: Source,
+) -> usize {
     let mut baseline = BTreeMap::new();
     assert!(
         append_tools(&mut baseline, swift).is_null(),
         "{role} Swift catalog must be complete"
     );
+    check_model_visibility(role, &baseline, rust);
+    let mut differences = Vec::new();
+    let names: BTreeSet<_> = rust.keys().chain(baseline.keys()).collect();
+    for name in names {
+        catalog_differences(
+            name,
+            "",
+            baseline.get(name),
+            rust.get(name),
+            &mut differences,
+        );
+    }
+    let audited = evolution::verify(source, role, &baseline, rust);
+    let mut unexplained = 0;
+    for difference @ (name, path, old, new) in &differences {
+        let reason = audited
+            .get(&(*name, path.as_str()))
+            .copied()
+            .or_else(|| exceptions::reason(role, difference, rust.get(*name)));
+        unexplained += usize::from(reason.is_none());
+        let difference = json!({
+            "scope":role,"tool":name,"field":if path.is_empty() { "/" } else { path },
+            "swift_present":old.is_some(),"rust_present":new.is_some(),
+            "swift":old,"rust":new,"reason":reason,
+        });
+        println!("CATALOG_DIFF {difference}");
+    }
+    println!(
+        "CATALOG_SUMMARY {role} swift={} rust={} differences={} unexplained={unexplained}",
+        baseline.len(),
+        rust.len(),
+        differences.len()
+    );
+    unexplained
+}
+
+fn check_model_visibility(
+    role: &str,
+    baseline: &BTreeMap<String, Value>,
+    rust: &BTreeMap<String, Value>,
+) {
     for hook in PRIVATE_HOOKS {
         assert!(
             !baseline.contains_key(*hook),
@@ -20,35 +72,6 @@ fn compare_swift_catalog(role: &str, rust: &BTreeMap<String, Value>, swift: &Val
             "{role} model catalog exposes owner tool {name}"
         );
     }
-    let mut differences = Vec::new();
-    let names: BTreeSet<_> = rust.keys().chain(baseline.keys()).collect();
-    for name in names {
-        catalog_differences(
-            name,
-            "",
-            baseline.get(name),
-            rust.get(name),
-            &mut differences,
-        );
-    }
-    let mut unexplained = 0;
-    for difference @ (name, path, old, new) in &differences {
-        let reason = exceptions::reason(role, difference, rust.get(*name));
-        unexplained += usize::from(reason.is_none());
-        let difference = json!({
-            "scope":role,"tool":name,"field":if path.is_empty() { "/" } else { path },
-            "swift_present":old.is_some(),"rust_present":new.is_some(),
-            "swift":old,"rust":new,"reason":reason,
-        });
-        println!("CATALOG_DIFF {difference}");
-    }
-    println!(
-        "CATALOG_SUMMARY {role} swift={} rust={} differences={} unexplained={unexplained}",
-        baseline.len(),
-        rust.len(),
-        differences.len()
-    );
-    unexplained
 }
 
 type CatalogDifference<'a> = (&'a str, String, Option<&'a Value>, Option<&'a Value>);
@@ -146,7 +169,12 @@ fn in_process_catalog_matches_recorded_swift() {
         ("combined", &["worker", "reviewer"][..], "enrolled"),
     ] {
         let rust = in_process_scope(&tools, roles);
-        unexplained += compare_swift_catalog(scope, &rust, &swift[baseline]["tools_list"]);
+        unexplained += compare_source(
+            scope,
+            &rust,
+            &swift[baseline]["tools_list"],
+            Source::Registry,
+        );
     }
     assert_eq!(unexplained, 0, "unexplained in-process catalog rows");
 }

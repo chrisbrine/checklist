@@ -43,7 +43,8 @@ pub(super) async fn run() {
     notes(&mcp).await;
     inbox_paging::check(&mcp, &sender).await;
     requests(&mcp).await;
-    policy_epic_cleanup(&mcp).await;
+    policy_revision_guards(&mcp).await;
+    epic_cleanup(&mcp).await;
     imports(&mcp).await;
     catalog_probe::probe(&mcp).await;
     mutations::check(&mcp).await;
@@ -262,14 +263,26 @@ async fn requests(mcp: &Mcp<'_>) {
     }
 }
 
-async fn policy_epic_cleanup(mcp: &Mcp<'_>) {
+async fn policy_revision_guards(mcp: &Mcp<'_>) {
+    let stale = json!({"policy":{"required_gates":["review"]},"expected_revision":2});
+    for reply in [
+        mcp.read("policy_preview", stale.clone()).await,
+        mcp.write("policy_propose", stale).await,
+    ] {
+        assert_eq!(reply["error"]["code"], "REVISION_CONFLICT", "{reply}");
+    }
     for fields in [
         json!({"policy":{"required_gates":["review"]}}),
         json!({"policy":{"required_gates":["review"]},"expected_revision":1,"mode":"future_attempts"}),
     ] {
+        let preview = mcp.read("policy_preview", fields.clone()).await;
+        assert!(preview["digest"].is_string(), "{preview}");
         let proposed = mcp.write("policy_propose", fields).await;
         assert_eq!(proposed["command_outcome"], "succeeded", "{proposed}");
     }
+}
+
+async fn epic_cleanup(mcp: &Mcp<'_>) {
     for fields in [
         json!({"name":"Minimal fixture epic"}),
         json!({"name":"Maximal fixture epic","brief":"Fixture","description":"Fixture","expected_revision":1}),

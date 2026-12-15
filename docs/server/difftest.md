@@ -109,6 +109,12 @@ new app.
   declared list. Assert absence of both private Codex hook methods on every
   model-visible catalog, while checking their authorized private shim routes. Compare input fields, requiredness, conditionals, enum domains and
   output shape. Preserve user-visible directions where the source contract fixes them.
+- For enrolled roles, `checklist-difftest/fixtures/catalog/contract-deltas.json`
+  records changes since Swift retirement. Each rule names its tools, exact scopes,
+  JSON pointer and contract. An omitted value means the field must be absent.
+  The broker adds managed-upload guidance to the registry's attachment description.
+  Both comparisons check each side even when a field reverts to its Swift value.
+  Update an expectation only after checking the handler and the cited contract.
 - Declared transport differences are Unix-socket local path versus HTTPS URL handle,
   signed owner proof versus trusted channel, old setup generation versus new enrollment
   proof, legacy long poll versus SSE, and explicit S3 Trash retention. Normalize files
