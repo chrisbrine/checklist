@@ -11,7 +11,7 @@ Independent review example (non-contributor Claude, Codex or Gemini). Omit `comm
 {"project_id":"<proj>","task_id":"EX-12","expected_revision":7,"phase":"review","review_request_id":"<req>","target_manifest_id":"<man>","gate":"review"}
 ```
 
-3. **Post-claim `review_context` & `review_evidence_add`**: re-read `review_context` for `contract_sha256`, `project_instruction_refs` (`AGENTS.md`, `CLAUDE.md`, `docs/agents/*.md`), `source_relevance`; read `task_context` for `direction_cursor`. Inspect captured inputs (never mutable files or author claims) and attach your report -> `artifact_id`, `sha256`:
+3. **Post-claim `review_context` & `review_evidence_add`**: re-read `review_context` for `review_contract.sha256`, `project_instruction_refs` (`AGENTS.md`, `CLAUDE.md`, `docs/agents/*.md`), `source_relevance`; read `task_context` for `direction_cursor`. Inspect captured inputs (not mutable files/claims), attach report -> `artifact_id`, `sha256`:
 
 ```json
 {"project_id":"<proj>","attempt_id":"<att>","claim_token":"<tok>","title":"EX-12 review","body":"Verified captured fix and tests."}
