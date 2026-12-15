@@ -202,10 +202,12 @@ async fn assert_expired_reauth_challenges_are_replaced(server: &Assembly) {
 
 fn concrete_route(template: &str) -> String {
     let fixture_id = "7cf9246d-b6b6-489a-adc7-3f34b667f3ef";
+    let selector = checklist_domain::browser_selector::encode(PROJECT).unwrap();
     let mut segments = Vec::new();
     for segment in template.split('/') {
         let value = match segment {
             "{project_id}" => PROJECT,
+            "{p}" => &selector,
             "{page}" | "{part}" | "{ordinal}" => "1",
             value if value.starts_with('{') && value.ends_with('}') => fixture_id,
             value => value,

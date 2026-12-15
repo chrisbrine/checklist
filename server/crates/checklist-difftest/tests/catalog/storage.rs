@@ -55,8 +55,8 @@ async fn storage_object_authority_rechecks_each_grant_layer() {
     not(feature = "assembled-3i"),
     ignore = "needs L2: PostgreSQL and broker"
 )]
-async fn storage_full_grant_preserves_persisted_role_fences() {
-    let (server, caller) = evidence_caller("full-authority", "combined").await;
+async fn storage_worker_gains_reviewer_access_only_with_full_grants() {
+    let (server, caller) = evidence_caller("full-authority", "worker").await;
     let mut tx = server.db.pool.begin().await.unwrap();
     let session = &caller.issuer_id;
     sqlx::query(
@@ -68,8 +68,6 @@ async fn storage_full_grant_preserves_persisted_role_fences() {
     .execute(&mut *tx)
     .await
     .unwrap();
-    assert!(object_capability(&mut tx, session, "reviewer", "attachment_read").await);
-
     for statement in [
         r#"UPDATE checklist.project_grants SET capabilities='["full"]' WHERE issuer_id=$1"#,
         r#"UPDATE checklist.identity_workspace_capabilities SET capabilities='["full"]'
@@ -77,6 +75,7 @@ async fn storage_full_grant_preserves_persisted_role_fences() {
         r#"UPDATE checklist.identity_broker_sessions SET attestation=jsonb_set(attestation,'{capabilities}','["full"]')
            WHERE session_id=$1"#,
     ] {
+        assert!(!object_capability(&mut tx, session, "reviewer", "attachment_read").await);
         sqlx::query(statement)
             .bind(session)
             .execute(&mut *tx)
@@ -84,7 +83,7 @@ async fn storage_full_grant_preserves_persisted_role_fences() {
             .unwrap();
     }
     assert!(object_capability(&mut tx, session, "worker", "attachment_read").await);
-    assert!(!object_capability(&mut tx, session, "reviewer", "attachment_read").await);
+    assert!(object_capability(&mut tx, session, "reviewer", "attachment_read").await);
     assert!(!object_capability(&mut tx, session, "worker", "full").await);
     tx.rollback().await.unwrap();
 }
