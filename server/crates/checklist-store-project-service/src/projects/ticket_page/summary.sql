@@ -45,4 +45,4 @@ LEFT JOIN LATERAL (
     WHERE o.project_id=g.project_id AND o.triage_id=g.id AND o.ended_at IS NULL AND o.state='active'
     ORDER BY o.revision DESC LIMIT 1
 ) orchestrator ON true
-WHERE t.project_id=$1 AND t.id=$2
+WHERE t.project_id=$1 AND t.id=ANY($2::text[])

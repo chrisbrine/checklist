@@ -1,3 +1,6 @@
+#[path = "batch_hydration.rs"]
+mod batch_hydration;
+
 use super::batches::dispatch_review_batch;
 use super::identity_fixture::PROJECT;
 use super::scenarios::{Case, auth};

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 pub async fn list(
     db: &mut PgConnection,
     p: &str,
@@ -54,15 +55,57 @@ pub async fn list(
         let (last, _) = &rows[limit as usize - 1];
         next = Some(seal_page(*last, &binding, now, state.key)?);
     }
-    let mut groups = Vec::new();
-    for (_, row) in rows.into_iter().take(limit as usize) {
-        groups.push(projection(db, p, row).await?);
-    }
+    let groups = project_many(db, p, rows, limit as usize).await?;
     let mut data = json!({"groups":groups});
     if let Some(cursor) = next {
         data["next_cursor"] = json!(cursor);
     }
     Ok(data)
+}
+
+async fn project_many(
+    db: &mut PgConnection,
+    p: &str,
+    rows: Vec<(i64, Value)>,
+    limit: usize,
+) -> Result<Vec<Value>, Error> {
+    let mut epics: Vec<Value> = rows.into_iter().take(limit).map(|(_, row)| row).collect();
+    if epics.is_empty() {
+        return Ok(epics);
+    }
+    let ids: Vec<String> = epics
+        .iter()
+        .map(|epic| Ok(epic["id"].as_str().ok_or(Error::Conflict)?.to_owned()))
+        .collect::<Result<_, Error>>()?;
+    let rows: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT epic_id::text, member FROM (
+            SELECT epic_id,
+                jsonb_build_object('task_id',id,
+                    'joined_at',COALESCE(details->>'epic_joined_at',created_at::text)) AS member,
+                row_number() OVER (PARTITION BY epic_id ORDER BY storage_order) AS rn
+            FROM checklist.tickets
+            WHERE project_id=$1 AND epic_id=ANY($2::text[]) AND NOT purged
+         ) ranked WHERE rn<=10001 ORDER BY epic_id, rn",
+    )
+    .bind(p)
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+    let mut by_epic: HashMap<String, Vec<Value>> = HashMap::new();
+    for (epic_id, member) in rows {
+        let entry = by_epic.entry(epic_id).or_default();
+        entry.push(member);
+        if entry.len() > 10000 {
+            return Err(Error::Conflict);
+        }
+    }
+    for epic in &mut epics {
+        let epic_id = epic["id"].as_str().ok_or(Error::Conflict)?;
+        let members = by_epic.remove(epic_id).unwrap_or_default();
+        epic["task_ids"] = json!(members.iter().map(|v| &v["task_id"]).collect::<Vec<_>>());
+        epic["members"] = json!(members);
+    }
+    Ok(epics)
 }
 
 async fn exact(db: &mut PgConnection, project: &str, epic_id: &str) -> CommandResult {

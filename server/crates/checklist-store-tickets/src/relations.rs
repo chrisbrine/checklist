@@ -1,6 +1,7 @@
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::HashMap;
 
 use super::task_ref;
 
@@ -10,69 +11,167 @@ macro_rules! sql_edge { () => { "r.details || jsonb_strip_nulls(jsonb_build_obje
     'target_task_id',CASE WHEN r.state <> 'unresolved' AND r.details->>'original_target_task_id' IS NULL THEN r.target_task_id END,
     'relation',r.relation,'required',r.required,'state',r.state,'created_at',r.created_at))" }; }
 
-type PrerequisiteRow = (
-    Value,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<i64>,
-    Option<String>,
-    Option<String>,
-    Option<bool>,
-    Option<bool>,
-    Option<bool>,
-    Option<String>,
-);
+#[derive(sqlx::FromRow)]
+struct PrerequisiteRow {
+    source_task_id: String,
+    edge: Value,
+    target_id: Option<String>,
+    key: Option<String>,
+    title: Option<String>,
+    revision: Option<i64>,
+    category: Option<String>,
+    status: Option<String>,
+    purged: Option<bool>,
+    archived: Option<bool>,
+    trashed: Option<bool>,
+    disposition: Option<String>,
+}
 
 pub async fn prerequisites(
     db: &mut PgConnection,
     p: &str,
     task: &str,
 ) -> Result<Vec<Value>, Error> {
-    let rows: Vec<PrerequisiteRow> =
-        sqlx::query_as(concat!("SELECT ",sql_edge!(),", t.id::text,t.key,t.title,t.revision::bigint,s.category,s.name,t.purged,
-            t.archived,t.trashed,t.details->>'disposition' FROM checklist.relations r LEFT JOIN checklist.tickets t
-            ON t.project_id=r.project_id AND t.id=r.target_task_id AND r.state<>'unresolved'
-            LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-            WHERE r.project_id=$1 AND r.source_task_id=$2 AND r.state<>'removed' AND r.relation='depends_on'
-            ORDER BY r.created_at NULLS FIRST,r.id LIMIT 1001"))
-        .bind(p).bind(task).fetch_all(db).await?;
-    if rows.len() > 1000 {
-        return Err(Error::Conflict);
+    Ok(prerequisites_many(db, p, &[task])
+        .await?
+        .remove(task)
+        .unwrap_or_default())
+}
+
+pub(crate) async fn prerequisites_many(
+    db: &mut PgConnection,
+    p: &str,
+    tasks: &[&str],
+) -> Result<HashMap<String, Vec<Value>>, Error> {
+    if tasks.is_empty() {
+        return Ok(HashMap::new());
     }
-    Ok(rows.into_iter().map(|(edge,id,key,title,revision,category,status,purged,archived,trashed,disposition)| {
-        let mut data = json!({"relation_id":edge["id"],"required":edge["required"].as_bool().unwrap_or(true),"state":edge["state"]});
-        if let Some(target)=id {
-            let category = if purged==Some(true) { "purged" } else { category.as_deref().unwrap_or("unknown") };
-            let disposition = disposition.as_deref().unwrap_or("open");
-            let key = key.as_deref().unwrap_or(&target);
-            let satisfied = category=="done" && trashed!=Some(true) && disposition!="superseded";
-            let status = if purged==Some(true) {"Purged ticket"} else {status.as_deref().unwrap_or("Unknown")};
-            let title = title.as_deref().unwrap_or("");
-            data["resolved"]=json!(true);
-            data["satisfied"]=json!(satisfied);
-            data["task_id"]=json!(target);
-            data["key"]=json!(key);
-            data["title"]=json!(title);
-            data["task_revision"]=json!(revision.unwrap_or(1));
-            data["status_category"]=json!(category);
-            data["status_name"]=json!(status);
-            data["archived"]=json!(archived.unwrap_or(false));
-            data["trashed"]=json!(trashed.unwrap_or(false));
-            data["disposition"]=json!(disposition);
-            let condition = if purged==Some(true) {"purged"} else if trashed==Some(true) {"trashed"} else if disposition=="superseded" {"superseded duplicate"} else {category};
-            if !satisfied {
-                data["reason"]=json!(format!("Prerequisite {key} {title:?} must be Done (currently {condition}). Canceled work does not satisfy a prerequisite."));
-            }
-        } else {
-            let reference=edge["target_legacy_ref"].as_str().or(edge["original_target_task_id"].as_str()).unwrap_or("unknown ticket");
-            data["resolved"]=json!(false);
-            data["satisfied"]=json!(false);
-            data["legacy_reference"]=json!(reference);
-            data["reason"]=json!(format!("Unresolved prerequisite: {reference}."));
+    let rows: Vec<PrerequisiteRow> = sqlx::query_as(concat!(
+        "SELECT source_task_id::text, edge, target_id, key, title, revision, category, status,
+            purged, archived, trashed, disposition
+         FROM (
+            SELECT r.source_task_id, ",
+        sql_edge!(),
+        " AS edge, t.id::text AS target_id, t.key, t.title, t.revision::bigint AS revision,
+                s.category, s.name AS status, t.purged, t.archived, t.trashed,
+                t.details->>'disposition' AS disposition,
+                row_number() OVER (PARTITION BY r.source_task_id ORDER BY r.created_at NULLS FIRST, r.id) AS rn
+            FROM checklist.relations r
+            LEFT JOIN checklist.tickets t
+              ON t.project_id=r.project_id AND t.id=r.target_task_id AND r.state<>'unresolved'
+            LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
+            WHERE r.project_id=$1 AND r.source_task_id=ANY($2::text[])
+              AND r.state<>'removed' AND r.relation='depends_on'
+         ) ranked WHERE rn<=1001 ORDER BY source_task_id, rn"
+    ))
+    .bind(p)
+    .bind(tasks)
+    .fetch_all(db)
+    .await?;
+    let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
+    for row in rows {
+        let source = row.source_task_id.clone();
+        let entry = grouped.entry(source).or_default();
+        entry.push(format_prerequisite(row));
+        if entry.len() > 1000 {
+            return Err(Error::Conflict);
         }
-        data
-    }).collect())
+    }
+    Ok(grouped)
+}
+
+fn format_prerequisite(row: PrerequisiteRow) -> Value {
+    let mut data = json!({
+        "relation_id": row.edge["id"],
+        "required": row.edge["required"].as_bool().unwrap_or(true),
+        "state": row.edge["state"],
+    });
+    let Some(target) = row.target_id else {
+        let reference = row.edge["target_legacy_ref"]
+            .as_str()
+            .or(row.edge["original_target_task_id"].as_str())
+            .unwrap_or("unknown ticket");
+        data["resolved"] = json!(false);
+        data["satisfied"] = json!(false);
+        data["legacy_reference"] = json!(reference);
+        data["reason"] = json!(format!("Unresolved prerequisite: {reference}."));
+        return data;
+    };
+    let purged = row.purged == Some(true);
+    let trashed = row.trashed == Some(true);
+    let category = if purged {
+        "purged"
+    } else {
+        row.category.as_deref().unwrap_or("unknown")
+    };
+    let disposition = row.disposition.as_deref().unwrap_or("open");
+    let key = row.key.as_deref().unwrap_or(&target);
+    let satisfied = category == "done" && !trashed && disposition != "superseded";
+    let status = if purged {
+        "Purged ticket"
+    } else {
+        row.status.as_deref().unwrap_or("Unknown")
+    };
+    let title = row.title.as_deref().unwrap_or("");
+    data["resolved"] = json!(true);
+    data["satisfied"] = json!(satisfied);
+    data["task_id"] = json!(target);
+    data["key"] = json!(key);
+    data["title"] = json!(title);
+    data["task_revision"] = json!(row.revision.unwrap_or(1));
+    data["status_category"] = json!(category);
+    data["status_name"] = json!(status);
+    data["archived"] = json!(row.archived.unwrap_or(false));
+    data["trashed"] = json!(trashed);
+    data["disposition"] = json!(disposition);
+    if !satisfied {
+        let condition = prerequisite_condition(purged, trashed, disposition, category);
+        data["reason"] = json!(format!(
+            "Prerequisite {key} {title:?} must be Done (currently {condition}). Canceled work does not satisfy a prerequisite."
+        ));
+    }
+    data
+}
+
+fn prerequisite_condition<'a>(
+    purged: bool,
+    trashed: bool,
+    disposition: &str,
+    category: &'a str,
+) -> &'a str {
+    if purged {
+        "purged"
+    } else if trashed {
+        "trashed"
+    } else if disposition == "superseded" {
+        "superseded duplicate"
+    } else {
+        category
+    }
+}
+
+pub(crate) async fn canonical_many(
+    db: &mut PgConnection,
+    p: &str,
+    duplicate_tasks: &[&str],
+) -> Result<HashMap<String, String>, Error> {
+    if duplicate_tasks.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "WITH RECURSIVE route(origin, id, next) AS (
+            SELECT id, id, details->>'duplicate_of_task_id'
+            FROM checklist.tickets WHERE project_id=$1 AND id=ANY($2::text[])
+            UNION
+            SELECT r.origin, t.id, t.details->>'duplicate_of_task_id'
+            FROM route r JOIN checklist.tickets t ON t.project_id=$1 AND t.id=r.next
+         ) SELECT origin::text, id::text FROM route WHERE next IS NULL",
+    )
+    .bind(p)
+    .bind(duplicate_tasks)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 pub(super) async fn canonical(
@@ -84,13 +183,10 @@ pub(super) async fn canonical(
     if initial["duplicate_of_task_id"].is_null() {
         return Ok(task.to_owned());
     }
-    let terminal: Option<String> = sqlx::query_scalar("WITH RECURSIVE route(id,next) AS (
-        SELECT id,details->>'duplicate_of_task_id' FROM checklist.tickets WHERE project_id=$1 AND id=$2
-        UNION SELECT t.id,t.details->>'duplicate_of_task_id' FROM route r JOIN checklist.tickets t
-        ON t.project_id=$1 AND t.id=r.next
-    ) SELECT id::text FROM route WHERE next IS NULL")
-        .bind(p).bind(task).fetch_optional(db).await?;
-    terminal.ok_or(Error::Conflict)
+    canonical_many(db, p, &[task])
+        .await?
+        .remove(task)
+        .ok_or(Error::Conflict)
 }
 
 async fn aliases(db: &mut PgConnection, p: &str, task: Option<&str>) -> Result<Vec<Value>, Error> {

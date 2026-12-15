@@ -3,7 +3,7 @@ use checklist_store_core::Error;
 use checklist_store_projects::{CommandResult, Fault, id, string};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const GROUP_FIELDS: &str = "g.details || jsonb_build_object('id',g.id,'project_id',g.project_id,
  'kind','triage','key',g.key,'revision',g.revision,'name',g.name,'archived',g.archived,
@@ -44,6 +44,26 @@ const FIELDS: &[&str] = &[
     "archived_at",
     "archive_reason",
 ];
+const ORCHESTRATION_FIELDS: &[&str] = &[
+    "orchestration",
+    "orchestration_connection",
+    "active_attention",
+    "orchestrator",
+    "plan",
+];
+const MEMBER_FIELDS: &[&str] = &[
+    "members",
+    "task_ids",
+    "member_count",
+    "status_state",
+    "status_id",
+    "status_name",
+    "status_category",
+    "derived_status",
+    "active_attention",
+    "active_navigation",
+    "member_counts_by_status",
+];
 
 pub async fn group(db: &mut PgConnection, p: &str, triage: &str) -> Result<Value, Error> {
     let query =
@@ -58,11 +78,16 @@ pub async fn group(db: &mut PgConnection, p: &str, triage: &str) -> Result<Value
 
 pub async fn project_view(db: &mut PgConnection, p: &str, triage: &str) -> CommandResult {
     let group = group(db, p, triage).await?;
-    project_group(db, p, group, &BTreeSet::new()).await
+    project_groups(db, p, vec![group], &BTreeSet::new())
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::Conflict.into())
 }
 
 #[derive(sqlx::FromRow)]
 struct Member {
+    triage: String,
     task: String,
     data: Value,
     status: Option<String>,
@@ -71,15 +96,55 @@ struct Member {
     active: bool,
 }
 
-async fn project_group(
+struct Sections {
+    orchestration: bool,
+    members: bool,
+    history: bool,
+    batches: bool,
+}
+
+impl Sections {
+    fn from_fields(fields: &BTreeSet<&str>) -> Self {
+        let wants = |name: &str| fields.is_empty() || fields.contains(name);
+        Self {
+            orchestration: ORCHESTRATION_FIELDS.iter().any(|name| wants(name)),
+            members: MEMBER_FIELDS.iter().any(|name| wants(name)),
+            history: wants("membership_history"),
+            batches: wants("batches"),
+        }
+    }
+}
+
+async fn project_groups(
     db: &mut PgConnection,
     p: &str,
-    mut result: Value,
+    mut rows: Vec<Value>,
     fields: &BTreeSet<&str>,
-) -> CommandResult {
-    let triage = result["id"].as_str().ok_or(Error::Conflict)?.to_owned();
+) -> Result<Vec<Value>, Fault> {
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|row| Ok(row["id"].as_str().ok_or(Error::Conflict)?.to_owned()))
+        .collect::<Result<_, Error>>()?;
+    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let sections = Sections::from_fields(fields);
+    let mut loaded = details::fetch(db, p, &id_refs, &sections).await?;
+    for (result, triage) in rows.iter_mut().zip(ids.iter()) {
+        apply_group(result, triage, fields, &sections, &mut loaded)?;
+    }
+    Ok(rows)
+}
+
+fn apply_group(
+    result: &mut Value,
+    triage: &str,
+    fields: &BTreeSet<&str>,
+    sections: &Sections,
+    loaded: &mut details::Loaded,
+) -> Result<(), Fault> {
     let wants = |name: &str| fields.is_empty() || fields.contains(name);
-    let wants_any = |names: &[&str]| names.iter().any(|name| wants(name));
     if wants("phase") && result.get("phase").is_none() {
         result["phase"] = Value::Null;
     }
@@ -89,31 +154,7 @@ async fn project_group(
     } else {
         "history_label"
     });
-    if wants_any(&[
-        "orchestration",
-        "orchestration_connection",
-        "active_attention",
-        "orchestrator",
-        "plan",
-    ]) {
-        details::orchestration(db, p, &triage, &mut result).await?;
-    }
-    if wants_any(&[
-        "members",
-        "task_ids",
-        "member_count",
-        "status_state",
-        "status_id",
-        "status_name",
-        "status_category",
-        "derived_status",
-        "active_attention",
-        "active_navigation",
-        "member_counts_by_status",
-    ]) {
-        details::members(db, p, &triage, &mut result).await?;
-    }
-    details::history(db, p, &triage, &mut result, &wants).await?;
+    details::apply_loaded(result, triage, sections, loaded)?;
     if wants("member_warnings") {
         result["member_warnings"] = json!([]);
     }
@@ -123,7 +164,7 @@ async fn project_group(
             .ok_or(Error::Conflict)?
             .retain(|key, _| fields.contains(key.as_str()));
     }
-    Ok(result)
+    Ok(())
 }
 
 fn requested_fields(args: &Value) -> Result<BTreeSet<&'static str>, Fault> {
@@ -168,7 +209,19 @@ pub async fn list(db: &mut PgConnection, p: &str, args: &Value) -> CommandResult
         .transpose()?;
     let fields = requested_fields(args)?;
     let include_archived = parse_include_archived(args)?;
-    if let Some(triage) = triage {
+    let rows = fetch_triage_rows(db, p, triage, key, include_archived).await?;
+    let groups = project_groups(db, p, rows, &fields).await?;
+    Ok(json!({"groups":groups}))
+}
+
+async fn fetch_triage_rows(
+    db: &mut PgConnection,
+    p: &str,
+    triage: Option<&str>,
+    key: Option<&str>,
+    include_archived: bool,
+) -> Result<Vec<Value>, Fault> {
+    if let (Some(triage), Some(_)) = (triage, key) {
         group(db, p, triage).await?;
     }
     let query = format!(
@@ -184,6 +237,9 @@ pub async fn list(db: &mut PgConnection, p: &str, args: &Value) -> CommandResult
         .bind(include_archived || triage.is_some() || key.is_some())
         .fetch_all(&mut *db)
         .await?;
+    if triage.is_some() && key.is_none() && rows.is_empty() {
+        return Err(Error::NotFound.into());
+    }
     if key.is_some() && rows.len() > 1 {
         let matches: Vec<_> = rows
             .iter()
@@ -191,9 +247,5 @@ pub async fn list(db: &mut PgConnection, p: &str, args: &Value) -> CommandResult
             .collect();
         return Err(Fault::Rule("AMBIGUOUS_GROUP", json!({"matches":matches})));
     }
-    let mut groups = Vec::with_capacity(rows.len());
-    for row in rows {
-        groups.push(project_group(db, p, row, &fields).await?);
-    }
-    Ok(json!({"groups":groups}))
+    Ok(rows)
 }

@@ -21,6 +21,9 @@ pub(crate) mod project_schema;
 #[path = "worker_fixture.rs"]
 mod worker_fixture;
 
+#[path = "batch_hydration.rs"]
+mod batch_hydration;
+
 struct Server {
     fixture: Fixture,
     client: Client,

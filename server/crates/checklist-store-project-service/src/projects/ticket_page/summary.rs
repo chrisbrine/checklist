@@ -1,7 +1,16 @@
 use checklist_store_core::Error;
-use checklist_store_tickets::projection;
+use checklist_store_tickets::{ProjectionFields, project_many};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::HashMap;
+
+const SUMMARY_PROJECTION: ProjectionFields = ProjectionFields {
+    tags: true,
+    prerequisites: true,
+    active_attention: true,
+    canonical_task_id: false,
+    status_reason: true,
+};
 
 const FIELDS: &[&str] = &[
     "id",
@@ -39,20 +48,33 @@ const FIELDS: &[&str] = &[
     "trashed",
 ];
 
-pub(super) async fn read(
+pub(super) async fn read_many(
     db: &mut PgConnection,
     project: &str,
-    task: &str,
+    tasks: &[&str],
     owner: bool,
-) -> Result<Value, Error> {
-    let raw: Value = sqlx::query_scalar(include_str!("summary.sql"))
+    requested: ProjectionFields,
+) -> Result<HashMap<String, Value>, Error> {
+    if tasks.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<Value> = sqlx::query_scalar(include_str!("summary.sql"))
         .bind(project)
-        .bind(task)
+        .bind(tasks)
         .bind(owner)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::NotFound)?;
-    compact(projection(db, project, raw).await?)
+        .fetch_all(&mut *db)
+        .await?;
+    let projected =
+        project_many(db, project, rows, SUMMARY_PROJECTION.intersect(requested)).await?;
+    let mut by_id = HashMap::with_capacity(projected.len());
+    for row in projected {
+        let id = row["id"].as_str().ok_or(Error::Conflict)?.to_owned();
+        by_id.insert(id, compact(row)?);
+    }
+    if tasks.iter().any(|task| !by_id.contains_key(*task)) {
+        return Err(Error::NotFound);
+    }
+    Ok(by_id)
 }
 
 fn compact(mut row: Value) -> Result<Value, Error> {
