@@ -1,7 +1,8 @@
 mod payload;
 
 pub use payload::{
-    ReceiptBody, body_for_storage, read_raw_receipt_payload, read_receipt_payload, save_payload,
+    PayloadBinding, ReceiptBody, body_for_storage, read_live_command_payload,
+    read_live_message_payload, read_raw_receipt_payload, read_receipt_payload, save_payload,
 };
 
 use checklist_store_core::Error;
@@ -106,7 +107,11 @@ pub mod queues;
 
 pub use authority::{Access, Authorize, Caller, CommandScope, IssuerKind, Scope, check_caller};
 pub use command_store::AdmissionStore;
-pub use commands::{Command, Receipt, ReceiptOutcome};
+pub use commands::{
+    AddressLocator, Command, CommandAddress, Receipt, ReceiptOutcome, StatusLookup,
+    find_command_address, lock_project_removal, lock_store_removal, owner_owns_command,
+    read_status_in_tx, status_commit_error,
+};
 pub use operations::{
     Interruption, Operation, OperationRun, OperationState, restart::commit_upload_drive,
 };

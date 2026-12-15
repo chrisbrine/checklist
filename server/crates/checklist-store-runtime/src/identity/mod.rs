@@ -25,8 +25,8 @@ mod source_archives;
 pub(crate) mod workflow;
 
 pub use assembly::{
-    ActivityAuthority, ApprovalAttachment, CommunicationProjection, CommunicationRead,
-    CompatibilityRequest, ReceiptAddress, ReceiptLocator,
+    ActivityAuthority, ApprovalAttachment, BoundReceiptQuery, CommunicationProjection,
+    CommunicationRead, CompatibilityRequest, ReceiptAddress, ReceiptLocator,
 };
 pub use checklist_store_identity::browser::{BrowserApproval, BrowserRevoke, BrowserScopeChange};
 pub use checklist_store_identity::{

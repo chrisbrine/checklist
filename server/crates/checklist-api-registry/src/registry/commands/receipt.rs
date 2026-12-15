@@ -15,17 +15,14 @@ use checklist_api::base::{
 use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
-use checklist_store_runtime::identity::{AgentAction, ReceiptAddress, ReceiptLocator};
+use checklist_store_runtime::identity::{BoundReceiptQuery, ReceiptAddress, ReceiptLocator};
 use serde_json::{Value, json};
 use std::{
-    future::{Future, poll_fn},
-    pin::pin,
     sync::{Arc, OnceLock},
-    task::Poll,
     time::Duration,
 };
 use terminal::wire_terminal;
-use tokio::time::{Instant, sleep_until};
+use wait::wait_for_receipt;
 
 impl Registry {
     pub(in crate::registry) async fn message_wire(
@@ -43,12 +40,7 @@ impl Registry {
         else {
             return Ok(None);
         };
-        let id = serde_json::to_string(&receipt.command_id)
-            .map_err(|_| Error::receipt_unavailable(&receipt.command_id, Error::Conflict))?;
-        Ok(Some(format!(
-            "{{\"command_id\":{id},\"command_outcome\":\"succeeded\",\"data\":{}}}",
-            body.get()
-        )))
+        format_message_wire(&receipt.command_id, &body).map(Some)
     }
 
     async fn bound_receipt(
@@ -58,77 +50,57 @@ impl Registry {
         project_hint: Option<&str>,
         protection: &ReceiptWaitProtection<'_>,
     ) -> Result<BoundReceipt, AuthError> {
-        let identity = &self.0.config.identity;
-        let address = Arc::new(identity.receipt_address(access, locator).await?);
-        let project = address.project.as_deref();
-        if project_hint.is_some_and(|hint| Some(hint) != project) {
-            return Err(Error::NotFound.into());
-        }
         let owner = access.starts_with("owner.access.");
-        let actions: Arc<[_]> = if owner {
-            Vec::new()
-        } else {
-            agent_actions(&address.method)
-        }
-        .into();
-        self.cover_receipt(access, &address, &actions, protection, owner)
-            .await?;
-        let (mut receipt, action) = if owner {
-            (
-                identity
-                    .owner_receipt(access, project, &address.command_id)
-                    .await?,
-                None,
-            )
-        } else {
-            agent_receipt(
-                identity,
-                access,
-                project.ok_or(Error::Unauthorized)?,
-                &address,
-                &actions,
-            )
-            .await?
+        let query = BoundReceiptQuery {
+            access,
+            locator,
+            project_hint,
         };
-        if let ReceiptLocator::Operation(expected) = locator
-            && !matches!(&receipt.outcome, ReceiptOutcome::Operation(operation) if operation.id == expected)
+        let identity = &self.0.config.identity;
+        match identity
+            .read_bound_receipt(query, agent_actions, || protection.authorize())
+            .await
         {
-            let error = if owner {
-                Error::receipt_unavailable(&receipt.command_id, Error::NotFound)
-            } else {
-                Error::NotFound
-            };
-            return Err(error.into());
+            Ok(read) => {
+                self.ensure_receipt_cover(access, &read.address, protection, owner)
+                    .await?;
+                let raw = read
+                    .raw_message
+                    .map(|body| format_message_wire(&read.receipt.command_id, &body))
+                    .transpose()?;
+                Ok((read.receipt, raw, read.waiting_reason))
+            }
+            Err(failure) => {
+                if let Some(address) = failure.address
+                    && needs_error_coverage(&failure.error, owner)
+                {
+                    self.ensure_receipt_cover(access, &address, protection, owner)
+                        .await?;
+                }
+                Err(failure.error)
+            }
         }
-        protection.authorize();
-        let (raw, waiting_reason) = if address.method == "message_send" {
-            (self.message_wire(access, project, &receipt).await?, None)
-        } else {
-            let waiting = identity
-                .hydrate_bound_receipt(access, &address, action, &mut receipt)
-                .await
-                .map_err(|error| match error {
-                    AuthError::Store(Error::ResultExpired) => error,
-                    error => Error::receipt_unavailable(&receipt.command_id, error.into()).into(),
-                })?;
-            (None, waiting)
-        };
-        Ok((receipt, raw, waiting_reason))
     }
 
-    async fn cover_receipt(
+    async fn ensure_receipt_cover(
         &self,
         access: &str,
-        address: &Arc<ReceiptAddress>,
-        actions: &Arc<[AgentAction]>,
+        address: &ReceiptAddress,
         protection: &ReceiptWaitProtection<'_>,
         owner: bool,
     ) -> Result<(), AuthError> {
         if protection.proof.get().is_some() {
             return Ok(());
         }
+        let actions: Arc<[_]> = if owner {
+            Vec::new()
+        } else {
+            agent_actions(&address.method)
+        }
+        .into();
+        let address = Arc::new(address.clone());
         match self
-            .receipt_response_authority(access, address.clone(), Some(actions.clone()))
+            .receipt_response_authority(access, address.clone(), Some(actions))
             .await
         {
             Ok(authority) => {
@@ -157,6 +129,7 @@ impl Registry {
         let protection = ReceiptWaitProtection::new(wait, transport);
         let result = wait_for_receipt(
             || self.bound_receipt(access, locator, project, &protection),
+            self.0.wakes.clone(),
             wait,
         )
         .await;
@@ -253,99 +226,23 @@ impl<'a> ReceiptWaitProtection<'a> {
     }
 }
 
-const RECEIPT_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const RECEIPT_WAKE_MARGIN: Duration = Duration::from_millis(50);
-
-async fn wait_for_receipt<F: Future<Output = Result<BoundReceipt, AuthError>>>(
-    mut observe: impl FnMut() -> F,
-    wait: Option<Duration>,
-) -> Result<WaitedReceipt, AuthError> {
-    let Some(duration) = wait.filter(|duration| !duration.is_zero()) else {
-        return observe()
-            .await
-            .map(|receipt| observed_reply(receipt, wait.is_some()));
-    };
-    let deadline = Instant::now() + duration;
-    while Instant::now() < deadline {
-        let result = read_before_deadline(observe(), deadline).await;
-        let observed_at = Instant::now();
-        if observed_at >= deadline {
-            break;
-        }
-        let wake_at = observed_at + RECEIPT_POLL_INTERVAL;
-        let no_time_to_poll = deadline.saturating_duration_since(wake_at) <= RECEIPT_WAKE_MARGIN;
-        match result {
-            Ok(receipt) => {
-                let reply = observed_reply(receipt, true);
-                if reply.2 == Some(true) || no_time_to_poll {
-                    return Ok(reply);
-                }
-            }
-            Err(error) if !retryable_receipt_read(&error) => return Err(error),
-            Err(_) if no_time_to_poll => break,
-            Err(_) => {}
-        }
-        sleep_until(wake_at).await;
-    }
-    Err(Error::Database(None).into())
+fn format_message_wire(
+    command_id: &str,
+    body: &serde_json::value::RawValue,
+) -> Result<String, AuthError> {
+    let id = serde_json::to_string(command_id)
+        .map_err(|_| Error::receipt_unavailable(command_id, Error::Conflict))?;
+    Ok(format!(
+        "{{\"command_id\":{id},\"command_outcome\":\"succeeded\",\"data\":{}}}",
+        body.get()
+    ))
 }
 
-async fn read_before_deadline<F: Future<Output = Result<BoundReceipt, AuthError>>>(
-    read: F,
-    deadline: Instant,
-) -> Result<BoundReceipt, AuthError> {
-    let mut read = pin!(read);
-    let read = poll_fn(|cx| {
-        // The timer can round a fractional deadline up to the next tick.
-        if Instant::now() >= deadline {
-            return Poll::Ready(Err(Error::Database(None).into()));
-        }
-        read.as_mut().poll(cx)
-    });
-    tokio::select! {
-        biased;
-        _ = sleep_until(deadline) => Err(Error::Database(None).into()),
-        _result = read => _result,
-    }
-}
-
-fn retryable_receipt_read(error: &AuthError) -> bool {
-    // A wait can overlap the worker's terminal receipt write.
-    matches!(error, AuthError::Store(error)
-        if matches!(error.sqlstate(), Some("55P03" | "40001" | "40P01")))
-}
-
-fn observed_reply((receipt, raw, reason): BoundReceipt, waited: bool) -> WaitedReceipt {
-    let pending = matches!(&receipt.outcome, ReceiptOutcome::Operation(operation)
-        if matches!(operation.state, OperationState::Queued | OperationState::Running));
-    (receipt, raw, waited.then_some(!pending), reason)
-}
-
-async fn agent_receipt(
-    identity: &checklist_store_runtime::identity::IdentityService,
-    access: &str,
-    project: &str,
-    address: &ReceiptAddress,
-    actions: &[AgentAction],
-) -> Result<(Receipt, Option<AgentAction>), AuthError> {
-    let mut result = Err(Error::Unauthorized);
-    let ambiguous_alias = matches!(address.method.as_str(), "group_edit" | "triage_save");
-    for &action in actions {
-        result = identity
-            .agent_receipt(access, project, action, &address.command_id)
-            .await
-            .map(|receipt| (receipt, Some(action)));
-        if ambiguous_alias {
-            // A carried alias has no canonical discriminator in its
-            // receipt. Require both live capabilities before exposing it.
-            if result.is_err() {
-                break;
-            }
-        } else if !matches!(result, Err(Error::Unauthorized)) {
-            break;
-        }
-    }
-    Ok(result?)
+fn needs_error_coverage(error: &AuthError, owner: bool) -> bool {
+    matches!(
+        error,
+        AuthError::Store(Error::ReceiptUnavailable { .. } | Error::ResultExpired)
+    ) || (owner && matches!(error, AuthError::Store(Error::Unauthorized)))
 }
 
 pub(in crate::registry) fn media_error(error: checklist_store_media_authoring::Fault) -> ReadError {
@@ -423,6 +320,13 @@ pub(in crate::registry) fn wire_receipt(
     (status, value)
 }
 
+#[cfg(test)]
+mod pg_fixture;
+#[cfg(test)]
+mod pg_tests;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod wait;
+#[cfg(test)]
+mod wait_tests;

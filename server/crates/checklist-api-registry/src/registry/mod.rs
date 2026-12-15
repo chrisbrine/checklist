@@ -19,7 +19,11 @@ pub use mcp::catalog_capabilities;
 #[cfg(feature = "difftest-fixture")]
 pub use routes::{Access, Route, deployment_routes};
 
-use checklist_api::base::{BoundedRawOutput, ReserveOutput};
+use checklist_api::{
+    activity::Events,
+    base::{BoundedRawOutput, ReserveOutput},
+    identity::ProjectResponse,
+};
 use checklist_domain::identity::Origin;
 use checklist_object_operations::{backend::Maintenance, versions::Objects};
 
@@ -33,6 +37,7 @@ use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::{ReadError, ResourceView};
 use checklist_store_runtime::{
     Store,
+    agents::t3::T3,
     backup_records::BackupRecords,
     identity::IdentityService,
     media_decisions::MediaDecisions,
@@ -44,8 +49,6 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-
-use checklist_api::{activity::Events, identity::ProjectResponse};
 
 pub struct Config {
     pub pool: PgPool,
@@ -82,6 +85,7 @@ pub struct Registry(Arc<Services>);
 struct Services {
     config: Config,
     events: Events,
+    wakes: watch::Receiver<()>,
     cursor: CursorKey,
     respond: ProjectResponse,
     reserve: ReserveOutput,
@@ -91,7 +95,7 @@ struct Services {
     transfer: ProjectTransfer,
     intake: MediaIntake,
     decisions: MediaDecisions,
-    t3: checklist_store_runtime::agents::t3::T3,
+    t3: T3,
     object_retention: Option<checklist_api::object_retention::Routes>,
     mcp: mcp::Sessions,
     wait_slots: Semaphore,
@@ -140,16 +144,8 @@ impl Registry {
         respond_raw: ProjectRaw,
         reserve: ReserveOutput,
     ) -> Self {
-        let store = &config.store;
-        let identity = &config.identity;
+        let (store, identity) = (&config.store, &config.identity);
         let cursor = CursorKey::new(config.key_version as u32, config.cursor_key);
-        let t3 = checklist_store_runtime::agents::t3::T3::new(
-            identity.clone(),
-            identity.t3_origin().cloned(),
-        );
-        let backups = BackupRecords::new(store.clone(), identity.clone());
-        let retention = Retention::new(store.clone(), identity.clone(), &config.verifier);
-        let transfer = ProjectTransfer::new(store.clone(), identity.clone());
         let intake = MediaIntake::new(
             identity.clone(),
             store.clone(),
@@ -176,18 +172,19 @@ impl Registry {
             )
         });
         Self(Arc::new(Services {
-            events: Events::new(store.clone(), cursor.clone(), wakes),
+            events: Events::new(store.clone(), cursor.clone(), wakes.clone()),
+            wakes,
+            backups: BackupRecords::new(store.clone(), identity.clone()),
+            retention: Retention::new(store.clone(), identity.clone(), &config.verifier),
+            transfer: ProjectTransfer::new(store.clone(), identity.clone()),
+            t3: T3::new(identity.clone(), identity.t3_origin().cloned()),
             config,
             cursor,
             respond,
             reserve,
             respond_raw,
-            backups,
-            retention,
-            transfer,
             intake,
             decisions,
-            t3,
             object_retention,
             mcp: mcp::Sessions::default(),
             wait_slots: Semaphore::new(16),

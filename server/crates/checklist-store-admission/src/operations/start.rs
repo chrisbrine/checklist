@@ -89,7 +89,7 @@ impl AdmissionStore {
         if running && !resuming {
             interrupt_reclaimed_run(&mut tx, id).await?;
             finish_lease(&mut tx, lease).await?;
-            tx.commit().await?;
+            crate::events::finish_transaction(tx, Vec::new(), true).await?;
             return Err(Error::EffectRequiresReconciliation);
         }
         let intent = operation_intent(row.intent, row.intent_payload_id)?;

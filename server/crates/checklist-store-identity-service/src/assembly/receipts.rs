@@ -98,47 +98,6 @@ impl ReadContext<'_> {
         Ok(scopes)
     }
 
-    pub async fn hydrate_bound_receipt(
-        &self,
-        access: &str,
-        address: &ReceiptAddress,
-        action: Option<AgentAction>,
-        receipt: &mut checklist_store_admission::Receipt,
-    ) -> Result<Option<&'static str>, AuthError> {
-        use checklist_store_admission::{OperationState, ReceiptOutcome};
-        if receipt.command_id != address.command_id {
-            return Err(Error::Conflict.into());
-        }
-        let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
-        lock_receipt_removal(&mut tx, address.project.as_deref()).await?;
-        self.authorize_receipt(&mut tx, &subject, address, action)
-            .await?;
-        checklist_store_media_decisions::check_deletion_projection(
-            &mut tx,
-            &subject.principal,
-            &address.command_id,
-        )
-        .await?;
-        if address.method == "media_round_delete"
-            && let ReceiptOutcome::Operation(operation) = &receipt.outcome
-            && matches!(
-                operation.state,
-                OperationState::Queued | OperationState::Running
-            )
-        {
-            let waiting = deletion_wait(
-                &mut tx,
-                operation.id,
-                address.project.as_deref().ok_or(Error::Conflict)?,
-            )
-            .await?;
-            tx.commit().await?;
-            return Ok(waiting);
-        }
-        hydrate_receipt_body(&mut tx, &subject, address, receipt).await?;
-        tx.commit().await?;
-        Ok(None)
-    }
     async fn authorize_receipt(
         &self,
         db: &mut PgConnection,
@@ -192,24 +151,55 @@ impl ReadContext<'_> {
     }
 }
 
-async fn find_receipt_address(
+pub(super) async fn hydrate_receipt_in_tx(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    address: &ReceiptAddress,
+    receipt: &mut checklist_store_admission::Receipt,
+) -> Result<Option<&'static str>, AuthError> {
+    if receipt.command_id != address.command_id {
+        return Err(Error::Conflict.into());
+    }
+    checklist_store_media_decisions::check_deletion_projection(
+        db,
+        &subject.principal,
+        &address.command_id,
+    )
+    .await?;
+    if address.method == "media_round_delete"
+        && let ReceiptOutcome::Operation(operation) = &receipt.outcome
+        && matches!(
+            operation.state,
+            OperationState::Queued | OperationState::Running
+        )
+    {
+        return Ok(deletion_wait(
+            db,
+            operation.id,
+            address.project.as_deref().ok_or(Error::Conflict)?,
+        )
+        .await?);
+    }
+    hydrate_receipt_body(db, subject, address, receipt).await?;
+    Ok(None)
+}
+
+pub(super) async fn find_receipt_address(
     db: &mut PgConnection,
     principal: &str,
     locator: ReceiptLocator,
 ) -> Result<ReceiptAddress, AuthError> {
-    let address = match locator {
-        ReceiptLocator::Command(id) => sqlx::query_as(
-            "SELECT method,project_id::text AS project,command_id::text,
-                  (SELECT o.id FROM checklist.operations o WHERE o.principal=c.principal
-                    AND o.command_id=c.command_id AND o.project_id IS NOT DISTINCT FROM c.project_id) AS operation_id
-             FROM checklist.commands c WHERE principal=$1 AND command_id=$2 AND method IS NOT NULL",
-        ).bind(principal).bind(id.to_string()).fetch_optional(db).await?,
-        ReceiptLocator::Operation(id) => sqlx::query_as(
-            "SELECT method,project_id::text AS project,command_id::text,id AS operation_id
-             FROM checklist.operations WHERE principal=$1 AND id=$2",
-        ).bind(principal).bind(id).fetch_optional(db).await?,
+    let mapped = match locator {
+        ReceiptLocator::Command(id) => checklist_store_admission::AddressLocator::Command(id),
+        ReceiptLocator::Operation(id) => checklist_store_admission::AddressLocator::Operation(id),
     };
-    address.ok_or_else(|| Error::NotFound.into())
+    let found = checklist_store_admission::find_command_address(db, principal, mapped).await?;
+    Ok(ReceiptAddress {
+        method: found.method,
+        project: found.project,
+        command_id: found.command_id,
+        operation_id: found.operation_id,
+    })
 }
 
 fn receipt_body(receipt: &mut checklist_store_admission::Receipt) -> Option<&mut ReceiptBody> {
@@ -248,23 +238,15 @@ async fn hydrate_payload(
     body: &mut ReceiptBody,
 ) -> Result<(), AuthError> {
     if let ReceiptBody::Payload(payload) = *body {
-        let current: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT FROM checklist.commands c
-                     WHERE c.principal=$1 AND c.project_id IS NOT DISTINCT FROM $3 AND c.payload_id=$5
-                       AND c.state IN ('succeeded','failed')
-                       AND ((c.command_id=$2 AND c.method=$4) OR EXISTS(
-                            SELECT FROM checklist.operations o WHERE o.id=$6 AND o.principal=c.principal
-                              AND o.command_id=$2 AND o.project_id IS NOT DISTINCT FROM c.project_id
-                              AND o.method=$4 AND o.error_command_id=c.command_id AND o.state='failed'))
-                       AND (c.replay_until IS NULL OR c.replay_until > clock_timestamp() OR c.protected_refcount>0))",
-                ).bind(&subject.principal).bind(&address.command_id).bind(&address.project)
-                    .bind(&address.method).bind(payload).bind(address.operation_id)
-                    .fetch_one(&mut *db).await?;
-        if !current {
-            return Err(Error::ResultExpired.into());
-        }
+        let binding = checklist_store_admission::PayloadBinding {
+            principal: &subject.principal,
+            command_id: &address.command_id,
+            project: address.project.as_deref(),
+            method: &address.method,
+            operation_id: address.operation_id,
+        };
         *body = ReceiptBody::Inline(
-            checklist_store_admission::read_receipt_payload(db, payload).await?,
+            checklist_store_admission::read_live_command_payload(db, binding, payload).await?,
         );
     }
     Ok(())

@@ -18,7 +18,7 @@ mod start;
 mod terminal;
 
 pub(super) use projection::project;
-pub(crate) use terminal::{retire_publication, save_failure, set_succeeded};
+pub(crate) use terminal::{finish_operation_tx, retire_publication, save_failure, set_succeeded};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Interruption {
@@ -301,7 +301,7 @@ impl AdmissionStore {
             }
         };
         finish_lease(&mut tx, lease).await?;
-        finish_transaction(tx, events, wake_jobs).await
+        finish_operation_tx(tx, events, wake_jobs).await
     }
 
     pub async fn stage_running_operation<T>(
@@ -371,7 +371,7 @@ impl AdmissionStore {
         if command.expired || row.captured_removal_epoch != Some(epoch) {
             retire_publication(&mut tx, &command, run.id).await?;
             finish_lease(&mut tx, lease).await?;
-            tx.commit().await?;
+            finish_transaction(tx, Vec::new(), true).await?;
             return Err(Error::ResultExpired);
         }
         Ok((tx, command, row))

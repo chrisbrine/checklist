@@ -103,3 +103,64 @@ pub async fn save_payload(db: &mut PgConnection, bytes: &[u8]) -> Result<Uuid, E
     }
     Ok(payload)
 }
+
+pub struct PayloadBinding<'a> {
+    pub principal: &'a str,
+    pub command_id: &'a str,
+    pub project: Option<&'a str>,
+    pub method: &'a str,
+    pub operation_id: Option<Uuid>,
+}
+
+pub async fn read_live_command_payload(
+    db: &mut PgConnection,
+    binding: PayloadBinding<'_>,
+    payload: Uuid,
+) -> Result<Value, Error> {
+    let current: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM checklist.commands c
+         WHERE c.principal=$1 AND c.project_id IS NOT DISTINCT FROM $3 AND c.payload_id=$5
+           AND c.state IN ('succeeded','failed')
+           AND ((c.command_id=$2 AND c.method=$4) OR EXISTS(
+                SELECT FROM checklist.operations o WHERE o.id=$6 AND o.principal=c.principal
+                  AND o.command_id=$2 AND o.project_id IS NOT DISTINCT FROM c.project_id
+                  AND o.method=$4 AND o.error_command_id=c.command_id AND o.state='failed'))
+           AND (c.replay_until IS NULL OR c.replay_until > clock_timestamp() OR c.protected_refcount>0))",
+    )
+    .bind(binding.principal)
+    .bind(binding.command_id)
+    .bind(binding.project)
+    .bind(binding.method)
+    .bind(payload)
+    .bind(binding.operation_id)
+    .fetch_one(&mut *db)
+    .await?;
+    if !current {
+        return Err(Error::ResultExpired);
+    }
+    read_receipt_payload(db, payload).await
+}
+
+pub async fn read_live_message_payload(
+    db: &mut PgConnection,
+    principal: &str,
+    project: &str,
+    command_id: &str,
+    payload: Uuid,
+) -> Result<Box<serde_json::value::RawValue>, Error> {
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.commands WHERE principal=$1 AND command_id=$2
+           AND project_id=$3 AND method='message_send' AND state='succeeded' AND payload_id=$4
+           AND (protected_refcount>0 OR replay_until>clock_timestamp()))",
+    )
+    .bind(principal)
+    .bind(command_id)
+    .bind(project)
+    .bind(payload)
+    .fetch_one(&mut *db)
+    .await?;
+    if !valid {
+        return Err(Error::ResultExpired);
+    }
+    read_raw_receipt_payload(db, payload).await
+}

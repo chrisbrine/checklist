@@ -103,3 +103,12 @@ pub(crate) async fn retire_publication(
     .await?;
     Ok(())
 }
+
+pub(crate) async fn finish_operation_tx(
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    events: Vec<crate::events::EventDraft>,
+    wake_jobs: bool,
+) -> Result<(), Error> {
+    let wake = wake_jobs || events.is_empty();
+    crate::events::finish_transaction(tx, events, wake).await
+}

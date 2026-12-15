@@ -72,5 +72,5 @@ pub enum CommunicationProjection {
 }
 
 pub use checklist_store_identity_service::assembly::{
-    ReceiptAddress, ReceiptLocator, attachment_sources::ApprovalAttachment,
+    BoundReceiptQuery, ReceiptAddress, ReceiptLocator, attachment_sources::ApprovalAttachment,
 };

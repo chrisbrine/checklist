@@ -58,21 +58,14 @@ impl ReadContext<'_> {
                 .check_original_device(&mut tx, &subject, command_id.parse()?)
                 .await?;
         }
-        let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.commands WHERE principal=$1 AND command_id=$2
-               AND project_id=$3 AND method='message_send' AND state='succeeded' AND payload_id=$4
-               AND (protected_refcount>0 OR replay_until>clock_timestamp()))",
+        let body = checklist_store_admission::read_live_message_payload(
+            &mut tx,
+            &subject.principal,
+            project,
+            command_id,
+            payload,
         )
-        .bind(&subject.principal)
-        .bind(command_id)
-        .bind(project)
-        .bind(payload)
-        .fetch_one(&mut *tx)
         .await?;
-        if !valid {
-            return Err(Error::ResultExpired.into());
-        }
-        let body = checklist_store_admission::read_raw_receipt_payload(&mut tx, payload).await?;
         tx.commit().await?;
         Ok(body)
     }

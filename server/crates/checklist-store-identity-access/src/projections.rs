@@ -3,7 +3,7 @@ use checklist_domain::identity::Audience;
 use checklist_store_core::{Error, Lane};
 use checklist_store_identity_service::assembly::session_views::{CursorKey, SessionPage};
 use checklist_store_identity_service::assembly::{
-    ReceiptAddress, ReceiptLocator,
+    BoundReceiptError, BoundReceiptQuery, BoundReceiptRead, ReceiptAddress, ReceiptLocator,
     attachment_sources::{self, ApprovalAttachment},
     audience,
     live_actions::{self, read_action},
@@ -209,15 +209,14 @@ impl IdentityService {
             .await
     }
 
-    pub async fn hydrate_bound_receipt(
+    pub async fn read_bound_receipt(
         &self,
-        access: &str,
-        address: &ReceiptAddress,
-        action: Option<AgentAction>,
-        receipt: &mut checklist_store_admission::Receipt,
-    ) -> Result<Option<&'static str>, AuthError> {
+        query: BoundReceiptQuery<'_>,
+        actions_for: impl FnOnce(&str) -> Vec<AgentAction>,
+        on_authorized: impl FnOnce(),
+    ) -> Result<BoundReceiptRead, BoundReceiptError> {
         self.read_context()
-            .hydrate_bound_receipt(access, address, action, receipt)
+            .read_bound_receipt(query, actions_for, on_authorized)
             .await
     }
     pub async fn raw_bound_message(

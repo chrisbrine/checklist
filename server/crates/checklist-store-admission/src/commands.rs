@@ -1,10 +1,17 @@
 mod journal;
+mod lookup;
 mod submit;
+
+pub use lookup::{
+    AddressLocator, CommandAddress, StatusLookup, find_command_address, lock_project_removal,
+    lock_store_removal, owner_owns_command, read_status_in_tx, status_commit_error,
+};
+use lookup::{committed_receipt_error, lock_status_removal};
 
 pub(crate) use journal::{
     command_row, lock_publication, lock_removal, project_receipt, save_terminal,
 };
-use journal::{is_legacy, legacy_row, legacy_status, recorded_command_exists};
+use journal::{is_legacy, legacy_row, recorded_command_exists};
 
 use super::{
     Access, Admission, Authorize, Caller, CommandDigest, CommandId, CommandScope, IssuerKind,
@@ -195,31 +202,13 @@ impl AdmissionStore {
         // Lookup must also serialize with store-wide removal of a scoped
         // receipt. The writer's project fence is acquired second.
         lock_status_removal(&mut tx, project).await?;
-        let grant_scope = scope.grant_scope();
-        check_caller(&mut tx, installation.authority_epoch, caller, grant_scope).await?;
-        if let Some(method) = scope.designated_method() {
-            let access = Access::Receipt { method };
-            policy
-                .authorize(&mut tx, caller, grant_scope, access)
-                .await?;
-        }
-        let legacy = is_legacy(&mut tx, id).await?;
-        let row = if legacy {
-            legacy_row(&mut tx, caller.principal(), &canonical, project).await?
-        } else {
-            command_row(&mut tx, caller.principal(), &canonical).await?
-        }
-        .filter(|row| row.project_id.as_deref() == project)
-        .ok_or(Error::NotFound)?;
-        let method = row.method()?;
-        authorize_status_method(&mut tx, caller, scope, policy, method).await?;
-        let receipt = if legacy {
-            legacy_status(row)?
-        } else {
-            project_receipt(&mut tx, row)
-                .await
-                .map_err(|error| committed_receipt_error(caller, &canonical, error))?
+        let lookup = StatusLookup {
+            authority_epoch: installation.authority_epoch,
+            caller,
+            scope,
+            id,
         };
+        let (receipt, legacy) = read_status_in_tx(&mut tx, lookup, policy).await?;
         tx.commit()
             .await
             .map_err(Error::from)
@@ -252,30 +241,6 @@ impl AdmissionStore {
     }
 }
 
-fn committed_receipt_error(caller: Caller<'_>, id: &str, error: Error) -> Error {
-    if !matches!(error, Error::ResultExpired)
-        && matches!(
-            caller,
-            Caller::Issuer {
-                kind: IssuerKind::OwnerDevice,
-                ..
-            }
-        )
-    {
-        Error::receipt_unavailable(id, error)
-    } else {
-        error
-    }
-}
-
-fn status_commit_error(legacy: bool, caller: Caller<'_>, id: &str, error: Error) -> Error {
-    if legacy {
-        error
-    } else {
-        committed_receipt_error(caller, id, error)
-    }
-}
-
 async fn authorize_submission<'a>(
     db: &mut PgConnection,
     authority_epoch: i64,
@@ -290,35 +255,4 @@ async fn authorize_submission<'a>(
         .authorize(db, command.caller, command.scope, access)
         .await?;
     Ok(access)
-}
-
-async fn authorize_status_method(
-    db: &mut PgConnection,
-    caller: Caller<'_>,
-    scope: CommandScope<'_>,
-    policy: &impl Authorize,
-    method: &str,
-) -> Result<(), Error> {
-    match scope.designated_method() {
-        Some(bound) if bound != method => return Err(Error::NotFound),
-        Some(_) => {
-            scope
-                .check_designation(db, caller, Access::Receipt { method })
-                .await?
-        }
-        None => {
-            policy
-                .authorize(db, caller, scope.grant_scope(), Access::Receipt { method })
-                .await?
-        }
-    }
-    Ok(())
-}
-
-async fn lock_status_removal(db: &mut PgConnection, project: Option<&str>) -> Result<(), Error> {
-    lock_removal(db, RemovalScope::Store, None, false).await?;
-    if project.is_some() {
-        lock_removal(db, RemovalScope::Project, project, false).await?;
-    }
-    Ok(())
 }

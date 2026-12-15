@@ -1,6 +1,7 @@
 mod activity_authorization;
 pub mod attachment_sources;
 pub mod authorization;
+mod bound_receipt;
 pub mod compatibility;
 mod compatibility_reads;
 pub mod file_scopes;
@@ -17,6 +18,7 @@ pub mod workflow;
 
 pub use authorization::{AgentAction, AgentScope};
 use authorization::{agent_scope, check_agent_project, grants};
+pub use bound_receipt::{BoundReceiptError, BoundReceiptQuery, BoundReceiptRead};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::authority::designated_request_method;
 use checklist_store_admission::{Access, Caller};
@@ -86,7 +88,7 @@ pub enum ReceiptLocator {
     Operation(Uuid),
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 pub struct ReceiptAddress {
     pub method: String,
     pub project: Option<String>,

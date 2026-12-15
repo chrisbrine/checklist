@@ -7,18 +7,44 @@ use std::{
     cell::Cell,
     error::Error as StdError,
     fmt,
+    future::Future,
     pin::pin,
     sync::Arc,
     task::{Context, Poll, Waker},
 };
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore},
-    time::{advance, sleep, timeout},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, watch},
+    time::{Instant, advance, sleep, sleep_until, timeout},
 };
 
-const WAIT_DURATION: Duration = Duration::from_millis(750);
-const TEST_TIMEOUT: Duration = Duration::from_secs(2);
-const COMMAND_ID: &str = "queued-command";
+pub(super) const WAIT_DURATION: Duration = Duration::from_millis(750);
+pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const COMMAND_ID: &str = "queued-command";
+
+#[path = "retry_tests.rs"]
+mod retry_tests;
+#[path = "wire_contract.rs"]
+mod wire_contract;
+use wire_contract::queued_receipt;
+
+pub(super) fn queued(revision: i64) -> BoundReceipt {
+    queued_receipt(revision)
+}
+
+fn assert_pending_rev2((receipt, _, finished, reason): WaitedReceipt) {
+    let (_, reply) = wire_receipt(receipt, false, finished, reason);
+    assert_eq!(reply["data"]["revision"], 2);
+    assert_eq!(reply["wait"]["finished"], false);
+}
+
+pub(super) fn preview_receipt() -> BoundReceipt {
+    let (mut receipt, raw, reason) = queued_receipt(2);
+    let ReceiptOutcome::Operation(operation) = &mut receipt.outcome else {
+        unreachable!("test operation")
+    };
+    operation.state = OperationState::Succeeded(ReceiptBody::Inline(json!({"state":"preview"})));
+    (receipt, raw, reason)
+}
 
 #[tokio::test(start_paused = true)]
 async fn receipt_wait_returns_pending_when_cutoff_and_deadline_share_a_tick() {
@@ -26,81 +52,71 @@ async fn receipt_wait_returns_pending_when_cutoff_and_deadline_share_a_tick() {
     let duration = Duration::from_millis(5);
     let deadline = Instant::now() + duration;
     let calls = Cell::new(0);
+    let (_tx, wakes) = watch::channel(());
     let observe = || async {
         calls.set(calls.get() + 1);
         sleep(Duration::from_millis(1)).await;
         assert!(Instant::now() < deadline);
         Ok(queued_receipt(2))
     };
-    let (receipt, _, finished, reason) = wait_for_receipt(observe, Some(duration)).await.unwrap();
-    let (_, reply) = wire_receipt(receipt, false, finished, reason);
+    let reply = wait_for_receipt(observe, wakes, Some(duration))
+        .await
+        .unwrap();
     assert_eq!(calls.get(), 1);
-    assert_eq!(reply["data"]["revision"], 2);
-    assert_eq!(reply["wait"]["finished"], false);
+    assert_pending_rev2(reply);
 }
 
 #[tokio::test(start_paused = true)]
-async fn receipt_wait_keeps_pending_with_exactly_one_poll_interval_left() {
-    assert_immediate_pending(Duration::from_millis(250)).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_keeps_pending_with_half_a_millisecond_beyond_one_poll() {
-    assert_immediate_pending(Duration::from_micros(250_500)).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_keeps_pending_when_next_poll_and_deadline_share_a_tick() {
+async fn receipt_wait_keeps_pending_at_the_wake_margin_cutoff() {
+    assert_immediate_pending(wait::RECEIPT_WAKE_MARGIN).await;
+    assert_immediate_pending(wait::RECEIPT_WAKE_MARGIN + Duration::from_micros(500)).await;
     advance(Duration::from_micros(100)).await;
-    assert_immediate_pending(Duration::from_micros(250_750)).await;
+    assert_immediate_pending(wait::RECEIPT_WAKE_MARGIN + Duration::from_micros(750)).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn receipt_wait_replies_with_254_ms_left_before_a_delayed_poll() {
-    let duration = Duration::from_millis(254);
+async fn receipt_wait_replies_before_a_delayed_wake_within_margin() {
+    let duration = wait::RECEIPT_WAKE_MARGIN + Duration::from_millis(4);
     let calls = Cell::new(0);
+    let (_tx, wakes) = watch::channel(());
     let observe = || async {
         calls.set(calls.get() + 1);
         Ok(queued_receipt(2))
     };
-    let mut wait = pin!(wait_for_receipt(observe, Some(duration)));
+    let mut wait = pin!(wait_for_receipt(observe, wakes, Some(duration)));
     let first_poll = wait.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     advance(duration + Duration::from_millis(1)).await;
     let Poll::Ready(reply) = first_poll else {
         let late_reply = wait.await;
-        panic!("pending read did not reply before the delayed poll: {late_reply:?}");
+        panic!("pending read did not reply before the delayed wake: {late_reply:?}");
     };
-    let (receipt, _, finished, reason) = reply.unwrap();
-    let (_, body) = wire_receipt(receipt, false, finished, reason);
     assert_eq!(calls.get(), 1);
-    assert_eq!(body["data"]["revision"], 2);
-    assert_eq!(body["wait"]["finished"], false);
+    assert_pending_rev2(reply.unwrap());
 }
 
 async fn assert_immediate_pending(duration: Duration) {
     let started = Instant::now();
     let calls = Cell::new(0);
+    let (_tx, wakes) = watch::channel(());
     let observe = || async {
         calls.set(calls.get() + 1);
         Ok(queued_receipt(2))
     };
-    let result = wait_for_receipt(observe, Some(duration)).await;
+    let result = wait_for_receipt(observe, wakes, Some(duration)).await;
     assert_eq!(
         Instant::now(),
         started,
         "wait slept after the last pending read"
     );
     assert_eq!(calls.get(), 1);
-    let (receipt, _, finished, reason) = result.unwrap();
-    let (_, reply) = wire_receipt(receipt, false, finished, reason);
-    assert_eq!(reply["data"]["revision"], 2);
-    assert_eq!(reply["wait"]["finished"], false);
+    assert_pending_rev2(result.unwrap());
 }
 
 #[tokio::test(start_paused = true)]
 async fn receipt_wait_never_overlaps_a_connection_with_async_release() {
     let pool = Arc::new(Semaphore::new(2));
     let peak = Cell::new(0);
+    let (_tx, wakes) = watch::channel(());
     let observe = || async {
         let permit = pool.clone().try_acquire_owned().unwrap();
         let held = 2 - pool.available_permits();
@@ -114,14 +130,14 @@ async fn receipt_wait_never_overlaps_a_connection_with_async_release() {
         drop(connection.0.take());
         Ok(preview_receipt())
     };
-    let reply = wait_for_receipt(observe, Some(WAIT_DURATION)).await;
+    let reply = wait_for_receipt(observe, wakes, Some(WAIT_DURATION)).await;
     sleep(Duration::from_millis(100)).await;
     assert_eq!(pool.available_permits(), 2);
     assert_eq!(peak.get(), 1, "a replacement read overlapped pool cleanup");
     assert_eq!(reply.unwrap().2, Some(true));
 }
 
-struct AsyncPoolRelease(Option<OwnedSemaphorePermit>);
+pub(super) struct AsyncPoolRelease(pub(super) Option<OwnedSemaphorePermit>);
 
 impl Drop for AsyncPoolRelease {
     fn drop(&mut self) {
@@ -138,30 +154,45 @@ impl Drop for AsyncPoolRelease {
 async fn receipt_wait_observes_intake_completed_late_in_the_wait() {
     let duration = Duration::from_secs(5);
     let completion = Instant::now() + duration - Duration::from_millis(75);
+    let (_tx, wakes) = watch::channel(());
+    let calls = Cell::new(0);
     let observe = || async {
+        calls.set(calls.get() + 1);
         sleep(Duration::from_millis(25)).await;
-        if Instant::now() + RECEIPT_POLL_INTERVAL < completion {
+        if Instant::now() + wait::RECEIPT_FALLBACK_INTERVAL < completion {
             Ok(queued_receipt(1))
         } else {
             sleep_until(completion).await;
             Ok(preview_receipt())
         }
     };
-    let (receipt, _, finished, reason) = wait_for_receipt(observe, Some(duration)).await.unwrap();
-    let (_, reply) = wire_receipt(receipt, false, finished, reason);
-    assert_eq!(reply["data"]["state"], "preview");
-    assert_eq!(reply["wait"]["finished"], true);
+    let reply = wait_for_receipt(observe, wakes, Some(duration))
+        .await
+        .unwrap();
+    assert_preview_finished(reply);
+    assert!(
+        calls.get() <= 4,
+        "expected bounded fallback checks, got {}",
+        calls.get()
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn receipt_wait_gives_fractional_waits_time_to_finish() {
     let duration = Duration::from_millis(80);
     let completion = Instant::now() + Duration::from_millis(65);
+    let (_tx, wakes) = watch::channel(());
     let observe = || async {
         sleep_until(completion).await;
         Ok(preview_receipt())
     };
-    let (receipt, _, finished, reason) = wait_for_receipt(observe, Some(duration)).await.unwrap();
+    let reply = wait_for_receipt(observe, wakes, Some(duration))
+        .await
+        .unwrap();
+    assert_preview_finished(reply);
+}
+
+fn assert_preview_finished((receipt, _, finished, reason): WaitedReceipt) {
     let (_, reply) = wire_receipt(receipt, false, finished, reason);
     assert_eq!(reply["data"]["state"], "preview");
     assert_eq!(reply["wait"]["finished"], true);
@@ -171,6 +202,7 @@ async fn receipt_wait_gives_fractional_waits_time_to_finish() {
 async fn receipt_wait_keeps_the_terminal_result_at_the_former_cutoff() {
     let former_cutoff = Instant::now() + WAIT_DURATION - Duration::from_millis(50);
     let calls = Cell::new(0);
+    let (_tx, wakes) = watch::channel(());
     let observe = || async {
         calls.set(calls.get() + 1);
         if calls.get() == 1 {
@@ -180,7 +212,7 @@ async fn receipt_wait_keeps_the_terminal_result_at_the_former_cutoff() {
             Ok(queued_receipt(1))
         }
     };
-    let (_, _, finished, _) = wait_for_receipt(observe, Some(WAIT_DURATION))
+    let (_, _, finished, _) = wait_for_receipt(observe, wakes, Some(WAIT_DURATION))
         .await
         .unwrap();
     assert_eq!(finished, Some(true));
@@ -192,8 +224,9 @@ async fn receipt_wait_discards_first_or_later_reads_that_finish_after_deadline()
     for late_call in [1, 2] {
         let calls = Cell::new(0);
         let finished = Cell::new(false);
+        let (_tx, wakes) = watch::channel(());
         let observe = || observe_late(&calls, late_call, &finished);
-        let result = wait_for_receipt(observe, Some(WAIT_DURATION)).await;
+        let result = wait_for_receipt(observe, wakes, Some(WAIT_DURATION)).await;
         assert_eq!(calls.get(), late_call);
         assert!(
             finished.get(),
@@ -227,10 +260,11 @@ async fn observe_late(
 #[tokio::test(start_paused = true)]
 async fn receipt_wait_replies_from_pending_read_before_later_revocation() {
     let deadline = Instant::now() + WAIT_DURATION;
-    let read_at = deadline - Duration::from_millis(100);
+    let read_at = deadline - Duration::from_millis(40);
     let calls = Cell::new(0);
     let authorized = Cell::new(true);
     let read_finished = Notify::new();
+    let (_tx, wakes) = watch::channel(());
     let observe = || async {
         calls.set(calls.get() + 1);
         if calls.get() == 1 {
@@ -243,7 +277,7 @@ async fn receipt_wait_replies_from_pending_read_before_later_revocation() {
         read_finished.notify_one();
         Ok(queued_receipt(2))
     };
-    let wait = wait_for_receipt(observe, Some(WAIT_DURATION));
+    let wait = wait_for_receipt(observe, wakes, Some(WAIT_DURATION));
     tokio::pin!(wait);
     // The wait is polled first, so a completed read must return in that same poll.
     let before_revocation = tokio::select! {
@@ -276,11 +310,12 @@ async fn receipt_wait_replies_at_deadline_and_releases_its_slot_during_a_stalled
     let observation_slots = Semaphore::new(1);
     let transport = ReceiptWaitDeadline::default();
     let start = Instant::now();
+    let (_tx, wakes) = watch::channel(());
     let reply = timeout(TEST_TIMEOUT, async {
         let _wait = wait_slots.try_acquire().unwrap();
         let protection = ReceiptWaitProtection::new(Some(WAIT_DURATION), Some(&transport));
         let observe = || observe_then_stall(&calls, &transport, &protection, &observation_slots);
-        wait_for_receipt(observe, Some(WAIT_DURATION)).await
+        wait_for_receipt(observe, wakes, Some(WAIT_DURATION)).await
     })
     .await
     .expect("receipt wait must finish at the deadline");
@@ -297,188 +332,6 @@ async fn receipt_wait_replies_at_deadline_and_releases_its_slot_during_a_stalled
         transport.transport_state(),
         ReceiptWaitState::Finished(_)
     ));
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_skips_second_database_step_at_fractional_expiry() {
-    let duration = Duration::from_micros(750_500);
-    for delay in [Duration::from_millis(1), Duration::ZERO] {
-        let steps = Cell::new(0);
-        let resume = Notify::new();
-        let observe = || async {
-            steps.set(steps.get() + 1);
-            resume.notified().await;
-            steps.set(steps.get() + 1);
-            Ok(preview_receipt())
-        };
-        let mut wait = pin!(wait_for_receipt(observe, Some(duration)));
-        let mut context = Context::from_waker(Waker::noop());
-        assert!(wait.as_mut().poll(&mut context).is_pending());
-        assert_eq!(steps.get(), 1);
-
-        advance(duration + delay).await;
-        resume.notify_one();
-        let reply = wait.as_mut().poll(&mut context);
-        assert_eq!(steps.get(), 1, "expired read reached its second step");
-        assert!(matches!(
-            reply,
-            Poll::Ready(Err(AuthError::Store(Error::Database(None))))
-        ));
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_protects_the_socket_while_the_first_authorized_read_is_hydrating() {
-    let duration = Duration::from_secs(45);
-    let transport = ReceiptWaitDeadline::default();
-    let wait = async {
-        let protection = ReceiptWaitProtection::new(Some(duration), Some(&transport));
-        let observe = || async {
-            protection.authorize();
-            sleep(duration + Duration::from_secs(1)).await;
-            Ok(preview_receipt())
-        };
-        wait_for_receipt(observe, Some(duration)).await
-    };
-    let probe = async {
-        sleep(Duration::from_secs(16)).await;
-        assert!(matches!(
-            transport.transport_state(),
-            ReceiptWaitState::Waiting
-        ));
-    };
-    let (reply, ()) = tokio::join!(wait, probe);
-    assert!(matches!(
-        reply,
-        Err(AuthError::Store(Error::Database(None)))
-    ));
-    assert!(matches!(
-        transport.transport_state(),
-        ReceiptWaitState::Finished(_)
-    ));
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_deadline_withholds_receipt_after_revocation() {
-    let calls = Cell::new(0);
-    let authorized = Cell::new(true);
-    let pending_read_finished = Notify::new();
-    let observe = || async {
-        calls.set(calls.get() + 1);
-        if authorized.get() {
-            pending_read_finished.notify_one();
-            return Ok(queued_receipt(1));
-        }
-        Err(Error::receipt_unavailable(COMMAND_ID, Error::Unauthorized).into())
-    };
-    let revoke = async {
-        pending_read_finished.notified().await;
-        authorized.set(false);
-    };
-    let wait = wait_for_receipt(observe, Some(WAIT_DURATION));
-    let (reply, ()) = timeout(TEST_TIMEOUT, async { tokio::join!(wait, revoke) })
-        .await
-        .expect("wait must finish after the next authority check");
-    assert_eq!(calls.get(), 2);
-    let error = reply.unwrap_err();
-    assert_eq!(error.code(), "RECEIPT_UNAVAILABLE");
-    assert!(matches!(
-        error,
-        AuthError::Store(Error::ReceiptUnavailable { command_id, .. }) if command_id == COMMAND_ID
-    ));
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_allows_delayed_slot_release_after_a_transient_error() {
-    let pool = Arc::new(Semaphore::new(2));
-    let calls = Cell::new(0);
-    let started = Instant::now();
-    let observe = || async {
-        calls.set(calls.get() + 1);
-        let permit = pool.clone().try_acquire_owned().unwrap();
-        if calls.get() == 1 {
-            let _rollback = AsyncPoolRelease(Some(permit));
-            return Err(sqlx::Error::Database(Box::new(SerializationFailure)).into());
-        }
-        if calls.get() == 2 {
-            assert_eq!(pool.available_permits(), 1, "retry overlapped slot release");
-            let delay = started.elapsed();
-            assert!((Duration::from_millis(250)..=Duration::from_millis(251)).contains(&delay));
-            return Ok(preview_receipt());
-        }
-        panic!("unexpected additional receipt read");
-    };
-    let reply = wait_for_receipt(observe, Some(WAIT_DURATION))
-        .await
-        .unwrap();
-    assert_eq!(reply.2, Some(true));
-    assert_eq!(calls.get(), 2);
-    assert_eq!(pool.available_permits(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_withholds_prior_revision_when_revocation_precedes_transient_error() {
-    let calls = Cell::new(0);
-    let revision = Cell::new(1);
-    let authorized = Cell::new(true);
-    let first_read = Notify::new();
-    let later_lookup = Notify::new();
-    let transient_at = Instant::now() + WAIT_DURATION - Duration::from_millis(60);
-    let observe = || async {
-        calls.set(calls.get() + 1);
-        let observed_revision = revision.get();
-        if observed_revision == 1 {
-            assert!(authorized.get());
-            first_read.notify_one();
-            return Ok(queued_receipt(observed_revision));
-        }
-        assert_eq!(observed_revision, 2);
-        later_lookup.notify_one();
-        sleep_until(transient_at).await;
-        assert!(!authorized.get());
-        let failure = sqlx::Error::Database(Box::new(SerializationFailure));
-        Err(Error::receipt_unavailable(COMMAND_ID, failure.into()).into())
-    };
-    let publish_and_revoke = async {
-        first_read.notified().await;
-        revision.set(2);
-        later_lookup.notified().await;
-        authorized.set(false);
-    };
-    let wait = wait_for_receipt(observe, Some(WAIT_DURATION));
-    let (reply, ()) = timeout(TEST_TIMEOUT, async {
-        tokio::join!(wait, publish_and_revoke)
-    })
-    .await
-    .expect("the second read must reach the revocation and fail");
-    assert_eq!(calls.get(), 2);
-    assert_eq!(Instant::now(), transient_at);
-    assert!(
-        matches!(reply, Err(AuthError::Store(Error::Database(None)))),
-        "expected STORE_UNAVAILABLE without receipt data: {reply:?}"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn receipt_wait_refuses_without_pending_when_retry_delay_does_not_fit() {
-    let calls = Cell::new(0);
-    let transient_at = Instant::now() + WAIT_DURATION - Duration::from_millis(60);
-    let observe = || {
-        calls.set(calls.get() + 1);
-        observe_transient_error(transient_at)
-    };
-    let error = wait_for_receipt(observe, Some(WAIT_DURATION))
-        .await
-        .unwrap_err();
-    assert_eq!(calls.get(), 1);
-    assert_eq!(Instant::now(), transient_at);
-    assert_eq!(error.code(), "STORE_UNAVAILABLE");
-    assert!(matches!(error, AuthError::Store(Error::Database(None))));
-}
-
-async fn observe_transient_error(transient_at: Instant) -> Result<BoundReceipt, AuthError> {
-    sleep_until(transient_at).await;
-    Err(sqlx::Error::Database(Box::new(SerializationFailure)).into())
 }
 
 async fn observe_then_stall(
@@ -501,21 +354,8 @@ async fn observe_then_stall(
     Ok(preview_receipt())
 }
 
-#[path = "wire_contract.rs"]
-mod wire_contract;
-use wire_contract::queued_receipt;
-
-fn preview_receipt() -> BoundReceipt {
-    let (mut receipt, raw, reason) = queued_receipt(2);
-    let ReceiptOutcome::Operation(operation) = &mut receipt.outcome else {
-        unreachable!("test operation")
-    };
-    operation.state = OperationState::Succeeded(ReceiptBody::Inline(json!({"state":"preview"})));
-    (receipt, raw, reason)
-}
-
 #[derive(Debug)]
-struct SerializationFailure;
+pub(super) struct SerializationFailure;
 
 impl fmt::Display for SerializationFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
