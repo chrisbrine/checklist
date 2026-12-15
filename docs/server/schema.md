@@ -343,14 +343,32 @@ before text search; content outside that caller's authorized project, subject or
 no candidates, rows or counts. Apply the same predicate to all page/count projections and preserve
 the source scope before facet filtering and Triage header/member ordering.
 
-Worker searches using the default ICU profile use a literal, case-insensitive
-substring check when both strings contain only printable ASCII, tabs and line
-breaks. For a short Latin phrase in mixed text the SQL compares overlapping
-fragments with the same ICU collation. A phrase containing N spaces can cross
-at most N ASCII spaces, so each window includes the current part and the next
-N parts, including empty parts. Longer phrases (over eight spaces), other
-scripts in the query, Turkish and Azeri keep the whole-text ICU comparison.
-Owner views retain the full localized predicate and note visibility checks.
+The predicate is `ticket_contains`: ICU `LIKE '%query%'` under the locale's
+level-2 collation (`ticket_search_default`, `_turkish` or `_azeri`). PostgreSQL
+evaluates that `LIKE` by comparing every start and end position, so its cost grows
+with the square of the text length (CL-570). Worker, owner and Triage text all use
+`ticket_matches` from migration `070219`, which returns exactly the `ticket_contains`
+result and only compares bounded pieces with ICU:
+
+- Once per query, `ticket_search_ascii` finds the only ASCII text equal to the
+  query under the collation, or none. Printable ASCII, tab and line breaks each have
+  one collation element, and two of them are equal only as a case pair (I and i
+  differ in Turkish and Azeri). The function adds one character at a time while
+  `prefix || c <= query < prefix || c || U+FFFF`; U+FFFF has the largest primary.
+  `ticket_search_gaps` counts the space characters (U+0020, U+00A0, U+1680,
+  U+2000–U+200A, U+202F, U+205F, U+3000) in the query's NFKD form. Only these
+  characters carry the space primary.
+- A match made only of ASCII is a literal substring after the same case fold.
+- Any other match contains a non-ASCII character and at most `gaps` ASCII spaces.
+  For a query with at least two spaces, when neither text holds a character that
+  carries the space primary inside a longer decomposition, a match has exactly that
+  many space characters. Its pieces then match a word suffix, whole words and a
+  word prefix, so whole-word equality finds the candidates. Otherwise the predicate
+  compares the substring from `gaps` words before to `gaps` words after each word
+  with a non-ASCII character.
+
+Text without ASCII spaces (for example Chinese or Japanese) still compares a whole
+space-free word, as before. Note visibility and the owner note budget are unchanged.
 
 Use a non-lossy scoped fallback using project/status/ticket, membership and note
 indexes. The `ticket_search_grams` candidate index may narrow the scan only for

@@ -1,10 +1,19 @@
 use super::*;
 
-async fn search(case: &Case, text: &str) -> Value {
-    let args = json!({"project_id":PROJECT,"text":text,"fields":["key"],"limit":1});
+async fn list(case: &Case, mut args: Value) -> Value {
+    args["project_id"] = json!(PROJECT);
+    args["fields"] = json!(["key"]);
     case.http
         .mcp(&case.root, "task_list", &args, json!({}))
         .await
+}
+
+fn keys(page: &Value) -> Vec<String> {
+    let tasks = page["tasks"].as_array().unwrap_or_else(|| panic!("{page}"));
+    tasks
+        .iter()
+        .map(|task| task["key"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 #[tokio::test]
@@ -23,11 +32,11 @@ async fn worker_search_large_briefs_keep_scope_and_literal_matches() {
          FROM generate_series(1,200) i",
     ).bind(PROJECT).execute(&case.fixture.pool).await.unwrap();
     for text in ["marker word", "zéphyr"] {
-        let page = search(&case, text).await;
+        let page = list(&case, json!({"text":text,"limit":1})).await;
         assert_eq!(page["total"], 0, "{page}");
     }
     for text in ["markerword", "30%_", "test MarkerWord", "CAFÉ 30%_"] {
-        let page = search(&case, text).await;
+        let page = list(&case, json!({"text":text,"limit":1})).await;
         assert_eq!(page["total"], 1, "{page}");
         assert_eq!(page["tasks"][0]["key"], "literal");
         assert_eq!(page["has_more"], false);
@@ -82,5 +91,82 @@ async fn source_attempt_lookup_by_key_returns_the_scoped_internal_id() {
         assert_eq!(data["key"], "FX-972");
         assert_eq!(data["project_id"], project);
         assert_eq!(data["source_attempt"]["id"], claim["id"]);
+    }
+}
+
+const FILLER: &str = "A fairly typical ticket brief \u{2013} with no hit \u{d7} here. ";
+
+async fn seed_typographic_board(case: &Case) {
+    for project in [PROJECT, OTHER_PROJECT] {
+        work::seed_ticket(case, project, "typographic", "queued").await;
+    }
+    sqlx::query("UPDATE checklist.tickets SET title=$1, brief=$2 WHERE id='typographic'")
+        .bind("Pass 30 \u{b7} Find the right project")
+        .bind("Don\u{2019}t lose the en\u{2013}dash \u{fb01}le; keep a\u{a0}b and one two three four five six seven eight nine ten.")
+        .execute(&case.fixture.pool).await.unwrap();
+    // 200 briefs of about 4 KB, each with typographic characters throughout.
+    sqlx::query(
+        "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,brief,readiness,kind,details)
+         SELECT $1,'other-'||i,'FX-'||i,1,'fixture-epic',CASE WHEN i%4=0 THEN 'done' ELSE 'queued' END,
+            '30xx test',repeat($2,80),'ready','question','{}'
+         FROM generate_series(1,200) i",
+    ).bind(PROJECT).bind(FILLER).execute(&case.fixture.pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn worker_search_on_typographic_board_is_exact_scoped_and_paged() {
+    let case = Case::new("codex", true, false).await;
+    seed_typographic_board(&case).await;
+    for (text, total) in [
+        ("pass 30 \u{b7} find", 1),
+        ("DON\u{2019}T", 1),
+        ("en\u{2013}dash", 1),
+        ("FILE", 1),
+        ("a b and one", 1),
+        ("one two three four five six seven eight nine ten", 1),
+        ("\u{d7} here. A fairly", 200),
+        ("zzqx \u{2013} nomatch", 0),
+        ("lose the en\u{2014}dash", 0),
+    ] {
+        let page = list(&case, json!({"text":text,"limit":50})).await;
+        assert_eq!(page["total"], total, "{text}: {page}");
+    }
+    let exact = list(&case, json!({"keys":["fx-7"]})).await;
+    assert_eq!(keys(&exact), ["FX-7"]);
+    let substring = list(&case, json!({"text":"FX-7"})).await;
+    assert_eq!(substring["total"], 11, "FX-7 and FX-70..79: {substring}");
+    let both = json!({"keys":["FX-4","FX-5"],"text":"\u{d7} here","status_ids":["done"]});
+    assert_eq!(keys(&list(&case, both).await), ["FX-4"]);
+    pages_cover_matches_and_reset_on_changed_scope(&case).await;
+}
+
+async fn pages_cover_matches_and_reset_on_changed_scope(case: &Case) {
+    let query = json!({"text":"\u{d7} here","limit":30});
+    let whole = list(case, json!({"text":"\u{d7} here","limit":200})).await;
+    let mut seen = Vec::new();
+    let mut next = list(case, query.clone()).await;
+    let first_cursor = next["next_cursor"].as_str().unwrap().to_owned();
+    loop {
+        assert_eq!(next["total"], 200, "{next}");
+        seen.extend(keys(&next));
+        let Some(cursor) = next["next_cursor"].as_str() else {
+            break;
+        };
+        let mut args = query.clone();
+        args["cursor"] = json!(cursor);
+        next = list(case, args).await;
+    }
+    assert_eq!(seen, keys(&whole));
+    let unique: std::collections::BTreeSet<_> = seen.iter().collect();
+    assert_eq!(unique.len(), 200);
+    for mut changed in [
+        json!({"text":"\u{d7} her","limit":30}),
+        json!({"text":"\u{d7} here","limit":31}),
+        json!({"text":"\u{d7} here","limit":30,"status_ids":["done"]}),
+        json!({"text":"\u{d7} here","limit":30,"archived":true}),
+    ] {
+        changed["cursor"] = json!(first_cursor);
+        let reset = list(case, changed).await;
+        assert_eq!(reset["error"]["code"], "CURSOR_RESET", "{reset}");
     }
 }

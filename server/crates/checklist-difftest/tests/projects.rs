@@ -1,6 +1,8 @@
 //! Package 3A's PostgreSQL and two-sided differential gate.
 #[path = "projects/epic_reference_trigger.rs"]
 mod epic_reference_trigger;
+#[path = "projects/ticket_search_matcher.rs"]
+mod ticket_search_matcher;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[cfg(target_os = "macos")]
