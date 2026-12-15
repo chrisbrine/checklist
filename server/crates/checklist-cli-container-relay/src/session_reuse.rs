@@ -151,7 +151,7 @@ pub async fn resume_or_enroll(
                 fresh,
             })?,
     };
-    catalogs.remember(&key.0, &schemas);
+    catalogs.remember_discovered(&key.0, &schemas);
     let registration = register(&session);
     let active = ActiveSession {
         parent_identity: None,

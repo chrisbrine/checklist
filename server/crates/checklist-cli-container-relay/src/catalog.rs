@@ -1,6 +1,8 @@
 //! The last tool catalog of each workspace of one issuer: `<dir>/catalog.json` (mode 0600).
+//!
+//! Equal catalogs share one allocation: the stored catalogs of all workspaces and the
+//! catalogs of all enrolled conversations come from `intern`.
 
-use checklist_client::commands::Digest;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -8,52 +10,57 @@ use std::{
     io::{self, ErrorKind, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak},
 };
 
 const FILE: &str = "catalog.json";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-type SchemaDigest = [u8; 32];
-type Entries = BTreeMap<String, StoredCatalog>;
+type Entries = BTreeMap<String, Arc<[Value]>>;
 
-struct StoredCatalog {
-    digest: SchemaDigest,
-    schemas: Arc<[Value]>,
-}
+/// The live shared catalogs of this process. They are weak, so a catalog that no
+/// workspace or enrollment holds any more is freed.
+static SHARED: Mutex<Vec<Weak<[Value]>>> = Mutex::new(Vec::new());
 
-fn schema_pool() -> &'static Mutex<BTreeMap<SchemaDigest, Weak<[Value]>>> {
-    static POOL: OnceLock<Mutex<BTreeMap<SchemaDigest, Weak<[Value]>>>> = OnceLock::new();
-    POOL.get_or_init(Default::default)
-}
-
-fn schema_digest(schemas: &[Value]) -> SchemaDigest {
-    let bytes = serde_json::to_vec(schemas).expect("tool schemas always serialize");
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(Digest::hash(&bytes).as_bytes());
-    digest
-}
-
-fn intern_with(digest: SchemaDigest, build: impl FnOnce() -> Arc<[Value]>) -> Arc<[Value]> {
-    let mut pool = schema_pool()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(shared) = pool.get(&digest).and_then(Weak::upgrade) {
-        return shared;
+/// The live catalog equal to `schemas`, or a new shared one that `share` builds.
+fn intern_with<T: AsRef<[Value]>>(
+    schemas: T,
+    share: impl FnOnce(T) -> Arc<[Value]>,
+) -> Arc<[Value]> {
+    let mut live = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    live.retain(|catalog| catalog.strong_count() > 0);
+    let equal = live
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|catalog| same_catalog(catalog, schemas.as_ref()));
+    if let Some(catalog) = equal {
+        return catalog;
     }
-    pool.retain(|_, weak| weak.strong_count() > 0);
-    let shared = build();
-    pool.insert(digest, Arc::downgrade(&shared));
-    shared
+    let catalog = share(schemas);
+    live.push(Arc::downgrade(&catalog));
+    catalog
 }
 
+/// Whether two catalogs are equal. Different catalogs almost always differ in their
+/// tool count or tool names, which are compared first; whole definitions are compared
+/// only for the same tools in the same order.
+fn same_catalog(shared: &[Value], schemas: &[Value]) -> bool {
+    shared.len() == schemas.len()
+        && shared
+            .iter()
+            .zip(schemas)
+            .all(|(known, tool)| known["name"] == tool["name"])
+        && shared == schemas
+}
+
+/// The shared copy of `schemas`; they are copied only when no live catalog is equal.
+fn intern(schemas: &[Value]) -> Arc<[Value]> {
+    intern_with(schemas, Arc::from)
+}
+
+/// The shared copy of `schemas`; they are moved in when no live catalog is equal.
 pub(crate) fn intern_owned(schemas: Vec<Value>) -> Arc<[Value]> {
-    let digest = schema_digest(&schemas);
-    intern_with(digest, || Arc::from(schemas))
-}
-
-fn intern_slice(digest: SchemaDigest, schemas: &[Value]) -> Arc<[Value]> {
-    intern_with(digest, || Arc::from(schemas))
+    intern_with(schemas, Arc::from)
 }
 
 /// The stored catalogs of one issuer, shared by all channels of that issuer.
@@ -66,21 +73,17 @@ impl Catalogs {
     /// Read `<dir>/catalog.json`. A missing file is empty; a file that is not private
     /// or does not parse is logged and ignored, and the next enrollment replaces it.
     pub fn open(dir: &Path, owner_uid: u32) -> Self {
-        let raw = match read(&dir.join(FILE), owner_uid) {
-            Ok(entries) => entries,
+        let stored = match read(&dir.join(FILE), owner_uid) {
+            Ok(stored) => stored,
             Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => {
                 eprintln!("checklist-container-host: tool catalog not read: {error}");
                 BTreeMap::new()
             }
         };
-        let entries = raw
+        let entries = stored
             .into_iter()
-            .map(|(workspace, schemas)| {
-                let digest = schema_digest(&schemas);
-                let schemas = intern_with(digest, || Arc::from(schemas));
-                (workspace, StoredCatalog { digest, schemas })
-            })
+            .map(|(workspace, schemas)| (workspace, intern_owned(schemas)))
             .collect();
         Self {
             dir: dir.to_owned(),
@@ -93,52 +96,44 @@ impl Catalogs {
         self.entries
             .lock()
             .ok()
-            .and_then(|entries| entries.get(workspace).map(|entry| entry.schemas.to_vec()))
+            .and_then(|entries| entries.get(workspace).map(|schemas| schemas.to_vec()))
             .unwrap_or_default()
     }
 
+    /// Keep the catalog that an enrollment in `workspace` discovered. Interning it once
+    /// finds the stored copy of an unchanged catalog, which `remember` then recognizes
+    /// by its address alone.
+    pub fn remember_discovered(&self, workspace: &str, schemas: &[Value]) {
+        let shared = intern(schemas);
+        self.remember(workspace, &shared);
+    }
+
     /// Keep the catalog that an enrollment in `workspace` read. A failed write keeps it
-    /// in memory for this host run.
+    /// in memory for this host run. The stored catalog itself is recognized by address;
+    /// any other catalog is interned first, and an equal one is not written again.
     pub fn remember(&self, workspace: &str, schemas: &[Value]) {
-        if self.matches_pointer(workspace, schemas) {
-            return;
-        }
-        let digest = schema_digest(schemas);
         let Ok(mut entries) = self.entries.lock() else {
             return;
         };
-        if entries
-            .get(workspace)
-            .is_some_and(|known| known.digest == digest)
-        {
+        let known = entries.get(workspace);
+        if known.is_some_and(|known| std::ptr::eq(known.as_ref(), schemas)) {
             return;
         }
-        let shared = intern_slice(digest, schemas);
-        entries.insert(
-            workspace.to_owned(),
-            StoredCatalog {
-                digest,
-                schemas: shared,
-            },
-        );
+        let shared = intern(schemas);
+        if known.is_some_and(|known| Arc::ptr_eq(known, &shared)) {
+            return;
+        }
+        entries.insert(workspace.to_owned(), shared);
         save_entries(&self.dir, &entries);
-    }
-
-    fn matches_pointer(&self, workspace: &str, schemas: &[Value]) -> bool {
-        self.entries.lock().ok().is_some_and(|entries| {
-            entries
-                .get(workspace)
-                .is_some_and(|known| std::ptr::eq(known.schemas.as_ref(), schemas))
-        })
     }
 }
 
 fn save_entries(dir: &Path, entries: &Entries) {
-    let wire: BTreeMap<&str, &[Value]> = entries
+    let stored: BTreeMap<&str, &[Value]> = entries
         .iter()
-        .map(|(workspace, entry)| (workspace.as_str(), entry.schemas.as_ref()))
+        .map(|(workspace, schemas)| (workspace.as_str(), schemas.as_ref()))
         .collect();
-    let saved = serde_json::to_vec(&wire)
+    let saved = serde_json::to_vec(&stored)
         .map_err(io::Error::other)
         .and_then(|bytes| write_private(dir, FILE, &bytes));
     if let Err(error) = saved {
@@ -181,12 +176,13 @@ fn read(path: &Path, owner_uid: u32) -> io::Result<BTreeMap<String, Vec<Value>>>
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalogs, FILE};
-    use serde_json::json;
+    use super::{Catalogs, FILE, intern, intern_owned};
+    use serde_json::{Value, json};
     use std::{
         fs::{self, Permissions},
         os::unix::fs::{MetadataExt, PermissionsExt},
         path::PathBuf,
+        sync::Arc,
     };
     use uuid::Uuid;
 
@@ -258,54 +254,72 @@ mod tests {
         );
     }
 
-    fn shared_of(catalogs: &Catalogs, workspace: &str) -> std::sync::Arc<[serde_json::Value]> {
-        let entries = catalogs.entries.lock().unwrap();
-        std::sync::Arc::clone(&entries[workspace].schemas)
+    fn stored(catalogs: &Catalogs, workspace: &str) -> Arc<[Value]> {
+        Arc::clone(&catalogs.entries.lock().unwrap()[workspace])
+    }
+
+    /// A catalog as discovery parses it: a new `Vec` on every enrollment.
+    fn discovered(marker: &str) -> Vec<Value> {
+        vec![
+            json!({"name": "task_get", "description": marker, "annotations": {"readOnlyHint": true}}),
+            json!({"name": "task_create", "annotations": {"readOnlyHint": false}}),
+        ]
     }
 
     #[test]
-    fn identical_catalogs_share_arc_across_workspaces_and_skip_redundant_writes() {
+    fn enrollments_that_discover_an_unchanged_catalog_share_it_without_a_rewrite() {
         let dir = Dir::new();
-        let uid = dir.uid();
+        let catalogs = Catalogs::open(&dir.0, dir.uid());
         let marker = Uuid::new_v4().to_string();
-        let schemas = vec![
-            json!({"name": "ticket_get", "description": marker, "annotations": {"readOnlyHint": true}}),
-            json!({"name": "task_create", "annotations": {"readOnlyHint": false}}),
-        ];
-
-        let catalogs = Catalogs::open(&dir.0, uid);
-        catalogs.remember("/workspaces/alpha", &schemas);
-        catalogs.remember("/workspaces/beta", &schemas.clone());
-        let (alpha, beta) = (
-            shared_of(&catalogs, "/workspaces/alpha"),
-            shared_of(&catalogs, "/workspaces/beta"),
-        );
-        assert!(std::sync::Arc::ptr_eq(&alpha, &beta));
-
-        let broker_shared = super::intern_owned(schemas.clone());
-        assert!(std::sync::Arc::ptr_eq(&alpha, &broker_shared));
-
+        catalogs.remember_discovered(WORKSPACE, &discovered(&marker));
+        let first = stored(&catalogs, WORKSPACE);
         let path = dir.0.join(FILE);
         fs::remove_file(&path).unwrap();
-        catalogs.remember("/workspaces/alpha", &alpha);
-        assert!(!path.exists(), "identical Arc pointer must skip rewrite");
-        catalogs.remember("/workspaces/alpha", &schemas);
-        assert!(!path.exists(), "identical digest must skip rewrite");
 
-        catalogs.remember("/workspaces/alpha", &schemas[..1]);
-        assert!(path.exists(), "changed catalog must persist to disk");
+        // The interned copy that `remember` receives is the stored catalog itself.
+        assert!(Arc::ptr_eq(&intern(&discovered(&marker)), &first));
+        for _ in 0..3 {
+            catalogs.remember_discovered(WORKSPACE, &discovered(&marker));
+        }
+        assert!(!path.exists(), "an unchanged catalog is not written again");
+        assert!(Arc::ptr_eq(&stored(&catalogs, WORKSPACE), &first));
 
-        let reopened = Catalogs::open(&dir.0, uid);
-        assert!(std::sync::Arc::ptr_eq(
-            &shared_of(&reopened, "/workspaces/alpha"),
-            &shared_of(&catalogs, "/workspaces/alpha"),
-        ));
+        // Other workspaces and enrolled conversations share the same copy.
+        catalogs.remember_discovered("/workspaces/other", &discovered(&marker));
+        assert!(Arc::ptr_eq(&stored(&catalogs, "/workspaces/other"), &first));
+        assert!(Arc::ptr_eq(&intern_owned(discovered(&marker)), &first));
+        let reopened = Catalogs::open(&dir.0, dir.uid());
+        assert!(Arc::ptr_eq(&stored(&reopened, WORKSPACE), &first));
 
-        let weak = std::sync::Arc::downgrade(&broker_shared);
-        drop((broker_shared, alpha, beta, catalogs, reopened));
-        assert!(
-            weak.upgrade().is_none(),
-            "interner must release weak entry once all strong refs drop"
+        // A changed catalog replaces the stored one and is written.
+        fs::remove_file(&path).unwrap();
+        catalogs.remember_discovered(WORKSPACE, &discovered(&marker)[..1]);
+        assert!(path.exists(), "a changed catalog is written");
+        assert_eq!(
+            Catalogs::open(&dir.0, dir.uid()).get(WORKSPACE),
+            discovered(&marker)[..1]
         );
+
+        let released = Arc::downgrade(&first);
+        drop((first, catalogs, reopened));
+        assert!(
+            released.upgrade().is_none(),
+            "a catalog that nothing holds is freed"
+        );
+    }
+
+    #[test]
+    fn only_equal_catalogs_share_one_copy() {
+        let marker = Uuid::new_v4().to_string();
+        let catalog = discovered(&marker);
+        let shared = intern_owned(catalog.clone());
+        assert!(Arc::ptr_eq(&shared, &intern(&catalog)));
+        let mut changed = catalog.clone();
+        changed[1]["description"] = json!("changed");
+        assert!(!Arc::ptr_eq(&shared, &intern(&changed)));
+        let reordered = [catalog[1].clone(), catalog[0].clone()];
+        assert!(!Arc::ptr_eq(&shared, &intern(&reordered)));
+        assert!(!Arc::ptr_eq(&shared, &intern(&catalog[..1])));
+        assert_eq!(*intern(&changed), changed);
     }
 }

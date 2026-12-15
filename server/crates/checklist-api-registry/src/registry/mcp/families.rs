@@ -2,7 +2,6 @@ use super::{
     AgentAction, BTreeMap, OnceLock, Permission, Value, json,
     schema::{input_schema, parse_wire_definitions},
 };
-use checklist_domain::catalog_rules;
 
 mod communication;
 #[cfg(test)]
@@ -17,7 +16,8 @@ pub(super) struct Tool {
     pub(super) read_only: bool,
     pub(super) schema: Value,
     pub(super) actions: Vec<AgentAction>,
-    pub(super) published: Value,
+    /// The serialized `tools/list` definition, built once by `catalog`.
+    pub(super) published: String,
     description: &'static str,
 }
 
@@ -25,14 +25,17 @@ impl Tool {
     fn read(name: &'static str, fields: &[&str], required: &[&str]) -> Self {
         Self::new(name, true, input_schema(fields, required))
     }
+
     fn write(name: &'static str, fields: &[&str], required: &[&str]) -> Self {
         Self::new(name, false, input_schema(fields, required))
     }
+
     fn workflow(name: &'static str, fields: &[&str]) -> Self {
         let mut fields = fields.to_vec();
         fields.extend(["command_id", "project_id"]);
         Self::write(name, &fields, &["command_id", "project_id"])
     }
+
     fn command(name: &'static str, required: &[&str], optional: &[&str]) -> Self {
         let mut required = required.to_vec();
         required.extend(["command_id", "project_id"]);
@@ -40,8 +43,9 @@ impl Tool {
         fields.extend(optional);
         Self::write(name, &fields, &required)
     }
+
     fn new(name: &'static str, read_only: bool, schema: Value) -> Self {
-        let perm = if read_only {
+        let permission = if read_only {
             Permission::Read
         } else {
             Permission::Write
@@ -50,11 +54,12 @@ impl Tool {
             name,
             read_only,
             schema,
-            actions: vec![worker_action(name, perm)],
+            actions: vec![worker_action(name, permission)],
+            published: String::new(),
             description: name,
-            published: Value::Null,
         }
     }
+
     fn roles(mut self, roles: &[&'static str]) -> Self {
         let action = self.actions[0];
         self.actions = roles
@@ -63,64 +68,91 @@ impl Tool {
             .collect();
         self
     }
+
     fn with_actions(mut self, actions: impl IntoIterator<Item = AgentAction>) -> Self {
         self.actions = actions.into_iter().collect();
         self
     }
+
     fn described(mut self, description: &'static str) -> Self {
         self.description = description;
         self
     }
+
     fn property(mut self, name: &str, schema: Value) -> Self {
         self.schema["properties"][name] = schema;
         self
     }
-    fn admit_wire_fields(&mut self, wire: Option<&Value>) {
-        let Some(wire) = wire.and_then(|d| d["inputSchema"]["properties"].as_object()) else {
+
+    fn admit_wire_fields(&mut self, definition: Option<&Value>) {
+        let Some(definition) = definition else {
             return;
         };
-        let admitted = self.schema["properties"].as_object_mut().expect("args");
-        let read_only = self.read_only;
-        for (name, prop) in wire {
+        let wire = definition["inputSchema"]["properties"]
+            .as_object()
+            .expect("catalog wire properties");
+        let admitted = self.schema["properties"]
+            .as_object_mut()
+            .expect("catalog argument properties");
+        for (name, property) in wire {
             admitted
                 .entry(name.clone())
-                .or_insert_with(|| admitted_prop(read_only, prop));
+                .or_insert_with(|| property.clone());
         }
     }
-    fn finalize(&mut self, wire: Option<Value>) {
+
+    /// Serialize the published definition once. Afterwards a write tool keeps only its
+    /// argument names, which argument validation reads; a read tool keeps its full input
+    /// schema for named reads.
+    fn publish(&mut self, wire: Option<Value>) {
         self.admit_wire_fields(wire.as_ref());
-        let mut definition = self.source_definition_with(wire);
-        catalog_rules::lift_top_level_combinators(self.name, &mut definition);
-        self.published = definition;
-        if !self.read_only {
-            let props = self.schema["properties"].as_object_mut().expect("args");
-            props.values_mut().for_each(|v| *v = Value::Null);
-            self.schema = json!({"properties": std::mem::take(props)});
+        let mut definition = self.source_definition(wire);
+        checklist_domain::catalog_rules::lift_top_level_combinators(self.name, &mut definition);
+        self.published = definition.to_string();
+        if self.read_only {
+            return;
         }
+        let properties = self.schema["properties"]
+            .as_object_mut()
+            .expect("catalog argument properties");
+        for property in properties.values_mut() {
+            *property = Value::Null;
+        }
+        self.schema = json!({"properties": std::mem::take(properties)});
     }
+
+    /// The published definition. A tool built outside the catalog, as in the family
+    /// tests, computes it from its own fields and the wire definitions.
     #[cfg(test)]
     pub(super) fn definition(&self) -> Value {
-        if !self.published.is_null() {
-            return self.published.clone();
+        if !self.published.is_empty() {
+            return serde_json::from_str(&self.published).expect("a published definition");
         }
-        if let Some(tool) = find_tool(self.name) {
-            return tool.published.clone();
-        }
-        let mut definition = self.source_definition_with(None);
-        catalog_rules::lift_top_level_combinators(self.name, &mut definition);
+        let wire = parse_wire_definitions().remove(self.name);
+        let mut definition = self.source_definition(wire);
+        checklist_domain::catalog_rules::lift_top_level_combinators(self.name, &mut definition);
         definition
     }
-    pub(super) fn source_definition_with(&self, wire: Option<Value>) -> Value {
+
+    pub(super) fn source_definition(&self, wire: Option<Value>) -> Value {
         let mut definition = wire.unwrap_or_else(|| {
-            json!({"name": self.name, "description": self.description, "inputSchema": self.schema,
-                "annotations": {"readOnlyHint": self.read_only, "openWorldHint": false}})
+            json!({
+                "name": self.name,
+                "description": self.description,
+                "inputSchema": self.schema,
+                "annotations": {"readOnlyHint": self.read_only, "openWorldHint": false},
+            })
         });
-        catalog_rules::publish_input_contract(self.name, self.read_only, &mut definition);
+        checklist_domain::catalog_rules::publish_input_contract(
+            self.name,
+            self.read_only,
+            &mut definition,
+        );
         if self.read_only {
             return definition;
         }
         let schema = &mut definition["inputSchema"];
-        catalog_rules::publish_file_scopes(self.name, schema);
+        checklist_domain::catalog_rules::publish_file_scopes(self.name, schema);
         let Some(command_id) = schema["properties"].get_mut("command_id") else {
             return definition;
         };
@@ -133,12 +165,16 @@ impl Tool {
     }
 }
 
-fn admitted_prop(read_only: bool, prop: &Value) -> Value {
-    if read_only { prop.clone() } else { Value::Null }
+/// The published tools with their serialized definitions, built once per process.
+struct Catalog {
+    tools: Vec<Tool>,
+    /// The agent actions of each tool, in `tools` order, for one grant check per call.
+    actions: Vec<Vec<AgentAction>>,
+    /// Wire definitions of tools that are no longer published, by name.
+    retired: BTreeMap<String, Value>,
 }
 
-type CatalogCache = (Vec<Tool>, Vec<Vec<AgentAction>>, BTreeMap<String, Value>);
-
+/// The tools of every family, sorted by name, before their definitions are published.
 pub(super) fn collect_raw_tools() -> Vec<Tool> {
     let mut tools = Vec::new();
     work::extend(&mut tools);
@@ -150,22 +186,27 @@ pub(super) fn collect_raw_tools() -> Vec<Tool> {
     tools
 }
 
-fn catalog_cache() -> &'static CatalogCache {
-    static CATALOG: OnceLock<CatalogCache> = OnceLock::new();
+fn catalog() -> &'static Catalog {
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        let (mut wire, mut tools) = (parse_wire_definitions(), collect_raw_tools());
+        let mut wire = parse_wire_definitions();
+        let mut tools = collect_raw_tools();
         for tool in &mut tools {
-            let raw = wire.remove(tool.name);
-            tool.finalize(raw);
+            tool.publish(wire.remove(tool.name));
         }
         let actions = tools.iter().map(|tool| tool.actions.clone()).collect();
-        (tools, actions, wire)
+        Catalog {
+            tools,
+            actions,
+            retired: wire,
+        }
     })
 }
 
 pub(super) fn worker_read(method: &'static str) -> AgentAction {
     worker_action(method, Permission::Read)
 }
+
 fn worker_action(method: &'static str, permission: Permission) -> AgentAction {
     AgentAction {
         method,
@@ -174,18 +215,23 @@ fn worker_action(method: &'static str, permission: Permission) -> AgentAction {
         permission,
     }
 }
+
 fn read_roles<const N: usize>(action: AgentAction, roles: [&'static str; N]) -> [AgentAction; N] {
     roles.map(|role| AgentAction { role, ..action })
 }
+
 pub(super) fn tools() -> &'static [Tool] {
-    &catalog_cache().0
+    &catalog().tools
 }
+
 pub(super) fn tool_actions() -> &'static [Vec<AgentAction>] {
-    &catalog_cache().1
+    &catalog().actions
 }
+
 pub(super) fn retired_wire_definition(name: &str) -> Option<&'static Value> {
-    catalog_cache().2.get(name)
+    catalog().retired.get(name)
 }
+
 pub(super) fn find_tool(name: &str) -> Option<&'static Tool> {
     let tools = tools();
     tools
@@ -193,6 +239,7 @@ pub(super) fn find_tool(name: &str) -> Option<&'static Tool> {
         .ok()
         .map(|index| &tools[index])
 }
+
 pub(in crate::registry) fn registered_command_actions(name: &str) -> Option<Vec<AgentAction>> {
     find_tool(name)
         .filter(|tool| !tool.read_only)
@@ -328,8 +375,8 @@ mod lifted_tests {
             .zip(tools())
             .filter(|(raw, cached)| {
                 assert_eq!(raw.name, cached.name);
-                let source = raw.source_definition_with(wire.remove(raw.name));
-                check(raw.name, &source, &cached.published)
+                let source = raw.source_definition(wire.remove(raw.name));
+                check(raw.name, &source, &cached.definition())
             })
             .map(|(raw, _)| raw.name)
             .collect();

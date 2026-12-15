@@ -28,13 +28,14 @@ pub(super) fn list<H: Host>(
     )
 }
 
+/// Each shared catalog once, however many enrolled conversations hold it.
 fn unique_schema_slices<S>(enrolled: &BTreeMap<ConversationTarget, Enrolled<S>>) -> Vec<&[Value]> {
     let mut seen = Vec::new();
     let mut unique = Vec::new();
     for entry in enrolled.values() {
-        let ptr = Arc::as_ptr(&entry.schemas);
-        if !seen.contains(&ptr) {
-            seen.push(ptr);
+        let address = Arc::as_ptr(&entry.schemas);
+        if !seen.contains(&address) {
+            seen.push(address);
             unique.push(entry.schemas.as_ref());
         }
     }

@@ -7,7 +7,7 @@ use std::ffi::OsString;
 #[cfg(not(test))]
 use std::process::ExitCode;
 
-#[cfg(target_os = "linux")]
+#[cfg(all(not(test), target_os = "linux"))]
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -152,14 +152,5 @@ mod tests {
             Command::Operation { operation_id, project_id: Some(project_id), wait: Some(3.0) }
                 if operation_id == "receipt" && project_id == "scope"
         ));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_cli_enables_jemalloc_global_allocator() {
-        assert!(std::any::type_name::<tikv_jemallocator::Jemalloc>().ends_with("Jemalloc"));
-        let payload = vec![42_u8; 64 * 1024];
-        assert_eq!(payload.len(), 64 * 1024);
-        assert_eq!(payload[0], 42);
     }
 }
