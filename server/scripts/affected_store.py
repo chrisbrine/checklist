@@ -77,7 +77,7 @@ STORE_GATE_SPECS = {
     )),
     "parity_communication": ("asm_native", (), (
         "communication", "communication-service", "activity", "activity-service",
-        "project-access", "owner-service", "agent-service",
+        "project-access", "owner-service", "agent-service", "native-service",
     )),
     "parity_media": ("asm_native", (), (
         "media-authoring", "media-decisions", "media-intake", "media-inspection", "media-service",
@@ -206,7 +206,9 @@ STORE_GATE_SPECS = {
         "agent-service", "native-service", "activity", "activity-service", "communication",
     )),
     "owner_agent_roster": ("registry", (), ("agent-service", "native", "native-service", "activity-service")),
-    "owner_inbox": ("registry", (), ("owner", "owner-service", "media-authoring", "communication-service")),
+    "owner_inbox": ("registry", (), (
+        "owner", "owner-service", "media-authoring", "media-service", "communication-service",
+    )),
     "owner_workspace_binding": ("registry", ("difftest",), (
         "owner", "owner-service", "native", "project-access",
     )),

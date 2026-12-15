@@ -61,7 +61,9 @@ RUNTIME_DELEGATIONS = tuple(
         ("checklist-store-native-service",
          r"\b(?:open_delivery_hints|delivery_hint_page|inactive_delivery_hint|check_delivery_hint_transport|"
          r"desktop_lease|desktop_result|desktop_observation|host_delivery_result|native_handoff_worker|"
-         r"native_handoff_prepare|native_handoff_observe)\b", True),
+         r"native_handoff_prepare|native_handoff_observe)\b|"
+         r'/v1/host/(?:deliveries/(?:lease|[^"\']+/result)|observations|delivery-hints)|'
+         r"/v1/commands/(?:task_handoff_prepare|session_attach_task|codex_thread_start)", True),
         ("checklist-store-activity-service",
          r"\b(?:prepare_event_window|prepare_historical_month|retire_event_month|activity_events|WakeListener)\b|"
          r"/v1/workspace/bootstrap", True),
@@ -83,7 +85,8 @@ RUNTIME_DELEGATIONS = tuple(
          r"\b(?:observe_due_health|production_operation_turn|run_project_operation|run_bound_operation|"
          r"OperationServices|PrivateBinding|PRIVATE_METHODS)\b", True),
         ("checklist-store-media-service",
-         r"\b(?:MediaIntake|MediaDecisions|AuthoringAccess|BrowserMedia|browser_media)\b|/v1/commands/media_", True),
+         r"\b(?:MediaIntake|MediaDecisions|AuthoringAccess|BrowserMedia|browser_media)\b|"
+         r"\.(?:write_media|read_media)\s*\(|/v1/(?:commands|queries)/media_", True),
         ("checklist-store-media-intake", r"\b(?:MediaIntake|validate_project_icon)\b", True),
         ("checklist-store-records", r"\bimporter::|\brun_private_operator\b", True),
     )
