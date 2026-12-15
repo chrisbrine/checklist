@@ -15,7 +15,7 @@ use super::{
     stored,
 };
 use checklist_domain::identity::{
-    Audience, BrokerBinding, Envelope, KeyPurpose, MachineApproval, Permission, Signature,
+    Audience, BrokerBinding, Envelope, KeyPurpose, MachineApproval, Signature,
 };
 use checklist_store_core::Error;
 use serde_json::Value;
@@ -226,9 +226,7 @@ pub(super) async fn verify_agent_refresh(
     .map_err(|_| Error::Unauthorized)
 }
 
-pub fn workspace_permits(permission: &str, required: Permission) -> bool {
-    permission == "write" || (permission == "read" && required == Permission::Read)
-}
+pub use checklist_store_core::agent_actions::workspace_permits;
 
 async fn insert_machine_workspace(
     db: &mut PgConnection,

@@ -9,15 +9,7 @@ pub(super) const MAX_PROJECTS: i64 = 2048;
 // Checklist web reads as many projects as the authorization reads (CL-592).
 const _: () = assert!(checklist_domain::identity::BROWSER_PROJECT_LIMIT == MAX_PROJECTS as usize);
 
-/// A route-declared operation. The HTTP/MCP method registry supplies these
-/// values. Clients never nominate another capability or role for a route.
-#[derive(Clone, Copy)]
-pub struct AgentAction {
-    pub method: &'static str,
-    pub capability: &'static str,
-    pub role: &'static str,
-    pub permission: Permission,
-}
+pub use checklist_store_core::agent_actions::AgentAction;
 
 pub enum AgentScope {
     Project(i64),

@@ -1,43 +1,19 @@
 mod policy;
 
-use super::{AgentAction, ReadContext, ReceiptAddress, ReceiptLocator, audience, caller, receipts};
+use super::{AgentAction, ReadContext, ReceiptAddress, audience, caller, receipts};
 use checklist_domain::identity::Audience;
 use checklist_store_admission::{
-    CommandId, CommandScope, Receipt, ReceiptBody, ReceiptOutcome, Scope, StatusLookup, Terminal,
-    lock_project_removal, lock_store_removal, owner_owns_command, read_live_message_payload,
-    read_status_in_tx, status_commit_error,
+    BoundReceiptError, BoundReceiptQuery, BoundReceiptRead, CommandId, CommandScope, Receipt,
+    Scope, StatusLookup, expected_operation, hydrate_message_payload, locate_bound_address,
+    lock_project_removal, lock_store_removal, map_hydration_error, read_status_in_tx,
+    recoverable_owner_command, status_commit_error, terminal_message_payload,
+    verify_operation_locator, wrap_owned_status_error,
 };
 use checklist_store_core::{AuthError, Error, Lane};
 use checklist_store_identity::CredentialIdentity;
 use policy::{InTxPolicy, read_agent_receipt};
 use serde_json::value::RawValue;
 use sqlx::{PgConnection, Postgres, Transaction};
-
-#[derive(Clone, Copy)]
-pub struct BoundReceiptQuery<'a> {
-    pub access: &'a str,
-    pub locator: ReceiptLocator,
-    pub project_hint: Option<&'a str>,
-}
-
-pub struct BoundReceiptRead {
-    pub address: ReceiptAddress,
-    pub receipt: Receipt,
-    pub raw_message: Option<Box<RawValue>>,
-    pub waiting_reason: Option<&'static str>,
-}
-
-pub struct BoundReceiptError {
-    pub address: Option<ReceiptAddress>,
-    pub error: AuthError,
-}
-
-fn bare(error: impl Into<AuthError>) -> BoundReceiptError {
-    BoundReceiptError {
-        address: None,
-        error: error.into(),
-    }
-}
 
 impl ReadContext<'_> {
     /// Resolve, authorize, lock and hydrate one caller receipt inside a single
@@ -48,11 +24,32 @@ impl ReadContext<'_> {
         actions_for: impl FnOnce(&str) -> Vec<AgentAction>,
         on_authorized: impl FnOnce(),
     ) -> Result<BoundReceiptRead, BoundReceiptError> {
-        let (tx, subject, address) = self.begin_bound_receipt(query).await?;
-        let result = self
+        let audience = audience(query.access).map_err(BoundReceiptError::bare)?;
+        let (mut tx, state) = self
+            .primary
+            .begin(Lane::Read)
+            .await
+            .map_err(BoundReceiptError::bare)?;
+        lock_store_removal(&mut tx)
+            .await
+            .map_err(BoundReceiptError::bare)?;
+        let subject = self
+            .credentials
+            .check_access(&mut tx, query.access, audience, state.authority_epoch)
+            .await
+            .map_err(BoundReceiptError::bare)?;
+        let address = locate_bound_address(
+            &mut tx,
+            &subject.principal,
+            query.locator,
+            query.project_hint,
+        )
+        .await
+        .map_err(BoundReceiptError::bare)?;
+        match self
             .finish_bound_receipt(tx, (query, &subject, &address), actions_for, on_authorized)
-            .await;
-        match result {
+            .await
+        {
             Ok((receipt, raw_message, waiting_reason)) => Ok(BoundReceiptRead {
                 address,
                 receipt,
@@ -64,37 +61,6 @@ impl ReadContext<'_> {
                 error,
             }),
         }
-    }
-
-    async fn begin_bound_receipt(
-        &self,
-        query: BoundReceiptQuery<'_>,
-    ) -> Result<
-        (
-            Transaction<'static, Postgres>,
-            CredentialIdentity,
-            ReceiptAddress,
-        ),
-        BoundReceiptError,
-    > {
-        let audience = audience(query.access).map_err(bare)?;
-        let (mut tx, state) = self.primary.begin(Lane::Read).await.map_err(bare)?;
-        lock_store_removal(&mut tx).await.map_err(bare)?;
-        let subject = self
-            .credentials
-            .check_access(&mut tx, query.access, audience, state.authority_epoch)
-            .await
-            .map_err(bare)?;
-        let address = receipts::find_receipt_address(&mut tx, &subject.principal, query.locator)
-            .await
-            .map_err(bare)?;
-        if query
-            .project_hint
-            .is_some_and(|hint| Some(hint) != address.project.as_deref())
-        {
-            return Err(bare(Error::NotFound));
-        }
-        Ok((tx, subject, address))
     }
 
     async fn finish_bound_receipt(
@@ -115,7 +81,8 @@ impl ReadContext<'_> {
                     .await);
             }
         };
-        verify_locator(query.locator, subject.audience == Audience::Owner, &receipt)?;
+        let expected = expected_operation(query.locator);
+        verify_operation_locator(expected, subject.audience == Audience::Owner, &receipt)?;
         on_authorized();
         let (raw_message, waiting_reason) =
             hydrate_bound_in_tx(&mut tx, subject, address, &mut receipt).await?;
@@ -135,18 +102,9 @@ impl ReadContext<'_> {
         if let Some(project) = address.project.as_deref() {
             lock_project_removal(db, project).await?;
         }
-        if subject.audience == Audience::Owner {
-            return self.read_owner_receipt(db, subject, address).await;
+        if subject.audience != Audience::Owner {
+            return read_agent_receipt(db, subject, address, &actions_for(&address.method)).await;
         }
-        read_agent_receipt(db, subject, address, &actions_for(&address.method)).await
-    }
-
-    async fn read_owner_receipt(
-        &self,
-        db: &mut PgConnection,
-        subject: &CredentialIdentity,
-        address: &ReceiptAddress,
-    ) -> Result<(Receipt, bool), Error> {
         let command_id: CommandId = address.command_id.parse()?;
         let scope = match address.project.as_deref() {
             Some(id) => Scope::Project {
@@ -177,15 +135,9 @@ impl ReadContext<'_> {
         address: &ReceiptAddress,
         error: Error,
     ) -> AuthError {
-        if subject.audience != Audience::Owner
-            || matches!(
-                error,
-                Error::ResultExpired | Error::ReceiptUnavailable { .. }
-            )
-        {
-            return error.into();
-        }
-        let Ok(command_id) = address.command_id.parse::<CommandId>() else {
+        let Some(command_id) =
+            recoverable_owner_command(subject.audience == Audience::Owner, address, &error)
+        else {
             return error.into();
         };
         if matches!(error, Error::Database(_)) {
@@ -201,39 +153,16 @@ impl ReadContext<'_> {
                 )
                 .await;
         }
-        let owned = owner_owns_command(
+        wrap_owned_status_error(
             &mut tx,
             (&subject.principal, &subject.id),
             command_id,
-            address.project.as_deref(),
+            address,
             self.primary.identity().incarnation,
+            error,
         )
-        .await;
-        if matches!(owned, Ok(true)) {
-            Error::receipt_unavailable(&address.command_id, error).into()
-        } else {
-            error.into()
-        }
+        .await
     }
-}
-
-fn verify_locator(
-    locator: ReceiptLocator,
-    owner: bool,
-    receipt: &Receipt,
-) -> Result<(), AuthError> {
-    let ReceiptLocator::Operation(expected) = locator else {
-        return Ok(());
-    };
-    if matches!(&receipt.outcome, ReceiptOutcome::Operation(op) if op.id == expected) {
-        return Ok(());
-    }
-    Err(if owner {
-        Error::receipt_unavailable(&receipt.command_id, Error::NotFound)
-    } else {
-        Error::NotFound
-    }
-    .into())
 }
 
 async fn hydrate_bound_in_tx(
@@ -243,48 +172,24 @@ async fn hydrate_bound_in_tx(
     receipt: &mut Receipt,
 ) -> Result<(Option<Box<RawValue>>, Option<&'static str>), AuthError> {
     if address.method == "message_send" {
-        let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Payload(payload))) =
-            &receipt.outcome
-        else {
+        if terminal_message_payload(receipt).is_none() {
             return Ok((None, None));
-        };
-        let project = address.project.as_deref().ok_or(Error::InvalidInput);
-        let raw = match project {
-            Ok(project) => {
-                read_message(
-                    db,
-                    &subject.principal,
-                    project,
-                    &receipt.command_id,
-                    *payload,
-                )
-                .await
-            }
-            Err(error) => Err(error.into()),
         }
+        let raw = async {
+            checklist_store_media_decisions::check_deletion_projection(
+                db,
+                &subject.principal,
+                &receipt.command_id,
+            )
+            .await?;
+            hydrate_message_payload(db, &subject.principal, address, receipt).await
+        }
+        .await
         .map_err(|error| map_hydration_error(&receipt.command_id, error))?;
-        return Ok((Some(raw), None));
+        return Ok((raw, None));
     }
     let waiting = receipts::hydrate_receipt_in_tx(db, subject, address, receipt)
         .await
         .map_err(|error| map_hydration_error(&receipt.command_id, error))?;
     Ok((None, waiting))
-}
-
-async fn read_message(
-    db: &mut PgConnection,
-    principal: &str,
-    project: &str,
-    command_id: &str,
-    payload: uuid::Uuid,
-) -> Result<Box<RawValue>, AuthError> {
-    checklist_store_media_decisions::check_deletion_projection(db, principal, command_id).await?;
-    Ok(read_live_message_payload(db, principal, project, command_id, payload).await?)
-}
-
-fn map_hydration_error(command_id: &str, error: AuthError) -> AuthError {
-    match error {
-        AuthError::Store(Error::ResultExpired) => error,
-        error => Error::receipt_unavailable(command_id, error.into()).into(),
-    }
 }

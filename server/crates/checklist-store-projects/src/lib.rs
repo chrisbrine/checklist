@@ -279,6 +279,36 @@ impl From<Fault> for ReadError {
     }
 }
 
+pub async fn owner_task_project(
+    db: &mut PgConnection,
+    issuer_id: &str,
+    task: &str,
+) -> Result<String, ReadError> {
+    if !identifier_valid(task) {
+        return Err(ReadError::Rule(
+            "INVALID_INPUT",
+            json!({"field": "task_id"}),
+        ));
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT t.project_id::text, t.id::text FROM checklist.tickets t JOIN checklist.project_grants g
+          ON g.project_id=t.project_id AND g.issuer_id=$1 AND g.revoked_at IS NULL
+         WHERE (t.id=$2 OR t.key=$2) AND NOT t.purged
+         ORDER BY (t.id=$2) DESC, t.project_id LIMIT 2",
+    )
+    .bind(issuer_id)
+    .bind(task)
+    .fetch_all(db)
+    .await?;
+    if rows.is_empty() {
+        return Err(ReadError::Rule("NOT_FOUND", json!({"field": "task_id"})));
+    }
+    if rows.len() > 1 && rows[0].1 != task {
+        return Err(ReadError::Rule("CONFLICT", json!({"field": "task_id"})));
+    }
+    Ok(rows[0].0.clone())
+}
+
 mod actor;
 pub mod compatibility_policy;
 pub mod context;

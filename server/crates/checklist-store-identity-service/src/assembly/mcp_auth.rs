@@ -12,19 +12,12 @@ use checklist_store_admission::Scope;
 use checklist_store_communication_service::communication::{
     PICKUP_ROLES, PendingSelection, current_designation, pending_notes,
 };
-use checklist_store_core::{AuthError, Error, Lane};
+use checklist_store_core::{AuthError, Error, Lane, request_scope::active_handle};
 use checklist_store_identity::CredentialIdentity;
 use checklist_store_projects::ReadError;
 use serde_json::Value;
 use sqlx::PgConnection;
-use std::{
-    any::Any,
-    cell::RefCell,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll},
-};
+use std::any::Any;
 use uuid::Uuid;
 
 #[derive(Clone, Eq, PartialEq)]
@@ -49,14 +42,9 @@ impl McpEntry {
     pub fn into_coverage(self) -> impl Eq + Send + Sync + use<> {
         self.coverage
     }
-}
 
-impl McpEntry {
     fn project_actions(&self, project: &str) -> Option<&LiveAgentActions> {
-        self.coverage
-            .projects
-            .iter()
-            .find(|actions| actions.project == project)
+        self.coverage.projects.iter().find(|a| a.project == project)
     }
 
     pub fn catalog_permissions(&self, tools: &[Vec<AgentAction>]) -> (Option<String>, Vec<bool>) {
@@ -94,56 +82,7 @@ impl McpEntry {
     }
 }
 
-pub fn catalog_permissions_from(
-    live: Option<&LiveAgentActions>,
-    tools: &[Vec<AgentAction>],
-) -> (Option<String>, Vec<bool>) {
-    let permitted = tools
-        .iter()
-        .map(|actions| matches_any(live, actions))
-        .collect();
-    (live.map(|actions| actions.project.clone()), permitted)
-}
-
-fn matches_any(live: Option<&LiveAgentActions>, actions: &[AgentAction]) -> bool {
-    live.is_some_and(|live| actions.iter().any(|action| live.permits(*action)))
-}
-
-struct McpRequestScope {
-    primary_id: usize,
-    access: String,
-    entry: McpEntry,
-}
-
-thread_local! {
-    static ACTIVE_SCOPE: RefCell<Option<Arc<McpRequestScope>>> = const { RefCell::new(None) };
-}
-
-struct ScopeGuard(Option<Arc<McpRequestScope>>);
-
-impl Drop for ScopeGuard {
-    fn drop(&mut self) {
-        let previous = self.0.take();
-        ACTIVE_SCOPE.with(|cell| {
-            cell.replace(previous);
-        });
-    }
-}
-
-struct ScopedFuture<F> {
-    scope: Option<Arc<McpRequestScope>>,
-    future: Pin<Box<F>>,
-}
-
-impl<F: Future> Future for ScopedFuture<F> {
-    type Output = F::Output;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let scope = self.scope.clone();
-        let _guard = ScopeGuard(ACTIVE_SCOPE.with(|cell| cell.replace(scope)));
-        self.future.as_mut().poll(cx)
-    }
-}
+pub use checklist_store_core::agent_actions::catalog_permissions_from;
 
 pub async fn load_mcp_entry(
     ctx: &ReadContext<'_>,
@@ -167,7 +106,7 @@ pub async fn load_mcp_entry(
             ReadError::Auth(error) => error,
             ReadError::Rule(..) => Error::Unauthorized.into(),
         })?
-        .map(|value| (value.id, value.home_project, value.generation));
+        .map(|v| (v.id, v.home_project, v.generation));
     tx.commit().await?;
     let coverage = McpCoverage {
         issuer_id: identity.id.clone(),
@@ -196,40 +135,6 @@ pub async fn mcp_coverage_matches(
     load_mcp_entry(ctx, access, expected.observation)
         .await
         .is_ok_and(|current| current.coverage == expected.coverage)
-}
-
-pub fn scope_mcp_handle<F: Future>(
-    primary_id: usize,
-    access: &str,
-    handle: &Arc<dyn Any + Send + Sync>,
-    future: F,
-) -> impl Future<Output = F::Output> {
-    let scope = handle.downcast_ref::<McpEntry>().map(|entry| {
-        Arc::new(McpRequestScope {
-            primary_id,
-            access: access.to_owned(),
-            entry: entry.clone(),
-        })
-    });
-    ScopedFuture {
-        scope,
-        future: Box::pin(future),
-    }
-}
-
-pub fn without_mcp_scope<F: Future>(future: F) -> impl Future<Output = F::Output> {
-    ScopedFuture {
-        scope: None,
-        future: Box::pin(future),
-    }
-}
-
-pub fn active_mcp_entry(primary_id: usize, access: &str) -> Option<McpEntry> {
-    ACTIVE_SCOPE.with(|cell| {
-        let borrowed = cell.borrow();
-        let scope = borrowed.as_ref()?;
-        (scope.primary_id == primary_id && scope.access == access).then(|| scope.entry.clone())
-    })
 }
 
 pub async fn observe_pending_notes(
@@ -270,7 +175,7 @@ pub async fn authorize_project_actions(
     project: &str,
     actions: &[AgentAction],
 ) -> Result<(CredentialIdentity, AgentAction, i64), AuthError> {
-    if let Some(entry) = active_mcp_entry(primary_id, access)
+    if let Some(entry) = active_handle::<McpEntry>(primary_id, access)
         && let Some((action, generation)) = entry.select_project_action(project, actions)
     {
         return Ok((entry.identity, action, generation));

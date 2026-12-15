@@ -16,6 +16,7 @@ pub struct StatusLookup<'a> {
     pub id: CommandId,
 }
 
+#[derive(Clone)]
 pub struct CommandAddress {
     pub method: String,
     pub project: Option<String>,
@@ -23,6 +24,7 @@ pub struct CommandAddress {
     pub operation_id: Option<Uuid>,
 }
 
+#[derive(Clone, Copy)]
 pub enum AddressLocator {
     Command(CommandId),
     Operation(Uuid),

@@ -108,9 +108,13 @@ pub mod queues;
 pub use authority::{Access, Authorize, Caller, CommandScope, IssuerKind, Scope, check_caller};
 pub use command_store::AdmissionStore;
 pub use commands::{
-    AddressLocator, Command, CommandAddress, Receipt, ReceiptOutcome, StatusLookup,
-    find_command_address, lock_project_removal, lock_store_removal, owner_owns_command,
-    read_status_in_tx, status_commit_error,
+    AddressLocator, BoundReceiptError, BoundReceiptQuery, BoundReceiptRead, Command,
+    CommandAddress, Receipt, ReceiptOutcome, StatusLookup, expected_operation,
+    find_command_address, hydrate_message_payload, hydrate_receipt_payload, is_pending_operation,
+    locate_bound_address, lock_project_removal, lock_store_removal, map_hydration_error,
+    owner_owns_command, read_status_in_tx, receipt_body_mut, recoverable_owner_command,
+    status_commit_error, terminal_message_payload, verify_operation_locator,
+    wrap_owned_status_error,
 };
 pub use operations::{
     Interruption, Operation, OperationRun, OperationState, restart::commit_upload_drive,

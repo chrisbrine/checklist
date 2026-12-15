@@ -1,7 +1,9 @@
 use super::{AgentAction, AuthError, IdentityService, Subject};
 use checklist_domain::identity::Audience;
-use checklist_store_core::{Error, Lane};
-use checklist_store_identity_service::assembly::session_views::{CursorKey, SessionPage};
+use checklist_store_core::{Error, Lane, agent_actions::catalog_permissions_from};
+use checklist_store_identity_service::assembly::session_views::{
+    CursorKey, SessionPage, session_projection, session_rows,
+};
 use checklist_store_identity_service::assembly::{
     BoundReceiptError, BoundReceiptQuery, BoundReceiptRead, ReceiptAddress, ReceiptLocator,
     attachment_sources::{self, ApprovalAttachment},
@@ -67,7 +69,7 @@ impl IdentityService {
             project,
         )
         .await?;
-        let mut sessions = checklist_store_identity_service::assembly::session_views::session_rows(
+        let mut sessions = session_rows(
             &mut tx,
             project,
             task,
@@ -77,9 +79,7 @@ impl IdentityService {
         .await?;
         live_actions::describe_session_proof(&mut tx, &mut sessions).await?;
         tx.commit().await?;
-        checklist_store_identity_service::assembly::session_views::session_projection(
-            sessions, &page,
-        )
+        session_projection(sessions, &page)
     }
     pub async fn policy_preview(
         &self,
@@ -180,12 +180,7 @@ impl IdentityService {
         let (mut tx, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
         let live = live_actions::live_agent_actions(&mut tx, subject.issuer_id(), None).await?;
         tx.commit().await?;
-        Ok(
-            checklist_store_identity_service::assembly::mcp_auth::catalog_permissions_from(
-                live.as_ref(),
-                tools,
-            ),
-        )
+        Ok(catalog_permissions_from(live.as_ref(), tools))
     }
 
     /// Resolve only the caller's canonical journal row. The resulting

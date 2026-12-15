@@ -28,16 +28,25 @@ impl IdentityService {
     fn compatibility_input(
         &self,
         request: &CompatibilityRequest<'_>,
-        actor: Actor,
+        subject: Option<&crate::Subject>,
+        role: &'static str,
     ) -> CompatibilityWrite {
+        let actor = Actor {
+            principal: subject.map_or_else(String::new, |s| s.principal().to_owned()),
+            issuer: subject.map_or_else(String::new, |s| s.issuer_id().to_owned()),
+            generation: subject.map_or(0, crate::Subject::generation),
+            key_version: self.key_version,
+            proof: None,
+            command_id: request.mutation.command_id.to_owned(),
+        };
         CompatibilityWrite {
             project: request.project.to_owned(),
             method: request.method,
             args: request.args.clone(),
             actor,
             store: self.primary.identity(),
-            epoch: 0,
-            role: "owner",
+            epoch: subject.map_or(0, crate::Subject::authority_epoch),
+            role,
         }
     }
 
@@ -48,17 +57,7 @@ impl IdentityService {
         if request.method == "session_update" {
             return Err(Error::Unauthorized.into());
         }
-        let input = self.compatibility_input(
-            request,
-            Actor {
-                principal: String::new(),
-                issuer: String::new(),
-                generation: 0,
-                key_version: self.key_version,
-                proof: None,
-                command_id: request.mutation.command_id.to_owned(),
-            },
-        );
+        let input = self.compatibility_input(request, None, "owner");
         Ok(self
             .submit_owner_with_work_fence(
                 request.access,
@@ -94,19 +93,7 @@ impl IdentityService {
         let (subject, action, grant_generation) = self
             .authorize_project_actions(request.access, request.project, request.actions)
             .await?;
-        let mut input = self.compatibility_input(
-            request,
-            Actor {
-                principal: subject.principal().to_owned(),
-                issuer: subject.issuer_id().to_owned(),
-                generation: subject.generation(),
-                key_version: self.key_version,
-                proof: None,
-                command_id: request.mutation.command_id.to_owned(),
-            },
-        );
-        input.role = action.role;
-        input.epoch = subject.authority_epoch();
+        let input = self.compatibility_input(request, Some(&subject), action.role);
         let command = Command {
             caller: subject.caller(),
             scope: Scope::Project {

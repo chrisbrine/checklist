@@ -88,10 +88,10 @@ async fn clear_and_finish(request: Request, next: Next) -> Response {
 
 pub(in crate::base) fn finish_response(mut response: Response, streaming: bool) -> Response {
     let status = response.status();
-    let close = streaming
+    if streaming
         || status.is_server_error()
-        || matches!(status.as_u16(), 401 | 403 | 408 | 413 | 414 | 421 | 429);
-    if close {
+        || matches!(status.as_u16(), 401 | 403 | 408 | 413 | 414 | 421 | 429)
+    {
         response
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));

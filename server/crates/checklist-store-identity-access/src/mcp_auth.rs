@@ -1,7 +1,7 @@
 use crate::{IdentityService, Subject, owner::AgentScope};
 use checklist_domain::identity::Audience;
 use checklist_store_admission::Scope;
-use checklist_store_core::AuthError;
+use checklist_store_core::{AuthError, request_scope};
 use checklist_store_identity_service::assembly::mcp_auth::{self, McpEntry};
 use std::{any::Any, future::Future, sync::Arc};
 
@@ -27,11 +27,8 @@ impl IdentityService {
         access: &str,
         observation: bool,
     ) -> Result<impl Eq + Send + Sync + use<>, AuthError> {
-        Ok(
-            mcp_auth::load_mcp_entry(&self.read_context(), access, observation)
-                .await?
-                .into_coverage(),
-        )
+        let entry = mcp_auth::load_mcp_entry(&self.read_context(), access, observation).await?;
+        Ok(entry.into_coverage())
     }
 
     pub async fn mcp_coverage_matches_handle(
@@ -48,20 +45,28 @@ impl IdentityService {
         handle: &Arc<dyn Any + Send + Sync>,
         future: F,
     ) -> impl Future<Output = F::Output> {
-        mcp_auth::scope_mcp_handle(self.primary_id(), access, handle, future)
+        request_scope::scope_handle(self.primary_id(), access, Arc::clone(handle), future)
     }
 
     pub fn without_mcp_scope<F: Future>(&self, future: F) -> impl Future<Output = F::Output> {
-        mcp_auth::without_mcp_scope(future)
+        request_scope::without_scope(future)
     }
 
     pub(crate) fn scoped_mcp_entry(&self, access: &str) -> Option<McpEntry> {
-        mcp_auth::active_mcp_entry(self.primary_id(), access)
+        request_scope::active_handle(self.primary_id(), access)
+    }
+
+    fn scoped_agent(&self, access: &str, audience: Audience) -> Option<(Subject, McpEntry)> {
+        let entry = (audience == Audience::Agent).then(|| self.scoped_mcp_entry(access))??;
+        Some((
+            Subject::from_credential(entry.identity.clone()).ok()?,
+            entry,
+        ))
     }
 
     pub(crate) fn scoped_mcp_subject(&self, access: &str, audience: Audience) -> Option<Subject> {
-        let entry = (audience == Audience::Agent).then(|| self.scoped_mcp_entry(access))??;
-        Subject::from_credential(entry.identity).ok()
+        self.scoped_agent(access, audience)
+            .map(|(subject, _)| subject)
     }
 
     pub(crate) fn scoped_agent_scope<'a>(
@@ -70,9 +75,8 @@ impl IdentityService {
         audience: Audience,
         project: Option<&'a str>,
     ) -> Option<(Subject, Scope<'a>)> {
-        let entry = (audience == Audience::Agent).then(|| self.scoped_mcp_entry(access))??;
-        let scope = entry.admission_scope(project)?;
-        Some((Subject::from_credential(entry.identity).ok()?, scope))
+        let (subject, entry) = self.scoped_agent(access, audience)?;
+        Some((subject, entry.admission_scope(project)?))
     }
 
     pub(crate) fn scoped_agent_command_scope(
@@ -80,8 +84,7 @@ impl IdentityService {
         access: &str,
         project: &str,
     ) -> Option<(Subject, AgentScope)> {
-        let entry = self.scoped_mcp_entry(access)?;
-        let scope = entry.command_scope(project)?;
-        Some((Subject::from_credential(entry.identity).ok()?, scope))
+        let (subject, entry) = self.scoped_agent(access, Audience::Agent)?;
+        Some((subject, entry.command_scope(project)?))
     }
 }

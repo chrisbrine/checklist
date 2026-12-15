@@ -98,19 +98,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{message}");
         return Ok(());
     }
+    use tokio::runtime::Builder;
     let mut builder = match &mode {
-        Mode::MigrateOnly | Mode::ProtectUpgradeBackup(_) => {
-            tokio::runtime::Builder::new_current_thread()
-        }
+        Mode::MigrateOnly | Mode::ProtectUpgradeBackup(_) => Builder::new_current_thread(),
         Mode::PrivateWorker(_) => {
-            let mut worker = tokio::runtime::Builder::new_multi_thread();
-            worker.worker_threads(4).max_blocking_threads(16);
-            worker
+            let mut b = Builder::new_multi_thread();
+            b.worker_threads(4).max_blocking_threads(16);
+            b
         }
-        _ => tokio::runtime::Builder::new_multi_thread(),
+        _ => Builder::new_multi_thread(),
     };
-    let runtime = builder.enable_all().build()?;
-    run_mode(mode, &runtime, &args)
+    run_mode(mode, &builder.enable_all().build()?, &args)
 }
 
 #[cfg(not(test))]
@@ -119,24 +117,21 @@ fn run_mode(
     runtime: &tokio::runtime::Runtime,
     args: &[std::ffi::OsString],
 ) -> Result<(), Box<dyn Error>> {
+    use checklist_server::base;
     match mode {
-        Mode::Http => runtime.block_on(checklist_server::base::run()),
+        Mode::Http => runtime.block_on(base::run()),
         Mode::Print(_) => unreachable!(),
-        Mode::MigrateOnly => runtime.block_on(checklist_server::base::migrate_only()),
-        Mode::PrivateWorker(root) => {
-            runtime.block_on(checklist_server::base::run_private_backup_worker(root))
+        Mode::MigrateOnly => runtime.block_on(base::migrate_only()),
+        Mode::PrivateWorker(root) => runtime.block_on(base::run_private_backup_worker(root)),
+        Mode::CutoverOwnerGrant(plan, digest) => {
+            runtime.block_on(base::grant_cutover_owner_project(&plan, &digest))
         }
-        Mode::CutoverOwnerGrant(plan, digest) => runtime.block_on(
-            checklist_server::base::grant_cutover_owner_project(&plan, &digest),
-        ),
         Mode::OwnerProjectGrants(plan, digest) => {
-            runtime.block_on(checklist_server::base::grant_owner_projects(&plan, &digest))
+            runtime.block_on(base::grant_owner_projects(&plan, &digest))
         }
-        Mode::ProtectUpgradeBackup(backup_id) => {
-            runtime.block_on(checklist_server::base::protect_upgrade_backup(&backup_id))
-        }
+        Mode::ProtectUpgradeBackup(id) => runtime.block_on(base::protect_upgrade_backup(&id)),
         Mode::BrowserAdmin(socket) => {
-            runtime.block_on(checklist_server::base::run_browser_admin_client(&socket))?;
+            runtime.block_on(base::run_browser_admin_client(&socket))?;
             Ok(())
         }
         Mode::MoveOperator => {

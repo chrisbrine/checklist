@@ -17,7 +17,9 @@ mod primary;
 
 pub use primary::Primary;
 
+pub mod agent_actions;
 pub mod cache;
+pub mod request_scope;
 
 mod cutover_marks;
 

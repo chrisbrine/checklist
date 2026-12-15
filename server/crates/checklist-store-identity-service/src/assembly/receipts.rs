@@ -1,5 +1,5 @@
 use super::*;
-use checklist_store_admission::{Operation, OperationState, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_admission::{ReceiptBody, ReceiptOutcome};
 
 #[derive(Eq, PartialEq)]
 struct ReceiptScope {
@@ -14,7 +14,9 @@ impl ReadContext<'_> {
         locator: ReceiptLocator,
     ) -> Result<ReceiptAddress, AuthError> {
         let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
-        let address = find_receipt_address(&mut tx, &subject.principal, locator).await?;
+        let address =
+            checklist_store_admission::find_command_address(&mut tx, &subject.principal, locator)
+                .await?;
         tx.commit().await?;
         Ok(address)
     }
@@ -28,7 +30,9 @@ impl ReadContext<'_> {
     ) -> Result<impl Eq + Send + Sync + use<>, AuthError> {
         let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
         let locator = ReceiptLocator::Command(address.command_id.parse()?);
-        let current = find_receipt_address(&mut tx, &subject.principal, locator).await?;
+        let current =
+            checklist_store_admission::find_command_address(&mut tx, &subject.principal, locator)
+                .await?;
         if current.project != address.project
             || current.method != address.method
             || current.operation_id != address.operation_id
@@ -168,10 +172,7 @@ pub(super) async fn hydrate_receipt_in_tx(
     .await?;
     if address.method == "media_round_delete"
         && let ReceiptOutcome::Operation(operation) = &receipt.outcome
-        && matches!(
-            operation.state,
-            OperationState::Queued | OperationState::Running
-        )
+        && checklist_store_admission::is_pending_operation(receipt)
     {
         return Ok(deletion_wait(
             db,
@@ -180,76 +181,12 @@ pub(super) async fn hydrate_receipt_in_tx(
         )
         .await?);
     }
-    hydrate_receipt_body(db, subject, address, receipt).await?;
-    Ok(None)
-}
-
-pub(super) async fn find_receipt_address(
-    db: &mut PgConnection,
-    principal: &str,
-    locator: ReceiptLocator,
-) -> Result<ReceiptAddress, AuthError> {
-    let mapped = match locator {
-        ReceiptLocator::Command(id) => checklist_store_admission::AddressLocator::Command(id),
-        ReceiptLocator::Operation(id) => checklist_store_admission::AddressLocator::Operation(id),
-    };
-    let found = checklist_store_admission::find_command_address(db, principal, mapped).await?;
-    Ok(ReceiptAddress {
-        method: found.method,
-        project: found.project,
-        command_id: found.command_id,
-        operation_id: found.operation_id,
-    })
-}
-
-fn receipt_body(receipt: &mut checklist_store_admission::Receipt) -> Option<&mut ReceiptBody> {
-    match &mut receipt.outcome {
-        ReceiptOutcome::Terminal(Terminal::Success(body))
-        | ReceiptOutcome::Operation(Operation {
-            state: OperationState::Succeeded(body),
-            ..
-        }) => Some(body),
-        ReceiptOutcome::Terminal(Terminal::Failure { body, .. })
-        | ReceiptOutcome::Operation(Operation {
-            state: OperationState::Failed(Terminal::Failure { body, .. }),
-            ..
-        }) => body.as_mut(),
-        _ => None,
-    }
-}
-
-async fn hydrate_receipt_body(
-    db: &mut PgConnection,
-    subject: &CredentialIdentity,
-    address: &ReceiptAddress,
-    receipt: &mut checklist_store_admission::Receipt,
-) -> Result<(), AuthError> {
-    if let Some(body) = receipt_body(receipt) {
-        hydrate_payload(db, subject, address, body).await?;
+    if let Some(body) = checklist_store_admission::receipt_body_mut(receipt) {
+        checklist_store_admission::hydrate_receipt_payload(db, &subject.principal, address, body)
+            .await?;
         project_body(db, address, body).await?;
     }
-    Ok(())
-}
-
-async fn hydrate_payload(
-    db: &mut PgConnection,
-    subject: &CredentialIdentity,
-    address: &ReceiptAddress,
-    body: &mut ReceiptBody,
-) -> Result<(), AuthError> {
-    if let ReceiptBody::Payload(payload) = *body {
-        let binding = checklist_store_admission::PayloadBinding {
-            principal: &subject.principal,
-            command_id: &address.command_id,
-            project: address.project.as_deref(),
-            method: &address.method,
-            operation_id: address.operation_id,
-        };
-        *body = ReceiptBody::Inline(
-            checklist_store_admission::read_live_command_payload(db, binding, payload).await?,
-        );
-    }
-    Ok(())
+    Ok(None)
 }
 
 async fn project_body(
@@ -257,23 +194,24 @@ async fn project_body(
     address: &ReceiptAddress,
     body: &mut ReceiptBody,
 ) -> Result<(), AuthError> {
-    if let (ReceiptBody::Inline(data), Some(project)) = (body, address.project.as_deref()) {
-        match address.method.as_str() {
-            "media_round_delete" => {
-                *data = checklist_store_media_decisions::project_deletion_result(
-                    db,
-                    project,
-                    std::mem::take(data),
-                )
-                .await
-                .map_err(|error| match error {
-                    checklist_store_media_decisions::Fault::Auth(error) => error,
-                    checklist_store_media_decisions::Fault::Rule(..) => Error::ResultExpired.into(),
-                })?;
-            }
-            "task_purge" => project_purge_receipt(db, project, data).await?,
-            _ => (),
+    let (ReceiptBody::Inline(data), Some(project)) = (body, address.project.as_deref()) else {
+        return Ok(());
+    };
+    match address.method.as_str() {
+        "media_round_delete" => {
+            *data = checklist_store_media_decisions::project_deletion_result(
+                db,
+                project,
+                std::mem::take(data),
+            )
+            .await
+            .map_err(|error| match error {
+                checklist_store_media_decisions::Fault::Auth(error) => error,
+                checklist_store_media_decisions::Fault::Rule(..) => Error::ResultExpired.into(),
+            })?;
         }
+        "task_purge" => project_purge_receipt(db, project, data).await?,
+        _ => (),
     }
     Ok(())
 }

@@ -1,8 +1,7 @@
 use super::*;
 use crate::identity::owner::{credential_identity, project_generation};
 use checklist_store_identity_service::assembly::{
-    keys::authorize_and_resolve_workflow_read,
-    live_actions::{owner_task_project, workflow_grant},
+    keys::authorize_and_resolve_workflow_read, live_actions::workflow_grant,
     source_archives::SourceArchiveInput,
 };
 
@@ -25,7 +24,8 @@ impl IdentityService {
             let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
             let action =
                 workflow_grant(&mut tx, &credential_identity(&subject), project, method).await?;
-            let resolved = checklist_store_projects::keys::resolve_args(&mut tx, project, args).await?;
+            let resolved =
+                checklist_store_projects::keys::resolve_args(&mut tx, project, args).await?;
             tx.commit().await?;
             self.prepare_source_archives(SourceArchiveInput {
                 access,
@@ -62,18 +62,26 @@ impl IdentityService {
         let project = match project {
             Some(project) => project,
             None if owner && method == "task_context" => {
-                resolved =
-                    owner_task_project(&mut tx, &credential, required_field(args, "task_id")?)
-                        .await?;
+                resolved = checklist_store_projects::owner_task_project(
+                    &mut tx,
+                    &credential.id,
+                    required_field(args, "task_id")?,
+                )
+                .await?;
                 &resolved
             }
             None => return Err(Error::InvalidInput.into()),
         };
-        let resolved_args = authorize_and_resolve_workflow_read(
-            &mut tx, &credential, project, method, args,
-        ).await?;
+        let resolved_args =
+            authorize_and_resolve_workflow_read(&mut tx, &credential, project, method, args)
+                .await?;
         let input = WorkflowRead {
-            owner, subject: &subject, project, method, args: &resolved_args, archives,
+            owner,
+            subject: &subject,
+            project,
+            method,
+            args: &resolved_args,
+            archives,
         };
         let data = self.workflow_projection(&mut tx, &input).await?;
         tx.commit().await?;
@@ -132,7 +140,8 @@ impl IdentityService {
             result["task"]["t3"] =
                 crate::agents::t3::ticket_hint(db, self.t3_origin(), project, &id).await?;
         }
-        self.ticket_context_details(db, input, &id, &mut result).await?;
+        self.ticket_context_details(db, input, &id, &mut result)
+            .await?;
         Ok(result)
     }
     async fn ticket_context_details(

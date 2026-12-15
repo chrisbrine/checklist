@@ -235,12 +235,7 @@ impl Preparation {
             .ok_or(Error::Conflict)
     }
 }
-pub fn receipt_projection_error(command_id: &str, error: AuthError) -> AuthError {
-    match error {
-        AuthError::Store(Error::ResultExpired) => error,
-        error => Error::receipt_unavailable(command_id, error.into()).into(),
-    }
-}
+pub use checklist_store_admission::map_hydration_error as receipt_projection_error;
 
 pub fn claim_projection_error(error: ReadError) -> AuthError {
     match error {

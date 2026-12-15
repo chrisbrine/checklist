@@ -18,10 +18,13 @@ pub mod workflow;
 
 pub use authorization::{AgentAction, AgentScope};
 use authorization::{agent_scope, check_agent_project, grants};
-pub use bound_receipt::{BoundReceiptError, BoundReceiptQuery, BoundReceiptRead};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::authority::designated_request_method;
 use checklist_store_admission::{Access, Caller};
+pub use checklist_store_admission::{
+    AddressLocator as ReceiptLocator, BoundReceiptError, BoundReceiptQuery, BoundReceiptRead,
+    CommandAddress as ReceiptAddress,
+};
 use checklist_store_core::{AuthError, Error, Primary};
 use checklist_store_identity::{CredentialIdentity, CredentialsStore};
 use projection::{deletion_wait, lock_receipt_removal, project_purge_receipt};
@@ -80,20 +83,6 @@ pub fn audience(access: &str) -> Result<Audience, AuthError> {
     } else {
         Err(AuthError::Unauthenticated)
     }
-}
-
-#[derive(Clone, Copy)]
-pub enum ReceiptLocator {
-    Command(checklist_store_admission::CommandId),
-    Operation(Uuid),
-}
-
-#[derive(Clone, sqlx::FromRow)]
-pub struct ReceiptAddress {
-    pub method: String,
-    pub project: Option<String>,
-    pub command_id: String,
-    pub operation_id: Option<Uuid>,
 }
 
 pub mod review_report;

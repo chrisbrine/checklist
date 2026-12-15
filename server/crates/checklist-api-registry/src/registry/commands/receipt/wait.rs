@@ -1,5 +1,5 @@
 use super::{BoundReceipt, WaitedReceipt};
-use checklist_store_admission::{OperationState, ReceiptOutcome};
+use checklist_store_admission::is_pending_operation;
 use checklist_store_core::{AuthError, Error};
 use std::{
     future::{Future, poll_fn},
@@ -32,12 +32,9 @@ pub(super) async fn wait_for_receipt<F: Future<Output = Result<BoundReceipt, Aut
     let Some(duration) = wait.filter(|duration| !duration.is_zero()) else {
         return observe().await.map(|r| observed_reply(r, wait.is_some()));
     };
-    let deadline = Instant::now() + duration;
-    let mut wakes = Some(wakes);
+    let (deadline, mut wakes) = (Instant::now() + duration, Some(wakes));
     while Instant::now() < deadline {
         if let Some(rx) = wakes.as_mut() {
-            // Capture the wake version before reading PostgreSQL so a commit
-            // racing with the read wakes the next select without a lost wake.
             rx.borrow_and_update();
         }
         let result = read_before_deadline(observe(), deadline).await;
@@ -67,8 +64,8 @@ fn next_step(
             if reply.2 == Some(true) || remaining <= RECEIPT_WAKE_MARGIN + RECEIPT_MIN_WAIT {
                 return WaitStep::Reply(Ok(reply));
             }
-            let final_check_at = observed_at + (remaining - RECEIPT_WAKE_MARGIN);
-            WaitStep::WaitUntil((observed_at + RECEIPT_FALLBACK_INTERVAL).min(final_check_at))
+            let final_at = observed_at + (remaining - RECEIPT_WAKE_MARGIN);
+            WaitStep::WaitUntil((observed_at + RECEIPT_FALLBACK_INTERVAL).min(final_at))
         }
         Err(error) if !retryable_receipt_read(&error) => WaitStep::Reply(Err(error)),
         Err(_) if remaining <= RECEIPT_RETRY_INTERVAL + RECEIPT_WAKE_MARGIN => WaitStep::Expired,
@@ -77,14 +74,13 @@ fn next_step(
 }
 
 async fn wait_until_next_check(wakes: &mut Option<watch::Receiver<()>>, fallback_at: Instant) {
-    let Some(rx) = wakes.as_mut() else {
-        sleep_until(fallback_at).await;
+    if let Some(rx) = wakes.as_mut()
+        && !matches!(timeout_at(fallback_at, rx.changed()).await, Ok(Err(_)))
+    {
         return;
-    };
-    if let Ok(Err(_)) = timeout_at(fallback_at, rx.changed()).await {
-        *wakes = None;
-        sleep_until(fallback_at).await;
     }
+    *wakes = None;
+    sleep_until(fallback_at).await;
 }
 
 async fn read_before_deadline<F: Future<Output = Result<BoundReceipt, AuthError>>>(
@@ -102,12 +98,10 @@ async fn read_before_deadline<F: Future<Output = Result<BoundReceipt, AuthError>
 }
 
 fn retryable_receipt_read(error: &AuthError) -> bool {
-    matches!(error, AuthError::Store(error)
-        if matches!(error.sqlstate(), Some("55P03" | "40001" | "40P01")))
+    matches!(error, AuthError::Store(e) if matches!(e.sqlstate(), Some("55P03" | "40001" | "40P01")))
 }
 
 fn observed_reply((receipt, raw, reason): BoundReceipt, waited: bool) -> WaitedReceipt {
-    let pending = matches!(&receipt.outcome, ReceiptOutcome::Operation(operation)
-        if matches!(operation.state, OperationState::Queued | OperationState::Running));
-    (receipt, raw, waited.then_some(!pending), reason)
+    let done = !is_pending_operation(&receipt);
+    (receipt, raw, waited.then_some(done), reason)
 }

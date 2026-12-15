@@ -1,7 +1,14 @@
+mod bound;
 mod journal;
 mod lookup;
 mod submit;
 
+pub use bound::{
+    BoundReceiptError, BoundReceiptQuery, BoundReceiptRead, expected_operation,
+    hydrate_message_payload, hydrate_receipt_payload, is_pending_operation, locate_bound_address,
+    map_hydration_error, receipt_body_mut, recoverable_owner_command, terminal_message_payload,
+    verify_operation_locator, wrap_owned_status_error,
+};
 pub use lookup::{
     AddressLocator, CommandAddress, StatusLookup, find_command_address, lock_project_removal,
     lock_store_removal, owner_owns_command, read_status_in_tx, status_commit_error,
