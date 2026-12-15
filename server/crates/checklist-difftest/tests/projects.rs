@@ -3,6 +3,8 @@
 mod epic_reference_lifecycle;
 #[path = "projects/epic_reference_trigger.rs"]
 mod epic_reference_trigger;
+#[path = "projects/ticket_search_matcher.rs"]
+mod ticket_search_matcher;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[cfg(target_os = "macos")]
