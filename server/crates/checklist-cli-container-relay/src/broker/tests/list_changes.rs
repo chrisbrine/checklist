@@ -17,7 +17,11 @@ async fn a_first_enrollment_on_a_channel_that_never_listed_is_marked() {
 
 #[tokio::test]
 async fn an_enrollment_marks_a_shrinking_list_and_not_an_unchanged_one() {
-    let shared = [json!({"name":"task_create"}), json!({"name":"ticket_get"})];
+    // The definitions that each enrollment discovers, so the stored list is unchanged.
+    let shared = [
+        json!({"name":"ticket_get","annotations":{"readOnlyHint":true}}),
+        json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
+    ];
     for (extra, expected) in [(Some(json!({"name":"ticket_list"})), true), (None, false)] {
         let mut host = Fake {
             stored: shared.iter().cloned().chain(extra).collect(),

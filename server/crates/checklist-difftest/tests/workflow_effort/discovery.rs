@@ -89,6 +89,7 @@ fn inspect_catalog(tools: &[Value]) -> CatalogStats {
         set_counts: [0; 5],
     };
     for tool in tools {
+        check_declaration(tool);
         let description = tool["description"].as_str().unwrap_or_default();
         let set = SETS
             .iter()
@@ -104,6 +105,34 @@ fn inspect_catalog(tools: &[Value]) -> CatalogStats {
         stats.input_schema_bytes += json_bytes(&tool["inputSchema"]);
     }
     stats
+}
+
+/// CL-568: the client's fresh declarations carry the live schema of the source capture
+/// digest and of the review evidence-reference variants.
+fn check_declaration(tool: &Value) {
+    let schema = &tool["inputSchema"]["properties"];
+    match tool["name"].as_str() {
+        Some("work_submit") => {
+            let manifest = &schema["evidence_manifest"]["properties"];
+            let capture = &manifest["source_capture"]["properties"];
+            assert!(capture["capture_id"].is_object(), "capture_id: {capture}");
+            assert_eq!(
+                capture["sha256"]["pattern"], "^[a-f0-9]{64}$",
+                "sha256: {capture}"
+            );
+        }
+        Some("review_record") => {
+            let row = &schema["review_assessment"]["properties"]["acceptance"]["items"];
+            let variants = row["properties"]["evidence_refs"]["items"]["oneOf"]
+                .as_array()
+                .expect("review evidence-reference variants");
+            for key in ["artifact_id", "source_capture_id", "decision_sha256"] {
+                let found = variants.iter().any(|v| v["properties"].get(key).is_some());
+                assert!(found, "review_record evidence_refs lacks {key}");
+            }
+        }
+        _ => {}
+    }
 }
 
 fn count_deprecated_props(schema: &Value) -> u64 {

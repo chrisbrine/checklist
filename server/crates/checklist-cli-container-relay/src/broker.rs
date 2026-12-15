@@ -181,10 +181,12 @@ async fn call<H: Host>(
             return Ok(announced.mark_change(host, enrolled, reply, evicted));
         }
     }
-    let reply = execute_enrolled(host, io, enrolled, &conversation, request, deadline).await?;
+    let service_info = request["params"]["name"] == "service_info";
+    let mut reply = execute_enrolled(host, io, enrolled, &conversation, request, deadline).await?;
     let revoked = reply
         .as_ref()
         .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked);
+    announced.guide(host, enrolled, reply.as_mut(), service_info);
     Ok(announced.mark_change(host, enrolled, reply, enrolling || revoked))
 }
 
