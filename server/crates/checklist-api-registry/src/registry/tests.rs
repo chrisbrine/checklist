@@ -404,4 +404,5 @@ assembled_cases! {
     schema_contract => assembled_published_schema_forms_reach_their_handlers,
     session_roles => session_roles_require_current_caller_claims,
     key_lookups => assembled_key_lookups_preserve_field_details,
+    tool_sets => listed_tool_sets_follow_live_grants,
 }

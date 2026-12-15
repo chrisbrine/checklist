@@ -4,7 +4,7 @@
 //! schema rules in the published catalog").
 
 pub use checklist_wire::catalog_contract::{
-    ignored_revision, normalize_read, publish_input_contract,
+    ToolSet, ignored_field, ignored_revision, normalize_read, publish_input_contract, tool_set,
 };
 
 use crate::{

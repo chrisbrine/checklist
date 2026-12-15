@@ -1,6 +1,6 @@
 # MCP usage and Nalgrove updates
 
-Current MCP argument rules, error recovery and changes shipped on Nalgrove.
+Argument rules, [tool sets](tool-sets.md), error recovery and Nalgrove changes.
 
 ## Command IDs and retries
 

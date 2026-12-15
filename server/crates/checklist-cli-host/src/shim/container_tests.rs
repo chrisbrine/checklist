@@ -184,3 +184,23 @@ async fn shared_container_rejects_duplicate_thread_metadata_before_the_broker() 
     let ((), served) = tokio::join!(client, run_on(channel, 30, shim_in, shim_out));
     served.unwrap();
 }
+
+/// CL-638: an ordinary container channel gets no conversation-proof steps; a channel
+/// that still needs a proof (Mac pending or a shared Codex channel) does.
+#[tokio::test]
+async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
+    let instructions = |channel: Option<&Channel>| {
+        let request = json!({"params":{"protocolVersion":"2025-11-25"}});
+        let reply = super::initialize(&request, json!(1), &mut false, channel, false).unwrap();
+        reply["result"]["instructions"].as_str().unwrap().to_owned()
+    };
+    let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let mut channel = Channel::from_container_stream(socket, ORIGIN, false);
+    assert!(!instructions(Some(&channel)).contains("checklist_conversation_proof"));
+    assert!(!instructions(None).contains("checklist_conversation_proof"));
+    channel.shared_proof = true;
+    assert!(instructions(Some(&channel)).contains("checklist_conversation_proof"));
+    channel.shared_proof = false;
+    channel.pending_proof = true;
+    assert!(instructions(Some(&channel)).contains("checklist_conversation_proof"));
+}

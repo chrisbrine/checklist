@@ -19,7 +19,7 @@ struct Arguments {
 pub fn schema() -> Value {
     json!({
         "name":TOOL,
-        "description":"Bind this conversation's top-level /workspaces folder to a project you can access. New conversations in the folder use the binding.",
+        "description":"Admin: Bind this conversation's top-level /workspaces folder to a project you can access (project_id). New conversations in the folder use the binding. Unlike project_create, it makes no project.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["project_id"],
             "properties":{"project_id":{"type":"string","format":"uuid"}}},
         "annotations":{"readOnlyHint":false,"idempotentHint":true,"openWorldHint":false}

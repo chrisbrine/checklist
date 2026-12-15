@@ -16,11 +16,10 @@ pub(super) async fn measure_role_discovery(
     let mut cursor = Value::Null;
     let mut pages = 0u64;
     for _ in 0..16 {
-        let params = if cursor.is_null() {
-            json!({})
-        } else {
-            json!({"cursor": cursor})
-        };
+        let mut params = json!({});
+        if !cursor.is_null() {
+            params["cursor"] = cursor.clone();
+        }
         let id = client.alloc_id();
         let req = json!({
             "jsonrpc": "2.0",
@@ -61,6 +60,7 @@ pub(super) async fn measure_role_discovery(
             tools_array_bytes: json_bytes(&Value::Array(tools)),
             description_prose_bytes: stats.description_prose_bytes,
             input_schema_bytes: stats.input_schema_bytes,
+            set_counts: stats.set_counts,
         },
         client_us,
         service_us: window.service_us,
@@ -73,7 +73,11 @@ struct CatalogStats {
     deprecated_fields: u64,
     description_prose_bytes: u64,
     input_schema_bytes: u64,
+    set_counts: [u64; 5],
 }
+
+/// The tool set labels that start a description (CL-638); the last slot counts the rest.
+const SET_LABELS: [&str; 4] = ["Work: ", "Coordination: ", "Review: ", "Admin: "];
 
 fn inspect_catalog(tools: &[Value]) -> CatalogStats {
     let mut stats = CatalogStats {
@@ -81,8 +85,15 @@ fn inspect_catalog(tools: &[Value]) -> CatalogStats {
         deprecated_fields: 0,
         description_prose_bytes: 0,
         input_schema_bytes: 0,
+        set_counts: [0; 5],
     };
     for tool in tools {
+        let description = tool["description"].as_str().unwrap_or_default();
+        let set = SET_LABELS
+            .iter()
+            .position(|label| description.starts_with(label))
+            .unwrap_or(SET_LABELS.len());
+        stats.set_counts[set] += 1;
         let dep = count_deprecated_props(&tool["inputSchema"]);
         if dep > 0 {
             stats.deprecated_field_tools += 1;

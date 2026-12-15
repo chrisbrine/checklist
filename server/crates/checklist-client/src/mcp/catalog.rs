@@ -129,8 +129,9 @@ fn describe_command_id(tool: &mut Value) {
         required.retain(|field| field != "command_id");
     }
     if let Some(field) = schema["properties"]["command_id"].as_object_mut() {
-        field.insert("description".into(), json!(
-            "Omit for a new command so the broker can obtain a server-issued ID. Reuse the original ID with the same input to recover a prior command."
-        ));
+        field.insert(
+            "description".into(),
+            json!("Omit for a new command; reuse the original ID only to retry identical input."),
+        );
     }
 }

@@ -1,5 +1,6 @@
 pub mod asset;
 pub mod asset_input;
+pub mod instructions;
 pub mod intent;
 pub mod project_asset;
 
@@ -245,7 +246,7 @@ pub const SOURCE_TOOL: &str = "work_source_capture";
 pub fn source_tool() -> Value {
     json!({
             "name":SOURCE_TOOL,
-            "description":"Capture the enrolled Git workspace for the current implementation attempt. Use the project-scoped ticket key or internal task ID, the attempt UUID and both current revisions. Nonignored untracked files are automatic. If accepted, use operation_wait with the returned operation_id and project_id on this broker.",
+            "description":"Work: Capture the enrolled Git workspace for your implementation attempt (ticket key or task ID, attempt UUID and both current revisions) and return the capture_id and sha256 that work_submit cites. Nonignored untracked files are included. Unlike attachment_add, it records the source tree.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
                 "properties":{

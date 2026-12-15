@@ -1,3 +1,5 @@
+#[path = "exceptions/discovery.rs"]
+pub(super) mod discovery;
 #[path = "exceptions/evolution.rs"]
 pub(super) mod evolution;
 #[path = "exceptions/work_wire.rs"]
@@ -9,7 +11,8 @@ use std::collections::BTreeSet;
 
 const ADMISSION: &str = "docs/server/api.md:175–181, 194–216";
 const EVIDENCE_MANIFEST: &str = "docs/mcp-contract.md:417";
-pub(super) const BROKER_COMMAND_ID: &str = "Omit for a new command so the broker can obtain a server-issued ID. Reuse the original ID with the same input to recover a prior command.";
+pub(super) const BROKER_COMMAND_ID: &str =
+    "Omit for a new command; reuse the original ID only to retry identical input.";
 const LEGACY_COMMAND_ID: &str = "A new random UUID for each distinct command. Reuse the same UUID only to retry the same command with the same input.";
 const LEGACY_MEDIA_COMMAND_ID: &str = "Use a new random UUID for a distinct command; retry the identical input with its original UUID.";
 
@@ -48,7 +51,8 @@ pub(super) fn reason(
     {
         return Some(ADMISSION);
     }
-    if let Some(contract) = lifted(&(*tool, field.clone(), *swift, *rust)) {
+    let discovery = discovery::reason(connected(scope), tool, field, (*swift, *rust), definition);
+    if let Some(contract) = lifted(&(*tool, field.clone(), *swift, *rust)).or(discovery) {
         return Some(contract);
     }
     BROKER

@@ -77,7 +77,9 @@ fn transfers(tools: &mut Vec<Tool>) {
         .property("action", json!({"enum":["withdraw"],"type":"string"}))
         .property("expected_revision", json!({"minimum":1,"type":"integer"}))
         .property("reason", json!({"maxLength":4000,"type":"string"}))
-        .described("Withdraw your offered handoff with action withdraw, its expected_revision and a reason. Offering and accepting use work_handoff_offer and work_handoff_accept."),
+        .described(
+            "Withdraw your offered handoff: action=withdraw with offer_id, its expected_revision and a reason. Offer and accept use work_handoff_offer and work_handoff_accept.",
+        ),
         Tool::command(
             "work_child_accept",
             &["delegation_id"],

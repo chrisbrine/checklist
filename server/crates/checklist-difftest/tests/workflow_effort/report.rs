@@ -154,20 +154,21 @@ fn write_discovery_section(md: &mut String, discovery: &[DiscoverySummary]) {
     );
     let _ = writeln!(
         md,
-        "| Role | Tools | Deprecated-Field Tools (Fields) | HTTP Wire Bytes | Client Tools Bytes | Description Bytes | Schema Bytes | Service p50 / p95 (ms) | Client p50 / p95 (ms) | Driver p50 (ms) | Model (ms) |"
+        "| Role | Tools | Sets W/C/R/A/none | Deprecated-Field Tools (Fields) | HTTP Wire Bytes | Client Tools Bytes | Description Bytes | Schema Bytes | Service p50 / p95 (ms) | Client p50 / p95 (ms) | Driver p50 (ms) | Model (ms) |"
     );
     let _ = writeln!(
         md,
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     );
     for d in discovery {
         let c = &d.counts;
         let t = &d.timing;
         let _ = writeln!(
             md,
-            "| `{}` | {} | {} ({}) | {} | {} | {} | {} | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} | {:.2} |",
+            "| `{}` | {} | {} | {} ({}) | {} | {} | {} | {} | {:.2} / {:.2} | {:.2} / {:.2} | {:.2} | {:.2} |",
             c.role,
             c.tool_count,
+            c.set_counts.map(|count| count.to_string()).join("/"),
             c.deprecated_field_tools,
             c.deprecated_fields,
             c.response_wire_bytes,
