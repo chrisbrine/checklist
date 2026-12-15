@@ -30,6 +30,8 @@ struct Fake {
     enrolls: Vec<ConversationTarget>,
     revoked: Vec<Uuid>,
     exchanges: usize,
+    /// The arguments of each call that reached its session, unchanged.
+    forwarded: Vec<Value>,
     /// Each enrollment discovers a new copy of this catalog when it is set.
     discovered: Option<Vec<Value>>,
     /// The stored catalogs that keep each discovered catalog, as `resume_or_enroll` does.
@@ -138,11 +140,12 @@ impl Host for Fake {
         _deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         self.exchanges += 1;
+        self.forwarded.push(request["params"]["arguments"].clone());
         if self.cancel_at == Some(self.exchanges) {
             let cancelled = rpc_error(request["id"].clone(), REQUEST_CANCELLED, "cancelled");
             return Ok(Some((cancelled, Disposition::Continue)));
         }
-        let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session.conversation,"subagent":session.subagent}});
+        let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session.conversation,"subagent":session.subagent,"structuredContent":{}}});
         let disposition = if self.revoke_exchange || self.revoke_at == Some(self.exchanges) {
             Disposition::Revoked
         } else {
@@ -401,4 +404,5 @@ async fn read_only_channel_filters_catalog_and_refuses_mutations() {
 }
 
 mod list_changes;
+mod schema_refresh;
 mod targets;

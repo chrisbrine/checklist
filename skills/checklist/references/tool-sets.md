@@ -12,3 +12,5 @@ The list is still the complete authorized catalog. A tool you lack a grant for i
 `Needs agent_rule_changes (else CODE).` marks a command that the service refuses with CODE (`HUMAN_CHANNEL_REQUIRED`, `FORBIDDEN` or `POLICY_DENIED`) while the owner limits the project to app-only changes. The bulk commands refuse only archive rows and show the code on each row. Do not retry; ask the owner. A `FORBIDDEN` from a marked command can also be a revoked grant, which removes the tool from the next list.
 
 Ignored compatibility fields (a read's `command_id`, an ignored `expected_revision`) are no longer listed. Old calls that send them still work. Do not add them to new calls.
+
+If `service_info` shows `tool_catalog.current: false`, your tool declarations are older than the catalog (`changed_tools` names them). Start a new conversation to load the current ones; calls still work meanwhile.
