@@ -23,4 +23,4 @@ WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL
       AND checklist.broker_capability_allows(b.attestation->'capabilities',
           b.owner_capabilities, $3, roles.worker)
       AND checklist.capability_allows(mg.capabilities, $3, true)))
-FOR SHARE OF s,i,b,sp,g,bw,bwc,machine,im,pg_primary,mg_primary,mg
+{lock}

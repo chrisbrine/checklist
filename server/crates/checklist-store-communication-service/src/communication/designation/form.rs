@@ -15,6 +15,16 @@ use serde_json::Value;
 pub(super) const GRANT: (&str, &str) = ("grant", "Grant");
 /// The option that declines it.
 const DECLINE: (&str, &str) = ("decline", "Decline");
+/// Request fields a designation request may carry; the rest add a decision or a target.
+const FORM_KEYS: [&str; 5] = [
+    "title",
+    "explanation",
+    "questions",
+    "file_requests",
+    "blocking",
+];
+/// Owner response fields that must stay empty beside the chosen option.
+const RESPONSE_EXTRAS: [&str; 3] = ["explanation", "files", "inspected_images"];
 const QUESTION_KEYS: [&str; 7] = [
     "id",
     "prompt",
@@ -56,29 +66,38 @@ pub(super) fn designation_grant(
     session: &str,
 ) -> Result<(), Refusal> {
     let question = designation_question(form, session).ok_or(Refusal::NotDesignationRequest)?;
-    match response["answers"].as_array().map(Vec::as_slice) {
-        Some([answer])
-            if answer["question_id"] == question["id"]
+    let chose_grant = match response["answers"].as_array().map(Vec::as_slice) {
+        Some([answer]) => {
+            answer["question_id"] == question["id"]
                 && answer["option_ids"] == serde_json::json!([GRANT.0])
-                && answer["custom_text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .is_empty()
-                && answer.get("text").is_none() =>
-        {
-            Ok(())
+                && blank(&answer["custom_text"])
+                && answer.get("text").is_none()
         }
-        _ => Err(Refusal::NoGrantInAnswer),
+        _ => false,
+    };
+    // The explanation, files and image marks are part of the same owner decision
+    // (review finding 00dec0ac): Grant with "only for VF" or "not yet" is no plain Grant.
+    let nothing_else = RESPONSE_EXTRAS.iter().all(|key| blank(&response[*key]));
+    if chose_grant && nothing_else {
+        Ok(())
+    } else {
+        Err(Refusal::NoGrantInAnswer)
+    }
+}
+
+/// Absent, null, blank text or an empty list.
+fn blank(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(items) => items.is_empty(),
+        _ => false,
     }
 }
 
 /// The form's single question when it is exactly the fixed designation question.
 fn designation_question<'a>(form: &'a Value, session: &str) -> Option<&'a Value> {
-    let empty = |key: &str| {
-        form.get(key)
-            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
-    };
-    if !empty("file_requests") || form.get("command").is_some() {
+    if !plain_form(form) {
         return None;
     }
     let [question] = form["questions"].as_array()?.as_slice() else {
@@ -99,4 +118,11 @@ fn designation_question<'a>(form: &'a Value, session: &str) -> Option<&'a Value>
                 {"id": DECLINE.0, "label": DECLINE.1}
             ]);
     fixed.then_some(question)
+}
+
+/// No file request, command, target attachment or review gate rides along with the question.
+fn plain_form(form: &Value) -> bool {
+    form.as_object()
+        .is_some_and(|fields| fields.keys().all(|key| FORM_KEYS.contains(&key.as_str())))
+        && blank(&form["file_requests"])
 }

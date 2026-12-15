@@ -50,8 +50,7 @@ pub(super) async fn load_answer(
     Ok(answer)
 }
 
-/// The fixed designation question for the requesting session, answered `Grant`
-/// (CL-532); returns the recorded answer text, the owner proof and its event.
+/// The latest complete owner answer, not revoked since; returns its owner proof and event.
 pub(super) async fn validate_answer(
     db: &mut PgConnection,
     project: &str,
@@ -59,7 +58,7 @@ pub(super) async fn validate_answer(
     response: &str,
     answer: &Answer,
     head: &Head,
-) -> Result<(&'static str, Uuid, i64), Fault> {
+) -> Result<(Uuid, i64), Fault> {
     let latest: Option<String> = sqlx::query_scalar(
         "SELECT id::text FROM checklist.request_responses WHERE project_id=$1 AND request_id=$2
            AND payload @> '{\"complete\":true}' ORDER BY created_at DESC,id DESC LIMIT 1",
@@ -71,10 +70,6 @@ pub(super) async fn validate_answer(
     if latest.as_deref() != Some(response) {
         return Err(refusal("answer_superseded"));
     }
-    // load_answer verified that the caller created this request.
-    let session = answer.requester.as_deref().unwrap_or_default();
-    designation_grant(&answer.form, &answer.payload, session)
-        .map_err(|refused| refusal(refused.reason()))?;
     let (proof, sequence) = answer
         .proof
         .zip(answer.event)
@@ -83,7 +78,25 @@ pub(super) async fn validate_answer(
         return Err(refusal("revoked_after_answer"));
     }
 
-    Ok((GRANT.1, proof, sequence))
+    Ok((proof, sequence))
+}
+
+/// A new designation needs the fixed question for the requesting session, answered
+/// `Grant` and nothing else (CL-532); returns the recorded answer text.
+pub(super) fn granted(answer: &Answer) -> Result<&'static str, Fault> {
+    // load_answer verified that the caller created this request.
+    let session = answer.requester.as_deref().unwrap_or_default();
+    designation_grant(&answer.form, &answer.payload, session)
+        .map_err(|refused| refusal(refused.reason()))?;
+    Ok(GRANT.1)
+}
+
+/// The applying worker's home binding; an unregistered session refuses as such.
+pub(super) async fn applicant_home(db: &mut PgConnection, session: &str) -> Result<Home, Fault> {
+    home(db, session).await.map_err(|error| match error {
+        Fault::Rule("UNVERIFIED_SESSION", _) => refusal("session_not_registered"),
+        error => error,
+    })
 }
 
 pub(super) async fn owner_change(

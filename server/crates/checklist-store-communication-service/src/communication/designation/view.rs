@@ -5,6 +5,7 @@
 
 use super::*;
 use checklist_domain::communication::designation::DESIGNATED_METHODS;
+use checklist_store_routing::designation::current_read;
 
 /// The caller's current designation, or null for a session without one.
 pub async fn designation_view(
@@ -50,7 +51,8 @@ async fn live(
     generation: i64,
     capability: Option<&str>,
 ) -> Result<Option<(Designation, routing::LiveSession)>, Error> {
-    current(db, session, Some(generation), capability)
+    // A plain read of this snapshot: service_info fences nothing (review advice e212dfb6).
+    current_read(db, session, generation, capability)
         .await
         .map_err(|fault| match fault {
             Fault::Store(error) => error,

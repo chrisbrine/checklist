@@ -3,7 +3,8 @@ use super::*;
 mod designation_grants;
 pub(super) use designation_grants::designation_questions;
 use designation_grants::{
-    assert_designated_view, assert_designation_stays_narrow, grant_designation, orchestrator_view,
+    assert_applied_answer_stays_confirmed, assert_designated_view, assert_designation_stays_narrow,
+    assert_view_reads_without_locks, grant_designation, orchestrator_view,
 };
 
 pub(super) async fn assert_answer_designation_and_revocation(c: &Case) {
@@ -11,12 +12,8 @@ pub(super) async fn assert_answer_designation_and_revocation(c: &Case) {
     assert_confirmation(c, &args).await;
     assert_designated_view(c).await;
     assert_designation_stays_narrow(c).await;
-    assert_eq!(
-        c.worker(OTHER, "orchestrator_designation_apply_answer", args.clone())
-            .await
-            .unwrap()["already_applied"],
-        true
-    );
+    assert_view_reads_without_locks(c).await;
+    assert_applied_answer_stays_confirmed(c, &args).await;
     assert_eq!(
         c.owner(
             None,
