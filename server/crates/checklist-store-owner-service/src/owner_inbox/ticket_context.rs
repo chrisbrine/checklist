@@ -5,8 +5,16 @@ mod eligibility;
 use super::{Error, PgConnection, ReadError, TicketHistory, Value, json};
 use checklist_domain::identity::identifier_valid;
 use checklist_store_projects::context::{applicable_decisions, array, pins};
+use std::sync::OnceLock;
 
 pub(super) const VISIBLE_MESSAGES: &str = include_str!("ticket_context/messages.sql");
+static SUMMARY_SQL: OnceLock<String> = OnceLock::new();
+
+fn summary_sql() -> &'static str {
+    SUMMARY_SQL.get_or_init(|| {
+        include_str!("ticket_context/summary.sql").replace("{visible_messages}", VISIBLE_MESSAGES)
+    })
+}
 
 impl TicketHistory<'_> {
     pub async fn extend_context(
@@ -58,9 +66,7 @@ async fn extend_worker_context(
     let task = ticket["id"].as_str().ok_or(Error::Conflict)?;
     let settings = checklist_store_projects::project(db, project).await?;
     let context = project_context(&settings, ticket)?;
-    let sql =
-        include_str!("ticket_context/summary.sql").replace("{visible_messages}", VISIBLE_MESSAGES);
-    let mut summary: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    let mut summary: Value = sqlx::query_scalar(summary_sql())
         .bind(project)
         .bind(task)
         .bind(session)
@@ -88,7 +94,7 @@ async fn extend_worker_context(
         },
     )
     .await?;
-    summary["review_requests"] = json!(open.iter().take(25).collect::<Vec<_>>());
+    summary["review_requests"] = json!(&open[..open.len().min(25)]);
     summary["next_action"] = json!(evaluated.next_action);
     summary["next_responsible_role"] = json!(evaluated.next_responsible_role);
     summary["allowed_actions"] = json!(evaluated.allowed_actions);
@@ -181,5 +187,14 @@ mod tests {
         }
         assert!(!level(json!("ui"), true).unwrap());
         assert!(level(json!("full"), true).unwrap());
+    }
+
+    #[test]
+    fn summary_sql_is_built_once_and_expands_visible_messages() {
+        let first = summary_sql();
+        let second = summary_sql();
+        assert!(std::ptr::eq(first, second));
+        assert!(!first.contains("{visible_messages}"));
+        assert!(first.contains(VISIBLE_MESSAGES));
     }
 }

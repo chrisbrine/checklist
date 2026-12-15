@@ -1,4 +1,5 @@
 use super::{inbox_cursor::Page, *};
+use std::sync::OnceLock;
 
 #[derive(Serialize)]
 struct Delivery<'a> {
@@ -12,8 +13,46 @@ const BETWEEN: &str = r#"],"messages":["#;
 const COUNTS: &str = r#"],"skipped_malformed":"#;
 const RECOVERY: &str = r#","native_recovery":"#;
 const CARRY_DEFERRED: &str = r#","carry_pending":true"#;
-const NEXT: &str = r#","next_cursor":"#;
-const MORE: &str = r#","has_more":"#;
+const MAX_CONTINUATION: &str = concat!(
+    r#","next_cursor":""#,
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    r#"","has_more":false"#
+);
+static INBOX_SQL: OnceLock<String> = OnceLock::new();
+
+fn inbox_sql() -> &'static str {
+    INBOX_SQL.get_or_init(|| {
+        let recipient = INBOX_RECIPIENT.replace("{DIRECT}", "scope.project=ANY($4)");
+        let joins = MESSAGE_JOINS.replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
+        format!(
+            "WITH selected AS MATERIALIZED (
+                SELECT candidate.* FROM unnest($1::text[]) AS scope(project)
+                CROSS JOIN LATERAL (
+                    SELECT d.storage_order, d.id, d.project_id,
+                        COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
+                         OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed,
+                        octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
+                    FROM checklist.deliveries d
+                    JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
+                    LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
+                    WHERE d.project_id=scope.project AND d.recipient_session_id=$2 AND d.recipient_generation=$3
+                      AND d.storage_order>$7 AND d.state IN ('queued','acknowledged','addressed')
+                      AND ($10::text IS NULL OR d.recipient_attempt_id=$10) AND ({recipient})
+                    ORDER BY d.storage_order LIMIT $8
+                ) AS candidate ORDER BY candidate.storage_order LIMIT $8
+            )
+            SELECT selected.storage_order,
+                CASE WHEN NOT selected.malformed AND NOT selected.oversized
+                     THEN {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} END AS delivery,
+                CASE WHEN NOT selected.malformed AND NOT selected.oversized THEN {MESSAGE_FIELDS} || {MESSAGE_SUBJECT} END AS message,
+                CASE WHEN NOT selected.malformed AND NOT selected.oversized THEN m.content_source END AS content_source,
+                selected.malformed,selected.oversized
+             FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id
+             JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
+             {joins} ORDER BY selected.storage_order"
+        )
+    })
+}
 
 pub(super) struct Inbox {
     budget: InboxBudget,
@@ -25,7 +64,6 @@ pub(super) struct Inbox {
     recovery: String,
     carry: &'static str,
     continuation: String,
-    query: String,
 }
 
 pub(super) struct Scope<'a> {
@@ -74,35 +112,6 @@ impl Inbox {
         ] {
             budget.charge(part)?;
         }
-        let recipient = INBOX_RECIPIENT.replace("{DIRECT}", "scope.project=ANY($4)");
-        let joins = MESSAGE_JOINS.replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
-        let query = format!(
-            "WITH selected AS MATERIALIZED (
-                SELECT candidate.* FROM unnest($1::text[]) AS scope(project)
-                CROSS JOIN LATERAL (
-                    SELECT d.storage_order, d.id, d.project_id,
-                        COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
-                         OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed,
-                        octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
-                    FROM checklist.deliveries d
-                    JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
-                    LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
-                    WHERE d.project_id=scope.project AND d.recipient_session_id=$2 AND d.recipient_generation=$3
-                      AND d.storage_order>$7 AND d.state IN ('queued','acknowledged','addressed')
-                      AND ($10::text IS NULL OR d.recipient_attempt_id=$10) AND ({recipient})
-                    ORDER BY d.storage_order LIMIT $8
-                ) AS candidate ORDER BY candidate.storage_order LIMIT $8
-            )
-            SELECT selected.storage_order,
-                CASE WHEN NOT selected.malformed AND NOT selected.oversized
-                     THEN {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} END AS delivery,
-                CASE WHEN NOT selected.malformed AND NOT selected.oversized THEN {MESSAGE_FIELDS} || {MESSAGE_SUBJECT} END AS message,
-                CASE WHEN NOT selected.malformed AND NOT selected.oversized THEN m.content_source END AS content_source,
-                selected.malformed,selected.oversized
-             FROM selected JOIN checklist.deliveries d ON d.project_id=selected.project_id AND d.id=selected.id
-             JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
-             {joins} ORDER BY selected.storage_order"
-        );
         Ok(Self {
             budget,
             deliveries: String::new(),
@@ -113,7 +122,6 @@ impl Inbox {
             recovery,
             carry,
             continuation: String::new(),
-            query,
         })
     }
 
@@ -148,8 +156,7 @@ impl Inbox {
         mut page: Page<'_>,
     ) -> Result<(), ReadError> {
         // Reserve the maximum encoded cursor and flag before filling either array.
-        self.budget
-            .charge(&format!(r#"{}"{}"{}false"#, NEXT, "A".repeat(59), MORE))?;
+        self.budget.charge(MAX_CONTINUATION)?;
         self.budget.charge("00000")?; // Remaining digits of skipped_malformed.
         if page.after == 0 && page.attempt.is_none() {
             self.count_unassigned(db, scope.projects, scope.eligible)
@@ -157,7 +164,7 @@ impl Inbox {
         }
         let more = self.fill_page(db, scope, &mut page).await?;
         let next = more.then(|| page.next()).transpose()?;
-        self.continuation = format!("{NEXT}{}{MORE}{more}", json!(next));
+        self.continuation = format!(r#","next_cursor":{},"has_more":{more}"#, json!(next));
         Ok(())
     }
 
@@ -226,7 +233,7 @@ impl Inbox {
         // Both arrays contain the body. MCP encodes the whole reply twice.
         let copies = if self.budget.include_text_copy { 4 } else { 2 };
         let body_limit = i64::try_from(self.budget.bytes / copies).unwrap_or(i64::MAX);
-        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(self.query.as_str()))
+        let rows: Vec<Row> = sqlx::query_as(inbox_sql())
             .bind(scope.projects)
             .bind(scope.caller.id.as_str())
             .bind(scope.caller.generation)
@@ -285,17 +292,40 @@ impl Inbox {
         if self.continuation.is_empty() {
             self.budget.charge(&skipped[1..])?;
         }
-        let Self {
-            deliveries,
-            messages,
-            recovery,
-            carry,
-            continuation,
-            ..
-        } = self;
-        RawValue::from_string(format!(
-            "{PREFIX}{deliveries}{BETWEEN}{messages}{COUNTS}{skipped}{RECOVERY}{recovery}{carry}{continuation}}}"
-        ))
-        .map_err(|_| Error::Conflict.into())
+        let parts = [
+            PREFIX,
+            &self.deliveries,
+            BETWEEN,
+            &self.messages,
+            COUNTS,
+            &skipped,
+            RECOVERY,
+            &self.recovery,
+            self.carry,
+            &self.continuation,
+            "}",
+        ];
+        let mut out = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+        parts.into_iter().for_each(|p| out.push_str(p));
+        RawValue::from_string(out).map_err(|_| Error::Conflict.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inbox_sql_is_built_once_and_continuation_matches_wire_reservation() {
+        let sql = inbox_sql();
+        assert!(
+            std::ptr::eq(sql, inbox_sql())
+                && !sql.contains("{DIRECT}")
+                && !sql.contains("{SUBJECT_JOINS}")
+        );
+        assert_eq!(
+            MAX_CONTINUATION,
+            format!(r#","next_cursor":"{}","has_more":false"#, "A".repeat(59))
+        );
     }
 }

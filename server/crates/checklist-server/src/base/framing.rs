@@ -2,7 +2,7 @@
 
 use axum::{
     body::{Body, Bytes, HttpBody},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use checklist_api::base::JsonSyntax;
@@ -12,17 +12,8 @@ use checklist_api::base::limits::{
 };
 use checklist_domain::json_input::JsonSyntax as InputSyntax;
 use serde::{Serialize, de::DeserializeOwned};
-use std::{
-    future::poll_fn,
-    io,
-    ops::Deref,
-    pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{future::poll_fn, io, ops::Deref, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const INGRESS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -93,7 +84,8 @@ impl JsonFrame {
         if self.used_for_decode.swap(true, Ordering::AcqRel) {
             return Err(FrameError::Busy);
         }
-        let value = serde_json::from_slice(self.as_bytes()).map_err(|_| FrameError::Json)?;
+        let text = std::str::from_utf8(self.as_bytes()).map_err(|_| FrameError::Json)?;
+        let value = serde_json::from_str(text).map_err(|_| FrameError::Json)?;
         Ok(DecodedJson {
             value,
             _frame: self,
@@ -145,10 +137,13 @@ impl FrameBudget {
         }
         let capacity = length.map_or(limit, |length| length as usize);
         let slot = self.admit(kind)?;
-        let input = self.reserve(capacity)?;
+        let mut input = self.reserve(capacity)?;
         let bytes = tokio::time::timeout(INGRESS_TIMEOUT, read_body(body, capacity, length))
             .await
             .map_err(|_| FrameError::Timeout)??;
+        if length.is_none() {
+            input = input.split(bytes.len().max(1)).unwrap_or(input);
+        }
         self.validated_json(bytes, input, Some(slot))
     }
 
@@ -161,8 +156,8 @@ impl FrameBudget {
         let charge = decoded_json_charge(&bytes, TRANSIENT_BYTES - input.num_permits())
             .map_err(|_| FrameError::TooLarge)?;
         let decoded = self.reserve(charge)?;
-        std::str::from_utf8(&bytes).map_err(|_| FrameError::Json)?;
-        serde_json::from_slice::<JsonSyntax<InputSyntax>>(&bytes).map_err(|_| FrameError::Json)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| FrameError::Json)?;
+        serde_json::from_str::<JsonSyntax<InputSyntax>>(text).map_err(|_| FrameError::Json)?;
         Ok(JsonFrame {
             bytes,
             used_for_decode: AtomicBool::new(false),
@@ -181,10 +176,10 @@ impl FrameBudget {
     }
 
     pub(super) fn reserve(&self, bytes: usize) -> Result<OwnedSemaphorePermit, FrameError> {
-        let bytes = u32::try_from(bytes).map_err(|_| FrameError::TooLarge)?;
+        let n = u32::try_from(bytes).map_err(|_| FrameError::TooLarge)?;
         self.bytes
             .clone()
-            .try_acquire_many_owned(bytes)
+            .try_acquire_many_owned(n)
             .map_err(|_| FrameError::Busy)
     }
 
@@ -256,7 +251,7 @@ impl IntoResponse for Projection {
         if json {
             response.headers_mut().insert(
                 header::CONTENT_TYPE,
-                "application/json".parse().expect("fixed JSON content type"),
+                HeaderValue::from_static("application/json"),
             );
         }
         response.extensions_mut().insert(BudgetedOutput);
@@ -298,9 +293,11 @@ pub(super) async fn read_body(
     declared: Option<u64>,
 ) -> Result<Vec<u8>, FrameError> {
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(capacity)
-        .map_err(|_| FrameError::Busy)?;
+    if let Some(len) = declared {
+        bytes
+            .try_reserve_exact(len as usize)
+            .map_err(|_| FrameError::Busy)?;
+    }
     while let Some(frame) = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await {
         let data = frame
             .map_err(|_| FrameError::Interrupted)?
@@ -309,6 +306,9 @@ pub(super) async fn read_body(
         if data.len() > capacity - bytes.len() {
             return Err(FrameError::TooLarge);
         }
+        bytes
+            .try_reserve(data.len())
+            .map_err(|_| FrameError::Busy)?;
         bytes.extend_from_slice(&data);
     }
     if declared.is_some_and(|length| length != bytes.len() as u64) {
@@ -322,7 +322,7 @@ mod number_tests {
     use super::*;
     use serde_json::Value;
 
-    type NumberCase = (
+    type Case = (
         String,
         bool,
         Option<&'static str>,
@@ -330,9 +330,9 @@ mod number_tests {
         Option<&'static str>,
     );
 
-    fn cases() -> Vec<NumberCase> {
-        let fixture = include_str!("../../../checklist-api-base/tests/fixtures/json-numbers.json");
-        serde_json::from_str(fixture).unwrap()
+    fn cases() -> Vec<Case> {
+        let raw = include_str!("../../../checklist-api-base/tests/fixtures/json-numbers.json");
+        serde_json::from_str(raw).unwrap()
     }
 
     #[tokio::test]
@@ -342,14 +342,31 @@ mod number_tests {
     }
 
     async fn check_frames(kind: FrameKind) {
-        let budget = FrameBudget::default();
+        let (budget, headers) = (FrameBudget::default(), HeaderMap::new());
         for (token, finite, _, _, spelling) in cases() {
             let input = format!(r#"{{"value":[{token}]}}"#);
-            let result = budget
-                .receive(&HeaderMap::new(), Body::from(input.clone()), kind)
+            let res = budget
+                .receive(&headers, Body::from(input.clone()), kind)
                 .await;
-            assert_frame(result, &input, finite, spelling.unwrap_or(&token));
+            assert_frame(res, &input, finite, spelling.unwrap_or(&token));
         }
+    }
+
+    #[tokio::test]
+    async fn chunked_small_frame_trims_permits_and_validates_utf8_once() {
+        let (b, h, k) = (
+            FrameBudget::default(),
+            HeaderMap::new(),
+            FrameKind::Ordinary,
+        );
+        let f = b
+            .receive(&h, Body::from(r#"{"ok":true}"#), k)
+            .await
+            .unwrap();
+        let trimmed = b.bytes.available_permits() > TRANSIENT_BYTES - 1024;
+        assert!(f.bytes.capacity() < ORDINARY_FRAME_BYTES && trimmed);
+        let bad = b.receive(&h, Body::from(vec![0xff]), k).await;
+        assert_eq!(bad.err(), Some(FrameError::Json));
     }
 
     #[cfg(feature = "difftest-fixture")]
@@ -357,45 +374,26 @@ mod number_tests {
     fn json_number_reassembled_parts_use_frame_admission() {
         use crate::base::parts::StoredParts;
         use ring::digest::{SHA256, digest};
-
         let budget = FrameBudget::default();
         for (token, finite, _, _, spelling) in cases() {
             let input = format!(r#"{{"value":[{token}]}}"#);
-            let bytes = input.as_bytes();
-            let sha256 = digest(&SHA256, bytes).as_ref().try_into().unwrap();
-            let split = bytes.len() / 2;
-            let payload = StoredParts::begin(budget.clone(), bytes.len(), 2, sha256)
-                .unwrap()
-                .push(0, &bytes[..split])
-                .unwrap()
-                .push(1, &bytes[split..])
-                .unwrap()
-                .finish()
-                .unwrap();
-            assert_frame(
-                payload.into_json(),
-                &input,
-                finite,
-                spelling.unwrap_or(&token),
-            );
+            let b = input.as_bytes();
+            let sha = digest(&SHA256, b).as_ref().try_into().unwrap();
+            let (l, r) = b.split_at(b.len() / 2);
+            let p = StoredParts::begin(budget.clone(), b.len(), 2, sha).unwrap();
+            let p = p.push(0, l).unwrap().push(1, r).unwrap().finish().unwrap();
+            assert_frame(p.into_json(), &input, finite, spelling.unwrap_or(&token));
         }
     }
 
-    fn assert_frame(
-        result: Result<JsonFrame, FrameError>,
-        input: &str,
-        finite: bool,
-        retained: &str,
-    ) {
+    fn assert_frame(res: Result<JsonFrame, FrameError>, input: &str, finite: bool, keep: &str) {
         if finite {
-            let frame = Arc::new(result.unwrap());
+            let frame = Arc::new(res.unwrap());
             assert_eq!(frame.as_bytes(), input.as_bytes());
-            assert_eq!(
-                frame.decode::<Value>().unwrap().to_string(),
-                format!(r#"{{"value":[{retained}]}}"#)
-            );
+            let decoded = frame.decode::<Value>().unwrap().to_string();
+            assert_eq!(decoded, format!(r#"{{"value":[{keep}]}}"#));
         } else {
-            assert_eq!(result.err(), Some(FrameError::Json), "{input}");
+            assert_eq!(res.err(), Some(FrameError::Json), "{input}");
         }
     }
 }

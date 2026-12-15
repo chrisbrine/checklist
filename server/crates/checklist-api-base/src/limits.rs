@@ -60,13 +60,15 @@ pub fn mcp_tool_body_limit(name: &str) -> usize {
     }
 }
 
-fn mcp_request_body_limit(request: &serde_json::Value) -> usize {
-    if request["method"] == "tools/call" {
-        return mcp_tool_body_limit(request["params"]["name"].as_str().unwrap_or_default());
-    }
-    command_body_limit("")
-}
+const EMPTY_RAW_RESULT_LEN: usize =
+    r#"{"isError":false,"content":[{"type":"text","text":""}],"structuredContent":}"#.len();
+const JSON_INBOX_OVERHEAD: usize =
+    r#"{"jsonrpc":"2.0","id":,"result":}"#.len() + EMPTY_RAW_RESULT_LEN;
+const SSE_INBOX_OVERHEAD: usize =
+    "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":,\"result\":}\n\n".len()
+        + EMPTY_RAW_RESULT_LEN;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum McpInputError {
     TooLarge,
     InvalidJson,
@@ -74,26 +76,152 @@ pub enum McpInputError {
 
 pub struct McpInput {
     pub bytes: axum::body::Bytes,
-    pub request: serde_json::Value,
+    pub charge: usize,
+}
+
+impl McpInput {
+    fn enforce_limit(&self, method: Option<&str>, tool: Option<&str>) -> Result<(), McpInputError> {
+        let limit = if method == Some("tools/call") {
+            mcp_tool_body_limit(tool.unwrap_or_default())
+        } else {
+            command_body_limit("")
+        };
+        if self.bytes.len() > limit || self.charge > command_decode_budget(limit) {
+            return Err(McpInputError::TooLarge);
+        }
+        Ok(())
+    }
+
+    /// Parse an MCP JSON-RPC frame once on the fast path, validating `params`
+    /// with `parse_strict` without re-parsing the outer envelope.
+    pub fn parse_mcp<'a, R>(
+        &'a self,
+        parse_envelope: impl FnOnce(&'a str) -> Option<R>,
+        inspect: impl for<'r> FnOnce(
+            &'r R,
+        ) -> (
+            &'a str,
+            Option<&'r serde_json::Value>,
+            Option<&'a str>,
+            bool,
+        ),
+        parse_strict: impl Fn(&str) -> Option<serde_json::Value>,
+    ) -> Result<Option<(R, serde_json::Value)>, McpInputError> {
+        let text = std::str::from_utf8(&self.bytes).map_err(|_| McpInputError::InvalidJson)?;
+        let Some(rpc) = parse_envelope(text) else {
+            let req = parse_strict(text).ok_or(McpInputError::InvalidJson)?;
+            self.enforce_limit(req["method"].as_str(), req["params"]["name"].as_str())?;
+            return Ok(None);
+        };
+        let (method, id, raw_params, id_valid) = inspect(&rpc);
+        if !mcp_id_fast_strict(text, id, raw_params) {
+            let req = parse_strict(text).ok_or(McpInputError::InvalidJson)?;
+            self.enforce_limit(req["method"].as_str(), req["params"]["name"].as_str())?;
+            let params = raw_params.map_or_else(
+                || serde_json::Value::Object(serde_json::Map::new()),
+                |_| req["params"].clone(),
+            );
+            return Ok(id_valid.then_some((rpc, params)));
+        }
+        let params = match raw_params {
+            Some(raw) => parse_strict(raw).ok_or(McpInputError::InvalidJson)?,
+            None => serde_json::Value::Object(serde_json::Map::new()),
+        };
+        self.enforce_limit(Some(method), params["name"].as_str())?;
+        Ok(Some((rpc, params)))
+    }
 }
 
 pub async fn read_mcp_body(
     body: axum::body::Body,
     limit: usize,
-    parse: impl FnOnce(&[u8]) -> Option<serde_json::Value>,
 ) -> Result<McpInput, McpInputError> {
-    use McpInputError::{InvalidJson, TooLarge};
-
     let bytes = axum::body::to_bytes(body, limit)
         .await
-        .map_err(|_| TooLarge)?;
-    let charge = decoded_json_charge(&bytes, command_decode_budget(limit)).map_err(|_| TooLarge)?;
-    let request = parse(&bytes).ok_or(InvalidJson)?;
-    let limit = mcp_request_body_limit(&request);
-    if bytes.len() > limit || charge > command_decode_budget(limit) {
-        return Err(TooLarge);
+        .map_err(|_| McpInputError::TooLarge)?;
+    let charge = decoded_json_charge(&bytes, command_decode_budget(limit))
+        .map_err(|_| McpInputError::TooLarge)?;
+    Ok(McpInput { bytes, charge })
+}
+
+fn mcp_id_fast_strict(
+    text: &str,
+    id: Option<&serde_json::Value>,
+    params_raw: Option<&str>,
+) -> bool {
+    match id {
+        None | Some(serde_json::Value::String(_) | serde_json::Value::Bool(_)) => true,
+        Some(serde_json::Value::Number(n)) => {
+            n.as_f64().is_some_and(f64::is_finite) && !has_nested_brace(text, params_raw)
+        }
+        Some(_) => false,
     }
-    Ok(McpInput { bytes, request })
+}
+
+fn has_nested_brace(text: &str, params_raw: Option<&str>) -> bool {
+    let trimmed = text.trim_start();
+    let rest = trimmed.strip_prefix('{').unwrap_or(trimmed);
+    let Some(raw) = params_raw else {
+        return rest.as_bytes().contains(&b'{');
+    };
+    let Some(start) = (raw.as_ptr() as usize).checked_sub(rest.as_ptr() as usize) else {
+        return true;
+    };
+    let end = start.saturating_add(raw.len());
+    end > rest.len()
+        || rest.as_bytes()[..start].contains(&b'{')
+        || rest.as_bytes()[end..].contains(&b'{')
+}
+
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Compute the remaining `session_inbox` byte budget without allocating the
+/// outer JSON-RPC / raw tool envelopes.
+pub fn mcp_inbox_budget(total_bytes: usize, id: &serde_json::Value, sse: bool) -> usize {
+    let mut id_len = ByteCounter(0);
+    let _ = serde_json::to_writer(&mut id_len, id);
+    let overhead = id_len.0
+        + if sse {
+            SSE_INBOX_OVERHEAD
+        } else {
+            JSON_INBOX_OVERHEAD
+        };
+    total_bytes.saturating_sub(overhead)
+}
+
+#[derive(serde::Serialize)]
+struct RpcResultEnvelope<'a> {
+    jsonrpc: &'static str,
+    id: &'a serde_json::Value,
+    result: &'a serde_json::Value,
+}
+
+/// Serialize a JSON-RPC result envelope directly in one pass without an
+/// intermediate `result.to_string()` copy.
+pub fn encode_mcp_rpc(id: &serde_json::Value, result: &serde_json::Value, sse: bool) -> String {
+    let envelope = RpcResultEnvelope {
+        jsonrpc: "2.0",
+        id,
+        result,
+    };
+    if !sse {
+        return serde_json::to_string(&envelope).expect("JSON-RPC serialization is infallible");
+    }
+    let mut out = Vec::from(&b"event: message\ndata: "[..]);
+    serde_json::to_writer(&mut out, &envelope).expect("JSON-RPC serialization is infallible");
+    out.extend_from_slice(b"\n\n");
+    String::from_utf8(out).expect("JSON-RPC serialization is UTF-8")
 }
 
 /// Estimate the storage needed to decode a JSON frame before building a tree.
@@ -104,6 +232,9 @@ pub fn decoded_json_charge(frame: &[u8], max_charge: usize) -> Result<usize, Lim
     // UTF-8 output of JSON escapes never exceeds the source byte length.
     // Allow for retained strings, parser scratch and their capacity growth.
     let mut charge = frame.len().saturating_mul(4);
+    if charge > max_charge {
+        return Err(LimitError::DecodedBytes);
+    }
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
@@ -111,13 +242,8 @@ pub fn decoded_json_charge(frame: &[u8], max_charge: usize) -> Result<usize, Lim
 
     for &byte in frame {
         if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
+            in_string = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
             continue;
         }
         let node = match byte {
@@ -128,9 +254,6 @@ pub fn decoded_json_charge(frame: &[u8], max_charge: usize) -> Result<usize, Lim
             }
             b'[' | b'{' => {
                 depth += 1;
-                if depth > JSON_DEPTH {
-                    return Err(LimitError::Depth);
-                }
                 in_atom = false;
                 true
             }
@@ -149,6 +272,9 @@ pub fn decoded_json_charge(frame: &[u8], max_charge: usize) -> Result<usize, Lim
                 first
             }
         };
+        if depth > JSON_DEPTH {
+            return Err(LimitError::Depth);
+        }
         if node {
             charge = charge.saturating_add(JSON_NODE_BYTES);
         }
@@ -157,4 +283,83 @@ pub fn decoded_json_charge(frame: &[u8], max_charge: usize) -> Result<usize, Lim
         }
     }
     Ok(charge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+
+    #[test]
+    fn decoded_json_charge_enforces_depth_strings_and_fast_overflow() {
+        let ok_depth = "[".repeat(JSON_DEPTH) + "0" + &"]".repeat(JSON_DEPTH);
+        assert!(decoded_json_charge(ok_depth.as_bytes(), MIB).is_ok());
+
+        let too_deep = "[".repeat(JSON_DEPTH + 1) + "0" + &"]".repeat(JSON_DEPTH + 1);
+        assert_eq!(
+            decoded_json_charge(too_deep.as_bytes(), MIB),
+            Err(LimitError::Depth)
+        );
+
+        let quoted = format!(r#""{}""#, r#"[{\"\\"#.repeat(JSON_DEPTH));
+        assert!(decoded_json_charge(quoted.as_bytes(), MIB).is_ok());
+
+        let oversized = vec![b'a'; 1024];
+        assert_eq!(
+            decoded_json_charge(&oversized, 4095),
+            Err(LimitError::DecodedBytes)
+        );
+    }
+
+    #[tokio::test]
+    async fn read_mcp_body_enforces_tool_and_charge_limits() {
+        let over_ordinary = format!(r#""{}""#, "x".repeat(MIB));
+        let input = read_mcp_body(Body::from(over_ordinary), ORDINARY_FRAME_BYTES)
+            .await
+            .unwrap();
+        assert!(
+            input
+                .enforce_limit(Some("tools/call"), Some("review_record"))
+                .is_ok()
+        );
+        assert!(
+            input
+                .enforce_limit(Some("tools/call"), Some("message_send"))
+                .is_ok()
+        );
+        assert!(matches!(
+            input.enforce_limit(Some("tools/call"), Some("work_submit")),
+            Err(McpInputError::TooLarge)
+        ));
+        assert!(matches!(
+            input.enforce_limit(Some("tools/list"), None),
+            Err(McpInputError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn mcp_inbox_budget_and_encode_match_envelope_builders() {
+        use crate::mcp::{raw_tool_result, rpc_result};
+        use serde_json::json;
+
+        for (id, sse) in [
+            (json!(42), false),
+            (json!(42), true),
+            (json!("req-\"quoted\""), false),
+            (json!("req-\"quoted\""), true),
+        ] {
+            let expected = (16 * MIB) - rpc_result(&id, &raw_tool_result(""), sse).len();
+            assert_eq!(mcp_inbox_budget(16 * MIB, &id, sse), expected);
+            let result = json!({"ok": true});
+            assert_eq!(
+                encode_mcp_rpc(&id, &result, sse),
+                rpc_result(&id, &result.to_string(), sse)
+            );
+        }
+        let normal = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        assert!(mcp_id_fast_strict(normal, Some(&json!(1)), None));
+        let wrapped =
+            r#"{"jsonrpc":"2.0","id":{"$serde_json::private::Number":"1"},"method":"ping"}"#;
+        assert!(!mcp_id_fast_strict(wrapped, Some(&json!(1)), None));
+    }
 }

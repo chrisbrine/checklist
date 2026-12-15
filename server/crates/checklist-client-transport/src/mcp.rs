@@ -10,12 +10,16 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{RequestBuilder, Response, StatusCode};
-use serde_json::{Value, json};
-use std::time::Duration;
+use serde::{Serialize, Serializer, ser::SerializeMap};
+use serde_json::{Map, Value, json};
+use std::{borrow::Cow, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 pub const PROTOCOL: &str = "2026-07-28";
+const META_PROTOCOL: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
+const META_CLIENT_CAPS: &str = "io.modelcontextprotocol/clientCapabilities";
 
 pub async fn post(
     request: RequestBuilder,
@@ -42,7 +46,7 @@ pub async fn post(
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 4096)
             .ok_or(Error::Invalid("missing MCP name or resource URI"))?;
-        request = request.header("mcp-name", header_value(value));
+        request = request.header("mcp-name", header_value(value).as_ref());
     }
     let request = with_json(request, &body)?;
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -51,22 +55,96 @@ pub async fn post(
     read_response(id, send(request).await?).await
 }
 
-pub fn request_body(id: &Value, method: &str, params: &Value) -> Result<Value, Error> {
-    let mut params = params.clone();
-    let meta = &mut params["_meta"];
-    if !meta.is_null() && !meta.is_object() {
-        return Err(Error::Invalid("invalid request metadata"));
+#[derive(Serialize)]
+pub struct RequestBody<'a> {
+    jsonrpc: &'static str,
+    id: &'a Value,
+    method: &'a str,
+    params: BorrowedParams<'a>,
+}
+
+struct BorrowedParams<'a> {
+    fields: Option<&'a Map<String, Value>>,
+    meta: Option<&'a Map<String, Value>>,
+}
+
+struct BorrowedMeta<'a>(Option<&'a Map<String, Value>>);
+
+#[derive(Serialize)]
+struct ClientInfo {
+    name: &'static str,
+    version: &'static str,
+}
+
+struct EmptyObject;
+
+impl Serialize for EmptyObject {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_map(Some(0))?.end()
     }
+}
+
+impl Serialize for BorrowedMeta<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        let entries = self.0.into_iter().flatten().filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "threadId" | META_PROTOCOL | META_CLIENT_INFO | META_CLIENT_CAPS
+            )
+        });
+        for (key, value) in entries {
+            map.serialize_entry(key, value)?;
+        }
+        map.serialize_entry(META_PROTOCOL, PROTOCOL)?;
+        map.serialize_entry(
+            META_CLIENT_INFO,
+            &ClientInfo {
+                name: "Checklist",
+                version: env!("CARGO_PKG_VERSION"),
+            },
+        )?;
+        map.serialize_entry(META_CLIENT_CAPS, &EmptyObject)?;
+        map.end()
+    }
+}
+
+impl Serialize for BorrowedParams<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in self
+            .fields
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| *k != "_meta")
+        {
+            map.serialize_entry(key, value)?;
+        }
+        map.serialize_entry("_meta", &BorrowedMeta(self.meta))?;
+        map.end()
+    }
+}
+
+/// Build a zero-clone serializable MCP JSON-RPC request envelope.
+pub fn request_body<'a>(
+    id: &'a Value,
+    method: &'a str,
+    params: &'a Value,
+) -> Result<RequestBody<'a>, Error> {
+    let fields = params.as_object();
     // Provider thread IDs are corroboration for the local supervisor only.
     // They do not select an issuer on the server.
-    if let Some(meta) = meta.as_object_mut() {
-        meta.remove("threadId");
-    }
-    meta["io.modelcontextprotocol/protocolVersion"] = json!(PROTOCOL);
-    meta["io.modelcontextprotocol/clientInfo"] =
-        json!({"name":"Checklist","version":env!("CARGO_PKG_VERSION")});
-    meta["io.modelcontextprotocol/clientCapabilities"] = json!({});
-    Ok(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
+    let meta = match fields.and_then(|map| map.get("_meta")) {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(meta)) => Some(meta),
+        Some(_) => return Err(Error::Invalid("invalid request metadata")),
+    };
+    Ok(RequestBody {
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: BorrowedParams { fields, meta },
+    })
 }
 
 async fn read_response(id: &Value, response: Response) -> Result<Value, Error> {
@@ -109,14 +187,14 @@ fn validate_response(id: &Value, response: Value) -> Result<Value, Error> {
     Ok(response)
 }
 
-fn header_value(value: &str) -> String {
+fn header_value(value: &str) -> Cow<'_, str> {
     if value.trim_matches([' ', '\t']) == value
         && value.bytes().all(|b| matches!(b, b'\t' | b' '..=b'~'))
         && !(value.starts_with("=?base64?") && value.ends_with("?="))
     {
-        value.to_owned()
+        Cow::Borrowed(value)
     } else {
-        format!("=?base64?{}?=", STANDARD.encode(value))
+        Cow::Owned(format!("=?base64?{}?=", STANDARD.encode(value)))
     }
 }
 
@@ -179,4 +257,49 @@ pub fn source_tool() -> Value {
             },
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_body_serializes_borrowed_params_strips_thread_id_and_avoids_duplicate_meta() {
+        let id = json!(7);
+        let params = json!({
+            "name": "task_get",
+            "arguments": {"project_id": "p", "task_id": "t"},
+            "_meta": {
+                "threadId": "local-only",
+                "checklist/command-id": "cmd-1",
+                META_PROTOCOL: "stale",
+                META_CLIENT_INFO: {"name": "Other"},
+                META_CLIENT_CAPS: {"extra": true},
+            }
+        });
+        let raw =
+            serde_json::to_string(&request_body(&id, "tools/call", &params).unwrap()).unwrap();
+        assert_eq!(raw.matches(META_PROTOCOL).count(), 1);
+        assert_eq!(raw.matches(META_CLIENT_INFO).count(), 1);
+        assert_eq!(raw.matches(META_CLIENT_CAPS).count(), 1);
+        let wire: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(wire["jsonrpc"], "2.0");
+        assert_eq!(wire["id"], 7);
+        assert_eq!(wire["method"], "tools/call");
+        assert_eq!(wire["params"]["arguments"], params["arguments"]);
+        assert!(wire["params"]["_meta"].get("threadId").is_none());
+        assert_eq!(wire["params"]["_meta"]["checklist/command-id"], "cmd-1");
+        assert_eq!(wire["params"]["_meta"][META_PROTOCOL], PROTOCOL);
+        assert_eq!(wire["params"]["_meta"][META_CLIENT_CAPS], json!({}));
+
+        let bad = json!({"_meta": 123});
+        assert_eq!(
+            request_body(&id, "tools/call", &bad).err(),
+            Some(Error::Invalid("invalid request metadata"))
+        );
+
+        let null_params =
+            serde_json::to_value(request_body(&id, "ping", &Value::Null).unwrap()).unwrap();
+        assert_eq!(null_params["params"]["_meta"][META_PROTOCOL], PROTOCOL);
+    }
 }
