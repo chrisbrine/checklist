@@ -1,0 +1,14 @@
+{
+  "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+  "name": "Example",
+  "brief": "The brief changed since the caller's last read, so it comes back with a new version.",
+  "brief_revision": 3,
+  "decisions_revision": 7,
+  "previous_context_revision_id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+  "context_versions": {
+    "brief": "osarYkDjhGDbn8067l379YSdJQLmTQUFgTaHDZEF109i5NbQ6h1dhUx92x4",
+    "pins": "kaPSnzu8ZdApknYkjURfybgQFWm1I1fLYed6uaY0JCf5dTYW4MIxlo7H254",
+    "policy": "cSOduDymTZNidAluONIZyyPcMuOTSqmNMkRmlWS8LX_KQ8QQS8iAmInCuds"
+  },
+  "unchanged": ["pinned_decisions", "policy"]
+}

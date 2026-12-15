@@ -7,6 +7,7 @@ use checklist_domain::identity::Digest;
 use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::Identity;
 use context::VISIBLE_MESSAGES;
+pub use context::WorkerRead;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 

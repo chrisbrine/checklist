@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project context versions",
+  "description": "CL-640: the project block of a worker task_context. brief, pinned_decisions and policy each have a sealed version in context_versions. When the caller passes context_versions back, a block whose version is current is omitted and named in unchanged. Versions never authorize a write.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "brief": {
+      "type": "string"
+    },
+    "brief_revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "decisions_revision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pinned_decisions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "policy": {
+      "type": "object"
+    },
+    "previous_context_revision_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "context_versions": {
+      "type": "object",
+      "properties": {
+        "brief": {
+          "$ref": "#/$defs/version"
+        },
+        "pins": {
+          "$ref": "#/$defs/version"
+        },
+        "policy": {
+          "$ref": "#/$defs/version"
+        }
+      },
+      "required": [
+        "brief",
+        "pins",
+        "policy"
+      ],
+      "additionalProperties": false
+    },
+    "unchanged": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "brief",
+          "pinned_decisions",
+          "policy"
+        ]
+      },
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "brief_revision",
+    "decisions_revision",
+    "context_versions"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "unchanged"
+        ],
+        "properties": {
+          "unchanged": {
+            "contains": {
+              "const": "brief"
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "brief"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "brief"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "unchanged"
+        ],
+        "properties": {
+          "unchanged": {
+            "contains": {
+              "const": "pinned_decisions"
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "pinned_decisions"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "pinned_decisions"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "unchanged"
+        ],
+        "properties": {
+          "unchanged": {
+            "contains": {
+              "const": "policy"
+            }
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "policy"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "policy"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  }
+}

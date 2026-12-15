@@ -2,10 +2,29 @@
 #[path = "ticket_context/eligibility.rs"]
 mod eligibility;
 
-use super::{Error, PgConnection, ReadError, TicketHistory, Value, json};
+use super::{
+    AdmissionKey, Digest, Error, Identity, PgConnection, ReadError, TicketHistory, Value, json,
+};
 use checklist_domain::identity::identifier_valid;
 use checklist_store_projects::context::{applicable_decisions, array, pins};
+use checklist_store_projects::context_versions::{self, TicketScope, VersionScope};
 use std::sync::OnceLock;
+
+/// A worker's `task_context` read: its session and the scope of its context versions.
+pub struct WorkerRead<'a> {
+    session: &'a str,
+    versions: VersionScope<'a>,
+}
+
+impl<'a> WorkerRead<'a> {
+    /// A read now, under the caller's binding and the store's context version key.
+    pub fn new(session: &'a str, binding: &'a Value, key: &'a [u8]) -> Self {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = since.map_or(0, |elapsed| elapsed.as_secs() as i64);
+        let versions = VersionScope { binding, key, now };
+        Self { session, versions }
+    }
+}
 
 pub(super) const VISIBLE_MESSAGES: &str = include_str!("ticket_context/messages.sql");
 static SUMMARY_SQL: OnceLock<String> = OnceLock::new();
@@ -40,18 +59,25 @@ impl TicketHistory<'_> {
     pub async fn extend_context(
         db: &mut PgConnection,
         project: &str,
-        worker: Option<&str>,
+        worker: Option<WorkerRead<'_>>,
         args: &Value,
         result: &mut Value,
     ) -> Result<(), ReadError> {
-        if let Some(session) = worker {
-            extend_worker_context(db, project, session, result).await?;
+        if let Some(worker) = worker {
+            extend_worker_context(db, project, &worker, args, result).await?;
         }
         if let Some(selector) = args.get("context_revision_id") {
             result["historical_project_context"] =
                 historical_project_context(db, project, selector).await?;
         }
         Ok(())
+    }
+
+    /// The store's key for project context versions (CL-640).
+    pub fn context_key(admission: &AdmissionKey, identity: Identity) -> [u8; 32] {
+        let seed = admission.mint_observation(identity, "checklist:project-context-version-key:v1");
+        let digest = Digest::hash(seed.proof().as_bytes());
+        digest.as_bytes().try_into().expect("SHA-256 key length")
     }
 
     /// Whether the read adds a records page. Worker and assistant channels
@@ -79,13 +105,15 @@ impl TicketHistory<'_> {
 async fn extend_worker_context(
     db: &mut PgConnection,
     project: &str,
-    session: &str,
+    worker: &WorkerRead<'_>,
+    args: &Value,
     result: &mut Value,
 ) -> Result<(), ReadError> {
+    let session = worker.session;
     let ticket = &result["task"];
     let task = ticket["id"].as_str().ok_or(Error::Conflict)?;
     let settings = checklist_store_projects::project(db, project).await?;
-    let context = project_context(&settings, ticket)?;
+    let mut context = project_context(&settings, ticket)?;
     let mut summary: Value = sqlx::query_scalar(summary_sql())
         .bind(project)
         .bind(task)
@@ -118,6 +146,7 @@ async fn extend_worker_context(
     summary["next_action"] = json!(evaluated.next_action);
     summary["next_responsible_role"] = json!(evaluated.next_responsible_role);
     summary["allowed_actions"] = json!(evaluated.allowed_actions);
+    version_context(&worker.versions, project, ticket, &mut context, args)?;
     summary["project"] = context;
     summary["source_revisions"] = revisions(&settings, ticket);
     summary["history_ref"] = json!({"method":"history_list",
@@ -141,8 +170,31 @@ fn project_context(project: &Value, ticket: &Value) -> Result<Value, ReadError> 
         "brief_revision":revision(project,"brief_revision",0),
         "decisions_revision":revision(project,"decisions_revision",0),
         "pinned_decisions":pins,
+        "policy":checklist_store_projects::effective_policy(&project["policy"], kind),
         "previous_context_revision_id":project["previous_context_revision_id"],
     }))
+}
+
+/// Version the brief, pins and policy, and omit those whose current version the caller
+/// passed in `context_versions` (CL-640).
+fn version_context(
+    scope: &VersionScope<'_>,
+    project: &str,
+    ticket: &Value,
+    context: &mut Value,
+    args: &Value,
+) -> Result<(), ReadError> {
+    let ticket = TicketScope {
+        project,
+        kind: ticket["kind"].as_str().unwrap_or("work"),
+        tags: array(ticket, "tag_ids")?,
+    };
+    Ok(context_versions::apply(
+        scope,
+        &ticket,
+        context,
+        args.get("context_versions"),
+    )?)
 }
 
 fn revisions(project: &Value, ticket: &Value) -> Value {
