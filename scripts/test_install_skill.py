@@ -340,6 +340,41 @@ class InstallSkillTests(unittest.TestCase):
         self.assertIn('references/work.md: exceeds 4096 B budget', cli.stderr)
         self.assertIn('escapes standalone skill package', cli.stderr)
 
+    def test_installed_skill_provides_self_contained_quick_start_and_role_guides(self):
+        result, _ = self.run_script('--apply', source=REPO / 'skills/checklist')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = {
+            'quick-start.md': (
+                'project_resolve', 'project_list', 'task_context', 'work_claim',
+                'work_checkpoint', 'message_send', 'work_source_capture',
+                'work_submit', 'command_status', 'work_takeover', 'next_action',
+            ),
+            'worker-guide.md': (
+                'work_claim', 'work_checkpoint', 'work_source_capture', 'work_submit',
+                'work_takeover', 'Silence never releases a claim'.lower(),
+            ),
+            'coordinator-guide.md': (
+                'task_bulk_edit', 'expected_membership', 'batch_prepare', 'batch_submit',
+                'review_draft_submit', 'work_takeover', 'failed-only rechecks',
+            ),
+            'reviewer-guide.md': (
+                'review_prepare', 'review_context', 'review_evidence_add',
+                'review_record', 'review_draft_save', 'review_draft_submit',
+                'batch_prepare', 'batch_review_record', 'failed-only rechecks',
+            ),
+        }
+        for target in (self.claude, self.codex):
+            skill_text = (target / 'SKILL.md').read_text()
+            for name, terms in expected.items():
+                self.assertIn(f'references/{name}', skill_text)
+                body = (target / 'references' / name).read_text()
+                lowered = body.lower()
+                for term in terms:
+                    self.assertIn(term.lower(), lowered, f'{name} missing {term}')
+                self.assertNotIn('agent_message_send', body)
+                self.assertNotIn('agent_resolve', body)
+                self.assertIn('command_id', body)
+
 
 if __name__ == '__main__':
     unittest.main()
