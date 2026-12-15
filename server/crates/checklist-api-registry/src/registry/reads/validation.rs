@@ -89,6 +89,23 @@ pub(super) fn query_arguments(
     named_query(uri, &schema["properties"], item_filter, decoder)
 }
 
+/// The arguments of a project read without the scope that its route carries.
+/// project_resolve keeps project_id as its explicit selection (CL-637).
+pub(super) fn project_query(method: &str, args: &Value) -> Value {
+    let mut query = args.clone();
+    let Some(fields) = query.as_object_mut() else {
+        return query;
+    };
+    if method != "project_resolve" {
+        fields.remove("project_id");
+    }
+    if matches!(method, "task_get" | "attachment_list") {
+        fields.remove("task_id");
+        fields.remove("key");
+    }
+    query
+}
+
 pub(super) fn ticket_read<'a>(project: &'a str, args: &'a Value) -> Result<Read<'a>, Error> {
     args["task_id"]
         .as_str()

@@ -1,3 +1,4 @@
+mod resolve;
 mod source_attempt;
 
 use super::*;
@@ -13,7 +14,6 @@ fn ticket_field(read: Read<'_>) -> &'static str {
 struct ReadGrants {
     projects: Vec<(String, i64)>,
     roles: Vec<(&'static str, String)>,
-    workspace_project: Option<String>,
 }
 
 async fn owner_project_grants(
@@ -51,7 +51,6 @@ impl ProjectAccess<'_> {
         let ReadGrants {
             projects: grants,
             roles,
-            workspace_project,
         } = self
             .project_read_grants(&mut tx, &subject, read, owner)
             .await?;
@@ -61,7 +60,6 @@ impl ProjectAccess<'_> {
         let read_state = ReadState {
             owner,
             grants: &grants,
-            workspace_project: workspace_project.as_deref(),
             binding: bind_reader_roles(
                 json!([
                     self.primary.identity().incarnation,
@@ -84,7 +82,7 @@ impl ProjectAccess<'_> {
             return Ok(view);
         }
         let (result, content) = self
-            .project_result(&mut tx, read, args, &read_state)
+            .project_result(&mut tx, (read, &subject), args, &read_state)
             .await?;
         let etag = project_read_etag(read, args, &read_state, &result, content.as_deref())?;
         tx.commit().await?;
@@ -94,7 +92,7 @@ impl ProjectAccess<'_> {
     async fn project_result(
         &self,
         db: &mut sqlx::PgConnection,
-        read: Read<'_>,
+        (read, subject): (Read<'_>, &Subject),
         args: &Value,
         state: &ReadState<'_>,
     ) -> Result<(Value, Option<String>), ReadError> {
@@ -128,6 +126,10 @@ impl ProjectAccess<'_> {
                 let (page, content) = projects::ticket_page::page(db, project, args, state).await?;
                 (page, Some(content))
             }
+            Read::Resolve => (
+                resolve::project_resolve(db, subject, args, state).await?,
+                None,
+            ),
             _ => (projects::read(db, read, args, state).await?, None),
         };
         Ok(result)
@@ -182,7 +184,6 @@ impl ProjectAccess<'_> {
             return Ok(ReadGrants {
                 projects: owner_project_grants(db, subject, read.project()).await?,
                 roles: selected,
-                workspace_project: None,
             });
         }
         // Both role checks and the projection use this transaction's snapshot.
@@ -214,7 +215,6 @@ impl ProjectAccess<'_> {
         Ok(ReadGrants {
             projects: grants,
             roles: selected,
-            workspace_project: container_folder_project(db, read, subject).await?,
         })
     }
     async fn project_triage_view(
@@ -243,24 +243,6 @@ impl ProjectAccess<'_> {
 
         Ok(view)
     }
-}
-
-async fn container_folder_project(
-    db: &mut sqlx::PgConnection,
-    read: Read<'_>,
-    subject: &Subject,
-) -> Result<Option<String>, Error> {
-    if !matches!(read, Read::Resolve) {
-        return Ok(None);
-    }
-    Ok(sqlx::query_scalar(
-        "SELECT b.project_id FROM checklist.broker_primary(NULL,$1) b
-         JOIN checklist.workspace_grants w ON w.id=b.workspace_id
-         WHERE w.root_ref ~ '^container-folder:[0-9a-f]{64}$' AND checklist.container_scope(b.binding_scope)",
-    )
-    .bind(subject.issuer_id())
-    .fetch_optional(db)
-    .await?)
 }
 
 fn project_read_etag(

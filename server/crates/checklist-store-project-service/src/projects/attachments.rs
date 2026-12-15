@@ -187,7 +187,6 @@ mod tests {
         let mut state = ReadState {
             owner: false,
             grants: &[],
-            workspace_project: None,
             binding: json!(["store", "reader", 1]),
             key: &key,
         };

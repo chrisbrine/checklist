@@ -2,7 +2,7 @@
 
 Use discovered MCP schemas only. Omit `command_id` on new MCP writes (`COMMAND_ADMISSION_REQUIRED` on client UUIDs); reuse an original `command_id` with identical input only for unknown-outcome retry. Cite `KEY "Title"` in text; pass UUIDs or keys (`EX-12`, `EX-E1`, `EX-T4`) to tools.
 
-1. **Discover (`project_resolve`, `project_list`)**: `project_resolve({})` (refuses `workspace_path`); on `unregistered`/`ambiguous`, call `project_list({})` (optional `include_archived`).
+1. **Discover (`project_resolve`)**: `project_resolve({})` (refuses `workspace_path`); on `ambiguous`, pass a `candidates` ID as `project_id`; on `unregistered`, call `project_list({})`.
    - Done/wait: `state:"registered"`, one `project_id`. Never guess: `project_create` + `project_workspace_bind` ([setup](setup.md)) or ask the human.
 2. **Read (`task_context`)**: `{"project_id":"<proj>","task_id":"EX-12"}` (`detail_level` `"summary"` default, `"full"` for 50 records + `history_cursor`).
    - Done/wait: returns `task.revision`, `task.acceptance`, `source_revisions.acceptance_revision`, `direction_cursor`, `next_action`, `open_review_requests`, `pending_requests`, `project.pinned_decisions`. Wait before claiming on `wait_for_prerequisites`, `refine_draft`, `await_human_answer`/`await_human_approval`.

@@ -56,7 +56,6 @@ pub async fn read(
     use checklist_store_projects::keys::{KeyKind, resolve_args, resolve_opt};
     match read {
         Read::Projects => read_helpers::read_projects(db, args, state).await,
-        Read::Resolve => read_helpers::resolve_projects(db, args, state).await,
         Read::Taxonomy(p) => Ok(taxonomy::read_version(db, p, args["revision"].as_i64()).await?),
         Read::Policy(p) => read_policy(db, p, args).await,
         Read::Epics(p) => {
@@ -64,6 +63,7 @@ pub async fn read(
             epics::list(db, p, &resolved, state).await
         }
         Read::Tickets(_) | Read::Triages(_) => unreachable!("route supplies a content validator"),
+        Read::Resolve => unreachable!("project access resolves the caller's binding"),
         Read::Ticket(p, t) => read_helpers::read_ticket(db, p, "task_id", t).await,
         Read::TicketKey(p, k) => read_helpers::read_ticket(db, p, "key", k).await,
         Read::Attachments(p, t) => attachments::page(db, p, t, args, state).await,

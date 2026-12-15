@@ -1,5 +1,5 @@
 use super::super::Registry;
-use super::validation::ticket_read;
+use super::validation::{project_query, ticket_read};
 use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
 use checklist_store_runtime::identity::{
@@ -323,14 +323,7 @@ impl Registry {
             "relation_list" => Read::Relations(project.ok_or(Error::InvalidInput)?, task_id),
             _ => return Err(Error::NotFound.into()),
         };
-        let mut query = args.clone();
-        if let Some(fields) = query.as_object_mut() {
-            fields.remove("project_id");
-            if matches!(method, "task_get" | "attachment_list") {
-                fields.remove("task_id");
-                fields.remove("key");
-            }
-        }
+        let query = project_query(method, args);
         Ok(self
             .0
             .config

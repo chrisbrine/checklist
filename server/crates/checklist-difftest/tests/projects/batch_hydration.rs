@@ -15,7 +15,6 @@ fn owner_state<'a>(grants: &'a [(String, i64)], key: &'a [u8]) -> ReadState<'a> 
     ReadState {
         owner: true,
         grants,
-        workspace_project: None,
         binding: json!(["incarnation", "owner"]),
         key,
     }

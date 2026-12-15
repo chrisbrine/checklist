@@ -14,6 +14,8 @@ mod folder_binding;
 mod http;
 #[path = "notes.rs"]
 mod notes;
+#[path = "resolution.rs"]
+mod resolution;
 #[path = "revocation.rs"]
 mod revocation;
 #[path = "route_conflict.rs"]
