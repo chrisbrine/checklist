@@ -188,6 +188,10 @@ STORE_GATE_SPECS = {
         "activity-service",
     )),
     "native_t3": ("asm_native", (), ("native", "agent-service")),
+    "compact_lists": ("registry", ("checklist-client",), (
+        "projects", "tickets", "triage", "project-service", "project-access", "agent-service",
+        "activity", "activity-service", "backup-records", "records-service",
+    )),
     "native_container": ("registry", ("checklist-client", "object_operations"), (
         "native", "native-service", "agent-service", "activity-service",
         "communication-service", "owner-service", "project-access",

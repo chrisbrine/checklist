@@ -2,7 +2,7 @@
 -- `home` marks the project of the enrollment binding; `folder` and `container`
 -- describe that binding's workspace.
 SELECT a.project_id::text AS id, a.generation::bigint AS generation,
-       p.name, p.key_prefix, p.archived,
+       p.name, p.key_prefix, p.archived, p.revision::bigint AS revision,
        a.project_id=a.primary_project AS home,
        a.workspace_id IS NULL AS all_projects,
        COALESCE(w.root_ref ~ '^container-folder:[0-9a-f]{64}$'

@@ -130,7 +130,10 @@ impl ProjectAccess<'_> {
                 resolve::project_resolve(db, subject, args, state).await?,
                 None,
             ),
-            _ => (projects::read(db, read, args, state).await?, None),
+            _ => (
+                resolve::project_read(db, (read, subject), args, state).await?,
+                None,
+            ),
         };
         Ok(result)
     }

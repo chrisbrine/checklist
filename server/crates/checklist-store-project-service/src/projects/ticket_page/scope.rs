@@ -1,4 +1,6 @@
 use super::*;
+use checklist_store_projects::detail::Detail;
+use checklist_store_tickets::compact;
 
 pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault> {
     let view = input.view.as_ref();
@@ -76,6 +78,18 @@ pub(super) async fn resolve_groups(
     Ok(())
 }
 
+/// The requested row projection. Owner views have their own projection and refuse compact.
+fn detail(input: &Input) -> Result<Detail, Fault> {
+    let detail = Detail::parse(input.detail_level.as_ref())?;
+    if input.owner_view() && detail == Detail::Compact {
+        return Err(Fault::Rule(
+            "INVALID_INPUT",
+            json!({"field":"detail_level","expected":"full or omitted with an owner view"}),
+        ));
+    }
+    Ok(detail)
+}
+
 fn validate_locale(locale: &str) -> Result<(), Fault> {
     if locale.len() > 64
         || locale.is_empty()
@@ -106,7 +120,31 @@ fn group_reference(value: Option<&str>) -> Option<&str> {
     value.filter(|value| !matches!(*value, "all" | "none"))
 }
 
+/// A compact reply (CL-639) has concise rows and reports its level beside them.
+pub(super) fn compact_reply(data: &mut Value, compact: bool) {
+    if !compact {
+        return;
+    }
+    if let Some(tasks) = data["tasks"].as_array_mut() {
+        tasks.iter_mut().for_each(compact::compact_row);
+    }
+    data["detail_level"] = json!(checklist_store_projects::detail::COMPACT);
+}
+
+/// The row fields to project and whether the reply is compact: the compact set, the
+/// named fields, or none for full rows.
 pub(super) async fn selected_fields(
+    db: &mut PgConnection,
+    ids: &[&str],
+    input: &Input,
+) -> Result<(BTreeSet<String>, bool), Fault> {
+    if detail(input)?.compact(!input.fields.is_empty()) {
+        return Ok((compact::FIELDS.map(str::to_owned).into(), true));
+    }
+    Ok((named_fields(db, ids, &input.fields).await?, false))
+}
+
+async fn named_fields(
     db: &mut PgConnection,
     ids: &[&str],
     fields: &[String],

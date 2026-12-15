@@ -1,5 +1,6 @@
 mod details;
 use checklist_store_core::Error;
+use checklist_store_projects::detail::{COMPACT, Detail};
 use checklist_store_projects::{CommandResult, Fault, id, string};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -167,6 +168,23 @@ fn apply_group(
     Ok(())
 }
 
+/// The compact `triage_list` row (CL-639): identity, label, plan or orchestrator, derived
+/// status and member counts. Members, history, batches and purpose stay in full rows.
+const COMPACT_FIELDS: [&str; 12] = [
+    "id",
+    "key",
+    "revision",
+    "name",
+    "archived",
+    "plan",
+    "orchestrator",
+    "status_name",
+    "status_category",
+    "member_count",
+    "member_counts_by_status",
+    "active_attention",
+];
+
 fn requested_fields(args: &Value) -> Result<BTreeSet<&'static str>, Fault> {
     let mut fields = BTreeSet::new();
     let Some(value) = args.get("fields") else {
@@ -207,10 +225,18 @@ pub async fn list(db: &mut PgConnection, p: &str, args: &Value) -> CommandResult
         .get("key")
         .map(|v| string(v, 4000, false))
         .transpose()?;
-    let fields = requested_fields(args)?;
+    let mut fields = requested_fields(args)?;
+    let detail = Detail::parse(args.get("detail_level"))?;
+    let compact = detail.compact(!fields.is_empty());
+    if compact {
+        fields.extend(COMPACT_FIELDS);
+    }
     let include_archived = parse_include_archived(args)?;
     let rows = fetch_triage_rows(db, p, triage, key, include_archived).await?;
     let groups = project_groups(db, p, rows, &fields).await?;
+    if compact {
+        return Ok(json!({"groups":groups,"detail_level":COMPACT}));
+    }
     Ok(json!({"groups":groups}))
 }
 

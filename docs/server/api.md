@@ -584,8 +584,11 @@ the summary and always retains ID, key and revision.
 The list search still uses the stored text and its existing visibility rules.
 `GET /v1/projects/{project_id}/tickets/{task_ref}` provides the full ticket,
 including the brief and acceptance. The app calls it when a ticket opens.
-MCP `task_list` and its named compatibility read retain the full row projection
-and their existing field selection.
+MCP `task_list`, `triage_list` and `project_list` return compact rows unless the
+call passes `detail_level=full` or `fields` (CL-639). Their named compatibility reads,
+`GET /v1/queries/<tool>`, keep the full row projection and their existing field
+selection unless the query passes `detail_level=compact`. See
+[compact list rows](../mcp-contract.md#compact-list-rows-cl-639).
 
 Retain the source projection's ancillary facets, header and member shapes. Header and
 ticket units spend distinct page slots; counts count distinct tickets, with and without

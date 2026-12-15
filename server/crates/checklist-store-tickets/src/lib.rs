@@ -1,5 +1,6 @@
 //! Ticket records and prerequisite projections over an admitted connection.
 
+pub mod compact;
 mod projection;
 mod relations;
 

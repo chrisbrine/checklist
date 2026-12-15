@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Compact list rows",
+  "description": "CL-639: the compact replies of task_list, triage_list and project_list, which MCP returns when detail_level is omitted or compact. Every row value equals the same field of the full row; detail_level full or named fields return full-row fields instead. Paging and counts are the same at every level.",
+  "type": "object",
+  "properties": {
+    "task_list": {"$ref": "#/$defs/task_reply"},
+    "triage_list": {"$ref": "#/$defs/triage_reply"},
+    "project_list": {"$ref": "#/$defs/project_reply"}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "optional_text": {"type": ["string", "null"]},
+    "task_reply": {
+      "type": "object",
+      "properties": {
+        "tasks": {"type": "array", "items": {"$ref": "#/$defs/ticket"}},
+        "total": {"type": "integer", "minimum": 0},
+        "has_more": {"type": "boolean"},
+        "next_cursor": {"$ref": "#/$defs/optional_text"},
+        "previous_cursor": {"$ref": "#/$defs/optional_text"},
+        "detail_level": {"const": "compact"}
+      },
+      "required": ["tasks", "total", "has_more", "next_cursor", "previous_cursor", "detail_level"],
+      "additionalProperties": false
+    },
+    "ticket": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "key": {"type": "string", "minLength": 1},
+        "revision": {"type": "integer", "minimum": 0},
+        "title": {"type": "string"},
+        "status_name": {"type": "string"},
+        "status_category": {"type": "string"},
+        "priority": {"type": "string"},
+        "effective_readiness": {"type": "string"},
+        "pickup_eligible": {"type": "boolean"},
+        "epic_id": {"$ref": "#/$defs/id"},
+        "blockers": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/blocker"}},
+        "blockers_truncated": {"const": true},
+        "blocker_count": {"type": "integer", "minimum": 6}
+      },
+      "required": ["id", "key", "revision", "title", "effective_readiness", "pickup_eligible"],
+      "dependentRequired": {
+        "blockers_truncated": ["blockers", "blocker_count"],
+        "blocker_count": ["blockers", "blockers_truncated"]
+      },
+      "additionalProperties": false
+    },
+    "blocker": {
+      "description": "A resolved prerequisite has task_id, key and status_name; an unresolved one has only legacy_reference.",
+      "type": "object",
+      "properties": {
+        "task_id": {"$ref": "#/$defs/id"},
+        "key": {"type": "string", "minLength": 1},
+        "status_name": {"type": "string"},
+        "legacy_reference": {"type": "string"}
+      },
+      "oneOf": [
+        {"required": ["task_id", "key", "status_name"], "not": {"required": ["legacy_reference"]}},
+        {"required": ["legacy_reference"], "not": {"anyOf": [{"required": ["task_id"]}, {"required": ["key"]}]}}
+      ],
+      "additionalProperties": false
+    },
+    "triage_reply": {
+      "type": "object",
+      "properties": {
+        "groups": {"type": "array", "items": {"$ref": "#/$defs/triage"}},
+        "detail_level": {"const": "compact"}
+      },
+      "required": ["groups", "detail_level"],
+      "additionalProperties": false
+    },
+    "triage": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "key": {"type": "string", "minLength": 1},
+        "revision": {"type": "integer", "minimum": 0},
+        "name": {"type": "string"},
+        "archived": {"type": "boolean"},
+        "plan": {"type": "boolean"},
+        "orchestrator": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "properties": {
+                "session_id": {"$ref": "#/$defs/optional_text"},
+                "orchestration_id": {"$ref": "#/$defs/optional_text"},
+                "provider": {"$ref": "#/$defs/optional_text"},
+                "actor_display": {"$ref": "#/$defs/optional_text"},
+                "started_at": {"$ref": "#/$defs/optional_text"}
+              },
+              "required": ["session_id", "orchestration_id", "provider", "actor_display", "started_at"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "status_name": {"type": "string"},
+        "status_category": {"type": "string"},
+        "member_count": {"type": "integer", "minimum": 0},
+        "member_counts_by_status": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+        "active_attention": {"type": "boolean"}
+      },
+      "required": ["id", "key", "revision", "name", "archived", "plan", "orchestrator", "status_name",
+        "status_category", "member_count", "member_counts_by_status", "active_attention"],
+      "additionalProperties": false
+    },
+    "project_reply": {
+      "type": "object",
+      "properties": {
+        "projects": {"type": "array", "items": {"$ref": "#/$defs/project_choice"}},
+        "detail_level": {"const": "compact"}
+      },
+      "required": ["projects", "detail_level"],
+      "additionalProperties": false
+    },
+    "project_choice": {
+      "description": "The same shape as a project_resolve candidate (CL-637).",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string"},
+        "key_prefix": {"type": "string", "minLength": 1},
+        "archived": {"type": "boolean"},
+        "revision": {"type": "integer", "minimum": 0},
+        "access": {"enum": ["binding", "workspace", "all_projects", "owner"]}
+      },
+      "required": ["id", "name", "key_prefix", "archived", "revision", "access"],
+      "additionalProperties": false
+    }
+  }
+}
