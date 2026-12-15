@@ -366,10 +366,17 @@ Checklist ticket or decision workflow.
 
 The signed Mac app declares its local network use for ticket reads, live updates
 and attachments. Each production upgrade advances the installed build number
-while keeping the same app identifier and signing team. If Checklist is offline
-but the server is reachable, check Checklist under System Settings → Privacy
-& Security → Local Network. A successful command-line probe alone does not
-verify the app's access. Confirm that the app receives updates over HTTPS.
+while keeping the same app identifier and signing team.
+
+If the app logs show “Local network prohibited” even though macOS allows access,
+compare the UUIDs that `nesessionmanager` resolves for `org.checklist.app`
+with `dwarfdump --uuid /Applications/Checklist.app/Contents/MacOS/ChecklistApp`.
+An older copy can compete for the same permission even when Launch Services
+prefers the installed app. Match any other UUID to its executable before
+retiring a copy. Preserve inactive migration copies as verified archives and
+leave the active app and its rollback in place. Confirm the app receives
+HTTPS responses and sustained live updates. A CLI health check alone cannot
+verify the app's connection.
 
 Use the same Connection view on first run and from Settings. Enter the server
 origin and show the current connection or pairing step. Show trust failure,
