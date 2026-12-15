@@ -477,23 +477,21 @@ const WIRE_DEFINITIONS: &str = r###"[
      "inputSchema": {"additionalProperties": false, "properties": {"command_id": {"description": "Omit for a new command so the broker can obtain a server-issued ID. Reuse the original ID with the same input to recover a prior command.", "format": "uuid", "maxLength": 4000, "type": "string"}, "expected_revision": {"minimum": 0, "type": "integer"}, "file_scopes": {"maxItems": 200, "type": "array"}, "lane_scopes": {"maxItems": 200, "type": "array"}, "policy_revision": {"minimum": 0, "type": "integer"}, "project_id": {"maxLength": 4000, "type": "string"}, "reason": {"maxLength": 4000, "type": "string"}, "task_id": {"maxLength": 4000, "type": "string"}}, "required": ["project_id"], "type": "object"}}
 ]"###;
 
-pub(super) fn wire_definition(name: &str) -> Option<&'static Value> {
-    static DEFINITIONS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
-    DEFINITIONS
-        .get_or_init(|| {
-            let mut definitions: Vec<Value> = serde_json::from_str(WIRE_DEFINITIONS)
-                .expect("valid catalog compatibility definitions");
-            definitions.extend(compatibility::definitions());
-            definitions
-                .into_iter()
-                .map(|definition| {
-                    let name = definition["name"]
-                        .as_str()
-                        .expect("a catalog tool name")
-                        .to_owned();
-                    (name, definition)
-                })
-                .collect()
+pub(super) fn parse_wire_definitions() -> BTreeMap<String, Value> {
+    serde_json::from_str::<Vec<Value>>(WIRE_DEFINITIONS)
+        .expect("valid catalog compatibility definitions")
+        .into_iter()
+        .chain(compatibility::definitions())
+        .map(|def| {
+            let name = def["name"]
+                .as_str()
+                .expect("a catalog tool name")
+                .to_owned();
+            (name, def)
         })
-        .get(name)
+        .collect()
+}
+
+pub(super) fn wire_definition(name: &str) -> Option<&'static Value> {
+    families::retired_wire_definition(name)
 }

@@ -21,39 +21,29 @@ pub(in crate::registry) fn known_agent_capability(name: &str) -> bool {
 
 impl Registry {
     pub(super) async fn catalog(&self, access: &str) -> Result<Value, AuthError> {
-        let mut catalog = Vec::new();
-        let actions: Vec<_> = tools().iter().map(|tool| tool.actions.clone()).collect();
-        let (project, permitted) = self
-            .0
-            .config
-            .identity
-            .agent_catalog_permissions(access, &actions)
+        let identity = &self.0.config.identity;
+        let (project, permitted) = identity
+            .agent_catalog_permissions(access, families::tool_actions())
             .await?;
-        for (tool, permitted) in tools().iter().zip(permitted) {
-            if permitted || tool.name == "service_info" {
-                catalog.push(tool.definition());
-            }
-        }
+        let catalog: Vec<Value> = tools()
+            .iter()
+            .zip(permitted)
+            .filter(|(tool, allowed)| *allowed || tool.name == "service_info")
+            .map(|(tool, _)| tool.published.clone())
+            .collect();
         let mut result = json!({"tools": catalog});
         if let Some(project) = project {
             result["_meta"]["checklist/workspace-project"] = json!(project);
         }
         Ok(result)
     }
-
-    pub(super) async fn permitted_tool(
-        &self,
-        access: &str,
-        tool: &Tool,
-    ) -> Result<bool, AuthError> {
+    pub(super) async fn permitted_tool(&self, token: &str, tool: &Tool) -> Result<bool, AuthError> {
         if tool.name == "service_info" {
             return Ok(true);
         }
-        let (_, permissions) = self
-            .0
-            .config
-            .identity
-            .agent_catalog_permissions(access, std::slice::from_ref(&tool.actions))
+        let identity = &self.0.config.identity;
+        let (_, permissions) = identity
+            .agent_catalog_permissions(token, std::slice::from_ref(&tool.actions))
             .await?;
         Ok(permissions[0])
     }
@@ -136,4 +126,60 @@ fn catalog_family_snapshot() {
         })
         .collect();
     println!("CATALOG_FAMILY_SNAPSHOT {}", json!(snapshot));
+}
+
+#[cfg(test)]
+#[test]
+fn static_catalog_reuses_cached_definitions_with_byte_identical_wire_output() {
+    let first = tools();
+    let second = tools();
+    assert!(std::ptr::eq(first, second));
+    assert!(std::ptr::eq(
+        families::tool_actions(),
+        families::tool_actions()
+    ));
+
+    let mut wire = schema::parse_wire_definitions();
+    let raw_tools = families::collect_raw_tools();
+    assert_eq!(first.len(), raw_tools.len());
+
+    let mut fresh_definitions = Vec::with_capacity(raw_tools.len());
+    for (cached, raw) in first.iter().zip(raw_tools) {
+        assert_eq!(cached.name, raw.name);
+        assert!(std::ptr::eq(
+            &cached.published,
+            &find_tool(cached.name).unwrap().published
+        ));
+        assert!(
+            schema::wire_definition(cached.name).is_none(),
+            "published tool {} must not stay in duplicate wire cache",
+            cached.name
+        );
+        let mut fresh = raw.source_definition_with(wire.remove(raw.name));
+        checklist_domain::catalog_rules::lift_top_level_combinators(raw.name, &mut fresh);
+        fresh_definitions.push(fresh);
+    }
+
+    let cached_payload = json!({
+        "tools": first.iter().map(|tool| tool.published.clone()).collect::<Vec<_>>()
+    });
+    let fresh_payload = json!({"tools": fresh_definitions});
+    assert_eq!(
+        serde_json::to_vec(&cached_payload).unwrap(),
+        serde_json::to_vec(&fresh_payload).unwrap(),
+        "pre-computed tools/list wire payload must be byte-identical"
+    );
+    assert!(schema::wire_definition("agent_resolve").is_some());
+    assert!(schema::wire_definition("agent_message_send").is_some());
+
+    let submit = find_tool("work_submit").unwrap();
+    assert!(
+        submit.schema["properties"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_null)
+    );
+    let task_list = find_tool("task_list").unwrap();
+    assert!(task_list.schema["properties"]["project_id"].is_object());
 }

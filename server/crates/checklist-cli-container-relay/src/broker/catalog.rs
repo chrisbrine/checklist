@@ -3,7 +3,7 @@
 use super::{ConversationTarget, Enrolled, Host};
 use checklist_client::commands::mcp::channel::CONVERSATION_PROOF_TOOL;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// The enrolled conversations' tools, or the host's stored catalog before the first enrollment.
 pub(super) fn list<H: Host>(
@@ -19,19 +19,32 @@ pub(super) fn list<H: Host>(
     } else {
         Vec::new()
     };
-    let schemas = enrolled.values().map(|entry| &entry.schemas);
+    let unique = unique_schema_slices(enrolled);
     catalog(
         id,
-        schemas.chain([&stored]),
+        unique.into_iter().chain(std::iter::once(stored.as_slice())),
         host.git_capture_available(),
         host.read_only(),
     )
 }
 
+fn unique_schema_slices<S>(enrolled: &BTreeMap<ConversationTarget, Enrolled<S>>) -> Vec<&[Value]> {
+    let mut seen = Vec::new();
+    let mut unique = Vec::new();
+    for entry in enrolled.values() {
+        let ptr = Arc::as_ptr(&entry.schemas);
+        if !seen.contains(&ptr) {
+            seen.push(ptr);
+            unique.push(entry.schemas.as_ref());
+        }
+    }
+    unique
+}
+
 /// `service_info` and each tool of `schemas`, each name once.
 fn catalog<'a>(
     id: Value,
-    schemas: impl Iterator<Item = &'a Vec<Value>>,
+    schemas: impl Iterator<Item = &'a [Value]>,
     git: bool,
     read_only: bool,
 ) -> Value {

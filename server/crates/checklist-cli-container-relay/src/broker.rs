@@ -25,6 +25,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     ops::ControlFlow,
+    sync::Arc,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
@@ -89,7 +90,7 @@ pub trait Host {
 
 struct Enrolled<S> {
     session: S,
-    schemas: Vec<Value>,
+    schemas: Arc<[Value]>,
 }
 
 /// Serve the broker end of a channel until the front end closes it.
@@ -240,6 +241,7 @@ fn retain_enrollment<S>(
 ) -> ControlFlow<Option<BrokerReply>> {
     let reply = match outcome {
         BeforeDispatch::Finished(Ok((session, schemas))) => {
+            let schemas = crate::catalog::intern_owned(schemas);
             enrolled.insert(conversation, Enrolled { session, schemas });
             return ControlFlow::Continue(());
         }

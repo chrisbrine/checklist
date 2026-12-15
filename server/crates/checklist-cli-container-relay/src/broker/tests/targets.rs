@@ -44,7 +44,7 @@ fn shared_capacity_keeps_children_of_held_conversations() {
                 target.clone(),
                 Enrolled {
                     session: target,
-                    schemas: Vec::new(),
+                    schemas: Arc::from([]),
                 },
             )
         })
@@ -115,4 +115,57 @@ fn full_channel_requests() -> Vec<Value> {
 fn conversation_call(id: u64, number: usize) -> Value {
     let thread = Uuid::from_u128(number as u128).to_string();
     request(id, "tools/call", Some(&thread))
+}
+
+#[test]
+fn enrolled_conversations_share_interned_schema_allocation_and_deduplicate_list() {
+    let marker = Uuid::new_v4().to_string();
+    let shared_tools = || {
+        vec![
+            json!({"name": "ticket_get", "description": marker, "annotations": {"readOnlyHint": true}}),
+            json!({"name": "task_create", "annotations": {"readOnlyHint": false}}),
+        ]
+    };
+    let mut enrolled = BTreeMap::new();
+    let first = ConversationTarget::root(Uuid::new_v4());
+    let second = ConversationTarget::root(Uuid::new_v4());
+    let subagent = ConversationTarget {
+        conversation: first.conversation,
+        subagent: Some("worker-a".into()),
+    };
+    let distinct = ConversationTarget::root(Uuid::new_v4());
+    let id = json!(1);
+
+    for target in [&first, &second, &subagent] {
+        let outcome = BeforeDispatch::Finished(Ok((target.clone(), shared_tools())));
+        assert!(retain_enrollment(&mut enrolled, target.clone(), outcome, &id).is_continue());
+    }
+    let extra_tools = vec![
+        json!({"name": "ticket_get", "description": marker, "annotations": {"readOnlyHint": true}}),
+        json!({"name": "epic_list", "annotations": {"readOnlyHint": true}}),
+    ];
+    let distinct_outcome = BeforeDispatch::Finished(Ok((distinct.clone(), extra_tools)));
+    assert!(
+        retain_enrollment(&mut enrolled, distinct.clone(), distinct_outcome, &id).is_continue()
+    );
+
+    assert!(Arc::ptr_eq(
+        &enrolled[&first].schemas,
+        &enrolled[&second].schemas
+    ));
+    assert!(Arc::ptr_eq(
+        &enrolled[&first].schemas,
+        &enrolled[&subagent].schemas
+    ));
+    assert!(!Arc::ptr_eq(
+        &enrolled[&first].schemas,
+        &enrolled[&distinct].schemas
+    ));
+
+    let host = Fake::default();
+    let listed = list(&host, json!(9), &enrolled);
+    assert_eq!(
+        names(&listed),
+        ["service_info", "epic_list", "task_create", "ticket_get"]
+    );
 }

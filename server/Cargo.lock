@@ -979,6 +979,7 @@ dependencies = [
  "libc",
  "ring",
  "serde_json",
+ "tikv-jemallocator",
  "tokio",
 ]
 
