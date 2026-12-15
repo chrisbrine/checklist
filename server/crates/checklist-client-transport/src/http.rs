@@ -66,6 +66,9 @@ pub async fn send(request: RequestBuilder) -> Result<Response, Error> {
     if request.url().as_str().len() > 16 * 1024 {
         return Err(Error::Invalid("request URL exceeds the limit"));
     }
+    // Only reads are cloned for the one transport retry (CL-672). A write that
+    // cannot connect is not retried here: nothing was sent, it returns
+    // Error::Network, and the caller's replay rules decide whether to resend.
     let retry = is_retryable_request(&request)
         .then(|| request.try_clone())
         .flatten();

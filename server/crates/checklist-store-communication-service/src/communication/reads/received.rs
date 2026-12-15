@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::OnceLock;
 mod page;
 
 pub struct ReceivedQuery<'a> {
@@ -10,6 +11,14 @@ pub struct ReceivedQuery<'a> {
 
 pub struct ReceivedPage {
     pub view: ResourceView,
+}
+
+static BODY_LENGTH_SQL: OnceLock<String> = OnceLock::new();
+
+/// The body length query with `RECEIVED_JOIN` expanded once.
+fn body_length_sql() -> &'static str {
+    BODY_LENGTH_SQL
+        .get_or_init(|| format!("SELECT octet_length(m.body) {RECEIVED_JOIN} AND m.id=$3 LIMIT 1"))
 }
 
 const RECEIVED_JOIN: &str = " FROM checklist.deliveries d
@@ -139,8 +148,7 @@ pub async fn received_body<P>(
     const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
     let grants = owner_coverage(db, owner, session, Some(project)).await?;
     let projects: Vec<_> = grants.iter().map(|p| p.0.as_str()).collect();
-    let statement = format!("SELECT octet_length(m.body) {RECEIVED_JOIN} AND m.id=$3 LIMIT 1");
-    let length: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
+    let length: i32 = sqlx::query_scalar(body_length_sql())
         .bind(session)
         .bind(&projects)
         .bind(message)
@@ -199,4 +207,16 @@ fn received_next(
             checklist_store_cursors::seal_page(*position, cursor_binding, now, cursor_key)
         })
         .transpose()
+}
+
+#[cfg(test)]
+#[test]
+fn body_length_sql_is_built_once_with_the_join_expanded() {
+    let sql = body_length_sql();
+    assert!(std::ptr::eq(sql, body_length_sql()));
+    // The expanded join selects the sender and keeps the recipient filter.
+    assert!(
+        sql.contains("JOIN checklist.sessions sender") && sql.contains("d.recipient_session_id=$1")
+    );
+    assert!(!sql.contains("{RECEIVED_JOIN}"));
 }

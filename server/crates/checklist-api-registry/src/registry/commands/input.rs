@@ -34,15 +34,19 @@ impl Input {
 
     pub(in crate::registry) fn from_mcp_value(
         method: &str,
-        args: Option<&Value>,
-        raw: &[u8],
+        args: Value,
+        raw_params: &str,
         transport_id: Option<CommandId>,
         ignore_revision: bool,
     ) -> Result<Self, Error> {
-        let args = match args {
-            Some(Value::Object(args)) => args.clone(),
-            None => Map::new(),
-            Some(_) => return Err(Error::InvalidInput),
+        let Value::Object(args) = args else {
+            return Err(Error::InvalidInput);
+        };
+        // Only communication commands keep their exact argument text.
+        let raw: &[u8] = if is_communication(method) {
+            mcp_arguments(raw_params)?.as_bytes()
+        } else {
+            b"{}"
         };
         Self::from_object(method, args, raw, (transport_id, None, ignore_revision))
     }
@@ -118,10 +122,17 @@ fn parse_strict_object(raw: &[u8]) -> Result<Map<String, Value>, Error> {
     Ok(args)
 }
 
+/// The exact text of the `arguments` member of MCP params.
+fn mcp_arguments(raw_params: &str) -> Result<&str, Error> {
+    let fields: BTreeMap<String, &RawValue> =
+        serde_json::from_str(raw_params).map_err(|_| Error::InvalidInput)?;
+    Ok(fields.get("arguments").copied().map_or("{}", RawValue::get))
+}
+
 fn communication_args(
     method: &str,
     raw: &[u8],
-    ignore_rev: bool,
+    ignore_revision: bool,
 ) -> Result<Option<Vec<u8>>, Error> {
     if !is_communication(method) {
         return Ok(None);
@@ -130,7 +141,7 @@ fn communication_args(
         serde_json::from_slice(raw).map_err(|_| Error::InvalidInput)?;
     fields.remove("command_id");
     fields.remove("project_id");
-    if ignore_rev {
+    if ignore_revision {
         fields.remove("expected_revision");
     }
     serde_json::to_vec(&fields)
@@ -157,13 +168,13 @@ fn apply_validator(
         .strip_prefix('"')
         .and_then(|tag| tag.strip_suffix('"'))
         .and_then(|tag| tag.split_once('-'))
-        .filter(|(_, d)| d.len() == 64 && d.bytes().all(|ch| ch.is_ascii_hexdigit()))
-        .and_then(|(rev, _)| rev.parse::<i64>().ok())
+        .filter(|(_, digest)| digest.len() == 64 && digest.bytes().all(|ch| ch.is_ascii_hexdigit()))
+        .and_then(|(revision, _)| revision.parse::<i64>().ok())
         .filter(|rev| *rev > 0)
         .ok_or(Error::InvalidInput)?;
     if args
         .get("expected_revision")
-        .is_some_and(|v| v.as_i64() != Some(revision))
+        .is_some_and(|value| value.as_i64() != Some(revision))
     {
         return Err(Error::InvalidInput);
     }
@@ -177,25 +188,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn from_mcp_value_avoids_reparse_for_ordinary_commands_and_keeps_raw_for_communication() {
-        let cmd: CommandId = "00000000-0000-4000-8000-000000000001".parse().unwrap();
+    fn from_mcp_value_reuses_parsed_arguments_and_scans_params_only_for_communication() {
+        let command: CommandId = "00000000-0000-4000-8000-000000000001".parse().unwrap();
         let args = json!({"project_id": "proj-1", "title": "hello", "expected_revision": 3});
+        // Ordinary commands never read the params text, even when it is not JSON.
         let input =
-            Input::from_mcp_value("task_edit", Some(&args), b"{invalid-raw", Some(cmd), true)
-                .unwrap();
+            Input::from_mcp_value("task_edit", args, "{invalid-raw", Some(command), true).unwrap();
         assert_eq!(input.project.as_deref(), Some("proj-1"));
         assert_eq!(input.args, json!({"title": "hello"}));
         assert!(input.communication.is_none());
+        let refused = Input::from_mcp_value("task_edit", json!([1]), "{}", Some(command), true);
+        assert!(matches!(refused, Err(Error::InvalidInput)));
 
-        let raw = br#"{"project_id":"proj-1","body":"hi","content":{"amount":1.2300e+03}}"#;
-        let msg_args: Value = serde_json::from_slice(raw).unwrap();
-        let comm =
-            Input::from_mcp_value("message_send", Some(&msg_args), raw, Some(cmd), false).unwrap();
-        let comm_bytes = comm.communication.unwrap();
-        assert!(
-            std::str::from_utf8(&comm_bytes)
-                .unwrap()
-                .contains("1.2300e+03")
-        );
+        let arguments = r#"{"project_id":"proj-1","body":"hi","content":{"amount":1.2300e+03}}"#;
+        let params = format!(r#"{{"name":"message_send","arguments":{arguments}}}"#);
+        let parsed: Value = serde_json::from_str(arguments).unwrap();
+        let message =
+            Input::from_mcp_value("message_send", parsed, &params, Some(command), false).unwrap();
+        let text = String::from_utf8(message.communication.unwrap()).unwrap();
+        assert!(text.contains("1.2300e+03") && !text.contains("project_id"));
     }
 }

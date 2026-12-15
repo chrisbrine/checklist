@@ -25,7 +25,9 @@ an envelope or reassembly before allocation when its declared or accumulated siz
 decoded charge, part count, order or digest exceeds [schema limits](schema.md#rows-and-constraints).
 Acquire permits before allocating. Keep allocation charge until the final holder
 drops it, including an evicted Arc still in a response, allocator capacity, copies
-and queued output. LRU eviction does not release a reference's charge. When admission
+and queued output. A request body without a declared length reserves its frame
+limit first. Its buffer doubles up to that reservation, the old buffer stays charged
+while it moves, and after ingress the frame keeps its allocated capacity charged. LRU eviction does not release a reference's charge. When admission
 cannot fit, bypass only if transient capacity fits, else apply backpressure. When a client falls behind,
 return an explicit size/backpressure error or require reconnect. Never hold a
 repeatable-read transaction open for a slow response. A protected receipt can be

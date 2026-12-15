@@ -79,6 +79,9 @@ pub struct McpInput {
     pub charge: usize,
 }
 
+/// The method, ID and raw params that `McpInput::parse_mcp` reads from an envelope.
+pub type McpEnvelopeFields<'a, 'r> = (&'a str, Option<&'r serde_json::Value>, Option<&'a str>);
+
 impl McpInput {
     fn enforce_limit(&self, method: Option<&str>, tool: Option<&str>) -> Result<(), McpInputError> {
         let limit = if method == Some("tools/call") {
@@ -93,18 +96,12 @@ impl McpInput {
     }
 
     /// Parse an MCP JSON-RPC frame once on the fast path, validating `params`
-    /// with `parse_strict` without re-parsing the outer envelope.
+    /// with `parse_strict` without re-parsing the outer envelope. The caller
+    /// still validates the method and ID of a returned envelope.
     pub fn parse_mcp<'a, R>(
         &'a self,
         parse_envelope: impl FnOnce(&'a str) -> Option<R>,
-        inspect: impl for<'r> FnOnce(
-            &'r R,
-        ) -> (
-            &'a str,
-            Option<&'r serde_json::Value>,
-            Option<&'a str>,
-            bool,
-        ),
+        inspect: impl for<'r> FnOnce(&'r R) -> McpEnvelopeFields<'a, 'r>,
         parse_strict: impl Fn(&str) -> Option<serde_json::Value>,
     ) -> Result<Option<(R, serde_json::Value)>, McpInputError> {
         let text = std::str::from_utf8(&self.bytes).map_err(|_| McpInputError::InvalidJson)?;
@@ -113,7 +110,7 @@ impl McpInput {
             self.enforce_limit(req["method"].as_str(), req["params"]["name"].as_str())?;
             return Ok(None);
         };
-        let (method, id, raw_params, id_valid) = inspect(&rpc);
+        let (method, id, raw_params) = inspect(&rpc);
         if !mcp_id_fast_strict(text, id, raw_params) {
             let req = parse_strict(text).ok_or(McpInputError::InvalidJson)?;
             self.enforce_limit(req["method"].as_str(), req["params"]["name"].as_str())?;
@@ -121,7 +118,7 @@ impl McpInput {
                 || serde_json::Value::Object(serde_json::Map::new()),
                 |_| req["params"].clone(),
             );
-            return Ok(id_valid.then_some((rpc, params)));
+            return Ok(Some((rpc, params)));
         }
         let params = match raw_params {
             Some(raw) => parse_strict(raw).ok_or(McpInputError::InvalidJson)?,
@@ -142,6 +139,69 @@ pub async fn read_mcp_body(
     let charge = decoded_json_charge(&bytes, command_decode_budget(limit))
         .map_err(|_| McpInputError::TooLarge)?;
     Ok(McpInput { bytes, charge })
+}
+
+/// Why a charged request body could not be read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BodyError {
+    Interrupted,
+    TooLarge,
+    Busy,
+    Length,
+}
+
+/// Read a request body into a buffer that never outgrows `capacity`, the bytes
+/// the caller has already charged for it. A declared length is allocated once
+/// and exactly. A chunked body grows by doubling up to `capacity`.
+/// `charge_move` charges the old buffer while the allocator moves it.
+pub async fn read_charged_body<P>(
+    mut body: axum::body::Body,
+    capacity: usize,
+    declared: Option<u64>,
+    mut charge_move: impl FnMut(usize) -> Option<P>,
+) -> Result<Vec<u8>, BodyError> {
+    use axum::body::HttpBody;
+    use std::{future::poll_fn, pin::Pin};
+    let mut bytes = Vec::new();
+    if let Some(length) = declared {
+        bytes
+            .try_reserve_exact(length as usize)
+            .map_err(|_| BodyError::Busy)?;
+    }
+    while let Some(frame) = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await {
+        let data = frame
+            .map_err(|_| BodyError::Interrupted)?
+            .into_data()
+            .map_err(|_| BodyError::Interrupted)?;
+        if data.len() > capacity - bytes.len() {
+            return Err(BodyError::TooLarge);
+        }
+        grow_charged(&mut bytes, data.len(), capacity, &mut charge_move)?;
+        bytes.extend_from_slice(&data);
+    }
+    if declared.is_some_and(|length| length != bytes.len() as u64) {
+        return Err(BodyError::Length);
+    }
+    Ok(bytes)
+}
+
+/// Make room for `additional` more bytes of a chunked body. Capacity doubles
+/// but never passes `capacity`, so the caller's charge always covers it.
+fn grow_charged<P>(
+    bytes: &mut Vec<u8>,
+    additional: usize,
+    capacity: usize,
+    charge_move: impl FnOnce(usize) -> Option<P>,
+) -> Result<(), BodyError> {
+    let needed = bytes.len() + additional;
+    if needed <= bytes.capacity() {
+        return Ok(());
+    }
+    let target = needed.max(bytes.capacity().saturating_mul(2)).min(capacity);
+    let _moving = charge_move(bytes.capacity()).ok_or(BodyError::Busy)?;
+    bytes
+        .try_reserve_exact(target - bytes.len())
+        .map_err(|_| BodyError::Busy)
 }
 
 fn mcp_id_fast_strict(
@@ -215,13 +275,20 @@ pub fn encode_mcp_rpc(id: &serde_json::Value, result: &serde_json::Value, sse: b
         id,
         result,
     };
-    if !sse {
-        return serde_json::to_string(&envelope).expect("JSON-RPC serialization is infallible");
+    let mut out = if sse {
+        let mut out = Vec::from(&b"event: message\ndata: "[..]);
+        serde_json::to_writer(&mut out, &envelope).expect("JSON-RPC serialization is infallible");
+        out.extend_from_slice(b"\n\n");
+        String::from_utf8(out).expect("JSON-RPC serialization is UTF-8")
+    } else {
+        serde_json::to_string(&envelope).expect("JSON-RPC serialization is infallible")
+    };
+    // A reply above the ordinary output pool is charged by its capacity, so
+    // drop the serializer's doubling slack before it is reserved.
+    if out.len() > ORDINARY_OUTPUT_BYTES {
+        out.shrink_to_fit();
     }
-    let mut out = Vec::from(&b"event: message\ndata: "[..]);
-    serde_json::to_writer(&mut out, &envelope).expect("JSON-RPC serialization is infallible");
-    out.extend_from_slice(b"\n\n");
-    String::from_utf8(out).expect("JSON-RPC serialization is UTF-8")
+    out
 }
 
 /// Estimate the storage needed to decode a JSON frame before building a tree.
@@ -284,6 +351,9 @@ pub fn decoded_json_charge(frame: &[u8], max_charge: usize) -> Result<usize, Lim
     }
     Ok(charge)
 }
+
+#[cfg(test)]
+mod body_tests;
 
 #[cfg(test)]
 mod tests {
@@ -361,5 +431,17 @@ mod tests {
         let wrapped =
             r#"{"jsonrpc":"2.0","id":{"$serde_json::private::Number":"1"},"method":"ping"}"#;
         assert!(!mcp_id_fast_strict(wrapped, Some(&json!(1)), None));
+    }
+
+    #[test]
+    fn large_encoded_replies_hold_no_serializer_slack() {
+        use serde_json::json;
+
+        let result = json!({"text": "x".repeat(ORDINARY_OUTPUT_BYTES + KIB)});
+        for sse in [false, true] {
+            let encoded = encode_mcp_rpc(&json!(1), &result, sse);
+            assert!(encoded.len() > ORDINARY_OUTPUT_BYTES);
+            assert_eq!(encoded.capacity(), encoded.len());
+        }
     }
 }

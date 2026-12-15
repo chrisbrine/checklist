@@ -1,7 +1,7 @@
 use super::*;
 use checklist_api::base::limits::{
-    McpInput, McpInputError, ORDINARY_FRAME_BYTES, mcp_inbox_budget, mcp_tool_body_limit,
-    read_mcp_body,
+    McpEnvelopeFields, McpInput, McpInputError, ORDINARY_FRAME_BYTES, mcp_inbox_budget,
+    mcp_tool_body_limit, read_mcp_body,
 };
 
 struct Exchange<'a> {
@@ -24,15 +24,6 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         Ok(version) => version,
         Err(response) => return response,
     };
-    let limit = single(headers, "mcp-name")
-        .ok()
-        .flatten()
-        .map_or(ORDINARY_FRAME_BYTES, mcp_tool_body_limit);
-    let input = match read_mcp_body(body, limit).await {
-        Ok(input) => input,
-        Err(error) => return input_error(&registry, ext, error),
-    };
-    let authority = entry_authority(&registry, access, &verified);
     let scope = Exchange {
         registry: &registry,
         ext,
@@ -40,30 +31,25 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         access,
         subject: &verified.subject,
     };
-    let id = &registry.0.config.identity;
-    let mut response = id
+    let limit = single(headers, "mcp-name")
+        .ok()
+        .flatten()
+        .map_or(ORDINARY_FRAME_BYTES, mcp_tool_body_limit);
+    let input = match read_mcp_body(body, limit).await {
+        Ok(input) => input,
+        Err(error) => return scope.input_error(error),
+    };
+    let authority = entry_authority(&registry, access, &verified);
+    let identity = &registry.0.config.identity;
+    let mut response = identity
         .scope_mcp_handle(access, &verified.handle, scope.handle(version, &input))
         .await;
     protect_response(&mut response, authority);
     response
 }
 
-fn input_error(r: &Registry, ext: &Extensions, error: McpInputError) -> Response {
-    use McpInputError::{InvalidJson, TooLarge};
-    let (big, bad) = (StatusCode::PAYLOAD_TOO_LARGE, StatusCode::BAD_REQUEST);
-    match error {
-        TooLarge => r.fail(ext, big, "PAYLOAD_TOO_LARGE", json!({})),
-        InvalidJson => rpc_error(r, ext, None, -32700, "Invalid JSON", bad),
-    }
-}
-
-fn inspect_rpc<'a, 'r>(r: &'r Rpc<'a>) -> (&'a str, Option<&'r Value>, Option<&'a str>, bool) {
-    (
-        r.method,
-        r.id.as_ref(),
-        r.params.map(RawValue::get),
-        valid_rpc_id(r.id.as_ref()),
-    )
+fn inspect_rpc<'a, 'r>(rpc: &'r Rpc<'a>) -> McpEnvelopeFields<'a, 'r> {
+    (rpc.method, rpc.id.as_ref(), rpc.params.map(RawValue::get))
 }
 
 fn parse_mcp_rpc(input: &McpInput) -> Result<Option<(Rpc<'_>, Value)>, McpInputError> {
@@ -71,14 +57,41 @@ fn parse_mcp_rpc(input: &McpInput) -> Result<Option<(Rpc<'_>, Value)>, McpInputE
     input.parse_mcp(
         |text| serde_json::from_str::<Rpc<'_>>(text).ok(),
         inspect_rpc,
-        |text| serde_json::from_str::<StrictJson>(text).ok().map(|j| j.0),
+        |text| {
+            serde_json::from_str::<StrictJson>(text)
+                .ok()
+                .map(|json| json.0)
+        },
     )
 }
 
 impl Exchange<'_> {
-    fn bad_params(&self, id: Option<Value>, msg: &'static str) -> Response {
-        let bad = StatusCode::BAD_REQUEST;
-        rpc_error(self.registry, self.ext, id, -32602, msg, bad)
+    fn rpc_error(
+        &self,
+        id: Option<Value>,
+        code: i32,
+        message: &'static str,
+        status: StatusCode,
+    ) -> Response {
+        rpc_error(self.registry, self.ext, id, code, message, status)
+    }
+
+    fn bad_params(&self, id: Option<Value>, message: &'static str) -> Response {
+        self.rpc_error(id, -32602, message, StatusCode::BAD_REQUEST)
+    }
+
+    fn input_error(&self, error: McpInputError) -> Response {
+        match error {
+            McpInputError::TooLarge => self.registry.fail(
+                self.ext,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                json!({}),
+            ),
+            McpInputError::InvalidJson => {
+                self.rpc_error(None, -32700, "Invalid JSON", StatusCode::BAD_REQUEST)
+            }
+        }
     }
 
     async fn handle(&self, version: Option<&str>, input: &McpInput) -> Response {
@@ -86,7 +99,7 @@ impl Exchange<'_> {
         let (rpc, params) = match parse_mcp_rpc(input) {
             Ok(Some(parsed)) => parsed,
             Ok(None) => return invalid(),
-            Err(error) => return input_error(self.registry, self.ext, error),
+            Err(error) => return self.input_error(error),
         };
         if rpc.jsonrpc != "2.0" || !valid_rpc_id(rpc.id.as_ref()) {
             return invalid();
@@ -126,40 +139,37 @@ impl Exchange<'_> {
     }
 
     async fn dispatch(&self, id: Value, method: &str, params: &Value, raw: &str) -> Response {
-        let (r, sse, mut output) = (
-            self.registry,
-            accepts_only_sse(self.headers),
-            ToolOutput::default(),
-        );
+        let sse = accepts_only_sse(self.headers);
+        let mut output = ToolOutput::default();
         let result = match method {
             "ping" => Ok(json!({})),
-            "tools/list" => self.list_tools(&id, params).await,
+            "tools/list" => self.list_tools(&id, params, &mut output).await,
             "tools/call" => self.invoke_tool(&id, params, raw, sse, &mut output).await,
             "resources/list" => self.list_resources().await,
             "resources/read" => self.read_resource(&id, params).await,
-            _ => Err(rpc_error(
-                r,
-                self.ext,
-                Some(id.clone()),
-                -32601,
-                "Method not found",
-                StatusCode::OK,
-            )),
+            _ => Err(self.rpc_error(Some(id.clone()), -32601, "Method not found", StatusCode::OK)),
         };
         match result {
-            Ok(result) => r.render_result(self.ext, &id, sse, result, output),
+            Ok(result) => self
+                .registry
+                .render_result(self.ext, &id, sse, result, output),
             Err(response) => response,
         }
     }
 
-    async fn list_tools(&self, id: &Value, params: &Value) -> Result<Value, Response> {
+    /// List the tools as the cached serialized catalog in `output.raw`.
+    async fn list_tools(
+        &self,
+        id: &Value,
+        params: &Value,
+        output: &mut ToolOutput,
+    ) -> Result<Value, Response> {
         if params.get("cursor").is_some() {
             return Err(self.bad_params(Some(id.clone()), "Invalid cursor"));
         }
-        self.registry
-            .catalog(self.access)
-            .await
-            .map_err(|e| self.registry.reject(self.ext, e))
+        let catalog = self.registry.catalog(self.access).await;
+        output.raw = Some(catalog.map_err(|error| self.registry.reject(self.ext, error))?);
+        Ok(Value::Null)
     }
 
     async fn invoke_tool(
@@ -173,6 +183,8 @@ impl Exchange<'_> {
         let Some(name) = params["name"].as_str() else {
             return Err(self.bad_params(Some(id.clone()), "Invalid tool name"));
         };
+        // Empty data accounts for both nested MCP envelopes and the
+        // quoted text copy. The store charges the data as it reads rows.
         let inbox_budget = if name == "session_inbox" {
             let bytes = mcp_inbox_budget(super::super::BOUNDED_RAW_BYTES, id, only_sse);
             InboxBudget {
@@ -199,8 +211,8 @@ impl Exchange<'_> {
     }
 
     async fn list_resources(&self) -> Result<Value, Response> {
-        let id = &self.registry.0.config.identity;
-        let tools = id
+        let identity = &self.registry.0.config.identity;
+        let tools = identity
             .agent_has_action(self.access, worker_read("project_list"))
             .await;
         let mut resources = vec![resource(STATUS_URI, "Checklist connection status")];

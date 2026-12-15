@@ -24,20 +24,20 @@ impl Registry {
     ) -> Value {
         let args = call.params.get("arguments").cloned().unwrap_or(json!({}));
         let read_only = is_read_only_call(call.name, &args);
-        output.call = Some((call.name.to_owned(), args.clone()));
         let name = call.name;
-        let reply = self.dispatch_tool(access, call, output).await;
-        decorate_reply(name, read_only, &args, reply, output.applied_receipt)
+        let reply = self.dispatch_tool(access, call, args.clone(), output).await;
+        let reply = decorate_reply(name, read_only, &args, reply, output.applied_receipt);
+        output.call = Some((name.to_owned(), args));
+        reply
     }
     async fn dispatch_tool(
         &self,
         access: &str,
         call: ToolCall<'_>,
+        mut args: Value,
         output: &mut ToolOutput,
     ) -> Value {
-        let ToolCall {
-            name, params, raw, ..
-        } = call;
+        let name = call.name;
         let Some(tool) = find_tool(name) else {
             return tool_result(
                 true,
@@ -51,15 +51,6 @@ impl Registry {
             }
             Err(error) => return tool_failure(error.into()),
         }
-        let fields: BTreeMap<String, &RawValue> = match serde_json::from_str(raw) {
-            Ok(fields) => fields,
-            Err(_) => return tool_failure(Error::InvalidInput.into()),
-        };
-        let raw = fields.get("arguments").map_or("{}", |value| value.get());
-        let mut args = params
-            .get("arguments")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
         if name != "review_context"
             && let Err(details) = check_tool_arguments(tool, &args)
         {
@@ -70,21 +61,21 @@ impl Registry {
         }
         if tool.read_only {
             normalize_read(name, &mut args);
-            return self.read_tool(access, tool, &args, call, output).await;
+            return self.read_tool(access, tool, args, call, output).await;
         }
-        self.mutate_tool(access, tool, params, raw, output).await
+        self.mutate_tool(access, tool, args, call, output).await
     }
     async fn read_tool(
         &self,
         access: &str,
         tool: &Tool,
-        args: &Value,
+        args: Value,
         call: ToolCall<'_>,
         output: &mut ToolOutput,
     ) -> Value {
         if matches!(tool.name, "history_list" | "session_inbox") {
             return match self
-                .raw_read(access, tool.name, args, call.inbox_budget)
+                .raw_read(access, tool.name, &args, call.inbox_budget)
                 .await
             {
                 Ok(data) => {
@@ -101,15 +92,13 @@ impl Registry {
             }
             "command_status" | "operation_get" | "operation_wait" => {
                 return self
-                    .receipt_tool(access, tool.name, args, call.transport, output)
+                    .receipt_tool(access, tool.name, &args, call.transport, output)
                     .await;
             }
             "attachment_missing_list" | "storage_missing_list" => {
-                return self
-                    .read_attachment_uncached(access, tool.name, args.clone())
-                    .await;
+                return self.read_attachment_uncached(access, tool.name, args).await;
             }
-            _ => self.read_named(access, tool.name, args).await,
+            _ => self.read_named(access, tool.name, &args).await,
         };
         match result {
             Ok(data) => tool_result(false, data),
@@ -174,15 +163,15 @@ impl Registry {
         &self,
         access: &str,
         tool: &Tool,
-        params: &Value,
-        raw: &str,
+        args: Value,
+        call: ToolCall<'_>,
         output: &mut ToolOutput,
     ) -> Value {
-        let input = match command_input(tool, params, raw) {
+        let input = match command_input(tool, args, &call) {
             Ok(input) => input,
             Err(error) => return tool_failure(error.into()),
         };
-        let admission = params["_meta"]["checklist/command-admission"].as_str();
+        let admission = call.params["_meta"]["checklist/command-admission"].as_str();
         let mutation = Mutation {
             command_id: &input.id,
             admission,
@@ -190,8 +179,8 @@ impl Registry {
         };
         if object_mutation(tool.name) {
             let modes = (
-                params["_meta"]["checklist/bounded-attachment-read"] == true,
-                params["_meta"]["checklist/stream-attachment-read"] == true,
+                call.params["_meta"]["checklist/bounded-attachment-read"] == true,
+                call.params["_meta"]["checklist/stream-attachment-read"] == true,
             );
             let run = self.attachment_tool(
                 access,

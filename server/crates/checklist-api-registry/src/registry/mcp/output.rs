@@ -31,8 +31,8 @@ impl Registry {
             // output pool is exhausted. Only the caller's RPC ID is echoed.
             res = Response::new(Body::from(encode_mcp_rpc(id, &r, sse)));
             res.extensions_mut().insert(super::super::BoundedRawOutput);
-            let ct = HeaderValue::from_static("application/json");
-            res.headers_mut().insert(header::CONTENT_TYPE, ct);
+            let content_type = HeaderValue::from_static("application/json");
+            res.headers_mut().insert(header::CONTENT_TYPE, content_type);
             no_store(&mut res);
         }
         if sse && res.status().is_success() {
@@ -54,10 +54,13 @@ pub(super) fn protect_response(response: &mut Response, authority: StreamAuthori
     extensions.insert(authority);
 }
 
-pub(super) fn combined_authority(a: StreamAuthority, b: StreamAuthority) -> StreamAuthority {
+pub(super) fn combined_authority(
+    first: StreamAuthority,
+    second: StreamAuthority,
+) -> StreamAuthority {
     StreamAuthority::new(move || {
-        let (a, b) = (a.clone(), b.clone());
-        async move { a.check().await && b.check().await }
+        let (first, second) = (first.clone(), second.clone());
+        async move { first.check().await && second.check().await }
     })
 }
 
@@ -66,23 +69,21 @@ pub(super) fn projection_refusal(
     receipt_id: Option<&str>,
     status: StatusCode,
 ) -> Option<Value> {
-    let sc = &result["structuredContent"];
+    let structured = &result["structuredContent"];
     let code = (result["isError"] == true)
-        .then(|| sc["error"]["code"].as_str())
+        .then(|| structured["error"]["code"].as_str())
         .flatten();
     if code == Some("COMMAND_RESULT_EXPIRED") {
         return Some(tool_failure(Error::ResultExpired.into()));
     }
-    let id = receipt_id.or_else(|| {
+    let receipt_id = receipt_id.or_else(|| {
         (code == Some("RECEIPT_UNAVAILABLE"))
-            .then(|| sc["command_id"].as_str())
+            .then(|| structured["command_id"].as_str())
             .flatten()
     });
-    if let Some(id) = id {
-        let (fault, kind) = (
-            ReceiptFault::from_status(status),
-            ReceiptKind::of_receipt(sc),
-        );
+    if let Some(id) = receipt_id {
+        let fault = ReceiptFault::from_status(status);
+        let kind = ReceiptKind::of_receipt(structured);
         return Some(tool_result(true, explained_receipt(id, fault, kind)));
     }
     (code == Some("RESULT_TOO_LARGE"))
@@ -172,15 +173,20 @@ pub(super) fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator
         .ok_or(Error::InvalidInput)
 }
 
-pub(super) fn command_input(t: &Tool, params: &Value, raw: &str) -> Result<commands::Input, Error> {
-    let tid = params["_meta"]
-        .get("checklist/command-id")
-        .map(|v| v.as_str().ok_or(Error::InvalidInput)?.parse::<CommandId>())
-        .transpose()?;
-    let ign = ignored_revision(t.name, t.read_only);
+pub(super) fn command_input(
+    tool: &Tool,
+    args: Value,
+    call: &ToolCall<'_>,
+) -> Result<commands::Input, Error> {
+    let meta = &call.params["_meta"];
+    let transport_id: Option<CommandId> = match meta.get("checklist/command-id") {
+        Some(id) => Some(id.as_str().ok_or(Error::InvalidInput)?.parse()?),
+        None => None,
+    };
+    let ignore_revision = ignored_revision(tool.name, tool.read_only);
     let mut input =
-        commands::Input::from_mcp_value(t.name, params.get("arguments"), raw.as_bytes(), tid, ign)?;
-    input.file_scope_proof = params["_meta"].get(FILE_SCOPE_PROOF_META).cloned();
+        commands::Input::from_mcp_value(tool.name, args, call.raw, transport_id, ignore_revision)?;
+    input.file_scope_proof = meta.get(FILE_SCOPE_PROOF_META).cloned();
     Ok(input)
 }
 

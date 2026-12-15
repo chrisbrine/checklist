@@ -8,11 +8,9 @@ use self::rules::{
     ReviewRequestFacts, TicketEligibilityInput, evaluate, manifest_valid,
     provider_allowed_for_role,
 };
-use super::{Error, PgConnection, ReadError, Value, json};
+use super::{Error, PgConnection, ReadError, Value, eligibility_sql, json, release_set_sql};
 use checklist_store_projects::effective_policy;
 use serde_json::Map;
-
-const MANIFEST_REFS: &str = include_str!("manifest_refs.sql");
 
 pub(super) struct ContextSnapshot<'a> {
     pub project: &'a str,
@@ -30,8 +28,7 @@ pub(super) async fn evaluate_worker(
     snapshot: &ContextSnapshot<'_>,
 ) -> Result<ContextEligibility, ReadError> {
     let acceptance_rev = snapshot.ticket["acceptance_revision"].as_i64().unwrap_or(1);
-    let sql = include_str!("eligibility.sql").replace("{manifest_refs_valid}", MANIFEST_REFS);
-    let raw: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    let raw: Value = sqlx::query_scalar(eligibility_sql())
         .bind(snapshot.project)
         .bind(snapshot.task)
         .bind(snapshot.session)
@@ -52,13 +49,11 @@ async fn load_release_set(
     let Some(name) = snapshot.ticket["release_hold"]["release_set"].as_str() else {
         return Ok(None);
     };
-    let sql = include_str!("release_set.sql").replace("{manifest_refs_valid}", MANIFEST_REFS);
-    let rows: Vec<(String, i64, bool, Option<String>, Value)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(snapshot.project)
-            .bind(name)
-            .fetch_all(db)
-            .await?;
+    let rows: Vec<(String, i64, bool, Option<String>, Value)> = sqlx::query_as(release_set_sql())
+        .bind(snapshot.project)
+        .bind(name)
+        .fetch_all(db)
+        .await?;
     let mut expected_task_revisions = Map::new();
     let mut all_members_ready = !rows.is_empty();
     for (id, revision, ready, digest_hex, evidence) in &rows {

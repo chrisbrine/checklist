@@ -2,6 +2,7 @@
 //! reviewer, orchestrator; Claude and Codex). No note body or acknowledgment.
 use super::*;
 use checklist_store_core::AuthError;
+use std::sync::OnceLock;
 use time::OffsetDateTime;
 
 /// The rows that one project's read inspects, newest first. Past it,
@@ -36,6 +37,17 @@ const ROWS: &str = "SELECT d.created_at,
   {SUBJECT_JOINS}
   LEFT JOIN checklist.sessions s ON s.id=m.author_session_id
   ORDER BY d.created_at DESC,d.id DESC";
+static ROWS_SQL: OnceLock<String> = OnceLock::new();
+
+/// `ROWS` with its fragments expanded once, not on every tool call.
+fn rows_sql() -> &'static str {
+    ROWS_SQL.get_or_init(|| {
+        ROWS.replace("{INBOX_RECIPIENT}", INBOX_RECIPIENT)
+            .replace("{DIRECT}", "$4")
+            .replace("{MESSAGE_SUBJECT}", MESSAGE_SUBJECT)
+            .replace("{SUBJECT_JOINS}", SUBJECT_JOINS)
+    })
+}
 
 #[derive(Default)]
 struct Observation {
@@ -97,12 +109,7 @@ async fn scan(
     (direct, designation): (bool, Option<(Uuid, i64)>),
 ) -> Result<Vec<(OffsetDateTime, String, Value)>, ReadError> {
     let limit = i64::try_from(SCAN_ROWS + 1).unwrap_or(i64::MAX);
-    let query = ROWS
-        .replace("{INBOX_RECIPIENT}", INBOX_RECIPIENT)
-        .replace("{DIRECT}", "$4")
-        .replace("{MESSAGE_SUBJECT}", MESSAGE_SUBJECT)
-        .replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
+    Ok(sqlx::query_as(rows_sql())
         .bind(project)
         .bind(caller.id.as_str())
         .bind(caller.generation)

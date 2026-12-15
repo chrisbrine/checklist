@@ -1,12 +1,12 @@
 use super::*;
-pub(super) async fn load(
-    db: &mut PgConnection,
-    query: &ReceivedQuery<'_>,
-    projects: &[&str],
-    limit: i64,
-    after: i64,
-) -> Result<Vec<(i64, Value, String, i32)>, ReadError> {
-    let statement = format!("WITH boundary AS (
+use std::sync::OnceLock;
+
+static LOAD_SQL: OnceLock<String> = OnceLock::new();
+
+/// The received page query with `RECEIVED_JOIN` expanded once.
+fn load_sql() -> &'static str {
+    LOAD_SQL.get_or_init(|| {
+        format!("WITH boundary AS (
             SELECT d.project_id,m.task_id,m.created_at,d.id
             FROM checklist.deliveries d JOIN checklist.messages m
               ON m.project_id=d.project_id AND m.id=d.message_id
@@ -26,8 +26,18 @@ pub(super) async fn load(
                  OR m.task_id IS NOT DISTINCT FROM b.task_id
                     AND (m.created_at<b.created_at OR (m.created_at=b.created_at AND d.id COLLATE \"C\">b.id COLLATE \"C\")))))
          ORDER BY d.project_id COLLATE \"C\",m.task_id COLLATE \"C\" NULLS FIRST,
-             m.created_at DESC,d.id COLLATE \"C\" LIMIT $3");
-    let rows = sqlx::query_as::<_, (i64, Value, String, i32)>(sqlx::AssertSqlSafe(statement))
+             m.created_at DESC,d.id COLLATE \"C\" LIMIT $3")
+    })
+}
+
+pub(super) async fn load(
+    db: &mut PgConnection,
+    query: &ReceivedQuery<'_>,
+    projects: &[&str],
+    limit: i64,
+    after: i64,
+) -> Result<Vec<(i64, Value, String, i32)>, ReadError> {
+    let rows = sqlx::query_as::<_, (i64, Value, String, i32)>(load_sql())
         .bind(query.session)
         .bind(projects)
         .bind(limit + 1)
@@ -46,4 +56,16 @@ pub(super) fn record((_, mut row, body, len): (i64, Value, String, i32)) -> Valu
         row["acknowledged_at"].is_string()
     ));
     row
+}
+
+#[cfg(test)]
+#[test]
+fn load_sql_is_built_once_with_the_join_expanded() {
+    let sql = load_sql();
+    assert!(std::ptr::eq(sql, load_sql()));
+    // The expanded join selects the sender and keeps the recipient filter.
+    assert!(
+        sql.contains("JOIN checklist.sessions sender") && sql.contains("d.recipient_session_id=$1")
+    );
+    assert!(!sql.contains("{RECEIVED_JOIN}"));
 }

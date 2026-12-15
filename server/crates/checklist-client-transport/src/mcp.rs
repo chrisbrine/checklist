@@ -131,7 +131,11 @@ pub fn request_body<'a>(
     method: &'a str,
     params: &'a Value,
 ) -> Result<RequestBody<'a>, Error> {
-    let fields = params.as_object();
+    let fields = match params {
+        Value::Null => None,
+        Value::Object(fields) => Some(fields),
+        _ => return Err(Error::Invalid("invalid request params")),
+    };
     // Provider thread IDs are corroboration for the local supervisor only.
     // They do not select an issuer on the server.
     let meta = match fields.and_then(|map| map.get("_meta")) {
@@ -301,5 +305,17 @@ mod tests {
         let null_params =
             serde_json::to_value(request_body(&id, "ping", &Value::Null).unwrap()).unwrap();
         assert_eq!(null_params["params"]["_meta"][META_PROTOCOL], PROTOCOL);
+    }
+
+    #[test]
+    fn request_body_refuses_params_that_are_not_an_object() {
+        let id = json!(7);
+        for params in [json!([1, 2]), json!("task_get"), json!(3), json!(true)] {
+            assert_eq!(
+                request_body(&id, "tools/call", &params).err(),
+                Some(Error::Invalid("invalid request params")),
+                "{params}"
+            );
+        }
     }
 }

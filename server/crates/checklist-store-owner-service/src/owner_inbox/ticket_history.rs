@@ -8,8 +8,10 @@ use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::Identity;
 use context::VISIBLE_MESSAGES;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 const PAGE_ROWS: usize = 50;
+static HISTORY_SQL: OnceLock<String> = OnceLock::new();
 // Leave room in the ordinary HTTP response for the cursor, collection names
 // and the response envelope. A record is never split between pages.
 const PAGE_BYTES: usize = 240 * 1024;
@@ -135,18 +137,24 @@ async fn window(
     Ok((scope, basis, rows))
 }
 
+/// `ticket_history.sql` with its fragments expanded once.
+fn history_sql() -> &'static str {
+    HISTORY_SQL.get_or_init(|| {
+        include_str!("ticket_history.sql")
+            .replace("{visible_messages}", VISIBLE_MESSAGES)
+            .replace(
+                "{worker_records}",
+                include_str!("ticket_history/worker_records.sql"),
+            )
+    })
+}
+
 async fn load(
     db: &mut PgConnection,
     input: &TicketHistory<'_>,
     after: Option<(&str, &str, &str)>,
 ) -> Result<Vec<Row>, ReadError> {
-    let query = include_str!("ticket_history.sql")
-        .replace("{visible_messages}", VISIBLE_MESSAGES)
-        .replace(
-            "{worker_records}",
-            include_str!("ticket_history/worker_records.sql"),
-        );
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
+    Ok(sqlx::query_as(history_sql())
         .bind(input.project)
         .bind(input.task)
         .bind(input.worker)
@@ -252,6 +260,15 @@ fn serialized_size(data: &Value) -> Result<usize, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_sql_is_built_once_with_every_fragment_expanded() {
+        let sql = history_sql();
+        assert!(std::ptr::eq(sql, history_sql()));
+        assert!(!sql.contains("{visible_messages}") && !sql.contains("{worker_records}"));
+        assert!(sql.contains(VISIBLE_MESSAGES));
+        assert!(sql.contains(include_str!("ticket_history/worker_records.sql")));
+    }
 
     fn rows(count: usize) -> Vec<Row> {
         (0..count)

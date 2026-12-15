@@ -59,3 +59,19 @@ fn no_items_say_only_that_notes_may_wait_and_odd_shapes_stay_unchanged() {
         assert_eq!(result, before);
     }
 }
+
+#[test]
+fn rows_sql_is_built_once_with_every_fragment_expanded() {
+    let sql = rows_sql();
+    assert!(std::ptr::eq(sql, rows_sql()));
+    for placeholder in [
+        "{INBOX_RECIPIENT}",
+        "{DIRECT}",
+        "{MESSAGE_SUBJECT}",
+        "{SUBJECT_JOINS}",
+    ] {
+        assert!(!sql.contains(placeholder), "{placeholder}");
+    }
+    assert!(sql.contains(MESSAGE_SUBJECT) && sql.contains(SUBJECT_JOINS));
+    assert!(sql.contains("(($4 AND NOT"));
+}

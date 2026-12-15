@@ -16,6 +16,26 @@ fn summary_sql() -> &'static str {
     })
 }
 
+const MANIFEST_REFS: &str = include_str!("ticket_context/manifest_refs.sql");
+static ELIGIBILITY_SQL: OnceLock<String> = OnceLock::new();
+static RELEASE_SET_SQL: OnceLock<String> = OnceLock::new();
+
+/// The worker eligibility query with the manifest reference check expanded once.
+fn eligibility_sql() -> &'static str {
+    ELIGIBILITY_SQL.get_or_init(|| {
+        include_str!("ticket_context/eligibility.sql")
+            .replace("{manifest_refs_valid}", MANIFEST_REFS)
+    })
+}
+
+/// The release set query with the manifest reference check expanded once.
+fn release_set_sql() -> &'static str {
+    RELEASE_SET_SQL.get_or_init(|| {
+        include_str!("ticket_context/release_set.sql")
+            .replace("{manifest_refs_valid}", MANIFEST_REFS)
+    })
+}
+
 impl TicketHistory<'_> {
     pub async fn extend_context(
         db: &mut PgConnection,
@@ -196,5 +216,14 @@ mod tests {
         assert!(std::ptr::eq(first, second));
         assert!(!first.contains("{visible_messages}"));
         assert!(first.contains(VISIBLE_MESSAGES));
+    }
+
+    #[test]
+    fn manifest_reference_queries_are_built_once_and_fully_expanded() {
+        for build in [eligibility_sql, release_set_sql] {
+            let sql = build();
+            assert!(std::ptr::eq(sql, build()));
+            assert!(sql.contains(MANIFEST_REFS) && !sql.contains("{manifest_refs_valid}"));
+        }
     }
 }
