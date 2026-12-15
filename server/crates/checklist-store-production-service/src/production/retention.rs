@@ -4,7 +4,7 @@ use checklist_store_admission::{
 };
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_operations::maintenance::{
-    automatic_clear, load_sweep, newest_backup_proof, save_sweep,
+    Sweep, automatic_clear, load_sweep, newest_backup_proof, save_sweep,
 };
 use checklist_store_records_service::retention_records::{
     closed_turn, closed_turn_bound, due_tickets, requeue_backup_waiters, retire_cleanup_previews,
@@ -115,27 +115,10 @@ pub async fn retention_scan_turn(primary: &Primary) -> Result<(), Error> {
         return Ok(());
     };
     read.commit().await?;
-    let mut failure = None;
-    let finished_project = if !next.tickets_complete {
-        let due = due_tickets(primary, &project, next.ticket.as_deref()).await?;
-        next.tickets_complete = due.len() <= 4;
-        for ticket in due.into_iter().take(4) {
-            if let Err(error) = closed_turn(primary, &project, &ticket.id).await {
-                failure = Some(error);
-            }
-            next.ticket = Some(ticket.id);
-        }
-        false
+    let (finished_project, failure) = if !next.tickets_complete {
+        (false, scan_due_tickets(primary, &project, &mut next).await?)
     } else {
-        next.preview =
-            match retire_cleanup_previews(primary, &project, next.preview.as_deref()).await {
-                Ok((_, cursor)) => cursor,
-                Err(error) => {
-                    failure = Some(error);
-                    None
-                }
-            };
-        next.preview.is_none()
+        scan_previews(primary, &project, &mut next).await
     };
     let (mut write, _) = primary.begin(Lane::Write).await?;
     save_sweep(
@@ -146,4 +129,47 @@ pub async fn retention_scan_turn(primary: &Primary) -> Result<(), Error> {
     .await?;
     write.commit().await?;
     failure.map_or(Ok(()), Err)
+}
+
+fn is_lock_contention(error: &Error) -> bool {
+    matches!(error.sqlstate(), Some("55P03" | "57014"))
+}
+
+async fn scan_due_tickets(
+    primary: &Primary,
+    project: &str,
+    next: &mut Sweep,
+) -> Result<Option<Error>, Error> {
+    let due = due_tickets(primary, project, next.ticket.as_deref()).await?;
+    next.tickets_complete = due.len() <= 4;
+    let mut failure = None;
+    for ticket in due.into_iter().take(4) {
+        if let Err(error) = closed_turn(primary, project, &ticket.id).await {
+            if is_lock_contention(&error) {
+                next.tickets_complete = false;
+                return Ok(Some(error));
+            }
+            failure = Some(error);
+        }
+        next.ticket = Some(ticket.id);
+    }
+    Ok(failure)
+}
+
+async fn scan_previews(
+    primary: &Primary,
+    project: &str,
+    next: &mut Sweep,
+) -> (bool, Option<Error>) {
+    match retire_cleanup_previews(primary, project, next.preview.as_deref()).await {
+        Ok((_, cursor)) => {
+            next.preview = cursor;
+            (next.preview.is_none(), None)
+        }
+        Err(error) if is_lock_contention(&error) => (false, Some(error)),
+        Err(error) => {
+            next.preview = None;
+            (true, Some(error))
+        }
+    }
 }

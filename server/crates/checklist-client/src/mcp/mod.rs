@@ -19,7 +19,7 @@ use checklist_client_transport::{
     command::COMMAND_ADMISSION,
     file_scopes,
     mcp::intent::{COMMAND_ID, ToolIntent, existing_id, intent_digest, place_id},
-    transfer_commit::{self, proven_reply, write_reply},
+    transfer_commit::{self, finalize_replay_reply, finalize_write_reply},
 };
 use checklist_domain::error_recovery::decorate_client_reply;
 use http::post;
@@ -159,17 +159,16 @@ impl Mcp {
         } else {
             reply
         };
-        let reply = write_reply(reply, command, lost || replay);
-        match &reply {
-            Err(Error::Unknown(_)) => {}
-            Ok(value)
-                if matches!(
-                    value["result"]["structuredContent"]["command_outcome"].as_str(),
+        let reply = finalize_write_reply(reply, command, lost || replay);
+        let keep = matches!(&reply, Err(Error::Unknown(_)))
+            || reply.as_ref().is_ok_and(|v| {
+                matches!(
+                    v["result"]["structuredContent"]["command_outcome"].as_str(),
                     Some("accepted" | "unknown")
-                ) => {}
-            _ => {
-                self.pending.remove(&command);
-            }
+                )
+            });
+        if !keep {
+            self.pending.remove(&command);
         }
         reply
     }

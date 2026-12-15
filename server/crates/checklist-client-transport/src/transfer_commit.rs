@@ -177,3 +177,59 @@ pub fn write_reply(
         reply => reply,
     }
 }
+
+pub fn finalize_write_reply(
+    reply: Result<Value, Error>,
+    command: Uuid,
+    recover: bool,
+) -> Result<Value, Error> {
+    match reply {
+        Ok(value) if is_ambiguous_write_reply(&value, command) => {
+            Ok(preserve_unknown_reply(value, command))
+        }
+        other => write_reply(other, command, recover),
+    }
+}
+
+pub fn finalize_replay_reply(reply: Result<Value, Error>, command: Uuid) -> Result<Value, Error> {
+    match reply {
+        Ok(value) if is_ambiguous_write_reply(&value, command) => {
+            Ok(preserve_unknown_reply(value, command))
+        }
+        other => proven_reply(other, command, true),
+    }
+}
+
+fn is_ambiguous_write_reply(value: &Value, command: Uuid) -> bool {
+    let result = &value["result"];
+    if result["isError"] != true {
+        return false;
+    }
+    let data = &result["structuredContent"];
+    if in_flight(data, command) || unavailable_projection(data, command) {
+        return false;
+    }
+    let code = data["error"]["code"].as_str();
+    let http_status = data["error"]["http_status"].as_u64();
+    let outcome = data["command_outcome"].as_str();
+    let recoverable = data["error"]["details"]["recoverable"] == true;
+    code == Some("STORE_UNAVAILABLE")
+        || http_status == Some(503)
+        || (code == Some("OPERATION_INTERRUPTED") && !(outcome == Some("rejected") && recoverable))
+}
+
+fn preserve_unknown_reply(mut value: Value, command: Uuid) -> Value {
+    let cmd = command.to_string();
+    if let Some(data) = value["result"]["structuredContent"].as_object_mut() {
+        data.insert("command_id".into(), json!(cmd));
+        data.insert("command_outcome".into(), json!("unknown"));
+        data.insert("write_outcome".into(), json!("unknown"));
+        data.remove("recovery");
+    }
+    let mut decorated = checklist_domain::error_recovery::decorate_client_reply(value, Some(&cmd));
+    if decorated["result"]["structuredContent"].is_object() {
+        let text = decorated["result"]["structuredContent"].to_string();
+        decorated["result"]["content"] = json!([{"type": "text", "text": text}]);
+    }
+    decorated
+}

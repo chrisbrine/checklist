@@ -1,17 +1,19 @@
 use super::{
     Broker, Download, OBJECT_LIMIT, Result, binding_error,
     bytes::Output,
-    refusal::{Refusal, first_difference},
+    refusal::{
+        Refusal, body_refusal, check_transfer_response, classify_client_error,
+        classify_reqwest_error, first_difference,
+    },
 };
 use crate::{command::canonical_id, http::send, object::signed_url};
 use checklist_domain::identity::Digest;
-use reqwest::{Response, StatusCode, header};
+use reqwest::{Response, header};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 pub(super) const RANGE_BYTES: u64 = 8 * 1024 * 1024;
-const TRANSFER_FAILED: &str = "ATTACHMENT_TRANSFER_FAILED";
 const LEASE_REFUSED: &str = "ATTACHMENT_LEASE_REFUSED";
 
 #[derive(Deserialize)]
@@ -147,6 +149,30 @@ impl Lease {
         )
     }
 
+    async fn next_chunk(
+        &self,
+        reply: &mut Response,
+        status: Option<u16>,
+        offset: u64,
+    ) -> Result<Option<impl AsRef<[u8]>>> {
+        reply.chunk().await.map_err(|error| {
+            let (kind, err_status) = classify_reqwest_error(&error);
+            body_refusal(
+                kind,
+                err_status.or(status),
+                offset - self.offset,
+                self.length,
+            )
+        })
+    }
+
+    fn checked_end(&self, offset: u64, len: usize, status: Option<u16>) -> Result<u64> {
+        offset
+            .checked_add(len as u64)
+            .filter(|end| *end <= self.end())
+            .ok_or_else(|| body_refusal("body_overflow", status, offset - self.offset, self.length))
+    }
+
     pub(super) async fn copy(
         &self,
         broker: &mut impl Broker,
@@ -159,17 +185,21 @@ impl Lease {
         unsigned_reason(data)?;
         broker.verify().await.map_err(binding_error)?;
         let mut reply = self.get(broker, &data["transfer"]).await?;
+        let status = Some(reply.status().as_u16());
         let mut offset = self.offset;
-        while let Some(chunk) = reply.chunk().await.map_err(|_| TRANSFER_FAILED)? {
-            let end = offset
-                .checked_add(chunk.len() as u64)
-                .filter(|end| *end <= self.end())
-                .ok_or(TRANSFER_FAILED)?;
-            output.append(offset, &chunk).await?;
+        while let Some(chunk) = self.next_chunk(&mut reply, status, offset).await? {
+            let chunk = chunk.as_ref();
+            let end = self.checked_end(offset, chunk.len(), status)?;
+            output.append(offset, chunk).await?;
             offset = end;
         }
         if offset != self.end() {
-            return Err(TRANSFER_FAILED.into());
+            return Err(body_refusal(
+                "body_truncated",
+                status,
+                offset - self.offset,
+                self.length,
+            ));
         }
         Ok(offset)
     }
@@ -201,8 +231,11 @@ impl Lease {
         if ranged {
             request = request.header(header::RANGE, range);
         }
-        let response = send(request).await.map_err(|_| TRANSFER_FAILED)?;
-        self.check_response(&response, ranged)?;
+        let response = send(request).await.map_err(|error| {
+            let (kind, status) = classify_client_error(&error);
+            Refusal::transfer("request", kind, status)
+        })?;
+        check_transfer_response(&response, ranged, self.offset, self.length, self.size)?;
         Ok(response)
     }
 
@@ -230,35 +263,6 @@ impl Lease {
             expected,
             got,
         ))
-    }
-
-    fn check_response(&self, response: &Response, ranged: bool) -> Result<()> {
-        let expected_status = if ranged {
-            StatusCode::PARTIAL_CONTENT
-        } else {
-            StatusCode::OK
-        };
-        let expected_range =
-            ranged.then(|| format!("bytes {}-{}/{}", self.offset, self.end() - 1, self.size));
-        let range_ok = match expected_range {
-            Some(expected) => response
-                .headers()
-                .get(header::CONTENT_RANGE)
-                .is_some_and(|v| v == expected.as_str()),
-            None => response.headers().get(header::CONTENT_RANGE).is_none(),
-        };
-        if response.status() != expected_status
-            || response.content_length() != Some(self.length)
-            || !range_ok
-            || response
-                .headers()
-                .get_all(header::CONTENT_ENCODING)
-                .iter()
-                .any(|value| value != "identity")
-        {
-            return Err(TRANSFER_FAILED.into());
-        }
-        Ok(())
     }
 }
 

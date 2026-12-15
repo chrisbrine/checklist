@@ -261,15 +261,7 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
     };
     let receipt = write_receipt(&input, issuer.owner, agent_action, work)
         .await
-        .map_err(|failure| {
-            if failure.code == "COMMAND_ADMISSION_REQUIRED"
-                || failure.code == "OBJECT_TRANSFER_IN_FLIGHT" && matches!(intent, Intent::Add(..))
-            {
-                failure.with_command(command_id.to_owned(), "unknown")
-            } else {
-                failure
-            }
-        })?;
+        .map_err(|failure| super::commit::preserve_ambiguous_write(failure, intent, command_id))?;
     Ok((receipt, agent_action))
 }
 

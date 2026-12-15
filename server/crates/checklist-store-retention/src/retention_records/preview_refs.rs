@@ -11,7 +11,7 @@ use std::io::{self, Cursor, Read};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-const PAGE: i64 = 16;
+const PAGE: i64 = 64;
 
 #[derive(sqlx::FromRow)]
 struct Preview {

@@ -160,7 +160,7 @@ impl Mcp {
             .map_err(|_| Error::Unknown(command))?;
         check.verify().await.map_err(|_| Error::Unknown(command))?;
         let reply = self.pending_reply(id, params, command, deadline, check);
-        proven_reply(reply.await, command, true)
+        finalize_replay_reply(reply.await, command)
     }
 
     async fn write_spec(

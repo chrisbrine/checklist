@@ -13,7 +13,8 @@ impl Registry {
             Ok(scoped) => scoped,
             Err(error) => return tool_failure(error),
         };
-        let Ok(id) = Uuid::parse_str(mutation.command_id) else {
+        let command_id = mutation.command_id;
+        let Ok(id) = Uuid::parse_str(command_id) else {
             return tool_failure(Error::InvalidInput.into());
         };
         let args = input.1;
@@ -37,7 +38,7 @@ impl Registry {
                 output.receipt_id = data["command_id"].as_str().map(str::to_owned);
                 tool_result(false, data)
             }
-            Err(error) => attachment_failure(error, output),
+            Err(error) => attachment_failure(error, Some(command_id), output),
         }
     }
 
@@ -84,7 +85,7 @@ impl Registry {
         };
         match result {
             Ok(data) => tool_result(false, data),
-            Err(error) => attachment_failure(error, &mut ToolOutput::default()),
+            Err(error) => attachment_failure(error, None, &mut ToolOutput::default()),
         }
     }
 }
@@ -108,12 +109,19 @@ pub(super) fn metadata_representation(args: &Value) -> bool {
 
 fn attachment_failure(
     error: checklist_api::object_routes::AttachmentCommandFailure,
+    command_id: Option<&str>,
     output: &mut ToolOutput,
 ) -> Value {
     let mut data = json!({"error":{
         "code":error.code,"details":error.details,"http_status":error.status.as_u16()
     }});
-    if let Some((id, outcome)) = error.command {
+    let command = error.command.or_else(|| {
+        (error.status == StatusCode::SERVICE_UNAVAILABLE || error.code == "STORE_UNAVAILABLE")
+            .then_some(command_id)
+            .flatten()
+            .map(|id| (id.to_owned(), "unknown"))
+    });
+    if let Some((id, outcome)) = command {
         if outcome != "unknown" {
             output.receipt_id = Some(id.clone());
         }
@@ -124,15 +132,57 @@ fn attachment_failure(
 }
 
 #[cfg(test)]
-#[test]
-fn attachment_metadata_uses_no_command_admission() {
-    for (args, metadata) in [
-        (json!({}), true),
-        (json!({"representation":"metadata"}), true),
-        (json!({"representation":"original"}), false),
-        (json!({"representation":"preview"}), false),
-        (json!({"representation":null}), false),
-    ] {
-        assert_eq!(metadata_representation(&args), metadata, "{args}");
+mod tests {
+    use super::*;
+    use checklist_api::object_routes::AttachmentCommandFailure;
+
+    #[test]
+    fn attachment_metadata_uses_no_command_admission() {
+        for (args, metadata) in [
+            (json!({}), true),
+            (json!({"representation":"metadata"}), true),
+            (json!({"representation":"original"}), false),
+            (json!({"representation":"preview"}), false),
+            (json!({"representation":null}), false),
+        ] {
+            assert_eq!(metadata_representation(&args), metadata, "{args}");
+        }
+    }
+
+    #[test]
+    fn attachment_failure_preserves_command_id_on_ambiguous_store_unavailable() {
+        let cmd = Uuid::new_v4().to_string();
+        let err = AttachmentCommandFailure {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "STORE_UNAVAILABLE".into(),
+            details: json!({}),
+            command: None,
+        };
+        let mut output = ToolOutput::default();
+        let reply = attachment_failure(err, Some(&cmd), &mut output);
+        let data = &reply["structuredContent"];
+        assert_eq!(data["error"]["code"], "STORE_UNAVAILABLE");
+        assert_eq!(data["error"]["http_status"], 503);
+        assert_eq!(data["command_id"], cmd);
+        assert_eq!(data["command_outcome"], "unknown");
+        assert!(output.receipt_id.is_none());
+
+        let read_err = AttachmentCommandFailure {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "STORE_UNAVAILABLE".into(),
+            details: json!({}),
+            command: None,
+        };
+        let read_reply = attachment_failure(read_err, None, &mut ToolOutput::default());
+        assert!(read_reply["structuredContent"].get("command_id").is_none());
+
+        let definite = AttachmentCommandFailure {
+            status: StatusCode::NOT_FOUND,
+            code: "NOT_FOUND".into(),
+            details: json!({}),
+            command: None,
+        };
+        let def_reply = attachment_failure(definite, Some(&cmd), &mut ToolOutput::default());
+        assert!(def_reply["structuredContent"].get("command_id").is_none());
     }
 }

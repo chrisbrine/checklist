@@ -115,18 +115,20 @@ fn retained(reason: &'static str) -> Value {
     json!({"state":"retained","reason":reason})
 }
 
-/// Retire a page of unapplied native previews whose ticket revision changed or
-/// whose one-day lifetime elapsed. A retained source can keep an expired row.
-/// The caller advances with the returned last inspected ID, including on a
-/// page where all candidates were shared.
-pub async fn retire_cleanup_previews(
+/// Snapshot pre-check for cleanup-preview retirement so no-op and all-shared
+/// pages avoid acquiring `epic_reference_fence FOR UPDATE`.
+pub enum PreviewCheck {
+    Done,
+    AllShared(String),
+    Retirable(Vec<String>),
+}
+
+async fn preview_candidates(
     db: &mut PgConnection,
     project: &str,
     after: Option<&str>,
-) -> Result<(usize, Option<String>), Error> {
-    // The corpus fence covers both preview writes and ticket revision changes.
-    let ready = lock_corpus(db).await?;
-    let candidates = sqlx::query_as::<_, purge::Owned>(
+) -> Result<Vec<purge::Owned>, Error> {
+    Ok(sqlx::query_as::<_, purge::Owned>(
         "SELECT 'cleanup_preview'::text AS family,p.id::text,p.preview_id::text AS alias,
                 checklist.epic_reference_source_id('cleanup_previews','record',jsonb_build_object('id',p.id))::text AS source_id,
                 ''::text AS hash
@@ -140,19 +142,75 @@ pub async fn retire_cleanup_previews(
     .bind(project)
     .bind(after.unwrap_or_default())
     .fetch_all(&mut *db)
-    .await?;
+    .await?)
+}
+
+/// Inspect a stale-preview page inside a read snapshot before taking the corpus
+/// lock. Any exclusive candidate must still be re-verified under `lock_corpus`.
+pub async fn preview_retire_candidates(
+    db: &mut PgConnection,
+    project: &str,
+    after: Option<&str>,
+) -> Result<PreviewCheck, Error> {
+    let candidates = preview_candidates(db, project, after).await?;
     let Some(last) = candidates.last() else {
+        return Ok(PreviewCheck::Done);
+    };
+    let graph = purge::references(db, project, &candidates, None, &HashSet::new())
+        .await
+        .map_err(store_error)?;
+    let exclusive: Vec<_> = candidates
+        .iter()
+        .filter(|row| row.is_exclusive(&graph.shared))
+        .map(|row| row.id.clone())
+        .collect();
+    if exclusive.is_empty() {
+        Ok(PreviewCheck::AllShared(last.id.clone()))
+    } else {
+        Ok(PreviewCheck::Retirable(exclusive))
+    }
+}
+
+/// Retire a page of unapplied native previews whose ticket revision changed or
+/// whose one-day lifetime elapsed. A retained source can keep an expired row.
+/// The caller advances with the returned last inspected ID, including on a
+/// page where all candidates were shared. Optional `narrowed` restricts the
+/// under-lock reference proof to candidate IDs found exclusive in the unlocked
+/// pre-check.
+pub async fn retire_cleanup_previews(
+    db: &mut PgConnection,
+    project: &str,
+    after: Option<&str>,
+    narrowed: Option<&[String]>,
+) -> Result<(usize, Option<String>), Error> {
+    // The corpus fence covers both preview writes and ticket revision changes.
+    let ready = lock_corpus(db).await?;
+    let candidates = preview_candidates(db, project, after).await?;
+    let Some(last_id) = candidates.last().map(|row| row.id.clone()) else {
         return Ok((0, None));
     };
     if !ready {
         return Err(Error::Conflict);
     }
+    let to_check: Vec<purge::Owned> = match narrowed {
+        Some(allowed) => {
+            let allowed: HashSet<&str> = allowed.iter().map(String::as_str).collect();
+            candidates
+                .into_iter()
+                .filter(|row| allowed.contains(row.id.as_str()))
+                .collect()
+        }
+        None => candidates,
+    };
+    if to_check.is_empty() {
+        return Ok((0, Some(last_id)));
+    }
     lock_work(db, project).await?;
-    let graph = purge::references(db, project, &candidates, None, &HashSet::new())
+    let graph = purge::references(db, project, &to_check, None, &HashSet::new())
         .await
         .map_err(store_error)?;
 
-    let ids: Vec<_> = candidates
+    let ids: Vec<_> = to_check
         .iter()
         .filter(|row| row.is_exclusive(&graph.shared))
         .map(|row| row.id.as_str())
@@ -160,7 +218,7 @@ pub async fn retire_cleanup_previews(
     if !ids.is_empty() {
         retire_exclusive_previews(db, project, &ids).await?;
     }
-    Ok((ids.len(), Some(last.id.clone())))
+    Ok((ids.len(), Some(last_id)))
 }
 
 struct DonePlan {
@@ -176,6 +234,21 @@ fn store_error(fault: Fault) -> Error {
     }
 }
 
+async fn has_managed_available_objects(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.objects
+          WHERE project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available')",
+    )
+    .bind(project)
+    .bind(task)
+    .fetch_one(&mut *db)
+    .await?)
+}
+
 async fn plan_done_evidence(
     db: &mut PgConnection,
     project: &str,
@@ -188,16 +261,20 @@ async fn plan_done_evidence(
             .bind(project)
             .fetch_one(&mut *db)
             .await?;
-    let own = purge::exclusive(db, project, &task.id).await?;
-    let objects = bytes::inventory(
-        db,
-        project,
-        &task.id,
-        bytes::ByteScope::Ticket(Some(&own)),
-        None,
-        None,
-    )
-    .await?;
+    let objects = if has_managed_available_objects(db, project, &task.id).await? {
+        let own = purge::exclusive(db, project, &task.id).await?;
+        bytes::inventory(
+            db,
+            project,
+            &task.id,
+            bytes::ByteScope::Ticket(Some(&own)),
+            None,
+            None,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
     Ok(DonePlan {
         task,
         settings_revision,

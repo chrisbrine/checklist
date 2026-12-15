@@ -2,10 +2,10 @@ use checklist_store_core::{Error, Lane, Primary, mark_semantic};
 use checklist_store_events::finish_transaction;
 use checklist_store_retention::retention_records::{
     bytes,
-    lifecycle::{self, ClosedTurn},
+    lifecycle::{self, ClosedTurn, PreviewCheck},
     lock_plan_inputs,
 };
-use checklist_store_retention_effects::{DueTicket, due_ticket_page, lock_removal};
+use checklist_store_retention_effects::{DueTicket, due_ticket, due_ticket_page, lock_removal};
 use serde_json::{Value, json};
 
 /// Cursor used by the existing project round. Failed or held tickets never
@@ -26,8 +26,17 @@ pub async fn retire_cleanup_previews(
     project: &str,
     after: Option<&str>,
 ) -> Result<(usize, Option<String>), Error> {
+    let (mut snap, _) = store.begin(Lane::Snapshot).await?;
+    let check = lifecycle::preview_retire_candidates(&mut snap, project, after).await?;
+    snap.commit().await?;
+    let narrowed = match check {
+        PreviewCheck::Done => return Ok((0, None)),
+        PreviewCheck::AllShared(last) => return Ok((0, Some(last))),
+        PreviewCheck::Retirable(ids) => ids,
+    };
     let (mut db, _) = store.begin(Lane::Write).await?;
-    let result = lifecycle::retire_cleanup_previews(&mut db, project, after).await?;
+    let result =
+        lifecycle::retire_cleanup_previews(&mut db, project, after, Some(&narrowed)).await?;
     if result.0 != 0 {
         mark_semantic(&mut db).await?;
     }
@@ -47,14 +56,43 @@ pub async fn closed_turn_bound(
     task: &str,
     lease: Option<&checklist_store_admission::queues::Lease>,
 ) -> Result<Value, Error> {
+    if !precheck_due(store, project, task, lease).await? {
+        return Ok(json!({"state":"skipped"}));
+    }
     let (mut db, _) = store.begin(Lane::Write).await?;
     // Upload publication holds the shared project removal fence.
     lock_removal(&mut db, project).await?;
     let ready = lock_plan_inputs(&mut db, project).await?;
     validate_closed_lease(&mut db, store.identity(), project, task, lease).await?;
-    match lifecycle::closed_turn(&mut db, project, task, store.identity().incarnation, ready)
-        .await?
-    {
+    let turn =
+        lifecycle::closed_turn(&mut db, project, task, store.identity().incarnation, ready).await?;
+    finish_closed_turn(db, turn, lease).await
+}
+
+async fn precheck_due(
+    store: &Primary,
+    project: &str,
+    task: &str,
+    lease: Option<&checklist_store_admission::queues::Lease>,
+) -> Result<bool, Error> {
+    // Avoid acquiring removal/corpus FOR UPDATE fences when the ticket is not due.
+    let (mut snap, _) = store.begin(Lane::Snapshot).await?;
+    let due = due_ticket(&mut snap, project, task).await?;
+    snap.commit().await?;
+    if due.is_none() && lease.is_some() {
+        let (mut db, _) = store.begin(Lane::Write).await?;
+        validate_closed_lease(&mut db, store.identity(), project, task, lease).await?;
+        db.commit().await?;
+    }
+    Ok(due.is_some())
+}
+
+async fn finish_closed_turn(
+    mut db: sqlx::Transaction<'static, sqlx::Postgres>,
+    turn: ClosedTurn,
+    lease: Option<&checklist_store_admission::queues::Lease>,
+) -> Result<Value, Error> {
+    match turn {
         ClosedTurn::Skip => {
             db.commit().await?;
             Ok(json!({"state":"skipped"}))

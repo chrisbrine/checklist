@@ -1,3 +1,4 @@
+mod commit;
 mod interrupted;
 mod projection;
 mod staged;
@@ -9,16 +10,21 @@ use super::{
     missing::Settlement, scalar_header,
 };
 use crate::identity::owner_headers;
-use axum::{body::Body, extract::Request, http::{Extensions, request::Parts}, response::Response};
+use axum::{
+    body::Body,
+    extract::Request,
+    http::{Extensions, request::Parts},
+    response::Response,
+};
 use checklist_object_operations::{
     backend::Maintenance,
     reads::Read,
-    uploads::{CommitOperation, Reserve, commit_proof_digest, lock_commit_scope},
+    uploads::{Reserve, commit_proof_digest},
     versions::{Issuer, Objects, attachment_changes::Update},
 };
-use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
-use checklist_store_core::Error;
+use checklist_store_admission::Receipt;
 use checklist_store_runtime::identity::{AgentAction, IdentityService, Mutation};
+use commit::settle_commit;
 use projection::project_explained;
 use serde::Deserialize;
 use serde_json::Value;
@@ -149,7 +155,8 @@ impl AttachmentCommand {
     /// Apply broker read mode (whole-object streaming or bounded initial range) without changing the arguments digest.
     pub fn apply_read_mode(mut self, bounded: bool, stream_whole: bool) -> Self {
         if let Intent::Lease(read) = &mut self.intent
-            && self.args.get("offset").is_none() && self.args.get("length").is_none()
+            && self.args.get("offset").is_none()
+            && self.args.get("length").is_none()
         {
             wire::set_broker_read_mode(read, bounded, stream_whole);
         }
@@ -270,56 +277,6 @@ async fn respond_to_admission(
     project_explained(commands, &caller, &issuer, project, &intent, receipt).await
 }
 
-async fn settle_commit(
-    commands: &ObjectCommands,
-    caller: &Caller<'_>,
-    issuer: &Issuer<'_>,
-    (intent, project): (&Intent, &str),
-    (proof_digest, agent_action, budget): (Option<String>, AgentAction, Option<DecodeBudget<'_>>),
-    receipt: Receipt,
-) -> Result<Receipt, Failure> {
-    let ReceiptOutcome::Operation(operation) = &receipt.outcome else {
-        return Ok(receipt);
-    };
-    let (upload, command) = match intent {
-        Intent::Commit(upload, command, _) => (*upload, *command),
-        Intent::Add(command, input) => (input.staged_upload, *command),
-        _ => return Ok(receipt),
-    };
-    if !matches!(
-        operation.state,
-        OperationState::Queued | OperationState::Running
-    ) {
-        return Ok(receipt);
-    }
-    drive_upload_commit(
-        commands,
-        caller,
-        issuer,
-        project,
-        CommitOperation {
-            id: operation.id,
-            command,
-            upload,
-        },
-        (proof_digest.as_deref().unwrap_or_default(), budget),
-    )
-    .await
-    .map_err(|failure| failure.with_command(receipt.command_id.clone(), "unknown"))?;
-    let updated = if issuer.owner {
-        commands
-            .identity
-            .owner_receipt(caller.access, Some(project), &receipt.command_id)
-            .await?
-    } else {
-        commands
-            .identity
-            .agent_receipt(caller.access, project, agent_action, &receipt.command_id)
-            .await?
-    };
-    Ok(updated)
-}
-
 pub struct Admitted<'a> {
     caller: Caller<'a>,
     project: String,
@@ -405,45 +362,6 @@ pub async fn admit_commit<'a>(
         None,
     )
     .await
-}
-
-type DecodeBudget<'a> = (checklist_api_base::ReserveOutput, &'a Extensions);
-
-async fn drive_upload_commit(
-    routes: &ObjectCommands,
-    caller: &Caller<'_>,
-    issuer: &Issuer<'_>,
-    project: &str,
-    operation: CommitOperation,
-    (proof_digest, budget): (&str, Option<DecodeBudget<'_>>),
-) -> Result<(), Failure> {
-    let begin = async || {
-        let mut db = routes.transaction().await?;
-        lock_commit_scope(&mut db, project).await?;
-        routes.authorize(&mut db, caller, issuer, project).await?;
-        Ok::<_, Failure>(db)
-    };
-    let mut db = begin().await?;
-    let plan = routes
-        .objects
-        .start_commit_operation(&mut db, project, issuer, operation, proof_digest)
-        .await?;
-    checklist_store_admission::commit_upload_drive(db, operation.id).await?;
-    if let Some(plan) = plan {
-        let result = routes
-            .objects
-            .copy_with_reservation(&plan, |bytes| {
-                budget.and_then(|(reserve, ext)| reserve(ext, bytes))
-            })
-            .await?;
-        let mut db = begin().await?;
-        routes
-            .objects
-            .finish_commit_operation(&mut db, project, issuer, operation, result)
-            .await?;
-        db.commit().await.map_err(Error::from)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

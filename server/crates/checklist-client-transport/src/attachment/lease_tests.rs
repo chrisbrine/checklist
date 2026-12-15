@@ -128,3 +128,177 @@ fn an_unsigned_lease_names_the_service_reason() {
         json!({"check":"transfer","field":"transfer","problem":"read_hold_closed"})
     );
 }
+
+struct MockBroker {
+    client: reqwest::Client,
+    release: std::result::Result<Value, crate::Error>,
+}
+
+struct MockCleanup;
+impl crate::attachment::HoldRelease for MockCleanup {
+    async fn release(&self, _: Value) -> std::result::Result<Value, crate::Error> {
+        Ok(json!({}))
+    }
+}
+
+impl crate::attachment::Broker for MockBroker {
+    type Cleanup = MockCleanup;
+    fn cleanup(&self) -> Self::Cleanup {
+        MockCleanup
+    }
+    fn object_client(&self) -> &reqwest::Client {
+        &self.client
+    }
+    fn permits_fixture_url(&self, _: &reqwest::Url) -> bool {
+        true
+    }
+    async fn verify(&mut self) -> std::result::Result<(), crate::Error> {
+        Ok(())
+    }
+    async fn command(
+        &mut self,
+        _: &'static str,
+        _: Value,
+    ) -> std::result::Result<Value, crate::Error> {
+        self.release.clone()
+    }
+    async fn admit(&mut self) -> std::result::Result<crate::command::Admission, crate::Error> {
+        Err(crate::Error::Network)
+    }
+    async fn admitted_command(
+        &mut self,
+        _: &'static str,
+        _: &Value,
+        _: &crate::command::Admission,
+    ) -> std::result::Result<Value, crate::Error> {
+        Err(crate::Error::Network)
+    }
+    fn file(
+        &self,
+        _: u64,
+        _: tokio::time::Instant,
+    ) -> std::io::Result<(tokio::net::UnixStream, String)> {
+        Err(std::io::Error::other("unused"))
+    }
+    fn verify_workspace(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn run_delivery(
+    raw: Option<&'static [u8]>,
+    release: impl FnOnce(Uuid) -> std::result::Result<Value, crate::Error>,
+) -> (Uuid, String, Value) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = match raw {
+        Some(bytes) => Some(tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket.write_all(bytes).await;
+        })),
+        None => {
+            drop(listener);
+            None
+        }
+    };
+    let (lease_cmd, hold, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4().to_string());
+    let reply = json!({"jsonrpc":"2.0","id":7,"result":{"isError":false,"structuredContent":{
+    "command_id":lease_cmd,"command_outcome":"succeeded","data":{
+        "id":"attachment","project_id":"project","representation":"original",
+        "object_id":Uuid::new_v4(),"object_version":1,"size":5,"offset":0,"length":5,
+        "sha256":Digest::hash(b"hello"),"read_hold_id":hold,
+        "transfer":{"url":format!("{origin}/k?X-Amz-Signature=top-secret-sig-123"),
+            "headers":{"range":"bytes=0-4","x-checklist-grant":grant}}
+    }}}});
+    let client = crate::http::server_client(&crate::health::Trust::Platform, false, None).unwrap();
+    let mut broker = MockBroker {
+        client,
+        release: release(hold),
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let out = call("original", None)
+        .deliver(&mut broker, reply, deadline)
+        .await;
+    if let Some(task) = server {
+        task.await.unwrap();
+    }
+    (lease_cmd, grant, out)
+}
+
+fn release_ok(hold: Uuid) -> std::result::Result<Value, crate::Error> {
+    Ok(json!({"command_outcome":"succeeded","data":{"read_hold_id":hold}}))
+}
+
+type TransferCase<'a> = (Option<&'a [u8]>, &'a str, &'a str, Option<u16>);
+
+#[tokio::test]
+async fn transfer_failure_includes_lease_command_id_and_non_secret_classification() {
+    let cases: &[TransferCase<'_>] = &[
+        (
+            Some(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            "response_status", "http_status", Some(503),
+        ),
+        (
+            Some(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 99\r\nContent-Range: bytes 0-4/5\r\nConnection: close\r\n\r\nhello"),
+            "response_headers", "content_length_mismatch", Some(206),
+        ),
+        (
+            Some(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 0-4/5\r\nConnection: close\r\n\r\nhi"),
+            "body_read", "decode", Some(206),
+        ),
+        (None, "request", "network", None),
+    ];
+    for &(raw, stage, kind, status) in cases {
+        let (lease_cmd, grant, out) = run_delivery(raw, release_ok).await;
+        let error = &out["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "ATTACHMENT_TRANSFER_FAILED", "{out}");
+        let d = &error["details"];
+        assert_eq!(
+            (&d["lease_command_id"], &d["stage"], &d["transport_kind"]),
+            (&json!(lease_cmd), &json!(stage), &json!(kind))
+        );
+        assert_eq!(
+            d.get("http_status").and_then(Value::as_u64),
+            status.map(u64::from)
+        );
+        let wire = out.to_string();
+        assert!(
+            !wire.contains("top-secret-sig-123")
+                && !wire.contains("X-Amz-Signature")
+                && !wire.contains(&grant)
+        );
+    }
+}
+
+#[tokio::test]
+async fn hold_release_failure_includes_lease_command_id_and_sanitized_classification() {
+    let ok = Some(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 0-4/5\r\nConnection: close\r\n\r\nhello".as_slice());
+    let (cmd, _, out) = run_delivery(ok, |_| {
+        Err(crate::Error::Http(reqwest::StatusCode::SERVICE_UNAVAILABLE))
+    })
+    .await;
+    let d = &out["result"]["structuredContent"]["error"]["details"];
+    assert_eq!(
+        out["result"]["structuredContent"]["error"]["code"],
+        "ATTACHMENT_HOLD_RELEASE_FAILED"
+    );
+    assert_eq!(d["lease_command_id"], json!(cmd));
+    assert_eq!(d["stage"], "hold_release");
+    assert_eq!(d["transport_kind"], "http_status");
+    assert_eq!(d["http_status"], 503);
+
+    let (cmd, _, out) = run_delivery(ok, |_| Ok(json!({
+        "command_outcome":"unknown",
+        "error":{"code":"STORE_UNAVAILABLE","http_status":503,"message":"https://secret.invalid?token=never-echo"}
+    }))).await;
+    let d = &out["result"]["structuredContent"]["error"]["details"];
+    assert_eq!(d["lease_command_id"], json!(cmd));
+    assert_eq!(d["transport_kind"], "server_refusal");
+    assert_eq!(d["error_code"], "STORE_UNAVAILABLE");
+    assert_eq!(d["http_status"], 503);
+    assert_eq!(d["command_outcome"], "unknown");
+    assert!(!out.to_string().contains("never-echo"));
+}
