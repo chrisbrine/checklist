@@ -85,8 +85,11 @@ pub(super) async fn serve_setup(
 }
 
 fn setup_response(method: Option<&str>, params: &Value, id: Value) -> Value {
-    let status =
-        json!({"connected":false,"state":"project_setup_required","native_context_verified":true});
+    let status = json!({
+        "connected": false, "state": "project_setup_required", "native_context_verified": true,
+        "server_contract": {"server_version": env!("CARGO_PKG_VERSION"), "mcp_protocol": crate::commands::mcp::PROTOCOL},
+        "worker_skill_check": "Run `python3 script/install_skill.py --status` to inspect per-host skill availability and contract drift."
+    });
     let success = |result| json!({"jsonrpc":"2.0","id":id,"result":result});
     match (method, params["name"].as_str()) {
         (Some("tools/list"), _) => success(setup_tools()),
@@ -352,5 +355,29 @@ mod tests {
             assert_eq!(sc["recovery"]["retry"]["intent_policy"], policy);
             assert_eq!(sc["recovery"]["next_action"]["tool"], tool);
         }
+    }
+
+    #[test]
+    fn setup_service_info_exposes_server_contract_and_skill_check() {
+        let info = setup_response(
+            Some("tools/call"),
+            &json!({"name": "service_info"}),
+            json!(6),
+        );
+        let sc = &info["result"]["structuredContent"];
+        assert_eq!(
+            sc["server_contract"]["server_version"],
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(
+            sc["server_contract"]["mcp_protocol"],
+            crate::commands::mcp::PROTOCOL
+        );
+        assert!(
+            sc["worker_skill_check"]
+                .as_str()
+                .unwrap()
+                .contains("install_skill.py --status")
+        );
     }
 }

@@ -12,12 +12,12 @@
 
 pub mod control;
 
-use super::{Channel, Reconnect, Request, serve_on};
+use super::{Channel, Reconnect, Request, ServeMode, StdioInput, serve_on};
 use checklist_client::commands::mcp::channel::{ATTACHMENT_BUDGET, attachment_byte_call};
 use serde_json::Value;
-use std::{io, time::Duration};
+use std::{collections::VecDeque, io, time::Duration};
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncWrite, BufReader},
     time::Instant,
 };
 
@@ -57,7 +57,10 @@ pub async fn run_diagnostics_on(
         super::DEFAULT_TIMEOUT,
         Reconnect::disabled(),
         (input, output),
-        true,
+        ServeMode {
+            initialized: true,
+            local_skills: false,
+        },
     )
     .await
 }
@@ -72,7 +75,30 @@ pub async fn run_on(
 ) -> io::Result<()> {
     let reconnect = Reconnect::disabled();
     let stdio = (input, output);
-    serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, true).await
+    let mode = ServeMode {
+        initialized: true,
+        local_skills: false,
+    };
+    serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, mode).await
+}
+
+impl StdioInput {
+    pub(super) fn new(
+        reader: impl AsyncRead + Unpin + Send + 'static,
+        tool_timeout_secs: u32,
+        channel: Option<&Channel>,
+        local_skills: bool,
+    ) -> Self {
+        Self {
+            reader: BufReader::new(Box::new(reader)),
+            buffer: Vec::new(),
+            budget: Duration::from_secs(tool_timeout_secs.into()),
+            queued: VecDeque::new(),
+            queued_bytes: 0,
+            shared_proof: channel.is_some_and(|channel| channel.shared_proof),
+            local_skills,
+        }
+    }
 }
 
 pub(super) fn is_call(request: &Result<Value, serde_json::Error>) -> bool {

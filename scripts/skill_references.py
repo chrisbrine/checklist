@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import sys
 from urllib.parse import unquote
 
@@ -27,6 +29,73 @@ REPO_ENTRY_POINTS = ('README.md', 'AGENTS.md', 'docs/implementation-status.md')
 PRIVATE_RECEIPT_PATH = re.compile(r'/evidence/[A-Za-z0-9_.-]+/\d{4}-\d{2}-\d{2}-[A-Za-z0-9_.-]+\.(?:md|log|json)')
 SKILL_MAX_BYTES = 1_500
 REFERENCE_MAX_BYTES = 4_096
+IGNORED_MANIFEST_FILES = frozenset({'.checklist-skill-receipt.json', '.DS_Store'})
+DEFAULT_SERVER_VERSION = '0.1.0'
+DEFAULT_MCP_PROTOCOL = '2026-07-28'
+
+
+def skill_name(skill_root: Path) -> str | None:
+    try:
+        front = re.match(r'^---\r?\n(.*?)\r?\n---\r?\n', (skill_root / 'SKILL.md').read_text(errors='replace'), re.S)
+    except OSError:
+        return None
+    m = re.search(r'^name:\s*["\']?([^"\'\s#]+)', front.group(1), re.M) if front else None
+    return m.group(1) if m else None
+
+
+def package_files(skill_root: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for directory, folders, names in os.walk(skill_root, followlinks=False):
+        folders.sort(); base = Path(directory)
+        for name in folders:
+            if (base / name).is_symlink(): raise ValueError(f'symbolic link in skill folder: {base / name}')
+        for name in sorted(names):
+            path = base / name; rel = path.relative_to(skill_root).as_posix()
+            if rel in IGNORED_MANIFEST_FILES or name == '.DS_Store': continue
+            if not stat.S_ISREG(path.lstat().st_mode): raise ValueError(f'not a regular file in skill folder: {path}')
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def manifest_digest(files: dict[str, str]) -> str:
+    digest = hashlib.sha256()
+    for rel in sorted(files):
+        digest.update(rel.encode() + b'\0' + files[rel].encode() + b'\n')
+    return digest.hexdigest()
+
+
+def server_contract(repo_root: Path | None = None) -> dict[str, str]:
+    root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
+    specs = (('server_version', 'server/Cargo.toml', r'^\[workspace\.package\]\s*(?:[^[]*?)^version\s*=\s*"([^"]+)"', DEFAULT_SERVER_VERSION),
+             ('mcp_protocol', 'server/crates/checklist-client-transport/src/mcp.rs', r'^pub const PROTOCOL:\s*&str\s*=\s*"([^"]+)";', DEFAULT_MCP_PROTOCOL))
+    out: dict[str, str] = {}
+    for key, rel, pat, default in specs:
+        try:
+            match = re.search(pat, (root / rel).read_text(), re.M | re.S)
+            out[key] = match.group(1) if match else default
+        except OSError:
+            out[key] = default
+    return out
+
+
+def skill_version_label(digest: str, *, server_version: str = DEFAULT_SERVER_VERSION, source_build: dict | None = None) -> str:
+    base = source_build.get('version') if isinstance(source_build, dict) else None
+    return f'{base if isinstance(base, str) and base else server_version}+{digest[:12]}'
+
+
+def package_manifest(skill_root: Path, *, repo_root: Path | None = None, ignore_files: set[str] | frozenset[str] = frozenset()) -> dict:
+    errors, contract, files = package_errors(skill_root, ignore_files=ignore_files), server_contract(repo_root), {}
+    if not package_root_errors(skill_root):
+        try:
+            files = package_files(skill_root.resolve())
+        except (OSError, ValueError) as error:
+            errors = [*errors, str(error)]
+    digest = manifest_digest(files) if files else None
+    ver = skill_version_label(digest, server_version=contract['server_version']) if digest else None
+    refs = sorted(r for r in files if r.startswith('references/') and r.endswith('.md'))
+    return {'skill': skill_name(skill_root) if files else None, 'digest': digest, 'skill_version': ver,
+            'server_contract': contract, 'file_count': len(files), 'linked_references': refs,
+            'files': files, 'valid': not errors, 'errors': errors}
 
 
 def backticked(text: str) -> set[str]:
@@ -259,8 +328,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--package', type=Path, default=None, help='standalone installed skill directory to validate')
     parser.add_argument('--ignore-file', action='append', default=[],
                         help='skill-relative path to exclude during standalone link validation')
+    parser.add_argument('--manifest', action='store_true', help='print JSON skill manifest')
     args = parser.parse_args(argv)
     ignore = set(args.ignore_file)
+    if args.manifest:
+        m = package_manifest((args.package or (args.repo / 'skills/checklist')).resolve(), repo_root=args.repo, ignore_files=ignore)
+        print(json.dumps(m, sort_keys=True)); return 0 if m['valid'] else 1
     errors: list[str] = []
     if args.package is not None:
         package = args.package.resolve()

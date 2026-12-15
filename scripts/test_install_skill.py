@@ -34,12 +34,13 @@ class InstallSkillTests(unittest.TestCase):
         resources = self.root / 'Checklist.app/Contents/Resources'
         self.source = resources / 'skills/checklist'
         (self.source / 'references').mkdir(parents=True)
-        (self.source / 'SKILL.md').write_text(SKILL + 'new rule\n')
+        (self.source / 'SKILL.md').write_text(SKILL + 'new rule\n[Work](references/work.md)\n')
         (self.source / 'references/work.md').write_text('new work\n')
         (resources / 'build-info.json').write_text(json.dumps({'version': '0.0.1.9', 'build_number': 999,
                                                                'build_id': 'fixture', 'source_fingerprint': 'f' * 64}))
         self.claude = self.home / '.claude/skills/checklist'
         self.codex = self.home / '.agents/skills/checklist'
+        self.gemini = self.home / '.gemini/config/skills/checklist'
         self.environment = {key: value for key, value in os.environ.items() if key != 'CHECKLIST_TRASH_DIR'}
         self.environment['HOME'] = str(self.home)
 
@@ -62,35 +63,43 @@ class InstallSkillTests(unittest.TestCase):
         return sorted(trash.iterdir()) if trash.exists() else []
 
     def test_preview_plans_installs_and_writes_nothing(self):
+        before_mode = os.stat(self.home).st_mode
         result, rows = self.run_script('--preview')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual({rows['claude']['action'], rows['codex']['action']}, {'install'})
-        self.assertEqual(rows['claude']['path'], str(self.claude))
-        self.assertEqual(rows['codex']['path'], str(self.codex))
-        self.assertEqual(rows['claude']['source_build']['build_number'], 999)
-        self.assertFalse(rows['claude']['applied'])
-        self.assertFalse((self.home / '.claude').exists());self.assertFalse((self.home / '.agents').exists())
+        self.assertEqual(rows['gemini']['action'], 'unavailable');self.assertFalse(rows['gemini']['route_available'])
+        self.assertEqual((rows['claude']['path'], rows['codex']['path']), (str(self.claude), str(self.codex)))
+        self.assertEqual(rows['claude']['source_build']['build_number'], 999);self.assertFalse(rows['claude']['applied'])
+        self.assertEqual(rows['claude']['skill_digest'], rows['claude']['source_tree_sha256'])
+        self.assertIn('0.0.1.9+', rows['claude']['skill_version'])
+        self.assertEqual(rows['claude']['server_contract'], skill_references.server_contract(REPO))
+        self.assertIn('--apply', rows['claude']['recovery_instruction'])
+        for d in ('.claude', '.agents', '.gemini'): self.assertFalse((self.home / d).exists())
+        self.assertEqual(os.stat(self.home).st_mode, before_mode)
 
     def test_apply_installs_both_hosts_with_receipt_then_reports_current(self):
         result, rows = self.run_script('--apply')
         self.assertEqual(result.returncode, 0, result.stderr)
         for host, target in [('claude', self.claude), ('codex', self.codex)]:
             self.assertEqual(rows[host]['action'], 'installed');self.assertTrue(rows[host]['applied'])
+            self.assertTrue(rows[host]['manifest_valid'] and rows[host]['contract_match']);self.assertIsNone(rows[host]['recovery_instruction'])
             copied = files_of(target);receipt = json.loads(copied.pop('.checklist-skill-receipt.json'))
             self.assertEqual(copied, files_of(self.source))
             self.assertEqual(receipt['source_build']['build_number'], 999)
-            self.assertEqual(sorted(receipt['files']), ['SKILL.md', 'references/work.md'])
+            self.assertEqual(receipt['server_contract'], skill_references.server_contract(REPO))
+            self.assertEqual((receipt['linked_references'], sorted(receipt['files'])), (['references/work.md'], ['SKILL.md', 'references/work.md']))
             self.assertEqual(receipt['tree_sha256'], rows[host]['source_tree_sha256'])
-            self.assertEqual(rows[host]['target_tree_sha256'], rows[host]['source_tree_sha256'])
+            self.assertEqual((receipt['skill_digest'], rows[host]['target_tree_sha256']), (rows[host]['skill_digest'], rows[host]['source_tree_sha256']))
             self.assertEqual(list(target.parent.iterdir()), [target], 'no incoming folder remains')
         result, rows = self.run_script('--apply')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual({rows['claude']['action'], rows['codex']['action']}, {'current'})
-        self.assertEqual(self.trash_entries(), [])
+        self.assertIsNone(rows['claude']['recovery_instruction']);self.assertEqual(self.trash_entries(), [])
 
     def test_stale_copy_with_matching_receipt_moves_to_trash_and_is_replaced(self):
         self.run_script('--apply')
-        (self.source / 'SKILL.md').write_text(SKILL + 'newer rule\n')
+        (self.source / 'SKILL.md').write_text(
+            SKILL + 'newer rule\n[Work](references/work.md)\n[Orch](references/orchestration.md)\n')
         (self.source / 'references/orchestration.md').write_text('new file\n')
         result, rows = self.run_script('--preview')
         self.assertEqual(rows['claude']['action'], 'replace')
@@ -111,12 +120,14 @@ class InstallSkillTests(unittest.TestCase):
 
     def test_user_changed_copy_with_receipt_is_kept_and_reported(self):
         self.run_script('--apply')
-        (self.source / 'SKILL.md').write_text(SKILL + 'newer rule\n')
+        (self.source / 'SKILL.md').write_text(SKILL + 'newer rule\n[Work](references/work.md)\n')
         (self.claude / 'references/work.md').write_text('my local change\n')
         (self.claude / 'mine.md').write_text('added by the user\n')
         result, rows = self.run_script('--apply')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(rows['claude']['action'], 'skip');self.assertFalse(rows['claude']['applied'])
+        self.assertEqual(rows['claude']['status'], 'locally_modified')
+        self.assertIn('local edits', rows['claude']['recovery_instruction'])
         self.assertIn('user change', rows['claude']['reason'])
         self.assertEqual(result.stderr.splitlines(), [
             f"Checklist skill for claude not updated: {rows['claude']['reason']}; {self.claude}"])
@@ -136,7 +147,7 @@ class InstallSkillTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for host, target in [('claude', self.claude), ('codex', self.codex)]:
             self.assertEqual(rows[host]['action'], 'replaced')
-            self.assertEqual((target / 'SKILL.md').read_text(), SKILL + 'new rule\n')
+            self.assertEqual((target / 'SKILL.md').read_text(), SKILL + 'new rule\n[Work](references/work.md)\n')
             for path in [target, *target.rglob('*')]:
                 self.assertFalse(os.stat(path).st_mode & stat.S_IWUSR, str(path) + ' stays read-only')
             trashed = Path(rows[host]['trashed_to'])
@@ -169,7 +180,7 @@ class InstallSkillTests(unittest.TestCase):
         self.assertEqual(len(leftovers), 1)
         leftover = leftovers[0]
         kept = files_of(leftover)
-        self.assertEqual(kept['SKILL.md'], SKILL + 'new rule\n')
+        self.assertEqual(kept['SKILL.md'], SKILL + 'new rule\n[Work](references/work.md)\n')
         warning = f'Checklist skill for claude has a leftover incoming folder; kept at {leftover}'
         self.assertEqual(rows['claude']['leftover_incoming'], [str(leftover)])
         self.assertEqual(result.stderr.splitlines(), [warning])
@@ -271,14 +282,19 @@ class InstallSkillTests(unittest.TestCase):
 
     def test_real_skill_installs_standalone_with_valid_links_and_examples(self):
         real_source = REPO / 'skills/checklist'
+        (self.home / '.gemini/config/skills').mkdir(parents=True)
         result, rows = self.run_script('--apply', source=real_source)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual({rows['claude']['action'], rows['codex']['action']}, {'installed'})
+        self.assertEqual({rows['claude']['action'], rows['codex']['action'], rows['gemini']['action']}, {'installed'})
         self.assertEqual(skill_references.index_errors(REPO), [])
         self.assertEqual(skill_references.operation_table_errors(REPO), [])
         self.assertEqual(skill_references.repo_link_errors(REPO), [])
         validator = REPO / 'scripts/skill_references.py'
-        for target in (real_source, self.claude, self.codex):
+        manifest = json.loads(subprocess.run(
+            [sys.executable, str(validator), '--package', str(real_source), '--manifest'],
+            env=self.environment, capture_output=True, text=True, check=True, timeout=60).stdout)
+        self.assertTrue(manifest['valid']);self.assertEqual(manifest['digest'], rows['claude']['skill_digest'])
+        for target in (real_source, self.claude, self.codex, self.gemini):
             errors = skill_references.package_errors(target)
             self.assertEqual(errors, [], f'standalone package errors in {target}: {errors}')
             cli = subprocess.run([sys.executable, str(validator), '--package', str(target)],
@@ -344,36 +360,72 @@ class InstallSkillTests(unittest.TestCase):
         result, _ = self.run_script('--apply', source=REPO / 'skills/checklist')
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = {
-            'quick-start.md': (
-                'project_resolve', 'project_list', 'task_context', 'work_claim',
-                'work_checkpoint', 'message_send', 'work_source_capture',
-                'work_submit', 'command_status', 'work_takeover', 'next_action',
-            ),
-            'worker-guide.md': (
-                'work_claim', 'work_checkpoint', 'work_source_capture', 'work_submit',
-                'work_takeover', 'Silence never releases a claim'.lower(),
-            ),
-            'coordinator-guide.md': (
-                'task_bulk_edit', 'expected_membership', 'batch_prepare', 'batch_submit',
-                'review_draft_submit', 'work_takeover', 'failed-only rechecks',
-            ),
-            'reviewer-guide.md': (
-                'review_prepare', 'review_context', 'review_evidence_add',
-                'review_record', 'review_draft_save', 'review_draft_submit',
-                'batch_prepare', 'batch_review_record', 'failed-only rechecks',
-            ),
+            'quick-start.md': ('project_resolve', 'project_list', 'task_context', 'work_claim', 'work_checkpoint',
+                               'message_send', 'work_source_capture', 'work_submit', 'command_status', 'work_takeover', 'next_action'),
+            'worker-guide.md': ('work_claim', 'work_checkpoint', 'work_source_capture', 'work_submit', 'work_takeover', 'silence never releases a claim'),
+            'coordinator-guide.md': ('task_bulk_edit', 'expected_membership', 'batch_prepare', 'batch_submit',
+                                     'review_draft_submit', 'work_takeover', 'failed-only rechecks'),
+            'reviewer-guide.md': ('review_prepare', 'review_context', 'review_evidence_add', 'review_record', 'review_draft_save',
+                                  'review_draft_submit', 'batch_prepare', 'batch_review_record', 'failed-only rechecks'),
         }
         for target in (self.claude, self.codex):
             skill_text = (target / 'SKILL.md').read_text()
             for name, terms in expected.items():
                 self.assertIn(f'references/{name}', skill_text)
-                body = (target / 'references' / name).read_text()
-                lowered = body.lower()
-                for term in terms:
-                    self.assertIn(term.lower(), lowered, f'{name} missing {term}')
-                self.assertNotIn('agent_message_send', body)
-                self.assertNotIn('agent_resolve', body)
-                self.assertIn('command_id', body)
+                body = (target / 'references' / name).read_text();lowered = body.lower()
+                for term in terms: self.assertIn(term.lower(), lowered, f'{name} missing {term}')
+                self.assertNotIn('agent_message_send', body);self.assertNotIn('agent_resolve', body);self.assertIn('command_id', body)
+
+    def run_status(self, *arguments, source=None):
+        res = subprocess.run([sys.executable, str(SCRIPT), '--status', *arguments, '--source', str(source or self.source)],
+                             env=self.environment, capture_output=True, text=True, timeout=60)
+        return res, json.loads(res.stdout)
+
+    def test_status_reports_digest_contract_gemini_t3_discovery_and_single_recovery(self):
+        before_mode = os.stat(self.home).st_mode
+        res, rep = self.run_status('--fail-on-drift')
+        self.assertEqual((res.returncode, rep['all_available_current']), (1, False))
+        self.assertEqual((rep['hosts']['gemini']['status'], rep['hosts']['gemini']['route_available']), ('unavailable', False))
+        self.assertIn('--apply', rep['recovery_instruction'])
+        self.assertEqual(os.stat(self.home).st_mode, before_mode);self.assertFalse((self.home / '.gemini').exists())
+        (self.home / '.gemini/config/skills').mkdir(parents=True)
+        linked = self.home / f'.t3/userdata/providers/antigravity/{"a" * 64}/config';linked.mkdir(parents=True)
+        (linked / 'skills').symlink_to(self.home / '.gemini/config/skills')
+        (self.home / f'.t3/userdata/providers/antigravity/{"b" * 64}/config/skills').mkdir(parents=True)
+        self.old_copy(self.home / '.codex/skills/checklist')
+        apply_res, rows = self.run_script('--apply')
+        self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
+        self.assertEqual({rows[h]['action'] for h in ('claude', 'codex', 'gemini')}, {'installed'})
+        res, rep = self.run_status('--fail-on-drift')
+        self.assertEqual((res.returncode, rep['all_available_current'], rep['recovery_instruction']), (0, True, None))
+        self.assertEqual(rep['hosts']['gemini']['t3_profiles'], {'total': 2, 'linked_to_global': 1, 'unlinked': 1, 'unlinked_with_checklist': 0})
+        self.assertEqual(rep['hosts']['codex']['alternate_discovery']['skill_name'], 'checklist')
+
+    def test_contract_drift_broken_source_and_symlink_diagnostics(self):
+        (self.home / '.gemini/config/skills').mkdir(parents=True);self.run_script('--apply')
+        res, rep = self.run_status('--server-version', '9.9.9', '--fail-on-drift')
+        self.assertEqual((res.returncode, rep['hosts']['claude']['status'], rep['hosts']['claude']['contract_match']), (1, 'stale', False))
+        self.assertIn('9.9.9/', rep['recovery_instruction'])
+        apply_res, rows = self.run_script('--apply', '--server-version', '9.9.9')
+        self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
+        self.assertEqual({rows[h]['action'] for h in ('claude', 'codex', 'gemini')}, {'replaced'});self.assertEqual(len(self.trash_entries()), 3)
+        (self.gemini / 'references/work.md').write_text('local gemini edit\n')
+        (self.source / 'SKILL.md').write_text(SKILL + 'v3\n[Work](references/work.md)\n')
+        _, rows = self.run_script('--apply', '--server-version', '9.9.9')
+        self.assertEqual((rows['gemini']['status'], rows['claude']['action']), ('locally_modified', 'replaced'))
+        self.assertEqual((self.gemini / 'references/work.md').read_text(), 'local gemini edit\n')
+        res, rep = self.run_status('--server-version', '9.9.9', '--fail-on-drift')
+        self.assertEqual(res.returncode, 1);self.assertIn('local edits', rep['recovery_instruction'])
+        broken = self.root / 'broken-source';(broken / 'references').mkdir(parents=True)
+        (broken / 'SKILL.md').write_text(SKILL + 'no link\n');(broken / 'references/orphan.md').write_text('# Orphan\n')
+        bad_res, bad_rows = self.run_script('--apply', source=broken)
+        self.assertEqual((bad_res.returncode, bad_rows[None]['action']), (2, 'refused'))
+        self.assertIn('manifest failed validation', bad_rows[None]['reason'])
+        link_home = self.root / 'link-home';(link_home / '.claude/skills').mkdir(parents=True)
+        (link_home / '.claude/skills/checklist').symlink_to(self.source)
+        res, lrep = self.run_status('--home', str(link_home))
+        self.assertEqual((res.returncode, lrep['hosts']['claude']['status'], lrep['hosts']['claude']['contract_match'], lrep['hosts']['claude']['availability']),
+                         (0, 'symlinked', True, 'available'))
 
 
 if __name__ == '__main__':

@@ -124,7 +124,8 @@ async fn forward(
         return Some(unknown_outcome(id, command));
     }
     let method = request["method"].as_str().unwrap_or("");
-    Some(disconnected(&id, method, &request["params"]))
+    let local_skills = input.as_deref().is_some_and(|stdio| stdio.local_skills);
+    Some(disconnected(&id, method, &request["params"], local_skills))
 }
 
 #[cfg(test)]
