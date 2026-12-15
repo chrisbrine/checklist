@@ -805,6 +805,8 @@ and uses the enrollment's home project for its Triage, recovery and host notice 
 when the selector is omitted. `caller.project_resolution` is the resolution that
 `project_resolve` returns (CL-637); `caller.project_id` is set only when that
 resolution selects a project, and `caller.home_project_id` names the home project.
+`caller.checklist_orchestrator` is null, or the caller's current designation with the
+designated methods its home grant allows and the store's project count (CL-532).
 `GET /v1/service` remains an unscoped installation diagnostic. The Rust diagnostic
 observes writer transaction age from PostgreSQL and does not collect completed holds.
 A modern MCP status request authenticates and reads on a committed snapshot

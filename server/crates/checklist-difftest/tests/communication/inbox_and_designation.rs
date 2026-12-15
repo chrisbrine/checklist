@@ -96,7 +96,7 @@ pub(crate) async fn designation() -> Value {
             "human_request_answer",
             json!({
                 "request_id":id(&foreign),"expected_revision":foreign["revision"],
-                "answers":[{"question_id":"access","text":"This session can use all projects"}]
+                "answers":[{"question_id":"access","option_ids":["grant"]}]
             }),
         )
         .await
@@ -416,7 +416,7 @@ async fn create_foreign_request(c: &Case, subject: &Subject) -> Value {
         VALUES($1,'other-ticket','ID-1',1,'epic','queued','Foreign project request','ready')")
         .bind(OTHER_PROJECT).execute(&mut *db).await.unwrap();
     let result = communication::apply(&mut db,"human_request_create",OTHER_PROJECT,
-        &json!({"task_id":"other-ticket","title":"Cross-project grant","questions":[{"id":"access","prompt":"Grant access?"}]}),
+        &json!({"task_id":"other-ticket","title":"Cross-project grant","questions":orchestrator_contract::designation_questions(c.sid(OTHER))}),
         communication::Author::DesignatedWorker(subject)).await.unwrap();
     let checklist_store_admission::CommandOutcome::Complete(Terminal::Success(
         ReceiptBody::Inline(foreign),

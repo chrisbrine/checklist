@@ -1,6 +1,8 @@
 use crate::{AgentAction, AuthError, IdentityService};
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
-use checklist_store_communication_service::communication::service_project_reads;
+use checklist_store_communication_service::communication::{
+    designation_view, service_project_reads,
+};
 use checklist_store_core::Error;
 use checklist_store_identity_service::assembly::live_actions::live_agent_actions;
 use checklist_store_projects::{Actor, resolution};
@@ -26,6 +28,9 @@ impl IdentityService {
         let resolved = resolution::resolve(&mut db, subject.issuer_id(), project).await?;
         result["authority_epoch"] = json!(subject.authority_epoch());
         result["caller"] = resolution::caller(subject.issuer_id(), subject.generation(), &resolved);
+        // CL-532: a designation's methods reach every project, beside the resolution.
+        result["caller"]["checklist_orchestrator"] =
+            designation_view(&mut db, subject.issuer_id(), subject.generation()).await?;
         result["native_recovery"] = json!([]);
         if let Some(live) = live {
             let actor = Actor {

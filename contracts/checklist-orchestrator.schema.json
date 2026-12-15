@@ -251,7 +251,7 @@
           "type": "string",
           "minLength": 1,
           "pattern": "\\S",
-          "description": "Exact recorded owner answer. A new application requires an affirmative grant naming the grantee and all-project scope in this text."
+          "description": "Exact recorded owner answer. A new application records Grant, the owner's choice on the fixed designation question that names the grantee and the all-project scope (CL-532); earlier applications keep their recorded text."
         },
         "answered_at": {
           "type": "string",
