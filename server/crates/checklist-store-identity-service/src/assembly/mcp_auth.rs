@@ -46,6 +46,12 @@ pub struct McpEntry {
 }
 
 impl McpEntry {
+    pub fn into_coverage(self) -> impl Eq + Send + Sync + use<> {
+        self.coverage
+    }
+}
+
+impl McpEntry {
     fn project_actions(&self, project: &str) -> Option<&LiveAgentActions> {
         self.coverage
             .projects

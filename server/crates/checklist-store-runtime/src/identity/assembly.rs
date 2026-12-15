@@ -29,24 +29,7 @@ impl IdentityService {
         access: &str,
         observation: bool,
     ) -> Result<impl Eq + Send + Sync + use<>, AuthError> {
-        let (mut tx, subject) = self.snapshot(access, Audience::Agent, observation).await?;
-        let projects = live_actions::live_agent_actions_all(&mut tx, subject.issuer_id()).await?;
-        let designation = crate::communication::current_designation(&mut tx, &subject)
-            .await
-            .map_err(|error| match error {
-                ReadError::Auth(error) => error,
-                ReadError::Rule(..) => Error::Unauthorized.into(),
-            })?
-            .map(|value| (value.id, value.home_project, value.generation));
-        tx.commit().await?;
-        Ok((
-            subject.issuer_id().to_owned(),
-            subject.principal().to_owned(),
-            subject.generation(),
-            subject.authority_epoch(),
-            projects,
-            designation,
-        ))
+        self.access.mcp_response_coverage(access, observation).await
     }
 }
 

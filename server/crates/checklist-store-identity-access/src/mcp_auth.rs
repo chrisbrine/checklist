@@ -22,6 +22,18 @@ impl IdentityService {
         ))
     }
 
+    pub async fn mcp_response_coverage(
+        &self,
+        access: &str,
+        observation: bool,
+    ) -> Result<impl Eq + Send + Sync + use<>, AuthError> {
+        Ok(
+            mcp_auth::load_mcp_entry(&self.read_context(), access, observation)
+                .await?
+                .into_coverage(),
+        )
+    }
+
     pub async fn mcp_coverage_matches_handle(
         &self,
         access: &str,
