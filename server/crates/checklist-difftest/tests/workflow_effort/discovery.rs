@@ -3,6 +3,7 @@ use super::{
     metrics::{DiscoveryCounts, DiscoverySample},
     server::json_bytes,
 };
+use checklist_domain::catalog_rules::ToolSet;
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -76,8 +77,8 @@ struct CatalogStats {
     set_counts: [u64; 5],
 }
 
-/// The tool set labels that start a description (CL-638); the last slot counts the rest.
-const SET_LABELS: [&str; 4] = ["Work: ", "Coordination: ", "Review: ", "Admin: "];
+/// The tool sets whose labels start a description (CL-638); the last slot counts the rest.
+const SETS: [ToolSet; 4] = ToolSet::ALL;
 
 fn inspect_catalog(tools: &[Value]) -> CatalogStats {
     let mut stats = CatalogStats {
@@ -89,10 +90,10 @@ fn inspect_catalog(tools: &[Value]) -> CatalogStats {
     };
     for tool in tools {
         let description = tool["description"].as_str().unwrap_or_default();
-        let set = SET_LABELS
+        let set = SETS
             .iter()
-            .position(|label| description.starts_with(label))
-            .unwrap_or(SET_LABELS.len());
+            .position(|set| description.starts_with(&format!("{}: ", set.label())))
+            .unwrap_or(SETS.len());
         stats.set_counts[set] += 1;
         let dep = count_deprecated_props(&tool["inputSchema"]);
         if dep > 0 {

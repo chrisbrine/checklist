@@ -7,8 +7,8 @@ Each Checklist tool description starts with its set (CL-638). Search by set name
 - **Review**: independent reviews, verdicts and findings.
 - **Admin**: project settings, rules, taxonomy, storage, cleanup, backups, imports and media rounds.
 
-The list is still the complete authorized catalog. A tool you lack a grant for is not listed, and calling it by name returns `FORBIDDEN`.
+The list is still the complete authorized catalog. A tool you lack a grant for is not listed, and calling it by name is refused.
 
-`Needs agent_rule_changes.` marks a command that works only while the owner allows agent rule changes. Otherwise it returns `HUMAN_CHANNEL_REQUIRED`.
+`Needs agent_rule_changes (else CODE).` marks a command that the service refuses with CODE (`HUMAN_CHANNEL_REQUIRED`, `FORBIDDEN` or `POLICY_DENIED`) while the owner limits the project to app-only changes. Do not retry it; ask the owner. A `FORBIDDEN` from a marked command means this policy, not a missing grant.
 
 Ignored compatibility fields (a read's `command_id`, an ignored `expected_revision`) are no longer listed. Old calls that send them still work. Do not add them to new calls.

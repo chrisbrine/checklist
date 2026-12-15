@@ -162,3 +162,5 @@ fn catalog_family_snapshot() {
 mod cached_catalog_tests;
 #[cfg(test)]
 mod discovery_tests;
+#[cfg(test)]
+mod rule_gate_tests;

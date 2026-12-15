@@ -405,4 +405,5 @@ assembled_cases! {
     session_roles => session_roles_require_current_caller_claims,
     key_lookups => assembled_key_lookups_preserve_field_details,
     tool_sets => listed_tool_sets_follow_live_grants,
+    rule_gates => rule_change_refusals_match_the_catalog_markers,
 }
