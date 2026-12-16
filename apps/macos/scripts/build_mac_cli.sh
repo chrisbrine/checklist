@@ -36,6 +36,16 @@ comm -23 "$scratch/lane-files.txt" "$scratch/source-files.txt" | while IFS= read
     mkdir -p "$replaced/$(dirname "$path")"
     mv "$lane/$path" "$replaced/$path"
 done
+# Folders of removed crates stay behind empty, and `members = ["crates/*"]` then fails
+# the build, so folders only the lane has move out too, deepest first.
+folders() { (cd "$1" && find . -path ./target -prune -o -type d -print | sort); }
+folders "$lane" > "$scratch/lane-folders.txt"
+folders "$source_dir" > "$scratch/source-folders.txt"
+comm -23 "$scratch/lane-folders.txt" "$scratch/source-folders.txt" | sort -r | while IFS= read -r dir; do
+    [[ -d "$lane/$dir" ]] || continue
+    mkdir -p "$scratch/removed-folders/$(dirname "$dir")"
+    mv "$lane/$dir" "$scratch/removed-folders/$dir"
+done
 /usr/bin/rsync -rlc --backup --backup-dir="$replaced" "$source_dir/" "$lane/"
 
 cd "$lane"
