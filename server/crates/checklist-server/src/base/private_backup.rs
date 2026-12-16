@@ -10,7 +10,7 @@ use checklist_object_operations::backups::{
 use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::Identity;
 use checklist_store_runtime::Store;
-use std::{error::Error, os::fd::OwnedFd, path::Path, time::Duration};
+use std::{error::Error, ffi::OsStr, os::fd::OwnedFd, path::Path, time::Duration};
 
 const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
 
@@ -45,6 +45,14 @@ pub(super) async fn run(root: Option<OwnedFd>) -> Result<(), Box<dyn Error>> {
     let _scratch_owner = lock_scratch(&scratch)?;
     let mut worker = BackupWorker::new(pool, id.incarnation, storage, program, service, scratch)?;
     serve_worker(&mut worker, &store, &mut guard, descriptor_mode).await
+}
+
+pub async fn seal_object_delta(request: &OsStr) -> Result<(), Box<dyn Error>> {
+    let request = checklist_object_delta::parse_request(request)?;
+    let settings = Settings::load()?;
+    let storage = worker_storage(&settings, recovery_storage(&settings, None)?.0)?;
+    let db = dependencies::database(&settings).await?;
+    checklist_object_delta::run(&request, db.as_ref(), &storage.managed, &storage.recovery).await
 }
 
 async fn serve_worker(
@@ -146,24 +154,23 @@ fn worker_storage(
         .map(|path| read_file(path, PEM_BYTES, false))
         .transpose()
         .map_err(|_| "invalid private S3 CA")?;
-    let managed = ExactStorage::connect(
-        endpoint.as_str().trim_end_matches('/'),
-        &settings.s3_region,
-        &access,
-        &secret,
-        ca.as_deref(),
-        &settings.s3_bucket,
-    )
-    .map_err(|_| "private S3 configuration refused")?;
-    let export = ExactStorage::connect(
-        endpoint.as_str().trim_end_matches('/'),
-        &settings.s3_region,
-        &access,
-        &secret,
-        ca.as_deref(),
+    let origin = endpoint.as_str().trim_end_matches('/');
+    let connect = |bucket: &str, refused: &'static str| {
+        ExactStorage::connect(
+            origin,
+            &settings.s3_region,
+            &access,
+            &secret,
+            ca.as_deref(),
+            bucket,
+        )
+        .map_err(|_| refused)
+    };
+    let managed = connect(&settings.s3_bucket, "private S3 configuration refused")?;
+    let export = connect(
         &settings.s3_export_bucket,
-    )
-    .map_err(|_| "private export S3 configuration refused")?;
+        "private export S3 configuration refused",
+    )?;
     Ok(WorkerStorage {
         managed,
         recovery,

@@ -1,6 +1,9 @@
 #[path = "exhausted_capture.rs"]
 mod exhausted_capture;
 pub(crate) use exhausted_capture::*;
+#[path = "object_delta.rs"]
+mod object_delta;
+pub(crate) use object_delta::object_delta;
 
 use super::*;
 use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};

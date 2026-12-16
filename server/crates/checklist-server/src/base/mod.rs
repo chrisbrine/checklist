@@ -29,6 +29,7 @@ pub use cutover_owner_grant::running::grant_owner_projects;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 use listener::{LimitedListener, Peer, TransportOutput};
+pub use private_backup::seal_object_delta;
 pub use protect_upgrade::protect_upgrade_backup;
 #[cfg(feature = "difftest-fixture")]
 pub use protect_upgrade::protect_upgrade_backup_for_fixture;

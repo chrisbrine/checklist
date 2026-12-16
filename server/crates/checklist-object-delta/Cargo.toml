@@ -1,0 +1,16 @@
+[package]
+name = "checklist-object-delta"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-object-operations = { path = "../checklist-object-operations" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["macros", "uuid"] }
+tokio = { workspace = true, features = ["io-util"] }
+uuid = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

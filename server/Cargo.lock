@@ -1173,6 +1173,7 @@ dependencies = [
  "checklist-client",
  "checklist-client-transport",
  "checklist-domain",
+ "checklist-object-delta",
  "checklist-object-operations",
  "checklist-object-recovery",
  "checklist-server",
@@ -1238,6 +1239,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "checklist-object-delta"
+version = "0.1.0"
+dependencies = [
+ "checklist-object-operations",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1322,6 +1335,7 @@ dependencies = [
  "checklist-api",
  "checklist-api-registry",
  "checklist-domain",
+ "checklist-object-delta",
  "checklist-object-operations",
  "checklist-store-activity-service",
  "checklist-store-admission",

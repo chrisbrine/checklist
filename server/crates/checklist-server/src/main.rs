@@ -20,6 +20,7 @@ enum Mode {
     CutoverOwnerGrant(PathBuf, OsString),
     OwnerProjectGrants(PathBuf, OsString),
     ProtectUpgradeBackup(OsString),
+    SealObjectDelta(OsString),
     BrowserAdmin(PathBuf),
 }
 
@@ -62,6 +63,7 @@ fn take_btrfs_worker() -> Result<Mode, Box<dyn Error>> {
 fn parse_pair(mode: &OsStr, arg: &OsStr) -> Option<Mode> {
     match mode.to_str()? {
         "--protect-upgrade-backup" => Some(Mode::ProtectUpgradeBackup(arg.to_os_string())),
+        "--seal-object-delta" => Some(Mode::SealObjectDelta(arg.to_os_string())),
         "--browser-admin-client" => Some(Mode::BrowserAdmin(PathBuf::from(arg))),
         _ => None,
     }
@@ -130,16 +132,13 @@ fn run_mode(
             runtime.block_on(base::grant_owner_projects(&plan, &digest))
         }
         Mode::ProtectUpgradeBackup(id) => runtime.block_on(base::protect_upgrade_backup(&id)),
+        Mode::SealObjectDelta(request) => runtime.block_on(base::seal_object_delta(&request)),
         Mode::BrowserAdmin(socket) => {
-            runtime.block_on(base::run_browser_admin_client(&socket))?;
-            Ok(())
+            Ok(runtime.block_on(base::run_browser_admin_client(&socket))?)
         }
-        Mode::MoveOperator => {
-            runtime.block_on(checklist_store_records::importer::run_private_operator(
-                args,
-            ))?;
-            Ok(())
-        }
+        Mode::MoveOperator => Ok(runtime.block_on(
+            checklist_store_records::importer::run_private_operator(args),
+        )?),
     }
 }
 

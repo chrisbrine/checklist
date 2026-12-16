@@ -53,11 +53,11 @@ store or routes the action to a different server.
 | checklist-store-tickets | Ticket and prerequisite projections, relation and ticket mutations. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-projects, checklist-store-retention-effects |
 | checklist-store-triage | Triage membership, orchestration, projections and session authority reconciliation. | checklist-domain, checklist-store-core, checklist-store-events, checklist-store-projects, checklist-store-tickets |
 | checklist-objects | Compatibility imports and transfer-edge binary entry point. | checklist-object-operations, checklist-object-recovery, checklist-transfer-edge |
-| checklist-server | Binary, process configuration, TLS, worker supervision, health and metrics. | checklist-api, checklist-api-registry, checklist-domain, checklist-object-operations, checklist-store-activity-service, checklist-store-admission, checklist-store-core, checklist-store-records, checklist-store-runtime |
+| checklist-server | Binary, process configuration, TLS, worker supervision, health and metrics. | checklist-api, checklist-api-registry, checklist-domain, checklist-object-delta, checklist-object-operations, checklist-store-activity-service, checklist-store-admission, checklist-store-core, checklist-store-records, checklist-store-runtime |
 | checklist-client | Scoped server commands, MCP, broker admission and operation replay. | checklist-client-transport, checklist-domain |
 | checklist-client-transport | Bounded client HTTP, signed object transfers, MCP channel and SSE framing, and endpoint health. | checklist-domain |
 | checklist-cli | Command parsing and dispatch for the CLI executable. | checklist-cli-container-host, checklist-cli-host, checklist-cli-move, checklist-cli-native, checklist-client |
-| checklist-difftest | Fixtures, baseline driver, normalized traces and comparisons. | dev:checklist-api, dev:checklist-api-registry, dev:checklist-client, dev:checklist-client-transport, dev:checklist-domain, dev:checklist-object-operations, dev:checklist-object-recovery, dev:checklist-server, dev:checklist-store-activity, dev:checklist-store-activity-service, dev:checklist-store-admission, dev:checklist-store-agent-service, dev:checklist-store-authority, dev:checklist-store-backup-records, dev:checklist-store-communication, dev:checklist-store-communication-service, dev:checklist-store-core, dev:checklist-store-events, dev:checklist-store-identity, dev:checklist-store-identity-service, dev:checklist-store-media-authoring, dev:checklist-store-media-decisions, dev:checklist-store-media-intake, dev:checklist-store-media-service, dev:checklist-store-native, dev:checklist-store-native-service, dev:checklist-store-owner-service, dev:checklist-store-project-service, dev:checklist-store-project-transfer, dev:checklist-store-projects, dev:checklist-store-records, dev:checklist-store-records-service, dev:checklist-store-retention, dev:checklist-store-runtime, dev:checklist-store-triage, dev:checklist-transfer-edge |
+| checklist-difftest | Fixtures, baseline driver, normalized traces and comparisons. | dev:checklist-api, dev:checklist-api-registry, dev:checklist-client, dev:checklist-client-transport, dev:checklist-domain, dev:checklist-object-delta, dev:checklist-object-operations, dev:checklist-object-recovery, dev:checklist-server, dev:checklist-store-activity, dev:checklist-store-activity-service, dev:checklist-store-admission, dev:checklist-store-agent-service, dev:checklist-store-authority, dev:checklist-store-backup-records, dev:checklist-store-communication, dev:checklist-store-communication-service, dev:checklist-store-core, dev:checklist-store-events, dev:checklist-store-identity, dev:checklist-store-identity-service, dev:checklist-store-media-authoring, dev:checklist-store-media-decisions, dev:checklist-store-media-intake, dev:checklist-store-media-service, dev:checklist-store-native, dev:checklist-store-native-service, dev:checklist-store-owner-service, dev:checklist-store-project-service, dev:checklist-store-project-transfer, dev:checklist-store-projects, dev:checklist-store-records, dev:checklist-store-records-service, dev:checklist-store-retention, dev:checklist-store-runtime, dev:checklist-store-triage, dev:checklist-transfer-edge |
 | checklist-api | HTTP route composition, authorization and admission | checklist-api-base, checklist-api-identity, checklist-api-objects, checklist-domain, checklist-store-activity-service, checklist-store-admission, checklist-store-agent-service, checklist-store-backup-records, checklist-store-core, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-native, checklist-store-owner-service, checklist-store-projects, checklist-store-runtime |
 | checklist-api-base | HTTP transport bounds, JSON framing and bounded responses |  |
 | checklist-api-identity | Identity and host attestation HTTP dispatch | checklist-api-base, checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-identity, checklist-store-runtime |
@@ -76,6 +76,7 @@ store or routes the action to a different server.
 | checklist-move-json | Exact numeric JSON for legacy move export, staging and projection. |  |
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-operations |
+| checklist-object-delta | CL-697 object deltas: seal the live managed objects a verified backup generation and earlier deltas do not cover | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
 | checklist-wire | Portable JSON admission and browser read, media and write wire types. |  |
 | checklist-web-core | Portable WebAssembly decoding for scoped browser projections | checklist-domain |
@@ -304,6 +305,15 @@ retains a fenced copy only after successful create verification. Preview retires
 its temporary database and staging directory. An interrupted copy stays private
 for operator inspection. The worker reconciles terminal source holds after the
 prior restore no longer uses the backup.
+
+Object deltas (CL-697): `checklist-server --seal-object-delta BASE[,DELTA=SHA256...]`
+runs inside the recovery container with its configuration, pool mount and identity.
+It seals every live managed object that the verified generation `BASE` and the
+listed earlier deltas (each pinned by its manifest SHA-256) do not hold with the
+same size and digest, to `system/backups/<delta>/managed/<object>`, writes the
+sealed manifest `system/backups/<delta>/manifest/<delta>`, and prints a receipt.
+It only reads the store, so a protected upgrade can cover the live inventory with
+a base plus small deltas instead of a full capture.
 
 Scheduled backups: when the API settings have `backup_interval_hours` (1 to
 168; production uses 24), the HTTP process checks every 30 seconds. It admits one

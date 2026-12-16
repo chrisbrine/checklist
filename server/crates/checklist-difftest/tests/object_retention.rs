@@ -139,3 +139,11 @@ async fn exhausted_capture_transient_unlink_retries_after_terminalization() {
         cases::exhausted_capture_transient_unlink_retries_after_terminalization().await;
     }
 }
+
+#[tokio::test]
+async fn seal_object_delta_covers_only_what_the_base_and_earlier_deltas_miss() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::object_delta().await;
+}

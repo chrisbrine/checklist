@@ -30,6 +30,7 @@ browser-gateway-fixture = []
 checklist-api = { path = "../checklist-api-http", features = ["difftest-fixture"] }
 checklist-api-registry = { path = "../checklist-api-registry", features = ["difftest-fixture"] }
 checklist-object-operations = { path = "../checklist-object-operations", features = ["difftest-fixture"] }
+checklist-object-delta = { path = "../checklist-object-delta" }
 checklist-object-recovery = { path = "../checklist-object-recovery", features = ["difftest-fixture"] }
 checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 checklist-transfer-edge = { path = "../checklist-transfer-edge", features = ["difftest-fixture"] }
