@@ -4,7 +4,7 @@ use crate::browser_protocol::ReadQuery;
 pub struct BrowserUnits {
     pub scoped: i64,
     pub matched: i64,
-    pub units: Vec<Unit>,
+    pub units: Vec<KeyedUnit>,
     pub categories: Value,
 }
 
@@ -19,11 +19,24 @@ pub fn owner_visible_message() -> &'static str {
     include_str!("../../../../checklist-store-core/src/owner_visible_message.sql")
 }
 
+/// O(1) category totals for browser `?ids=` delta reads from `ticket_category_counters`.
+pub async fn browser_ticket_counts(
+    db: &mut PgConnection,
+    ids: &[&str],
+    read: &ReadQuery,
+) -> Result<(i64, Value), Error> {
+    let view = read
+        .ticket_filter()
+        .map(|filter| filter.view)
+        .unwrap_or_else(default_view);
+    counts::category_counts(db, ids, &view.surface).await
+}
+
 pub async fn browser_ticket_units(
     db: &mut PgConnection,
     ids: &[&str],
     read: &ReadQuery,
-    offset: i64,
+    cursor: Option<&TicketCursor>,
 ) -> Result<BrowserUnits, Error> {
     let view = read
         .ticket_filter()
@@ -35,26 +48,44 @@ pub async fn browser_ticket_units(
         limit: Some(read.limit(25) as i64),
         ..Input::default()
     };
+    if counts::uses_fast_board(&input) {
+        let fast =
+            fast::read_board(db, ids, input.surface(), true, cursor, input.limit() + 1).await?;
+        return Ok(BrowserUnits {
+            scoped: fast.scoped,
+            matched: fast.matched,
+            units: fast.units,
+            categories: fast.categories,
+        });
+    }
     let query = query::input(db, &input)
         .await
         .map_err(|fault| match fault {
             Fault::Store(error) => error,
             Fault::Rule(_, _) => Error::InvalidInput,
         })?;
-    let pattern = query::pattern(input.query());
-    let sql = browser_window_sql();
     let BrowserWindow { window, categories }: BrowserWindow =
-        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        sqlx::query_as(sqlx::AssertSqlSafe(browser_window_sql()))
             .bind(ids)
             .bind(query)
-            .bind(pattern)
+            .bind(query::pattern(input.query()))
             .bind(input.locale())
             .bind(true)
             .bind(true)
-            .bind(offset)
+            .bind(
+                cursor
+                    .map(serde_json::to_value)
+                    .transpose()
+                    .map_err(|_| Error::Conflict)?,
+            )
+            .bind(cursor.is_some_and(|c| c.backward))
             .bind(input.limit() + 1)
             .fetch_one(db)
             .await?;
+    window_to_browser_units(window, categories)
+}
+
+fn window_to_browser_units(window: Window, categories: Value) -> Result<BrowserUnits, Error> {
     if !window.search_fits {
         return Err(Error::ResultTooLarge);
     }

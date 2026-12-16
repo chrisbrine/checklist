@@ -294,17 +294,19 @@ macro_rules! detail {
     }};
 }
 use detail;
+use pages::keyed_batch;
 
 async fn facet_rows(
     db: &mut PgConnection,
     ids: &[&str],
     query: String,
+    max_rows: usize,
 ) -> Result<Vec<Value>, Error> {
     let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(ids)
         .fetch_all(db)
         .await?;
-    if rows.len() > 10000 {
+    if rows.len() > max_rows {
         return Err(Error::ResultTooLarge);
     }
     Ok(rows)

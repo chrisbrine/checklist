@@ -1,5 +1,4 @@
 use super::*;
-use checklist_store_cursors::{open_page, seal_page};
 
 pub(super) fn validator(input: &Input, page: &SearchPage) -> String {
     if input.http_summary.is_some() && (input.owner_view() || page.more || page.previous.is_some())
@@ -45,42 +44,34 @@ pub(super) async fn input(db: &mut PgConnection, input: &Input) -> Result<Value,
     if let Some(keys) = keys {
         query_input["keys"] = json!(keys);
     }
+    if let Some(ids) = input.ids.as_ref() {
+        query_input["ids"] = json!(ids);
+    }
     Ok(query_input)
 }
+
 pub(super) async fn read(
     db: &mut PgConnection,
     state: &ReadState<'_>,
     context: &QueryContext<'_>,
 ) -> Result<SearchPage, Fault> {
     let input = context.input;
-    let query = input.query();
-    let limit = input.limit();
-    let Captured {
-        query_key,
-        binding,
-        now,
-        offset,
-    } = capture(db, state, context).await?;
-    let pattern = pattern(query);
-    let Window {
-        scoped,
-        matched,
-        window,
-        search_fits,
-    } = read_window(db, context, offset, &pattern).await?;
-    if !search_fits {
-        return Err(Fault::code("RESULT_TOO_LARGE"));
+    let captured = capture(db, state, context).await?;
+    let pattern = pattern(input.query());
+    if let Some(task_ids) = input.ids.as_deref() {
+        return read_delta_page(db, context, captured, task_ids, pattern).await;
     }
-    let mut units: Vec<Unit> = serde_json::from_value(window).map_err(|_| Error::Conflict)?;
-    let more = units.len() > limit as usize;
-    units.truncate(limit as usize);
-    let (next, previous) = (
-        more.then(|| seal_page(offset + limit, &binding, now, state.key))
-            .transpose()?,
-        (offset > 0)
-            .then(|| seal_page((offset - limit).max(0), &binding, now, state.key))
-            .transpose()?,
-    );
+    let limit = input.limit() as usize;
+    let backward = captured.cursor.as_ref().is_some_and(|c| c.backward);
+    let (scoped, matched, mut keyed) =
+        fetch_keyed(db, context, captured.cursor.as_ref(), &pattern).await?;
+    let has_extra = keyed.len() > limit;
+    keyed.truncate(limit);
+    if backward {
+        keyed.reverse();
+    }
+    let (more, next, previous) = seal_edges(&keyed, &captured, state.key, has_extra, backward)?;
+    let units = keyed.into_iter().map(KeyedUnit::into_unit).collect();
     Ok(SearchPage {
         scoped,
         matched,
@@ -88,12 +79,128 @@ pub(super) async fn read(
         more,
         next,
         previous,
-        binding,
-        query_key,
-        now,
+        binding: captured.binding,
+        query_key: captured.query_key,
+        now: captured.now,
         pattern,
     })
 }
+
+async fn read_delta_page(
+    db: &mut PgConnection,
+    context: &QueryContext<'_>,
+    captured: Captured,
+    task_ids: &[String],
+    pattern: String,
+) -> Result<SearchPage, Fault> {
+    let input = context.input;
+    let (scoped, keyed) = fast::read_delta(
+        db,
+        context.ids,
+        task_ids,
+        input.surface(),
+        input.owner_view(),
+        input.archived,
+    )
+    .await?;
+    let matched = keyed.len() as i64;
+    let units = keyed.into_iter().map(KeyedUnit::into_unit).collect();
+    Ok(SearchPage {
+        scoped,
+        matched,
+        units,
+        more: false,
+        next: None,
+        previous: None,
+        binding: captured.binding,
+        query_key: captured.query_key,
+        now: captured.now,
+        pattern,
+    })
+}
+
+async fn fetch_keyed(
+    db: &mut PgConnection,
+    context: &QueryContext<'_>,
+    cursor: Option<&TicketCursor>,
+    pattern: &str,
+) -> Result<(i64, i64, Vec<KeyedUnit>), Fault> {
+    let input = context.input;
+    let fetch = input.limit() + 1;
+    if counts::uses_fast_worker(input) {
+        let fast = fast::read_worker(db, context.ids, input.archived, cursor, fetch).await?;
+        return Ok((fast.scoped, fast.matched, fast.units));
+    }
+    if counts::uses_fast_board(input) {
+        let include_triages = matches!(input.surface(), "tickets" | "archived");
+        let fast = fast::read_board(
+            db,
+            context.ids,
+            input.surface(),
+            include_triages,
+            cursor,
+            fetch,
+        )
+        .await?;
+        return Ok((fast.scoped, fast.matched, fast.units));
+    }
+    let Window {
+        scoped,
+        matched,
+        window,
+        search_fits,
+    } = read_window(db, context, cursor, pattern).await?;
+    if !search_fits {
+        return Err(Fault::code("RESULT_TOO_LARGE"));
+    }
+    let keyed: Vec<KeyedUnit> = serde_json::from_value(window).map_err(|_| Error::Conflict)?;
+    Ok((scoped, matched, keyed))
+}
+
+fn seal_edges(
+    keyed: &[KeyedUnit],
+    captured: &Captured,
+    key: &[u8],
+    has_extra: bool,
+    backward: bool,
+) -> Result<(bool, Option<String>, Option<String>), Fault> {
+    let has_prev = if backward {
+        has_extra
+    } else {
+        captured.cursor.is_some() && !keyed.is_empty()
+    };
+    let more = if backward {
+        !keyed.is_empty()
+    } else {
+        has_extra
+    };
+    let next = if more {
+        keyed
+            .last()
+            .map(|u| {
+                u.cursor
+                    .with_backward(false)
+                    .seal(&captured.binding, captured.now, key)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let previous = if has_prev {
+        keyed
+            .first()
+            .map(|u| {
+                u.cursor
+                    .with_backward(true)
+                    .seal(&captured.binding, captured.now, key)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    Ok((more, next, previous))
+}
+
 pub(super) fn pattern(text: &str) -> String {
     let mut pattern = String::from("%");
     for ch in text.chars() {
@@ -110,8 +217,9 @@ struct Captured {
     query_key: String,
     binding: String,
     now: i64,
-    offset: i64,
+    cursor: Option<TicketCursor>,
 }
+
 async fn capture(
     db: &mut PgConnection,
     state: &ReadState<'_>,
@@ -142,35 +250,35 @@ async fn capture(
     ))?
     .to_string();
     let binding = Digest::canonical(&(&query_key, fence, retention_epoch))?.to_string();
-    let offset = input
+    let cursor = input
         .cursor
         .as_deref()
-        .map(|token| open_page(token, &binding, now, state.key))
-        .transpose()?
-        .unwrap_or(0);
+        .map(|token| TicketCursor::open(token, &binding, now, state.key))
+        .transpose()?;
     Ok(Captured {
         query_key,
         binding,
         now,
-        offset,
+        cursor,
     })
 }
+
 /// The cursor family. A compact page binds its level, so named fields equal to the compact
 /// set never continue its cursor (CL-639).
 fn page_kind(input: &Input, fields: &BTreeSet<String>) -> &'static str {
     if input.http_summary.is_some() {
-        "ticket-page-http-summary-v1"
+        "ticket-page-http-summary-v2"
     } else if input.fields.is_empty() && !fields.is_empty() {
-        "ticket-page-compact-v1"
+        "ticket-page-compact-v2"
     } else {
-        "ticket-page-v1"
+        "ticket-page-v2"
     }
 }
 
 async fn read_window(
     db: &mut PgConnection,
     context: &QueryContext<'_>,
-    offset: i64,
+    cursor: Option<&TicketCursor>,
     pattern: &str,
 ) -> Result<Window, Error> {
     let input = context.input;
@@ -180,6 +288,11 @@ async fn read_window(
     let owner_view = input.owner_view();
     let limit = input.limit();
     let include_triages = owner_view && matches!(input.surface(), "tickets" | "archived");
+    let cursor_val = cursor
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| Error::Conflict)?;
+    let backward = cursor.is_some_and(|c| c.backward);
     let window = sqlx::query_as(include_str!("../ticket_window.sql"))
         .bind(ids)
         .bind(query_input)
@@ -187,7 +300,8 @@ async fn read_window(
         .bind(locale)
         .bind(owner_view)
         .bind(include_triages)
-        .bind(offset)
+        .bind(cursor_val)
+        .bind(backward)
         .bind(limit + 1)
         .fetch_one(&mut *db)
         .await?;

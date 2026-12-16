@@ -294,6 +294,7 @@ storage_job_items descriptor job_id object_id ordinal reason reference_match sec
 storage_jobs cause cleared_bytes completed_at created_at descriptor_page_generation details id item_count kind last_backup_proof_order last_error_code legacy_backup_seen_rowid legacy_copy_retry_consumed legacy_payload_id media_round_id parent_command_id parent_principal processed_count project_id retained_bytes revision round_family selected_bytes state storage_order summary task_id updated_at
 store_removal_fence epoch singleton
 tags color id name project_id retired revision sort_order storage_order
+ticket_category_counters bucket project_id status_category ticket_count
 ticket_tags project_id tag_id ticket_id
 tickets active_attempt_id archived assigned_owner assigned_session_id brief close_activity_at closed_at created_at current_manifest_id details epic_id health_due_at id key kind priority project_id purged purged_at readiness revision sort_order status_id storage_order title trashed updated_at
 triage_memberships actor details exit_id exit_reason exited_at id joined_at project_id revision task_id triage_id
@@ -375,8 +376,7 @@ def verify_schema(db, ledger_tables):
     compared = ledger_tables.union(*NON_LEDGER_ROUTES.values())
     unmatched = compared.symmetric_difference(SCHEMA_COLUMNS)
     require(not unmatched, "target relation has no comparison route: " + ", ".join(sorted(unmatched)))
-    actual = schema_relations(db)
-    check_schema(actual)
+    check_schema(schema_relations(db))
 
 
 def check_schema(actual):
@@ -397,8 +397,7 @@ def check_schema(actual):
 
 
 def verify_empty_destination(db, destination):
-    actual = schema_relations(db)
-    check_schema(actual)
+    check_schema(schema_relations(db))
     seeds = {
         "installation": f"server_id={literal(destination['server'])}::uuid AND "
                         f"incarnation={literal(destination['incarnation'])}::uuid AND "

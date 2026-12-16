@@ -1,4 +1,19 @@
 use super::{ActivitySubject, Coverage, Cursor, PAGE_ROWS, stream::PageScan};
+
+pub(super) struct BrowserChange<'a> {
+    pub sequence: i64,
+    pub project: &'a str,
+    pub projections: &'a [String],
+    pub ticket: Option<(&'a str, Option<i64>)>,
+    pub reserved_bytes: usize,
+}
+
+pub(super) fn ticket_delta_json(id: &str, rev: Option<i64>) -> serde_json::Value {
+    match rev {
+        Some(rev) => serde_json::json!([{"id": id, "revision": rev.to_string()}]),
+        None => serde_json::json!([{"id": id}]),
+    }
+}
 use checklist_domain::identity::{
     Audience, BROWSER_PROJECT_LIMIT, BrowserCapability, browser_capabilities_valid,
     identifier_valid,
@@ -86,7 +101,7 @@ pub(super) async fn scan(
             .collect::<Vec<_>>()
     };
     use BrowserCapability::*;
-    let mut rows = sqlx::query_as::<_, (i64, String, Vec<String>)>(CHANGES)
+    let mut rows = sqlx::query_as::<_, BrowserRow>(CHANGES)
         .bind(after)
         .bind(head)
         .bind(PAGE_ROWS)
@@ -101,16 +116,57 @@ pub(super) async fn scan(
         .fetch(db);
     let mut result = PageScan::new(after, true);
     let reserve = if replaying { 8192 } else { 0 };
-    while let Some((sequence, project, projection)) = rows.try_next().await? {
-        if !result.browser_change(sequence, cursor, &project, &projection, reserve)? {
+    while let Some(row) = rows.try_next().await? {
+        let ticket = ticket_delta(
+            &row.projections,
+            row.ticket_id.as_deref(),
+            row.entity_revision,
+        );
+        let change = BrowserChange {
+            sequence: row.seq,
+            project: &row.project_id,
+            projections: &row.projections,
+            ticket,
+            reserved_bytes: reserve,
+        };
+        if !result.browser_change(change, cursor)? {
             break;
         }
     }
     Ok(result)
 }
 
+#[derive(sqlx::FromRow)]
+struct BrowserRow {
+    seq: i64,
+    project_id: String,
+    projections: Vec<String>,
+    ticket_id: Option<String>,
+    entity_revision: Option<i64>,
+}
+
+fn ticket_delta<'a>(
+    projections: &[String],
+    ticket_id: Option<&'a str>,
+    entity_revision: Option<i64>,
+) -> Option<(&'a str, Option<i64>)> {
+    let has_tickets = projections.iter().any(|name| name == "tickets");
+    if has_tickets {
+        ticket_id
+            .filter(|id| identifier_valid(id))
+            .map(|id| (id, entity_revision.filter(|rev| *rev > 0)))
+    } else {
+        None
+    }
+}
+
 const CHANGES: &str = concat!(
-    "SELECT e.seq,e.project_id::text,classes.projections
+    "SELECT e.seq,e.project_id::text AS project_id,classes.projections,
+            CASE WHEN e.entity_kind IN ('task','ticket') AND EXISTS (
+              SELECT 1 FROM checklist.tickets t
+              WHERE (t.project_id,t.id)=(e.project_id,e.entity_id) AND NOT t.purged
+            ) THEN e.entity_id::text END AS ticket_id,
+            e.entity_revision
      FROM checklist.events e CROSS JOIN LATERAL (
        SELECT array_agg(name ORDER BY ordinal) AS projections FROM (VALUES
          (1,'projects',e.project_id=ANY($4::text[]) AND e.entity_kind='project'),

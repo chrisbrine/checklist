@@ -4,51 +4,40 @@ import {inboxToolbar, ticketToolbar} from "./filters-view.js";
 import {requestRows} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, setPager, setStatus, ui} from "./layout.js";
 import {
-  Lane, Unavailable, failureText, fetchAllRows, fetchPages, interrupted,
-  makePage, mergePage, nextCursor, pageCounts, settledFailure,
+  Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows,
+  fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts,
+  patchPageBuckets, settledFailure,
 } from "./loader.js";
 import {infoView} from "./project-view.js";
 import {paths, scopedKey} from "./routes.js";
-import {epicRows, ticketSections} from "./tickets-view.js";
+import {defaultRowHeight, epicRows, ticketSections, virtualThreshold} from "./tickets-view.js";
 
 const maxAutoFills = 12;
 const preloadMarginPx = 450;
 
-function spec(app) {
+function spec(app, ticketOptions = null) {
   const {state} = app;
   const all = {allowed_projects: state.projects.map(project => project.id)};
   const local = {project_id: state.project};
   const name = app.projectName(state.project);
-  if (state.surface === "all") {
-    return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c), decoder: "decodeAllTickets", scope: all};
-  }
-  if (state.surface === "inbox") {
-    const scope = state.inbox.project ? {project_id: state.inbox.project} : all;
-    return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope};
-  }
-  if (state.surface === "agents") {
-    return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
-  }
-  if (state.tab === "epics") {
-    return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
-  }
+  if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all};
+  if (state.surface === "inbox") return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope: state.inbox.project ? {project_id: state.inbox.project} : all};
+  if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
+  if (state.tab === "epics") return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
   if (state.tab === "info") return {kind: "info", title: `${name} · Info`};
-  return {kind: "tickets", title: `${name} · Tickets`, build: c => paths.tickets(state.project, state.filters, c),
-    decoder: "decodeRichTickets", scope: local};
+  return {kind: "tickets", title: `${name} · Tickets`, build: c => paths.tickets(state.project, state.filters, c, ticketOptions), decoder: "decodeRichTickets", scope: local};
 }
 
 const views = {
-  tickets: (data, app) => ({
-    toolbar: ticketToolbar(app.state.filters, data.tickets_page.facets, filters => app.filter(filters),
-      app.state.surface === "all" ? id => app.projectName(id) : null),
-    nodes: ticketSections(data, app.listContext()),
+  tickets: (data, app, viewport) => ({
+    toolbar: ticketToolbar(app.state.filters, data.tickets_page.facets, f => app.filter(f), app.state.surface === "all" ? id => app.projectName(id) : null),
+    nodes: ticketSections(data, {...app.listContext(), viewport}),
     next: nextCursor("tickets", data),
   }),
   epics: (data, app) => ({nodes: epicRows(data, app.listContext()), next: nextCursor("epics", data)}),
   inbox: (data, app) => ({
-    toolbar: inboxToolbar(app.state.inbox, app.state.projects, data, filters => app.filterInbox(filters)),
-    nodes: requestRows(data, app.listContext()),
-    next: nextCursor("inbox", data),
+    toolbar: inboxToolbar(app.state.inbox, app.state.projects, data, f => app.filterInbox(f)),
+    nodes: requestRows(data, app.listContext()), next: nextCursor("inbox", data),
     status: `${data.open_count} open · ${data.snoozed_count} snoozed · ${data.answered_count} answered`,
   }),
   agents: (data, app) => ({nodes: rosterView(data, app.listContext()), next: nextCursor("agents", data)}),
@@ -56,19 +45,16 @@ const views = {
 
 /** The middle list pane: one surface at a time with accumulated live infinite-scroll pagination. */
 export class MainPane {
-  lane = new Lane();
-  moreLane = new Lane();
-  machines = new Lane();
-  triageLane = new Lane();
-  page = null;
-  next = null;
-  loadingMore = false;
-  loadMoreError = null;
-  autoFills = 0;
-  triageLoads = new Map();
+  constructor(app) {
+    this.app = app;
+    this.lane = new Lane(); this.moreLane = new Lane(); this.machines = new Lane(); this.triageLane = new Lane();
+    this.page = this.next = this.loadMoreError = this.viewportOverride = null;
+    this.loadingMore = false; this.autoFills = 0; this.triageLoads = new Map();
+  }
+  #facetCache = new Map();
   #raf = null;
-
-  constructor(app) { this.app = app; }
+  #scrollRaf = null;
+  #lastVirtualBand = null;
 
   abort() {
     for (const lane of [this.lane, this.moreLane, this.machines, this.triageLane]) lane.abort();
@@ -76,91 +62,129 @@ export class MainPane {
   }
 
   clear() {
-    this.page = this.next = this.loadMoreError = null;
-    this.loadingMore = false;
-    this.autoFills = 0;
-    this.triageLoads.clear();
+    this.page = this.next = this.loadMoreError = this.#lastVirtualBand = null;
+    this.loadingMore = false; this.autoFills = 0; this.triageLoads.clear(); this.#facetCache.clear();
   }
 
-  /** Attach IntersectionObserver and scroll fallback for dynamic live pagination. */
+  /** Forget cached project facets when taxonomy, epics or triages change (hook for live.js). */
+  invalidateFacets(projectId = null) {
+    if (projectId === null) this.#facetCache.clear();
+    else { this.#facetCache.delete(projectId); this.#facetCache.delete("__all__"); }
+  }
+
+  /** Fetch project facets from separate cacheable reads (hook for CL-694 / cold facet hydration). */
+  async loadProjectFacets(project, signal) {
+    const facets = await fetchProjectFacets(this.app.reader, project, signal);
+    this.#facetCache.set(project, facets);
+    return facets;
+  }
+
+  /** Current scroll viewport geometry for DOM virtualization and viewport-only refresh. */
+  viewport() {
+    if (this.viewportOverride) return this.viewportOverride;
+    const box = document.getElementById?.("main");
+    return {
+      scrollTop: box?.scrollTop ?? globalThis.window?.scrollY ?? 0,
+      height: box?.clientHeight || globalThis.window?.innerHeight || 0,
+      rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold,
+    };
+  }
+
+  /** Attach IntersectionObserver and scroll fallback for dynamic live pagination and virtualization. */
   observeScroll() {
     observePager(preloadMarginPx, () => { void this.loadMore(); }, () => {
       this.autoFills = 0;
       this.#scheduleAutoFill();
+      this.#scheduleVirtualRender();
     });
   }
 
+  #scheduleVirtualRender() {
+    if (this.page?.kind !== "tickets" || this.#scrollRaf !== null) return;
+    const vp = this.viewport();
+    if (!vp.height || this.page.data.tickets_page.units.length <= (vp.threshold ?? virtualThreshold)) return;
+    const band = Math.floor(vp.scrollTop / ((vp.rowHeight ?? defaultRowHeight) * 4));
+    if (band === this.#lastVirtualBand) return;
+    const run = () => { this.#scrollRaf = null; this.#lastVirtualBand = band; this.render("passive"); };
+    if (typeof window?.requestAnimationFrame === "function") this.#scrollRaf = window.requestAnimationFrame(run);
+    else run();
+  }
+
+  #facetKey() { return this.app.state.surface === "project" ? this.app.state.project : "__all__"; }
+  #currentSpec() { return spec(this.app, this.#facetCache.has(this.#facetKey()) ? {facets: "none"} : null); }
+  #applyCachedFacets(page) { return cachePageFacets(this.#facetCache, this.#facetKey(), page); }
+
   /** Paths currently displayed, used to decide which live changes need a visible refresh. */
   paths() {
-    const {state} = this.app;
-    const current = spec(this.app);
+    const {state} = this.app, current = this.#currentSpec();
     if (current.kind === "info") return [paths.project(state.project), paths.policy(state.project), paths.taxonomy(state.project)];
     const loaded = this.page?.kind === current.kind && this.page.loadedPaths?.length ? this.page.loadedPaths : [current.build(null)];
-    const machines = current.kind === "agents" ? this.#expandedMachines().map(([project, id]) => paths.agents(project, id, null)) : [];
-    const triages = current.kind === "tickets"
-      ? [...this.triageLoads.values()].map(entry => paths.triage(entry.triage.project_id, entry.triage.id, null))
-      : [];
+    const machines = current.kind === "agents" ? this.#expandedMachines().map(([p, id]) => paths.agents(p, id, null)) : [];
+    const triages = current.kind === "tickets" ? [...this.triageLoads.values()].map(e => paths.triage(e.triage.project_id, e.triage.id, null)) : [];
     return [...loaded, ...machines, ...triages];
   }
 
   #expandedMachines() {
-    return [...this.app.state.sessions.keys()].filter(key => this.app.state.expanded.has(key))
-      .map(key => this.app.state.sessions.get(key).machine);
+    return [...this.app.state.sessions.keys()].filter(k => this.app.state.expanded.has(k)).map(k => this.app.state.sessions.get(k).machine);
   }
 
   /** Load the current surface. Passive refreshes throw on temporary failures and keep earlier data marked stale. */
   async load(mode) {
-    const current = spec(this.app);
+    const current = this.#currentSpec();
     ui.mainHeading.textContent = current.title;
     renderTabs(this.app.state, nav => this.app.go(nav));
     if (mode !== "passive") this.#resetBeforeLoad();
     const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
-      || this.app.state.projects.find(project => project.id === this.app.state.project)?.tickets_readable;
+      || this.app.state.projects.find(p => p.id === this.app.state.project)?.tickets_readable;
     if (!readable) return this.#failed(new Unavailable("tickets_read", false), mode);
     return this.app.run(this.lane, signal => current.kind === "info" ? this.#info(signal, mode) : this.#page(current, signal, mode));
   }
 
+  /** Apply SSE ticket ID deltas in place via `?ids=` without reloading pages (hook for CL-694 live.js). */
+  async applyTicketDelta(projectId, ticketChanges, signal) {
+    const {state} = this.app;
+    if (this.page?.kind !== "tickets" || state.filters.text) return false;
+    if (state.surface === "project" && state.project !== projectId) return true;
+    const ids = [...new Set((ticketChanges ?? []).map(item => typeof item === "string" ? item : item?.id).filter(Boolean))];
+    if (!ids.length || ids.length > 50) return false;
+    const result = await this.app.reader.json(paths.ticketDelta(projectId, ids, state.filters), "decodeRichTickets", {project_id: projectId}, signal);
+    const nextPage = patchPageBuckets(this.page, result.data, ids.map(id => scopedKey(projectId, id)), state.filters);
+    if (!nextPage) return false;
+    this.page = nextPage;
+    this.render("passive");
+    return true;
+  }
+
   #resetBeforeLoad() {
-    this.moreLane.abort();
-    this.triageLane.abort();
-    this.loadingMore = false;
-    this.loadMoreError = null;
-    this.autoFills = 0;
+    this.moreLane.abort(); this.triageLane.abort();
+    this.loadingMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null;
     this.triageLoads.clear();
     setStatus("Loading…");
   }
 
   async #page(current, signal, mode) {
-    const targetPages = mode === "passive" && this.page?.kind === current.kind ? Math.max(1, this.page.pagesLoaded ?? 1) : 1;
     try {
-      const nextPage = await fetchPages(this.app.reader, current, targetPages, signal);
-      this.page = nextPage;
-      this.next = nextPage.next;
-      this.loadMoreError = null;
+      this.page = this.#applyCachedFacets(await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal));
+      this.next = this.page.next; this.loadMoreError = null;
       if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
       this.render(mode);
       if (mode !== "passive") this.#scheduleAutoFill();
       return true;
-    } catch (error) {
-      return this.#failed(error, mode);
-    }
+    } catch (error) { return this.#failed(error, mode); }
   }
 
   /** Fetch and append the next page dynamically without resetting scroll or focus. */
   async loadMore(manual = false) {
     if (!this.page || !this.next || this.loadingMore) return false;
-    const current = spec(this.app);
+    const current = this.#currentSpec();
     if (current.kind !== this.page.kind) return false;
     if (manual) this.autoFills = 0;
-    const cursor = this.next;
-    const expectedKind = this.page.kind;
-    this.loadingMore = true;
-    this.loadMoreError = null;
+    const cursor = this.next, expectedKind = this.page.kind;
+    this.loadingMore = true; this.loadMoreError = null;
     this.#updatePager();
-    try {
-      return await this.app.run(this.moreLane, signal => this.#appendPage(current, expectedKind, cursor, signal));
-    } catch (error) {
+    try { return await this.app.run(this.moreLane, signal => this.#appendPage(current, expectedKind, cursor, signal)); }
+    catch (error) {
       this.loadingMore = false;
       if (interrupted(error)) return false;
       this.loadMoreError = failureText(error);
@@ -170,19 +194,15 @@ export class MainPane {
   }
 
   async #appendPage(current, kind, cursor, signal) {
-    const path = current.build(cursor);
     const result = await this.app.reader.page(current.build, cursor, current.decoder, current.scope, signal);
     if (!this.page || this.page.kind !== kind) return false;
     if (result.reset) {
-      this.page = makePage(kind, result.data, 1, [current.build(null)]);
+      this.page = this.#applyCachedFacets(makePage(kind, result.data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [result.data]}));
       announce("This list changed. Reloaded from the top.");
     } else {
-      const merged = mergePage(kind, this.page.data, result.data);
-      this.page = makePage(kind, merged, (this.page.pagesLoaded ?? 1) + 1, [...(this.page.loadedPaths ?? []), path]);
+      this.page = this.#applyCachedFacets(appendPageBucket(this.page, kind, current.build(cursor), cursor, result.data));
     }
-    this.next = this.page.next;
-    this.loadingMore = false;
-    this.loadMoreError = null;
+    this.next = this.page.next; this.loadingMore = false; this.loadMoreError = null;
     this.render("passive");
     this.#scheduleAutoFill();
     return true;
@@ -194,22 +214,19 @@ export class MainPane {
     if (!this.#canAutoFill() || this.#raf !== null || typeof window?.requestAnimationFrame !== "function") return;
     this.#raf = window.requestAnimationFrame(() => {
       this.#raf = null;
-      if (!this.#canAutoFill() || !pagerNearBottom(preloadMarginPx)) return;
-      this.autoFills += 1;
-      void this.loadMore();
+      if (this.#canAutoFill() && pagerNearBottom(preloadMarginPx)) { this.autoFills += 1; void this.loadMore(); }
     });
   }
 
   #updatePager() {
     if (!this.page) return setPager({hasMore: false});
-    const {loaded, total} = pageCounts(this.page.kind, this.page.data);
-    setPager({hasMore: Boolean(this.next), loading: this.loadingMore, error: this.loadMoreError, loaded, total});
+    setPager({hasMore: Boolean(this.next), loading: this.loadingMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
   }
 
   /** Render the accumulated pages again without a read, keeping focus and scroll. */
   render(mode = "passive") {
     if (!this.page) return;
-    const view = views[this.page.kind](this.page.data, this.app);
+    const view = views[this.page.kind](this.page.data, this.app, this.viewport());
     const passive = mode === "passive" || mode === "filter";
     if (mode !== "passive" || !ui.toolbar.contains(document.activeElement)) replace(ui.toolbar, [view.toolbar], {passive, announce});
     replace(ui.list, view.nodes, {passive, announce});
@@ -232,21 +249,20 @@ export class MainPane {
   }
 
   async #readInfoPart(project, path, decoder, signal) {
-    try {
-      return {value: await this.app.reader.json(path, decoder, {project_id: project}, signal), failure: null};
-    } catch (error) {
+    try { return {value: await this.app.reader.json(path, decoder, {project_id: project}, signal), failure: null}; }
+    catch (error) {
       if (interrupted(error)) throw error;
       return {value: {error: failureText(error)}, failure: settledFailure(error) ? null : error};
     }
   }
 
   async #info(signal, mode) {
-    const project = this.app.state.project;
-    const parts = {};
+    const project = this.app.state.project, parts = {};
     let failure = null;
-    const reads = [["project", paths.project(project), "decodeProjectDetail"], ["policy", paths.policy(project), "decodePolicy"],
-      ["taxonomy", paths.taxonomy(project), "decodeTaxonomy"]];
-    for (const [name, path, decoder] of reads) {
+    for (const [name, path, decoder] of [
+      ["project", paths.project(project), "decodeProjectDetail"], ["policy", paths.policy(project), "decodePolicy"],
+      ["taxonomy", paths.taxonomy(project), "decodeTaxonomy"],
+    ]) {
       const res = await this.#readInfoPart(project, path, decoder, signal);
       parts[name] = res.value;
       failure ??= res.failure;
@@ -264,14 +280,12 @@ export class MainPane {
   /** Fetch all member tickets for one expanded Triage when its members were only partially loaded. */
   async loadTriageMembers(triage) {
     if (!triage || triage.partial) return;
-    const key = scopedKey(triage.project_id, triage.id);
-    const existing = this.triageLoads.get(key);
+    const key = scopedKey(triage.project_id, triage.id), existing = this.triageLoads.get(key);
     if (existing?.status === "loading") return;
     this.triageLoads.set(key, {triage, status: "loading", rows: existing?.rows ?? [], error: null});
     this.render("passive");
     await this.app.run(this.triageLane, signal => this.#fetchTriageMembers(key, triage, signal)).catch(error => {
-      if (interrupted(error)) return;
-      const cur = this.triageLoads.get(key);
+      const cur = !interrupted(error) && this.triageLoads.get(key);
       if (cur) this.triageLoads.set(key, {...cur, status: "error", error: failureText(error)});
     });
     this.render("passive");
@@ -287,17 +301,13 @@ export class MainPane {
     for (const [key, entry] of [...this.triageLoads.entries()]) {
       if (!this.app.state.expanded.has(`triage:${key}`)) continue;
       try { await this.#fetchTriageMembers(key, entry.triage, signal); }
-      catch (error) {
-        if (interrupted(error)) throw error;
-        this.triageLoads.set(key, {...entry, status: "error", error: failureText(error)});
-      }
+      catch (error) { if (interrupted(error)) throw error; this.triageLoads.set(key, {...entry, status: "error", error: failureText(error)}); }
     }
   }
 
   /** Expand or collapse one roster computer, loading its sessions on first expansion. */
   async toggleMachine(computer) {
-    const {state} = this.app;
-    const key = machineKey(computer);
+    const {state} = this.app, key = machineKey(computer);
     if (state.expanded.has(key)) { state.expanded.delete(key); return this.render(); }
     state.expanded.add(key);
     state.sessions.set(key, {status: "loading", rows: [], machine: [computer.project_id, computer.id]});
@@ -309,10 +319,8 @@ export class MainPane {
   }
 
   async #loadMachine(key, signal) {
-    const entry = this.app.state.sessions.get(key);
-    const [project, id] = entry.machine;
-    const result = await this.app.reader.page(c => paths.agents(project, id, c), null, "decodeAgents",
-      {project_id: project, machine_id: id}, signal);
+    const entry = this.app.state.sessions.get(key), [project, id] = entry.machine;
+    const result = await this.app.reader.page(c => paths.agents(project, id, c), null, "decodeAgents", {project_id: project, machine_id: id}, signal);
     this.app.state.sessions.set(key, {...entry, status: "ready", rows: result.data.rows, error: null});
   }
 

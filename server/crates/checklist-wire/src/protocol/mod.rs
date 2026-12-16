@@ -173,6 +173,7 @@ impl ReadKind {
             self,
             Self::Projects | Self::Bootstrap | Self::Events | Self::Request
         ) && !query.has("message_id")
+            && !query.has("ids")
     }
 
     pub fn byte_limit(self, query: &ReadQuery) -> usize {

@@ -67,6 +67,7 @@ storage_job_descriptor_pages first_item=bigint item_count=integer job_id=entity_
 storage_job_items descriptor=small_json job_id=entity_id ordinal=bigint reason=text section=text size=byte_count state=text
 storage_jobs cause=text cleared_bytes=byte_count descriptor_page_generation=entity_id details=small_json id=entity_id item_count=bigint kind=text last_backup_proof_order=bigint last_error_code=text legacy_backup_seen_rowid=bigint media_round_id=entity_id parent_command_id=entity_id parent_principal=entity_id processed_count=bigint project_id=entity_id retained_bytes=byte_count revision=revision_number round_family=text selected_bytes=byte_count state=text storage_order=bigint summary=small_json task_id=entity_id
 tags color=text id=entity_id name=text project_id=entity_id revision=revision_number sort_order=bigint storage_order=bigint
+ticket_category_counters bucket=text project_id=text status_category=text ticket_count=bigint
 ticket_search_grams gram=text profile_id=entity_id project_id=entity_id source_id=entity_id source_kind=text
 ticket_tags project_id=entity_id tag_id=entity_id ticket_id=entity_id
 tickets active_attempt_id=entity_id assigned_session_id=entity_id brief=text current_manifest_id=entity_id details=small_json epic_id=entity_id id=entity_id key=text kind=text priority=text project_id=entity_id readiness=text revision=revision_number sort_order=bigint status_id=entity_id storage_order=bigint title=text

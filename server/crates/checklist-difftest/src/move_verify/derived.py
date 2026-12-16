@@ -51,6 +51,21 @@ DERIVED_READS = {
         ) f
         GROUP BY 1,2
     """,
+    "ticket_category_counters": """
+        SELECT t.project_id,
+               checklist.ticket_counter_bucket(
+                   t.trashed,
+                   t.archived,
+                   checklist.ticket_counter_category(t.readiness, s.category)
+               ) AS bucket,
+               checklist.ticket_counter_category(t.readiness, s.category) AS status_category,
+               count(*) AS ticket_count
+        FROM checklist.tickets t
+        LEFT JOIN checklist.statuses s
+          ON (s.project_id, s.id) = (t.project_id, t.status_id)
+        WHERE NOT t.purged
+        GROUP BY 1,2,3
+    """,
 }
 
 

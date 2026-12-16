@@ -1,8 +1,11 @@
 use super::*;
+use checklist_domain::identity::BrowserCapability;
 use checklist_store_runtime::identity::browser_protocol::{
     ReadKind, ReadPath, ReadQuery, TARGET_BYTES, strong_etag,
 };
 use checklist_store_runtime::identity::{BrowserBody, BrowserReadSpec, BrowserResponse};
+
+type ReadTarget<'a> = (ReadPath<'a>, ReadQuery, BrowserCapability);
 
 pub(super) fn routes(mut router: Router<BrowserApi>) -> Router<BrowserApi> {
     for path in super::routes::RICH_READ_PATHS {
@@ -29,8 +32,9 @@ async fn project(
     let access = api.identity.project_access();
     if let Some(project) = path.project
         && path.kind == ReadKind::Tickets
-        && !input.has("text")
-        && !input.has("filter")
+        && !["text", "filter", "ids", "facets"]
+            .iter()
+            .any(|k| input.has(k))
     {
         return access
             .browser_compact(request, &api.key, project, &input, validator)
@@ -69,14 +73,7 @@ pub(super) fn project_list(uri: &axum::http::Uri) -> Result<BrowserProjection, A
 pub(super) fn read_target<'a>(
     parts: &axum::http::request::Parts,
     path: &'a str,
-) -> Result<
-    (
-        ReadPath<'a>,
-        ReadQuery,
-        checklist_domain::identity::BrowserCapability,
-    ),
-    AuthError,
-> {
+) -> Result<ReadTarget<'a>, AuthError> {
     if parts
         .uri
         .path_and_query()

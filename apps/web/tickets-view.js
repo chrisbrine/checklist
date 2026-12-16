@@ -3,10 +3,26 @@ import {scopedKey} from "./routes.js";
 
 const rank = ["active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"];
 const aliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
+export const virtualThreshold = 80;
+export const defaultRowHeight = 46;
+const sectionHeaderPx = 36;
+const triageItemPx = 56;
 export const categoryLabels = {
   active: "Active", review: "Review", ready: "Ready", queued: "Queued", blocked: "Blocked",
   parked: "Parked", draft: "Draft", done: "Done", canceled: "Canceled", unknown: "Other",
 };
+
+/** Compute the visible slice `[start, end)` and spacer heights for one ticket section. */
+export function virtualRange(total, offsetTop, scrollTop, viewportHeight, rowHeight = defaultRowHeight, overscan = 10) {
+  if (!viewportHeight || viewportHeight <= 0 || total <= 0) return {start: 0, end: total, topPx: 0, bottomPx: 0, virtualized: false};
+  const relTop = Math.max(0, scrollTop - offsetTop);
+  const relBottom = scrollTop + viewportHeight - offsetTop;
+  if (relBottom < -overscan * rowHeight) return {start: 0, end: 0, topPx: 0, bottomPx: total * rowHeight, virtualized: true};
+  if (relTop > (total + overscan) * rowHeight) return {start: total, end: total, topPx: total * rowHeight, bottomPx: 0, virtualized: true};
+  const start = Math.max(0, Math.floor(relTop / rowHeight) - overscan);
+  const end = Math.min(total, start + Math.ceil(viewportHeight / rowHeight) + overscan * 2);
+  return {start, end, topPx: start * rowHeight, bottomPx: Math.max(0, total - end) * rowHeight, virtualized: true};
+}
 
 export function displayCategory(ticket) {
   const category = aliases[ticket.status_category] ?? ticket.status_category;
@@ -246,26 +262,55 @@ function summaryBar(window, loadedTickets, ctx) {
     chips.length ? el("div", {className: "summary-chips", attrs: {role: "group", "aria-label": "Status totals"}}, ...chips) : null);
 }
 
+function virtualSpacer(edge, heightPx) {
+  const li = el("li", {className: "virtual-spacer", attrs: {"aria-hidden": "true"}, data: {virtual: edge}});
+  if (li.style) li.style.height = `${heightPx}px`; else li.setAttribute("style", `height:${heightPx}px`);
+  return li;
+}
+
+function sectionList(section, range, ctx) {
+  const items = [];
+  if (range.topPx > 0) items.push(virtualSpacer("top", range.topPx));
+  for (let idx = range.start; idx < range.end; idx += 1) items.push(ticketRow(section.entries[idx], ctx));
+  if (range.bottomPx > 0) items.push(virtualSpacer("bottom", range.bottomPx));
+  return el("ul", {className: "rows", data: {total: String(section.entries.length), windowStart: String(range.start), windowEnd: String(range.end)}}, ...items);
+}
+
+function ordinarySection(section, offsetTop, vp, virtualize, ctx) {
+  const range = virtualize
+    ? virtualRange(section.entries.length, offsetTop, vp.scrollTop, vp.height, vp.rowHeight, vp.overscan)
+    : {start: 0, end: section.entries.length, topPx: 0, bottomPx: 0, virtualized: false};
+  return el("section", {className: "status-section", data: {section: section.key}},
+    heading(3, `${section.label} · ${section.entries.length}`, `section:${section.key}`),
+    sectionList(section, range, ctx));
+}
+
+function triagesBlock(triages, hasMore, ctx) {
+  const label = hasMore ? `Triages · ${triages.length}+` : `Triages · ${triages.length}`;
+  return el("section", {className: "status-section triages-section", data: {section: "triages"}},
+    heading(3, label, "section:triages"),
+    el("ul", {className: "rows"}, ...triages.map(entry => triageBlock(entry, ctx))));
+}
+
 /** Render accumulated ticket units as top-level Triages plus ungrouped status/Epic sections. */
 export function ticketSections(page, ctx) {
   const window = page.tickets_page;
-  ctx = {...ctx, facets: window.facets};
-  const {triages, sections, loadedTickets} = arrange(window, ctx.group, ctx.triageLoads);
+  const scoped = {...ctx, facets: window.facets};
+  const {triages, sections, loadedTickets} = arrange(window, scoped.group, scoped.triageLoads);
+  const vp = scoped.viewport ? {rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold, ...scoped.viewport} : null;
+  const virtualize = Boolean(vp && vp.height > 0 && sections.reduce((sum, s) => sum + s.entries.length, 0) > vp.threshold);
+  const rowHeight = vp?.rowHeight ?? defaultRowHeight;
+  let cursorY = sectionHeaderPx;
   const blocks = [];
-  if (triages.length) {
-    const label = window.has_more ? `Triages · ${triages.length}+` : `Triages · ${triages.length}`;
-    blocks.push(el("section", {className: "status-section triages-section", data: {section: "triages"}},
-      heading(3, label, "section:triages"),
-      el("ul", {className: "rows"}, ...triages.map(entry => triageBlock(entry, ctx)))));
-  }
+  if (triages.length) { blocks.push(triagesBlock(triages, window.has_more, scoped)); cursorY += sectionHeaderPx + triages.length * triageItemPx; }
   if (triages.length && sections.length) blocks.push(el("hr", {className: "section-divider"}));
   for (const section of sections) {
-    blocks.push(el("section", {className: "status-section", data: {section: section.key}},
-      heading(3, `${section.label} · ${section.entries.length}`, `section:${section.key}`),
-      el("ul", {className: "rows"}, ...section.entries.map(ticket => ticketRow(ticket, ctx)))));
+    cursorY += sectionHeaderPx;
+    blocks.push(ordinarySection(section, cursorY, vp, virtualize, scoped));
+    cursorY += section.entries.length * rowHeight;
   }
   if (!blocks.length) blocks.push(note("No tickets match this view."));
-  return [summaryBar(window, loadedTickets, ctx), ...blocks];
+  return [summaryBar(window, loadedTickets, scoped), ...blocks];
 }
 
 /** Epic rows for the Epics tab. Selecting one filters Tickets by its exact ID. */

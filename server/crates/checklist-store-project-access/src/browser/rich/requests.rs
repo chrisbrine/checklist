@@ -66,7 +66,11 @@ pub(super) async fn page(
         .collect::<Result<_, _>>()?;
     let metadata = json!({"open_count":open.to_string(),"snoozed_count":snoozed.to_string(),
         "answered_count":answered.to_string()});
-    Ok(Rows { rows, metadata })
+    Ok(Rows {
+        rows,
+        metadata,
+        keys: None,
+    })
 }
 
 pub(super) async fn detail(db: &mut PgConnection, scope: &Scope<'_>) -> Result<Value, Error> {

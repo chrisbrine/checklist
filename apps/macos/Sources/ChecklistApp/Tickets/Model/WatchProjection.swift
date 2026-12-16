@@ -38,6 +38,17 @@ package struct WatchRow: Identifiable, Equatable, Sendable {
         value["page_member_ids"].array.compactMap { $0.string.opaqueID }
     }
 
+    fileprivate func removingMembers(_ removed: Set<WatchID>) -> Self {
+        guard !removed.isEmpty else { return self }
+        var fields = value.fields
+        let kept = value["page_member_ids"].array.filter { item in
+            guard let memberID = item.string else { return true }
+            return !removed.contains(WatchID(id.project, memberID))
+        }
+        fields["page_member_ids"] = .array(kept)
+        return Self(id: id, value: .object(fields))
+    }
+
     fileprivate func includingMembers(from other: Self) -> Self {
         var fields = value.fields
         var seen = Set<OpaqueID>()
@@ -160,6 +171,7 @@ package struct WatchTicketPage: Sendable {
     package let matched: Int64
     package let scoped: Int64
     package let next: String?
+    package let loadedPages: Int
     package let facets: [String: [WatchRow]]
 
     package init(_ result: WatchValue, project: String?, excluding denied: Set<OpaqueID>) throws {
@@ -179,6 +191,7 @@ package struct WatchTicketPage: Sendable {
         self.matched = matched
         self.scoped = scoped
         next = page["has_more"].bool == true ? page["next_cursor"].string : nil
+        loadedPages = 1
         readID = UUID()
         contentRevision = UUID()
     }
@@ -187,12 +200,28 @@ package struct WatchTicketPage: Sendable {
 
     package func patching(task row: WatchRow) -> Self? {
         guard tasks.contains(where: { $0.id == row.id }) else { return nil }
-        return Self(
-            copying: self,
-            readID: readID,
-            tasks: tasks.map { $0.id == row.id ? row : $0 },
-            ordinary: ordinary.map { $0.id == row.id ? row : $0 }
+        return applyingDelta(updated: [row], removed: [])
+    }
+
+    package func applyingDelta(updated: [WatchRow], removed: Set<WatchID>, scoped newScoped: Int64? = nil) -> Self {
+        let replacements = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0) })
+        let nextTasks = tasks.compactMap { row -> WatchRow? in
+            if removed.contains(row.id) { return nil }
+            return replacements[row.id] ?? row
+        }
+        let nextOrdinary = ordinary.compactMap { row -> WatchRow? in
+            if removed.contains(row.id) { return nil }
+            return replacements[row.id] ?? row
+        }
+        let nextTriages = removed.isEmpty ? triages : triages.map { $0.removingMembers(removed) }
+        let removedCount = Int64(max(0, tasks.count - nextTasks.count))
+        let nextMatched = max(0, matched - removedCount)
+        let resolvedScoped = max(nextMatched, newScoped ?? scoped)
+        let update = DeltaCopy(
+            readID: readID, tasks: nextTasks, triages: nextTriages,
+            ordinary: nextOrdinary, matched: nextMatched, scoped: resolvedScoped
         )
+        return Self(copying: self, update: update)
     }
 
     package func preservingIdentity(from previous: Self) -> Self {
@@ -203,18 +232,32 @@ package struct WatchTicketPage: Sendable {
             && next.opaqueID == previous.next.opaqueID
             && matched == previous.matched
         guard sameOrder else { return self }
-        return Self(copying: self, readID: previous.readID, tasks: tasks, ordinary: ordinary)
+        let update = DeltaCopy(
+            readID: previous.readID, tasks: tasks, triages: triages,
+            ordinary: ordinary, matched: matched, scoped: scoped
+        )
+        return Self(copying: self, update: update)
     }
 
-    private init(copying base: Self, readID: UUID, tasks: [WatchRow], ordinary: [WatchRow]) {
-        self.readID = readID
+    private struct DeltaCopy {
+        let readID: UUID
+        let tasks: [WatchRow]
+        let triages: [WatchRow]
+        let ordinary: [WatchRow]
+        let matched: Int64
+        let scoped: Int64
+    }
+
+    private init(copying base: Self, update: DeltaCopy) {
+        readID = update.readID
         contentRevision = UUID()
-        self.tasks = tasks
-        triages = base.triages
-        self.ordinary = ordinary
-        matched = base.matched
-        scoped = base.scoped
+        tasks = update.tasks
+        triages = update.triages
+        ordinary = update.ordinary
+        matched = update.matched
+        scoped = update.scoped
         next = base.next
+        loadedPages = base.loadedPages
         facets = base.facets
     }
 
@@ -230,6 +273,7 @@ package struct WatchTicketPage: Sendable {
         matched = continuation.matched
         scoped = continuation.scoped
         next = continuation.next
+        loadedPages = loaded.loadedPages + 1
         facets = loaded.facets
     }
 

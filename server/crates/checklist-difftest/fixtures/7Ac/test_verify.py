@@ -545,9 +545,9 @@ class ProjectionTests(Fixture):
             "agents_roster_computers": dict(project_id="p", machine_id="unknown", label="Computer unknown", contact=None),
             "agents_ticket_recipients": dict(project_id="p", task_id="t", recipient="s", copies=2),
             "event_fence_counters": dict(project_id="p", family="", max_seq=2, project_max_seq=2, owner_max_seq=2, event_count=2),
+            "ticket_category_counters": dict(project_id="p", bucket="open", status_category="queued", ticket_count=2),
             "cleanup_backup_generations": dict(id="b", cleanup_proof_order=2),
-            "operation_semantic_commits": dict(operation_id="o", principal="p", command_id="c",
-                                               receipt_state="succeeded", replay_until=None),
+            "operation_semantic_commits": dict(operation_id="o", principal="p", command_id="c", receipt_state="succeeded", replay_until=None),
             "media_deletion_journal_members": dict(job_id="j", section="delete_records",
                                                   id="member", kind="media_item", target=True, source_id="source:a"),
         }

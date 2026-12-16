@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct Window {
     pub offset: i64,
+    pub cursor_bytes: Option<Vec<u8>>,
     pub limit: usize,
 }
 
@@ -14,6 +15,7 @@ impl Window {
 pub(super) struct Rows {
     pub rows: Vec<Value>,
     pub metadata: Value,
+    pub keys: Option<Vec<Vec<u8>>>,
 }
 
 pub(super) async fn ticket_rows(
@@ -36,6 +38,7 @@ impl From<Vec<Value>> for Rows {
         Self {
             rows,
             metadata: json!({}),
+            keys: None,
         }
     }
 }
@@ -119,15 +122,41 @@ pub(super) async fn read(
     key: &CursorKey,
     binding: &Value,
 ) -> Result<Value, Error> {
+    if scope.kind == ReadKind::Tickets
+        && let Some(ids) = scope.query.ticket_ids()
+    {
+        let window = Window {
+            offset: 0,
+            cursor_bytes: None,
+            limit: ids.len().max(1),
+        };
+        let rows = tickets::page(db, scope, &window).await?;
+        let reply = envelope(scope, &rows, rows.rows.len(), None);
+        if json_bytes(&json!({"data":reply}))? > scope.kind.byte_limit(scope.query) {
+            return Err(Error::ResultTooLarge);
+        }
+        return Ok(reply);
+    }
     let cursor = cursor(db, scope, key, binding).await?;
-    let offset = scope
-        .query
-        .get("cursor")
-        .map(|value| cursor.open(value))
-        .transpose()?
-        .unwrap_or(0);
+    let (offset, cursor_bytes) = if scope.kind == ReadKind::Tickets {
+        let bytes = scope
+            .query
+            .get("cursor")
+            .map(|value| cursor.open_payload(value))
+            .transpose()?;
+        (0, bytes)
+    } else {
+        let off = scope
+            .query
+            .get("cursor")
+            .map(|value| cursor.open(value))
+            .transpose()?
+            .unwrap_or(0);
+        (off, None)
+    };
     let window = Window {
         offset,
+        cursor_bytes,
         limit: scope.query.limit(25),
     };
     let rows = select(db, scope, &window).await?;
@@ -156,10 +185,34 @@ fn page(
     rows: &Rows,
 ) -> Result<Value, Error> {
     let count = fitting_rows(scope, window, cursor, rows)?;
-    let next = (count < rows.rows.len())
-        .then(|| cursor.seal_stable(window.offset + count as i64))
-        .transpose()?;
+    let next = if count < rows.rows.len() {
+        match &rows.keys {
+            Some(keys) => {
+                let last = keys.get(count - 1).ok_or(Error::Conflict)?;
+                Some(cursor.seal_stable_payload(last)?)
+            }
+            None => Some(cursor.seal_stable(window.offset + count as i64)?),
+        }
+    } else {
+        None
+    };
     Ok(envelope(scope, rows, count, next))
+}
+
+fn sample_cursor(
+    cursor: &Cursor<'_>,
+    window: &Window,
+    rows: &Rows,
+) -> Result<Option<String>, Error> {
+    match &rows.keys {
+        Some(keys) => keys
+            .iter()
+            .take(window.limit)
+            .max_by_key(|key| key.len())
+            .map(|key| cursor.seal_stable_payload(key))
+            .transpose(),
+        None => Ok(Some(cursor.seal_stable(window.offset)?)),
+    }
 }
 
 fn fitting_rows(
@@ -177,7 +230,7 @@ fn fitting_rows(
             Err(Error::ResultTooLarge)
         };
     }
-    let sample = Some(cursor.seal_stable(window.offset)?);
+    let sample = sample_cursor(cursor, window, rows)?;
     let continued = json_bytes(&json!({"data":envelope(scope, rows, 0, sample)}))?;
     let mut line_bytes = 0;
     let mut fitting = 0;
@@ -213,4 +266,24 @@ fn envelope(scope: &Scope<'_>, rows: &Rows, count: usize, next: Option<String>) 
         value["parent_id"] = json!(scope.object);
         value
     }
+}
+
+pub(super) async fn keyed_batch(
+    db: &mut PgConnection,
+    keys: &[(&str, &str)],
+    sql: String,
+    project: impl Fn(Value) -> Result<Value, Error>,
+) -> Result<std::collections::HashMap<(String, String), Value>, Error> {
+    if keys.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let (projects, ids): (Vec<&str>, Vec<&str>) = keys.iter().copied().unzip();
+    let rows: Vec<(String, String, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&projects)
+        .bind(&ids)
+        .fetch_all(db)
+        .await?;
+    rows.into_iter()
+        .map(|(project_id, id, row)| Ok(((project_id, id), project(row)?)))
+        .collect()
 }

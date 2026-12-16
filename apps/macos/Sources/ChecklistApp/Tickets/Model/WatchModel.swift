@@ -55,7 +55,9 @@ package final class WatchModel {
         defer { work.forEach { $0.watcher.endTicketRefresh($0.refresh) } }
         try workspacePeers?.prepareAuxiliary?(events.bootstrap, changes, generation)
         for step in work {
-            try await step.watcher.readPrepared(events, listing: step.listing, generation: generation, client: client)
+            try await step.watcher.readPrepared(
+                events, changes: changes, listing: step.listing, generation: generation, client: client
+            )
         }
         try await workspacePeers?.reconcileAuxiliary?(bootstrap, changes, generation, client)
     }
@@ -70,7 +72,7 @@ package final class WatchModel {
         return WatchReconciliation(watcher: self, listing: listing, refresh: beginTicketRefresh(listing))
     }
 
-    private func readPrepared(_ events: WatchInvalidations, listing: Bool,
+    private func readPrepared(_ events: WatchInvalidations, changes: [ResourceInvalidation], listing: Bool,
                               generation: ReconciliationGeneration, client: ChecklistClient) async throws {
         let detailAffected = navigation.current.map {
             events.affectsDetail($0, detailIsLoading: detail.isLoading)
@@ -80,12 +82,27 @@ package final class WatchModel {
         await action?.value
         try Task.checkCancellation()
         guard self.client === client else { return }
-        if !events.refreshProjects, listing, tab == .tickets, let patchID = events.singleTaskPatch,
-           try await tryPatchSingleTask(patchID, reloadDetail: detailAffected, generation: generation, client: client) {
+        if !events.refreshProjects, listing, tab == .tickets,
+           let patchIDs = Self.taskPatchIDs(changes, events: events),
+           try await tryPatchTasks(patchIDs, reloadDetail: detailAffected, generation: generation, client: client) {
             return
         }
         try await load(projects: events.refreshProjects, listing: listing,
                        detail: events.global || detailAffected, generation: generation)
+    }
+
+    private static func taskPatchIDs(_ changes: [ResourceInvalidation], events: WatchInvalidations) -> [WatchID]? {
+        guard !events.global, events.revoked.isEmpty, !events.grantChanged, !changes.isEmpty else { return nil }
+        var seen = Set<WatchID>()
+        var ids: [WatchID] = []
+        for change in changes {
+            guard ["task", "ticket"].contains(change.entityKind ?? ""),
+                  let project = change.projectID, let entity = change.entityID else { return nil }
+            let id = WatchID(project, entity)
+            if seen.insert(id).inserted { ids.append(id) }
+            if ids.count > 50 { return nil }
+        }
+        return ids.isEmpty ? nil : ids
     }
 
     func joinWorkspace(from primary: WatchModel) {

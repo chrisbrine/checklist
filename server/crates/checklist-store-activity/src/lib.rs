@@ -63,6 +63,20 @@ impl<'a> Cursor<'a> {
     pub fn open(&self, token: &str) -> Result<i64, Error> {
         checklist_store_cursors::open_page(token, &self.binding, self.now, &self.key.bytes)
     }
+
+    pub fn seal_stable_payload(&self, payload: &[u8]) -> Result<String, Error> {
+        let bucket = self.now.div_euclid(3600) * 3600;
+        checklist_store_cursors::seal_stable_payload(
+            payload,
+            &self.binding,
+            bucket,
+            &self.key.bytes,
+        )
+    }
+
+    pub fn open_payload(&self, token: &str) -> Result<Vec<u8>, Error> {
+        checklist_store_cursors::open_payload(token, &self.binding, self.now, &self.key.bytes)
+    }
 }
 
 pub mod health;

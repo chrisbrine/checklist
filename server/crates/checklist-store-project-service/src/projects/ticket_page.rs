@@ -29,6 +29,8 @@ struct Input {
     cursor: Option<String>,
     status_ids: Vec<String>,
     keys: Option<Vec<String>>,
+    ids: Option<Vec<String>>,
+    facets: Option<String>,
     fields: Vec<String>,
     detail_level: Option<Value>,
     epic_id: Option<String>,
@@ -37,13 +39,20 @@ struct Input {
 }
 
 mod browser;
-pub use browser::{BrowserUnits, browser_ticket_units, owner_visible_message};
+pub use browser::{
+    BrowserUnits, browser_ticket_counts, browser_ticket_units, owner_visible_message,
+};
 
+mod counts;
 mod etag;
+mod fast;
+mod keyset;
 mod projection;
 mod query;
 mod scope;
 mod summary;
+
+pub use keyset::{KeyedUnit, TicketCursor};
 
 struct QueryContext<'a> {
     input: &'a Input,
@@ -89,6 +98,9 @@ impl Input {
         self.view
             .as_ref()
             .map_or("tickets", |view| view.surface.as_str())
+    }
+    fn skip_facets(&self) -> bool {
+        self.cursor.is_some() || self.ids.is_some() || self.facets.as_deref() == Some("none")
     }
 }
 pub async fn page(

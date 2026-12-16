@@ -46,15 +46,19 @@ impl ReadQuery {
 
     fn cross_check(&self, kind: ReadKind) -> Result<(), QueryError> {
         use ReadKind::*;
-        match kind {
-            History if !self.has("task_id") => Err(QueryError),
-            NeedsYou if self.get("surface") != Some("requests") => Err(QueryError),
-            Received if !self.has("project_id") => Err(QueryError),
-            Received if self.has("message_id") && (self.has("limit") || self.has("cursor")) => {
-                Err(QueryError)
-            }
-            _ => Ok(()),
-        }
+        let invalid = match kind {
+            History => !self.has("task_id"),
+            NeedsYou => self.get("surface") != Some("requests"),
+            Received => self.received_invalid(),
+            Tickets => self.has("ids") && self.has("cursor"),
+            _ => false,
+        };
+        if invalid { Err(QueryError) } else { Ok(()) }
+    }
+
+    fn received_invalid(&self) -> bool {
+        !self.has("project_id")
+            || (self.has("message_id") && (self.has("limit") || self.has("cursor")))
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -81,9 +85,18 @@ impl ReadQuery {
         self.get("filter").and_then(filter)
     }
 
+    pub fn ticket_ids(&self) -> Option<Vec<&str>> {
+        self.get("ids").map(|raw| raw.split(',').collect())
+    }
+
+    pub fn skip_facets(&self) -> bool {
+        self.get("facets") == Some("none")
+    }
+
     pub fn without_cursor(&self) -> Self {
         let mut query = Self(self.0.clone());
         query.0.remove("cursor");
+        query.0.remove("facets");
         query
     }
 }
@@ -108,6 +121,8 @@ fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
     match (kind, key) {
         (Tickets | NeedsYou, "text") => value.len() <= 4000 && !value.contains('\0'),
         (Tickets, "filter") => filter(value).is_some(),
+        (Tickets, "ids") => ids_valid(value),
+        (Tickets, "facets") => value == "none",
         (NeedsYou, "surface") => value == "requests",
         (NeedsYou, "owner_inbox_status") => {
             matches!(value, "all" | "open" | "snoozed" | "answered")
@@ -124,6 +139,19 @@ fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
 
 pub fn cursor_valid(value: &str) -> bool {
     (1..=4096).contains(&value.len()) && value.bytes().all(|byte| sextet(byte).is_some())
+}
+
+fn ids_valid(value: &str) -> bool {
+    if value.is_empty() || value.len() > TARGET_BYTES {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for id in value.split(',') {
+        if !id_valid(id) || seen.len() >= MAX_ROWS || !seen.insert(id) {
+            return false;
+        }
+    }
+    !seen.is_empty()
 }
 
 pub fn strong_etag(value: &str) -> bool {

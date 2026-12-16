@@ -16,46 +16,28 @@ extension WatchModel {
         run(detail: navigation.current != nil)
     }
 
-    func tryPatchSingleTask(
-        _ id: WatchID, reloadDetail: Bool, generation: ReconciliationGeneration, client: ChecklistClient
+    func tryPatchTasks(
+        _ ids: [WatchID], reloadDetail: Bool, generation: ReconciliationGeneration, client: ChecklistClient
     ) async throws -> Bool {
-        guard query.isUnfilteredManualCurrent,
-              let page = tickets.value, let existing = page.tasks.first(where: { $0.id == id }) else {
-            return false
+        guard query.supportsDeltaPatch, let page = tickets.value else { return false }
+        let relevant = ids.filter { id in
+            guard !deniedProjects.contains(id.project.opaqueID) else { return false }
+            return query.project.map { $0.opaqueID == id.project.opaqueID } ?? true
         }
+        if relevant.isEmpty { return true }
         let stamp = selection
-        guard let response = try await readSingleTask(id, client: client) else { return false }
-        let record = response["task"].fields.isEmpty ? response : response["task"]
-        guard let updated = WatchRow(record, project: id.project),
-              Self.canPatchInPlace(updated, over: existing),
-              let patched = page.patching(task: updated) else { return false }
+        guard let fetched = try await readDeltaTasks(relevant, client: client),
+              let plan = planDelta(relevant, fetched: fetched.rows, on: page) else { return false }
         try Task.checkCancellation()
         guard stamp == selection, self.client === client else { return true }
-        try generation.publish { tickets = .loaded(patched) }
+        if !plan.updates.isEmpty || !plan.removals.isEmpty {
+            let patched = page.applyingDelta(updated: plan.updates, removed: plan.removals, scoped: fetched.scoped)
+            try generation.publish { tickets = .loaded(patched) }
+        }
         if reloadDetail {
             try await load(projects: false, listing: false, detail: true, generation: generation)
         }
         return true
-    }
-
-    private func readSingleTask(_ id: WatchID, client: ChecklistClient) async throws -> WatchValue? {
-        let scopeGen = projectGeneration(id.project)
-        do {
-            return try await WatchWindowReads.$windowID.withValue(windowID) {
-                try await client.watchRead(["v1", "projects", id.project, "tickets", id.id],
-                                           project: id.project, generation: scopeGen)
-            }
-        } catch let error as ClientError where error.isUnavailableProjection {
-            return nil
-        }
-    }
-
-    private static func canPatchInPlace(_ updated: WatchRow, over existing: WatchRow) -> Bool {
-        updated.id == existing.id && updated.category == existing.category && updated.status == existing.status
-            && updated.epic == existing.epic
-            && updated.value["triage_id"].string.opaqueID == existing.value["triage_id"].string.opaqueID
-            && updated.value["archived"].bool == existing.value["archived"].bool
-            && updated.value["trashed"].bool == existing.value["trashed"].bool
     }
 
     func run(projects: Bool = false, listing: Bool = false, detail: Bool = false, debounce: Bool = false) {
@@ -94,12 +76,13 @@ extension WatchModel {
         let epicCursor = epicCursors.last
         let scopeGeneration = projectGeneration(query.project)
         let detailGeneration = projectGeneration(entry?.destination.id.project)
+        let keepPages = ticketReloadPageCount(generation: generation)
 
         async let newProjects = capture(readProjects) {
             try await fetchProjects(client, denied: denied)
         }
         async let newTickets = capture(readListing && listingAllowed && tab == .tickets) {
-            try await fetchTickets(client, query: query, cursor: nil, generation: scopeGeneration, denied: denied).page
+            try await fetchTicketPages(client, query: query, pages: keepPages, generation: scopeGeneration, denied: denied)
         }
         async let newEpics = capture(readListing && listingAllowed && tab == .epics) {
             guard let project = query.project else { throw ClientError.invalidRequest }
@@ -289,7 +272,12 @@ extension WatchModel {
         continuationIssue = nil
     }
 
-    private func projectGeneration(_ scope: String?) -> String? {
+    private func ticketReloadPageCount(generation: ReconciliationGeneration?) -> Int {
+        guard generation != nil, tab == .tickets else { return 1 }
+        return max(1, tickets.value?.loadedPages ?? 1)
+    }
+
+    func projectGeneration(_ scope: String?) -> String? {
         projects.value?.first { $0.id.project.opaqueID == scope.opaqueID }?.value["grant_generation"].display
     }
 }

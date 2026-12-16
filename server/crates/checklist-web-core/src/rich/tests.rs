@@ -105,3 +105,27 @@ fn page_scope_accepts_every_project_up_to_the_authorization_ceiling() {
     }
     assert!(decode_change(&change(&ids[0]), &scope(MAX_PROJECTS + 1)).is_err());
 }
+
+#[test]
+fn change_frame_validates_ticket_delta_entries() {
+    let scope = json!({"allowed_projects": ["p1"]}).to_string();
+    let ok = json!({
+        "project_id": "p1",
+        "projection": "tickets",
+        "tickets": [{"id": "t-1", "revision": "7"}, {"id": "t-2"}]
+    })
+    .to_string();
+    let decoded: serde_json::Value =
+        serde_json::from_str(&decode_change(&ok, &scope).unwrap()).unwrap();
+    assert_eq!(decoded["tickets"][0]["id"], "t-1");
+    assert_eq!(decoded["tickets"][0]["revision"], "7");
+    assert!(decoded["tickets"][1].get("revision").is_none());
+
+    for bad in [
+        json!({"project_id": "p1", "projection": "tickets", "tickets": [{"id": "t-1", "revision": "0"}]}),
+        json!({"project_id": "p1", "projection": "tickets", "tickets": [{"id": "t-1"}, {"id": "t-1"}]}),
+        json!({"project_id": "p1", "projection": "tickets", "tickets": [{"id": ""}]}),
+    ] {
+        assert!(decode_change(&bad.to_string(), &scope).is_err(), "{bad}");
+    }
+}

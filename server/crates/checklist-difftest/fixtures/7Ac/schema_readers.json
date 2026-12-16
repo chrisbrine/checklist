@@ -50,6 +50,7 @@
     "checklist-store-identity-service/src/assembly/diagnostics_project_counts.sql",
     "checklist-store-project-access/src/browser/rich/fence.sql",
     "checklist-store-project-access/src/browser/ticket_head.sql",
+    "checklist-store-project-service/src/projects/ticket_page/capture_fence.sql",
     "checklist-store-records/src/importer/project/indexes.sql"
   ],
   "media_deletion_journal_members": [
@@ -63,6 +64,12 @@
   "operation_semantic_commits": [
     "checklist-store-admission/src/operations/repair_jobs.sql",
     "checklist-store-admission/src/operations/repair_operations.sql"
+  ],
+  "ticket_category_counters": [
+    "checklist-store-project-service/src/projects/ticket_page/counts.rs",
+    "checklist-store-project-service/src/projects/ticket_page/fast_board.sql",
+    "checklist-store-project-service/src/projects/ticket_page/fast_worker.sql",
+    "checklist-store-records/src/importer/project/indexes.sql"
   ],
   "ticket_search_grams": [
     "checklist-store-retention/src/retention_records/purge.rs"

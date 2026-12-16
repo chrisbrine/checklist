@@ -248,6 +248,7 @@ GRANT INSERT, UPDATE ON checklist.commands, checklist.worker_jobs,
 GRANT INSERT ON checklist.event_ids, checklist.events, checklist.portable_exports,
     checklist.portable_export_items, checklist.payloads, checklist.payload_parts TO :"recovery";
 GRANT INSERT, DELETE ON checklist.epic_incoming_refs, checklist.epic_unproven_sources TO :"recovery";
+GRANT INSERT, UPDATE, DELETE ON checklist.ticket_category_counters TO :"recovery";
 GRANT UPDATE ON checklist.installation, checklist.object_references, checklist.operations,
     checklist.promotion_boundary, checklist.tickets TO :"recovery";
 GRANT UPDATE (last_backup_proof_order) ON checklist.storage_job_descriptor_pages TO :"recovery";

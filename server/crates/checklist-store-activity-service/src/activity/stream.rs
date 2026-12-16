@@ -186,6 +186,7 @@ async fn scan_events(
     Ok(scan)
 }
 
+#[derive(Default)]
 pub(super) struct PageScan {
     browser: bool,
     scanned: i64,
@@ -200,34 +201,31 @@ impl PageScan {
     pub(super) fn new(after: i64, browser: bool) -> Self {
         Self {
             browser,
-            scanned: 0,
             position: after,
             last_sent: after,
-            token: None,
-            body: String::new(),
-            truncated: false,
+            ..Self::default()
         }
     }
 
     pub(super) fn browser_change(
         &mut self,
-        sequence: i64,
+        change: super::browser::BrowserChange<'_>,
         cursor: &Cursor<'_>,
-        project: &str,
-        projections: &[String],
-        reserved_bytes: usize,
     ) -> Result<bool, Error> {
         self.scanned += 1;
-        let mut data =
-            json!({"project_id":project,"projection":projections.first().ok_or(Error::Conflict)?});
-        if projections.len() > 1 {
-            data["projections"] = json!(projections);
+        let first = change.projections.first().ok_or(Error::Conflict)?;
+        let mut data = json!({"project_id": change.project, "projection": first});
+        if change.projections.len() > 1 {
+            data["projections"] = json!(change.projections);
         }
-        if !self.push_frame(sequence, cursor, &data, reserved_bytes)? {
+        if let Some((id, rev)) = change.ticket {
+            data["tickets"] = super::browser::ticket_delta_json(id, rev);
+        }
+        if !self.push_frame(change.sequence, cursor, &data, change.reserved_bytes)? {
             self.truncated = true;
             return Ok(false);
         }
-        self.position = sequence;
+        self.position = change.sequence;
         Ok(true)
     }
 

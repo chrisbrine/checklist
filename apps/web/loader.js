@@ -1,17 +1,15 @@
 import {cachedRead} from "./cache.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
-import {describe, scopedKey} from "./routes.js";
+import {describe, paths, scopedKey, scopedParts} from "./routes.js";
 
 export const deadlineMilliseconds = 15000;
-
 const capabilityNames = {
-  projects_read: "Project reading",
-  tickets_read: "Ticket reading",
-  epics_read: "Epic reading",
-  ticket_detail_read: "Ticket detail reading",
-  needs_you_read: "Needs You reading",
-  agents_read: "Agent reading",
+  projects_read: "Project reading", tickets_read: "Ticket reading", epics_read: "Epic reading",
+  ticket_detail_read: "Ticket detail reading", needs_you_read: "Needs You reading", agents_read: "Agent reading",
 };
+const facetKeys = ["statuses", "tags", "epics", "triages"];
+const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
+const closedCategories = new Set(["done", "canceled"]);
 
 /** A capability this browser grant does not include for one project. */
 export class Unavailable extends Error {
@@ -22,28 +20,18 @@ export class Unavailable extends Error {
   }
 }
 
-function pathname(path) {
-  return new URL(path, "https://checklist.invalid").pathname;
-}
+const pathname = path => new URL(path, "https://checklist.invalid").pathname;
 
 /** Decoded scoped reads over the ETag cache, with capability memory and cursor-reset restart. */
 export class Reader {
   #missing = new Map();
-
-  constructor(cache, core) {
-    this.cache = cache;
-    this.core = core;
-  }
-
+  constructor(cache, core) { this.cache = cache; this.core = core; }
   clear() { this.#missing.clear(); }
 
   #check(info) {
-    if (info?.project && this.#missing.get(info.project)?.has(info.capability)) {
-      throw new Unavailable(info.capability, false);
-    }
+    if (info?.project && this.#missing.get(info.project)?.has(info.capability)) throw new Unavailable(info.capability, false);
   }
 
-  /** A scoped CAPABILITY_FORBIDDEN keeps the session; remember it per project and show "not granted". */
   #refused(info, error) {
     if (!(error instanceof CapabilityRefused) || !info) return error;
     if (info.project) {
@@ -62,19 +50,13 @@ export class Reader {
       const {text, revalidated} = await cachedRead(this.cache, path, signal);
       signal.throwIfAborted();
       return {data: JSON.parse(this.core[decoder](text, JSON.stringify(scope))), revalidated};
-    } catch (error) {
-      throw this.#refused(info, error);
-    }
+    } catch (error) { throw this.#refused(info, error); }
   }
 
-  /**
-   * Read one page from `build(cursor)`. On CURSOR_RESET, forget that route's cursors and
-   * validators and restart from the first page once. Returns {data, cursor, reset}.
-   */
+  /** Read one page from `build(cursor)`, restarting from page 1 once on CURSOR_RESET. */
   async page(build, cursor, decoder, scope, signal) {
-    try {
-      return {...await this.json(build(cursor), decoder, scope, signal), cursor, reset: false};
-    } catch (error) {
+    try { return {...await this.json(build(cursor), decoder, scope, signal), cursor, reset: false}; }
+    catch (error) {
       if (!(error instanceof CursorReset) || !cursor) throw error;
       const route = pathname(build(null));
       this.cache.invalidate((_, path) => pathname(path) === route);
@@ -86,18 +68,14 @@ export class Reader {
   async text(path, signal) {
     const info = describe(path);
     this.#check(info);
-    try {
-      return (await readResponse(path, signal, {type: "text/plain"})).text;
-    } catch (error) {
-      throw this.#refused(info, error);
-    }
+    try { return (await readResponse(path, signal, {type: "text/plain"})).text; }
+    catch (error) { throw this.#refused(info, error); }
   }
 }
 
 /** One cancellable read slot with the shared 15-second page deadline. */
 export class Lane {
   #controller = null;
-
   get busy() { return this.#controller !== null; }
 
   async run(operation) {
@@ -105,29 +83,15 @@ export class Lane {
     const controller = new AbortController();
     this.#controller = controller;
     const timer = setTimeout(() => controller.abort(new TemporaryReadFailure("Timed out")), deadlineMilliseconds);
-    try {
-      return await operation(controller.signal);
-    } finally {
-      clearTimeout(timer);
-      if (this.#controller === controller) this.#controller = null;
-    }
+    try { return await operation(controller.signal); }
+    finally { clearTimeout(timer); if (this.#controller === controller) this.#controller = null; }
   }
 
-  abort() {
-    this.#controller?.abort();
-    this.#controller = null;
-  }
+  abort() { this.#controller?.abort(); this.#controller = null; }
 }
 
-/** A read that a newer navigation canceled, or an explicit refusal BrowserSession already handled. */
-export function interrupted(error) {
-  return error?.name === "AbortError" || error instanceof AccessRequired;
-}
-
-/** A scoped capability denial ("not granted") that leaves the view settled without retrying. */
-export function settledFailure(error) {
-  return error instanceof Unavailable;
-}
+export const interrupted = error => error?.name === "AbortError" || error instanceof AccessRequired;
+export const settledFailure = error => error instanceof Unavailable;
 
 /** Plain-language status for a failed read. */
 export function failureText(error) {
@@ -136,6 +100,12 @@ export function failureText(error) {
   if (error instanceof ReadRefused && error.status === 404) return "This item is no longer available.";
   if (error instanceof ReadRefused && error.code) return `Checklist could not load this view (${error.code}).`;
   return "Checklist could not load this view. Try Refresh.";
+}
+
+/** Preserve populated facets when a continuation or facets=none page omits them. */
+export function mergeFacets(base, addition) {
+  if (!base || !addition) return addition ?? base;
+  return Object.fromEntries(facetKeys.map(key => [key, addition[key]?.length ? addition[key] : (base[key] ?? [])]));
 }
 
 /** Merge two pages of a ticket window without duplicating Triages or tickets. */
@@ -151,78 +121,224 @@ export function mergeTickets(base, addition) {
       continue;
     }
     const key = scopedKey(unit.ticket.project_id, unit.ticket.id);
-    if (seenTickets.has(key)) continue;
-    seenTickets.add(key);
-    units.push(unit);
+    if (!seenTickets.has(key)) { seenTickets.add(key); units.push(unit); }
   }
-  return {...addition, tickets_page: {...addition.tickets_page, units}};
+  const facets = mergeFacets(base.tickets_page.facets, addition.tickets_page.facets);
+  return {...addition, tickets_page: {...addition.tickets_page, units, facets}};
 }
 
 /** Merge two row-based pages without duplicating project-scoped rows. */
 export function mergeRows(base, addition) {
-  const rows = [];
   const seen = new Set();
-  for (const row of [...base.rows, ...addition.rows]) {
+  const rows = [...base.rows, ...addition.rows].filter(row => {
     const key = scopedKey(row.project_id, row.id);
-    if (seen.has(key)) continue;
+    if (seen.has(key)) return false;
     seen.add(key);
-    rows.push(row);
-  }
+    return true;
+  });
   return {...addition, rows};
 }
 
-export function mergePage(kind, base, addition) {
-  return kind === "tickets" ? mergeTickets(base, addition) : mergeRows(base, addition);
-}
-
-export function nextCursor(kind, data) {
-  const source = kind === "tickets" ? data.tickets_page : data;
-  return source.has_more ? source.next_cursor : null;
-}
-
-export function pageCounts(kind, data) {
-  if (kind === "tickets") {
-    const loaded = data.tickets_page.units.filter(unit => unit.kind === "ticket").length;
-    return {loaded, total: Number(data.tickets_page.counts.matched)};
-  }
-  return {loaded: data.rows.length, total: null};
-}
+export const mergePage = (kind, base, addition) => kind === "tickets" ? mergeTickets(base, addition) : mergeRows(base, addition);
+export const nextCursor = (kind, data) => { const src = kind === "tickets" ? data.tickets_page : data; return src.has_more ? src.next_cursor : null; };
+export const pageCounts = (kind, data) => kind !== "tickets"
+  ? {loaded: data.rows.length, total: null}
+  : {loaded: data.tickets_page.units.filter(u => u.kind === "ticket").length, total: Number(data.tickets_page.counts.matched)};
 
 /** Fetch all pages of a Triage member list (up to `maxPages`) and deduplicate rows. */
 export async function fetchAllRows(reader, build, decoder, scope, signal, maxPages = 10) {
-  let merged = null;
-  let cursor = null;
+  let merged = null, cursor = null;
   for (let page = 0; page < maxPages; page += 1) {
     const result = await reader.page(build, cursor, decoder, scope, signal);
     merged = merged ? mergeRows(merged, result.data) : result.data;
-    cursor = nextCursor("rows", merged);
-    if (!cursor) break;
+    if (!(cursor = nextCursor("rows", merged))) break;
   }
   return merged?.rows ?? [];
 }
 
-export function makePage(kind, data, pagesLoaded, loadedPaths) {
-  return {kind, data, pagesLoaded, loadedPaths, next: nextCursor(kind, data)};
+/** Fetch project facets from separate cacheable taxonomy/epics/triages reads. */
+export async function fetchProjectFacets(reader, project, signal) {
+  const scope = {project_id: project};
+  const [tax, epics, triages] = await Promise.all([
+    reader.json(paths.taxonomy(project), "decodeTaxonomy", scope, signal),
+    reader.json(paths.epics(project, null), "decodeEpics", scope, signal),
+    reader.json(paths.triages(project, null), "decodeTriages", scope, signal),
+  ]);
+  return {
+    statuses: tax.data.item.statuses ?? [], tags: tax.data.item.tags ?? [],
+    epics: (epics.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.title})),
+    triages: (triages.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.name})),
+  };
 }
+
+/** Preserve and cache populated facets on a tickets page. */
+export function cachePageFacets(cache, key, page) {
+  if (page?.kind !== "tickets") return page;
+  const merged = mergeFacets(cache.get(key), page.data.tickets_page.facets);
+  if (facetKeys.some(name => merged[name]?.length)) cache.set(key, merged);
+  return {...page, data: {...page.data, tickets_page: {...page.data.tickets_page, facets: merged}}};
+}
+
+const bucketSize = (kind, data) => kind === "tickets" ? data.tickets_page.units.length : data.rows.length;
+
+export function makePage(kind, data, pagesLoaded, loadedPaths, meta = null) {
+  const pageCursors = meta?.pageCursors ?? [null];
+  const pageBuckets = meta?.pageBuckets ?? [data];
+  const pageSizes = meta?.pageSizes ?? pageBuckets.map(bucket => bucketSize(kind, bucket));
+  return {kind, data, pagesLoaded, loadedPaths, pageCursors, pageBuckets, pageSizes, next: nextCursor(kind, data)};
+}
+
+function intersectingPages(pageSizes, top, bottom, rowHeight) {
+  const hit = [];
+  for (let idx = 0, cursorY = 0; idx < pageSizes.length; idx += 1) {
+    const height = Math.max(1, pageSizes[idx]) * rowHeight;
+    if (cursorY + height >= top && cursorY <= bottom) hit.push(idx);
+    cursorY += height;
+  }
+  return hit;
+}
+
+/** Return the subset of loaded page indices intersecting the scroll viewport. */
+export function visiblePageIndices(pageSizes, scrollTop, viewportHeight, rowHeight = 46, overscan = 10, maxPages = 3) {
+  const totalPages = pageSizes?.length ?? 0;
+  if (totalPages <= 1) return [0];
+  if (!viewportHeight || viewportHeight <= 0) return [0, 1].slice(0, totalPages);
+  const hit = intersectingPages(pageSizes, Math.max(0, scrollTop - overscan * rowHeight), scrollTop + viewportHeight + overscan * rowHeight, rowHeight);
+  return hit.length ? hit.slice(0, maxPages) : [Math.min(totalPages - 1, Math.max(0, Math.floor(scrollTop / (50 * rowHeight))))];
+}
+
+const mergeBuckets = (kind, buckets) => buckets.reduce((acc, bucket) => acc ? mergePage(kind, acc, bucket) : bucket, null);
 
 /** Read and accumulate `targetPages` pages for one surface, restarting once if a mid-stream cursor resets. */
 export async function fetchPages(reader, current, targetPages, signal) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    let merged = null;
-    let cursor = null;
-    const loadedPaths = [];
-    let restarted = false;
+    let merged = null, cursor = null, restarted = false;
+    const loadedPaths = [], pageCursors = [], pageBuckets = [];
     while (loadedPaths.length < targetPages) {
-      const path = current.build(cursor);
       const result = await reader.page(current.build, cursor, current.decoder, current.scope, signal);
       if (result.reset && loadedPaths.length > 0) { restarted = true; break; }
-      loadedPaths.push(path);
+      loadedPaths.push(current.build(cursor));
+      pageCursors.push(cursor);
+      pageBuckets.push(result.data);
       merged = merged ? mergePage(current.kind, merged, result.data) : result.data;
-      cursor = nextCursor(current.kind, merged);
-      if (!cursor) break;
+      if (!(cursor = nextCursor(current.kind, merged))) break;
     }
-    if (!restarted) return makePage(current.kind, merged, loadedPaths.length, loadedPaths);
+    if (!restarted) return makePage(current.kind, merged, loadedPaths.length, loadedPaths, {pageCursors, pageBuckets});
   }
   const first = await reader.page(current.build, null, current.decoder, current.scope, signal);
-  return makePage(current.kind, first.data, 1, [current.build(null)]);
+  return makePage(current.kind, first.data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [first.data]});
+}
+
+/** Re-read only the loaded pages intersecting the viewport, splicing them into accumulated state. */
+export async function fetchViewportPages(reader, current, existing, indices, signal) {
+  const buckets = existing?.pageBuckets, cursors = existing?.pageCursors;
+  if (!buckets?.length || buckets.length !== cursors?.length || indices.length >= buckets.length) {
+    return fetchPages(reader, current, Math.max(1, existing?.pagesLoaded ?? 1), signal);
+  }
+  const nextBuckets = [...buckets], nextPaths = [...(existing.loadedPaths ?? [])];
+  let latestCounts = null;
+  for (const idx of indices) {
+    const cursor = cursors[idx] ?? null;
+    const result = await reader.page(current.build, cursor, current.decoder, current.scope, signal);
+    if (result.reset) return fetchPages(reader, current, Math.min(buckets.length, 2), signal);
+    nextBuckets[idx] = result.data;
+    nextPaths[idx] = current.build(cursor);
+    if (current.kind === "tickets") latestCounts = result.data.tickets_page.counts;
+  }
+  let merged = mergeBuckets(current.kind, nextBuckets);
+  if (current.kind === "tickets" && latestCounts) merged = {...merged, tickets_page: {...merged.tickets_page, counts: latestCounts}};
+  return makePage(current.kind, merged, nextBuckets.length, nextPaths, {pageCursors: [...cursors], pageBuckets: nextBuckets});
+}
+
+/** Load either viewport-intersecting pages on passive refresh or page 1 on initial navigation. */
+export function loadSurfacePage(reader, current, existing, mode, vp, signal) {
+  const sameKind = mode === "passive" && existing?.kind === current.kind;
+  if (sameKind && (existing.pagesLoaded ?? 1) > 1) {
+    return fetchViewportPages(reader, current, existing, visiblePageIndices(existing.pageSizes, vp.scrollTop, vp.height, vp.rowHeight, vp.overscan), signal);
+  }
+  return fetchPages(reader, current, sameKind ? Math.max(1, existing.pagesLoaded ?? 1) : 1, signal);
+}
+
+/** Append one continuation bucket onto an accumulated page state. */
+export function appendPageBucket(existing, kind, path, cursor, data) {
+  const merged = mergePage(kind, existing.data, data);
+  const pageCursors = [...(existing.pageCursors ?? [null]), cursor];
+  const pageBuckets = [...(existing.pageBuckets ?? [existing.data]), data];
+  return makePage(kind, merged, (existing.pagesLoaded ?? 1) + 1, [...(existing.loadedPaths ?? []), path], {pageCursors, pageBuckets});
+}
+
+const normalizedCategory = t => { const r = categoryAliases[t.status_category] ?? t.status_category; return t.readiness === "draft" && r === "queued" ? "draft" : r; };
+const scopedId = value => scopedParts(value)?.[1] || value || "";
+
+function matchesFacetFilters(ticket, filters) {
+  const tag = scopedId(filters.tag), epic = scopedParts(filters.epic)?.[1] || "", triage = scopedParts(filters.triage)?.[1] || "";
+  if (tag && !(ticket.tags ?? []).some(item => item.id === tag)) return false;
+  return (!epic || ticket.epic_id === epic) && (!triage || ticket.triage_id === triage) && (!filters.assignee || ticket.actual_assignee === filters.assignee);
+}
+
+/** True when `ticket` satisfies the active non-text ticket view filters. */
+export function ticketMatchesFilters(ticket, filters) {
+  const category = normalizedCategory(ticket);
+  if ((Boolean(ticket.archived) || closedCategories.has(category)) !== Boolean(filters.archived)) return false;
+  const status = scopedId(filters.status) || "all";
+  return (status === "all" || status === category || status === ticket.status_id) && matchesFacetFilters(ticket, filters);
+}
+
+function groupChanged(next, prev, group) {
+  if (next.triage_id !== prev.triage_id) return true;
+  if (group === "epic") return next.epic_id !== prev.epic_id;
+  return group === "status" && (normalizedCategory(next) !== normalizedCategory(prev)
+    || next.status_name !== prev.status_name || Boolean(next.archived) !== Boolean(prev.archived));
+}
+
+function orderChanged(next, prev, order) {
+  if (order === "priority") return next.priority !== prev.priority || next.order !== prev.order;
+  if (order === "updated_desc") return next.updated_at !== prev.updated_at;
+  return order === "manual" && next.order !== prev.order;
+}
+
+const orderOrGroupChanged = (next, prev, filters) => groupChanged(next, prev, filters.group || "status") || orderChanged(next, prev, filters.order || "manual");
+
+function patchUnitList(units, returned, requested, filters) {
+  const existingKeys = new Set(), nextUnits = [];
+  let updated = 0, removed = 0;
+  for (const unit of units) {
+    if (unit.kind !== "ticket") { nextUnits.push(unit); continue; }
+    const key = scopedKey(unit.ticket.project_id, unit.ticket.id);
+    existingKeys.add(key);
+    if (!requested.has(key)) { nextUnits.push(unit); continue; }
+    const fresh = returned.get(key);
+    if (!fresh || !ticketMatchesFilters(fresh, filters)) { removed += 1; continue; }
+    if (orderOrGroupChanged(fresh, unit.ticket, filters)) return null;
+    updated += 1;
+    nextUnits.push({kind: "ticket", ticket: fresh});
+  }
+  return {existingKeys, nextUnits, updated, removed};
+}
+
+function buildDeltaCounts(prevCounts, deltaCounts, removed) {
+  const nextMatched = Math.max(0, Number(prevCounts.matched) - removed);
+  const nextScoped = deltaCounts ? Math.max(nextMatched, Number(deltaCounts.scoped)) : Number(prevCounts.scoped);
+  return {scoped: String(nextScoped), matched: String(nextMatched), categories: deltaCounts?.categories ?? prevCounts.categories};
+}
+
+/** Patch a loaded tickets page in place from a `?ids=` delta response. */
+export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters) {
+  const returned = new Map((deltaData?.tickets_page?.units ?? []).filter(u => u.kind === "ticket").map(u => [scopedKey(u.ticket.project_id, u.ticket.id), u.ticket]));
+  const requested = new Set(requestedKeys);
+  const patched = patchUnitList(pageData.tickets_page.units, returned, requested, filters);
+  if (!patched) return {applied: false, reason: "order_or_group_changed"};
+  for (const key of requested) {
+    if (!patched.existingKeys.has(key) && returned.has(key) && ticketMatchesFilters(returned.get(key), filters)) return {applied: false, reason: "membership_entered"};
+  }
+  const counts = buildDeltaCounts(pageData.tickets_page.counts, deltaData?.tickets_page?.counts, patched.removed);
+  return {applied: true, data: {...pageData, tickets_page: {...pageData.tickets_page, units: patched.nextUnits, counts}}, updated: patched.updated, removed: patched.removed};
+}
+
+/** Patch accumulated page + individual page buckets in place from a `?ids=` delta payload. */
+export function patchPageBuckets(page, deltaData, requestedKeys, filters) {
+  const patched = applyTicketDeltas(page.data, deltaData, requestedKeys, filters);
+  if (!patched.applied) return null;
+  const pageBuckets = (page.pageBuckets ?? []).map(b => { const next = applyTicketDeltas(b, deltaData, requestedKeys, filters); return next.applied ? next.data : b; });
+  return {...page, data: patched.data, pageBuckets, pageSizes: pageBuckets.map(b => b.tickets_page.units.length)};
 }

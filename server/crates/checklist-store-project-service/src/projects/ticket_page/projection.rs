@@ -162,20 +162,25 @@ pub(super) async fn owner(
         ordinary,
         groups,
     } = projected;
-    let statuses = taxonomy::rows(db, ids, "status").await?;
-    let tags = taxonomy::rows(db, ids, "tag").await?;
-    let epics = facet_groups(db, ids, "epics").await?;
-    let triages = facet_groups(db, ids, "triages").await?;
-    let (outstanding,human):(i64,i64)=sqlx::query_as("SELECT
-        (SELECT count(*) FROM checklist.human_requests
-          WHERE project_id=ANY($1::text[]) AND state NOT IN ('answered','canceled','cancelled','superseded','resolved')),
-        (SELECT count(*) FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-          WHERE t.project_id=ANY($1::text[]) AND NOT t.archived AND NOT t.trashed AND NOT t.purged
-            AND COALESCE(s.category,'') NOT IN ('done','completed','canceled','cancelled')
-            AND (t.assigned_owner OR t.details->>'planned_assignee'='human' OR t.details->'planned_assignee'->>'kind'='human' OR t.details->>'assignee'='human'))")
-        .bind(ids)
-        .fetch_one(&mut *db).await?;
-    let (request_count, requests) = if surface == "overview" {
+    let (statuses, tags, epics, triages, outstanding, human) = if input.skip_facets() {
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0, 0)
+    } else {
+        let statuses = taxonomy::rows(db, ids, "status").await?;
+        let tags = taxonomy::rows(db, ids, "tag").await?;
+        let epics = facet_groups(db, ids, "epics").await?;
+        let triages = facet_groups(db, ids, "triages").await?;
+        let (outstanding, human): (i64, i64) = sqlx::query_as("SELECT
+            (SELECT count(*) FROM checklist.human_requests
+              WHERE project_id=ANY($1::text[]) AND state NOT IN ('answered','canceled','cancelled','superseded','resolved')),
+            (SELECT count(*) FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
+              WHERE t.project_id=ANY($1::text[]) AND NOT t.archived AND NOT t.trashed AND NOT t.purged
+                AND COALESCE(s.category,'') NOT IN ('done','completed','canceled','cancelled')
+                AND (t.assigned_owner OR t.details->>'planned_assignee'='human' OR t.details->'planned_assignee'->>'kind'='human' OR t.details->>'assignee'='human'))")
+            .bind(ids)
+            .fetch_one(&mut *db).await?;
+        (statuses, tags, epics, triages, outstanding, human)
+    };
+    let (request_count, requests) = if surface == "overview" && !input.skip_facets() {
         overview(db, ids, query, pattern, locale).await?
     } else {
         (0, json!([]))
@@ -195,18 +200,14 @@ async fn facet_groups(
 ) -> Result<Vec<Value>, Error> {
     let sql = match table {
         "epics" => {
-            "SELECT jsonb_build_object('id',id,'project_id',project_id,'key',key,'name',name) FROM checklist.epics WHERE project_id=ANY($1::text[]) ORDER BY storage_order LIMIT 10001"
+            "SELECT jsonb_build_object('id',id,'project_id',project_id,'key',key,'name',name) FROM checklist.epics WHERE project_id=ANY($1::text[]) ORDER BY archived, storage_order LIMIT 500"
         }
         "triages" => {
-            "SELECT jsonb_build_object('id',id,'project_id',project_id,'key',key,'name',name) FROM checklist.triages WHERE project_id=ANY($1::text[]) ORDER BY storage_order LIMIT 10001"
+            "SELECT jsonb_build_object('id',id,'project_id',project_id,'key',key,'name',name) FROM checklist.triages WHERE project_id=ANY($1::text[]) ORDER BY archived, storage_order LIMIT 500"
         }
         _ => return Err(Error::InvalidInput),
     };
-    let data: Vec<Value> = sqlx::query_scalar(sql).bind(ids).fetch_all(db).await?;
-    if data.len() > 10000 {
-        return Err(Error::Conflict);
-    }
-    Ok(data)
+    Ok(sqlx::query_scalar(sql).bind(ids).fetch_all(db).await?)
 }
 
 async fn overview(

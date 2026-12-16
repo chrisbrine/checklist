@@ -95,8 +95,18 @@ function query(values) {
   return text ? `?${text}` : "";
 }
 
-function ticketQuery(filters, cursor) {
-  return query({limit: pageLimit, cursor, text: clampText(filters.text ?? ""), filter: encodeFilter(filters)});
+function ticketQuery(filters, cursor, options = null) {
+  return query({
+    limit: pageLimit,
+    cursor,
+    text: clampText(filters.text ?? ""),
+    filter: encodeFilter(filters),
+    facets: options?.facets === "none" ? "none" : null,
+  });
+}
+
+function deltaQuery(ids, filters) {
+  return query({ids: ids.join(","), facets: "none", filter: encodeFilter(filters ?? {})});
 }
 
 function projectPath(project, rest = "") {
@@ -104,8 +114,11 @@ function projectPath(project, rest = "") {
 }
 
 export const paths = {
-  allTickets: (filters, cursor) => `/v1/tickets${ticketQuery(filters, cursor)}`,
-  tickets: (project, filters, cursor) => projectPath(project, `/tickets${ticketQuery(filters, cursor)}`),
+  allTickets: (filters, cursor, options) => `/v1/tickets${ticketQuery(filters, cursor, options)}`,
+  tickets: (project, filters, cursor, options) => projectPath(project, `/tickets${ticketQuery(filters, cursor, options)}`),
+  ticketDelta: (project, ids, filters) => projectPath(project, `/tickets${deltaQuery(ids, filters)}`),
+  allTicketDelta: (ids, filters) => `/v1/tickets${deltaQuery(ids, filters)}`,
+  triages: (project, cursor) => projectPath(project, `/triages${query({limit: pageLimit, cursor})}`),
   triage: (project, triage, cursor) => projectPath(project, `/triages${query({limit: pageLimit, cursor, triage_id: triage})}`),
   epics: (project, cursor) => projectPath(project, `/epics${query({limit: pageLimit, cursor})}`),
   project: project => projectPath(project),
@@ -218,12 +231,12 @@ export function normalize(path) {
   return `${url.pathname}${url.search}`;
 }
 
-/** ETag-cacheable projections exclude session, events, request forms and full messages. */
+/** ETag-cacheable projections exclude session, events, request forms, full messages and row deltas. */
 export function cacheable(path) {
   const url = new URL(path, "https://checklist.invalid");
   if (["/v1/web/session", "/v1/events", "/v1/projects", "/v1/workspace/bootstrap"].includes(url.pathname)) return false;
   if (/^\/v1\/projects\/[^/]+\/requests\//.test(url.pathname)) return false;
-  return !url.searchParams.has("message_id") && describe(path) !== null;
+  return !url.searchParams.has("message_id") && !url.searchParams.has("ids") && describe(path) !== null;
 }
 
 const validSurfaces = new Set(["all", "inbox", "agents", "project"]);

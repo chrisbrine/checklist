@@ -17,19 +17,39 @@ pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault
     } else {
         &input.text
     };
-    if query.len() > 4000
-        || query.contains('\0')
-        || input.status_ids.len() > 200
-        || input.keys.as_ref().is_some_and(|keys| {
-            keys.len() > 200
-                || keys
-                    .iter()
-                    .any(|key| key.is_empty() || key.len() > 4000 || key.contains('\0'))
-        })
-    {
+    if invalid_query_inputs(input, query) {
         return Err(Error::InvalidInput.into());
     }
     Ok(())
+}
+
+fn invalid_query_inputs(input: &Input, query: &str) -> bool {
+    query.len() > 4000
+        || query.contains('\0')
+        || input.status_ids.len() > 200
+        || input
+            .facets
+            .as_deref()
+            .is_some_and(|mode| !matches!(mode, "all" | "none"))
+        || (input.ids.is_some() && input.cursor.is_some())
+        || input.ids.as_deref().is_some_and(invalid_ids)
+        || input.keys.as_deref().is_some_and(invalid_keys)
+}
+
+fn invalid_keys(keys: &[String]) -> bool {
+    keys.len() > 200
+        || keys
+            .iter()
+            .any(|key| key.is_empty() || key.len() > 4000 || key.contains('\0'))
+}
+
+fn invalid_ids(ids: &[String]) -> bool {
+    if ids.is_empty() || ids.len() > 200 {
+        return true;
+    }
+    let mut seen = HashSet::with_capacity(ids.len());
+    ids.iter()
+        .any(|id| id.is_empty() || id.len() > 512 || id.contains('\0') || !seen.insert(id.as_str()))
 }
 pub(super) fn ids<'a>(
     p: Option<&'a str>,

@@ -177,23 +177,19 @@ fn read_arguments(parts: &Parts, read: Read<'_>) -> Result<Value, ReadError> {
         }
     }
     if tickets {
-        let previous = field(&parts.headers, "if-none-match")?.unwrap_or_default();
-        if result
-            .insert("http_summary".into(), json!(previous))
-            .is_some()
-        {
+        let prev = field(&parts.headers, "if-none-match")?.unwrap_or_default();
+        if result.insert("http_summary".into(), json!(prev)).is_some() {
             return Err(Error::InvalidInput.into());
         }
     }
-    if let Some(locale) =
-        field(&parts.headers, "accept-language")?.and_then(|raw| raw.split([',', ';']).next())
-        && locale.trim() != "*"
-        && !locale.trim().is_empty()
-        && tickets
-    {
+    let locale = field(&parts.headers, "accept-language")?
+        .and_then(|raw| raw.split([',', ';']).next())
+        .map(str::trim)
+        .filter(|l| tickets && !l.is_empty() && *l != "*");
+    if let Some(locale) = locale {
         result
             .entry("locale".into())
-            .or_insert_with(|| json!(locale.trim()));
+            .or_insert_with(|| json!(locale));
     }
     Ok(json!(result))
 }
@@ -204,24 +200,27 @@ fn query_field(
     tickets: bool,
     decoder: &mut QueryJson<'_>,
 ) -> Result<(String, Value), ReadError> {
-    if tickets && key == "filter" {
-        let mut fields = decoder.compound(&value)?;
-        let view = fields
-            .remove("view")
-            .filter(Value::is_object)
-            .filter(|_| fields.is_empty())
-            .ok_or(Error::InvalidInput)?;
-        return Ok(("view".to_owned(), view));
-    }
-    let projected = match key.as_str() {
-        "view" | "fields" | "keys" | "status_ids" => decoder.decode(value.as_bytes())?,
-        "archived" | "include_archived" => {
-            json!(value.parse::<bool>().map_err(|_| Error::InvalidInput)?)
-        }
-        "limit" | "revision" => json!(value.parse::<i64>().map_err(|_| Error::InvalidInput)?),
+    let projected = match (key.as_str(), tickets) {
+        ("filter", true) => return Ok(("view".to_owned(), decode_filter(&value, decoder)?)),
+        ("view" | "fields" | "keys" | "status_ids", _) => decoder.decode(value.as_bytes())?,
+        ("ids", true) => json!(value.split(',').collect::<Vec<_>>()),
+        ("archived" | "include_archived", _) => json!(parse_scalar::<bool>(&value)?),
+        ("limit" | "revision", _) => json!(parse_scalar::<i64>(&value)?),
         _ => json!(value),
     };
     Ok((key, projected))
+}
+
+fn decode_filter(value: &str, decoder: &mut QueryJson<'_>) -> Result<Value, ReadError> {
+    let mut fields = decoder.compound(value)?;
+    let view = fields
+        .remove("view")
+        .filter(|v| v.is_object() && fields.is_empty());
+    view.ok_or_else(|| Error::InvalidInput.into())
+}
+
+fn parse_scalar<T: std::str::FromStr>(value: &str) -> Result<T, Error> {
+    value.parse().map_err(|_| Error::InvalidInput)
 }
 
 fn reject_auth(reply: &receipt::Reply<'_>, error: AuthError, id: Option<CommandId>) -> Response {
