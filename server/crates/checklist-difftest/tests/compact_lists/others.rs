@@ -214,9 +214,10 @@ fn assert_audited_deltas(tools: &Value) {
         );
         checked += 1;
     }
+    // CL-638 replaced the per-tool description deltas with structural catalog rules.
     assert_eq!(
-        checked, 10,
-        "nine CL-639 deltas and the include_archived delta"
+        checked, 7,
+        "six CL-639 schema deltas and the include_archived delta"
     );
 }
 
