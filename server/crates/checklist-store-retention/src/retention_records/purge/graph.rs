@@ -1,6 +1,6 @@
 use super::super::{LIMIT, failure, preview_refs};
 use super::Owned;
-use super::job_edges::{self, JobScan};
+use super::job_edges;
 use checklist_domain::identity::Digest;
 use checklist_store_projects::Fault;
 use serde::Serialize;
@@ -18,27 +18,21 @@ pub(in super::super) struct References {
     pub(super) edges: Vec<Edge>,
     pub(super) body_hashes: BTreeMap<(String, String), Digest>,
     pub shared: HashSet<String>,
-    /// The storage-job match this proof used. A proof made outside the
-    /// corpus fence hands it to the proof under the fence.
-    pub jobs: JobScan,
 }
 
 const EDGE_LIMIT: i64 = LIMIT * 8;
 
-/// Prove the reference graph of `owned`. `earlier` is a storage-job match
-/// made outside the corpus fence. Under the fence, it limits the storage-job
-/// reread to what changed since; see `job_edges`.
+/// Prove the reference graph of `owned`.
 pub(in super::super) async fn references(
     db: &mut PgConnection,
     project: &str,
     owned: &[Owned],
     task: Option<&str>,
     ignored: &HashSet<String>,
-    earlier: Option<&JobScan>,
 ) -> Result<References, Fault> {
     let by_token = tokens(owned);
     let targets = targets(&by_token, task);
-    let (mut edges, jobs) = stored_edges(db, &targets, earlier).await?;
+    let mut edges = stored_edges(db, &targets).await?;
     let unproved: bool = sqlx::query_scalar(
         "SELECT NOT index_ready OR EXISTS(SELECT FROM checklist.epic_unproven_sources
             WHERE source_kind='record' AND (reason<>'payload_too_large' OR source_project_id IS NULL))
@@ -69,21 +63,7 @@ pub(in super::super) async fn references(
         edges,
         body_hashes,
         shared,
-        jobs,
     })
-}
-
-/// Match the storage jobs for `owned` and `task` at the caller's snapshot,
-/// without the corpus fence, for a later `references` call under it.
-pub(in super::super) async fn job_prescan(
-    db: &mut PgConnection,
-    owned: &[Owned],
-    task: &str,
-) -> Result<JobScan, Fault> {
-    let by_token = tokens(owned);
-    let targets = targets(&by_token, Some(task));
-    let (scan, _) = job_edges::edges(db, &targets, None, EDGE_LIMIT).await?;
-    Ok(scan)
 }
 
 /// Each token that names an owned row: its ID and a distinct alias.
@@ -110,18 +90,14 @@ fn targets<'a>(
 }
 
 /// The indexed edges and the storage-job edges, as one set.
-async fn stored_edges(
-    db: &mut PgConnection,
-    targets: &HashSet<&str>,
-    earlier: Option<&JobScan>,
-) -> Result<(Vec<Edge>, JobScan), Fault> {
+async fn stored_edges(db: &mut PgConnection, targets: &HashSet<&str>) -> Result<Vec<Edge>, Fault> {
     let keys: Vec<_> = targets.iter().copied().collect();
     let mut edges = sqlx::query_as::<_, Edge>(include_str!("../purge_edges.sql"))
         .bind(&keys)
         .bind(EDGE_LIMIT + 1)
         .fetch_all(&mut *db)
         .await?;
-    let (jobs, job_edges) = job_edges::edges(db, targets, earlier, EDGE_LIMIT).await?;
+    let job_edges = job_edges::edges(db, targets, EDGE_LIMIT).await?;
     // An archive page edge can also appear in its job's own document.
     edges.extend(job_edges);
     edges.sort_unstable();
@@ -129,7 +105,7 @@ async fn stored_edges(
     if edges.len() as i64 > EDGE_LIMIT {
         return Err(failure("PURGE_LIMIT"));
     }
-    Ok((edges, jobs))
+    Ok(edges)
 }
 
 fn shared_sources(

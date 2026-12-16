@@ -188,7 +188,8 @@ with jitter if there is no external effect in flight. A lost commit response rec
 from the original command receipt.
 
 Workers claim at most 16 eligible rows with `FOR UPDATE SKIP LOCKED` in a short
-transaction, using the readiness or expired-lease index. Increment lease epoch, owner
+transaction, using the readiness or expired-lease index. An operation lane finds each
+job's operation through the `operations` primary key (CL-696). Increment lease epoch, owner
 and deadline before commit. Defaults are 30 s leases and a renew before 15 s of elapsed
 work. Check `(id, lease_owner, lease_epoch)` on renew and finish. Retry transient failures
 with 1, 5 and 30 s backoff only where no effect is possible or verified idempotency exists. Record the service error; an existing family with a stricter
@@ -283,7 +284,8 @@ using a candidate. A retiring row holds the same ordinal while the admitted
 prune reconciles. A retired tombstone keeps the ordinal and verification
 timestamp and clears the manifest locator. Neither state is eligible for
 backup reads, restore or cleanup proof. A newer verified generation can rearm the
-source-eligible backup-related hold once under the receipt fence. Before removing
+source-eligible backup-related hold once under the receipt fence; the partial index
+`storage_job_items_backup_wait_idx` finds the items that wait (CL-696). Before removing
 bytes, verify the exact object and pin the independent proof. The legacy
 unavailable-copy retry still follows the source's one-time rule. Record its
 consumption under the same receipt fence and retain consumption across import.
@@ -323,9 +325,14 @@ repair or authorized retirement can clear that marker with reindexing.
 Take a shared lock on
 `epic_reference_fence` before any such write. For a deletion or index proof/rebuild
 take it exclusively. Storage-job headers and items are outside the index, and every
-writer of them takes the shared lock too. A retention proof matches their documents
-at a snapshot before it takes the exclusive lock. Under that lock it rereads only the
-jobs written since that snapshot's xmin and the jobs the snapshot matched (CL-676).
+writer of them takes the shared lock too. Each table has its own GIN token index
+(migration 070221, CL-696): `reference_tokens` keys every string value and object key
+of a header document (`storage_job_document`, every column, times in UTC) or an item
+descriptor by its 64-bit `hashtextextended` value. A retention proof probes these
+indexes under the exclusive lock and walks only the candidate documents for exact
+matches, so it never reads every job or item. A migration that adds a `storage_jobs`
+column must also rebuild `storage_jobs_reference_idx`, because the new key changes every
+header document.
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed.

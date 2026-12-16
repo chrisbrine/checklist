@@ -5,7 +5,7 @@
 //! and how long a concurrent command insert waits. The baseline holds the
 //! fence across the full storage-job match, as the retention turns did before.
 
-use super::fence_scan::{ALL_JOBS, fence_free};
+use super::fence_scan::{fence_free, full_walk};
 use super::identity_fixture::{Fixture, PROJECT};
 use super::lock_starvation::{
     bounded_write, init_fixture, insert_fixture_command, seed_bulk_storage_jobs,
@@ -82,7 +82,7 @@ async fn held_match(f: &Fixture) {
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query(ALL_JOBS)
+    sqlx::query(sqlx::AssertSqlSafe(full_walk()))
         .bind(&targets)
         .bind(160_001_i64)
         .fetch_all(&mut *tx)

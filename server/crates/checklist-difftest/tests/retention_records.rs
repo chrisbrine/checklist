@@ -7,6 +7,8 @@ pub mod identity_fixture;
 mod fence_measure;
 #[path = "retention_records/fence_scan.rs"]
 mod fence_scan;
+#[path = "retention_records/job_match.rs"]
+mod job_match;
 #[path = "retention_records/lock_starvation.rs"]
 mod lock_starvation;
 #[path = "retention_records/scenarios.rs"]
@@ -32,8 +34,8 @@ async fn retention_scan_with_large_storage_jobs_keeps_concurrent_writes_live() {
 }
 
 #[tokio::test]
-async fn store_wide_job_match_runs_outside_the_corpus_fence() {
-    fence_scan::store_wide_job_match_runs_outside_the_corpus_fence().await;
+async fn storage_job_match_runs_under_the_corpus_fence() {
+    fence_scan::storage_job_match_runs_under_the_corpus_fence().await;
 }
 
 #[tokio::test]
@@ -42,13 +44,18 @@ async fn closed_turn_keeps_an_object_named_by_a_job_written_before_the_fence() {
 }
 
 #[tokio::test]
-async fn job_reread_covers_every_write_after_the_horizon() {
-    fence_scan::job_reread_covers_every_write_after_the_horizon().await;
+async fn job_match_covers_every_storage_job_column() {
+    fence_scan::job_match_covers_every_storage_job_column().await;
 }
 
 #[tokio::test]
-async fn job_match_covers_every_storage_job_column() {
-    fence_scan::job_match_covers_every_storage_job_column().await;
+async fn indexed_job_match_equals_the_full_walk() {
+    job_match::indexed_job_match_equals_the_full_walk().await;
+}
+
+#[tokio::test]
+async fn worker_reads_use_their_indexes() {
+    job_match::worker_reads_use_their_indexes().await;
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 //! What a ticket owns, and which of those rows no other record references.
 
 use super::super::{LIMIT, failure};
-use super::{JobScan, Owned, graph, references};
+use super::{Owned, references};
 use checklist_store_projects::Fault;
 use sqlx::PgConnection;
 use std::collections::HashSet;
@@ -32,28 +32,15 @@ impl Exclusive {
     }
 }
 
-/// `earlier` is the sweep's storage-job match from before the corpus fence.
 pub(in super::super) async fn exclusive(
     db: &mut PgConnection,
     project: &str,
     task: &str,
-    earlier: Option<&JobScan>,
 ) -> Result<Exclusive, Fault> {
     let owned = owned_rows(db, project, task).await?;
     let ignored = ignored_sources(db, project, task).await?;
-    let graph = references(db, project, &owned, Some(task), &ignored, earlier).await?;
+    let graph = references(db, project, &owned, Some(task), &ignored).await?;
     Ok(Exclusive::from_rows(&owned, &graph.shared))
-}
-
-/// Match the storage jobs for the ticket's current owned rows at the
-/// caller's snapshot, before the corpus fence.
-pub(in super::super) async fn job_prescan(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-) -> Result<JobScan, Fault> {
-    let owned = owned_rows(db, project, task).await?;
-    graph::job_prescan(db, &owned, task).await
 }
 
 pub(super) async fn owned_rows(

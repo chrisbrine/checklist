@@ -1,5 +1,5 @@
 -- Indexed edges only. Storage-job documents are outside the structural index;
--- `job_edges.sql` scans them, outside the corpus fence where it can.
+-- `job_edges.sql` matches them through their own token indexes.
 WITH edges AS (
     SELECT e.source_id::text, e.source_project_id::text AS project, e.target::text
       FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target=ANY($1)

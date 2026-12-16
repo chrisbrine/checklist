@@ -9,6 +9,7 @@ mod receipts;
 mod regressions;
 mod service_backup;
 mod service_backup_exhausted;
+mod worker_scans;
 
 use crate::admission::{
     Access, Admission, AdmissionKey, Authorize, Caller, Command, CommandDigest, CommandOutcome,

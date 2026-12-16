@@ -19,34 +19,10 @@ pub enum ClosedTurn {
     },
 }
 
-/// The part of a due ticket's reference proof made at a snapshot before any
-/// fence: the store-wide storage-job match. A closed turn under the fences
-/// rereads only the jobs that changed since.
-pub struct ClosedScan(Option<purge::JobScan>);
-
-/// Run at the caller's snapshot, before `closed_turn` takes any fence.
-/// `None` means the ticket is not due.
-pub async fn closed_prescan(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-) -> Result<Option<ClosedScan>, Error> {
-    let Some(due) = due_ticket(db, project, task).await? else {
-        return Ok(None);
-    };
-    let needs_proof = !due.done_evidence
-        || has_managed_available_objects(db, project, task)
-            .await
-            .map_err(store_error)?;
-    if !needs_proof {
-        return Ok(Some(ClosedScan(None)));
-    }
-    match purge::job_prescan(db, project, task).await {
-        Ok(scan) => Ok(Some(ClosedScan(Some(scan)))),
-        // The turn under the fences meets the same refusal and records it.
-        Err(Fault::Rule(..)) => Ok(Some(ClosedScan(None))),
-        Err(Fault::Store(error)) => Err(error),
-    }
+/// Run at the caller's snapshot, before `closed_turn` takes any fence, so a
+/// ticket that is not due takes none.
+pub async fn closed_due(db: &mut PgConnection, project: &str, task: &str) -> Result<bool, Error> {
+    Ok(due_ticket(db, project, task).await?.is_some())
 }
 
 pub async fn closed_turn(
@@ -55,7 +31,6 @@ pub async fn closed_turn(
     task: &str,
     incarnation: Uuid,
     inputs_ready: bool,
-    scan: &ClosedScan,
 ) -> Result<ClosedTurn, Error> {
     let Some(due) = due_ticket(db, project, task).await? else {
         return Ok(ClosedTurn::Skip);
@@ -63,11 +38,10 @@ pub async fn closed_turn(
     if !inputs_ready {
         return record_refusal(db, project, task, "fenced_by_concurrent_write").await;
     }
-    let earlier = scan.0.as_ref();
     if due.done_evidence {
-        close_done_evidence(db, project, task, earlier).await
+        close_done_evidence(db, project, task).await
     } else {
-        purge_closed_ticket(db, project, task, incarnation, earlier).await
+        purge_closed_ticket(db, project, task, incarnation).await
     }
 }
 
@@ -75,13 +49,12 @@ async fn close_done_evidence(
     db: &mut PgConnection,
     project: &str,
     task: &str,
-    earlier: Option<&purge::JobScan>,
 ) -> Result<ClosedTurn, Error> {
     let DonePlan {
         task: current,
         settings_revision,
         objects,
-    } = match plan_done_evidence(db, project, task, earlier).await {
+    } = match plan_done_evidence(db, project, task).await {
         Ok(plan) => plan,
         Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
         Err(Fault::Store(error)) => return Err(error),
@@ -109,10 +82,8 @@ async fn purge_closed_ticket(
     project: &str,
     task: &str,
     incarnation: Uuid,
-    earlier: Option<&purge::JobScan>,
 ) -> Result<ClosedTurn, Error> {
-    let caller = purge::Caller::Sweep(earlier);
-    let plan = match purge::plan(db, project, task, incarnation, caller).await {
+    let plan = match purge::plan(db, project, task, incarnation, purge::Caller::Sweep).await {
         Ok(plan) => plan,
         Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
         Err(Fault::Store(error)) => return Err(error),
@@ -161,11 +132,9 @@ pub enum PreviewCheck {
     Retirable(PreviewPage),
 }
 
-/// The exclusive candidates of a page and the storage-job match that proved
-/// them. The proof under the fence rereads only jobs changed since.
+/// The candidates of a page that were exclusive at the snapshot.
 pub struct PreviewPage {
     ids: HashSet<String>,
-    jobs: purge::JobScan,
 }
 
 async fn preview_candidates(
@@ -201,7 +170,7 @@ pub async fn preview_retire_candidates(
     let Some(last) = candidates.last() else {
         return Ok(PreviewCheck::Done);
     };
-    let graph = purge::references(db, project, &candidates, None, &HashSet::new(), None)
+    let graph = purge::references(db, project, &candidates, None, &HashSet::new())
         .await
         .map_err(store_error)?;
     let ids: HashSet<_> = candidates
@@ -212,8 +181,7 @@ pub async fn preview_retire_candidates(
     if ids.is_empty() {
         return Ok(PreviewCheck::AllShared(last.id.clone()));
     }
-    let jobs = graph.jobs;
-    Ok(PreviewCheck::Retirable(PreviewPage { ids, jobs }))
+    Ok(PreviewCheck::Retirable(PreviewPage { ids }))
 }
 
 /// Retire a page of unapplied native previews whose ticket revision changed or
@@ -241,8 +209,7 @@ pub async fn retire_cleanup_previews(
         return Ok((0, Some(last_id)));
     }
     lock_work(db, project).await?;
-    let earlier = Some(&page.jobs);
-    let graph = purge::references(db, project, &candidates, None, &HashSet::new(), earlier)
+    let graph = purge::references(db, project, &candidates, None, &HashSet::new())
         .await
         .map_err(store_error)?;
 
@@ -289,7 +256,6 @@ async fn plan_done_evidence(
     db: &mut PgConnection,
     project: &str,
     task: &str,
-    earlier: Option<&purge::JobScan>,
 ) -> Result<DonePlan, Fault> {
     let task = ticket(db, project, task).await?;
     safe_ticket(db, project, &task, true).await?;
@@ -299,7 +265,7 @@ async fn plan_done_evidence(
             .fetch_one(&mut *db)
             .await?;
     let objects = if has_managed_available_objects(db, project, &task.id).await? {
-        let own = purge::exclusive(db, project, &task.id, earlier).await?;
+        let own = purge::exclusive(db, project, &task.id).await?;
         bytes::inventory(
             db,
             project,

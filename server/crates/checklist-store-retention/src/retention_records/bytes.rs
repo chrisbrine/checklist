@@ -127,7 +127,7 @@ pub async fn recheck(
     validate_ticket(db, project, &task, &cause, &detail, archive).await?;
     let own = if !archive && cause != "task_purge" {
         Some(
-            purge::exclusive(db, project, &task, None)
+            purge::exclusive(db, project, &task)
                 .await
                 .map_err(|_| Error::RetentionUnproved)?,
         )
@@ -350,45 +350,11 @@ pub async fn requeue_backup_waiters(
     proof_order: i64,
     limit: u8,
 ) -> Result<u64, Error> {
-    let rows: Vec<(String,String)> = sqlx::query_as(
-        "WITH selected AS (
-           SELECT j.id FROM checklist.storage_jobs j
-           WHERE (j.kind='ticket_object_delete' OR j.cause='media_round_delete') AND j.state='completed'
-             AND COALESCE(j.last_backup_proof_order,0)<$1 AND EXISTS (
-                SELECT FROM checklist.storage_job_items i JOIN checklist.backup_objects b
-                ON i.object_id=b.object_id AND (i.size,i.sha256)=(b.size,b.sha256)
-                JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id
-                WHERE i.job_id=j.id AND i.state='retained' AND i.reason='backup_required'
-                  AND g.cleanup_proof_order=$1
-             )
-           ORDER BY j.updated_at,j.id LIMIT $2 FOR UPDATE OF j SKIP LOCKED
-         ), reset AS (
-           UPDATE checklist.storage_job_items i SET state='pending',reason=NULL
-           FROM selected s,checklist.backup_objects b,checklist.cleanup_backup_generations g
-           WHERE i.job_id=s.id AND i.state='retained' AND i.reason='backup_required'
-             AND i.object_id=b.object_id AND (i.size,i.sha256)=(b.size,b.sha256)
-             AND b.backup_id=g.id AND g.cleanup_proof_order=$1 RETURNING i.job_id,i.size,i.ordinal
-         ), pages AS (
-           UPDATE checklist.storage_job_descriptor_pages p SET last_backup_proof_order=$1
-           WHERE EXISTS(SELECT FROM reset r WHERE p.job_id=r.job_id AND r.ordinal>=p.first_item
-                AND r.ordinal < p.first_item+p.item_count)
-         ), totals AS (SELECT job_id,count(*) AS items,sum(size) AS bytes FROM reset GROUP BY job_id)
-         UPDATE checklist.storage_jobs j SET state='queued',completed_at=NULL,
-             updated_at=clock_timestamp(),revision=revision+1,last_backup_proof_order=$1,
-             processed_count=processed_count-totals.items,retained_bytes=retained_bytes-totals.bytes,
-             summary=summary||jsonb_build_object(
-                 'pending_count',COALESCE((summary->>'pending_count')::bigint,0)+totals.items,
-                 'pending_bytes',COALESCE((summary->>'pending_bytes')::bigint,0)+totals.bytes,
-                 'retained_count',COALESCE((summary->>'retained_count')::bigint,totals.items)-totals.items,
-                 'retained_bytes',retained_bytes-totals.bytes,
-                 'retained_reasons',COALESCE(summary->'retained_reasons','{}'::jsonb)-'backup_required' ||
-                   CASE WHEN COALESCE((summary#>>'{retained_reasons,backup_required,count}')::bigint,0)>totals.items
-                        THEN jsonb_build_object('backup_required',jsonb_build_object(
-                            'count',(summary#>>'{retained_reasons,backup_required,count}')::bigint-totals.items,
-                            'bytes',(summary#>>'{retained_reasons,backup_required,bytes}')::bigint-totals.bytes))
-                        ELSE '{}'::jsonb END)
-         FROM totals WHERE j.id=totals.job_id RETURNING j.project_id::text,j.id::text",
-    ).bind(proof_order).bind(i64::from(limit)).fetch_all(&mut *db).await?;
+    let rows: Vec<(String, String)> = sqlx::query_as(include_str!("backup_waiters.sql"))
+        .bind(proof_order)
+        .bind(i64::from(limit))
+        .fetch_all(&mut *db)
+        .await?;
     for (project, id) in &rows {
         let now: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
             .fetch_one(&mut *db)
