@@ -5,6 +5,8 @@
 
 #[path = "identity/fixtures.rs"]
 pub mod fixtures;
+#[path = "ticket_search/matcher.rs"]
+mod matcher;
 
 use checklist_domain::identity::{Origin, Permission};
 use checklist_store_identity::Credentials;

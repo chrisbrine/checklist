@@ -1,9 +1,9 @@
 //! One enrolled worker with workspace grants on both fixture projects, the real registry
 //! router on loopback, and plain MCP and HTTP calls.
 use super::fixtures::{
-    Fixture, Key, MACHINE_ID, add_other_project_workspace, machine_approval, mcp_rpc,
-    native_binding, post_command, read_json,
+    Fixture, Key, MACHINE_ID, add_other_project_workspace, machine_approval, native_binding,
 };
+use super::loopback::{mcp_rpc, post_command, read_json};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_identity::Credentials;
 use reqwest::{Client, StatusCode};

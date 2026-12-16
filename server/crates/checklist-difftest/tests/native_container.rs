@@ -4,6 +4,8 @@
 mod cross_project;
 #[path = "identity/fixtures.rs"]
 pub mod fixtures;
+#[path = "identity/loopback.rs"]
+pub mod loopback;
 #[path = "browser_reader/reader.rs"]
 pub mod reader;
 

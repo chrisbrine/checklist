@@ -1,4 +1,5 @@
-use super::super::fixtures::{Fixture, mcp_rpc, post_command, read_json, sign_command};
+use super::super::fixtures::{Fixture, sign_command};
+use super::super::loopback::{mcp_rpc, post_command, read_json};
 use axum::{Json, response::IntoResponse};
 use checklist_domain::identity::{Audience, encode_secret};
 use checklist_object_operations::{backend::Maintenance, versions::Objects};

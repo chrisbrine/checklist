@@ -7,6 +7,8 @@
 mod client;
 #[path = "identity/fixtures.rs"]
 pub mod fixtures;
+#[path = "identity/loopback.rs"]
+pub mod loopback;
 #[path = "compact_lists/others.rs"]
 mod others;
 #[path = "compact_lists/seed.rs"]

@@ -1,5 +1,19 @@
 //! CL-570: the bounded matcher must return exactly the original ICU LIKE result.
-use crate::epic_reference_trigger::open_db_at;
+use crate::fixtures::{create_disposable_database, disposable_endpoint};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+
+/// A disposable database migrated through the latest migration.
+async fn open_db() -> PgPool {
+    let endpoint = disposable_endpoint();
+    let database = create_disposable_database(&endpoint).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(endpoint.database(&database))
+        .await
+        .expect("connect disposable ticket-search database");
+    checklist_store_core::migrate(&pool).await.expect("migrate through latest");
+    pool
+}
 
 // Texts and queries that stress every matcher branch: ASCII folding, ligatures,
 // full-width forms, combining accents, Turkish and Azeri I, ignorable characters,
@@ -66,7 +80,7 @@ CROSS JOIN LATERAL checklist.ticket_search_plan(q, 'en-US') plan"#;
 
 #[tokio::test]
 async fn ticket_matches_equals_ticket_contains_on_crafted_texts() {
-    let pool = open_db_at(None).await;
+    let pool = open_db().await;
     let (pairs, matches, mismatches, phrases): (i64, i64, i64, i64) =
         sqlx::query_as(DIFFERENTIAL).fetch_one(&pool).await.unwrap();
     assert!(
@@ -125,7 +139,7 @@ const LONG_QUERIES: [LongQuery; 15] = [
 
 #[tokio::test]
 async fn ascii_equivalent_of_long_queries_is_fast_and_exact() {
-    let pool = open_db_at(None).await;
+    let pool = open_db().await;
     for (locale, head, unit, times, tail, folded) in LONG_QUERIES {
         let body = unit.repeat(times);
         let start = std::time::Instant::now();
