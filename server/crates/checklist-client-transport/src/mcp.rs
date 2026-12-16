@@ -2,6 +2,7 @@ pub mod asset;
 pub mod asset_input;
 pub mod instructions;
 pub mod intent;
+pub mod listing;
 pub mod project_asset;
 
 use crate::{

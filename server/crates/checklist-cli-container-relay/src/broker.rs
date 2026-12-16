@@ -17,6 +17,7 @@ use checklist_client::commands::mcp::{
         BeforeDispatch, BrokerIo, BrokerReply, Disposition, broker_deadline, cancel_request,
         read_value,
     },
+    listing::REQUEST_CANCELLED,
     rpc_error,
 };
 use refusal::{deadline_expired, enrollment_refusal, reject, unidentified};
@@ -34,10 +35,6 @@ use uuid::Uuid;
 
 /// The most conversation enrollments one channel holds at once.
 const CONVERSATION_LIMIT: usize = 64;
-
-/// The JSON-RPC code of the reply to a call that the shim cancelled. The shim drops
-/// that reply, as `checklist-client` does for its own broker channel.
-const REQUEST_CANCELLED: i64 = -32800;
 
 pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), Box<dyn std::fmt::Display>>>;
 
@@ -95,6 +92,8 @@ pub trait Host {
 struct Enrolled<S> {
     session: S,
     tools: Tools,
+    /// The order of discovery on this channel: a later enrollment read a newer catalog.
+    discovered: u64,
 }
 
 /// Serve the broker end of a channel until the front end closes it.
@@ -116,7 +115,7 @@ pub async fn serve<H: Host>(
     while let Some(request) = io.next_request().await? {
         if request == cancel_request(&request["cancel_request_id"]) {
             // A cancel that comes after the reply means that the shim dropped it.
-            announced.reply_dropped();
+            announced.reply_dropped(&request["cancel_request_id"]);
             continue;
         }
         let channel = (&mut enrolled, &mut announced);
@@ -180,13 +179,15 @@ async fn call<H: Host>(
             let evicted = enrolled.len() < held;
             return Ok(announced.mark_change(host, enrolled, reply, evicted));
         }
+        announced.enrolled(conversation.conversation, enrolled);
     }
     let service_info = request["params"]["name"] == "service_info";
     let mut reply = execute_enrolled(host, io, enrolled, &conversation, request, deadline).await?;
     let revoked = reply
         .as_ref()
         .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked);
-    announced.guide(host, enrolled, reply.as_mut(), service_info);
+    let guided = service_info.then_some(conversation.conversation);
+    announced.guide(host, enrolled, reply.as_mut(), guided);
     Ok(announced.mark_change(host, enrolled, reply, enrolling || revoked))
 }
 
@@ -259,7 +260,16 @@ fn retain_enrollment<S>(
 ) -> ControlFlow<Option<BrokerReply>> {
     let reply = match outcome {
         BeforeDispatch::Finished(Ok((session, tools))) => {
-            enrolled.insert(conversation, Enrolled { session, tools });
+            let discovered = enrolled.values().map(|entry| entry.discovered + 1).max();
+            let discovered = discovered.unwrap_or_default();
+            enrolled.insert(
+                conversation,
+                Enrolled {
+                    session,
+                    tools,
+                    discovered,
+                },
+            );
             return ControlFlow::Continue(());
         }
         BeforeDispatch::Finished(Err(reason)) => enrollment_refusal(id.clone(), reason),

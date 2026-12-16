@@ -14,7 +14,7 @@ pub(crate) use checklist_client_transport::call_metadata::CallMetadata;
 pub use checklist_client_transport::call_metadata::host_thread;
 pub use checklist_client_transport::frames::{CATALOG_CHANGED, take_catalog_mark};
 pub use checklist_client_transport::mcp::{
-    PROTOCOL, instructions, rpc_error, tool_error, tool_error_details, unknown_outcome,
+    PROTOCOL, instructions, listing, rpc_error, tool_error, tool_error_details, unknown_outcome,
 };
 use checklist_client_transport::{
     command::COMMAND_ADMISSION,

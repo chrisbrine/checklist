@@ -149,3 +149,21 @@ async fn a_revoked_enrollment_that_restores_the_listed_tools_is_not_marked() {
     assert_eq!(host.revoked.len(), 1);
     assert_eq!(names(&replies[2]), ["service_info"]);
 }
+
+#[tokio::test]
+async fn the_stored_catalog_lists_before_the_first_enrollment_only() {
+    let mut host = Fake {
+        stored: vec![
+            json!({"name":"ticket_list"}),
+            json!({"name":"service_info"}),
+        ],
+        ..Fake::default()
+    };
+    let replies = list_around_enrollment(&mut host).await;
+    assert_eq!(names(&replies[0]), ["service_info", "ticket_list"]);
+    assert_eq!(
+        names(&replies[2]),
+        ["service_info", "task_create", "ticket_get"]
+    );
+    assert!(host.enrolls.len() == 1 && host.exchanges == 1);
+}
