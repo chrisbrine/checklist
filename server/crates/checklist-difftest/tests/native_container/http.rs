@@ -1,12 +1,12 @@
-use super::super::fixtures::{Fixture, sign_command};
+use super::super::fixtures::{Fixture, mcp_rpc, post_command, read_json, sign_command};
 use axum::{Json, response::IntoResponse};
-use checklist_domain::identity::{Audience, Origin, encode_secret};
+use checklist_domain::identity::{Audience, encode_secret};
 use checklist_object_operations::{backend::Maintenance, versions::Objects};
 use checklist_store_identity::Credentials;
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
+use tokio::{sync::Semaphore, task::JoinHandle};
 
 const REPLACE: &str = "POST /v1/auth/issuers/{issuer_id}/grants";
 
@@ -25,21 +25,8 @@ impl Http {
         fixture: &Fixture,
         objects: Option<(Arc<Objects>, Arc<Maintenance>)>,
     ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let registry = fixture.registry(Origin::parse("https://identity.example").unwrap());
-        let routes = registry.routers();
-        let mut router = registry
-            .protect_mcp(routes.mcp)
-            .merge(routes.ordinary)
-            .merge(routes.streams);
-        if let Some(objects) = objects {
-            router = router.merge(upload_routes(fixture, objects));
-        }
-        let router = router.layer(axum::Extension(Arc::new(Semaphore::new(
-            checklist_api_registry::registry::BOUNDED_RAW_BYTES,
-        ))));
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let extra = objects.map(|objects| upload_routes(fixture, objects));
+        let (base, server) = fixture.serve_registry(extra).await;
         let client = Client::builder().no_proxy().build().unwrap();
         Self {
             client,
@@ -142,7 +129,7 @@ impl Http {
             .send()
             .await
             .unwrap();
-        read(response).await
+        read_json(response).await
     }
 
     pub(super) async fn command(
@@ -168,18 +155,8 @@ impl Http {
         args: &Value,
         admission: &checklist_store_admission::Admission,
     ) -> (StatusCode, Value) {
-        let response = self
-            .client
-            .post(format!("{}{path}", self.base))
-            .bearer_auth(&agent.access_token)
-            .header("checklist-command-id", admission.command_id.to_string())
-            .header("checklist-command-admission", admission.proof())
-            .header("content-type", "application/json")
-            .body(args.to_string())
-            .send()
-            .await
-            .unwrap();
-        read(response).await
+        let url = format!("{}{path}", self.base);
+        post_command(&self.client, url, &agent.access_token, args, admission).await
     }
 
     pub(super) async fn call(
@@ -195,7 +172,7 @@ impl Http {
     }
 
     pub(super) async fn review_prepare(&self, agent: &Credentials, args: &Value) -> Value {
-        let (status, reply) = read(
+        let (status, reply) = read_json(
             self.client
                 .post(format!("{}/v1/commands/review_prepare", self.base))
                 .bearer_auth(&agent.access_token)
@@ -216,30 +193,19 @@ impl Http {
         agent: &Credentials,
         tool: &str,
         args: &Value,
-        mut meta: Value,
+        meta: Value,
     ) -> Value {
-        const PROTOCOL: &str = checklist_client::commands::mcp::PROTOCOL;
-        meta["io.modelcontextprotocol/protocolVersion"] = json!(PROTOCOL);
-        meta["io.modelcontextprotocol/clientInfo"] = json!({"name":"container","version":"1"});
-        meta["io.modelcontextprotocol/clientCapabilities"] = json!({});
-        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":tool,"arguments":args,"_meta":meta}});
-        let response = self
-            .client
-            .post(format!("{}/mcp", self.base))
-            .bearer_auth(&agent.access_token)
-            .header("Mcp-Protocol-Version", PROTOCOL)
-            .header("Mcp-Method", "tools/call")
-            .header("Mcp-Name", tool)
-            .header("Accept", "application/json, text/event-stream")
-            .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .unwrap();
-        let (status, reply) = read(response).await;
-        assert_eq!(status, StatusCode::OK, "{tool}: {reply}");
-        reply["result"]["structuredContent"].to_owned()
+        let params = json!({"name":tool,"arguments":args,"_meta":meta});
+        let token = &agent.access_token;
+        let call = mcp_rpc(
+            &self.client,
+            &self.base,
+            token,
+            "tools/call",
+            Some(tool),
+            params,
+        );
+        call.await["result"]["structuredContent"].to_owned()
     }
 
     pub(super) async fn get(&self, agent: &Credentials, path: &str) -> (StatusCode, Value) {
@@ -250,7 +216,7 @@ impl Http {
             .send()
             .await
             .unwrap();
-        read(response).await
+        read_json(response).await
     }
 
     pub(super) async fn folder(&self, machine: &Credentials, body: &Value) -> (StatusCode, Value) {
@@ -273,7 +239,7 @@ impl Http {
             .send()
             .await
             .unwrap();
-        read(response).await
+        read_json(response).await
     }
 }
 
@@ -298,11 +264,4 @@ fn upload_routes(fixture: &Fixture, objects: (Arc<Objects>, Arc<Maintenance>)) -
                 .ok()
         },
     )
-}
-
-async fn read(response: Response) -> (StatusCode, Value) {
-    let status = response.status();
-    let body = response.bytes().await.unwrap();
-    let json = serde_json::from_slice(&body).unwrap_or_else(|_| panic!("{status} {body:?}"));
-    (status, json)
 }

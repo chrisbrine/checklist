@@ -1,14 +1,14 @@
 //! One enrolled worker with workspace grants on both fixture projects, the real registry
 //! router on loopback, and plain MCP and HTTP calls.
-use super::fixtures::{Fixture, Key, MACHINE_ID, OTHER_PROJECT, machine_approval, native_binding};
-use checklist_domain::identity::{Audience, Digest, Origin, Permission};
+use super::fixtures::{
+    Fixture, Key, MACHINE_ID, add_other_project_workspace, machine_approval, mcp_rpc,
+    native_binding, post_command, read_json,
+};
+use checklist_domain::identity::{Audience, Permission};
 use checklist_store_identity::Credentials;
-use reqwest::{Client, Response, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use std::sync::Arc;
-use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
-
-const PROTOCOL: &str = checklist_client::commands::mcp::PROTOCOL;
+use tokio::task::JoinHandle;
 
 pub(crate) struct Case {
     pub(crate) fixture: Fixture,
@@ -29,16 +29,7 @@ impl Case {
         let fixture = Fixture::new().await;
         fixture.store.prepare_event_window().await.unwrap();
         let root = worker(&fixture).await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let registry = fixture.registry(Origin::parse("https://identity.example").unwrap());
-        let routes = registry.routers();
-        let bound = checklist_api_registry::registry::BOUNDED_RAW_BYTES;
-        let router = registry
-            .protect_mcp(routes.mcp)
-            .merge(routes.ordinary)
-            .layer(axum::Extension(Arc::new(Semaphore::new(bound))));
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (base, server) = fixture.serve_registry(None).await;
         let client = Client::builder().no_proxy().build().unwrap();
         Self {
             fixture,
@@ -66,35 +57,14 @@ impl Case {
         Value::Object(named.collect())
     }
 
-    async fn rpc(&self, method: &str, name: Option<&str>, mut params: Value) -> Value {
-        params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":PROTOCOL,
-            "io.modelcontextprotocol/clientInfo":{"name":"cl639","version":"1"},
-            "io.modelcontextprotocol/clientCapabilities":{}});
-        let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-        let mut request = self
-            .client
-            .post(format!("{}/mcp", self.base))
-            .bearer_auth(&self.root.access_token)
-            .header("Mcp-Protocol-Version", PROTOCOL)
-            .header("Mcp-Method", method);
-        if let Some(name) = name {
-            request = request.header("Mcp-Name", name);
-        }
-        let response = request
-            .header("Accept", "application/json, text/event-stream")
-            .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
-            .await
-            .unwrap();
-        let (status, reply) = read(response).await;
-        assert_eq!(status, StatusCode::OK, "{method} {name:?}: {reply}");
-        reply
+    async fn rpc(&self, method: &str, name: Option<&str>, params: Value) -> Value {
+        let token = &self.root.access_token;
+        mcp_rpc(&self.client, &self.base, token, method, name, params).await
     }
 
     pub(crate) async fn get(&self, caller: &Credentials, path: &str) -> (StatusCode, Value) {
         let request = self.client.get(format!("{}{path}", self.base));
-        read(
+        read_json(
             request
                 .bearer_auth(&caller.access_token)
                 .send()
@@ -113,18 +83,8 @@ impl Case {
             .mint(token, Audience::Agent)
             .await
             .unwrap();
-        let response = self
-            .client
-            .post(format!("{}/v1/commands/{method}", self.base))
-            .bearer_auth(token)
-            .header("checklist-command-id", admission.command_id.to_string())
-            .header("checklist-command-admission", admission.proof())
-            .header("content-type", "application/json")
-            .body(args.to_string())
-            .send()
-            .await
-            .unwrap();
-        read(response).await
+        let url = format!("{}/v1/commands/{method}", self.base);
+        post_command(&self.client, url, token, args, &admission).await
     }
 }
 
@@ -142,21 +102,9 @@ async fn worker(fixture: &Fixture) -> Credentials {
     let primary = &mut approval.workspaces[0];
     primary.binding_scope.clone_from(&binding.binding_scope);
     primary.capabilities.clone_from(&binding.capabilities);
-    let mut secondary = approval.workspaces[0].clone();
-    secondary.project_id = OTHER_PROJECT.into();
-    secondary.id = "second-workspace".into();
-    secondary.root_ref = "second-root".into();
-    secondary.root_fingerprint = Digest::hash(b"secondary fixture root");
-    approval.workspaces.push(secondary);
+    add_other_project_workspace(&mut approval);
     let machine = fixture
         .enroll_approved_machine(MACHINE_ID, &key, approval)
         .await;
     fixture.agent(&key, &machine, &binding).await
-}
-
-async fn read(response: Response) -> (StatusCode, Value) {
-    let status = response.status();
-    let body = response.bytes().await.unwrap();
-    let json = serde_json::from_slice(&body).unwrap_or_else(|_| panic!("{status} {body:?}"));
-    (status, json)
 }

@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 #[path = "approval.rs"]
 mod approval;
-pub use approval::{approve_bound_workspace, machine_approval};
+pub use approval::{add_other_project_workspace, approve_bound_workspace, machine_approval};
 
 pub const OWNER_ID: &str = "owner-device";
 pub const OWNER_PRINCIPAL: &str = "fixture-owner";
