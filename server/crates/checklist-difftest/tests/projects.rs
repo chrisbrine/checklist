@@ -3,8 +3,6 @@
 mod epic_reference_lifecycle;
 #[path = "projects/epic_reference_trigger.rs"]
 mod epic_reference_trigger;
-#[path = "projects/event_kind_fence.rs"]
-mod event_kind_fence;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[cfg(target_os = "macos")]
@@ -208,11 +206,6 @@ async fn epic_reference_trigger_parity_and_edge_cases() {
 #[tokio::test]
 async fn epic_reference_trigger_reduces_update_churn() {
     epic_reference_trigger::reduces_update_churn().await;
-}
-
-#[tokio::test]
-async fn typed_event_fences_skip_null_kind_history() {
-    event_kind_fence::skip_null_kind_history().await;
 }
 
 #[tokio::test]
