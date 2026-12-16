@@ -5,6 +5,12 @@
 const INSTRUCTIONS: &str = "Checklist coordinates project-scoped tickets, reviews and notes between agents. Use only discovered tools. Each tool description starts with its set: Work (routine ticket work, notes, attachments and operations), Coordination (Triages, batches, assignment, completion and handoffs), Review (independent reviews and findings) or Admin (project settings, rules, storage, backups, imports and media). Most turns need only Work tools; search by set name for the others. When a command returns command_outcome=accepted with an operation_id, call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line). Omit command_id on new writes; reuse the original ID with identical input only to recover an unknown outcome. A description that ends \"Needs agent_rule_changes (else CODE)\" marks a command that the service refuses with CODE while the owner limits the project to app-only changes (agent_rule_changes=owner_only). Cite tickets and groups as KEY \"Title\" in notes and reports, and pass IDs or keys in arguments. For workflow rules load the installed checklist skill; service_info worker_skill reports its version, per-host availability and one recovery command with absolute paths.";
 const PROOF: &str = "Until Checklist links this conversation, it offers only checklist_conversation_proof. Checklist then sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call checklist_conversation_proof at once with that exact value. The value goes back only to Checklist on this machine.";
 
+/// The description of a broker-local tool: its set label from the catalog, then `text`.
+pub fn labelled(name: &str, text: &str) -> String {
+    checklist_domain::catalog_rules::tool_set(name)
+        .map_or_else(|| text.to_owned(), |set| format!("{}: {text}", set.label()))
+}
+
 /// The session instructions; `proof` adds the conversation-proof steps.
 pub fn session_instructions(proof: bool) -> String {
     if proof {
@@ -54,13 +60,13 @@ mod tests {
     }
 
     #[test]
-    fn the_broker_capture_tool_carries_its_set_label() {
+    fn broker_tools_carry_their_set_labels() {
+        for name in [crate::mcp::SOURCE_TOOL, "project_workspace_bind"] {
+            let set = tool_set(name).unwrap();
+            assert_eq!(labelled(name, "Text."), format!("{}: Text.", set.label()));
+        }
         let tool = crate::mcp::source_tool();
-        let set = tool_set(crate::mcp::SOURCE_TOOL).unwrap();
         let description = tool["description"].as_str().unwrap();
-        assert!(
-            description.starts_with(&format!("{}: ", set.label())),
-            "{description}"
-        );
+        assert!(description.starts_with("Work: Capture"), "{description}");
     }
 }

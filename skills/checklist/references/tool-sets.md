@@ -9,6 +9,6 @@ Each Checklist tool description starts with its set (CL-638). Search by set name
 
 The list is still the complete authorized catalog. A tool you lack a grant for is not listed, and calling it by name is refused.
 
-`Needs agent_rule_changes (else CODE).` marks a command that the service refuses with CODE (`HUMAN_CHANNEL_REQUIRED`, `FORBIDDEN` or `POLICY_DENIED`) while the owner limits the project to app-only changes. Do not retry it; ask the owner. A `FORBIDDEN` from a marked command means this policy, not a missing grant.
+`Needs agent_rule_changes (else CODE).` marks a command that the service refuses with CODE (`HUMAN_CHANNEL_REQUIRED`, `FORBIDDEN` or `POLICY_DENIED`) while the owner limits the project to app-only changes. The bulk commands refuse only archive rows and show the code on each row. Do not retry; ask the owner. A `FORBIDDEN` from a marked command can also be a revoked grant, which removes the tool from the next list.
 
 Ignored compatibility fields (a read's `command_id`, an ignored `expected_revision`) are no longer listed. Old calls that send them still work. Do not add them to new calls.

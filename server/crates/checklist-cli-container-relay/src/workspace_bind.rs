@@ -2,7 +2,8 @@
 
 use crate::Refusal;
 use checklist_client::commands::{
-    Attestor, ContainerWorkspace, FolderPeer, Installation, mcp::tool_error,
+    Attestor, ContainerWorkspace, FolderPeer, Installation,
+    mcp::{instructions::labelled, tool_error},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ struct Arguments {
 pub fn schema() -> Value {
     json!({
         "name":TOOL,
-        "description":"Admin: Bind this conversation's top-level /workspaces folder to a project you can access (project_id). New conversations in the folder use the binding. Unlike project_create, it makes no project.",
+        "description":labelled(TOOL, "Bind this conversation's top-level /workspaces folder to a project you can access (project_id). New conversations in the folder use the binding. Unlike project_create, it makes no project."),
         "inputSchema":{"type":"object","additionalProperties":false,"required":["project_id"],
             "properties":{"project_id":{"type":"string","format":"uuid"}}},
         "annotations":{"readOnlyHint":false,"idempotentHint":true,"openWorldHint":false}
