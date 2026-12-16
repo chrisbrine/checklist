@@ -1,18 +1,12 @@
-use crate::identity_fixture::{create_disposable_database, disposable_endpoint};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use crate::identity_fixture::disposable_pool;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 pub(crate) type RefRow = (String, String, Option<String>, String);
 pub(crate) type Snapshot = (Vec<RefRow>, Vec<RefRow>);
 
 pub(crate) async fn open_db_at(up_to: Option<i64>) -> PgPool {
-    let endpoint = disposable_endpoint();
-    let database = create_disposable_database(&endpoint).await;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(endpoint.database(&database))
-        .await
-        .expect("connect disposable epic-ref database");
+    let pool = disposable_pool("epic-ref").await;
     if let Some(version) = up_to {
         let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
         migrator.dangerous_set_table_name("public._sqlx_migrations");

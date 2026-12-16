@@ -110,3 +110,14 @@ pub fn error_code<T>(result: Result<T, impl Into<Error>>, expected: &str) {
         }
     }
 }
+
+/// A one-connection pool on a new, empty disposable database; `purpose` names it in failures.
+pub async fn disposable_pool(purpose: &str) -> sqlx::PgPool {
+    let endpoint = disposable_endpoint();
+    let database = create_disposable_database(&endpoint).await;
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(endpoint.database(&database))
+        .await
+        .unwrap_or_else(|error| panic!("connect disposable {purpose} database: {error}"))
+}

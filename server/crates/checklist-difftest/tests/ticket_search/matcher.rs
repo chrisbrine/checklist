@@ -1,17 +1,13 @@
 //! CL-570: the bounded matcher must return exactly the original ICU LIKE result.
-use crate::fixtures::{create_disposable_database, disposable_endpoint};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use crate::fixtures::disposable_pool;
+use sqlx::PgPool;
 
 /// A disposable database migrated through the latest migration.
 async fn open_db() -> PgPool {
-    let endpoint = disposable_endpoint();
-    let database = create_disposable_database(&endpoint).await;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(endpoint.database(&database))
+    let pool = disposable_pool("ticket-search").await;
+    checklist_store_core::migrate(&pool)
         .await
-        .expect("connect disposable ticket-search database");
-    checklist_store_core::migrate(&pool).await.expect("migrate through latest");
+        .expect("migrate through latest");
     pool
 }
 
