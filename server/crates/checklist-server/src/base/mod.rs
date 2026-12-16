@@ -8,6 +8,8 @@ pub mod framing;
 mod health;
 mod host_hints;
 mod listener;
+#[cfg(test)]
+mod logging_tests;
 #[cfg(feature = "difftest-fixture")]
 pub mod parts;
 mod private_backup;
@@ -33,7 +35,7 @@ pub use protect_upgrade::protect_upgrade_backup_for_fixture;
 use settings::Settings;
 use std::{error::Error, io::Write, time::Duration};
 use tokio::{net::TcpListener, signal, time::timeout};
-use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
+use tracing_subscriber::{EnvFilter, filter::filter_fn, fmt::MakeWriter, prelude::*};
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -185,17 +187,21 @@ fn log_interrupt(result: std::io::Result<()>) {
 }
 
 fn initialize_logging() {
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .json()
-                .with_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-                .with_filter(filter_fn(|metadata| {
-                    metadata.target().starts_with("checklist_server::")
-                })),
-        )
-        .init();
+    let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    log_subscriber(std::io::stdout, level).init();
     std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
+}
+
+/// Global filters only. A per-layer filter's thread-local mark, left by a `log` check that never
+/// dispatches (SQLx, after each statement), dropped that thread's next server line (CL-692).
+fn log_subscriber<W>(writer: W, level: EnvFilter) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    tracing_subscriber::registry()
+        .with(filter_fn(|m| m.target().starts_with("checklist_server::")))
+        .with(level)
+        .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
 }
 
 async fn bind_listeners(
