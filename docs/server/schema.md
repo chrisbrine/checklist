@@ -337,7 +337,13 @@ descriptor by its 64-bit `hashtextextended` value. A retention proof probes thes
 indexes under the exclusive lock and walks only the candidate documents for exact
 matches, so it never reads every job or item. A migration that adds a `storage_jobs`
 column must also rebuild `storage_jobs_reference_idx`, because the new key changes every
-header document.
+header document. Both indexes hold only the documents of retained jobs, the kinds other
+than `ticket_object_delete` and `ticket_cleanup_pass` (migration 070223, CL-698). Each item's
+`reference_match` records whether its job is retained. A trigger sets it from the job's
+kind on every item write and again when a job's kind changes, so no writer can store
+another value. The match passes the target keys through a materialized CTE. A folded
+key list made the planner estimate nearly every row for a wide target set and tokenize
+every document instead.
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed.

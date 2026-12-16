@@ -289,7 +289,7 @@ sessions authorization_generation conversation_proof_location details ended_at i
 statuses category color id name project_id retired revision sort_order storage_order updated_at
 storage_holds attachment_id details expires_at id kind object_id owner_reference_id project_id revision state
 storage_job_descriptor_pages first_item item_count job_id last_backup_proof_order legacy_backup_seen_rowid legacy_copy_retry_consumed page_generation page_id project_id
-storage_job_items descriptor job_id object_id ordinal reason section sha256 size state
+storage_job_items descriptor job_id object_id ordinal reason reference_match section sha256 size state
 storage_jobs cause cleared_bytes completed_at created_at descriptor_page_generation details id item_count kind last_backup_proof_order last_error_code legacy_backup_seen_rowid legacy_copy_retry_consumed legacy_payload_id media_round_id parent_command_id parent_principal processed_count project_id retained_bytes revision round_family selected_bytes state storage_order summary task_id updated_at
 store_removal_fence epoch singleton
 tags color id name project_id retired revision sort_order storage_order

@@ -10,6 +10,8 @@ from record_contract import Route, pick, source_row, time, wire_integer
 JOB = Route("storage_jobs", "task_id cause kind parent_principal parent_command_id created_at updated_at completed_at")
 JOB_SUMMARY = "selected_bytes retained_bytes cleared_bytes item_count processed_count last_error_code"
 TERMINAL = {"complete", "completed", "canceled", "cancelled", "failed", "retired", "trash_complete", "finalized", "suspended"}
+# Job kinds whose items the storage-job reference match leaves out (migration 070223).
+UNMATCHED_JOB_KINDS = {"ticket_object_delete", "ticket_cleanup_pass"}
 HISTORY = {"backup-retention-settings", "backup-protected-history", "preupgrade_snapshot",
            "restore_receipt", "checklist-orchestrator-designation", "command-operation:"}
 
@@ -115,7 +117,8 @@ def item(ledger, family, job, section, ordinal, body, state=None):
                {"job_id": job["id"], "section": section, "ordinal": ordinal, "object_id": object_id,
                 "state": state if state is not None else text_or(body, "state", "status"),
                 "reason": text_or(body, "reason", "failure_code"), "_body": JsonBody(body),
-                "size": size, "sha256": body.get("sha256")})
+                "size": size, "sha256": body.get("sha256"),
+                "reference_match": job["kind"] not in UNMATCHED_JOB_KINDS})
 
 
 def text_or(body, field, fallback):

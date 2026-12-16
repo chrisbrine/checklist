@@ -3,6 +3,7 @@
 //! written before the fence and reads only candidate documents (CL-696).
 
 use super::identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
+use super::job_sql::JOB_EDGES;
 use super::lock_starvation::{
     check_sql, init_fixture, insert_ticket, seed_bulk_storage_jobs,
     seed_done_tickets_and_shared_object, seed_managed_attachment,
@@ -14,19 +15,6 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub(crate) const JOB_EDGES: &str =
-    include_str!("../../../checklist-store-retention/src/retention_records/job_edges.sql");
-/// The match this replaced: the same walk over every retained document.
-pub(crate) fn full_walk() -> String {
-    let walk = JOB_EDGES
-        .find(", hits AS (")
-        .expect("job_edges.sql walks `hits`");
-    format!(
-        "{}{}",
-        include_str!("job_edges_full_walk.sql"),
-        &JOB_EDGES[walk..]
-    )
-}
 /// Only the storage-job match probes the token indexes.
 const MATCH_MARK: &str = "reference_tokens";
 

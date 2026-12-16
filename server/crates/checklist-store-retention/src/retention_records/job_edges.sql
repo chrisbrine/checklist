@@ -5,12 +5,20 @@
 -- exact matches. The match reads current rows only, so it runs under the
 -- corpus fence: every writer of both tables takes that fence first
 -- (`retention_proof_lock`).
-WITH documents AS (
+--
+-- The keys reach the probes through `keys`, so the planner does not fold them
+-- into a constant. A folded list of a few hundred keys gets an estimate of
+-- nearly every row, and the planner then tokenized every header and item
+-- instead of probing the indexes (CL-698). Unfolded, the probes get the same
+-- estimate for any number of targets.
+WITH keys AS MATERIALIZED (
+    SELECT checklist.reference_token_keys($1::text[]) AS keys
+), documents AS (
     SELECT j.id,j.project_id,checklist.storage_job_document(j) AS doc
       FROM checklist.storage_jobs j
      WHERE j.kind NOT IN ('ticket_object_delete','ticket_cleanup_pass')
        AND checklist.reference_tokens(checklist.storage_job_document(j))
-           && checklist.reference_token_keys($1::text[])
+           && (SELECT keys FROM keys)
     UNION ALL
     SELECT j.id,j.project_id,i.descriptor::jsonb
       FROM checklist.storage_job_items i
@@ -22,7 +30,9 @@ WITH documents AS (
            WHERE id=i.job_id AND kind NOT IN ('ticket_object_delete','ticket_cleanup_pass')
           OFFSET 0
       ) j
-     WHERE checklist.reference_tokens(i.descriptor) && checklist.reference_token_keys($1::text[])
+      -- Only items of retained jobs are in the token index (migration 070223).
+     WHERE i.reference_match
+       AND checklist.reference_tokens(i.descriptor) && (SELECT keys FROM keys)
 ), hits AS (
     SELECT DISTINCT j.id::text AS job_id,j.project_id::text AS project,t.target
       FROM documents j

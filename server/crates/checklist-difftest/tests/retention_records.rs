@@ -9,6 +9,8 @@ mod fence_measure;
 mod fence_scan;
 #[path = "retention_records/job_match.rs"]
 mod job_match;
+#[path = "retention_records/job_sql.rs"]
+mod job_sql;
 #[path = "retention_records/lock_starvation.rs"]
 mod lock_starvation;
 #[path = "retention_records/scenarios.rs"]

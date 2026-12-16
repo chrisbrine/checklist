@@ -2,7 +2,7 @@
 //! every retained job returned, and the background worker reads use their
 //! indexes instead of scanning `storage_job_items` and `operations`.
 
-use super::fence_scan::{JOB_EDGES, full_walk};
+use super::job_sql::{JOB_EDGES, full_walk};
 use super::lock_starvation::init_fixture;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection};
