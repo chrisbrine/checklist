@@ -18,8 +18,5 @@ tokio.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
-[dev-dependencies]
-tracing-subscriber.workspace = true
-
 [lints]
 workspace = true

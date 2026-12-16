@@ -99,7 +99,7 @@ fn warn(route: Route, outcome: &str, status: u16, code: &str, sqlstate: &str, el
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{http::StatusCode, response::IntoResponse};
+    use axum::http::StatusCode;
 
     #[test]
     fn routes_are_fixed_labels_without_path_values() {
@@ -126,7 +126,10 @@ mod tests {
 
     #[test]
     fn refusals_carry_their_fixed_code_and_a_five_character_sqlstate() {
-        assert_eq!(Refusal::new("STORE_UNAVAILABLE", Some("57014")).sqlstate(), "57014");
+        assert_eq!(
+            Refusal::new("STORE_UNAVAILABLE", Some("57014")).sqlstate(),
+            "57014"
+        );
         assert_eq!(Refusal::new("FORBIDDEN", Some("bad")).sqlstate(), "none");
         let response = super::super::reject(checklist_store_core::Error::NotFound.into());
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -143,53 +146,7 @@ mod tests {
         );
     }
 
-    #[derive(Clone, Default)]
-    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn observe(capture: &Capture, responses: [Response; 2]) {
-        let writer = capture.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .json()
-            .with_writer(move || writer.clone())
-            .finish();
-        let record = |response: Response| {
-            Observation::start(&Method::GET, "/v1/workspace/bootstrap").record(&response);
-        };
-        tracing::subscriber::with_default(subscriber, || responses.into_iter().for_each(record));
-    }
-
-    #[test]
-    fn a_failed_read_writes_one_server_line_and_a_quick_success_writes_none() {
-        let capture = Capture::default();
-        let failed = super::super::reject(checklist_store_core::AuthError::Store(
-            checklist_store_core::Error::Database(None),
-        ));
-        observe(&capture, [failed, StatusCode::OK.into_response()]);
-        let output = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
-        let lines: Vec<serde_json::Value> = output
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(lines.len(), 1, "{output}");
-        assert_eq!(lines[0]["target"], LOG_TARGET);
-        assert!(LOG_TARGET.starts_with("checklist_server::"));
-        let fields = &lines[0]["fields"];
-        assert_eq!(fields["route"], "Read(Bootstrap)");
-        assert_eq!(fields["outcome"], "failed");
-        assert_eq!(fields["status"], 503);
-        assert_eq!(fields["code"], "STORE_UNAVAILABLE");
-        assert_eq!(fields["sqlstate"], "none");
-        assert!(!output.contains("/v1/"));
-    }
+    // The written line (its target and fields, and that a quick success writes
+    // none) is proven through the server's production subscriber in
+    // `checklist-server/src/base/logging_tests.rs`.
 }

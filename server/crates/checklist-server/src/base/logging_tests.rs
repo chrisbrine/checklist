@@ -3,7 +3,8 @@ use axum::{
     http::{Method, StatusCode},
     response::IntoResponse,
 };
-use checklist_api::browser::Observation;
+use checklist_api::browser::{Observation, reject};
+use checklist_store_core::{AuthError, Error};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 // The `log` crate as SQLx uses it: SQLx enables tracing's `log` feature, and
@@ -55,8 +56,10 @@ fn server_lines_follow_statement_log_checks_on_the_same_thread() {
     let startup_checks = statement_log_checks();
     super::log_listening();
     let request_checks = statement_log_checks();
-    Observation::start(&Method::GET, "/v1/workspace/bootstrap")
-        .record(&StatusCode::SERVICE_UNAVAILABLE.into_response());
+    let failed = reject(AuthError::Store(Error::Database(None)));
+    for response in [failed, StatusCode::OK.into_response()] {
+        Observation::start(&Method::GET, "/v1/workspace/bootstrap").record(&response);
+    }
     log::warn!(target: "sqlx::query", "slow statement: SELECT secret_column");
 
     let lines = capture.lines();
@@ -65,13 +68,22 @@ fn server_lines_follow_statement_log_checks_on_the_same_thread() {
             && line["fields"]["message"] == "server listening"
     });
     assert!(listening, "no server listening line: {lines:?}");
-    let warning = lines
+    // One line for the failed read, none for the quick success.
+    let warnings: Vec<_> = lines
         .iter()
-        .find(|line| line["target"] == "checklist_server::browser")
-        .unwrap_or_else(|| panic!("no browser warning line: {lines:?}"));
+        .filter(|line| line["target"] == "checklist_server::browser")
+        .collect();
+    let [warning] = warnings[..] else {
+        panic!("not one browser warning line: {lines:?}")
+    };
     assert_eq!(warning["level"], "WARN");
-    assert_eq!(warning["fields"]["outcome"], "failed");
-    assert_eq!(warning["fields"]["status"], 503);
+    let fields = &warning["fields"];
+    assert_eq!(fields["route"], "Read(Bootstrap)");
+    assert_eq!(fields["outcome"], "failed");
+    assert_eq!(fields["status"], 503);
+    assert_eq!(fields["code"], "STORE_UNAVAILABLE");
+    assert_eq!(fields["sqlstate"], "none");
+    assert!(!format!("{lines:?}").contains("/v1/"), "{lines:?}");
     assert!(
         lines.iter().all(|line| line["target"]
             .as_str()
