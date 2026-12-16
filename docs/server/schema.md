@@ -371,22 +371,34 @@ result and only compares bounded pieces with ICU:
 - Once per query, `ticket_search_ascii` finds the only ASCII text equal to the
   query under the collation, or none. Printable ASCII, tab and line breaks each have
   one collation element, and two of them are equal only as a case pair (I and i
-  differ in Turkish and Azeri). The function adds one character at a time while
-  `prefix || c <= query < prefix || c || U+FFFF`; U+FFFF has the largest primary.
-  `ticket_search_gaps` counts the space characters (U+0020, U+00A0, U+1680,
-  U+2000–U+200A, U+202F, U+205F, U+3000) in the query's NFKD form. Only these
-  characters carry the space primary.
+  differ in Turkish and Azeri). `ticket_search_ascii_parse` adds one character at a
+  time while `prefix || c <= query < prefix || c || U+FFFF` (U+FFFF has the largest
+  primary); its cost grows with the square of the text, so it only parses single
+  characters and short pieces. When the query (or its NFC form, which turns I+U+0307
+  into İ) equals its characters joined by the ignorable U+034F, which blocks
+  contractions, each distinct character is parsed alone. Otherwise the query is cut
+  where U+034F changes nothing. `ticket_search_gaps` counts the space characters
+  (U+0020, U+00A0, U+1680, U+2000–U+200A, U+202F, U+205F, U+3000) in the query's NFKD
+  form. Only these characters carry the space primary.
 - A match made only of ASCII is a literal substring after the same case fold.
 - Any other match contains a non-ASCII character and at most `gaps` ASCII spaces.
+  When the query has an ASCII equivalent, characters such as `– — ‘ ’ “ ” × → · §`
+  can never be in it, so only other non-ASCII characters are considered.
   For a query with at least two spaces, when neither text holds a character that
   carries the space primary inside a longer decomposition, a match has exactly that
   many space characters. Its pieces then match a word suffix, whole words and a
-  word prefix, so whole-word equality finds the candidates. Otherwise the predicate
-  compares the substring from `gaps` words before to `gaps` words after each word
-  with a non-ASCII character.
+  word prefix (an ignorable first or last piece matches at the space), so whole-word
+  equality finds the candidates. Otherwise the predicate compares the substring from
+  `gaps` words before to `gaps` words after each such word, merges overlapping
+  windows, or compares the whole text, whichever costs least, so it never costs more
+  than the original comparison.
 
 Text without ASCII spaces (for example Chinese or Japanese) still compares a whole
-space-free word, as before. Note visibility and the owner note budget are unchanged.
+space-free word, as before. Long phrases containing a spacing accent (`´`, `¨`) on text
+dense with non-ASCII characters cost about as much as the original comparison. Owner
+views with notes near the note budget have little margin: on 13 MB of notes a
+single-word typographic query takes about 1 s and a two-word ASCII query about 3 s of
+the 5 s statement limit. Note visibility and the owner note budget are unchanged.
 
 Use a non-lossy scoped fallback using project/status/ticket, membership and note
 indexes. The `ticket_search_grams` candidate index may narrow the scan only for

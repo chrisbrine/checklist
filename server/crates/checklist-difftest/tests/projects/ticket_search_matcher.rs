@@ -1,15 +1,16 @@
 //! CL-570: the bounded matcher must return exactly the original ICU LIKE result.
-use crate::identity_fixture::{create_disposable_database, disposable_endpoint};
-use sqlx::postgres::PgPoolOptions;
+use crate::epic_reference_trigger::open_db_at;
 
 // Texts and queries that stress every matcher branch: ASCII folding, ligatures,
 // full-width forms, combining accents, Turkish and Azeri I, ignorable characters,
 // controls, single and compatibility spaces, U+FDFA, emoji, CJK and LIKE escapes.
+// Needles also get an ignorable first or last word (CL-570 review B1).
 const DIFFERENTIAL: &str = r#"
 WITH tokens(t) AS (VALUES ('tower'),('Recovery'),('é'),(U&'E\0301'),('İstanbul'),('ISTANBUL'),('ıi'),
     ('straße'),('ss'),(U&'\FB01le'),(U&'\FF26\FF55\FF4C\FF4C'),(U&'re\00ADcovery'),(U&'to\200Bwer'),
     (U&'x\0001y'),(U&'tab\0009here'),(U&'\2013'),(U&'don\2019t'),(U&'\00B7'),(U&'\00A0'),(U&'a\00A0b'),
-    (U&'\3000'),(U&'\1680'),(U&'\00A8'),(U&'\FDFA'),(U&'\2764\FE0F'),(U&'\4E2D\6587'),('30%_'),('\'),(''),('HX-26')
+    (U&'\3000'),(U&'\1680'),(U&'\00A8'),(U&'\FDFA'),(U&'\2764\FE0F'),(U&'\4E2D\6587'),('30%_'),('\'),(''),('HX-26'),
+    (U&'\00B4'),(U&'l\00B7l'),(U&'\FE0F')
 ), numbered AS (
     SELECT t, row_number() OVER (ORDER BY t COLLATE "C") - 1 AS n, count(*) OVER () AS size FROM tokens
 ), corpus AS (
@@ -21,7 +22,8 @@ WITH tokens(t) AS (VALUES ('tower'),('Recovery'),('é'),(U&'E\0301'),('İstanbul
 ), needles AS (
     SELECT i AS source, n FROM corpus
     CROSS JOIN LATERAL (SELECT substr(body, 1 + abs(hashint8(i)) % length(body), 1 + i % 30) AS s) part
-    CROSS JOIN LATERAL (VALUES (s), (upper(s)), (normalize(s, NFD)), (replace(s, ' ', U&'\00A0'))) v(n)
+    CROSS JOIN LATERAL (VALUES (s), (upper(s)), (normalize(s, NFD)), (replace(s, ' ', U&'\00A0')),
+        (U&'\200B ' || s), (s || U&' \00AD')) v(n)
     UNION ALL SELECT 0, unnest(ARRAY['fi', 'FULL', 'É', 'e', 'I', 'İ', 'ı', 'SS', 'ß', ' ', U&'\200B', '%_',
         U&'\2013', 'don''t', U&'\00A8', U&'\0627\0644', 'a b', U&'a\3000b', 'tower tower tower', U&'\2764'])
 ), props AS (
@@ -43,18 +45,20 @@ SELECT count(*) AS pairs, count(*) FILTER (WHERE expected) AS matches,
     count(*) FILTER (WHERE expected AND gaps >= 2) AS phrases
 FROM results"#;
 
+// First or last word equal to empty text: ticket_contains starts or ends the
+// match at the space (CL-570 review B1).
+const EDGES: &str = r#"
+SELECT count(*) FILTER (WHERE checklist.ticket_contains(h, p, 'en-US')) AS expected,
+    count(*) FILTER (WHERE checklist.ticket_matches(h, q, checklist.ticket_search_ascii(q, 'en-US'), p,
+        checklist.ticket_search_gaps(q), 'en-US')) AS actual
+FROM (VALUES ('foo bär baz qux', U&'\200B bär baz q'), ('foo bär baz qux', U&'\00AD bär baz q'),
+    ('foo bär baz qux', U&'\0001 bär baz q'), ('foo bär baz qux', U&'\FE0F bär baz q'),
+    ('xx  bär baz', U&'\200B bär baz'), ('xx ä b ', U&'ä b \200B'), ('xx ä b  c', U&'ä b \200B')) v(h, q)
+CROSS JOIN LATERAL (SELECT '%' || q || '%' AS p) pattern"#;
+
 #[tokio::test]
 async fn ticket_matches_equals_ticket_contains_on_crafted_texts() {
-    let endpoint = disposable_endpoint();
-    let database = create_disposable_database(&endpoint).await;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(endpoint.database(&database))
-        .await
-        .expect("connect disposable matcher database");
-    checklist_store_core::migrate(&pool)
-        .await
-        .expect("migrate through latest");
+    let pool = open_db_at(None).await;
     let (pairs, matches, mismatches, phrases): (i64, i64, i64, i64) =
         sqlx::query_as(DIFFERENTIAL).fetch_one(&pool).await.unwrap();
     assert!(
@@ -62,4 +66,49 @@ async fn ticket_matches_equals_ticket_contains_on_crafted_texts() {
         "{pairs} {matches} {phrases}"
     );
     assert_eq!(mismatches, 0);
+    let (expected, actual): (i64, i64) = sqlx::query_as(EDGES).fetch_one(&pool).await.unwrap();
+    assert_eq!((expected, actual), (7, 7));
+}
+
+// A 4,000-byte query once took 13 s (default) and 25 s (Turkish) here (CL-570
+// review B2). Each case must stay linear and give the exact ASCII equivalent.
+const LONG_QUERIES: [(&str, &str, Option<&str>); 10] = [
+    ("en-US", "Wait\u{2026} ", Some("wait... ")),
+    ("tr", "Wait\u{2026} ", Some("wait... ")),
+    ("en-US", "\u{fb01} ", Some("fi ")),
+    ("tr", "\u{fb01} ", Some("fi ")),
+    (
+        "en-US",
+        "\u{ff26}\u{ff35}\u{ff2c}\u{ff2c}\u{a0}",
+        Some("full "),
+    ),
+    (
+        "tr",
+        "\u{ff26}\u{ff35}\u{ff2c}\u{ff2c}\u{a0}",
+        Some("full "),
+    ),
+    ("en-US", "I\u{307} ", None),
+    ("tr", "I\u{307} ", Some("i ")),
+    ("en-US", "x\u{e40}\u{e01} ", None),
+    ("tr", "x\u{e40}\u{e01} ", None),
+];
+
+#[tokio::test]
+async fn ascii_equivalent_of_long_queries_is_fast_and_exact() {
+    let pool = open_db_at(None).await;
+    let body = "lorem ipsum dolor ".repeat(222);
+    for (locale, head, folded) in LONG_QUERIES {
+        let start = std::time::Instant::now();
+        let ascii: Option<String> =
+            sqlx::query_scalar("SELECT checklist.ticket_search_ascii($1, $2)")
+                .bind(format!("{head}{body}"))
+                .bind(locale)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_secs() < 2, "{locale} {head}: {elapsed:?}");
+        let expected = folded.map(|head| format!("{head}{body}"));
+        assert_eq!(ascii, expected, "{locale} {head}");
+    }
 }
