@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build, test, sign and install the Checklist macOS app on adama from Nalgrove.
-# Usage: apps/macos/scripts/deploy_mac.sh <commit> [--check-only] [--permits /path/to/permits.plist]
+# Usage: apps/macos/scripts/deploy_mac.sh <commit> [--check-only] [--cli] [--permits /path/to/permits.plist]
+# --cli also builds the unsigned aarch64 `checklist` CLI in the warm Rust lane (build_mac_cli.sh).
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 <commit> [--check-only] [--permits <plist>]" >&2
+    echo "usage: $0 <commit> [--check-only] [--cli] [--permits <plist>]" >&2
     exit 2
 }
 
@@ -12,10 +13,12 @@ usage() {
 commit="$1"
 shift
 check_only=0
+cli=0
 permits_local=""
 while (($#)); do
     case "$1" in
         --check-only) check_only=1; shift ;;
+        --cli) cli=1; shift ;;
         --permits) (($# >= 2)) || usage; permits_local="$2"; shift 2 ;;
         *) usage ;;
     esac
@@ -60,6 +63,12 @@ git -C "$repo_root" archive --format=tar "$sha" \
     apps/macos Resources/AppIcon.icns script/retire_old_bundles.py script/publication_lock.py \
     server/crates/checklist-difftest/src/move_verify |
     tar -xf - -C "$tmp_export/source"
+if ((cli == 1)); then
+    [[ -f "$tmp_export/source/apps/macos/scripts/build_mac_cli.sh" ]] ||
+        { echo "commit $sha has no Mac CLI build step" >&2; exit 1; }
+    mkdir "$tmp_export/cli"
+    git -C "$repo_root" archive --format=tar "$sha" server | tar -xf - -C "$tmp_export/cli"
+fi
 driver="$tmp_export/source/apps/macos/scripts/deploy_mac_remote.sh"
 if [[ ! -f "$driver" ]]; then
     driver="$script_dir/deploy_mac_remote.sh"

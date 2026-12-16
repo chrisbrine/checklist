@@ -68,6 +68,10 @@ else
     (cd scripts && python3 -B -m unittest test_stage.py test_owner_confirmation.py)
 fi
 
+if [[ -d "$incoming/cli/server" ]]; then
+    bash "$repo/apps/macos/scripts/build_mac_cli.sh" "$incoming/cli/server" "$incoming/cli"
+fi
+
 if [[ "$mode" == check ]]; then
     printf 'Check-only run passed for %s\n' "$sha"
     exit 0

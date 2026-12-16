@@ -100,9 +100,18 @@ on both shipped binaries. Reject an interpreter or a NEEDED shared library. Run 
 architectures natively for startup, TLS, PostgreSQL and S3 smoke tests. QEMU can
 supplement compile validation. It supplies no memory or throughput gate.
 
-Build `aarch64-apple-darwin` and `x86_64-apple-darwin` with `cargo build --locked
---release --target` on a Mac with Xcode and `MACOSX_DEPLOYMENT_TARGET=14.0`. Merge
-each executable with `lipo -create` before code signing. Run `lipo -archs`,
+Build `aarch64-apple-darwin` and `x86_64-apple-darwin` with `cargo build --offline
+--locked --release --target` on a Mac with Xcode, `MACOSX_DEPLOYMENT_TARGET=14.0` and
+`CARGO_PROFILE_RELEASE_STRIP=none`. Run `cargo fetch --locked --target <target>` first,
+so the offline build has every crate that `Cargo.lock` added. The stripping setting
+applies to the Mac build only (CL-699, 16 December 2026). Cargo's release default
+`strip = "debuginfo"` writes proc-macro dylibs and build scripts that the dyld of
+macOS 27.0.1 with Xcode SDK 27.3 (`ld-27200`) rejects ("mis-aligned LINKEDIT string
+pool"), and the build then fails with `E0463` for `zerofrom_derive` and `tokio_macros`.
+The workspace release profile keeps Cargo's default, so Linux release binaries are
+still stripped. `apps/macos/scripts/deploy_mac.sh <commit> --check-only --cli` runs the
+aarch64 build in the fixed warm Rust lane on adama ([Mac app flow](../mac-app-flow.md)).
+Merge each executable with `lipo -create` before code signing. Run `lipo -archs`,
 `codesign --verify --strict` and an HTTPS health/CLI smoke on each supported
 architecture. A missing native architecture blocks the corresponding qualification.
 No Linux static-link requirement applies to Mach-O. Sources checked 1 December 2026.

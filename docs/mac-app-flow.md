@@ -5,11 +5,12 @@ Agents on Nalgrove build, test, sign, and install `/Applications/Checklist.app` 
 ## Command
 
 ```bash
-apps/macos/scripts/deploy_mac.sh <commit> [--check-only] [--permits <plist>]
+apps/macos/scripts/deploy_mac.sh <commit> [--check-only] [--cli] [--permits <plist>]
 ```
 
 - `<commit>`: any Git commit in this repository (resolved to its full 40-char SHA).
 - `--check-only`: syncs the commit and runs unsigned build/tests on `adama` without signing or installing.
+- `--cli`: after the Swift checks, also builds the unsigned aarch64 `checklist` CLI at `<commit>` with `apps/macos/scripts/build_mac_cli.sh` (CL-699). It updates the fixed warm Rust lane `~/Library/Caches/ChecklistBuild/repo/.local/cli/server` in place, keeps its `target/`, and moves removed or replaced source files to the run's input folder, which goes to the Mac Trash. Then it runs `cargo fetch --locked --target aarch64-apple-darwin` and the offline release build with `MACOSX_DEPLOYMENT_TARGET=14.0` and `CARGO_PROFILE_RELEASE_STRIP=none` ([build matrix](server/decisions.md#build-matrix)), and prints the CLI's version and SHA-256. It signs and installs no CLI: the production stage still bundles the installed `/Library/ChecklistMachine/checklist`.
 - `--permits <plist>`: embeds reviewed public machine approval permits in the production bundle's `Info.plist` for one-time `--approve-container-machine` approval.
 
 ## Warm Workspace and Steps
