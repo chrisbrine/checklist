@@ -65,11 +65,19 @@ pub const RULE_CHANGE_GATES: &[(&str, &str)] = &[
     ("tag_retire", HUMAN),
     ("task_archive", HUMAN),
     ("task_bulk_edit", POLICY),
+    ("task_bulk_undo", POLICY),
     ("work_recover", POLICY),
 ];
 
-/// A gate that covers only part of a command names that part in its marker.
-const PARTIAL: &[(&str, &str)] = &[("task_bulk_edit", "Archive changes need")];
+/// A bulk command refuses an archive row with the code on that row, and its apply then
+/// fails with `BULK_CONFLICT`.
+const ROW: &str = " on the row; apply returns BULK_CONFLICT";
+
+/// A gate that covers only part of a command names that part, and any per-row result.
+const PARTIAL: &[(&str, &str, &str)] = &[
+    ("task_bulk_edit", "Archive rows need", ROW),
+    ("task_bulk_undo", "Undoing archive rows needs", ROW),
+];
 
 /// The refusal code of a gated command, or `None` for a command without this gate.
 pub fn rule_change_refusal(name: &str) -> Option<&'static str> {
@@ -82,11 +90,13 @@ pub fn rule_change_refusal(name: &str) -> Option<&'static str> {
 /// The marker sentence of a gated command, as in `Needs agent_rule_changes (else FORBIDDEN).`
 pub fn rule_change_marker(name: &str) -> Option<String> {
     let code = rule_change_refusal(name)?;
-    let subject = PARTIAL
+    let (subject, scope) = PARTIAL
         .iter()
-        .find_map(|(tool, subject)| (*tool == name).then_some(*subject))
-        .unwrap_or("Needs");
-    Some(format!("{subject} agent_rule_changes (else {code})."))
+        .find_map(|(tool, subject, scope)| (*tool == name).then_some((*subject, *scope)))
+        .unwrap_or(("Needs", ""));
+    Some(format!(
+        "{subject} agent_rule_changes (else {code}{scope})."
+    ))
 }
 
 /// Append the marker of a gated command to its published description.
@@ -117,7 +127,7 @@ mod tests {
         assert!(
             PARTIAL
                 .iter()
-                .all(|(tool, _)| rule_change_refusal(tool).is_some())
+                .all(|(tool, _, _)| rule_change_refusal(tool).is_some())
         );
         assert_eq!(rule_change_refusal("task_get"), None);
     }
@@ -129,8 +139,11 @@ mod tests {
             Some("Needs agent_rule_changes (else FORBIDDEN).")
         );
         assert_eq!(
-            rule_change_marker("task_bulk_edit").as_deref(),
-            Some("Archive changes need agent_rule_changes (else POLICY_DENIED).")
+            rule_change_marker("task_bulk_undo").as_deref(),
+            Some(
+                "Undoing archive rows needs agent_rule_changes (else POLICY_DENIED on the row; \
+                 apply returns BULK_CONFLICT)."
+            )
         );
         let mut definition = json!({"description":"Admin: Set a tag."});
         mark_rule_gate("tag_create", &mut definition);

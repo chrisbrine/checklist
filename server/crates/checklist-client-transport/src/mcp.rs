@@ -246,7 +246,7 @@ pub const SOURCE_TOOL: &str = "work_source_capture";
 pub fn source_tool() -> Value {
     json!({
             "name":SOURCE_TOOL,
-            "description":"Work: Capture the enrolled Git workspace for your implementation attempt (ticket key or task ID, attempt UUID and both current revisions) and return the capture_id and sha256 that work_submit cites. Nonignored untracked files are included. Unlike attachment_add, it records the source tree.",
+            "description":instructions::labelled(SOURCE_TOOL, "Capture the enrolled Git workspace for your implementation attempt (ticket key or task ID, attempt UUID and both current revisions) and return the capture_id and sha256 that work_submit cites. Nonignored untracked files are included. Unlike attachment_add, it records the source tree."),
             "inputSchema":{"type":"object","additionalProperties":false,
                 "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
                 "properties":{
