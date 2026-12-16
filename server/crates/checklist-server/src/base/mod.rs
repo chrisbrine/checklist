@@ -24,15 +24,13 @@ pub use browser_admin::run_browser_admin_client;
 #[cfg(feature = "difftest-fixture")]
 pub use browser_ingress::serve_browser_ingress_fixture;
 use checklist_store_runtime::Store;
-pub use cutover_owner_grant::grant_cutover_owner_project;
-pub use cutover_owner_grant::running::grant_owner_projects;
+pub use cutover_owner_grant::{grant_cutover_owner_project, running::grant_owner_projects};
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 #[cfg(feature = "difftest-fixture")]
 pub use host_hints::hint_router_for_fixture;
 use listener::{LimitedListener, Peer, TransportOutput};
-pub use private_backup::run as run_private_backup_worker;
-pub use private_backup::seal_object_delta;
+pub use private_backup::{run as run_private_backup_worker, seal_object_delta};
 #[cfg(feature = "difftest-fixture")]
 pub use private_backup::seal_object_delta_for_fixture;
 pub use protect_upgrade::protect_upgrade_backup;
@@ -307,15 +305,7 @@ fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
     }
 }
 
-fn log_listening() {
-    tracing::info!("server listening");
-}
-fn log_stopped() {
-    tracing::info!("server stopped");
-}
-fn log_interrupt_received() {
-    tracing::info!(signal = "SIGINT", "shutting down");
-}
-fn log_interrupt_unavailable() {
-    tracing::error!("could not listen for SIGINT");
-}
+fn log_listening() { tracing::info!("server listening"); }
+fn log_stopped() { tracing::info!("server stopped"); }
+fn log_interrupt_received() { tracing::info!(signal = "SIGINT", "shutting down"); }
+fn log_interrupt_unavailable() { tracing::error!("could not listen for SIGINT"); }

@@ -20,8 +20,7 @@ enum Mode {
     CutoverOwnerGrant(PathBuf, OsString),
     OwnerProjectGrants(PathBuf, OsString),
     ProtectUpgradeBackup(OsString),
-    SealObjectDelta(OsString),
-    SealObjectDeltaBtrfsFd(OsString),
+    SealObjectDelta(OsString, bool),
     BrowserAdmin(PathBuf),
 }
 
@@ -61,8 +60,8 @@ fn take_btrfs_root() -> Result<OwnedFd, Box<dyn Error>> {
 fn parse_pair(mode: &OsStr, arg: &OsStr) -> Option<Mode> {
     match mode.to_str()? {
         "--protect-upgrade-backup" => Some(Mode::ProtectUpgradeBackup(arg.to_os_string())),
-        "--seal-object-delta" => Some(Mode::SealObjectDelta(arg.to_os_string())),
-        "--seal-object-delta-btrfs-fd" => Some(Mode::SealObjectDeltaBtrfsFd(arg.to_os_string())),
+        "--seal-object-delta" => Some(Mode::SealObjectDelta(arg.to_os_string(), false)),
+        "--seal-object-delta-btrfs-fd" => Some(Mode::SealObjectDelta(arg.to_os_string(), true)),
         "--browser-admin-client" => Some(Mode::BrowserAdmin(PathBuf::from(arg))),
         _ => None,
     }
@@ -98,13 +97,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let root = match &mode {
-        Mode::PrivateWorker(true) | Mode::SealObjectDeltaBtrfsFd(_) => Some(take_btrfs_root()?),
+        Mode::PrivateWorker(true) | Mode::SealObjectDelta(_, true) => Some(take_btrfs_root()?),
         _ => None,
     };
     use tokio::runtime::Builder;
     let mut builder = match &mode {
         Mode::MigrateOnly | Mode::ProtectUpgradeBackup(_) => Builder::new_current_thread(),
-        Mode::PrivateWorker(_) | Mode::SealObjectDelta(_) | Mode::SealObjectDeltaBtrfsFd(_) => {
+        Mode::PrivateWorker(_) | Mode::SealObjectDelta(_, _) => {
             let mut b = Builder::new_multi_thread();
             b.worker_threads(4).max_blocking_threads(16);
             b
@@ -134,7 +133,7 @@ fn run_mode(
             runtime.block_on(base::grant_owner_projects(&plan, &digest))
         }
         Mode::ProtectUpgradeBackup(id) => runtime.block_on(base::protect_upgrade_backup(&id)),
-        Mode::SealObjectDelta(request) | Mode::SealObjectDeltaBtrfsFd(request) => {
+        Mode::SealObjectDelta(request, _) => {
             runtime.block_on(base::seal_object_delta(&request, root))
         }
         Mode::BrowserAdmin(socket) => {

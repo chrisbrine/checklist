@@ -23,11 +23,11 @@ fn parse_mode_handles_seal_object_delta_and_btrfs_fd() {
     let spec = "b93c9bfa-b762-4141-a9a9-488bc8f49d27";
     assert_eq!(
         parse_mode(&args(&["--seal-object-delta", spec])).unwrap(),
-        Mode::SealObjectDelta(OsString::from(spec))
+        Mode::SealObjectDelta(OsString::from(spec), false)
     );
     assert_eq!(
         parse_mode(&args(&["--seal-object-delta-btrfs-fd", spec])).unwrap(),
-        Mode::SealObjectDeltaBtrfsFd(OsString::from(spec))
+        Mode::SealObjectDelta(OsString::from(spec), true)
     );
     assert!(parse_mode(&args(&["--seal-object-delta"])).is_err());
     assert!(parse_mode(&args(&["--seal-object-delta-btrfs-fd"])).is_err());
