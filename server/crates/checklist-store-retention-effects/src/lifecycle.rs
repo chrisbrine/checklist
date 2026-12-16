@@ -55,7 +55,8 @@ pub async fn ticket_status_changed(
         "UPDATE checklist.objects o SET retain_until=t.closed_at+(p.closed_days*interval '24 hours')
          FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
          WHERE (t.project_id,t.id)=(o.project_id,o.ticket_id) AND t.project_id=$1 AND t.id=$2
-           AND NOT t.purged AND o.bucket_role='managed' AND o.state='available'",
+           AND NOT t.purged AND o.bucket_role='managed' AND o.state='available'
+           AND o.retain_until IS DISTINCT FROM t.closed_at+(p.closed_days*interval '24 hours')",
     ).bind(project).bind(task).execute(&mut *db).await?;
     // Preserve the ordinary sweep cursor. The durable queue carries the
     // latest exact wake, including when a prior wake is already leased.

@@ -1,4 +1,6 @@
 //! Package 3A's PostgreSQL and two-sided differential gate.
+#[path = "projects/epic_reference_lifecycle.rs"]
+mod epic_reference_lifecycle;
 #[path = "projects/epic_reference_trigger.rs"]
 mod epic_reference_trigger;
 #[path = "projects/event_kind_fence.rs"]
@@ -211,4 +213,19 @@ async fn epic_reference_trigger_reduces_update_churn() {
 #[tokio::test]
 async fn typed_event_fences_skip_null_kind_history() {
     event_kind_fence::skip_null_kind_history().await;
+}
+
+#[tokio::test]
+async fn epic_reference_lifecycle_columns_leave_every_reference_indexed() {
+    epic_reference_lifecycle::lifecycle_columns_leave_every_reference_indexed().await;
+}
+
+#[tokio::test]
+async fn epic_reference_closing_a_ticket_skips_its_objects_index() {
+    epic_reference_lifecycle::closing_a_ticket_skips_its_objects_index().await;
+}
+
+#[tokio::test]
+async fn epic_reference_hold_fence_reads_only_covered_objects() {
+    epic_reference_lifecycle::hold_fence_reads_only_covered_objects().await;
 }
