@@ -182,11 +182,9 @@ STORE_GATE_SPECS = {
         "project-transfer", "project-access", "records", "activity-service",
     )),
     "object_lifecycle": ("api", ("object_operations", "edge"), ()),
-    "object_retention": (
-        "registry",
-        ("object_operations", "object_recovery", "checklist-object-delta", "checklist-server"),
-        ("backup-records", "records-service", "retention", "retention-effects", "production-service"),
-    ),
+    "object_retention": ("registry", ("object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
+        "backup-records", "records-service", "retention", "retention-effects", "production-service",
+    )),
     "attachment_read_replay": ("api", ("object_operations",), ("records-service", "retention-effects")),
     "upload_reissue_parity": ("registry", ("object_operations",), ("media-intake", "media-service")),
     "move_import": ("identity", ("checklist-api-registry", "checklist-cli", "cli_move"), (
