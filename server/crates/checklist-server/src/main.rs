@@ -1,8 +1,8 @@
 #[cfg(not(test))]
+use std::os::fd::OwnedFd;
 use std::{
     error::Error,
     ffi::{OsStr, OsString},
-    os::fd::OwnedFd,
     path::PathBuf,
 };
 
@@ -10,17 +10,18 @@ use std::{
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[cfg(not(test))]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 enum Mode {
     Http,
     Print(String),
     MigrateOnly,
-    PrivateWorker(Option<OwnedFd>),
+    PrivateWorker(bool),
     MoveOperator,
     CutoverOwnerGrant(PathBuf, OsString),
     OwnerProjectGrants(PathBuf, OsString),
     ProtectUpgradeBackup(OsString),
     SealObjectDelta(OsString),
+    SealObjectDeltaBtrfsFd(OsString),
     BrowserAdmin(PathBuf),
 }
 
@@ -31,7 +32,6 @@ fn format_version(version: &str, commit: Option<&str>) -> String {
     }
 }
 
-#[cfg(not(test))]
 fn parse_flag(mode: &OsStr) -> Option<Result<Mode, Box<dyn Error>>> {
     match mode.to_str()? {
         "--version" => Some(Ok(Mode::Print(format_version(
@@ -44,32 +44,30 @@ fn parse_flag(mode: &OsStr) -> Option<Result<Mode, Box<dyn Error>>> {
                 .ok_or_else(|| "this build has no bundled transfer edge digest".into()),
         ),
         "--migrate-only" => Some(Ok(Mode::MigrateOnly)),
-        "--private-backup-worker" => Some(Ok(Mode::PrivateWorker(None))),
-        "--private-backup-worker-btrfs-fd" => Some(take_btrfs_worker()),
+        "--private-backup-worker" => Some(Ok(Mode::PrivateWorker(false))),
+        "--private-backup-worker-btrfs-fd" => Some(Ok(Mode::PrivateWorker(true))),
         _ => None,
     }
 }
 
 #[cfg(not(test))]
-fn take_btrfs_worker() -> Result<Mode, Box<dyn Error>> {
+fn take_btrfs_root() -> Result<OwnedFd, Box<dyn Error>> {
     // SAFETY: Fleet transfers fd 3 to this process. No runtime, thread,
     // connection or child has started, and this is the only adoption.
-    let root = unsafe { checklist_object_operations::backups::take_recovery_root() }
-        .map_err(|_| "private backup root descriptor unavailable")?;
-    Ok(Mode::PrivateWorker(Some(root)))
+    unsafe { checklist_object_operations::backups::take_recovery_root() }
+        .map_err(|_| "private backup root descriptor unavailable".into())
 }
 
-#[cfg(not(test))]
 fn parse_pair(mode: &OsStr, arg: &OsStr) -> Option<Mode> {
     match mode.to_str()? {
         "--protect-upgrade-backup" => Some(Mode::ProtectUpgradeBackup(arg.to_os_string())),
         "--seal-object-delta" => Some(Mode::SealObjectDelta(arg.to_os_string())),
+        "--seal-object-delta-btrfs-fd" => Some(Mode::SealObjectDeltaBtrfsFd(arg.to_os_string())),
         "--browser-admin-client" => Some(Mode::BrowserAdmin(PathBuf::from(arg))),
         _ => None,
     }
 }
 
-#[cfg(not(test))]
 fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
     match args {
         [] => Ok(Mode::Http),
@@ -87,7 +85,6 @@ fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
     }
 }
 
-#[cfg(not(test))]
 fn invalid_args() -> Result<Mode, Box<dyn Error>> {
     Err("expected no arguments, --migrate-only, --version or another supported server mode, including --owner-project-grants PLAN SHA256".into())
 }
@@ -100,31 +97,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("{message}");
         return Ok(());
     }
+    let root = match &mode {
+        Mode::PrivateWorker(true) | Mode::SealObjectDeltaBtrfsFd(_) => Some(take_btrfs_root()?),
+        _ => None,
+    };
     use tokio::runtime::Builder;
     let mut builder = match &mode {
         Mode::MigrateOnly | Mode::ProtectUpgradeBackup(_) => Builder::new_current_thread(),
-        Mode::PrivateWorker(_) => {
+        Mode::PrivateWorker(_) | Mode::SealObjectDelta(_) | Mode::SealObjectDeltaBtrfsFd(_) => {
             let mut b = Builder::new_multi_thread();
             b.worker_threads(4).max_blocking_threads(16);
             b
         }
         _ => Builder::new_multi_thread(),
     };
-    run_mode(mode, &builder.enable_all().build()?, &args)
+    run_mode(mode, root, &builder.enable_all().build()?, &args)
 }
 
 #[cfg(not(test))]
 fn run_mode(
     mode: Mode,
+    root: Option<OwnedFd>,
     runtime: &tokio::runtime::Runtime,
-    args: &[std::ffi::OsString],
+    args: &[OsString],
 ) -> Result<(), Box<dyn Error>> {
     use checklist_server::base;
     match mode {
         Mode::Http => runtime.block_on(base::run()),
         Mode::Print(_) => unreachable!(),
         Mode::MigrateOnly => runtime.block_on(base::migrate_only()),
-        Mode::PrivateWorker(root) => runtime.block_on(base::run_private_backup_worker(root)),
+        Mode::PrivateWorker(_) => runtime.block_on(base::run_private_backup_worker(root)),
         Mode::CutoverOwnerGrant(plan, digest) => {
             runtime.block_on(base::grant_cutover_owner_project(&plan, &digest))
         }
@@ -132,7 +134,9 @@ fn run_mode(
             runtime.block_on(base::grant_owner_projects(&plan, &digest))
         }
         Mode::ProtectUpgradeBackup(id) => runtime.block_on(base::protect_upgrade_backup(&id)),
-        Mode::SealObjectDelta(request) => runtime.block_on(base::seal_object_delta(&request)),
+        Mode::SealObjectDelta(request) | Mode::SealObjectDeltaBtrfsFd(request) => {
+            runtime.block_on(base::seal_object_delta(&request, root))
+        }
         Mode::BrowserAdmin(socket) => {
             Ok(runtime.block_on(base::run_browser_admin_client(&socket))?)
         }
@@ -143,19 +147,5 @@ fn run_mode(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::format_version;
-
-    #[test]
-    fn format_version_handles_optional_commit() {
-        assert_eq!(format_version("0.1.0", None), "checklist-server 0.1.0");
-        assert_eq!(
-            format_version("0.1.0", Some("  ")),
-            "checklist-server 0.1.0"
-        );
-        assert_eq!(
-            format_version("0.1.0", Some("6cd17b5e")),
-            "checklist-server 0.1.0 (6cd17b5e)"
-        );
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;

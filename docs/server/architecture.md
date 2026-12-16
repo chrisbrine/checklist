@@ -306,12 +306,14 @@ its temporary database and staging directory. An interrupted copy stays private
 for operator inspection. The worker reconciles terminal source holds after the
 prior restore no longer uses the backup.
 
-Object deltas (CL-697): `checklist-server --seal-object-delta BASE[,DELTA=SHA256...]`
-runs inside the recovery container with its configuration, pool mount and identity.
-It seals every live managed object that the verified generation `BASE` and the
+Object deltas (CL-697): Fleet invokes `checklist-server --seal-object-delta-btrfs-fd BASE[,DELTA=SHA256...]`
+via `checklist-recovery-guard` with fd 3 already open on the verified backup root
+(matching `--private-backup-worker-btrfs-fd` with no pathname fallback); `--seal-object-delta`
+remains the non-descriptor local mode. Both modes verify the pinned installation identity and
+primary status before sealing every live managed object that the verified generation `BASE` and the
 listed earlier deltas (each pinned by its manifest SHA-256) do not hold with the
-same size and digest, to `system/backups/<delta>/managed/<object>`, writes the
-sealed manifest `system/backups/<delta>/manifest/<delta>`, and prints a receipt.
+same size and digest, to `system/backups/<delta>/managed/<object>`, writing the
+sealed manifest `system/backups/<delta>/manifest/<delta>`, and printing a receipt.
 It only reads the store, so a protected upgrade can cover the live inventory with
 a base plus small deltas instead of a full capture.
 

@@ -13,19 +13,11 @@ use checklist_store_runtime::Store;
 use std::{error::Error, ffi::OsStr, os::fd::OwnedFd, path::Path, time::Duration};
 
 const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
+type Res<T> = Result<T, Box<dyn Error>>;
 
-pub(super) async fn run(root: Option<OwnedFd>) -> Result<(), Box<dyn Error>> {
+pub async fn run(root: Option<OwnedFd>) -> Res<()> {
     let settings = Settings::load()?;
-    let (recovery, descriptor_mode) = recovery_storage(&settings, root)?;
-    let database = dependencies::database(&settings).await?;
-    let pool = database.as_ref().clone();
-    let id = pinned_identity(&settings)?;
-    let store = Store::for_verified_primary(
-        pool.clone(),
-        id,
-        AdmissionKey::new(&key(&settings.admission_key_file)?),
-    );
-    store.public_authority_epoch().await?;
+    let (pool, id, store, recovery, descriptor_mode) = open_verified(&settings, root).await?;
     let mut guard = private_guard(&pool).await?;
     let storage = worker_storage(&settings, recovery)?;
     let program = settings
@@ -47,12 +39,47 @@ pub(super) async fn run(root: Option<OwnedFd>) -> Result<(), Box<dyn Error>> {
     serve_worker(&mut worker, &store, &mut guard, descriptor_mode).await
 }
 
-pub async fn seal_object_delta(request: &OsStr) -> Result<(), Box<dyn Error>> {
+pub async fn seal_object_delta(request: &OsStr, root: Option<OwnedFd>) -> Res<()> {
     let request = checklist_object_delta::parse_request(request)?;
     let settings = Settings::load()?;
-    let storage = worker_storage(&settings, recovery_storage(&settings, None)?.0)?;
-    let db = dependencies::database(&settings).await?;
-    checklist_object_delta::run(&request, db.as_ref(), &storage.managed, &storage.recovery).await
+    let (pool, _, _, recovery, _) = open_verified(&settings, root).await?;
+    let storage = worker_storage(&settings, recovery)?;
+    checklist_object_delta::run(&request, &pool, &storage.managed, &storage.recovery).await
+}
+
+#[cfg(feature = "difftest-fixture")]
+pub async fn seal_object_delta_for_fixture(
+    pool: &sqlx::PgPool,
+    id: Identity,
+    managed: &ExactStorage,
+    recovery: &ExactStorage,
+    request: &checklist_object_delta::DeltaRequest,
+) -> Res<serde_json::Value> {
+    verify_primary(pool.clone(), id, &[0; 32]).await?;
+    checklist_object_delta::seal_object_delta(pool, managed, recovery, request)
+        .await
+        .map_err(|error| format!("seal-object-delta failed ({})", error.code()).into())
+}
+
+async fn open_verified(
+    settings: &Settings,
+    root: Option<OwnedFd>,
+) -> Res<(sqlx::PgPool, Identity, Store, ExactStorage, bool)> {
+    let (recovery, descriptor_mode) = recovery_storage(settings, root)?;
+    let id = pinned_identity(settings)?;
+    let admission_key = key(&settings.admission_key_file)?;
+    let pool = dependencies::database(settings).await?.as_ref().clone();
+    let store = verify_primary(pool.clone(), id, &admission_key).await?;
+    Ok((pool, id, store, recovery, descriptor_mode))
+}
+
+async fn verify_primary(pool: sqlx::PgPool, id: Identity, key: &[u8; 32]) -> Res<Store> {
+    if id.server_id.is_nil() || id.incarnation.is_nil() {
+        return Err("private worker requires pinned server identity".into());
+    }
+    let store = Store::for_verified_primary(pool, id, AdmissionKey::new(key));
+    store.public_authority_epoch().await?;
+    Ok(store)
 }
 
 async fn serve_worker(
@@ -60,7 +87,7 @@ async fn serve_worker(
     store: &Store,
     guard: &mut sqlx::PgConnection,
     descriptor_mode: bool,
-) -> Result<(), Box<dyn Error>> {
+) -> Res<()> {
     let shutdown = super::shutdown_signal()?;
     tokio::pin!(shutdown);
     let worker_loop = worker_loop(worker, store, guard, descriptor_mode);
@@ -84,13 +111,10 @@ async fn worker_loop(
             .map_err(|_| "private backup readiness could not be published")?;
     }
     loop {
-        let active = match worker.turn(store).await {
-            Ok(active) => active,
-            Err(error) => {
-                eprintln!("private worker turn refused [{}]", error.code());
-                false
-            }
-        };
+        let active = worker.turn(store).await.unwrap_or_else(|e| {
+            eprintln!("private worker turn refused [{}]", e.code());
+            false
+        });
         if !active {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -106,15 +130,15 @@ async fn check_guard(guard: &mut sqlx::PgConnection) -> Result<(), &'static str>
     Ok(())
 }
 
-fn lock_scratch(scratch: &std::path::Path) -> Result<std::fs::File, Box<dyn Error>> {
+fn lock_scratch(scratch: &Path) -> Res<std::fs::File> {
     if !scratch.is_absolute()
         || !std::fs::symlink_metadata(scratch)
-            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+            .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
     {
         return Err("private scratch directory is unavailable".into());
     }
     let path = scratch.join("worker.lock");
-    if std::fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.file_type().is_file()) {
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
         return Err("private scratch lock path is not a regular file".into());
     }
     let mut options = std::fs::OpenOptions::new();
@@ -135,40 +159,24 @@ fn lock_scratch(scratch: &std::path::Path) -> Result<std::fs::File, Box<dyn Erro
     Ok(lock)
 }
 
-fn worker_storage(
-    settings: &Settings,
-    recovery: ExactStorage,
-) -> Result<WorkerStorage, Box<dyn Error>> {
-    let endpoint = settings.object_url()?;
-    let access = read_secret(
-        &settings.s3_access_key_file,
-        "invalid private S3 access key file",
-    )?;
-    let secret = read_secret(
-        &settings.s3_secret_key_file,
-        "invalid private S3 secret key file",
-    )?;
-    let ca = settings
+fn worker_storage(s: &Settings, recovery: ExactStorage) -> Res<WorkerStorage> {
+    let endpoint = s.object_url()?;
+    let access = read_secret(&s.s3_access_key_file, "invalid private S3 access key file")?;
+    let secret = read_secret(&s.s3_secret_key_file, "invalid private S3 secret key file")?;
+    let ca = s
         .s3_ca_file
         .as_ref()
-        .map(|path| read_file(path, PEM_BYTES, false))
-        .transpose()
-        .map_err(|_| "invalid private S3 CA")?;
+        .map(|p| read_file(p, PEM_BYTES, false))
+        .transpose();
+    let ca = ca.map_err(|_| "invalid private S3 CA")?;
     let origin = endpoint.as_str().trim_end_matches('/');
-    let connect = |bucket: &str, refused: &'static str| {
-        ExactStorage::connect(
-            origin,
-            &settings.s3_region,
-            &access,
-            &secret,
-            ca.as_deref(),
-            bucket,
-        )
-        .map_err(|_| refused)
+    let reg = s.s3_region.as_str();
+    let conn = |b, e| {
+        ExactStorage::connect(origin, reg, &access, &secret, ca.as_deref(), b).map_err(|_| e)
     };
-    let managed = connect(&settings.s3_bucket, "private S3 configuration refused")?;
-    let export = connect(
-        &settings.s3_export_bucket,
+    let managed = conn(&s.s3_bucket, "private S3 configuration refused")?;
+    let export = conn(
+        &s.s3_export_bucket,
         "private export S3 configuration refused",
     )?;
     Ok(WorkerStorage {
@@ -178,42 +186,43 @@ fn worker_storage(
     })
 }
 
-fn recovery_storage(
-    settings: &Settings,
-    root: Option<OwnedFd>,
-) -> Result<(ExactStorage, bool), Box<dyn Error>> {
-    let identity_file = settings
+fn recovery_storage(s: &Settings, root: Option<OwnedFd>) -> Res<(ExactStorage, bool)> {
+    let key = s
         .backup_age_identity_file
         .as_deref()
         .ok_or("private backup age identity is required")?;
-    let descriptor_mode = root.is_some();
+    let fd_mode = root.is_some();
     let recovery = match root {
-        Some(root) => ExactStorage::backup_root_from_fd(root, identity_file),
+        Some(fd) => ExactStorage::backup_root_from_fd(fd, key),
         None => ExactStorage::backup_root_with_identity(
-            settings
-                .backup_root
+            s.backup_root
                 .as_deref()
-                .unwrap_or_else(|| Path::new(DEFAULT_BACKUP_ROOT)),
-            identity_file,
+                .unwrap_or(Path::new(DEFAULT_BACKUP_ROOT)),
+            key,
         ),
-    }
-    .map_err(|_| "private backup root unavailable")?;
-    Ok((recovery, descriptor_mode))
-}
-fn pinned_identity(settings: &Settings) -> Result<Identity, Box<dyn Error>> {
-    let id = Identity {
-        server_id: settings
-            .server_id
-            .ok_or("private worker requires pinned server identity")?,
-        incarnation: settings
-            .store_incarnation
-            .ok_or("private worker requires pinned installation incarnation")?,
     };
-    Ok(id)
+    Ok((
+        recovery.map_err(|_| "private backup root unavailable")?,
+        fd_mode,
+    ))
 }
-async fn private_guard(
-    pool: &sqlx::PgPool,
-) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, Box<dyn Error>> {
+
+fn pinned_identity(s: &Settings) -> Res<Identity> {
+    let server_id = s
+        .server_id
+        .filter(|v| !v.is_nil())
+        .ok_or("private worker requires pinned server identity")?;
+    let incarnation = s
+        .store_incarnation
+        .filter(|v| !v.is_nil())
+        .ok_or("private worker requires pinned installation incarnation")?;
+    Ok(Identity {
+        server_id,
+        incarnation,
+    })
+}
+
+async fn private_guard(pool: &sqlx::PgPool) -> Res<sqlx::pool::PoolConnection<sqlx::Postgres>> {
     let mut guard = pool
         .acquire()
         .await
@@ -224,8 +233,7 @@ async fn private_guard(
         .fetch_one(&mut *guard)
         .await
         .map_err(|_| "private backup guard unavailable")?;
-    if !owned {
-        return Err("another private backup worker holds the lane".into());
-    }
-    Ok(guard)
+    owned
+        .then_some(guard)
+        .ok_or_else(|| "another private backup worker holds the lane".into())
 }

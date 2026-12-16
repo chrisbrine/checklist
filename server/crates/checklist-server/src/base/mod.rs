@@ -29,7 +29,10 @@ pub use cutover_owner_grant::running::grant_owner_projects;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 use listener::{LimitedListener, Peer, TransportOutput};
+pub use private_backup::run as run_private_backup_worker;
 pub use private_backup::seal_object_delta;
+#[cfg(feature = "difftest-fixture")]
+pub use private_backup::seal_object_delta_for_fixture;
 pub use protect_upgrade::protect_upgrade_backup;
 #[cfg(feature = "difftest-fixture")]
 pub use protect_upgrade::protect_upgrade_backup_for_fixture;
@@ -71,12 +74,6 @@ pub async fn migrate_only() -> Result<(), Box<dyn Error>> {
         writeln!(output, ":{success}")?;
     }
     Ok(output.flush()?)
-}
-
-pub async fn run_private_backup_worker(
-    root: Option<std::os::fd::OwnedFd>,
-) -> Result<(), Box<dyn Error>> {
-    private_backup::run(root).await
 }
 
 /// Explicit document routes receive the larger ingress limit. Both routers
