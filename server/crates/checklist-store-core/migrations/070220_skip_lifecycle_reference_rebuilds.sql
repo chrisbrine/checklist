@@ -8,6 +8,9 @@
 -- and is never a reference. Its value is now masked out of the object's
 -- reference document; the column name stays, like every other column name.
 SET LOCAL search_path TO checklist, pg_catalog;
+-- The server writes in UTC, so the indexed timestamp text is UTC. The backfill
+-- below renders retain_until the same way, whatever the migrating session's zone.
+SET LOCAL TIME ZONE 'UTC';
 
 -- A row document with its masked lifecycle columns read as null.
 CREATE FUNCTION epic_reference_masked(doc jsonb, masked text[])

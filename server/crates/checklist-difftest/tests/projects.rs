@@ -222,3 +222,8 @@ async fn epic_reference_closing_a_ticket_skips_its_objects_index() {
 async fn epic_reference_hold_fence_reads_only_covered_objects() {
     epic_reference_lifecycle::hold_fence_reads_only_covered_objects().await;
 }
+
+#[tokio::test]
+async fn epic_reference_policy_save_rewrites_only_changed_retain_until() {
+    epic_reference_lifecycle::policy_save_rewrites_only_changed_retain_until().await;
+}

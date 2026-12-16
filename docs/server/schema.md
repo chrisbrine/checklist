@@ -313,6 +313,9 @@ project, every key and every string value (only numbers, booleans or masked
 columns change) keeps its index rows without a rebuild. Closing a ticket
 therefore costs no index work per managed object. A row with a detached
 payload, or a document over the 2,000,000-byte bound, is always re-indexed.
+Because a later update re-indexes a row only when a key or string value
+changes, a migration that adds a column to an indexed table must re-index
+the existing rows of that table itself.
 Use Swift's 2,000,000-byte bound on each logical record/event payload
 before splitting or indexing. Validate the original UTF-8 JSON size at import.
 Mark invalid or oversized sources in `epic_unproven_sources`. An explicit

@@ -35,7 +35,8 @@ pub async fn save_closed_policy(
         "UPDATE checklist.objects o SET retain_until=t.closed_at+($2*interval '24 hours')
          FROM checklist.tickets t WHERE (t.project_id,t.id)=(o.project_id,o.ticket_id)
             AND t.project_id=$1 AND t.closed_at IS NOT NULL AND NOT t.purged
-            AND o.bucket_role='managed' AND o.state='available'",
+            AND o.bucket_role='managed' AND o.state='available'
+            AND o.retain_until IS DISTINCT FROM t.closed_at+($2*interval '24 hours')",
     )
     .bind(project)
     .bind(policy.closed_days)
