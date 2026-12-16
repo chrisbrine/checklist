@@ -46,14 +46,21 @@ SELECT count(*) AS pairs, count(*) FILTER (WHERE expected) AS matches,
 FROM results"#;
 
 // First or last word equal to empty text: ticket_contains starts or ends the
-// match at the space (CL-570 review B1).
+// match at the space (CL-570 review B1). U+FDD1 U+00A0 is a contraction, so that
+// no-break space is no word boundary in an island over 128 characters (recheck 2 B4).
 const EDGES: &str = r#"
+WITH pad AS (SELECT repeat('w', 45) AS w), cases(h, q) AS (
+    VALUES ('foo bär baz qux', U&'\200B bär baz q'), ('foo bär baz qux', U&'\00AD bär baz q'),
+        ('foo bär baz qux', U&'\0001 bär baz q'), ('foo bär baz qux', U&'\FE0F bär baz q'),
+        ('xx  bär baz', U&'\200B bär baz'), ('xx ä b ', U&'ä b \200B'), ('xx ä b  c', U&'ä b \200B')
+    UNION ALL SELECT w || '1 ' || w || '2 ' || w || U&'3 b \FDD1 c d ' || w || '4 ' || w, U&'b \FDD1\00A0c d' FROM pad
+    UNION ALL SELECT w || '1 ' || w || '2 ' || w || U&'3 b \FDD1\00A0c d ' || w || '4 ' || w, U&'b \FDD1 c d' FROM pad
+    UNION ALL SELECT w || '1 ' || w || '2 ' || w || U&'3 b \FDD1\00A0c d ' || w || '4 ' || w, U&'b \FDD1\00A0c d' FROM pad
+)
 SELECT count(*) FILTER (WHERE checklist.ticket_contains(h, p, 'en-US')) AS expected,
     count(*) FILTER (WHERE checklist.ticket_matches(h, plan.folded, p, plan.gaps, 'en-US', plan.wide,
         plan.pieces)) AS actual
-FROM (VALUES ('foo bär baz qux', U&'\200B bär baz q'), ('foo bär baz qux', U&'\00AD bär baz q'),
-    ('foo bär baz qux', U&'\0001 bär baz q'), ('foo bär baz qux', U&'\FE0F bär baz q'),
-    ('xx  bär baz', U&'\200B bär baz'), ('xx ä b ', U&'ä b \200B'), ('xx ä b  c', U&'ä b \200B')) v(h, q)
+FROM cases
 CROSS JOIN LATERAL (SELECT '%' || q || '%' AS p) pattern
 CROSS JOIN LATERAL checklist.ticket_search_plan(q, 'en-US') plan"#;
 
@@ -68,7 +75,7 @@ async fn ticket_matches_equals_ticket_contains_on_crafted_texts() {
     );
     assert_eq!(mismatches, 0);
     let (expected, actual): (i64, i64) = sqlx::query_as(EDGES).fetch_one(&pool).await.unwrap();
-    assert_eq!((expected, actual), (7, 7));
+    assert_eq!((expected, actual), (8, 8));
 }
 
 // A 4,000-byte query once took 13 s (default) and 25 s (Turkish) here (CL-570
