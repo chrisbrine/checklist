@@ -121,6 +121,7 @@ mod tests {
                     capabilities,
                 })
                 .collect(),
+            remaining_millis: 0,
         }
     }
 

@@ -5,8 +5,7 @@ use checklist_store_identity_access::owner::check_agent_project;
 impl ProjectAccess<'_> {
     pub async fn project_operation(&self, access: &str, id: Uuid) -> Result<Receipt, AuthError> {
         let audience = request_audience(access)?;
-        let subject = self.identity.authenticate(access, audience).await?;
-        let (mut tx, _) = self.primary.begin(Lane::Read).await?;
+        let (mut tx, subject) = self.identity.scoped_snapshot(access, audience).await?;
         let (project, command_id, method): (String, String, String) = sqlx::query_as(
             "SELECT project_id::text,command_id::text,method FROM checklist.operations
              WHERE id=$1 AND principal=$2 AND project_id IS NOT NULL",

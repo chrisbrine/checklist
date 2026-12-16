@@ -116,7 +116,7 @@ async fn authorize_claim_projection(
         role,
         permission: Permission::Write,
     };
-    super::owner::check_agent_project(
+    super::owner::check_verified_agent_project(
         db,
         &current,
         crate::admission::Scope::Project {

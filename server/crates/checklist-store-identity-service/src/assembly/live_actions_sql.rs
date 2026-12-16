@@ -37,6 +37,12 @@ fn to_actions(r: Grants) -> LiveAgentActions {
     )
 }
 
+pub(super) async fn fetch_locked_project_actions(db: &mut PgConnection, issuer: &str, project: &str) -> Result<Option<LiveAgentActions>, Error> {
+    let row: Option<Grants> = sqlx::query_as(include_str!("project_actions_lock.sql"))
+        .bind(issuer).bind(project).fetch_optional(db).await?;
+    Ok(row.map(to_actions))
+}
+
 pub(super) async fn fetch_actions(
     db: &mut PgConnection,
     issuer: &str,

@@ -29,6 +29,10 @@ pub(super) async fn read(db: &mut PgConnection, p: &str) -> Result<Value, Error>
             .fetch_optional(&mut *db)
             .await?
             .ok_or(Error::NotFound)?;
+    read_with_version(db, p, version).await
+}
+
+async fn read_with_version(db: &mut PgConnection, p: &str, version: i64) -> Result<Value, Error> {
     let statuses = rows(db, &[p], "status").await?;
     let tags = rows(db, &[p], "tag").await?;
     Ok(with_guards(
@@ -219,7 +223,7 @@ async fn save_snapshot(db: &mut PgConnection, p: &str) -> Result<(), Fault> {
     let taxonomy: i64 = sqlx::query_scalar("UPDATE checklist.projects SET revision=revision+1,settings_revision=settings_revision+1,
         taxonomy_revision=taxonomy_revision+1,updated_at=statement_timestamp() WHERE id=$1 RETURNING taxonomy_revision::bigint")
         .bind(p).fetch_one(&mut *db).await?;
-    let snapshot = read(db, p).await?;
+    let snapshot = read_with_version(db, p, taxonomy).await?;
     let snapshot = json!({"id":new_id(),"project_id":p,"taxonomy_revision":taxonomy,"statuses":snapshot["statuses"],"tags":snapshot["tags"],"revision":1});
     if serde_json::to_vec(&snapshot)
         .map_err(|_| Error::Conflict)?

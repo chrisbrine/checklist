@@ -1,5 +1,5 @@
 use super::*;
-use crate::identity::owner::{credential_identity, project_generation};
+use crate::identity::owner::credential_identity;
 use checklist_store_identity_service::assembly::{
     keys::authorize_and_resolve_workflow_read, live_actions::workflow_grant,
     source_archives::SourceArchiveInput,
@@ -22,7 +22,7 @@ impl IdentityService {
             && crate::review::source_workflow(method)
         {
             let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
-            let action =
+            let (_, action) =
                 workflow_grant(&mut tx, &credential_identity(&subject), project, method).await?;
             let resolved =
                 checklist_store_projects::keys::resolve_args(&mut tx, project, args).await?;
@@ -72,13 +72,14 @@ impl IdentityService {
             }
             None => return Err(Error::InvalidInput.into()),
         };
-        let resolved_args =
+        let (grant, resolved_args) =
             authorize_and_resolve_workflow_read(&mut tx, &credential, project, method, args)
                 .await?;
         let input = WorkflowRead {
             owner,
             subject: &subject,
             project,
+            grant,
             method,
             args: &resolved_args,
             archives,
@@ -157,7 +158,7 @@ impl IdentityService {
             return TicketHistory::extend_context(db, input.project, None, input.args, result)
                 .await;
         }
-        let grant = project_generation(db, subject, input.project).await?;
+        let grant = input.grant;
         let identity = self.store.identity;
         let admission = &self.store.admission_key;
         let binding = TicketHistory::binding(identity, &credential_identity(subject), grant);
@@ -252,6 +253,7 @@ struct WorkflowRead<'a> {
     owner: bool,
     subject: &'a Subject,
     project: &'a str,
+    grant: i64,
     method: &'static str,
     args: &'a Value,
     archives: &'a crate::review::Archives,

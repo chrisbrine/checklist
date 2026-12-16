@@ -28,3 +28,11 @@ pub async fn check_agent_project(
 ) -> Result<(), Error> {
     service::check_agent_project(db, &credential_identity(subject), scope, action).await
 }
+pub async fn check_verified_agent_project(
+    db: &mut PgConnection,
+    subject: &Subject,
+    scope: Scope<'_>,
+    action: AgentAction,
+) -> Result<(), Error> {
+    service::check_verified_agent_project(db, &credential_identity(subject), scope, action).await
+}

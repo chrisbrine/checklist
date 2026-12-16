@@ -81,18 +81,9 @@ pub(super) async fn role_grants(
     if subject.audience == Audience::Owner {
         return grants(db, subject, project, Some(action)).await;
     }
-    let mut permitted = Vec::new();
-    for &role in roles {
-        match grants(db, subject, project, Some(AgentAction { role, ..action })).await {
-            Ok(projects) => permitted.extend(projects),
-            Err(Error::Unauthorized) => (),
-            Err(error) => return Err(error),
-        }
-    }
-    permitted.sort_unstable();
-    permitted.dedup();
-    if project.is_some() && permitted.is_empty() {
-        return Err(Error::Unauthorized);
-    }
-    Ok(permitted)
+    Ok(
+        super::authorization::verified_agent_role_grants(db, &subject.id, project, action, roles)
+            .await?
+            .0,
+    )
 }

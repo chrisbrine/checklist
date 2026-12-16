@@ -1,7 +1,13 @@
-#[path = "identity_support/core.rs"]
+#[path = "identity_support/agent.rs"]
 pub mod fixtures;
 #[path = "browser_reader_m2/bounds.rs"]
 mod m2_bounds;
+#[path = "browser_reader_m2/caching_fixture.rs"]
+mod caching_fixture;
+#[path = "browser_reader_m2/caching.rs"]
+mod caching;
+#[path = "browser_reader_m2/caching_invalidation.rs"]
+mod caching_invalidation;
 #[path = "browser_reader_m2/events.rs"]
 mod m2_events;
 #[path = "browser_reader_m2/seed.rs"]

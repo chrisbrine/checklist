@@ -1,6 +1,6 @@
 mod backup_schedule;
 mod listen;
-mod startup;
+pub(super) mod startup;
 mod transfer_profile;
 use super::{
     browser_admin::Admin,

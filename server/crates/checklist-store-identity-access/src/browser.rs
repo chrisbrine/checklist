@@ -35,6 +35,7 @@ pub struct BrowserRead {
     epoch: i64,
     family_id: uuid::Uuid,
     grants: Vec<BrowserProjectGrant>,
+    remaining_millis: u64,
 }
 
 impl BrowserRead {
@@ -149,12 +150,9 @@ impl IdentityService {
         peer: BrowserPeer<'_>,
         epoch: i64,
     ) -> Result<BrowserRead, AuthError> {
-        let (identity, family_id) = self
+        let (identity, family_id, remaining_millis) = self
             .credentials
-            .check_browser_credential(db, access, epoch)
-            .await?;
-        self.credentials
-            .check_browser_peer(db, &identity, peer)
+            .check_browser_session(db, access, peer, epoch)
             .await?;
         let grants = browser_grants(db, &identity.id).await?;
         Ok(BrowserRead {
@@ -165,6 +163,7 @@ impl IdentityService {
             epoch,
             family_id,
             grants,
+            remaining_millis,
         })
     }
 }
@@ -200,16 +199,15 @@ impl BrowserActivity {
         request: BrowserRequest,
         project: Option<String>,
     ) -> Result<Self, AuthError> {
-        let (mut tx, reader) = identity
+        let now = Instant::now();
+        let (tx, reader) = identity
             .browser_snapshot(&request.access, request.peer())
             .await?;
         coverage(&reader, project.as_deref(), true)?;
-        let now = Instant::now();
-        let remaining = identity
-            .credentials
-            .browser_access_millis(&mut tx, &request.access)
-            .await?;
-        let expires = now + Duration::from_millis(remaining);
+        if reader.remaining_millis == 0 {
+            return Err(AuthError::Unauthenticated);
+        }
+        let expires = now + Duration::from_millis(reader.remaining_millis);
         tx.commit().await?;
         Ok(Self {
             identity,

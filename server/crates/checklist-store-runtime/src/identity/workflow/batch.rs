@@ -12,48 +12,31 @@ struct BatchSubmission<'a> {
 impl IdentityService {
     pub(super) async fn submit_batch_verdict(
         &self,
-        access: &str,
-        project: &str,
-        args: &Value,
-        mutation: Mutation<'_>,
+        request: submission::WorkflowRequest<'_>,
         prep: Preparation,
+        (subject, grant_generation): (&Subject, i64),
     ) -> Result<Receipt, ReadError> {
+        let submission::WorkflowRequest { access, project, args, mutation, .. } = request;
         if mutation.signature.is_some() {
             return Err(Error::Unauthorized.into());
         }
-        let (mut db, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
-        let grant_generation =
-            crate::identity::owner::project_generation(&mut db, &subject, project).await?;
-        db.commit().await?;
-        let receipt = self
-            .submit_agent_boxed(
-                access,
-                AgentCommand {
-                    project,
-                    action: BATCH_VERDICT,
-                    mutation,
-                    args,
-                },
-                (),
-                |_, _| {
-                    Box::pin(async {
-                        Ok(TransactionWork::new(CommandOutcome::Queue {
-                            intent: ReceiptBody::Inline(json!({"method":BATCH_VERDICT.method})),
-                        }))
-                    })
-                },
-            )
-            .await?;
-        BatchSubmission {
-            identity: self,
-            access,
-            project,
-            subject: &subject,
-            preparation: &prep,
-            grant_generation,
+        if subject.audience() != Audience::Agent {
+            return Err(Error::Unauthorized.into());
         }
-        .drive(receipt)
-        .await
+        let command_scope = Scope::Project { id: project, grant_generation };
+        let command = AgentCommand { project, action: BATCH_VERDICT, mutation, args };
+        let receipt = self
+            .submit_prepared_agent_scoped_boxed((access, command), None, Some((subject, command_scope)), (), |_, _| {
+                Box::pin(async {
+                    Ok(TransactionWork::new(CommandOutcome::Queue {
+                        intent: ReceiptBody::Inline(json!({"method":BATCH_VERDICT.method})),
+                    }))
+                })
+            })
+            .await?;
+        BatchSubmission { identity: self, access, project, subject, preparation: &prep, grant_generation }
+            .drive(receipt)
+            .await
     }
 }
 impl BatchSubmission<'_> {
@@ -200,6 +183,7 @@ impl crate::admission::Authorize for BatchVerdict<'_> {
         {
             return Err(Error::Unauthorized);
         }
-        crate::identity::owner::check_agent_project(db, &current, scope, BATCH_VERDICT).await
+        crate::identity::owner::check_verified_agent_project(db, &current, scope, BATCH_VERDICT)
+            .await
     }
 }

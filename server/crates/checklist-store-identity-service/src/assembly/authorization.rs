@@ -74,14 +74,19 @@ pub async fn agent_scope(
         Err(Error::Unauthorized) => (),
         Err(error) => return Err(error),
     }
+    designated_agent_scope(db, subject, project, action).await
+}
+
+pub(super) async fn designated_agent_scope(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    project: &str,
+    action: AgentAction,
+) -> Result<AgentScope, Error> {
     let capability = designated_action_capability(action).ok_or(Error::Unauthorized)?;
     let (designation, grant) =
         checklist_store_communication_service::communication::request_designation(
-            db,
-            &subject.id,
-            subject.generation,
-            capability,
-            false,
+            db, &subject.id, subject.generation, capability, false,
         )
         .await?
         .filter(|(designation, _)| designation.home_project != project)
@@ -127,21 +132,55 @@ pub async fn check_verified_agent_project(
     scope: Scope<'_>,
     action: AgentAction,
 ) -> Result<(), Error> {
-    let Scope::Project {
-        id,
-        grant_generation,
-    } = scope
-    else {
+    let Scope::Project { id, grant_generation } = scope else {
         return Err(Error::Unauthorized);
     };
     let live = project_actions(db, &subject.id, id, grant_generation)
         .await?
         .ok_or(Error::Unauthorized)?;
-    if !live.permits(action) {
+    live.permits(action).then_some(()).ok_or(Error::Unauthorized)
+}
+
+pub type RoleGrants = (Vec<(String, i64)>, Vec<(&'static str, String)>);
+
+/// Filter preloaded live agent actions across candidate roles in order.
+pub fn select_role_grants(
+    live: &[super::live_actions::LiveAgentActions],
+    base: AgentAction,
+    roles: &[&'static str],
+) -> RoleGrants {
+    let (mut permitted, mut selected) = (Vec::new(), Vec::new());
+    for &role in roles {
+        let action = AgentAction { role, ..base };
+        for row in live.iter().filter(|row| row.permits(action)) {
+            selected.push((role, row.project.clone()));
+            permitted.push((row.project.clone(), row.generation));
+        }
+    }
+    permitted.sort_unstable();
+    permitted.dedup();
+    (permitted, selected)
+}
+
+/// Evaluate multiple roles for an agent whose broker session was already locked by `check_access`.
+pub async fn verified_agent_role_grants(
+    db: &mut PgConnection,
+    issuer: &str,
+    project: Option<&str>,
+    base: AgentAction,
+    roles: &[&'static str],
+) -> Result<RoleGrants, Error> {
+    let rows = match project {
+        Some(id) => super::live_actions::locked_project_actions(db, issuer, id).await?.into_iter().collect(),
+        None => super::live_actions::live_agent_actions_all(db, issuer).await?,
+    };
+    let (permitted, selected) = select_role_grants(&rows, base, roles);
+    if project.is_some() && permitted.is_empty() {
         return Err(Error::Unauthorized);
     }
-    Ok(())
+    Ok((permitted, selected))
 }
+
 pub async fn grants(
     db: &mut PgConnection,
     subject: &CredentialIdentity,

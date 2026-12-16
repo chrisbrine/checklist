@@ -2,12 +2,12 @@ use super::*;
 use checklist_domain::identity::Origin;
 use checklist_store_identity_service::assembly::{file_scopes, source_archives::SourceArchiveInput};
 
-struct WorkflowRequest<'a> {
-    access: &'a str,
-    project: &'a str,
-    method: &'static str,
-    args: &'a Value,
-    mutation: Mutation<'a>,
+pub(super) struct WorkflowRequest<'a> {
+    pub(super) access: &'a str,
+    pub(super) project: &'a str,
+    pub(super) method: &'static str,
+    pub(super) args: &'a Value,
+    pub(super) mutation: Mutation<'a>,
 }
 
 struct WorkflowScope {
@@ -110,9 +110,8 @@ impl IdentityService {
             mutation,
         } = request;
         if method == "batch_review_record" {
-            return self
-                .submit_batch_verdict(access, project, args, mutation, prep)
-                .await;
+            let request = WorkflowRequest { access, project, method, args, mutation };
+            return self.submit_batch_verdict(request, prep, (&subject, scope.grant)).await;
         }
         let prep = Arc::new(prep);
         let subject = Arc::new(subject);
@@ -199,19 +198,13 @@ impl IdentityService {
         if mutation.signature.is_some() {
             return Err(Error::InvalidInput.into());
         }
+        let subject = run.subject.clone();
+        let command_scope = crate::admission::Scope::Project { id: project, grant_generation: scope.grant };
+        let command = AgentCommand { project, action: scope.action, mutation, args };
         Ok(self
-            .submit_prepared_agent_boxed(
-                access,
-                AgentCommand {
-                    project,
-                    action: scope.action,
-                    mutation,
-                    args,
-                },
-                Some(prep),
-                run,
-                |db, run| Box::pin(run.clone().apply(db, None)),
-            )
+            .submit_prepared_agent_scoped_boxed((access, command), Some(prep), Some((&subject, command_scope)), run, |db, run| {
+                Box::pin(run.clone().apply(db, None))
+            })
             .await?)
     }
 }

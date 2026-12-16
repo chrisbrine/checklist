@@ -102,23 +102,38 @@ impl Primary {
         &self,
     ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
         self.require_primary()?;
-        let tx =
-            crate::fence::begin_bounded(&self.pool, true, Some(&self.pool_begin_metrics)).await?;
+        let tx = crate::fence::begin_observation(&self.pool, &self.pool_begin_metrics).await?;
         self.admit(tx, Lane::Snapshot).await
     }
 
     pub async fn service_diagnostics(&self) -> Result<serde_json::Value, Error> {
         let (mut db, installation) = self.begin_observation().await?;
-        let active = crate::fence::active_writer_holds(&mut db).await?;
+        let result = self
+            .service_diagnostics_in_tx(&mut db, installation.authority_epoch)
+            .await?;
         db.commit().await?;
-        Ok(
-            serde_json::json!({"server_id":self.identity.server_id,"incarnation":self.identity.incarnation,
-            "authority_epoch":installation.authority_epoch,
-            "capabilities":["command_admissions","events","mcp","owner_reauth"],
-            "busy_periods":{"active":active,"recent":[]},
-            "native_reply_listener":{"state":"disabled","claude_relay":"stopped","codex_queue_relay":"off",
-                "message":"The Rust service uses authenticated broker routes for native observations."}}),
-        )
+        Ok(result)
+    }
+
+    pub async fn service_diagnostics_in_tx(
+        &self,
+        db: &mut sqlx::PgConnection,
+        authority_epoch: i64,
+    ) -> Result<serde_json::Value, Error> {
+        let active = crate::fence::active_writer_holds(db).await?;
+        Ok(serde_json::json!({
+            "server_id": self.identity.server_id,
+            "incarnation": self.identity.incarnation,
+            "authority_epoch": authority_epoch,
+            "capabilities": ["command_admissions", "events", "mcp", "owner_reauth"],
+            "busy_periods": {"active": active, "recent": []},
+            "native_reply_listener": {
+                "state": "disabled",
+                "claude_relay": "stopped",
+                "codex_queue_relay": "off",
+                "message": "The Rust service uses authenticated broker routes for native observations."
+            }
+        }))
     }
 
     /// Take exclusive admission on the current writable primary.
@@ -153,7 +168,7 @@ impl Primary {
         Ok(())
     }
 
-    /// Includes SQL BEGIN round-trip as well as checkout from the primary pool.
+    /// Includes pool checkout, SQL BEGIN round-trip, and shared admission lock wait.
     pub fn pool_begin_metrics(&self) -> (u64, u64, u64) {
         self.pool_begin_metrics.counts()
     }

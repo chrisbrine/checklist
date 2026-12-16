@@ -7,7 +7,7 @@ mod grants;
 mod host;
 mod policy;
 mod workspace;
-pub use access::check_agent_project;
+pub use access::{check_agent_project, check_verified_agent_project};
 #[cfg(test)]
 use access::designated_action_capability;
 pub use access::{agent_scope, project_generation};
