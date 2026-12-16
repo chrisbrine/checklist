@@ -149,6 +149,12 @@ fn configured_client(config: &Config, origin: String) -> Result<(Client, String)
     Ok((client, origin))
 }
 
+/// The server closes an idle keep-alive connection 3 s after its last response
+/// (its HTTP/1 header read timeout), and the gateway never retries. Reuse a
+/// pooled connection only well inside that window, so a request never races
+/// the server's close (CL-708).
+const POOL_IDLE: Duration = Duration::from_millis(1500);
+
 pub(crate) fn pinned_client(ca: &Path, host: &str, address: SocketAddr) -> Result<Client> {
     client_builder(ca, host, address)?
         .build()
@@ -172,6 +178,7 @@ fn client_builder(ca: &Path, host: &str, address: SocketAddr) -> Result<reqwest:
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .http1_only()
+        .pool_idle_timeout(Some(POOL_IDLE))
         .connect_timeout(Duration::from_secs(5)))
 }
 
