@@ -88,11 +88,10 @@ pub async fn received(
     if !(1..=200).contains(&limit) {
         return Err(Error::InvalidInput.into());
     }
-    let event: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(seq),0) FROM checklist.events
-         WHERE project_id::text=ANY($1) AND (entity_kind IN ('message','delivery','session','task','status','attempt')
-                 OR kind='message_delivery_updated')",
-    ).bind(&projects).fetch_one(&mut *db).await?;
+    let event: i64 = sqlx::query_scalar(include_str!("received_fence.sql"))
+        .bind(&projects)
+        .fetch_one(&mut *db)
+        .await?;
     let send_target = if let Some(project) = query.project {
         routing::recipient(db, project, query.session)
             .await?

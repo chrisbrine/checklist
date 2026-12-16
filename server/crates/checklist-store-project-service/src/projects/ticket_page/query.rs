@@ -124,14 +124,11 @@ async fn capture(
     let ids = context.ids;
     let fields = context.fields;
     let query_input = &context.query_input;
-    let (fence, retention_epoch, now, matcher):(i64,i64,i64,String)=sqlx::query_as("SELECT GREATEST(
-        COALESCE((SELECT max(seq) FROM unnest($1::text[]) AS coverage(id)
-            CROSS JOIN LATERAL (SELECT seq FROM checklist.events WHERE project_id=coverage.id ORDER BY seq DESC LIMIT 1) e),0),
-        COALESCE((SELECT seq FROM checklist.events WHERE project_id IS NULL ORDER BY seq DESC LIMIT 1),0)),
-        event_window_epoch,extract(epoch from statement_timestamp())::bigint,
-        COALESCE(pg_collation_actual_version('checklist.ticket_search_default'::regcollation),'unknown')
-        FROM checklist.installation WHERE singleton")
-        .bind(ids).fetch_one(&mut *db).await?;
+    let (fence, retention_epoch, now, matcher): (i64, i64, i64, String) =
+        sqlx::query_as(include_str!("capture_fence.sql"))
+            .bind(ids)
+            .fetch_one(&mut *db)
+            .await?;
     let query_key = Digest::canonical(&(
         &state.binding,
         ids,

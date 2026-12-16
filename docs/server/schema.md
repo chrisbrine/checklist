@@ -383,6 +383,23 @@ default partition catches a provisioning mistake. A row in the default blocks re
 and requires operator repair before continued admission. Do not route an unparsed
 import timestamp to it.
 
+Swift-era imports keep `entity_kind` NULL. Event fences probe one of two indexes
+with `ORDER BY -seq LIMIT 1` (CL-690):
+
+- The newest event of given kinds in given projects: one probe per (project, kind)
+  pair on the partial `events_kind_scope_idx (project_id, entity_kind, (-seq)) WHERE
+  entity_kind IS NOT NULL`. The probe repeats `entity_kind IS NOT NULL` so a generic
+  prepared plan can prove the index predicate.
+- The newest event of any kind in a project, or installation-wide: one probe per
+  project on `events_scope_newest_idx (project_id, (-seq)) INCLUDE (seq)`. The
+  installation-wide probe orders by `project_id,-seq`, because `project_id IS NULL`
+  fixes no sort key.
+
+Only these indexes supply the `-seq` order. With a plain `seq` order the planner may
+walk a mostly typed month's `seq` index instead, and a `seq`-ordered scan filtered by
+kind walks every partition's NULL-kind history; that passed the 5 s statement timeout
+in production (CL-690).
+
 The final transaction section locks `installation`, allocates consecutive internal event
 numbers, inserts `event_ids` plus `events`, updates `event_head` and sends the notices.
 Take this lock last. Perform no domain reads, lock discovery, queue leasing or I/O after
