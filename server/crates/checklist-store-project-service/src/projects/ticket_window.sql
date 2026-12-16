@@ -62,27 +62,26 @@ WITH input AS (
     LIMIT 10001
 ), search_budget AS MATERIALIZED (
     SELECT count(*)<=10000 AND COALESCE(sum(bytes),0)<=16*1024*1024 AS fits FROM search_notes
-), search_bodies AS MATERIALIZED (
-    SELECT n.project_id,n.task_id,string_agg(m.body,' ' ORDER BY n.storage_order) AS bodies
-    FROM search_budget b CROSS JOIN search_notes n
-    JOIN checklist.messages m ON m.project_id=n.project_id AND m.id=n.id
-    WHERE b.fits GROUP BY n.project_id,n.task_id
 ), needle AS MATERIALIZED (
-    SELECT q->>'text' AS text, checklist.ticket_search_ascii(q->>'text', locale) AS folded,
-        checklist.ticket_search_gaps(q->>'text') AS gaps
-    FROM input
+    SELECT q->>'text' AS text, plan.folded, plan.gaps, plan.wide, plan.pieces
+    FROM input CROSS JOIN LATERAL checklist.ticket_search_plan(q->>'text', locale) plan
 ), matching AS MATERIALIZED (
     SELECT f.* FROM facets f CROSS JOIN input CROSS JOIN needle
     LEFT JOIN triages g ON include_triages AND g.project_id=f.project_id AND g.id=f.triage_id
-    LEFT JOIN search_bodies n ON n.project_id=f.project_id AND n.task_id=f.id
+    -- Same notes as search_notes; the index lookup per ticket avoids rescanning a CTE.
+    CROSS JOIN LATERAL (SELECT string_agg(m.body,' ' ORDER BY m.storage_order) AS bodies
+        FROM search_budget b CROSS JOIN checklist.messages m
+        LEFT JOIN checklist.conversations c ON c.project_id=m.project_id AND c.id=m.conversation_id
+        WHERE owner_view AND needle.text<>'' AND b.fits AND m.project_id=f.project_id AND m.task_id=f.id
+          AND m.triage_id IS NULL AND m.epic_id IS NULL AND (m.conversation_id IS NULL OR c.owner_participant)) n
     WHERE needle.text='' OR CASE WHEN NOT owner_view THEN
         checklist.ticket_matches(COALESCE(f.title,'') || ' ' || COALESCE(f.brief,'') || ' ' || COALESCE(f.key,''),
-          needle.text,folded,pattern,gaps,locale)
+          folded,pattern,gaps,locale,wide,pieces)
         ELSE checklist.ticket_matches(COALESCE(f.title,'') || ' ' || COALESCE(f.key,'') || ' ' || COALESCE(f.brief,'') ||
-          ' ' || f.project_name || COALESCE(' ' || n.bodies,''),needle.text,folded,pattern,gaps,locale)
+          ' ' || f.project_name || COALESCE(' ' || n.bodies,''),folded,pattern,gaps,locale,wide,pieces)
         OR (g.id IS NOT NULL AND (q->>'surface'='archived' OR NOT g.archived) AND
             checklist.ticket_matches(g.key || ' ' || g.name || ' ' || COALESCE(g.details->>'purpose','') || ' ' || f.project_name,
-              needle.text,folded,pattern,gaps,locale))
+              folded,pattern,gaps,locale,wide,pieces))
         END
 ), visible AS MATERIALIZED (
     SELECT g.project_id,g.id,g.name
@@ -91,7 +90,7 @@ WITH input AS (
       AND EXISTS(SELECT 1 FROM surface f WHERE f.project_id=g.project_id AND f.triage_id=g.id)
       AND (EXISTS(SELECT 1 FROM matching f WHERE f.project_id=g.project_id AND f.triage_id=g.id)
         OR (needle.text<>'' AND checklist.ticket_matches(g.key || ' ' || g.name || ' ' ||
-                COALESCE(g.details->>'purpose','') || ' ' || p.name, needle.text,folded,pattern,gaps,locale)))
+                COALESCE(g.details->>'purpose','') || ' ' || p.name, folded,pattern,gaps,locale,wide,pieces)))
 ), ordinary_styles AS (
     SELECT f.id,f.project_id,
         CASE WHEN f.readiness='draft' AND f.category='queued' THEN 'draft'

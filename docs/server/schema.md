@@ -347,40 +347,62 @@ The predicate is `ticket_contains`: ICU `LIKE '%query%'` under the locale's
 level-2 collation (`ticket_search_default`, `_turkish` or `_azeri`). PostgreSQL
 evaluates that `LIKE` by comparing every start and end position, so its cost grows
 with the square of the text length (CL-570). Worker, owner and Triage text all use
-`ticket_matches` from migration `070219`, which returns exactly the `ticket_contains`
-result and only compares bounded pieces with ICU:
+`ticket_matches` from migration `070222`, which returns exactly the `ticket_contains`
+result and only compares bounded pieces with ICU. `ticket_search_plan` runs once per
+query:
 
-- Once per query, `ticket_search_ascii` finds the only ASCII text equal to the
-  query under the collation, or none. Printable ASCII, tab and line breaks each have
-  one collation element, and two of them are equal only as a case pair (I and i
-  differ in Turkish and Azeri). `ticket_search_ascii_parse` adds one character at a
-  time while `prefix || c <= query < prefix || c || U+FFFF` (U+FFFF has the largest
-  primary); its cost grows with the square of the text, so it only parses single
-  characters and short pieces. When the query (or its NFC form, which turns I+U+0307
-  into İ) equals its characters joined by the ignorable U+034F, which blocks
-  contractions, each distinct character is parsed alone. Otherwise the query is cut
-  where U+034F changes nothing. `ticket_search_gaps` counts the space characters
-  (U+0020, U+00A0, U+1680, U+2000–U+200A, U+202F, U+205F, U+3000) in the query's NFKD
-  form. Only these characters carry the space primary.
-- A match made only of ASCII is a literal substring after the same case fold.
-- Any other match contains a non-ASCII character and at most `gaps` ASCII spaces.
-  When the query has an ASCII equivalent, characters such as `– — ‘ ’ “ ” × → · §`
-  can never be in it, so only other non-ASCII characters are considered.
-  For a query with at least two spaces, when neither text holds a character that
-  carries the space primary inside a longer decomposition, a match has exactly that
-  many space characters. Its pieces then match a word suffix, whole words and a
-  word prefix (an ignorable first or last piece matches at the space), so whole-word
-  equality finds the candidates. Otherwise the predicate compares the substring from
-  `gaps` words before to `gaps` words after each such word, merges overlapping
-  windows, or compares the whole text, whichever costs least, so it never costs more
-  than the original comparison.
+- `ticket_search_ascii` finds the only ASCII text equal to the query under the
+  collation, or none. Printable ASCII, tab and line breaks each have one collation
+  element, and two of them are equal only as a case pair (I and i differ in Turkish
+  and Azeri). `ticket_search_ascii_parse` adds one character at a time while
+  `prefix || c <= query < prefix || c || U+FFFF` (U+FFFF has the largest primary). It
+  stops at the first non-ASCII element and costs about the square of the ASCII text
+  it builds, so it only parses single characters and short pieces.
+- When the query, or its NFC form (I+U+0307 becomes İ), equals its characters joined
+  by the ignorable U+034F, which blocks contractions, each distinct character is
+  parsed alone and the first without an equivalent ends the search. Otherwise the
+  query is cut at the first boundary 64 or more characters on where U+034F changes
+  nothing, testing each boundary once, and each piece is solved the same way. That
+  is at most one O(length) comparison per character: at most 16 million element
+  steps for the 4,000-byte query limit, and 0.14 s measured when every boundary lies
+  inside one contraction. Only a query with no safe cut reaches the quadratic parse,
+  and that parse stops at the first non-ASCII element. A result from cut pieces is
+  checked again against the whole query.
+- `ticket_search_gaps` counts the space characters (U+0020, U+00A0, U+1680,
+  U+2000–U+200A, U+202F, U+205F, U+3000) in the query's NFKD form. Only these
+  characters carry the space primary.
+- The plan names the wide characters that a match outside the folded substring
+  check must contain. The 16 single spaces and `…` (equal to `...`) carry only ASCII
+  elements and are in no contraction. They are skipped, and `…` stays wide only when
+  the ASCII equivalent contains `...`. With an ASCII equivalent, punctuation such as
+  `– — ‘ ’ “ ” × → · §` can never be in a match, so it is skipped too.
 
-Text without ASCII spaces (for example Chinese or Japanese) still compares a whole
-space-free word, as before. Long phrases containing a spacing accent (`´`, `¨`) on text
-dense with non-ASCII characters cost about as much as the original comparison. Owner
-views with notes near the note budget have little margin: on 13 MB of notes a
-single-word typographic query takes about 1 s and a two-word ASCII query about 3 s of
-the 5 s statement limit. Note visibility and the owner note budget are unchanged.
+Then for each text:
+
+- A match made only of ASCII and single spaces is a literal substring of the
+  nonempty text after the same fold, which also maps single spaces to U+0020.
+- Any other match contains a wide character and at most `gaps` ASCII spaces. One
+  regular expression split and match list give the wide words. Wide words at most
+  `2 * gaps` words apart chain into islands, each with `gaps` words of context on
+  either side. Islands are disjoint substrings that hold every such match, and a
+  single-word query checks the wide words alone.
+- An island of up to 128 characters gets one `LIKE`. A longer one goes to
+  `ticket_search_sequence` when both texts have plain spaces and the query has at
+  least two. There, a match's pieces are a word suffix, whole words and a word
+  prefix, an ignorable first or last piece matches at the space, and the first
+  failing piece stops each candidate. Otherwise a longer island goes to
+  `ticket_search_windows` (the cheapest of separate windows, merged windows or the
+  whole island) when its windows cost less than one `LIKE`. Islands never cost more
+  than comparing the whole text.
+
+The owner view reads each ticket's eligible notes through `messages_owner_search_idx`.
+It no longer rescans a materialised note list once per ticket. Text without ASCII
+spaces (for example Chinese or Japanese) still compares whole space-free words, as
+before. Long phrases with a spacing accent (`´`, `¨`) on text dense with non-ASCII
+characters cost about as much as the original comparison. On 13 MB of owner notes
+(near the 10,000-note budget), ASCII and single-word queries take about 0.15 s. A
+two-word typographic query takes about 0.7 s and a four-word typographic phrase about
+1.0 s. Note visibility and the owner note budget are unchanged.
 
 Use a non-lossy scoped fallback using project/status/ticket, membership and note
 indexes. The `ticket_search_grams` candidate index may narrow the scan only for
