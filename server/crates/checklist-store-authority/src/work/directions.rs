@@ -53,6 +53,8 @@ struct Directions {
     unresolved: bool,
     digest: Vec<u8>,
     selected: i64,
+    epoch: i64,
+    grant_generation: Option<i64>,
 }
 
 async fn current(db: &mut PgConnection, work: &DirectionScope<'_>) -> Result<Directions> {
@@ -78,32 +80,24 @@ async fn current_with_ids(
             count(*) FILTER (WHERE id::text = ANY($3)) AS selected,
             sha256(convert_to(COALESCE(string_agg(encode(sha256(convert_to(
              jsonb_build_array(id,revision,addressed)::text,'UTF8')),'hex'),''
-             ORDER BY id),''),'UTF8')) AS digest FROM directions",
+             ORDER BY id),''),'UTF8')) AS digest,
+            (SELECT authority_epoch::bigint FROM checklist.installation WHERE singleton) AS epoch,
+            (SELECT generation::bigint FROM checklist.project_grants
+             WHERE project_id=$1 AND issuer_id=$4 AND revoked_at IS NULL) AS grant_generation
+         FROM directions",
     )
     .bind(work.project)
     .bind(work.task)
     .bind(ids)
+    .bind(&work.actor.issuer)
     .fetch_one(db)
     .await?)
 }
 
-async fn context(
-    db: &mut PgConnection,
-    work: &DirectionScope<'_>,
-    directions: &Directions,
-) -> Result<String> {
-    let epoch: i64 = sqlx::query_scalar(
-        "SELECT authority_epoch::bigint FROM checklist.installation WHERE singleton",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    let grant: Option<i64> = if work.actor.issuer.is_empty() {
-        None
-    } else {
-        sqlx::query_scalar(
-            "SELECT generation::bigint FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL",
-        ).bind(work.project).bind(&work.actor.issuer).fetch_optional(db).await?
-    };
+fn context(work: &DirectionScope<'_>, directions: &Directions) -> Result<String> {
+    let grant = (!work.actor.issuer.is_empty())
+        .then_some(directions.grant_generation)
+        .flatten();
     let pins = work.applicable_decisions()?;
     let context = json!([
         work.project,
@@ -111,7 +105,7 @@ async fn context(
         work.actor.principal,
         work.actor.issuer,
         work.actor.generation,
-        epoch,
+        directions.epoch,
         grant,
         work.ticket["active_attempt_id"],
         work.ticket["current_manifest_id"],
@@ -130,7 +124,7 @@ pub async fn mint(
     work: &DirectionScope<'_>,
 ) -> Result<String> {
     let snapshot = current(db, work).await?;
-    let basis = context(db, work, &snapshot).await?;
+    let basis = context(work, &snapshot)?;
     let admission = if work.actor.issuer.is_empty() {
         store.admission_key.mint_observation(store.identity, &basis)
     } else {
@@ -167,7 +161,7 @@ pub async fn validate(
         }
         return Ok(());
     };
-    verify(store, db, work, &snapshot, value).await
+    verify(store, work, &snapshot, value)
 }
 
 pub(in crate::work) async fn verify_supplied(
@@ -180,7 +174,7 @@ pub(in crate::work) async fn verify_supplied(
         return Ok(());
     };
     let snapshot = current(db, work).await?;
-    verify(store, db, work, &snapshot, cursor).await
+    verify(store, work, &snapshot, cursor)
 }
 
 pub(in crate::work) async fn validate_checkpoint(
@@ -207,7 +201,7 @@ pub(in crate::work) async fn validate_checkpoint(
     // Current clients send direction IDs without a cursor; a supplied cursor
     // must still be current for this caller and ticket.
     if let Some(cursor) = args.get("direction_cursor") {
-        verify(store, db, work, &snapshot, cursor).await?;
+        verify(store, work, &snapshot, cursor)?;
     }
     if snapshot.selected != ids.len() as i64 {
         return Err(Fault::code("INVALID_INPUT"));
@@ -215,9 +209,8 @@ pub(in crate::work) async fn validate_checkpoint(
     Ok(())
 }
 
-async fn verify(
+fn verify(
     store: Option<&DirectionProof<'_>>,
-    db: &mut PgConnection,
     work: &DirectionScope<'_>,
     snapshot: &Directions,
     value: &Value,
@@ -228,7 +221,7 @@ async fn verify(
         .filter(|s| s.len() <= 160)
         .and_then(|s| s.split_once(':'))
         .ok_or_else(|| Fault::code("CURSOR_RESET"))?;
-    let basis = context(db, work, snapshot).await?;
+    let basis = context(work, snapshot)?;
     let id = id.parse().map_err(|_| Fault::code("CURSOR_RESET"))?;
     store
         .admission_key

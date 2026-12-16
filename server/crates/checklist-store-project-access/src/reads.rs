@@ -16,6 +16,24 @@ struct ReadGrants {
     roles: Vec<(&'static str, String)>,
 }
 
+async fn preloaded_read_grants(
+    db: &mut sqlx::PgConnection,
+    issuer: &str,
+    read: Read<'_>,
+    args: &Value,
+    base: AgentAction,
+    roles: &[&'static str],
+) -> Result<(ReadGrants, Option<checklist_store_projects::resolution::SessionProjectAccess>), ReadError> {
+    let explicit = if matches!(read, Read::Resolve) {
+        resolve::explicit_project(args)?
+    } else {
+        None
+    };
+    let loaded = checklist_store_projects::resolution::load_with_actions(db, issuer, explicit).await?;
+    let (projects, selected) = authorization::select_role_grants(&loaded.actions, base, roles);
+    Ok((ReadGrants { projects, roles: selected }, Some(loaded)))
+}
+
 async fn owner_project_grants(
     db: &mut sqlx::PgConnection,
     subject: &Subject,
@@ -48,11 +66,14 @@ impl ProjectAccess<'_> {
             return Err(Error::Unauthorized.into());
         }
 
-        let ReadGrants {
-            projects: grants,
-            roles,
-        } = self
-            .project_read_grants(&mut tx, &subject, read, owner)
+        let (
+            ReadGrants {
+                projects: grants,
+                roles,
+            },
+            preloaded,
+        ) = self
+            .project_read_grants(&mut tx, &subject, read, args, owner)
             .await?;
         // Derive a separate key from the installation's identity verifier key.
         // This binds all replicas sharing that configured key and store.
@@ -82,7 +103,7 @@ impl ProjectAccess<'_> {
             return Ok(view);
         }
         let (result, content) = self
-            .project_result(&mut tx, (read, &subject), args, &read_state)
+            .project_result(&mut tx, (read, preloaded.as_ref()), args, &read_state)
             .await?;
         let etag = project_read_etag(read, args, &read_state, &result, content.as_deref())?;
         tx.commit().await?;
@@ -92,7 +113,10 @@ impl ProjectAccess<'_> {
     async fn project_result(
         &self,
         db: &mut sqlx::PgConnection,
-        (read, subject): (Read<'_>, &Subject),
+        (read, preloaded): (
+            Read<'_>,
+            Option<&checklist_store_projects::resolution::SessionProjectAccess>,
+        ),
         args: &Value,
         state: &ReadState<'_>,
     ) -> Result<(Value, Option<String>), ReadError> {
@@ -127,11 +151,11 @@ impl ProjectAccess<'_> {
                 (page, Some(content))
             }
             Read::Resolve => (
-                resolve::project_resolve(db, subject, args, state).await?,
+                resolve::project_resolve(db, preloaded.map(|row| &row.resolution), state).await?,
                 None,
             ),
             _ => (
-                resolve::project_read(db, (read, subject), args, state).await?,
+                resolve::project_read(db, (read, preloaded), args, state).await?,
                 None,
             ),
         };
@@ -179,46 +203,22 @@ impl ProjectAccess<'_> {
         db: &mut sqlx::PgConnection,
         subject: &Subject,
         read: Read<'_>,
+        args: &Value,
         owner: bool,
-    ) -> Result<ReadGrants, ReadError> {
-        let mut grants = Vec::new();
-        let mut selected = Vec::new();
+    ) -> Result<(ReadGrants, Option<checklist_store_projects::resolution::SessionProjectAccess>), ReadError> {
         if owner {
-            return Ok(ReadGrants {
-                projects: owner_project_grants(db, subject, read.project()).await?,
-                roles: selected,
-            });
+            let projects = owner_project_grants(db, subject, read.project()).await?;
+            return Ok((ReadGrants { projects, roles: Vec::new() }, None));
+        }
+        let base = action(read.method(), Permission::Read);
+        let roles = &["worker", "reviewer"];
+        if matches!(read, Read::Resolve) || resolve::is_compact_projects(read, args)? {
+            return preloaded_read_grants(db, subject.issuer_id(), read, args, base, roles).await;
         }
         // Both role checks and the projection use this transaction's snapshot.
-        for role in ["worker", "reviewer"] {
-            let action = AgentAction {
-                role,
-                ..action(read.method(), Permission::Read)
-            };
-            let permitted = match authorization::grants(
-                db,
-                &credential_identity(subject),
-                read.project(),
-                Some(action),
-            )
-            .await
-            {
-                Ok(permitted) => permitted,
-                Err(Error::Unauthorized) => continue,
-                Err(error) => return Err(error.into()),
-            };
-            selected.extend(permitted.iter().map(|(project, _)| (role, project.clone())));
-            grants.extend(permitted);
-        }
-        grants.sort();
-        grants.dedup();
-        if read.project().is_some() && grants.is_empty() {
-            return Err(Error::Unauthorized.into());
-        }
-        Ok(ReadGrants {
-            projects: grants,
-            roles: selected,
-        })
+        let (projects, roles) =
+            authorization::verified_agent_role_grants(db, subject.issuer_id(), read.project(), base, roles).await?;
+        Ok((ReadGrants { projects, roles }, None))
     }
     async fn project_triage_view(
         &self,

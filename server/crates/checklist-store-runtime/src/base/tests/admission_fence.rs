@@ -131,16 +131,79 @@ async fn primary_admission_waits_before_checking_identity() {
     snapshot.rollback().await.unwrap();
 }
 
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL 19; measures full Primary admission"]
-async fn primary_admission_latency() {
+async fn single_conn_primary() -> (Fixture, sqlx::PgPool, Primary) {
     let fixture = Fixture::ordinary().await;
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(&fixture.url)
         .await
         .unwrap();
-    let primary = Primary::for_verified_primary(pool, fixture.store.identity());
+    let primary = Primary::for_verified_primary(pool.clone(), fixture.store.identity());
+    (fixture, pool, primary)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19"]
+async fn begin_shared_now_enforces_fast_timeout_restores_lock_timeout_and_observes_fence_updates() {
+    let (fixture, pool, primary) = single_conn_primary().await;
+    let maint_primary = Primary::for_verified_primary(fixture.pool.clone(), fixture.store.identity());
+
+    let (maint, before) = maint_primary.begin_maintenance(None).await.unwrap();
+    let started = Instant::now();
+    let err = primary
+        .begin_with(Lane::Write, false)
+        .await
+        .err()
+        .expect("begin_with(wait=false) must fail fast when maintenance holds fence");
+    assert_eq!(err.sqlstate(), Some("55P03"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "expected fast 1ms lock_timeout, got {:?}",
+        started.elapsed()
+    );
+    maint.rollback().await.unwrap();
+
+    // Immediately reuse the single pooled connection after a failed begin_with.
+    let (mut tx, _) = primary.begin_with(Lane::Write, false).await.unwrap();
+    assert_settings(&mut tx, ["read committed", "UTC", "ISO, YMD", "1500ms", "5s"]).await;
+    // Prove lock_timeout=1ms did not leak onto subsequent locks inside the tx.
+    const SUB_LOCK: i64 = 0x434c_6940_0000_0001;
+    let mut holder = fixture.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SUB_LOCK)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        holder.rollback().await.unwrap();
+    });
+    sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(SUB_LOCK).execute(&mut *tx).await.unwrap();
+    release.await.unwrap();
+    tx.rollback().await.unwrap();
+
+    // Prove check_identity sees committed fence updates made by a blocking maintenance tx.
+    let (mut maint, _) = maint_primary.begin_maintenance(None).await.unwrap();
+    let maint_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *maint).await.unwrap();
+    sqlx::query("UPDATE checklist.installation SET admission_mode='read_only', authority_epoch=authority_epoch+1 WHERE singleton")
+        .execute(&mut *maint)
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(async move { primary.begin(Lane::Write).await });
+    wait_for_blocked_backend(&fixture.pool, maint_pid).await;
+    maint.commit().await.unwrap();
+    assert!(matches!(waiting.await.unwrap(), Err(Error::Fenced)));
+    let primary2 = Primary::for_verified_primary(pool, fixture.store.identity());
+    let (read_tx, after) = primary2.begin(Lane::Read).await.unwrap();
+    assert_eq!(after.authority_epoch, before.authority_epoch + 1);
+    assert!(!after.writable);
+    read_tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19; measures full Primary admission"]
+async fn primary_admission_latency() {
+    let (_fixture, _pool, primary) = single_conn_primary().await;
     for (lane, label, _) in primary_lanes() {
         measure_lane(&primary, lane, label).await;
     }

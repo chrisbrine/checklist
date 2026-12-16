@@ -10,8 +10,9 @@ impl CredentialsStore {
         intent: &BrowserOwnerIntent<'_>,
         epoch: i64,
     ) -> Result<Authority, AuthError> {
-        let (reader, _) = self.check_browser_credential(db, access, epoch).await?;
-        peer.check(db, &reader.id).await?;
+        let reader = self
+            .check_browser_owner_session(db, access, peer, epoch)
+            .await?;
         let (grant_generation, caps): (i64, Value) = sqlx::query_as(
             "SELECT g.generation::bigint,g.capabilities::jsonb
              FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id

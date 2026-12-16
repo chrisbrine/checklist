@@ -116,11 +116,12 @@ async fn store_identity(
     Ok(identity)
 }
 
-fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
+pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
+    let options = (*primary.connect_options()).clone();
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(2))
-        .connect_lazy_with((*primary.connect_options()).clone())
+        .connect_lazy_with(checklist_store_core::postgres::configure_connect_options(options))
 }
 
 async fn verify_stores(store: &Store, worker_store: &Store) -> Result<(), &'static str> {

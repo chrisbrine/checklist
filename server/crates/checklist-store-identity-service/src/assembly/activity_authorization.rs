@@ -1,4 +1,9 @@
-use super::{AgentAction, ReadContext, authorization::grants, messages::role_grants};
+use super::{
+    AgentAction, ReadContext,
+    authorization::{grants, select_role_grants},
+    live_actions::{live_agent_actions_all, locked_project_actions},
+    messages::role_grants,
+};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_activity_service::activity::{ActivityRequest, ActivitySubject, Coverage};
 use checklist_store_core::Error;
@@ -42,9 +47,10 @@ impl ReadContext<'_> {
                 &["worker", "reviewer"],
             )
             .await?
+        } else if audience == Audience::Owner {
+            grants(db, &subject, request.project, Some(action)).await?
         } else {
-            let permitted = grants(db, &subject, request.project, Some(action)).await?;
-            event_projects(db, &subject, audience, &request, action, permitted).await?
+            agent_activity_grants(db, &subject, &request, action).await?
         };
         let designation = activity_designation(db, &subject, audience, &permitted).await?;
         let subject = ActivitySubject {
@@ -58,30 +64,28 @@ impl ReadContext<'_> {
     }
 }
 
-async fn event_projects(
+async fn agent_activity_grants(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
-    audience: Audience,
     request: &ActivityRequest<'_>,
     action: AgentAction,
-    mut permitted: Vec<(String, i64)>,
 ) -> Result<Vec<(String, i64)>, Error> {
-    if request.method != "events" || audience != Audience::Agent || !permitted.is_empty() {
+    let rows = match request.project {
+        Some(project) => locked_project_actions(db, &subject.id, project).await?.into_iter().collect(),
+        None => live_agent_actions_all(db, &subject.id).await?,
+    };
+    let (permitted, _) = select_role_grants(&rows, action, &["worker"]);
+    if request.project.is_some() {
+        return (!permitted.is_empty()).then_some(permitted).ok_or(Error::Unauthorized);
+    }
+    if request.method != "events" || !permitted.is_empty() {
         return Ok(permitted);
     }
-    for role in ["reviewer", "orchestrator"] {
-        permitted = grants(
-            db,
-            subject,
-            request.project,
-            Some(AgentAction { role, ..action }),
-        )
-        .await?;
-        if !permitted.is_empty() {
-            return Ok(permitted);
-        }
-    }
-    Err(Error::Unauthorized)
+    ["reviewer", "orchestrator"]
+        .into_iter()
+        .map(|role| select_role_grants(&rows, action, &[role]).0)
+        .find(|rows| !rows.is_empty())
+        .ok_or(Error::Unauthorized)
 }
 
 async fn activity_designation(

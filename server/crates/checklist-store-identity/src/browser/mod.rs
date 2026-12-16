@@ -30,39 +30,6 @@ impl BrowserPeer<'_> {
         }
         Ok(())
     }
-
-    pub(crate) async fn check(&self, db: &mut PgConnection, issuer: &str) -> Result<(), Error> {
-        self.validate()?;
-        let matched: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM checklist.identity_browser_readers
-             WHERE issuer_id=$1 AND login=$2 AND web_origin=$3)",
-        )
-        .bind(issuer)
-        .bind(self.login)
-        .bind(self.origin)
-        .fetch_one(db)
-        .await?;
-        if !matched {
-            return Err(Error::Unauthorized);
-        }
-        Ok(())
-    }
-}
-
-impl crate::CredentialsStore {
-    pub async fn check_browser_peer(
-        &self,
-        db: &mut PgConnection,
-        identity: &crate::CredentialIdentity,
-        peer: BrowserPeer<'_>,
-    ) -> Result<(), crate::AuthError> {
-        if identity.audience != checklist_domain::identity::Audience::Browser {
-            return Err(Error::Unauthorized.into());
-        }
-        peer.check(db, &identity.id)
-            .await
-            .map_err(crate::AuthError::credential)
-    }
 }
 
 impl CredentialsStore {

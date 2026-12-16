@@ -35,6 +35,7 @@ impl IdentityService {
                 epoch,
                 family_id: uuid::Uuid::nil(),
                 grants,
+                remaining_millis: 0,
             },
         ))
     }

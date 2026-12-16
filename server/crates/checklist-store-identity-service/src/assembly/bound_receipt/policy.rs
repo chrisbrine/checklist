@@ -1,5 +1,8 @@
 use super::super::{
-    AgentAction, AgentScope, ReceiptAddress, agent_scope, caller, check_agent_project,
+    AgentAction, AgentScope, ReceiptAddress,
+    authorization::{check_verified_agent_project, designated_agent_scope},
+    caller,
+    live_actions::locked_project_actions,
 };
 use checklist_store_admission::{
     Access, Authorize, Caller, CommandId, Receipt, Scope, StatusLookup, read_status_in_tx,
@@ -39,9 +42,16 @@ async fn select_agent_scope(
     actions: &[AgentAction],
 ) -> Result<(AgentScope, AgentAction), Error> {
     let ambiguous_alias = matches!(method, "group_edit" | "triage_save");
+    let direct = locked_project_actions(db, &subject.id, project).await?;
     let mut chosen = None;
     for &action in actions {
-        let result = authorize_agent_candidate(db, subject, project, method, action).await;
+        let result = match &direct {
+            Some(live) if live.permits(action) && action.method == method => {
+                Ok(AgentScope::Project(live.generation))
+            }
+            Some(_) => Err(Error::Unauthorized),
+            None => authorize_designated_candidate(db, subject, project, method, action).await,
+        };
         if matches!(result, Err(Error::Unauthorized)) && !ambiguous_alias {
             continue;
         }
@@ -53,26 +63,20 @@ async fn select_agent_scope(
     chosen.ok_or(Error::Unauthorized)
 }
 
-async fn authorize_agent_candidate(
+async fn authorize_designated_candidate(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
     project: &str,
     method: &str,
     action: AgentAction,
 ) -> Result<AgentScope, Error> {
-    let observed = agent_scope(db, subject, project, action).await?;
+    let observed = designated_agent_scope(db, subject, project, action).await?;
     let scope = observed.bind(project, action.method);
-    check_agent_project(db, subject, scope.grant_scope(), action).await?;
-    if scope.designated_method().is_some() {
-        if action.method != method {
-            return Err(Error::NotFound);
-        }
-        scope
-            .check_designation(db, caller(subject), Access::Receipt { method })
-            .await?;
-    } else if action.method != method {
-        return Err(Error::Unauthorized);
+    check_verified_agent_project(db, subject, scope.grant_scope(), action).await?;
+    if action.method != method {
+        return Err(Error::NotFound);
     }
+    scope.check_designation(db, caller(subject), Access::Receipt { method }).await?;
     Ok(observed)
 }
 
@@ -80,24 +84,14 @@ fn matches_subject(caller: Caller<'_>, subject: &CredentialIdentity) -> bool {
     matches!(
         caller,
         Caller::Issuer { id, principal, generation, authority_epoch, .. }
-            if id == subject.id
-                && principal == subject.principal
-                && generation == subject.generation
-                && authority_epoch == subject.epoch
+            if id == subject.id && principal == subject.principal
+                && generation == subject.generation && authority_epoch == subject.epoch
     )
 }
 
 pub(super) enum InTxPolicy<'a> {
-    Owner {
-        credentials: &'a CredentialsStore,
-        subject: &'a CredentialIdentity,
-        command_id: CommandId,
-    },
-    Agent {
-        subject: &'a CredentialIdentity,
-        action: AgentAction,
-        verified_method: &'a str,
-    },
+    Owner { credentials: &'a CredentialsStore, subject: &'a CredentialIdentity, command_id: CommandId },
+    Agent { subject: &'a CredentialIdentity, action: AgentAction, verified_method: &'a str },
 }
 
 impl Authorize for InTxPolicy<'_> {
@@ -112,29 +106,16 @@ impl Authorize for InTxPolicy<'_> {
             return Err(Error::Unauthorized);
         };
         match *self {
-            Self::Owner {
-                credentials,
-                subject,
-                command_id,
-            } if matches_subject(caller, subject) => {
-                credentials
-                    .check_original_device(db, subject, command_id)
-                    .await
+            Self::Owner { credentials, subject, command_id } if matches_subject(caller, subject) => {
+                credentials.check_original_device(db, subject, command_id).await
             }
-            Self::Agent {
-                subject,
-                action,
-                verified_method,
-            } if matches_subject(caller, subject)
-                && action.method == method
-                && method == verified_method =>
+            Self::Agent { subject, action, verified_method }
+                if matches_subject(caller, subject) && action.method == method && method == verified_method =>
             {
                 Ok(())
             }
-            Self::Agent {
-                subject, action, ..
-            } if matches_subject(caller, subject) && action.method == method => {
-                check_agent_project(db, subject, scope, action).await
+            Self::Agent { subject, action, .. } if matches_subject(caller, subject) && action.method == method => {
+                check_verified_agent_project(db, subject, scope, action).await
             }
             _ => Err(Error::Unauthorized),
         }

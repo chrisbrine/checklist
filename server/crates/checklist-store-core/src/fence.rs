@@ -7,6 +7,56 @@ use crate::Error;
 // Distinct from domain, record-order and event-clock locks. Consumers of the
 // admission fence must use this key for writes that enter through other lanes.
 const ADMISSION_LOCK: i64 = 0x434c_4144_4d49_5401;
+const _: () = assert!(ADMISSION_LOCK == 4_849_322_660_381_414_401);
+
+const BEGIN_OBSERVATION_SNAPSHOT: &str = "\
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL lock_timeout = '1500ms';
+SET LOCAL statement_timeout = '5s'";
+
+const BEGIN_SHARED_READ_COMMITTED: &str = "\
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL lock_timeout = '1500ms';
+SET LOCAL statement_timeout = '5s';
+SELECT pg_advisory_xact_lock_shared(4849322660381414401)";
+
+const BEGIN_SHARED_SNAPSHOT: &str = "\
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL lock_timeout = '1500ms';
+SET LOCAL statement_timeout = '5s';
+SELECT pg_advisory_xact_lock_shared(4849322660381414401)";
+
+const BEGIN_SHARED_NOW_READ_COMMITTED: &str = "\
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL lock_timeout = '1ms';
+SET LOCAL statement_timeout = '5s';
+SELECT pg_advisory_xact_lock_shared(4849322660381414401);
+SET LOCAL lock_timeout = '1500ms'";
+
+const BEGIN_SHARED_NOW_SNAPSHOT: &str = "\
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL lock_timeout = '1ms';
+SET LOCAL statement_timeout = '5s';
+SELECT pg_advisory_xact_lock_shared(4849322660381414401);
+SET LOCAL lock_timeout = '1500ms'";
+
+const BEGIN_EXCLUSIVE: &str = "\
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL TIME ZONE 'UTC';
+SET LOCAL DateStyle = 'ISO, YMD';
+SET LOCAL lock_timeout = '1500ms';
+SET LOCAL statement_timeout = '5s';
+SELECT pg_advisory_xact_lock(4849322660381414401)";
 
 pub(super) async fn active_writer_holds(
     db: &mut PgConnection,
@@ -45,7 +95,12 @@ pub async fn begin_shared(
     snapshot: bool,
     metrics: &PoolBeginMetrics,
 ) -> Result<Transaction<'static, Postgres>, Error> {
-    admit_shared(begin_bounded(pool, snapshot, Some(metrics)).await?).await
+    let sql = if snapshot {
+        BEGIN_SHARED_SNAPSHOT
+    } else {
+        BEGIN_SHARED_READ_COMMITTED
+    };
+    begin_with_sql(pool, sql, Some(metrics)).await
 }
 
 /// Take shared admission only when no maintenance writer holds the fence now.
@@ -55,60 +110,37 @@ pub(super) async fn begin_shared_now(
     snapshot: bool,
     metrics: &PoolBeginMetrics,
 ) -> Result<Transaction<'static, Postgres>, Error> {
-    let mut tx = begin_bounded(pool, snapshot, Some(metrics)).await?;
-    sqlx::raw_sql("SET LOCAL lock_timeout = '1ms'")
-        .execute(&mut *tx)
-        .await?;
-    let mut tx = admit_shared(tx).await?;
-    sqlx::raw_sql("SET LOCAL lock_timeout = '1500ms'")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    let sql = if snapshot {
+        BEGIN_SHARED_NOW_SNAPSHOT
+    } else {
+        BEGIN_SHARED_NOW_READ_COMMITTED
+    };
+    begin_with_sql(pool, sql, Some(metrics)).await
 }
 
-async fn admit_shared(
-    mut tx: Transaction<'static, Postgres>,
-) -> Result<Transaction<'static, Postgres>, Error> {
-    sqlx::query!("SELECT pg_advisory_xact_lock_shared($1)", ADMISSION_LOCK)
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
-}
-
-pub(super) async fn begin_bounded(
+pub(super) async fn begin_observation(
     pool: &PgPool,
-    snapshot: bool,
+    metrics: &PoolBeginMetrics,
+) -> Result<Transaction<'static, Postgres>, Error> {
+    begin_with_sql(pool, BEGIN_OBSERVATION_SNAPSHOT, Some(metrics)).await
+}
+
+async fn begin_with_sql(
+    pool: &PgPool,
+    sql: &'static str,
     metrics: Option<&PoolBeginMetrics>,
 ) -> Result<Transaction<'static, Postgres>, Error> {
-    let begin = if snapshot {
-        "BEGIN ISOLATION LEVEL REPEATABLE READ"
-    } else {
-        "BEGIN ISOLATION LEVEL READ COMMITTED"
-    };
     let started = std::time::Instant::now();
-    let result = pool.begin_with(begin).await;
+    let result = pool.begin_with(sql).await;
     if let Some(metrics) = metrics {
         let micros = started.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
         metrics.record(micros);
     }
-    let mut tx = result?;
-    sqlx::raw_sql(
-        "SET LOCAL TIME ZONE 'UTC';
-         SET LOCAL DateStyle = 'ISO, YMD';
-         SET LOCAL lock_timeout = '1500ms';
-         SET LOCAL statement_timeout = '5s';",
-    )
-    .execute(&mut *tx)
-    .await?;
-    Ok(tx)
+    Ok(result?)
 }
 
 pub async fn begin_exclusive(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
-    let mut tx = begin_bounded(pool, false, None).await?;
-    sqlx::query!("SELECT pg_advisory_xact_lock($1)", ADMISSION_LOCK)
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
+    begin_with_sql(pool, BEGIN_EXCLUSIVE, None).await
 }
 
 /// Take after the domain locks and before the first insert that uses

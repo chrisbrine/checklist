@@ -10,56 +10,114 @@ impl ProjectAccess<'_> {
         mutation: Mutation<'a>,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Receipt, AuthError>> + Send + 'a>> {
         Box::pin(async move {
-            let audience = request_audience(access)?;
-            let subject = self.identity.authenticate(access, audience).await?;
-            let actor = self.project_write_actor(&subject, mutation.command_id)?;
-            if audience == Audience::Owner {
-                return self
-                    .write_project_owner(ProjectOwnerRequest {
-                        access,
-                        method,
-                        project,
-                        args,
-                        mutation,
-                        actor,
-                    })
-                    .await;
-            }
-            let project: &str = &self.agent_write_project(access, method, project).await?;
-            if mutation.signature.is_some() {
-                return Err(Error::InvalidInput.into());
-            }
-            let action = if method == "task_create" {
-                self.identity
-                    .agent_project_action(access, project, &project_write_actions(method))
-                    .await?
-            } else {
-                action(method, Permission::Write)
-            };
-            let apply = AgentWrite {
-                method,
-                project: project.to_owned(),
-                args: args.clone(),
-                actor,
-            };
-            let hooks = self.hooks;
-            let receipt = self
-                .identity
-                .submit_project_agent(
-                    access,
-                    AgentCommand {
-                        project,
-                        action,
-                        args,
-                        mutation,
-                    },
-                    projects::guards_project_settings(method),
-                    move |db| apply.run(db, hooks),
-                )
-                .await?;
-            self.inline_project_receipt(access, audience, Some(project), receipt)
+            self.run_write_project_resource(access, method, project, args, mutation)
                 .await
         })
+    }
+
+    async fn run_write_project_resource(
+        &self,
+        access: &str,
+        method: &'static str,
+        project: Option<&str>,
+        args: &Value,
+        mutation: Mutation<'_>,
+    ) -> Result<Receipt, AuthError> {
+        let audience = request_audience(access)?;
+        if audience == Audience::Owner {
+            let subject = self.identity.authenticate(access, audience).await?;
+            let actor = self.project_write_actor(&subject, mutation.command_id)?;
+            return self
+                .write_project_owner(ProjectOwnerRequest {
+                    access,
+                    method,
+                    project,
+                    args,
+                    mutation,
+                    actor,
+                })
+                .await;
+        }
+        let prepared = self.prepare_agent_write(access, method, project, &mutation).await?;
+        let receipt = self.submit_agent_write(access, method, args, mutation, &prepared).await?;
+        self.inline_project_receipt(access, audience, Some(&prepared.1), receipt).await
+    }
+
+    async fn submit_agent_write(
+        &self,
+        access: &str,
+        method: &'static str,
+        args: &Value,
+        mutation: Mutation<'_>,
+        (subject, project, scope, action): &(Subject, String, Option<i64>, AgentAction),
+    ) -> Result<Receipt, AuthError> {
+        let actor = self.project_write_actor(subject, mutation.command_id)?;
+        let apply = AgentWrite { method, project: project.clone(), args: args.clone(), actor };
+        let hooks = self.hooks;
+        let command = AgentCommand { project, action: *action, args, mutation };
+        let prepare_work = projects::guards_project_settings(method);
+        let Some(grant_generation) = *scope else {
+            return self
+                .identity
+                .submit_project_agent(access, command, prepare_work, move |db| apply.run(db, hooks))
+                .await;
+        };
+        let command_scope = Scope::Project { id: project, grant_generation };
+        self.identity
+            .submit_project_agent_scoped(access, command, (subject, command_scope), prepare_work, move |db| {
+                apply.run(db, hooks)
+            })
+            .await
+    }
+
+    async fn prepare_agent_write(
+        &self,
+        access: &str,
+        method: &'static str,
+        project: Option<&str>,
+        mutation: &Mutation<'_>,
+    ) -> Result<(Subject, String, Option<i64>, AgentAction), AuthError> {
+        if let Some(fast) = self.try_fast_agent_write(access, method, project, mutation).await? {
+            return Ok(fast);
+        }
+        let subject = self.identity.authenticate(access, Audience::Agent).await?;
+        let _ = self.project_write_actor(&subject, mutation.command_id)?;
+        let project = self.agent_write_project(access, method, project).await?;
+        if mutation.signature.is_some() {
+            return Err(Error::InvalidInput.into());
+        }
+        let action = if method == "task_create" {
+            self.identity.agent_project_action(access, &project, &project_write_actions(method)).await?
+        } else {
+            action(method, Permission::Write)
+        };
+        Ok((subject, project, None, action))
+    }
+
+    async fn try_fast_agent_write(
+        &self,
+        access: &str,
+        method: &'static str,
+        project: Option<&str>,
+        mutation: &Mutation<'_>,
+    ) -> Result<Option<(Subject, String, Option<i64>, AgentAction)>, AuthError> {
+        let valid_command = mutation.command_id.parse::<checklist_store_admission::CommandId>().is_ok();
+        let Some(project) = project.filter(|_| method != "project_create" && mutation.signature.is_none() && valid_command) else {
+            return Ok(None);
+        };
+        if method == "task_create" {
+            let (subject, action, grant) = self
+                .identity
+                .authorize_project_actions(access, project, &project_write_actions(method))
+                .await?;
+            return Ok(Some((subject, project.to_owned(), Some(grant), action)));
+        }
+        let (subject, scope) = self.identity.agent_project_scope(access, project).await?;
+        let grant = match scope {
+            Scope::Project { grant_generation, .. } => Some(grant_generation),
+            Scope::Installation => None,
+        };
+        Ok(Some((subject, project.to_owned(), grant, action(method, Permission::Write))))
     }
 
     /// The project that admits an agent write. A new project has no grant yet,

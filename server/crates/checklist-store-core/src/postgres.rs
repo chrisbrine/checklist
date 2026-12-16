@@ -5,13 +5,23 @@ pub use sqlx::PgPool as Pool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::time::Duration;
 
+/// Prepared statements cached per PostgreSQL connection across all store pools.
+/// Sized above sqlx's 100-statement default so connections stop thrashing plans.
+pub const STATEMENT_CACHE_CAPACITY: usize = 1024;
+
+pub fn configure_connect_options(options: PgConnectOptions) -> PgConnectOptions {
+    options.statement_cache_capacity(STATEMENT_CACHE_CAPACITY)
+}
+
 pub fn connect_lazy(database_url: &str) -> Result<Pool, &'static str> {
     if !database_url.starts_with("postgres://") && !database_url.starts_with("postgresql://") {
         return Err("invalid CHECKLIST_DATABASE_URL");
     }
-    let options = database_url
-        .parse::<PgConnectOptions>()
-        .map_err(|_| "invalid CHECKLIST_DATABASE_URL")?;
+    let options = configure_connect_options(
+        database_url
+            .parse::<PgConnectOptions>()
+            .map_err(|_| "invalid CHECKLIST_DATABASE_URL")?,
+    );
     Ok(PgPoolOptions::new()
         .max_connections(12)
         .acquire_timeout(Duration::from_secs(5))
@@ -25,8 +35,27 @@ pub async fn check(pool: &Pool) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn rejects_non_postgres_urls() {
-        assert!(super::connect_lazy("https://example.test").is_err());
+        assert!(connect_lazy("https://example.test").is_err());
+    }
+
+    #[tokio::test]
+    async fn sets_statement_cache_capacity_to_1024() {
+        assert_eq!(STATEMENT_CACHE_CAPACITY, 1024);
+        let options = configure_connect_options(
+            "postgres://postgres@127.0.0.1:5432/checklist"
+                .parse()
+                .unwrap(),
+        );
+        assert!(format!("{options:?}").contains("statement_cache_capacity: 1024"));
+        let pool = connect_lazy("postgres://postgres@127.0.0.1:5432/checklist").unwrap();
+        let debug = format!("{:?}", pool.connect_options());
+        assert!(
+            debug.contains("statement_cache_capacity: 1024"),
+            "unexpected connect options: {debug}"
+        );
     }
 }
