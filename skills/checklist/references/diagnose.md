@@ -17,9 +17,11 @@ Use this route first when Checklist web or data misbehaves (CL-692). Every comma
 
    Retention is bounded by Docker's `local` driver. No log holds query strings, cookies, tokens or ticket text.
 3. Inspect the database read-only:
-   - `diagnose.sh db-inspect` gives `psql` on `checklist` as `pg_read_all_data` in read-only transactions.
-   - `diagnose.sh db-inspect --stats` gives `pg_stat_activity`, `pg_locks` and `pg_stat_statements`, as `pg_monitor`.
+   - `diagnose.sh db-inspect` gives `psql` on `checklist`.
+   - `diagnose.sh db-inspect --stats` gives `psql` on `postgres`, for `pg_stat_activity`, `pg_locks` and `pg_stat_statements` (normalized statements, no values).
+   - Both sign in as `checklist_inspect`. It is no superuser, holds no write privilege and can set no other role, so `SET ROLE`, `RESET ROLE`, `SET SESSION AUTHORIZATION` or `BEGIN READ WRITE` cannot make it write.
+   - The command checks the login first and refuses when it is not verified. Only `manage.sh start`, in a deploy window, sets it up; never set it up by hand.
 
-   Pipe a single query in on stdin. Never `RESET ROLE` or turn `transaction_read_only` off. Run `EXPLAIN (ANALYZE)` only for a bounded read you have planned, never in a loop.
-4. Kuma's push monitor "Checklist web read" gets this probe every minute from `checklist-web-probe.timer`. It alerts through the default ntfy notification. A down beat names the failing hop.
+   Pipe a single query in on stdin. Never take an advisory lock: the server's fences use them. Run `EXPLAIN (ANALYZE)` only for a bounded read you have planned, never in a loop.
+4. Kuma's push monitor "Checklist web read" gets this probe every minute from `checklist-web-probe.timer`. It alerts through the default ntfy notification. A down beat names the failing hop. A deploy holds the monitor paused while it has the web closed, for at most 30 minutes.
 5. Record what you found in `/evidence/checklist/` with the hop lines and log excerpts. Never record a value from the vault.
