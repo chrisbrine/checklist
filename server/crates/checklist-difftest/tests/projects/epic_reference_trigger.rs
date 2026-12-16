@@ -5,7 +5,7 @@ use uuid::Uuid;
 type RefRow = (String, String, Option<String>, String);
 type Snapshot = (Vec<RefRow>, Vec<RefRow>);
 
-async fn open_db(up_to_070217: bool) -> PgPool {
+pub(crate) async fn open_db(up_to_070217: bool) -> PgPool {
     let endpoint = disposable_endpoint();
     let database = create_disposable_database(&endpoint).await;
     let pool = PgPoolOptions::new()
