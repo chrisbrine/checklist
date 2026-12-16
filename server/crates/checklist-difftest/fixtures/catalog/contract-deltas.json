@@ -266,7 +266,7 @@
   {"tools":["review_request"],"scopes":["combined","enrolled"],"field":"/inputSchema/required","contract":"docs/mcp-contract.md:532",
     "swift":["command_id","project_id"],
     "rust":["project_id","task_id","expected_revision","target_manifest_id","gate"]},
-  {"tools":["orchestrator_designation_apply_answer"],"scopes":["combined","enrolled"],"field":"/description","contract":"docs/mcp-contract.md:158",
+  {"tools":["orchestrator_designation_apply_answer"],"scopes":["combined","enrolled"],"field":"/description","contract":"docs/mcp-contract.md:179",
     "swift":"Apply a complete owner answer granting access to all projects from a request this worker created. Send request_id and response_id. The service designates the caller and retains the owner's answer and provenance. Use the same original command_id to recover its receipt.",
     "rust":"Apply the owner's Grant on this worker's designation request (CL-532). The request must ask exactly one choice question with the prompt \"Grant this session (<your session_id>) access to all projects as the Checklist orchestrator?\" and the options grant (label Grant) and decline (label Decline), and nothing else; free text never grants access. The owner must choose Grant without an explanation, file or image mark. Send request_id and response_id. The service designates the caller and retains the owner's answer and provenance. Use the same original command_id to recover its receipt."},
   {"tools":["service_info"],"scopes":["combined","enrolled","reviewer"],"field":"/description","contract":"docs/mcp-contract.md:460",
