@@ -27,17 +27,17 @@ WITH tokens(t) AS (VALUES ('tower'),('Recovery'),('é'),(U&'E\0301'),('İstanbul
     UNION ALL SELECT 0, unnest(ARRAY['fi', 'FULL', 'É', 'e', 'I', 'İ', 'ı', 'SS', 'ß', ' ', U&'\200B', '%_',
         U&'\2013', 'don''t', U&'\00A8', U&'\0627\0644', 'a b', U&'a\3000b', 'tower tower tower', U&'\2764'])
 ), props AS (
-    SELECT source, n, locale, checklist.ticket_search_ascii(n, locale) AS folded,
-        checklist.ticket_search_gaps(n) AS gaps,
+    SELECT source, n, locale, plan.folded, plan.gaps, plan.wide, plan.pieces,
         '%' || replace(replace(replace(n, '\', '\\'), '%', '\%'), '_', '\_') || '%' AS pattern,
         row_number() OVER (ORDER BY n COLLATE "C", locale, source) AS r
     FROM needles CROSS JOIN (VALUES ('en-US'), ('tr-TR'), ('az')) l(locale)
+    CROSS JOIN LATERAL checklist.ticket_search_plan(n, locale) plan
 ), pairs AS (
     SELECT props.*, corpus.body FROM props CROSS JOIN generate_series(0, 11) k
     JOIN corpus ON corpus.i = CASE k WHEN 0 THEN props.source ELSE 1 + abs(hashint8(props.r * 1009 + k)) % 120 END
 ), results AS (
     SELECT gaps, checklist.ticket_contains(body, pattern, locale) AS expected,
-        checklist.ticket_matches(body, n, folded, pattern, gaps, locale) AS actual
+        checklist.ticket_matches(body, folded, pattern, gaps, locale, wide, pieces) AS actual
     FROM pairs
 )
 SELECT count(*) AS pairs, count(*) FILTER (WHERE expected) AS matches,
@@ -49,12 +49,13 @@ FROM results"#;
 // match at the space (CL-570 review B1).
 const EDGES: &str = r#"
 SELECT count(*) FILTER (WHERE checklist.ticket_contains(h, p, 'en-US')) AS expected,
-    count(*) FILTER (WHERE checklist.ticket_matches(h, q, checklist.ticket_search_ascii(q, 'en-US'), p,
-        checklist.ticket_search_gaps(q), 'en-US')) AS actual
+    count(*) FILTER (WHERE checklist.ticket_matches(h, plan.folded, p, plan.gaps, 'en-US', plan.wide,
+        plan.pieces)) AS actual
 FROM (VALUES ('foo bär baz qux', U&'\200B bär baz q'), ('foo bär baz qux', U&'\00AD bär baz q'),
     ('foo bär baz qux', U&'\0001 bär baz q'), ('foo bär baz qux', U&'\FE0F bär baz q'),
     ('xx  bär baz', U&'\200B bär baz'), ('xx ä b ', U&'ä b \200B'), ('xx ä b  c', U&'ä b \200B')) v(h, q)
-CROSS JOIN LATERAL (SELECT '%' || q || '%' AS p) pattern"#;
+CROSS JOIN LATERAL (SELECT '%' || q || '%' AS p) pattern
+CROSS JOIN LATERAL checklist.ticket_search_plan(q, 'en-US') plan"#;
 
 #[tokio::test]
 async fn ticket_matches_equals_ticket_contains_on_crafted_texts() {
@@ -71,44 +72,66 @@ async fn ticket_matches_equals_ticket_contains_on_crafted_texts() {
 }
 
 // A 4,000-byte query once took 13 s (default) and 25 s (Turkish) here (CL-570
-// review B2). Each case must stay linear and give the exact ASCII equivalent.
-const LONG_QUERIES: [(&str, &str, Option<&str>); 10] = [
-    ("en-US", "Wait\u{2026} ", Some("wait... ")),
-    ("tr", "Wait\u{2026} ", Some("wait... ")),
-    ("en-US", "\u{fb01} ", Some("fi ")),
-    ("tr", "\u{fb01} ", Some("fi ")),
+// review B2), and 6 s when every 64th boundary split a contraction (l·, I+U+0307;
+// recheck B3). Each needle is head + unit x times + tail; every case must stay
+// fast and give the exact ASCII equivalent (expected head + the repeated unit).
+type LongQuery = (
+    &'static str,
+    &'static str,
+    &'static str,
+    usize,
+    &'static str,
+    Option<&'static str>,
+);
+const LORE: &str = "lorem ipsum dolor ";
+const LONG_QUERIES: [LongQuery; 15] = [
+    ("en-US", "Wait\u{2026} ", LORE, 222, "", Some("wait... ")),
+    ("tr", "Wait\u{2026} ", LORE, 222, "", Some("wait... ")),
+    ("en-US", "\u{fb01} ", LORE, 222, "", Some("fi ")),
+    ("tr", "\u{fb01} ", LORE, 222, "", Some("fi ")),
     (
         "en-US",
         "\u{ff26}\u{ff35}\u{ff2c}\u{ff2c}\u{a0}",
+        LORE,
+        222,
+        "",
         Some("full "),
     ),
     (
         "tr",
         "\u{ff26}\u{ff35}\u{ff2c}\u{ff2c}\u{a0}",
+        LORE,
+        222,
+        "",
         Some("full "),
     ),
-    ("en-US", "I\u{307} ", None),
-    ("tr", "I\u{307} ", Some("i ")),
-    ("en-US", "x\u{e40}\u{e01} ", None),
-    ("tr", "x\u{e40}\u{e01} ", None),
+    ("en-US", "I\u{307} ", LORE, 222, "", None),
+    ("tr", "I\u{307} ", LORE, 222, "", Some("i ")),
+    ("en-US", "x\u{e40}\u{e01} ", LORE, 222, "", None),
+    ("tr", "x\u{e40}\u{e01} ", LORE, 222, "", None),
+    ("en-US", "x", "l\u{b7}", 1330, "", None),
+    ("tr", "x", "l\u{b7}", 1330, "", None),
+    ("az", "x", "l\u{b7}", 1330, "", None),
+    ("tr", "x", "I\u{307}", 1330, "\u{e40}\u{e01}", None),
+    ("az", "x", "I\u{307}", 1330, "\u{e40}\u{e01}", None),
 ];
 
 #[tokio::test]
 async fn ascii_equivalent_of_long_queries_is_fast_and_exact() {
     let pool = open_db_at(None).await;
-    let body = "lorem ipsum dolor ".repeat(222);
-    for (locale, head, folded) in LONG_QUERIES {
+    for (locale, head, unit, times, tail, folded) in LONG_QUERIES {
+        let body = unit.repeat(times);
         let start = std::time::Instant::now();
         let ascii: Option<String> =
             sqlx::query_scalar("SELECT checklist.ticket_search_ascii($1, $2)")
-                .bind(format!("{head}{body}"))
+                .bind(format!("{head}{body}{tail}"))
                 .bind(locale)
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         let elapsed = start.elapsed();
-        assert!(elapsed.as_secs() < 2, "{locale} {head}: {elapsed:?}");
+        assert!(elapsed.as_secs() < 2, "{locale} {head}{unit}: {elapsed:?}");
         let expected = folded.map(|head| format!("{head}{body}"));
-        assert_eq!(ascii, expected, "{locale} {head}");
+        assert_eq!(ascii, expected, "{locale} {head}{unit}");
     }
 }
