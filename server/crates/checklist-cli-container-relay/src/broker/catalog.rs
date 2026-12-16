@@ -2,7 +2,7 @@
 
 use super::{ConversationTarget, Enrolled, Host, Tools};
 use checklist_client::commands::mcp::channel::{BrokerReply, CONVERSATION_PROOF_TOOL};
-use checklist_client::commands::mcp::listing::{self, Listing};
+use checklist_client::commands::mcp::listing::{self, Listing, Offered};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
@@ -85,8 +85,8 @@ impl Announced {
         conversation: Option<Uuid>,
     ) {
         if let (Some((reply, _)), Some(conversation)) = (reply, conversation) {
-            self.0
-                .guide(reply, conversation, |_| current(host, enrolled));
+            let offered = || Offered::same_for_all(current(host, enrolled));
+            self.0.guide(reply, conversation, offered);
         }
     }
 }

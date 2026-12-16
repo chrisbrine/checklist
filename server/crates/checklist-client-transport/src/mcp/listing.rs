@@ -83,6 +83,26 @@ fn fingerprint(tool: &Value) -> u64 {
     hasher.finish()
 }
 
+/// What `Announced::guide` compares a conversation's declarations with.
+pub struct Offered {
+    /// The tools that the conversation can call now, with their current definitions.
+    pub own: Listing,
+    /// The tools that the channel now offers to any of its conversations, by name. A
+    /// declared tool in neither list was removed; one that only this list holds is
+    /// another conversation's grant, which this conversation's declarations may keep.
+    pub channel: Listing,
+}
+
+impl Offered {
+    /// A channel that lists the same tools to every conversation that it carries.
+    pub fn same_for_all(listing: Listing) -> Self {
+        Self {
+            own: listing.clone(),
+            channel: listing,
+        }
+    }
+}
+
 /// The list of a conversation, or the channel's list for a request that names none.
 type Scope = Option<Uuid>;
 
@@ -154,7 +174,8 @@ impl Announced {
     /// now gives other tools than the channel last listed or announced to it, by growth,
     /// by shrink or by a changed definition, so that the shim sends one notice for each
     /// change. The change of a cancelled call marks the next reply that the client
-    /// receives. `current` gives the list of a scope, as for `guide`.
+    /// receives. `current` gives the list of a scope: a conversation's own, or the
+    /// channel's for `None`.
     pub fn mark(
         &mut self,
         reply: &mut Value,
@@ -182,21 +203,15 @@ impl Announced {
     }
 
     /// Add `tool_catalog` guidance to a `service_info` result when the tools that the
-    /// conversation listed differ from the tools that `current` gives it now, naming each
-    /// changed tool. `current` gives the list of a scope: the conversation's own, or the
-    /// channel's when the conversation never listed in its own scope.
-    pub fn guide(
-        &self,
-        reply: &mut Value,
-        conversation: Uuid,
-        current: impl FnOnce(Scope) -> Listing,
-    ) {
+    /// conversation listed (its own list, or else the channel's) are out of date against
+    /// what `offered` gives it now, naming each changed tool (`changed_tools`).
+    pub fn guide(&self, reply: &mut Value, conversation: Uuid, offered: impl FnOnce() -> Offered) {
         let scope = scope_of(&self.declared, Some(conversation));
         let Some(declared) = self.declared.get(&scope) else {
             return;
         };
-        let current = current(scope);
-        let changed = changed_tools(declared, &current);
+        let offered = offered();
+        let changed = changed_tools(declared, &offered);
         if !changed.is_empty() {
             let guidance =
                 json!({"current":false,"changed_tools":changed,"next_step":STALE_GUIDANCE});
@@ -210,18 +225,19 @@ fn scope_of(lists: &BTreeMap<Scope, Listing>, conversation: Scope) -> Scope {
     conversation.filter(|_| lists.contains_key(&conversation))
 }
 
-/// The names whose definitions differ between two listings, including added and
-/// removed tools.
-fn changed_tools<'a>(declared: &'a Listing, current: &'a Listing) -> Vec<&'a str> {
-    let mut names: Vec<&str> = declared
+/// The out-of-date names: each tool that the conversation can call and declared with
+/// another definition or not at all, and each declared tool that the channel no longer
+/// offers to any conversation. When every conversation is offered the same tools, these
+/// are the names whose definitions differ, including added and removed tools.
+fn changed_tools<'a>(declared: &'a Listing, offered: &'a Offered) -> Vec<&'a str> {
+    let Offered { own, channel } = offered;
+    let removed = |name: &&String| !own.contains_key(*name) && !channel.contains_key(*name);
+    let mut names: Vec<&str> = own
         .iter()
-        .filter(|(name, print)| current.get(*name) != Some(print))
-        .chain(
-            current
-                .iter()
-                .filter(|(name, _)| !declared.contains_key(*name)),
-        )
-        .map(|(name, _)| name.as_str())
+        .filter(|(name, print)| declared.get(*name) != Some(print))
+        .map(|(name, _)| name)
+        .chain(declared.keys().filter(removed))
+        .map(String::as_str)
         .collect();
     names.sort_unstable();
     names

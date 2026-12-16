@@ -107,6 +107,10 @@ fn listed(tools: &[Value]) -> Listing {
     listing(&current([tools]))
 }
 
+fn to_all(tools: &[Value]) -> Offered {
+    Offered::same_for_all(listed(tools))
+}
+
 fn result() -> Value {
     json!({"jsonrpc":"2.0","id":7,"result":{"isError":false,
         "content":[{"type":"text","text":"{\"connected\":true}"}],"structuredContent":{"connected":true}}})
@@ -142,7 +146,7 @@ fn guidance_follows_the_list_that_each_conversation_kept() {
     announced.listed(&json!(2), &[None], &listed(&after()));
     announced.enrolled(second);
     let mut reply = result();
-    announced.guide(&mut reply, first, |_| listed(&after()));
+    announced.guide(&mut reply, first, || to_all(&after()));
     let catalog = &reply["result"]["structuredContent"]["tool_catalog"];
     assert_eq!(
         catalog["changed_tools"],
@@ -153,12 +157,46 @@ fn guidance_follows_the_list_that_each_conversation_kept() {
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&text["tool_catalog"], catalog);
     let mut current = result();
-    announced.guide(&mut current, second, |_| listed(&after()));
+    announced.guide(&mut current, second, || to_all(&after()));
     assert_eq!(current, result(), "a current list gets no guidance");
     announced.retain(|conversation| *conversation == second);
     let mut forgotten = result();
-    announced.guide(&mut forgotten, first, |_| listed(&after()));
+    announced.guide(&mut forgotten, first, || to_all(&after()));
     assert_eq!(forgotten, result(), "the channel list is current");
+}
+
+#[test]
+fn guidance_names_own_and_removed_tools_but_not_another_conversations_grant() {
+    let conversation = Uuid::from_u128(1);
+    let grant = tool("review_record", &["verdict"]);
+    let wider = [after(), vec![grant.clone()]].concat();
+    // The conversation kept the channel's list, which another conversation's grant widens.
+    let mut announced = Announced::default();
+    announced.listed(&json!(1), &[None], &listed(&wider));
+    announced.enrolled(conversation);
+    let changed = |own: &[Value], channel: &[Value]| {
+        let mut reply = result();
+        let offered = || Offered {
+            own: listed(own),
+            channel: listed(channel),
+        };
+        announced.guide(&mut reply, conversation, offered);
+        reply["result"]["structuredContent"]["tool_catalog"]["changed_tools"].clone()
+    };
+    assert_eq!(changed(&after(), &wider), Value::Null, "only another grant");
+    assert_eq!(
+        changed(&after(), &after()),
+        json!(["review_record"]),
+        "no conversation is offered it any more"
+    );
+    let mut newer = after();
+    newer[1] = tool("task_get", &["task_id", "detail_level"]);
+    newer.push(tool("task_list", &["status"]));
+    assert_eq!(
+        changed(&newer, &[newer.clone(), vec![grant]].concat()),
+        json!(["task_get", "task_list"]),
+        "its own changed and added tools"
+    );
 }
 
 #[test]
@@ -168,7 +206,7 @@ fn a_dropped_list_keeps_the_declarations_of_the_list_before_it() {
     announced.listed(&json!(2), &[None, None], &listed(&after()));
     announced.reply_dropped(&json!(2));
     let mut reply = result();
-    announced.guide(&mut reply, Uuid::from_u128(3), |_| listed(&after()));
+    announced.guide(&mut reply, Uuid::from_u128(3), || to_all(&after()));
     assert_eq!(
         reply["result"]["structuredContent"]["tool_catalog"]["current"],
         false
@@ -177,7 +215,7 @@ fn a_dropped_list_keeps_the_declarations_of_the_list_before_it() {
     announced.listed(&json!(3), &[None], &listed(&after()));
     announced.reply_dropped(&json!(4));
     let mut current = result();
-    announced.guide(&mut current, Uuid::from_u128(3), |_| listed(&after()));
+    announced.guide(&mut current, Uuid::from_u128(3), || to_all(&after()));
     assert_eq!(current, result());
 }
 
