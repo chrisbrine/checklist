@@ -230,13 +230,12 @@ async fn pinned_fixture_compact_lists_are_at_least_eighty_percent_smaller() {
         ("triage_list", json!({"project_id":PROJECT})),
         ("project_list", json!({})),
     ] {
-        let compact = measure(&case, tool, &args).await;
-        let full = measure(&case, tool, &with(&args, json!({"detail_level":"full"}))).await;
+        let [compact, full] = measure(&case, tool, &args).await;
         let reduction = 1.0 - compact.0 as f64 / full.0 as f64;
         println!(
             "CL639_LIST {}",
             json!({"tool":tool,"full_bytes":full.0,"compact_bytes":compact.0,
-                "reduction":(reduction * 1000.0).round() / 1000.0,
+                "reduction":(reduction * 1000.0).round() / 1000.0,"warmups":WARMUPS,"samples":SAMPLES,
                 "full_ms":{"p50":full.1,"p95":full.2},"compact_ms":{"p50":compact.1,"p95":compact.2}})
         );
         report.push((tool, reduction));
@@ -246,25 +245,47 @@ async fn pinned_fixture_compact_lists_are_at_least_eighty_percent_smaller() {
     }
 }
 
-/// Serialized reply bytes and the p50 and p95 call time in milliseconds over 11 calls,
-/// after one warm-up call.
-async fn measure(case: &Case, tool: &str, args: &Value) -> (usize, f64, f64) {
-    let reply = list(case, tool, args.clone()).await;
-    assert!(reply.get("error").is_none(), "{tool}: {reply}");
-    let mut times = Vec::new();
-    for _ in 0..11 {
-        let start = Instant::now();
-        let again = list(case, tool, args.clone()).await;
-        times.push(start.elapsed().as_secs_f64() * 1000.0);
-        assert_eq!(rows(&again, tool_rows(tool)), rows(&reply, tool_rows(tool)));
+/// Warm-up calls per level before timing.
+const WARMUPS: usize = 5;
+/// Timed calls per level; the p95 is the nearest-rank 95th percentile of these.
+const SAMPLES: usize = 40;
+
+/// Serialized reply bytes and p50 and p95 call time in milliseconds of the compact and the
+/// full level. Both levels warm up first, then each round times them in alternating order,
+/// so neither absorbs one-time statement preparation.
+async fn measure(case: &Case, tool: &str, args: &Value) -> [(usize, f64, f64); 2] {
+    let levels = [args.clone(), with(args, json!({"detail_level":"full"}))];
+    let mut replies = Vec::new();
+    for level in &levels {
+        let reply = list(case, tool, level.clone()).await;
+        assert!(reply.get("error").is_none(), "{tool}: {reply}");
+        for _ in 1..WARMUPS {
+            list(case, tool, level.clone()).await;
+        }
+        replies.push(reply);
     }
+    let mut times = [Vec::new(), Vec::new()];
+    for round in 0..SAMPLES {
+        for index in [round % 2, 1 - round % 2] {
+            let start = Instant::now();
+            let again = list(case, tool, levels[index].clone()).await;
+            times[index].push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(
+                rows(&again, tool_rows(tool)),
+                rows(&replies[index], tool_rows(tool))
+            );
+        }
+    }
+    let [compact, full] = times;
+    [summary(&replies[0], compact), summary(&replies[1], full)]
+}
+
+fn summary(reply: &Value, mut times: Vec<f64>) -> (usize, f64, f64) {
     times.sort_by(f64::total_cmp);
+    let rank = |percent: usize| times[(percent * times.len()).div_ceil(100) - 1];
     let round = |ms: f64| (ms * 100.0).round() / 100.0;
-    (
-        serde_json::to_vec(&reply).unwrap().len(),
-        round(times[5]),
-        round(times[10]),
-    )
+    let bytes = serde_json::to_vec(reply).unwrap().len();
+    (bytes, round(rank(50)), round(rank(95)))
 }
 
 fn tool_rows(tool: &str) -> &'static str {

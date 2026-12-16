@@ -119,16 +119,26 @@ pub(super) fn ids(rows: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// A compact cursor refuses a full read and named fields that equal the compact set.
+async fn assert_cursor_binds_the_level(case: &Case, args: &Value, cursor: &Value) {
+    let mut same_set: Vec<_> = TICKET_FIELDS[3..].to_vec();
+    same_set.push("prerequisite_blockers");
+    for level in [json!({"detail_level":"full"}), json!({"fields":same_set})] {
+        let crossed = list(
+            case,
+            "task_list",
+            with(&with(args, level), json!({"cursor":cursor})),
+        )
+        .await;
+        assert_eq!(crossed["error"]["code"], "CURSOR_RESET", "{crossed}");
+    }
+}
+
 /// Walk every page at the three levels. A cursor binds its level, so a compact cursor
 /// refuses a full read explicitly instead of skipping or repeating rows.
 async fn walk_pages(case: &Case, args: &Value) -> usize {
     let mut page = ticket_page(case, args, None).await;
-    let crossed = with(
-        args,
-        json!({"cursor":page[0]["next_cursor"],"detail_level":"full"}),
-    );
-    let crossed = list(case, "task_list", crossed).await;
-    assert_eq!(crossed["error"]["code"], "CURSOR_RESET", "{crossed}");
+    assert_cursor_binds_the_level(case, args, &page[0]["next_cursor"]).await;
     let mut seen = ids(rows(&page[0], "tasks"));
     let mut pages = 1;
     while page[0]["has_more"] == true {

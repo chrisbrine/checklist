@@ -13,17 +13,44 @@ use std::sync::OnceLock;
 /// A worker's `task_context` read: its session and the scope of its context versions.
 pub struct WorkerRead<'a> {
     session: &'a str,
-    versions: VersionScope<'a>,
+    binding: &'a Value,
+    key: [u8; 32],
+    now: i64,
 }
 
 impl<'a> WorkerRead<'a> {
-    /// A read now, under the caller's binding and the store's context version key.
-    pub fn new(session: &'a str, binding: &'a Value, key: &'a [u8]) -> Self {
+    /// A read now, under the caller's binding and this store's context version key.
+    pub fn new(
+        session: &'a str,
+        binding: &'a Value,
+        admission: &AdmissionKey,
+        identity: Identity,
+    ) -> Self {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let now = since.map_or(0, |elapsed| elapsed.as_secs() as i64);
-        let versions = VersionScope { binding, key, now };
-        Self { session, versions }
+        let key = context_key(admission, identity);
+        Self {
+            session,
+            binding,
+            key,
+            now,
+        }
     }
+
+    fn versions(&self) -> VersionScope<'_> {
+        VersionScope {
+            binding: self.binding,
+            key: &self.key,
+            now: self.now,
+        }
+    }
+}
+
+/// The store's key for project context versions (CL-640).
+fn context_key(admission: &AdmissionKey, identity: Identity) -> [u8; 32] {
+    let seed = admission.mint_observation(identity, "checklist:project-context-version-key:v1");
+    let digest = Digest::hash(seed.proof().as_bytes());
+    digest.as_bytes().try_into().expect("SHA-256 key length")
 }
 
 pub(super) const VISIBLE_MESSAGES: &str = include_str!("ticket_context/messages.sql");
@@ -71,13 +98,6 @@ impl TicketHistory<'_> {
                 historical_project_context(db, project, selector).await?;
         }
         Ok(())
-    }
-
-    /// The store's key for project context versions (CL-640).
-    pub fn context_key(admission: &AdmissionKey, identity: Identity) -> [u8; 32] {
-        let seed = admission.mint_observation(identity, "checklist:project-context-version-key:v1");
-        let digest = Digest::hash(seed.proof().as_bytes());
-        digest.as_bytes().try_into().expect("SHA-256 key length")
     }
 
     /// Whether the read adds a records page. Worker and assistant channels
@@ -146,7 +166,7 @@ async fn extend_worker_context(
     summary["next_action"] = json!(evaluated.next_action);
     summary["next_responsible_role"] = json!(evaluated.next_responsible_role);
     summary["allowed_actions"] = json!(evaluated.allowed_actions);
-    version_context(&worker.versions, project, ticket, &mut context, args)?;
+    version_context(&worker.versions(), project, ticket, &mut context, args)?;
     summary["project"] = context;
     summary["source_revisions"] = revisions(&settings, ticket);
     summary["history_ref"] = json!({"method":"history_list",

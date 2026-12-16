@@ -12,7 +12,7 @@ use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashMap};
 
 /// The most compact candidates that one resolution lists; `candidate_count` gives the total.
-pub const CANDIDATE_LIMIT: usize = 100;
+const CANDIDATE_LIMIT: usize = 100;
 
 #[derive(sqlx::FromRow)]
 struct Candidate {

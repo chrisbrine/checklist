@@ -6,7 +6,7 @@ use checklist_store_identity_service::assembly::{
 };
 
 use checklist_store_owner_service::owner_inbox::{
-    OwnerReviewRead, TicketHistory, WorkerRead, extend_ticket_history, review_projection,
+    OwnerReviewRead, TicketHistory, WorkerRead, extend_ticket_records, review_projection,
 };
 use checklist_store_review_mutations::review::{required_field, task_context_extras};
 
@@ -153,20 +153,20 @@ impl IdentityService {
     ) -> Result<(), ReadError> {
         let subject = input.subject;
         let history = TicketHistory::includes_history(input.args, input.owner)?;
+        if input.owner && !history {
+            return TicketHistory::extend_context(db, input.project, None, input.args, result)
+                .await;
+        }
         let grant = project_generation(db, subject, input.project).await?;
         let identity = self.store.identity;
+        let admission = &self.store.admission_key;
         let binding = TicketHistory::binding(identity, &credential_identity(subject), grant);
-        let context_key = TicketHistory::context_key(&self.store.admission_key, identity);
-        let reader =
-            (!input.owner).then(|| WorkerRead::new(subject.issuer_id(), &binding, &context_key));
+        let reader = (!input.owner)
+            .then(|| WorkerRead::new(subject.issuer_id(), &binding, admission, identity));
         TicketHistory::extend_context(db, input.project, reader, input.args, result).await?;
-        if !history {
-            return Ok(());
-        }
-        let key = TicketHistory::cursor_key(&self.store.admission_key, identity);
-        extend_ticket_history(
+        extend_ticket_records(
             db,
-            &key,
+            (admission, identity, history),
             TicketHistory {
                 project: input.project,
                 task,

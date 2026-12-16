@@ -284,7 +284,10 @@ fn review_read_emits_review_context_only_with_all_five_required_fields() {
         json!({"field": "task_id"}),
     );
     assert_eq!(bad_task["tool"], "task_list");
-    assert_eq!(bad_task["arguments"], json!({"project_id": "proj-1"}));
+    assert_eq!(
+        bad_task["arguments"],
+        json!({"project_id": "proj-1", "fields": ["title", "status_name", "active_attempt_id", "current_manifest_id", "active_verification_request_id"]})
+    );
 }
 
 #[test]
@@ -297,7 +300,10 @@ fn review_read_falls_back_for_partial_review_mutations_and_fills_task_from_detai
         json!({}),
     );
     assert_eq!(record_no_task["tool"], "task_list");
-    assert_eq!(record_no_task["arguments"], json!({"project_id": "proj-1"}));
+    assert_eq!(
+        record_no_task["arguments"],
+        json!({"project_id": "proj-1", "fields": ["title", "status_name", "active_attempt_id", "current_manifest_id", "active_verification_request_id"]})
+    );
 
     let request_partial = next_action_for(
         "review_request",
@@ -367,6 +373,7 @@ fn group_membership_routes_epic_kind_to_epic_list_and_triage_to_triage_list() {
     assert_eq!(triage["tool"], "triage_list");
     assert_eq!(
         triage["arguments"],
-        json!({"project_id": "proj-1", "triage_id": "tri-1"})
+        json!({"project_id": "proj-1", "triage_id": "tri-1",
+            "fields": ["name", "status_name", "plan", "orchestrator", "task_ids"]})
     );
 }

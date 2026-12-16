@@ -70,7 +70,21 @@ impl TicketHistory<'_> {
     }
 }
 
-pub async fn extend_ticket_history(
+/// Add a records page when the read asks for one (`records`), under this store's cursor key.
+pub async fn extend_ticket_records(
+    db: &mut PgConnection,
+    (admission, identity, records): (&AdmissionKey, Identity, bool),
+    input: TicketHistory<'_>,
+    result: &mut Value,
+) -> Result<(), ReadError> {
+    if !records {
+        return Ok(());
+    }
+    let key = TicketHistory::cursor_key(admission, identity);
+    extend_ticket_history(db, &key, input, result).await
+}
+
+async fn extend_ticket_history(
     db: &mut PgConnection,
     key: &WorkspaceCursorKey,
     input: TicketHistory<'_>,

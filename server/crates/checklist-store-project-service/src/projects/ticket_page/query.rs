@@ -141,11 +141,7 @@ async fn capture(
         locale,
         &matcher,
         view,
-        if input.http_summary.is_some() {
-            "ticket-page-http-summary-v1"
-        } else {
-            "ticket-page-v1"
-        },
+        page_kind(input, fields),
     ))?
     .to_string();
     let binding = Digest::canonical(&(&query_key, fence, retention_epoch))?.to_string();
@@ -162,6 +158,18 @@ async fn capture(
         offset,
     })
 }
+/// The cursor family. A compact page binds its level, so named fields equal to the compact
+/// set never continue its cursor (CL-639).
+fn page_kind(input: &Input, fields: &BTreeSet<String>) -> &'static str {
+    if input.http_summary.is_some() {
+        "ticket-page-http-summary-v1"
+    } else if input.fields.is_empty() && !fields.is_empty() {
+        "ticket-page-compact-v1"
+    } else {
+        "ticket-page-v1"
+    }
+}
+
 async fn read_window(
     db: &mut PgConnection,
     context: &QueryContext<'_>,

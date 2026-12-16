@@ -286,3 +286,24 @@ async fn a_policy_change_needs_the_current_policy_before_a_claim() {
     let claimed = h.ok(&h.worker_a, "work_claim", claim).await;
     assert_eq!(claimed["task"]["status_category"], "active");
 }
+
+#[tokio::test]
+async fn owner_reads_take_no_context_versions_and_keep_their_reply() {
+    let h = EligibilityHarness::new().await;
+    seed_context(&h).await;
+    let task = h.create_ticket("queued", "ready", "Owner view").await;
+    let owner = &h.fixture.owner;
+    let without_cursor = |mut reply: Value| {
+        reply.as_object_mut().unwrap().remove("direction_cursor");
+        reply
+    };
+    let plain = without_cursor(read(&h, owner, &task, None).await);
+    assert!(
+        plain.get("project").is_none(),
+        "owner summary has no worker project block"
+    );
+    assert!(!plain.to_string().contains("context_versions"), "{plain}");
+    let worker_versions = versions(&read(&h, &h.worker_a, &task, None).await);
+    let passed = without_cursor(read(&h, owner, &task, Some(&worker_versions)).await);
+    assert_eq!(passed, plain, "an owner read ignores context_versions");
+}

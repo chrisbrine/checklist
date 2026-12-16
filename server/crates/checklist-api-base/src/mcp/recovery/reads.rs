@@ -171,12 +171,26 @@ fn review_read(project: &str, args: &Value, details: &Value, bad: Option<&str>) 
             "Read current task and review requests before retrying as a new intent.",
         );
     }
-    scoped_list(
+    let mut list = scoped_list(
         "task_list",
         project,
         "List project tickets to inspect review targets.",
-    )
+    );
+    list["arguments"]["fields"] = json!(REVIEW_TARGET_FIELDS);
+    list
 }
+
+/// The ticket fields a review-target hint names; compact `task_list` rows omit them (CL-639).
+const REVIEW_TARGET_FIELDS: [&str; 5] = [
+    "title",
+    "status_name",
+    "active_attempt_id",
+    "current_manifest_id",
+    "active_verification_request_id",
+];
+
+/// The Triage fields a group hint names; compact `triage_list` rows omit members (CL-639).
+const TRIAGE_STATE_FIELDS: [&str; 5] = ["name", "status_name", "plan", "orchestrator", "task_ids"];
 
 fn batch_read(project: &str, args: &Value, data: &Value, bad: Option<&str>) -> Value {
     let batch = (bad != Some("batch_id"))
@@ -210,6 +224,9 @@ fn group_read(tool: &str, key: &str, project: &str, args: &Value, bad: Option<&s
         });
     if let Some(id) = id {
         query.insert(key.into(), json!(id));
+    }
+    if tool == "triage_list" {
+        query.insert("fields".into(), json!(TRIAGE_STATE_FIELDS));
     }
     action(
         tool,
