@@ -16,7 +16,7 @@ pub use readiness::DRAFT_READINESS;
 use readiness::retained_draft_ready;
 pub use request_search::{WorkspaceRequestSearch, workspace_request_search};
 pub use review_projection::{OwnerReviewRead, review_projection};
-pub use ticket_history::{TicketHistory, WorkerRead, extend_ticket_history};
+pub use ticket_history::{TicketHistory, WorkerRead, extend_ticket_records};
 
 use checklist_store_owner::inbox_cursor as cursor;
 
