@@ -34,12 +34,20 @@ WITH journal AS NOT MATERIALIZED (
     FROM unnest($4::text[]) ids(id)
 ), secondary_sources AS MATERIALIZED (
     SELECT checklist.epic_reference_source_id('object_references','record',to_jsonb(r)) AS id
-    FROM checklist.object_references r
-    WHERE r.project_id=$1 AND (
-        (r.ref_kind IN ('media_item_target','media_intake_row','media_candidate')
-            AND EXISTS(SELECT FROM media m WHERE m.id=r.ref_id))
-        OR (r.ref_kind='attachment' AND EXISTS(SELECT FROM attachments a WHERE a.id=r.ref_id))
-        OR (r.ref_kind IN ('attachment_import','storage_job') AND EXISTS(SELECT FROM owned o WHERE o.id=r.ref_id)))
+    FROM (SELECT DISTINCT id COLLATE "C" AS id FROM media) m
+    JOIN checklist.object_references r
+      ON r.project_id=$1 AND r.ref_kind IN ('media_item_target','media_intake_row','media_candidate')
+     AND r.ref_id=m.id
+    UNION ALL
+    SELECT checklist.epic_reference_source_id('object_references','record',to_jsonb(r))
+    FROM (SELECT DISTINCT id COLLATE "C" AS id FROM attachments) a
+    JOIN checklist.object_references r
+      ON r.project_id=$1 AND r.ref_kind='attachment' AND r.ref_id=a.id
+    UNION ALL
+    SELECT checklist.epic_reference_source_id('object_references','record',to_jsonb(r))
+    FROM (SELECT DISTINCT id COLLATE "C" AS id FROM owned) o
+    JOIN checklist.object_references r
+      ON r.project_id=$1 AND r.ref_kind IN ('attachment_import','storage_job') AND r.ref_id=o.id
     UNION ALL
     SELECT checklist.epic_reference_source_id('storage_holds','record',jsonb_build_object('id',h.id))
     FROM checklist.storage_holds h WHERE h.project_id=$1 AND h.kind='reader'
@@ -48,15 +56,31 @@ WITH journal AS NOT MATERIALIZED (
     -- The bare ID of a ticket is a different typed identity. A ticket whose
     -- own body actually references the round is checked independently.
     SELECT checklist.epic_reference_source_id('tickets','record',jsonb_build_object('id',t.id))
-    FROM checklist.tickets t WHERE t.project_id=$1 AND EXISTS(SELECT FROM owned o WHERE o.id=t.id)
-        AND NOT checklist.retention_references(to_jsonb(t)-'id',(SELECT ids FROM owned_tokens))
+    FROM (SELECT DISTINCT id COLLATE "C" AS id FROM owned) o
+    JOIN checklist.tickets t ON t.project_id=$1 AND t.id=o.id
+    WHERE NOT checklist.retention_references(to_jsonb(t)-'id',(SELECT ids FROM owned_tokens))
     UNION ALL
     -- Managed bytes can have the same raw identity as a capture attachment.
     SELECT checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
-    FROM checklist.objects o WHERE o.project_id=$1 AND (
-        EXISTS(SELECT FROM attachments a WHERE a.id IN (o.id::text,o.object_series_id::text))
-        OR EXISTS(SELECT FROM erased e WHERE e.kind='attachment' AND e.id IN (o.id::text,o.object_series_id::text)))
-       AND NOT checklist.retention_references(to_jsonb(o)-'id'-'object_series_id',(SELECT ids FROM owned_tokens))
+    FROM (
+        SELECT o.id FROM (
+            SELECT DISTINCT id FROM attachments
+            UNION
+            SELECT DISTINCT id FROM erased WHERE kind='attachment'
+        ) a
+        CROSS JOIN LATERAL (
+            SELECT o.id FROM checklist.objects o
+             WHERE pg_input_is_valid(a.id,'uuid') AND o.id=a.id::uuid
+               AND o.project_id=$1 AND o.id::text=a.id
+            UNION
+            SELECT o.id FROM checklist.objects o
+             WHERE pg_input_is_valid(a.id,'uuid') AND o.object_series_id=a.id::uuid
+               AND o.project_id=$1 AND o.object_series_id::text=a.id
+        ) o
+        GROUP BY o.id
+    ) matched
+    JOIN checklist.objects o ON o.id=matched.id
+    WHERE NOT checklist.retention_references(to_jsonb(o)-'id'-'object_series_id',(SELECT ids FROM owned_tokens))
 ), owner_request AS (
     SELECT 'owner_request' AS family,h.id::text AS id FROM checklist.human_requests h
     WHERE h.project_id=$1 AND h.state NOT IN ('answered','canceled','cancelled','superseded','resolved')
@@ -66,7 +90,7 @@ WITH journal AS NOT MATERIALIZED (
             OR EXISTS(SELECT FROM checklist.attachments a JOIN attachments owned ON owned.id=a.id
                       WHERE a.project_id=$1 AND a.task_id=h.task_id)))
         OR checklist.retention_references(to_jsonb(h)-'task_id',(SELECT ids FROM selected_tokens)))
-    LIMIT 1
+    ORDER BY h.id COLLATE "C" LIMIT 1
 ), attachment_refs AS (
     SELECT 'attachment' AS family,a.id::text AS id
     FROM checklist.attachments a JOIN attachments member ON member.id=a.id
@@ -77,37 +101,50 @@ WITH journal AS NOT MATERIALIZED (
                 CASE WHEN member.detaching AND EXISTS(SELECT FROM owned o WHERE o.id=a.details->>'storage_job_id') THEN 'storage_job_id' END,
                 CASE WHEN member.detaching AND EXISTS(SELECT FROM owned o WHERE o.id=a.details->>'media_cleanup_round_id') THEN 'media_cleanup_round_id' END
             ],NULL)),(SELECT ids FROM selected_tokens))
+    ORDER BY a.id COLLATE "C" LIMIT 1
 ), incoming AS NOT MATERIALIZED (
-    SELECT r.source_id,r.source_project_id FROM selected s
-    JOIN checklist.epic_incoming_refs r ON r.target=s.id WHERE r.source_kind='record'
+    SELECT r.source_id,r.source_project_id
+    FROM (SELECT DISTINCT id FROM selected) s
+    CROSS JOIN LATERAL (
+        SELECT r.source_id,r.source_project_id
+        FROM checklist.epic_incoming_refs r
+        WHERE r.target=s.id AND r.source_kind='record'
+        OFFSET 0
+    ) r
 ), referencing_media AS (
     SELECT 'media_round' AS family,m.id::text AS id FROM checklist.media_records m
     WHERE m.project_id=$1 AND m.family='media_round' AND m.state IS DISTINCT FROM 'tombstone'
         AND (SELECT o.id FROM owned o WHERE o.id=m.id LIMIT 1) IS NULL
-        AND EXISTS(SELECT FROM incoming r WHERE r.source_project_id=m.project_id
-            AND r.source_id=checklist.epic_reference_source_id('media_records','record',jsonb_build_object('id',m.id)))
+        AND EXISTS(SELECT FROM checklist.epic_incoming_refs r
+            WHERE r.source_project_id=m.project_id AND r.source_kind='record'
+              AND r.source_id=checklist.epic_reference_source_id('media_records','record',jsonb_build_object('id',m.id))
+              AND r.target IN (SELECT id FROM selected))
+    ORDER BY m.id COLLATE "C" LIMIT 1
 ), unknown_sources AS (
     SELECT r.source_id,r.source_project_id FROM incoming r
     UNION ALL
     SELECT u.source_id,$1 FROM checklist.epic_unproven_sources u
     WHERE u.source_kind='record' AND (u.source_project_id=$1 OR u.source_project_id IS NULL)
 ), unknown_refs AS (
-    SELECT 'record' AS family,r.source_id::text AS id FROM unknown_sources r
-    WHERE r.source_project_id IS DISTINCT FROM $1 OR (
-        -- A point lookup avoids rebuilding the full owned-source set every batch.
-        (SELECT j.source_id FROM journal j WHERE j.source_id=r.source_id LIMIT 1) IS NULL
-        AND NOT EXISTS (SELECT FROM supplied_sources s WHERE s.id=r.source_id)
-        AND NOT EXISTS (SELECT FROM secondary_sources s WHERE s.id=r.source_id))
-    UNION ALL
-    SELECT m.family,m.id::text FROM checklist.media_records m
-    WHERE m.project_id=$1 AND m.payload_id IS NOT NULL
-      AND m.state IS DISTINCT FROM 'tombstone'
-      AND (SELECT member.id FROM media member WHERE member.id=m.id LIMIT 1) IS NULL
-      AND checklist.retention_references(checklist.retention_receipt_payload(m.payload_id),(SELECT ids FROM selected_tokens))
+    SELECT family,id FROM (
+        SELECT 'record' AS family,r.source_id::text AS id FROM unknown_sources r
+        WHERE r.source_project_id IS DISTINCT FROM $1 OR (
+            -- A point lookup avoids rebuilding the full owned-source set every batch.
+            (SELECT j.source_id FROM journal j WHERE j.source_id=r.source_id LIMIT 1) IS NULL
+            AND NOT EXISTS (SELECT FROM supplied_sources s WHERE s.id=r.source_id)
+            AND NOT EXISTS (SELECT FROM secondary_sources s WHERE s.id=r.source_id))
+        UNION ALL
+        SELECT m.family,m.id::text FROM checklist.media_records m
+        WHERE m.project_id=$1 AND m.payload_id IS NOT NULL
+          AND m.state IS DISTINCT FROM 'tombstone'
+          AND (SELECT member.id FROM media member WHERE member.id=m.id LIMIT 1) IS NULL
+          AND checklist.retention_references(checklist.retention_receipt_payload(m.payload_id),(SELECT ids FROM selected_tokens))
+    ) refs
+    ORDER BY id COLLATE "C" LIMIT 1
 )
 SELECT family,id FROM (
     SELECT 0 AS rank,family,id FROM owner_request
     UNION ALL SELECT 1,family,id FROM referencing_media
     UNION ALL SELECT 2,family,id FROM attachment_refs
     UNION ALL SELECT 3,family,id FROM unknown_refs
-) candidates ORDER BY rank,id LIMIT 1
+) candidates ORDER BY rank,id COLLATE "C" LIMIT 1

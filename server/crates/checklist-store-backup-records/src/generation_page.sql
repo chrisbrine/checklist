@@ -20,8 +20,7 @@ WITH page AS MATERIALIZED (
         )) THEN jsonb_build_object('object_id',m.id,'bucket',m.bucket,
             'key',m.object_key,'object_revision',m.revision,'provider_version',m.provider_version,
             'size',m.size,'sha256',encode(m.sha256,'hex')) END AS locator,
-        EXISTS(SELECT FROM checklist.backup_capture_locators c
-               WHERE c.object_id=g.manifest_object AND c.released_at IS NULL) AS direct_capture,
+        COALESCE(dc.active, false) AS direct_capture,
         (EXISTS(SELECT FROM checklist.storage_holds h WHERE h.kind='restore_backup'
                 AND h.state='active' AND h.owner_reference_id=g.id)
          OR EXISTS(SELECT FROM checklist.backup_object_pins p
@@ -30,4 +29,9 @@ WITH page AS MATERIALIZED (
  JOIN checklist.backup_generations g ON g.id=scanned.id
  LEFT JOIN checklist.objects m ON m.id=g.manifest_object AND m.bucket_role='operator_recovery'
        AND m.state='available' AND g.manifest_sha256=m.sha256
+ LEFT JOIN LATERAL (
+     SELECT true AS active FROM checklist.backup_capture_locators c
+      WHERE c.object_id=g.manifest_object AND c.released_at IS NULL
+     LIMIT 1
+ ) dc ON g.manifest_object IS NOT NULL
  ORDER BY g.created_at DESC,g.id COLLATE "C"

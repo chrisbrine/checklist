@@ -30,3 +30,17 @@ pub async fn digest(
         .fetch_one(db)
         .await?)
 }
+
+pub async fn audit_exists(
+    db: &mut PgConnection,
+    project: &str,
+    import_event: &str,
+    receipt: &str,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(include_str!("audit_exists.sql"))
+        .bind(project)
+        .bind(import_event)
+        .bind(receipt)
+        .fetch_one(db)
+        .await?)
+}

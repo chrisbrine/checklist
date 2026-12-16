@@ -28,28 +28,54 @@ linked(family, tbl, doc) AS (
      WHERE m.project_id=$1 AND m.task_id=$2
     UNION ALL
     SELECT 'archive_job_pages','storage_job_descriptor_pages',to_jsonb(p)||jsonb_build_object('id',p.page_id)
-    FROM checklist.storage_job_descriptor_pages p
-    JOIN direct j ON j.family='archive_jobs' AND j.doc->>'id'=p.job_id
-    WHERE p.project_id=$1
+    FROM direct j
+    CROSS JOIN LATERAL (
+        SELECT p.* FROM checklist.storage_job_descriptor_pages p
+         WHERE p.project_id=$1 AND p.job_id=(j.doc->>'id') COLLATE "C"
+        OFFSET 0
+    ) p
+    WHERE j.family='archive_jobs'
 ),
 owners(id) AS (
-    SELECT $2::text
-    UNION SELECT doc->>'id' FROM direct
-    UNION SELECT doc->>'id' FROM linked
+    SELECT ($2::text COLLATE "C")
+    UNION SELECT (doc->>'id') COLLATE "C" FROM direct
+    UNION SELECT (doc->>'id') COLLATE "C" FROM linked
+),
+workflow_seed(id) AS (
+    SELECT w.id::text COLLATE "C" FROM checklist.workflow_records w
+     WHERE w.project_id=$1 AND w.task_id=$2
+    UNION
+    SELECT w.id::text COLLATE "C" FROM owners o
+    CROSS JOIN LATERAL (
+        SELECT w.id FROM checklist.workflow_records w
+         WHERE w.project_id=$1 AND w.parent_id=o.id AND w.task_id IS NULL
+        OFFSET 0
+    ) w
 ),
 workflow(id) AS (
-    SELECT w.id::text FROM checklist.workflow_records w
-     WHERE project_id=$1 AND (task_id=$2 OR (task_id IS NULL AND parent_id IN (SELECT id FROM owners)))
+    SELECT id FROM workflow_seed
     UNION
-    SELECT w.id::text FROM checklist.workflow_records w JOIN workflow p ON w.parent_id=p.id
-     WHERE w.project_id=$1 AND (w.task_id IS NULL OR w.task_id=$2)
+    SELECT w.id::text COLLATE "C" FROM workflow p
+    CROSS JOIN LATERAL (
+        SELECT w.id FROM checklist.workflow_records w
+         WHERE w.project_id=$1 AND w.parent_id=p.id
+           AND (w.task_id IS NULL OR w.task_id=$2)
+        OFFSET 0
+    ) w
 ),
 selected AS (
     SELECT * FROM direct UNION ALL SELECT * FROM linked
     UNION ALL SELECT 'workflow','workflow_records',to_jsonb(w)
-      FROM checklist.workflow_records w JOIN workflow c ON w.id=c.id
+      FROM workflow c
+      CROSS JOIN LATERAL (
+          SELECT * FROM checklist.workflow_records w WHERE w.id=c.id OFFSET 0
+      ) w
     UNION ALL SELECT 'import','import_records',to_jsonb(r)
-      FROM checklist.import_records r JOIN workflow p ON r.import_receipt_id=p.id WHERE r.project_id=$1
+      FROM workflow p
+      CROSS JOIN LATERAL (
+          SELECT * FROM checklist.import_records r
+           WHERE r.project_id=$1 AND r.import_receipt_id=p.id OFFSET 0
+      ) r
 )
 SELECT family, doc->>'id' AS id, CASE WHEN tbl='cleanup_previews' THEN doc->>'preview_id' END AS alias,
     checklist.epic_reference_source_id(tbl,'record',doc)::text AS source_id,

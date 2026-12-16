@@ -146,9 +146,9 @@ fn explain(sql: &str) -> Query<'static> {
 /// One scan of a plan: node type, table, index and whether an index condition
 /// (or, for a bitmap heap scan, its bitmap index scans) bounds what it reads.
 #[derive(Debug)]
-struct Scan(String, String, String, bool);
+pub(super) struct Scan(pub String, pub String, pub String, pub bool);
 
-async fn scans(db: &mut PgConnection, explain: Query<'_>) -> Vec<Scan> {
+pub(super) async fn scans(db: &mut PgConnection, explain: Query<'_>) -> Vec<Scan> {
     let row = explain.fetch_one(&mut *db).await.unwrap();
     let plan: Value = sqlx::Row::get(&row, 0);
     let tables: Vec<(String, String)> = sqlx::query_as(

@@ -53,7 +53,7 @@
     "checklist-store-records/src/importer/project/indexes.sql"
   ],
   "media_deletion_journal_members": [
-    "checklist-store-media-decisions/src/engine/deletion/history/selection.rs",
+    "checklist-store-media-decisions/src/engine/deletion/history/candidates.sql",
     "checklist-store-media-decisions/src/engine/deletion_edges.sql"
   ],
   "media_terminal_links": [

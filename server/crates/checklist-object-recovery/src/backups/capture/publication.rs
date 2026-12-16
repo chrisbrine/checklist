@@ -28,19 +28,15 @@ impl Captures {
             self.recovery.verify(object).await?;
         }
         let size = i64::try_from(object.proof.bytes).map_err(unproved)?;
-        let changed = sqlx::query(
-            "UPDATE checklist.objects SET state='available',updated_at=clock_timestamp()
-             WHERE id=$1 AND bucket_role='operator_recovery' AND bucket=$2 AND object_key=$3
-               AND sha256=$4 AND size=$5 AND state IN ('verifying','available')",
-        )
-        .bind(part)
-        .bind(object.locator.bucket())
-        .bind(object.locator.key())
-        .bind(object.proof.sha256.as_slice())
-        .bind(size)
-        .execute(db)
-        .await?
-        .rows_affected();
+        let changed = sqlx::query(include_str!("publish_available.sql"))
+            .bind(part)
+            .bind(object.locator.bucket())
+            .bind(object.locator.key())
+            .bind(object.proof.sha256.as_slice())
+            .bind(size)
+            .execute(db)
+            .await?
+            .rows_affected();
         (changed == 1).then_some(()).ok_or(Error::Unproved)
     }
     async fn admit_file(
@@ -67,19 +63,14 @@ impl Captures {
             ),
         };
         let size = i64::try_from(object.proof.bytes).map_err(unproved)?;
-        let exact: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.objects
-               WHERE id=$1 AND bucket_role='operator_recovery' AND bucket=$2 AND object_key=$3
-                 AND sha256=$4 AND size=$5 AND provider_version IS NULL
-                 AND state IN ('verifying','available'))",
-        )
-        .bind(part)
-        .bind(object.locator.bucket())
-        .bind(object.locator.key())
-        .bind(object.proof.sha256.as_slice())
-        .bind(size)
-        .fetch_one(&mut *tx)
-        .await?;
+        let exact: bool = sqlx::query_scalar(include_str!("admit_exact.sql"))
+            .bind(part)
+            .bind(object.locator.bucket())
+            .bind(object.locator.key())
+            .bind(object.proof.sha256.as_slice())
+            .bind(size)
+            .fetch_one(&mut *tx)
+            .await?;
         if !exact {
             return Err(Error::Unproved);
         }

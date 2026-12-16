@@ -20,7 +20,8 @@ WITH selected AS (
     AND b.backup_id=g.id AND g.cleanup_proof_order=$1 RETURNING i.job_id,i.size,i.ordinal
 ), pages AS (
   UPDATE checklist.storage_job_descriptor_pages p SET last_backup_proof_order=$1
-  WHERE EXISTS(SELECT FROM reset r WHERE p.job_id=r.job_id AND r.ordinal>=p.first_item
+  WHERE p.job_id IN (SELECT job_id FROM reset)
+    AND EXISTS(SELECT FROM reset r WHERE p.job_id=r.job_id AND r.ordinal>=p.first_item
        AND r.ordinal < p.first_item+p.item_count)
 ), totals AS (SELECT job_id,count(*) AS items,sum(size) AS bytes FROM reset GROUP BY job_id)
 UPDATE checklist.storage_jobs j SET state='queued',completed_at=NULL,

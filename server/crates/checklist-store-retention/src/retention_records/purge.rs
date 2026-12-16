@@ -298,13 +298,5 @@ async fn scrub_ticket_records(
             .await?;
     }
     remove_records(db, project, &plan.removed).await?;
-    let sequences: Vec<_> = plan.history.iter().map(|row| row.seq).collect();
-    let scrubbed = sqlx::query(
-        "UPDATE checklist.events SET payload='{}',visibility='purged',visibility_key=NULL,owner_proof_id=NULL
-         WHERE project_id=$1 AND seq=ANY($2)",
-    ).bind(project).bind(&sequences).execute(&mut *db).await?;
-    if scrubbed.rows_affected() != sequences.len() as u64 {
-        return Err(Error::Conflict.into());
-    }
-    Ok(sequences.len())
+    history::scrub_history_events(db, project, &plan.history).await
 }

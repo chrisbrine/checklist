@@ -6,11 +6,13 @@ use super::{
     spool::{create_private, file_reader, sync_parent},
     unproved,
 };
-use futures_util::TryStreamExt;
 use sqlx::PgConnection;
 use std::path::Path;
 use tokio::io::AsyncBufReadExt;
 use uuid::Uuid;
+
+const VERIFY_INVENTORY_PAGE: i64 = 1024;
+type InventoryEntry = (Uuid, String, String, i64, Vec<u8>);
 
 /// Private materialized recovery. It exposes only the operator's staged files.
 /// 7Ab imports these into a separate, fenced database and managed bucket.
@@ -50,36 +52,63 @@ impl StagedRecovery {
         self.captured_at
     }
     /// Match the restored inventory to the authenticated manifest in order.
-    /// Stream both sides so verification does not accumulate object metadata.
+    /// Keyset-page through `objects_pkey` so verification needs no full-table sort.
     pub async fn verify_inventory(&self, db: &mut PgConnection, directory: &Path) -> Res<()> {
         let mut manifest = file_reader(&directory.join("manifest.ndjson")).await?;
         let mut line = Vec::with_capacity(512);
         expect_line(&mut manifest, &mut line).await?;
-        let mut inventory = sqlx::query_as::<_, (Uuid, String, String, i64, Vec<u8>)>(
-            "SELECT id,bucket,CASE WHEN state='trashed' THEN trash_key ELSE object_key END,
-                    size::bigint,sha256::bytea FROM checklist.objects
-             WHERE bucket_role='managed' AND state IN ('available','trashed') ORDER BY id",
-        )
-        .fetch(db);
-        for _ in 0..self.object_count {
-            expect_line(&mut manifest, &mut line).await?;
-            let item: ManifestObject = serde_json::from_slice(&line).map_err(unproved)?;
-            let (id, bucket, key, size, digest) =
-                inventory.try_next().await?.ok_or(Error::Unproved)?;
-            if id != item.id
-                || bucket != item.source.bucket()
-                || key != item.source.key()
-                || u64::try_from(size).ok() != Some(item.backup.proof.bytes)
-                || digest != item.backup.proof.sha256
-            {
-                return Err(Error::Unproved);
-            }
+        let (mut verified, mut after) = (0_i64, None);
+        while let Some(page) = next_inventory_page(&mut *db, after).await? {
+            after = self
+                .verify_inventory_batch(&mut manifest, &mut line, &page, &mut verified)
+                .await?;
         }
-        if inventory.try_next().await?.is_some() || read_line(&mut manifest, &mut line).await? {
+        if verified != self.object_count || read_line(&mut manifest, &mut line).await? {
             return Err(Error::Unproved);
         }
         Ok(())
     }
+    async fn verify_inventory_batch(
+        &self,
+        manifest: &mut (impl AsyncBufReadExt + Unpin),
+        line: &mut Vec<u8>,
+        page: &[InventoryEntry],
+        verified: &mut i64,
+    ) -> Res<Option<Uuid>> {
+        let mut last = None;
+        for (id, bucket, key, size, digest) in page {
+            (*verified < self.object_count)
+                .then_some(())
+                .ok_or(Error::Unproved)?;
+            expect_line(manifest, line).await?;
+            let item: ManifestObject = serde_json::from_slice(line).map_err(unproved)?;
+            let ok = *id == item.id
+                && bucket == item.source.bucket()
+                && key == item.source.key()
+                && u64::try_from(*size).ok() == Some(item.backup.proof.bytes)
+                && digest.as_slice() == item.backup.proof.sha256;
+            ok.then_some(()).ok_or(Error::Unproved)?;
+            *verified += 1;
+            last = Some(*id);
+        }
+        Ok(last)
+    }
+}
+async fn next_inventory_page(
+    db: &mut PgConnection,
+    after: Option<Uuid>,
+) -> Res<Option<Vec<InventoryEntry>>> {
+    let sql = if after.is_some() {
+        include_str!("verify_inventory_next.sql")
+    } else {
+        include_str!("verify_inventory_first.sql")
+    };
+    let mut query = sqlx::query_as(sql);
+    if let Some(after) = after {
+        query = query.bind(after);
+    }
+    let page = query.bind(VERIFY_INVENTORY_PAGE).fetch_all(db).await?;
+    Ok((!page.is_empty()).then_some(page))
 }
 impl Captures {
     /// Requires the exact active 3Hb managed restore hold. A private,
@@ -138,18 +167,19 @@ impl Captures {
     ) -> Res<(StoredObject, time::OffsetDateTime)> {
         let mut tx = self.primary.begin().await?;
         primary(&mut tx, self.incarnation).await?;
-        let (bucket, key, size, digest, captured_at): (String, String, i64, Vec<u8>, time::OffsetDateTime) = sqlx::query_as(
-            "SELECT m.bucket,m.object_key,m.size::bigint,m.sha256::bytea,g.created_at
-             FROM checklist.backup_generations g JOIN checklist.objects m ON m.id=g.manifest_object
-             JOIN checklist.operations o ON o.id=$2 AND o.incarnation=$3 AND o.state='running'
-             JOIN checklist.storage_holds h ON h.object_id=m.id AND h.state='active'
-                  AND h.kind='restore_backup' AND h.id='restore:'||o.id::text AND h.owner_reference_id=g.id
-             WHERE g.id=$1 AND g.state='complete' AND g.verified_at IS NOT NULL AND g.manifest_sha256=m.sha256
-                   AND m.bucket_role='operator_recovery' AND m.state='available' AND m.provider_version IS NULL
-                   AND o.method IN ('restore_create','restore_preview')
-                   AND (h.expires_at IS NULL OR h.expires_at>clock_timestamp())",
-        ).bind(generation.to_string()).bind(operation).bind(self.incarnation)
-            .fetch_optional(&mut *tx).await?.ok_or(Error::Forbidden)?;
+        let (bucket, key, size, digest, captured_at): (
+            String,
+            String,
+            i64,
+            Vec<u8>,
+            time::OffsetDateTime,
+        ) = sqlx::query_as(include_str!("restore_manifest.sql"))
+            .bind(generation.to_string())
+            .bind(operation)
+            .bind(self.incarnation)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::Forbidden)?;
         tx.commit().await?;
         let locator = Locator::new(&bucket, &key)?;
         if !key.starts_with(&format!("system/backups/{generation}/manifest/")) {
