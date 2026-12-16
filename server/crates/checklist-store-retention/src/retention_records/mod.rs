@@ -40,6 +40,17 @@ pub async fn lock_plan_inputs(db: &mut PgConnection, project: &str) -> Result<bo
     Ok(ready)
 }
 
+/// The oldest transaction the current snapshot cannot see. Read it before a
+/// store-wide match: a later statement snapshot can only have a newer one, so
+/// a reread from this horizon never misses a write the match did not see.
+async fn snapshot_horizon(db: &mut PgConnection) -> Result<String, Error> {
+    Ok(
+        sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot())::text")
+            .fetch_one(db)
+            .await?,
+    )
+}
+
 fn digest(value: &impl Serialize) -> Result<String, Fault> {
     Ok(Digest::canonical(value).map_err(Error::from)?.to_string())
 }

@@ -1,19 +1,24 @@
 //! CL-696: the indexed storage-job match returns exactly what the walk of
 //! every retained job returned, and the background worker reads use their
-//! indexes instead of scanning `storage_job_items` and `operations`.
+//! indexes instead of scanning `storage_job_items` and `operations`. CL-682:
+//! the purge's receipt reread uses its writer indexes.
 
+use super::identity_fixture::Fixture;
 use super::job_sql::{JOB_EDGES, full_walk};
-use super::lock_starvation::init_fixture;
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgConnection};
 
 const CLAIM: &str = include_str!("../../../checklist-store-admission/src/queues/claim.sql");
 const BACKUP_WAITERS: &str =
     include_str!("../../../checklist-store-retention/src/retention_records/backup_waiters.sql");
+const RECEIPTS_SINCE: &str = concat!(
+    include_str!("../../../checklist-store-retention/src/retention_records/receipts_since.sql"),
+    include_str!("../../../checklist-store-retention/src/retention_records/receipts_match.sql"),
+);
 type Edges = Vec<(String, Option<String>, String)>;
 
 pub(crate) async fn indexed_job_match_equals_the_full_walk() {
-    let f = init_fixture().await;
+    let f = Fixture::new().await;
     sqlx::raw_sql(include_str!("job_match_seed.sql"))
         .execute(&f.pool)
         .await
@@ -71,7 +76,7 @@ async fn edges(db: &mut PgConnection, sql: &str, targets: &[&str], zone: &str) -
 }
 
 pub(crate) async fn worker_reads_use_their_indexes() {
-    let f = init_fixture().await;
+    let f = Fixture::new().await;
     let mut tx = f.pool.begin().await.unwrap();
     // Leave each statement no choice but its indexes: a read without an index
     // condition stays only where no index can serve it, the shape refused here.
@@ -106,6 +111,29 @@ pub(crate) async fn worker_reads_use_their_indexes() {
     let claim = scans(&mut tx, claim.bind(None::<uuid::Uuid>)).await;
     assert_bounded(&claim, &["operations"]);
     assert!(uses(&claim, "operations_pkey"));
+    tx.rollback().await.unwrap();
+}
+
+/// CL-682: the purge's receipt reread under the corpus fence reads commands
+/// and operations through their writer indexes, never every row.
+pub(crate) async fn receipt_reread_uses_the_writer_indexes() {
+    let f = Fixture::new().await;
+    let mut tx = f.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let reread = explain(RECEIPTS_SINCE)
+        .bind("project-identity")
+        .bind(["ticket-1"])
+        .bind(100_i64)
+        .bind("1")
+        .bind(["owner"])
+        .bind(["command-1"]);
+    let reread = scans(&mut tx, reread).await;
+    assert_bounded(&reread, &["commands", "operations"]);
+    assert!(uses(&reread, "commands_write_xid_idx"), "{reread:?}");
+    assert!(uses(&reread, "operations_write_xid_idx"), "{reread:?}");
     tx.rollback().await.unwrap();
 }
 

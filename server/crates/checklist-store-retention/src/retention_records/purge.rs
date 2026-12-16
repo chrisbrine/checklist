@@ -1,11 +1,13 @@
 mod graph;
+mod history;
 mod job_edges;
 mod ownership;
 mod planning;
 mod removal;
 
 pub(super) use graph::references;
-pub(super) use ownership::{Exclusive, exclusive};
+use history::{History, event_history};
+pub(super) use ownership::{Exclusive, exclusive, prescan};
 use removal::remove_records;
 
 use super::{LIMIT, Ticket, bytes, digest, failure, receipts, safe_ticket, ticket};
@@ -33,13 +35,6 @@ impl Owned {
     }
 }
 
-#[derive(Serialize, sqlx::FromRow)]
-struct History {
-    seq: i64,
-    id: String,
-    hash: String,
-}
-
 pub(super) struct Plan {
     pub ticket: Ticket,
     pub digest: String,
@@ -55,8 +50,9 @@ pub(super) struct Plan {
 
 /// Who asks for a purge plan.
 pub(super) enum Caller<'a> {
-    /// The closed-ticket sweep.
-    Sweep,
+    /// The closed-ticket sweep, with any receipt match it made before taking
+    /// the corpus fence.
+    Sweep(Option<&'a receipts::ReceiptScan>),
     /// An owner purge command: its principal and command ID.
     Command(&'a str, &'a str),
 }
@@ -70,15 +66,15 @@ pub(super) async fn plan(
 ) -> Result<Plan, Fault> {
     let task = ticket(db, project, lookup).await?;
     safe_ticket(db, project, &task, true).await?;
-    let current_command = match caller {
-        Caller::Sweep => None,
+    let (current_command, earlier) = match caller {
+        Caller::Sweep(earlier) => (None, earlier),
         Caller::Command(..) if task.data["trashed"] != true => {
             return Err(failure("TRASH_REQUIRED"));
         }
-        Caller::Command(principal, command) => Some((principal, command)),
+        Caller::Command(principal, command) => (Some((principal, command)), None),
     };
     require_settled_work(db, project, &task.id).await?;
-    let selection = planning::select(db, project, &task, current_command).await?;
+    let selection = planning::select(db, project, &task, current_command, earlier).await?;
     let shared = &selection.graph.shared;
     let counts = selection.counts()?;
     let shared_count = counts.shared_count;
@@ -139,28 +135,6 @@ async fn require_settled_work(
         return Err(failure("CLAIM_CONFLICT"));
     }
     Ok(())
-}
-
-async fn event_history(
-    db: &mut PgConnection,
-    project: &str,
-    keys: &[String],
-) -> Result<Vec<History>, Fault> {
-    let history = sqlx::query_as::<_, History>(
-        "SELECT seq,id::text,encode(sha256(convert_to(payload::text,'UTF8')),'hex') AS hash
-         FROM checklist.events
-         WHERE project_id=$1 AND (entity_id=ANY($2) OR checklist.retention_references(payload,$2))
-         ORDER BY seq LIMIT $3",
-    )
-    .bind(project)
-    .bind(keys)
-    .bind(LIMIT + 1)
-    .fetch_all(db)
-    .await?;
-    if history.len() as i64 > LIMIT {
-        return Err(failure("PURGE_LIMIT"));
-    }
-    Ok(history)
 }
 
 async fn preserved_history(

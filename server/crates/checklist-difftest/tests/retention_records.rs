@@ -3,18 +3,20 @@
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 
-#[path = "retention_records/fence_measure.rs"]
-mod fence_measure;
 #[path = "retention_records/fence_scan.rs"]
 mod fence_scan;
-#[path = "retention_records/job_match.rs"]
-mod job_match;
-#[path = "retention_records/job_sql.rs"]
-mod job_sql;
 #[path = "retention_records/lock_starvation.rs"]
 mod lock_starvation;
+#[path = "retention_records/purge_fixture.rs"]
+mod purge_fixture;
+#[path = "retention_records/purge_scan.rs"]
+mod purge_scan;
 #[path = "retention_records/scenarios.rs"]
 mod scenarios;
+#[path = "retention_records/support.rs"]
+mod support;
+#[path = "retention_records/table_gate.rs"]
+mod table_gate;
 
 #[tokio::test]
 async fn retention_component_and_swift_cases() {
@@ -51,17 +53,21 @@ async fn job_match_covers_every_storage_job_column() {
 }
 
 #[tokio::test]
-async fn indexed_job_match_equals_the_full_walk() {
-    job_match::indexed_job_match_equals_the_full_walk().await;
+async fn receipt_match_runs_outside_the_corpus_fence() {
+    purge_scan::receipt_match_runs_outside_the_corpus_fence().await;
 }
 
 #[tokio::test]
-async fn worker_reads_use_their_indexes() {
-    job_match::worker_reads_use_their_indexes().await;
+async fn purge_reads_only_events_that_name_the_ticket() {
+    purge_scan::purge_reads_only_events_that_name_the_ticket().await;
 }
 
 #[tokio::test]
-#[ignore = "opt-in production-scale measurement; run with --ignored --nocapture"]
-async fn fence_hold_and_write_wait_at_production_scale() {
-    fence_measure::fence_hold_and_write_wait_at_production_scale().await;
+async fn purge_covers_receipts_and_events_written_after_the_match() {
+    purge_scan::purge_covers_receipts_and_events_written_after_the_match().await;
+}
+
+#[tokio::test]
+async fn indexed_history_matches_the_full_project_match() {
+    purge_scan::indexed_history_matches_the_full_project_match().await;
 }

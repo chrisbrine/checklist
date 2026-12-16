@@ -1,6 +1,6 @@
 //! What a ticket owns, and which of those rows no other record references.
 
-use super::super::{LIMIT, failure};
+use super::super::{LIMIT, failure, receipts};
 use super::{Owned, references};
 use checklist_store_projects::Fault;
 use sqlx::PgConnection;
@@ -41,6 +41,22 @@ pub(in super::super) async fn exclusive(
     let ignored = ignored_sources(db, project, task).await?;
     let graph = references(db, project, &owned, Some(task), &ignored).await?;
     Ok(Exclusive::from_rows(&owned, &graph.shared))
+}
+
+/// The store-wide receipt match of a ticket's purge, made at the caller's
+/// snapshot before the corpus fence for every row the ticket owns now. The
+/// purge keys under the fence are a subset of these, so the proof there
+/// rereads only the receipts that can differ from it. A refusal here leaves
+/// the proof under the fence to match every receipt and meet it again.
+pub(in super::super) async fn prescan(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+) -> Result<receipts::ReceiptScan, Fault> {
+    let owned = owned_rows(db, project, task).await?;
+    let mut keys: Vec<String> = owned.iter().map(|row| row.id.clone()).collect();
+    keys.push(task.to_owned());
+    receipts::prescan(db, project, &keys).await
 }
 
 pub(super) async fn owned_rows(

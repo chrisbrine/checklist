@@ -8,6 +8,18 @@ from source_preflight import RecordCheck
 from target_checks import APPLICATION_READS, OVERVIEW_SOURCE, SCHEMA_COLUMNS
 
 
+# Target-generated columns with no source value, at their widest rendering: a
+# newly allocated storage ordinal (a positive bigint) and the importing
+# transaction's ID (migration 070224, an xid8 that JSON renders as a string).
+# Rows are not compared on them.
+GENERATED_WIDTHS = {
+    "storage_jobs": {"storage_order": 2**63 - 1},
+    "media_records": {"storage_order": 2**63 - 1},
+    "commands": {"write_xid": str(2**64 - 1)},
+    "operations": {"write_xid": str(2**64 - 1)},
+}
+
+
 def sql_columns(table, fields):
     from destination_limits import destination_types
 
@@ -31,10 +43,9 @@ def sql_columns(table, fields):
 def projected_frame(report, table, family, key, row, layout, body_sizes, epic):
     check = RecordCheck(report, family, key)
     proof_bytes = payload_projection(check, table, row, layout, body_sizes)
-    # A newly allocated storage ordinal has no source value. Reserve the width
-    # of a positive bigint. Operations derive this flag from their method.
-    if table in {"storage_jobs", "media_records"}:
-        row.setdefault("storage_order", 2**63 - 1)
+    for column, widest in GENERATED_WIDTHS.get(table, {}).items():
+        row.setdefault(column, widest)
+    # Operations derive this flag from their method.
     if table == "operations":
         row["first_terminal"] = False  # The wider boolean spelling.
     missing = SCHEMA_COLUMNS.get(table, frozenset()) - row.keys()

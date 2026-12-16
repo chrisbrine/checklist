@@ -2,7 +2,7 @@ use checklist_store_core::{Error, Lane, Primary, mark_semantic};
 use checklist_store_events::finish_transaction;
 use checklist_store_retention::retention_records::{
     bytes,
-    lifecycle::{self, ClosedTurn, PreviewCheck},
+    lifecycle::{self, ClosedScan, ClosedTurn, PreviewCheck},
     lock_plan_inputs,
 };
 use checklist_store_retention_effects::{DueTicket, due_ticket_page, lock_removal};
@@ -56,31 +56,32 @@ pub async fn closed_turn_bound(
     task: &str,
     lease: Option<&checklist_store_admission::queues::Lease>,
 ) -> Result<Value, Error> {
-    if !due(store, project, task, lease).await? {
+    let Some(scan) = due(store, project, task, lease).await? else {
         return Ok(json!({"state":"skipped"}));
-    }
+    };
     let (mut db, _) = store.begin(Lane::Write).await?;
     // Upload publication holds the shared project removal fence.
     lock_removal(&mut db, project).await?;
     let ready = lock_plan_inputs(&mut db, project).await?;
     validate_closed_lease(&mut db, store.identity(), project, task, lease).await?;
     let incarnation = store.identity().incarnation;
-    let turn = lifecycle::closed_turn(&mut db, project, task, incarnation, ready).await?;
+    let turn = lifecycle::closed_turn(&mut db, project, task, incarnation, ready, &scan).await?;
     finish_closed_turn(db, turn, lease).await
 }
 
 /// Check at a snapshot, before the removal and corpus fences, that the ticket
-/// is due. A ticket that is not due takes no fence.
+/// is due, and make a due purge's store-wide receipt match there. A ticket
+/// that is not due takes no fence.
 async fn due(
     store: &Primary,
     project: &str,
     task: &str,
     lease: Option<&checklist_store_admission::queues::Lease>,
-) -> Result<bool, Error> {
+) -> Result<Option<ClosedScan>, Error> {
     let (mut snap, _) = store.begin(Lane::Snapshot).await?;
     let due = lifecycle::closed_due(&mut snap, project, task).await?;
     snap.commit().await?;
-    if !due && lease.is_some() {
+    if due.is_none() && lease.is_some() {
         let (mut db, _) = store.begin(Lane::Write).await?;
         validate_closed_lease(&mut db, store.identity(), project, task, lease).await?;
         db.commit().await?;

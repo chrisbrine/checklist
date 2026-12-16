@@ -17,6 +17,7 @@ pub(super) async fn select(
     project: &str,
     task: &Ticket,
     current_command: Option<(&str, &str)>,
+    earlier: Option<&receipts::ReceiptScan>,
 ) -> Result<Selection, Fault> {
     let owned = owned_rows(db, project, &task.id).await?;
     let ignored = ignored_sources(db, project, &task.id).await?;
@@ -35,7 +36,7 @@ pub(super) async fn select(
     let mut keys = own.ids;
     keys.push(task.id.clone());
     let history = event_history(db, project, &keys).await?;
-    let receipts = receipts::select(db, project, &keys).await?;
+    let receipts = receipts::select(db, project, &keys, earlier).await?;
     let (projections, snapshots) = receipts::projections(db, &keys, current_command).await?;
     let (backup_observation, relations) = preserved_history(db, project, &task.id).await?;
     Ok(Selection {

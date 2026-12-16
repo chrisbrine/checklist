@@ -1,4 +1,4 @@
-use super::{bytes, lock_corpus, lock_work, passes, purge, safe_ticket, ticket};
+use super::{bytes, lock_corpus, lock_work, passes, purge, receipts, safe_ticket, ticket};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
 use checklist_store_projects::Fault;
@@ -19,18 +19,40 @@ pub enum ClosedTurn {
     },
 }
 
+/// The store-wide receipt match of a due purge, made at a snapshot before any
+/// fence. A closed turn under the fences rereads only the receipts that can
+/// differ from it.
+pub struct ClosedScan(Option<receipts::ReceiptScan>);
+
 /// Run at the caller's snapshot, before `closed_turn` takes any fence, so a
-/// ticket that is not due takes none.
-pub async fn closed_due(db: &mut PgConnection, project: &str, task: &str) -> Result<bool, Error> {
-    Ok(due_ticket(db, project, task).await?.is_some())
+/// ticket that is not due takes none. `None` means the ticket is not due.
+pub async fn closed_due(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+) -> Result<Option<ClosedScan>, Error> {
+    let Some(due) = due_ticket(db, project, task).await? else {
+        return Ok(None);
+    };
+    if due.done_evidence {
+        return Ok(Some(ClosedScan(None)));
+    }
+    match purge::prescan(db, project, task).await {
+        Ok(scan) => Ok(Some(ClosedScan(Some(scan)))),
+        // The turn under the fences meets the same refusal and records it.
+        Err(Fault::Rule(..)) => Ok(Some(ClosedScan(None))),
+        Err(Fault::Store(error)) => Err(error),
+    }
 }
 
+/// `scan` is what `closed_due` returned at the caller's earlier snapshot.
 pub async fn closed_turn(
     db: &mut PgConnection,
     project: &str,
     task: &str,
     incarnation: Uuid,
     inputs_ready: bool,
+    scan: &ClosedScan,
 ) -> Result<ClosedTurn, Error> {
     let Some(due) = due_ticket(db, project, task).await? else {
         return Ok(ClosedTurn::Skip);
@@ -41,7 +63,7 @@ pub async fn closed_turn(
     if due.done_evidence {
         close_done_evidence(db, project, task).await
     } else {
-        purge_closed_ticket(db, project, task, incarnation).await
+        purge_closed_ticket(db, project, task, incarnation, scan.0.as_ref()).await
     }
 }
 
@@ -82,8 +104,10 @@ async fn purge_closed_ticket(
     project: &str,
     task: &str,
     incarnation: Uuid,
+    earlier: Option<&receipts::ReceiptScan>,
 ) -> Result<ClosedTurn, Error> {
-    let plan = match purge::plan(db, project, task, incarnation, purge::Caller::Sweep).await {
+    let sweep = purge::Caller::Sweep(earlier);
+    let plan = match purge::plan(db, project, task, incarnation, sweep).await {
         Ok(plan) => plan,
         Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
         Err(Fault::Store(error)) => return Err(error),

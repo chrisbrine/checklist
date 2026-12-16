@@ -1,9 +1,10 @@
-use super::LIMIT;
+use super::{LIMIT, snapshot_horizon};
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 pub(super) use checklist_store_retention_effects::advance_removal;
 use serde::Serialize;
 use sqlx::PgConnection;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -13,49 +14,133 @@ pub(super) struct Candidate {
     protected: bool,
 }
 
-/// The immutable linked operation supplies the private error's original scope.
-/// Ambiguous or missing historical bindings fall back to the store scope.
+const ALL: &str = concat!(
+    include_str!("receipts_all.sql"),
+    include_str!("receipts_match.sql")
+);
+const SINCE: &str = concat!(
+    include_str!("receipts_since.sql"),
+    include_str!("receipts_match.sql")
+);
+
+/// A receipt match made at a snapshot before the corpus fence: the oldest
+/// transaction that snapshot could not see, the keys it matched and the
+/// receipts it found.
+pub(super) struct ReceiptScan {
+    horizon: String,
+    keys: HashSet<String>,
+    matched: Vec<(String, String)>,
+}
+
+/// Commands per statement of a store-wide match, so that no statement of a
+/// large store reaches the statement timeout.
+const PAGE: i64 = 5_000;
+
+/// Match every receipt in the store against `keys` at the caller's snapshot,
+/// before the corpus fence. A protected receipt does not refuse here; the
+/// proof under the fence rereads it.
+pub(super) async fn prescan(
+    db: &mut PgConnection,
+    project: &str,
+    keys: &[String],
+) -> Result<ReceiptScan, Fault> {
+    let horizon = snapshot_horizon(db).await?;
+    let rows = all_pages(db, project, keys).await?;
+    Ok(ReceiptScan {
+        horizon,
+        keys: keys.iter().cloned().collect(),
+        matched: rows
+            .into_iter()
+            .map(|row| (row.principal, row.command_id))
+            .collect(),
+    })
+}
+
+/// The receipts a purge of `needles` expires. With an `earlier` match that
+/// covered every needle, only the receipts that can differ from it are
+/// reread; see `receipts_since.sql`. Otherwise every receipt is matched.
 pub(super) async fn select(
     db: &mut PgConnection,
     project: &str,
     needles: &[String],
+    earlier: Option<&ReceiptScan>,
 ) -> Result<Vec<Candidate>, Fault> {
-    let rows = sqlx::query_as::<_, Candidate>(
-        "SELECT c.principal::text,c.command_id::text, c.protected_refcount>0 AS protected
-         FROM checklist.commands c
-         LEFT JOIN checklist.operations slot ON (slot.principal,slot.error_command_id)=(c.principal,c.command_id)
-         LEFT JOIN checklist.operations canonical
-           ON (canonical.principal,canonical.command_id)=(c.principal,c.command_id)
-         LEFT JOIN checklist.payloads payload ON payload.id=c.payload_id
-         WHERE c.state IN ('succeeded','failed')
-           AND (
-             ((c.receipt_kind='operation_error' OR c.method='import_preview'
-                 OR ((canonical.id IS NOT NULL OR COALESCE(c.method,'') = ANY(ARRAY[
-                     'backup_create','restore_create','restore_preview','backup_prune_preview','backup_prune',
-                     'backup_incomplete_preview','backup_incomplete_retire','import_commit','import_rollback',
-                     'export_project','media_intake_preview','media_round_delete','task_purge','task_purge_preview'
-                 ])) AND COALESCE(payload.bytes,octet_length(c.result::text)) > 4194304))
-              AND CASE
-                 WHEN slot.id IS NOT NULL THEN slot.removal_scope='store' OR slot.project_id=$1
-                 WHEN canonical.id IS NOT NULL AND c.receipt_kind='command'
-                      AND canonical.method=c.method
-                      AND canonical.project_id IS NOT DISTINCT FROM c.project_id
-                      AND ((canonical.intent_digest IS NOT NULL AND canonical.intent_digest=c.digest)
-                         OR (canonical.legacy_intent_digest IS NOT NULL
-                             AND canonical.legacy_intent_digest=c.legacy_digest))
-                    THEN canonical.removal_scope='store' OR canonical.project_id=$1
-                 ELSE true END)
-             OR checklist.retention_references(c.result,$2)
-             OR (c.payload_id IS NOT NULL AND COALESCE(
-                    checklist.retention_references(checklist.retention_receipt_payload(c.payload_id),$2),true))
-           )
-         ORDER BY c.principal,c.command_id LIMIT $3",
-    ).bind(project).bind(needles).bind(LIMIT + 1).fetch_all(db).await?;
-    if rows.len() as i64 > LIMIT {
-        return Err(Fault::code("PURGE_LIMIT"));
-    }
+    let rows = match earlier.filter(|scan| needles.iter().all(|key| scan.keys.contains(key))) {
+        Some(scan) => since(db, project, needles, scan).await?,
+        None => all_pages(db, project, needles).await?,
+    };
     if rows.iter().any(|row| row.protected) {
         return Err(Fault::code("PURGE_RECEIPT_PROTECTED"));
+    }
+    Ok(rows)
+}
+
+/// Every matching receipt, one page of `PAGE` commands per statement. A
+/// repeatable-read caller sees one snapshot across the pages.
+async fn all_pages(
+    db: &mut PgConnection,
+    project: &str,
+    needles: &[String],
+) -> Result<Vec<Candidate>, Fault> {
+    let mut rows = Vec::new();
+    let mut after: Option<(String, String)> = None;
+    loop {
+        let (from_principal, from_id) = after.clone().unzip();
+        let end: Option<(String, String)> = sqlx::query_as(
+            "SELECT principal::text,command_id::text FROM checklist.commands
+             WHERE $1::text IS NULL OR (principal,command_id) > ($1::text COLLATE \"C\",$2::text COLLATE \"C\")
+             ORDER BY principal,command_id OFFSET $3 LIMIT 1",
+        )
+        .bind(&from_principal)
+        .bind(&from_id)
+        .bind(PAGE - 1)
+        .fetch_optional(&mut *db)
+        .await?;
+        let (to_principal, to_id) = end.clone().unzip();
+        let page = sqlx::query_as::<_, Candidate>(ALL)
+            .bind(project)
+            .bind(needles)
+            .bind(LIMIT + 1)
+            .bind(&from_principal)
+            .bind(&from_id)
+            .bind(&to_principal)
+            .bind(&to_id)
+            .fetch_all(&mut *db)
+            .await?;
+        rows.extend(page);
+        if rows.len() as i64 > LIMIT {
+            return Err(Fault::code("PURGE_LIMIT"));
+        }
+        if end.is_none() {
+            return Ok(rows);
+        }
+        after = end;
+    }
+}
+
+/// The current matches among the receipts that can differ from `scan`.
+async fn since(
+    db: &mut PgConnection,
+    project: &str,
+    needles: &[String],
+    scan: &ReceiptScan,
+) -> Result<Vec<Candidate>, Fault> {
+    let (principals, ids): (Vec<&str>, Vec<&str>) = scan
+        .matched
+        .iter()
+        .map(|(principal, id)| (principal.as_str(), id.as_str()))
+        .unzip();
+    let rows = sqlx::query_as::<_, Candidate>(SINCE)
+        .bind(project)
+        .bind(needles)
+        .bind(LIMIT + 1)
+        .bind(&scan.horizon)
+        .bind(&principals)
+        .bind(&ids)
+        .fetch_all(db)
+        .await?;
+    if rows.len() as i64 > LIMIT {
+        return Err(Fault::code("PURGE_LIMIT"));
     }
     Ok(rows)
 }

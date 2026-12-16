@@ -16,7 +16,7 @@ from generations import GENERATION_FIELDS, Generations
 from move_limits import LIMITS
 from move_progress import pulse
 from postgres import relation
-from projection_frames import derived_frames, overview_text_width, projected_frame, sql_columns
+from projection_frames import GENERATED_WIDTHS, derived_frames, overview_text_width, projected_frame, sql_columns
 from record_contract import (MEDIA, REVISIONS, ROUTES, WORKFLOW, Route, bounded_default, pick,
                              source_columns, target_column, source_row, time, transformed, wire_integer)
 from rendered_limits import JsonBody, rendered_json_size
@@ -548,7 +548,7 @@ class Ledger:
             computed[field] = value
         if schema_columns:
             covered = set(checked) | set(computed)
-            exclusions = {column for name, column in COLUMN_EXCLUSIONS if name == table}
+            exclusions = {column for name, column in COLUMN_EXCLUSIONS if name == table} | GENERATED_WIDTHS.get(table, {}).keys()
             unexpected = set(raw) - covered - exclusions
             require(not unexpected, f"target {table} has unchecked columns: " + ", ".join(sorted(unexpected)))
         difference = {field for field in fields if not exact(fields[field], checked[field])}

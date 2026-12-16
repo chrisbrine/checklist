@@ -1,15 +1,14 @@
 //! Opt-in measurement at production scale (about 22,000 storage jobs and
 //! 120,000 items). Run it with
-//! `cargo test --test retention_records -- --ignored fence_hold --nocapture`.
+//! `cargo test --test retention_measure -- --ignored fence_hold --nocapture`.
 //! It reports how long the corpus fence stays unavailable to another session
 //! and how long a concurrent command insert waits. The baseline holds the
 //! fence across the full storage-job match, as the retention turns did before.
 
-use super::fence_scan::fence_free;
 use super::identity_fixture::{Fixture, PROJECT};
 use super::job_sql::full_walk;
-use super::lock_starvation::{
-    bounded_write, init_fixture, insert_fixture_command, seed_bulk_storage_jobs,
+use super::support::{
+    bounded_write, fence_free, init_fixture, insert_fixture_command, seed_bulk_storage_jobs,
     seed_done_tickets_and_shared_object,
 };
 use checklist_store_runtime::retention_records as store;
@@ -17,7 +16,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-struct Observed {
+pub(crate) struct Observed {
     elapsed: Duration,
     fence_hold: Duration,
     write_wait: Duration,
@@ -26,7 +25,7 @@ struct Observed {
 }
 
 impl Observed {
-    fn report(&self, label: &str) {
+    pub(crate) fn report(&self, label: &str) {
         println!(
             "{label}: fence unavailable {:?} at most, command insert {:?} at most \
              ({} inserts, {} refused), {:?} in all",
@@ -92,7 +91,7 @@ async fn held_match(f: &Fixture) {
     tx.commit().await.unwrap();
 }
 
-async fn observe(f: &Fixture, op: impl Future<Output = ()>) -> Observed {
+pub(crate) async fn observe(f: &Fixture, op: impl Future<Output = ()>) -> Observed {
     let done = AtomicBool::new(false);
     let started = Instant::now();
     let run = async {

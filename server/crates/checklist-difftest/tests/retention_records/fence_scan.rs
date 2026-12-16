@@ -3,26 +3,22 @@
 //! written before the fence and reads only candidate documents (CL-696).
 
 use super::identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
-use super::job_sql::JOB_EDGES;
-use super::lock_starvation::{
-    check_sql, init_fixture, insert_ticket, seed_bulk_storage_jobs,
-    seed_done_tickets_and_shared_object, seed_managed_attachment,
+use super::lock_starvation::check_sql;
+use super::support::{
+    init_fixture, insert_ticket, seed_bulk_storage_jobs, seed_done_tickets_and_shared_object,
+    seed_managed_attachment,
 };
+use super::table_gate::{TableWait, table_waits};
 use checklist_store_runtime::retention_records as store;
 use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Transaction};
-use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::time::Duration;
 
+const JOB_EDGES: &str =
+    include_str!("../../../checklist-store-retention/src/retention_records/job_edges.sql");
 /// Only the storage-job match probes the token indexes.
 const MATCH_MARK: &str = "reference_tokens";
-
-/// One time a retention statement waited for `storage_job_items`.
-struct ItemsWait {
-    fence_free: bool,
-    query: String,
-}
+const ITEMS: &str = "checklist.storage_job_items";
 
 pub(crate) async fn storage_job_match_runs_under_the_corpus_fence() {
     let f = init_fixture().await;
@@ -30,7 +26,7 @@ pub(crate) async fn storage_job_match_runs_under_the_corpus_fence() {
     seed_bulk_storage_jobs(&f, att_id, 100).await;
 
     let turn = store::closed_turn(&f.store, PROJECT, "done-with-obj");
-    let (turn, waits) = items_waits(&f.pool, turn).await;
+    let (turn, waits) = table_waits(&f.pool, ITEMS, turn).await;
     assert_eq!(turn.unwrap()["cause"], "done_evidence");
     assert_matches_under_fence(&waits, 0);
 
@@ -38,7 +34,7 @@ pub(crate) async fn storage_job_match_runs_under_the_corpus_fence() {
     // with nothing to retire never takes it. The retiring proof matches again
     // under the fence.
     let page = store::retire_cleanup_previews(&f.store, PROJECT, None);
-    let (retired, waits) = items_waits(&f.pool, page).await;
+    let (retired, waits) = table_waits(&f.pool, ITEMS, page).await;
     assert_eq!(retired.unwrap(), (1, Some("exp-unreferenced".into())));
     assert_matches_under_fence(&waits, 1);
     assert!(
@@ -56,7 +52,7 @@ pub(crate) async fn storage_job_match_runs_under_the_corpus_fence() {
 
 /// Every storage-job match reached the items under the corpus fence, except
 /// `unfenced` snapshot checks before it, and at least one was fenced.
-fn assert_matches_under_fence(waits: &[ItemsWait], unfenced: usize) {
+fn assert_matches_under_fence(waits: &[TableWait], unfenced: usize) {
     let matches: Vec<_> = waits
         .iter()
         .filter(|wait| wait.query.contains(MATCH_MARK))
@@ -67,78 +63,6 @@ fn assert_matches_under_fence(waits: &[ItemsWait], unfenced: usize) {
         matches.len() > free,
         "no storage-job match ran under the fence"
     );
-}
-
-/// Run `op` while this session holds `storage_job_items` exclusively ahead of
-/// each `op` transaction. Each time `op` waits for the table, record whether
-/// another session can take the corpus fence, then let it through.
-async fn items_waits<T>(pool: &PgPool, op: impl Future<Output = T>) -> (T, Vec<ItemsWait>) {
-    let done = AtomicBool::new(false);
-    let gate = lock_items(pool).await;
-    let run = async {
-        let output = op.await;
-        done.store(true, Ordering::SeqCst);
-        output
-    };
-    tokio::join!(run, watch_items(pool, &done, gate))
-}
-
-/// Record each wait for `storage_job_items` and let that transaction through,
-/// until `done` is set and nothing waits.
-async fn watch_items(
-    pool: &PgPool,
-    done: &AtomicBool,
-    mut gate: Transaction<'static, Postgres>,
-) -> Vec<ItemsWait> {
-    let mut waits = Vec::new();
-    loop {
-        if let Some(query) = waiting_on_items(pool).await {
-            let fence_free = fence_free(pool).await;
-            waits.push(ItemsWait { fence_free, query });
-            gate.commit().await.unwrap();
-            // Granted when that transaction ends, ahead of the next one.
-            gate = lock_items(pool).await;
-            continue;
-        }
-        if done.load(Ordering::SeqCst) {
-            gate.commit().await.unwrap();
-            return waits;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-}
-
-async fn lock_items(pool: &PgPool) -> Transaction<'static, Postgres> {
-    let mut gate = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE checklist.storage_job_items IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *gate)
-        .await
-        .unwrap();
-    gate
-}
-
-async fn waiting_on_items(pool: &PgPool) -> Option<String> {
-    sqlx::query_scalar(
-        "SELECT a.query FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
-         WHERE l.locktype='relation' AND l.relation='checklist.storage_job_items'::regclass
-           AND NOT l.granted AND a.datname=current_database()
-         LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await
-    .unwrap()
-}
-
-pub(crate) async fn fence_free(pool: &PgPool) -> bool {
-    let mut probe = pool.begin().await.unwrap();
-    let free = sqlx::query(
-        "SELECT 1 FROM checklist.epic_reference_fence WHERE singleton FOR SHARE NOWAIT",
-    )
-    .execute(&mut *probe)
-    .await
-    .is_ok();
-    probe.rollback().await.unwrap();
-    free
 }
 
 pub(crate) async fn closed_turn_keeps_an_object_named_by_a_job_written_before_the_fence() {
@@ -202,7 +126,7 @@ async fn original_reasons(f: &Fixture, ticket: &str) -> Vec<Option<String>> {
     .unwrap()
 }
 
-async fn wait_for_removal_fence(pool: &PgPool) {
+pub(crate) async fn wait_for_removal_fence(pool: &PgPool) {
     for _ in 0..1000 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()

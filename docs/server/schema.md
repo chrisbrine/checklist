@@ -344,6 +344,16 @@ kind on every item write and again when a job's kind changes, so no writer can s
 another value. The match passes the target keys through a materialized CTE. A folded
 key list made the planner estimate nearly every row for a wide target set and tokenize
 every document instead.
+A closed-ticket purge matches command receipts at a snapshot before it takes the
+exclusive lock. Under the lock it rereads only the receipts whose command or operation
+rows were written since that snapshot's xmin, plus the receipts the snapshot matched.
+Each command and operation row keeps its last writer in the indexed `write_xid`
+(migration 070224), which a trigger sets on every insert and update, so the reread reads
+only recent rows. A sequence number could not serve: a writer can draw one before the
+snapshot and commit after it. The purge finds the events it scrubs through this index
+(events whose row names a purged key, and unproven events), then applies the exact
+entity and payload match to each one. A purged key that is a retired Epic target fails
+closed (CL-682).
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed.
