@@ -1,5 +1,7 @@
 """Cargo reverse-dependency and store-area gate routing for affected.py."""
 
+from pathlib import Path
+
 STORE_FACADE = "checklist-store"
 STORE_PREFIX = f"{STORE_FACADE}-"
 STORE_CORE = "checklist-store-core"
@@ -225,18 +227,9 @@ STORE_GATE_SPECS = {
     )),
     # CL-638: unit tests of the catalog comparison rules in checklist-domain.
     "catalog_discovery": (None, ("checklist-domain",), ()),
-    # CL-638: reads the production text of every crate that names agent_rule_changes
-    # (its gate files and the reviewed other files) against the checklist-wire table.
-    "rule_gate_inventory": (None, (
-        "checklist-domain", "checklist-wire", "checklist-api-registry", "checklist-client-transport",
-        "checklist-object-operations", "checklist-transfer-edge", "checklist-cli-move",
-        "checklist-server",
-    ), (
-        "core", "runtime", "authority", "backup-records", "communication", "identity-service",
-        "media-authoring", "media-intake", "media-service", "owner-service", "project-access",
-        "project-service", "project-transfer", "projects", "records", "records-service", "retention",
-        "review-mutations", "tickets",
-    )),
+    # CL-638: the gate inventory reads the production source of every server crate
+    # (tests/rule_gate_inventory/source.rs); register_store_gates adds every crate.
+    "rule_gate_inventory": (None, ("checklist-domain", "checklist-wire"), ()),
 }
 WEB_GATE_STORE_AREAS = {
     "browser_reader": ((), ("activity-service", "project-access", "owner-service")),
@@ -309,6 +302,10 @@ def register_store_gates(gate_packages, packages):
         owners.update(_expand_tokens(extras, groups))
         owners.update(f"{STORE_PREFIX}{area}" for area in areas)
         gate_packages[gate] = owners
+    # rule_gate_inventory reads every server crate's production source (source.rs).
+    crates = Path(__file__).resolve().parents[1] / "crates"
+    gate_packages["rule_gate_inventory"].update(
+        p.name for p in crates.iterdir() if (p / "Cargo.toml").is_file() and p.name != "checklist-difftest")
     for gate, (extras, areas) in WEB_GATE_STORE_AREAS.items():
         gate_packages[gate].update(_expand_tokens(extras, groups))
         gate_packages[gate].update(f"{STORE_PREFIX}{area}" for area in areas)

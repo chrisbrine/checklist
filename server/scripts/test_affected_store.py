@@ -19,9 +19,9 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
                   "mac_supervisor", "move_export", "move_verify"}
 # (crate, required_gates, excluded_gates, unrelated_crate, max_gates)
 # Pass 30 raised tickets, triage, review (60 -> 63), communication (68 -> 69) and
-# media-authoring (66 -> 68) by three gates that read these crates through their
-# project-service, agent-service and api-registry dependents: CL-570 ticket_search,
-# CL-639 compact_lists and CL-638 rule_gate_inventory.
+# media-authoring (66 -> 68) by three gates: CL-570 ticket_search and CL-639
+# compact_lists read these crates through their project-access, project-service and
+# agent-service dependents, and CL-638 rule_gate_inventory reads every crate's source.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
