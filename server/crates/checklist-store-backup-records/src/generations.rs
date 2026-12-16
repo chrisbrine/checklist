@@ -390,13 +390,11 @@ pub async fn finish_retirement(db: &mut PgConnection, proof: &Retirement) -> Res
             Err(Error::Conflict)
         };
     }
-    sqlx::query(
-        "DELETE FROM checklist.backup_object_pins WHERE backup_id=$1 AND released_at IS NOT NULL",
-    )
-    .bind(&proof.backup_id)
-    .execute(&mut *db)
-    .await?;
-    sqlx::query("DELETE FROM checklist.backup_objects WHERE backup_id=$1")
+    sqlx::query("DELETE FROM checklist.backup_object_pins WHERE backup_id=$1::checklist.entity_id AND released_at IS NOT NULL")
+        .bind(&proof.backup_id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM checklist.backup_objects WHERE backup_id=$1::checklist.entity_id")
         .bind(&proof.backup_id)
         .execute(&mut *db)
         .await?;

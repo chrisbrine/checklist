@@ -353,7 +353,18 @@ only recent rows. A sequence number could not serve: a writer can draw one befor
 snapshot and commit after it. The purge finds the events it scrubs through this index
 (events whose row names a purged key, and unproven events), then applies the exact
 entity and payload match to each one. A purged key that is a retired Epic target fails
-closed (CL-682).
+closed (CL-682). Migration `070229` (`retention_and_bulk_read_indexes`, CL-691 batches
+B1/B5) adds ten partial or composite indexes (index-only; no new tables, triggers, or
+role-grant changes) for ticket ownership walks (`workflow_records_task_idx`,
+`workflow_records_parent_scope_idx`, `human_requests_task_idx`, `handoffs_task_idx`,
+`object_references_ticket_idx`), active GET reader checks
+(`transfer_grants_get_object_idx`), operation-intent receipt scans
+(`operations_intent_idx`), missing-object capture lookups
+(`object_references_capture_idx`), media-deletion history events
+(`events_media_kind_idx`), and project-export media storage jobs
+(`storage_jobs_media_owner_idx`). Any future redesign of `epic_incoming_refs` itself
+awaits an explicit owner decision; see
+[epic-reference-index-design.md](epic-reference-index-design.md).
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed.

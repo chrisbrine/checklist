@@ -131,13 +131,12 @@ impl Captures {
     ) -> Res<(i64, i64, Vec<String>)> {
         // Bound count and byte totals independently before any object dispatch.
         // No SQL path silently drops a reachable or unsupported locator.
-        let (objects, logical_bytes, invalid): (i64, i64, bool) = sqlx::query_as(
-            "SELECT count(*),coalesce(sum(size),0)::bigint,
-                    coalesce(bool_or(bucket<>$1 OR provider_version IS NOT NULL OR
-                     (state='trashed' AND (trash_key IS NULL OR trash_provider_version IS NOT NULL))),false)
-             FROM (SELECT * FROM checklist.objects WHERE bucket_role='managed' AND state IN ('available','trashed')
-                   LIMIT $2) candidate",
-        ).bind(self.managed.bucket()).bind(MAX_CAPTURE_OBJECTS + 1).fetch_one(&mut **tx).await?;
+        let (objects, logical_bytes, invalid): (i64, i64, bool) =
+            sqlx::query_as(include_str!("snapshot_bounds.sql"))
+                .bind(self.managed.bucket())
+                .bind(MAX_CAPTURE_OBJECTS + 1)
+                .fetch_one(&mut **tx)
+                .await?;
         if objects > MAX_CAPTURE_OBJECTS {
             return Err(Error::CaptureObjectCapacity);
         }
@@ -232,32 +231,23 @@ async fn pin_snapshot(
     database_part: Uuid,
     metadata: &CaptureMetadata,
 ) -> Res<()> {
-    let pinned = sqlx::query(
-        "INSERT INTO checklist.backup_capture_locators(backup_id,object_id,size,sha256,locator)
-         SELECT $1,id,size,sha256,jsonb_build_object('bucket',bucket,'key',
-                CASE WHEN state='trashed' THEN trash_key ELSE object_key END)
-         FROM checklist.objects WHERE bucket_role='managed' AND state IN ('available','trashed')",
-    )
-    .bind(id)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
+    let pinned = sqlx::query(include_str!("pin_snapshot.sql"))
+        .bind(id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
     if pinned != metadata.objects as u64 {
         return Err(Error::Unproved);
     }
     reserve_recovery(tx, database_part, &metadata.database).await?;
-    sqlx::query(
-        "UPDATE checklist.backup_capture_barriers SET state='capturing',source_head=$2,
-                source_snapshot_digest=$3,database_part=$4,capture_metadata=$5
-         WHERE backup_id=$1 AND state='draining'",
-    )
-    .bind(id)
-    .bind(metadata.event_head)
-    .bind(metadata.database.proof.sha256.as_slice())
-    .bind(database_part)
-    .bind(Json(metadata))
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query(include_str!("mark_capturing.sql"))
+        .bind(id)
+        .bind(metadata.event_head)
+        .bind(metadata.database.proof.sha256.as_slice())
+        .bind(database_part)
+        .bind(Json(metadata))
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 pub(super) async fn reserve_recovery(
@@ -266,12 +256,13 @@ pub(super) async fn reserve_recovery(
     object: &StoredObject,
 ) -> Res<()> {
     let size = i64::try_from(object.proof.bytes).map_err(unproved)?;
-    sqlx::query(
-        "INSERT INTO checklist.objects(id,object_series_id,kind,revision,object_version,bucket,bucket_role,
-                   object_key,display_name,size,sha256,state,created_at,updated_at)
-         VALUES($1,$1,'backup',1,1,$2,'operator_recovery',$3,'backup',$4,$5,'verifying',clock_timestamp(),clock_timestamp())",
-    )
-    .bind(id).bind(object.locator.bucket()).bind(object.locator.key())
-    .bind(size).bind(object.proof.sha256.as_slice()).execute(&mut **tx).await?;
+    sqlx::query(include_str!("reserve_recovery.sql"))
+        .bind(id)
+        .bind(object.locator.bucket())
+        .bind(object.locator.key())
+        .bind(size)
+        .bind(object.proof.sha256.as_slice())
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }

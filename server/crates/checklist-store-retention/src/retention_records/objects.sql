@@ -1,10 +1,10 @@
-WITH candidates AS (
+, candidates AS (
     SELECT o.*,
            CASE WHEN link.original THEN link.attachment_id END AS attachment_id,
            CASE WHEN link.original THEN link.attachment_revision END AS attachment_revision,
            link.link_count,
            link.foreign_reference, link.original, link.protected_attachment
-      FROM checklist.objects o
+      FROM target_objects o
       CROSS JOIN LATERAL (
         SELECT min(a.id::text) FILTER (WHERE exact.original) AS attachment_id,
                (max(a.revision) FILTER (WHERE exact.original))::bigint AS attachment_revision,
@@ -43,9 +43,7 @@ WITH candidates AS (
         ) exact
         WHERE r.object_id=o.id
       ) link
-     WHERE o.project_id=$1 AND o.ticket_id=$2 AND o.bucket_role='managed'
-       AND o.state='available' AND (NOT $3 OR link.original)
-       AND ($8::uuid IS NULL OR o.id=$8)
+     WHERE (NOT $3 OR link.original)
 )
 SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256,
        o.kind,o.attachment_id,o.attachment_revision,
