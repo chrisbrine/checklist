@@ -48,7 +48,8 @@
     "checklist-store-media-decisions/src/engine/terminal.rs"
   ],
   "operation_semantic_commits": [
-    "checklist-store-admission/src/lib.rs"
+    "checklist-store-admission/src/operations/repair_jobs.sql",
+    "checklist-store-admission/src/operations/repair_operations.sql"
   ],
   "ticket_search_grams": [
     "checklist-store-retention/src/retention_records/purge.rs"
