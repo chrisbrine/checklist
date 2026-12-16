@@ -13,6 +13,8 @@ mod scenarios;
 #[cfg(target_os = "macos")]
 #[path = "scenario_support/swift_reference.rs"]
 mod swift_reference;
+#[path = "projects/ticket_search_matcher.rs"]
+mod ticket_search_matcher;
 
 #[tokio::test]
 async fn taxonomy_contract() {

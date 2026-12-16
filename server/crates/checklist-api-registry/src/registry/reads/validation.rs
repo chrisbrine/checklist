@@ -53,11 +53,19 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
             return Err(invalid_input(field, "declared parameter of this tool"));
         };
         if !matches_query_field(value, prop) {
-            return Err(invalid_input(field, prop["type"].as_str().unwrap_or("valid value")));
+            return Err(invalid_input(
+                field,
+                prop["type"].as_str().unwrap_or("valid value"),
+            ));
         }
     }
     let check_id = matches!(method, "review_context" | "review_prepare");
-    for field in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+    for field in schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
         let Some(value) = fields.get(field) else {
             return Err(invalid_input(field, "required field"));
         };
@@ -69,7 +77,10 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
 }
 
 fn invalid_input(field: &str, expected: &str) -> ReadError {
-    ReadError::Rule("INVALID_INPUT", json!({"field": field, "expected": expected}))
+    ReadError::Rule(
+        "INVALID_INPUT",
+        json!({"field": field, "expected": expected}),
+    )
 }
 
 pub(super) fn query_arguments(
