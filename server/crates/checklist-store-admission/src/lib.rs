@@ -20,35 +20,47 @@ pub async fn restore_operations(db: &mut PgConnection) -> Result<(), Error> {
     Ok(())
 }
 
+/// The semantic-commit repair: settle the operations, then complete their open jobs. The
+/// one-operation form appends `AND o.id = $1`; each form is its own statement, so both
+/// plans probe an index (migration 070225) instead of a filter that defeats it.
+const REPAIR_ALL: [&str; 2] = [
+    include_str!("operations/repair_operations.sql"),
+    include_str!("operations/repair_jobs.sql"),
+];
+const REPAIR_ONE: [&str; 2] = [
+    concat!(
+        include_str!("operations/repair_operations.sql"),
+        "  AND o.id = $1"
+    ),
+    concat!(
+        include_str!("operations/repair_jobs.sql"),
+        "  AND o.id = $1"
+    ),
+];
+
+/// Settle operations whose command is semantically committed: one operation, or
+/// every unsettled one.
 pub async fn repair_semantic_commits(
     db: &mut PgConnection,
     id: Option<Uuid>,
 ) -> Result<u64, Error> {
-    let repaired = sqlx::query!(
-        "UPDATE checklist.operations o SET state = 'succeeded', revision = o.revision + 1,
-             outcome_unknown = false, recoverable = false, interruption_code = NULL,
-             interruption_replay_until = NULL, terminal_at = COALESCE(o.terminal_at, clock_timestamp())
-         FROM checklist.operation_semantic_commits proof
-         WHERE o.id = proof.operation_id AND ($1::uuid IS NULL OR o.id = $1)
-           AND (o.state IN ('queued','running') OR (o.state = 'failed' AND (o.recoverable OR o.method = 'backup_create')))",
-        id
-    )
-    .execute(&mut *db)
-    .await?;
-    sqlx::query(
-        "UPDATE checklist.worker_jobs j
-         SET state = 'complete', lease_owner = NULL, lease_until = NULL,
-             lease_epoch = j.lease_epoch + 1
-         FROM checklist.operations o
-         JOIN checklist.operation_semantic_commits proof ON proof.operation_id = o.id
-         WHERE j.kind = 'operation' AND j.target_id = o.id::text AND j.dedupe_key = o.id::text
-           AND ($1::uuid IS NULL OR o.id = $1)
-           AND o.state = 'succeeded' AND j.state <> 'complete'",
-    )
-    .bind(id)
-    .execute(db)
-    .await?;
-    Ok(repaired.rows_affected())
+    let [operations, jobs] = if id.is_some() { REPAIR_ONE } else { REPAIR_ALL };
+    let repaired = execute_repair(&mut *db, operations, id).await?;
+    execute_repair(db, jobs, id).await?;
+    Ok(repaired)
+}
+
+async fn execute_repair(
+    db: &mut PgConnection,
+    sql: &'static str,
+    id: Option<Uuid>,
+) -> Result<u64, Error> {
+    let query = sqlx::query(sql);
+    let query = match id {
+        Some(id) => query.bind(id),
+        None => query,
+    };
+    Ok(query.execute(db).await?.rows_affected())
 }
 
 pub async fn reconcile_operations(db: &mut PgConnection, code: &str) -> Result<(), Error> {
@@ -79,9 +91,11 @@ pub async fn reconcile_selected(
     sqlx::query(
         "UPDATE checklist.worker_jobs j SET state = 'suspended', lease_owner = NULL,
              lease_until = NULL, last_error_code = $1
-         FROM checklist.operations o WHERE j.kind = 'operation' AND j.target_id = o.id::text
-           AND j.state IN ('ready','leased') AND o.state IN ('failed','succeeded')
-           AND NOT (o.method=ANY($2::text[]))",
+         FROM checklist.operations o
+         WHERE j.kind = 'operation' AND j.state IN ('ready','leased')
+           AND o.id = CASE WHEN pg_input_is_valid(j.target_id, 'uuid') THEN j.target_id::uuid END
+           AND j.target_id = o.id::text
+           AND o.state IN ('failed','succeeded') AND NOT (o.method=ANY($2::text[]))",
     )
     .bind(code)
     .bind(excluded)

@@ -8,8 +8,9 @@
 WITH orphaned AS (
     SELECT o.id, j.id AS job_id
     FROM checklist.operations o
-    JOIN checklist.worker_jobs j ON j.kind = 'operation' AND j.target_id = o.id::text
-        AND j.dedupe_key = j.target_id
+    JOIN checklist.worker_jobs j ON j.kind = 'operation'
+        AND o.id = CASE WHEN pg_input_is_valid(j.target_id, 'uuid') THEN j.target_id::uuid END
+        AND j.target_id = o.id::text AND j.dedupe_key = j.target_id
     WHERE o.state IN ('queued','running') AND (
         o.method IN ('review_evidence_add','batch_review_record') AND (
             j.state = 'leased' AND j.lease_until <= statement_timestamp() - $1 * interval '1 second'

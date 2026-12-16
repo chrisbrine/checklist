@@ -296,7 +296,8 @@ fn preview_result_data(summary: &PreviewSummary) -> Result<Value, Error> {
 pub async fn reconcile_restore_holds(db: &mut PgConnection) -> Result<(), Error> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT o.id FROM checklist.storage_holds h JOIN checklist.operations o
-             ON h.id='restore:' || o.id::text
+             ON o.id=CASE WHEN pg_input_is_valid(substr(h.id,9),'uuid') THEN substr(h.id,9)::uuid END
+              AND h.id='restore:' || o.id::text
              WHERE h.kind='restore_backup' AND h.state='active'
               AND o.method IN ('restore_preview','restore_create') AND o.state IN ('succeeded','failed')
              ORDER BY h.id LIMIT 16",

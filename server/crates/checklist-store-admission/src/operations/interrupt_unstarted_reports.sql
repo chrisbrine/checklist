@@ -4,8 +4,9 @@ WITH unstarted AS (
     SELECT o.id, j.id AS job_id
     FROM checklist.operations o
     JOIN checklist.commands c USING (principal, command_id)
-    JOIN checklist.worker_jobs j ON j.kind = 'operation' AND j.target_id = o.id::text
-        AND j.dedupe_key = j.target_id AND j.project_id = o.project_id
+    JOIN checklist.worker_jobs j ON j.kind = 'operation'
+        AND o.id = CASE WHEN pg_input_is_valid(j.target_id, 'uuid') THEN j.target_id::uuid END
+        AND j.target_id = o.id::text AND j.dedupe_key = j.target_id AND j.project_id = o.project_id
     JOIN checklist.installation i ON i.singleton AND i.incarnation = o.incarnation
     WHERE o.method = 'review_evidence_add' AND o.state = 'queued' AND o.revision = 1
         AND o.started_at IS NULL AND NOT o.outcome_unknown AND NOT o.recoverable

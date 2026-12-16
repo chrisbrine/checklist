@@ -189,9 +189,14 @@ from the original command receipt.
 
 Workers claim at most 16 eligible rows with `FOR UPDATE SKIP LOCKED` in a short
 transaction, using the readiness or expired-lease index. An operation lane finds each
-job's operation through the `operations` primary key (CL-696). Increment lease epoch, owner
-and deadline before commit. Defaults are 30 s leases and a renew before 15 s of elapsed
-work. Check `(id, lease_owner, lease_epoch)` on renew and finish. Retry transient failures
+job's operation through the `operations` primary key (CL-696). Worker turns read only
+unsettled rows (CL-691, migration 070225): `operations_active_idx` (queued or running, by
+method and incarnation), `operations_unsettled_idx` (also recoverable and failed
+`backup_create`: the semantic-commit repair's predicate) and `worker_jobs_open_idx` (jobs
+not complete). A job reaches its operation by a uuid probe that keeps only the ID's exact
+text. A lookup of one operation is its own statement, not an optional `$1 IS NULL OR`
+filter. Increment lease epoch, owner and deadline before commit. Defaults are 30 s leases
+and a renew before 15 s of elapsed work. Check `(id, lease_owner, lease_epoch)` on renew and finish. Retry transient failures
 with 1, 5 and 30 s backoff only where no effect is possible or verified idempotency exists. Record the service error; an existing family with a stricter
 matching-failure bound keeps that bound. Process paged durable operations as resumable
 steps. A lost effect response goes to reconciliation using stable version/intent identity.

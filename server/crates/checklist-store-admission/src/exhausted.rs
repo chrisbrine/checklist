@@ -23,22 +23,12 @@ impl AdmissionStore {
     /// already suspended with exhausted attempts and no live lease.
     pub async fn next_exhausted_operation(&self, method: &str) -> Result<Option<Uuid>, Error> {
         let (mut tx, _) = self.begin(Lane::Read).await?;
-        let id: Option<Uuid> = sqlx::query_scalar(
-            "SELECT o.id
-             FROM checklist.operations o
-             JOIN checklist.worker_jobs j
-               ON j.kind = 'operation' AND j.target_id = o.id::text AND j.dedupe_key = o.id::text
-             WHERE o.incarnation = $1 AND o.method = $2 AND o.state IN ('queued', 'running')
-               AND j.state = 'suspended' AND j.last_error_code = $3
-               AND j.lease_owner IS NULL AND j.lease_until IS NULL
-             ORDER BY o.created_at, o.id
-             LIMIT 1",
-        )
-        .bind(self.identity.incarnation)
-        .bind(method)
-        .bind(EXHAUSTED_CODE)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let id: Option<Uuid> = sqlx::query_scalar(include_str!("operations/next_exhausted.sql"))
+            .bind(self.identity.incarnation)
+            .bind(method)
+            .bind(EXHAUSTED_CODE)
+            .fetch_optional(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(id)
     }
