@@ -315,9 +315,9 @@ pub(super) fn transfer_request(
     source_deadline: Option<Instant>,
 ) -> Result<RequestBuilder, CaptureFailure> {
     let client = if source_deadline.is_some() {
-        &session.server.object_client
+        &session.server.clients.object
     } else {
-        &session.server.client
+        &session.server.clients.pooled
     };
     let request = object::upload(client, transfer, size, digest, |url| {
         fixture_transfer_url(session, url)

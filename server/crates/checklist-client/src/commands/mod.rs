@@ -23,11 +23,11 @@ use checklist_client_transport::command::CommandRequest;
 use checklist_client_transport::command::safe_segment;
 pub(crate) use checklist_client_transport::command::{canonical_id, known_outcome, validate_name};
 pub(crate) use checklist_client_transport::http::{
-    read_issuer_reply, read_reply, read_success, send, with_json,
+    Clients, origin_request, read_issuer_reply, read_reply, read_success, send, with_json,
 };
 use checklist_domain::identity::Origin;
 use reqwest::{
-    Client, Method, RequestBuilder, Url,
+    Method, RequestBuilder, Url,
     header::{self, HeaderValue},
 };
 use serde_json::Value;
@@ -46,8 +46,7 @@ pub use checklist_client_transport::{Error, FRAME_BYTES};
 #[derive(Clone)]
 pub struct Server {
     origin: Url,
-    client: Client,
-    object_client: Client,
+    clients: Clients,
 }
 
 impl Server {
@@ -57,17 +56,8 @@ impl Server {
     }
 
     fn with_clients(origin: Url, trust: Trust<'_>, https_only: bool) -> Result<Self, Error> {
-        Ok(Self {
-            origin,
-            client: checklist_client_transport::http::server_client(
-                &trust,
-                https_only,
-                Some(Duration::from_secs(55)),
-            )?,
-            object_client: checklist_client_transport::http::server_client(
-                &trust, https_only, None,
-            )?,
-        })
+        let clients = Clients::new(&trust, https_only)?;
+        Ok(Self { origin, clients })
     }
 
     pub fn origin(&self) -> &str {
@@ -78,19 +68,18 @@ impl Server {
         self.request_with_query(method, segments, &[])
     }
 
+    /// A new connection for a POST that must never be sent twice (CL-708).
+    pub(crate) fn single_use_request(&self, method: Method, path: &[&str]) -> RequestBuilder {
+        origin_request(&self.clients.single_use, &self.origin, method, path, &[])
+    }
+
     fn request_with_query(
         &self,
         method: Method,
         segments: &[&str],
         query: &[(String, String)],
     ) -> RequestBuilder {
-        checklist_client_transport::http::origin_request(
-            &self.client,
-            &self.origin,
-            method,
-            segments,
-            query,
-        )
+        origin_request(&self.clients.pooled, &self.origin, method, segments, query)
     }
 
     /// Construct a direct MCP client only in a trusted context with an enrolled

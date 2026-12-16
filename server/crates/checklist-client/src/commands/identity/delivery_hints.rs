@@ -16,7 +16,7 @@ impl Machine {
 
     pub async fn delivery_hint_stream(&self, checkpoint: Option<&str>) -> Result<Sse, Error> {
         let mut request = self
-            .report_host(self.machine_request(Method::GET, PATH)?)
+            .report_host(self.machine_access(self.server.request(Method::GET, PATH))?)
             .header("accept", "text/event-stream");
         if let Some(checkpoint) = checkpoint {
             request = request.header("last-event-id", checkpoint);

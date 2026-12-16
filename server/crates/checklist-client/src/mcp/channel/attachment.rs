@@ -44,7 +44,7 @@ impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Broker for BoundObjects<'
         self.0.clone()
     }
     fn object_client(&self) -> &Client {
-        &self.0.server.object_client
+        &self.0.server.clients.object
     }
     fn permits_fixture_url(&self, url: &Url) -> bool {
         fixture_transfer_url(self.0, url)

@@ -10,12 +10,57 @@ use std::time::Duration;
 
 const INITIAL_JSON_RESERVE: usize = 4 * 1024 * 1024;
 
+/// The server closes an idle keep-alive connection 3 s after its last response
+/// (its HTTP/1 header read timeout). Reuse a pooled connection only well inside
+/// that window, so a request never races the server's close (CL-708).
+const POOL_IDLE: Duration = Duration::from_millis(1500);
+
+/// The clients of one server origin, all with the same transport policy.
+#[derive(Clone)]
+pub struct Clients {
+    /// Bounded requests on pooled connections.
+    pub pooled: Client,
+    /// Object transfers, with no read timeout.
+    pub object: Client,
+    /// A new connection for every request. Use it for a request that must never
+    /// be sent twice, such as a token refresh: it cannot meet a pooled
+    /// connection that the server has already closed (CL-708).
+    pub single_use: Client,
+}
+
+impl Clients {
+    pub fn new(trust: &Trust<'_>, https_only: bool) -> Result<Self, Error> {
+        Ok(Self {
+            pooled: server_client(trust, https_only, Some(REQUEST_TIME))?,
+            object: server_client(trust, https_only, None)?,
+            single_use: single_use_client(trust, https_only)?,
+        })
+    }
+}
+
 /// Build an origin client or an upload client with the same transport policy.
-pub fn server_client(
+pub(crate) fn server_client(
     trust: &Trust<'_>,
     https_only: bool,
     read_timeout: Option<Duration>,
 ) -> Result<Client, Error> {
+    client_builder(trust, https_only, read_timeout)?
+        .build()
+        .map_err(|_| Error::Invalid("could not configure endpoint TLS"))
+}
+
+fn single_use_client(trust: &Trust<'_>, https_only: bool) -> Result<Client, Error> {
+    client_builder(trust, https_only, Some(REQUEST_TIME))?
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|_| Error::Invalid("could not configure endpoint TLS"))
+}
+
+fn client_builder(
+    trust: &Trust<'_>,
+    https_only: bool,
+    read_timeout: Option<Duration>,
+) -> Result<reqwest::ClientBuilder, Error> {
     let builder = Client::builder()
         .https_only(https_only)
         .redirect(Policy::none())
@@ -25,7 +70,7 @@ pub fn server_client(
         .no_brotli()
         .no_deflate()
         .no_zstd()
-        .pool_idle_timeout(Some(Duration::from_secs(8)))
+        .pool_idle_timeout(Some(POOL_IDLE))
         .connect_timeout(Duration::from_secs(5));
     let mut builder = match read_timeout {
         Some(timeout) => builder.read_timeout(timeout),
@@ -42,9 +87,7 @@ pub fn server_client(
         }
         builder = builder.tls_certs_only(roots);
     }
-    builder
-        .build()
-        .map_err(|_| Error::Invalid("could not configure endpoint TLS"))
+    Ok(builder)
 }
 
 pub fn with_json<T: Serialize + ?Sized>(
@@ -66,9 +109,10 @@ pub async fn send(request: RequestBuilder) -> Result<Response, Error> {
     if request.url().as_str().len() > 16 * 1024 {
         return Err(Error::Invalid("request URL exceeds the limit"));
     }
-    // Only reads are cloned for the one transport retry (CL-672). A write that
-    // cannot connect is not retried here: nothing was sent, it returns
-    // Error::Network, and the caller's replay rules decide whether to resend.
+    // Only reads (CL-672) and repeatable mints (CL-708) are cloned for the one
+    // transport retry, for example after the server closed a pooled connection
+    // as the request arrived. A write is not retried here: it returns
+    // Error::Network, and the caller replays it with its own admission.
     let retry = is_retryable_request(&request)
         .then(|| request.try_clone())
         .flatten();
@@ -82,7 +126,23 @@ pub async fn send(request: RequestBuilder) -> Result<Response, Error> {
 }
 
 fn is_retryable_request(request: &reqwest::Request) -> bool {
-    matches!(*request.method(), Method::GET | Method::HEAD) || is_read_only_mcp_post(request)
+    matches!(*request.method(), Method::GET | Method::HEAD)
+        || is_read_only_mcp_post(request)
+        || is_repeatable_mint(request)
+}
+
+/// POSTs that only mint a fresh command admission or challenge. A repeat leaves
+/// one more unused value that expires, and changes nothing else. The token
+/// refresh and enrollment finishes are not here: a repeated refresh fences the
+/// whole token family, so those use `single_use_client` instead.
+const REPEATABLE_MINTS: [&str; 3] = [
+    "/v1/command-admissions",
+    "/v1/auth/token/challenge",
+    "/v1/auth/agents/challenge",
+];
+
+fn is_repeatable_mint(request: &reqwest::Request) -> bool {
+    *request.method() == Method::POST && REPEATABLE_MINTS.contains(&request.url().path())
 }
 
 fn can_retry_transport(error: &reqwest::Error) -> bool {
@@ -286,6 +346,9 @@ pub fn origin_request(
         .header(header::ACCEPT_ENCODING, "identity")
         .header(header::CACHE_CONTROL, "no-store")
 }
+
+#[cfg(test)]
+mod stale_tests;
 
 #[cfg(test)]
 mod tests {

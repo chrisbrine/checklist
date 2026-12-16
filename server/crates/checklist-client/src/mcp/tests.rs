@@ -2,6 +2,7 @@ use super::*;
 use checklist_client_transport::transfer_commit::{proven_reply, write_reply};
 
 mod scoped_batch;
+mod stale_keepalive;
 pub(super) mod upload_retry;
 
 #[test]

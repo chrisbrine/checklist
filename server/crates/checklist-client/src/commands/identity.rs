@@ -155,15 +155,12 @@ impl Machine {
     }
 
     fn post(&self, path: &[&str]) -> Result<RequestBuilder, Error> {
-        self.machine_request(Method::POST, path)
+        self.machine_access(self.server.request(Method::POST, path))
     }
 
-    fn machine_request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder, Error> {
+    fn machine_access(&self, request: RequestBuilder) -> Result<RequestBuilder, Error> {
         let access = bearer("machine", "access", &self.credential()?.access_token)?;
-        Ok(self
-            .server
-            .request(method, path)
-            .header(header::AUTHORIZATION, access))
+        Ok(request.header(header::AUTHORIZATION, access))
     }
 
     /// The verifier checks the live native binding at both HTTPS requests.
@@ -208,7 +205,8 @@ impl Machine {
     }
 
     fn agent_enrollment(&self, body: &Value) -> Result<RequestBuilder, Error> {
-        let finish = self.post(&["v1", "auth", "agents", "enroll"])?;
+        let path = ["v1", "auth", "agents", "enroll"];
+        let finish = self.machine_access(self.server.single_use_request(Method::POST, &path))?;
         with_json(self.report_host(finish), body)
     }
 
@@ -329,7 +327,7 @@ impl Machine {
         let (command_id, signature) = self.key.sign(challenge.envelope)?;
         let request = self
             .server
-            .request(Method::POST, &["v1", "auth", "token", "refresh"])
+            .single_use_request(Method::POST, &["v1", "auth", "token", "refresh"])
             .header(header::AUTHORIZATION, token);
         Ok((
             request,
