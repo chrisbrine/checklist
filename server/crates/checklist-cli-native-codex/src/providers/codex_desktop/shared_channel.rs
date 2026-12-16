@@ -7,8 +7,7 @@ use checklist_client::commands::{
     mcp::{
         channel::{
             BeforeDispatch, BrokerIo, BrokerReply, CONVERSATION_PROOF_TOOL, Disposition,
-            SharedEnrollment, SourceCapture, broker_deadline, cancel_request, proof_acceptance,
-            proof_catalog,
+            SharedEnrollment, SourceCapture, broker_deadline, cancel_request,
         },
         host_thread, rpc_error, tool_error,
     },
@@ -20,6 +19,8 @@ use tokio::{
     time::{Instant, timeout},
 };
 use uuid::Uuid;
+
+mod catalog;
 
 pub(super) const THREAD_LIMIT: usize = 16;
 const PROOF_BUDGET: Duration = Duration::from_secs(6);
@@ -33,6 +34,7 @@ enum ProofOperation {
 struct Threads {
     pending: BTreeMap<Uuid, Pending>,
     enrolled: BTreeMap<Uuid, Admitted>,
+    announced: checklist_client::commands::mcp::listing::Announced,
 }
 
 struct Pending {
@@ -45,6 +47,7 @@ struct Admitted {
     session: SharedEnrollment,
     attempt: Uuid,
     schemas: Vec<Value>,
+    discovered: u64,
 }
 
 type HostReply = io::Result<Value>;
@@ -62,10 +65,12 @@ pub async fn serve_shared_channel(
     let mut state = Threads {
         pending: BTreeMap::new(),
         enrolled: BTreeMap::new(),
+        announced: Default::default(),
     };
     io.reply(&json!({"ready":true})).await?;
     while let Some(request) = io.next_request().await? {
         if request == cancel_request(&request["cancel_request_id"]) {
+            state.announced.reply_dropped(&request["cancel_request_id"]);
             continue;
         }
         let Some((reply, disposition)) = state
@@ -229,6 +234,7 @@ impl Threads {
             self.enrolled.remove(&thread);
             host(SharedRequest::Release { thread, attempt }).await?;
         }
+        self.forget_released();
         Ok(())
     }
 
@@ -328,15 +334,7 @@ impl Threads {
                 ));
             }
         };
-        self.enrolled.insert(
-            thread,
-            Admitted {
-                session,
-                attempt,
-                schemas: admitted,
-            },
-        );
-        Ok(proof_acceptance(reply))
+        Ok(self.admit(thread, (session, attempt, admitted), reply))
     }
 
     async fn dispatch(
@@ -352,57 +350,24 @@ impl Threads {
             .get_mut(&thread)
             .expect("selected enrolled thread");
         let attempt = entry.attempt;
+        let service_info = is_call(&request, "service_info");
         let verify = async |reenroll| verify_enrolled(host, (thread, attempt), reenroll).await;
         let result = entry
             .session
             .exchange(machine, io, verify, request, deadline)
             .await?;
-        let Some((reply, disposition)) = result else {
+        let Some((mut reply, disposition)) = result else {
             return Ok(None);
         };
         if disposition == Disposition::Revoked {
             self.enrolled.remove(&thread);
             host(SharedRequest::Release { thread, attempt }).await?;
+            self.mark(&mut reply, thread);
+        } else if service_info {
+            self.guide(&mut reply, thread);
         }
         Ok(Some((reply, disposition)))
     }
-
-    fn catalog(&self, id: Value, thread: Option<Uuid>) -> Value {
-        // Unscoped discovery uses only cached tool definitions and no credentials.
-        let definitions = match thread {
-            Some(thread) => self.enrolled.get(&thread).into_iter().collect::<Vec<_>>(),
-            None => self.enrolled.values().collect(),
-        };
-        let mut tools = BTreeMap::new();
-        let schemas = definitions
-            .into_iter()
-            .filter(|entry| !entry.session.expired())
-            .flat_map(|entry| &entry.schemas);
-        for (name, tool) in schemas.filter_map(named_tool) {
-            tools.entry(name).or_insert(tool);
-        }
-        let mut reply = proof_catalog(id);
-        let catalog = reply["result"]["tools"]
-            .as_array_mut()
-            .expect("proof catalog");
-        catalog.push(json!({
-            "name":"service_info",
-            "description":"Read Checklist status or start proof for the current Codex app thread.",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-            "annotations":{"readOnlyHint":true,"openWorldHint":false}
-        }));
-        catalog.extend(
-            tools
-                .into_iter()
-                .filter(|(name, _)| !matches!(*name, "service_info" | CONVERSATION_PROOF_TOOL))
-                .map(|(_, tool)| tool.clone()),
-        );
-        reply
-    }
-}
-
-fn named_tool(tool: &Value) -> Option<(&str, &Value)> {
-    Some((tool["name"].as_str()?, tool))
 }
 
 async fn verify_enrolled(

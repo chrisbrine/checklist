@@ -46,6 +46,7 @@ fn shared_capacity_keeps_children_of_held_conversations() {
                 Enrolled {
                     session: target,
                     tools: Tools::default(),
+                    discovered: 0,
                 },
             )
         })
@@ -130,7 +131,7 @@ async fn each_enrollment_compares_its_catalog_once_and_the_broker_keeps_the_stor
         json!({"name": "task_create", "annotations": {"readOnlyHint": false}}),
     ];
     let mut host = Fake {
-        discovered: Some(discovered.clone()),
+        discovered: vec![discovered.clone()],
         catalogs: Some(Catalogs::open(&dir.0, dir.uid())),
         host_tools: vec![crate::workspace_bind::schema()],
         ..Fake::default()

@@ -9,6 +9,16 @@ const REPORT_HELP: &str = "For your own non-secret UTF-8 report (1–65536 bytes
 const MODE_HELP: &str = " Workers use managed mode only, up to 500 MiB per file; worker external_reference comes with CL-607.";
 const LARGE_FILE_HELP: &str = " Keep a larger build in the workspace and attach a report_text with its path, size and SHA-256, or ask the owner.";
 
+/// The tools whose definitions `describe_attachment` and `describe_project_files` adapt
+/// to a broker's workspace access: two brokers' copies of one service catalog differ only
+/// in these. Keep it in step with both functions.
+pub const WORKSPACE_ADAPTED: [&str; 4] = [
+    "attachment_add",
+    "import_commit",
+    "import_preview",
+    "media_intake_preview",
+];
+
 #[derive(Debug, PartialEq)]
 pub enum AssetSource {
     Workspace(String),

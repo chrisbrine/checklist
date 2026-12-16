@@ -8,7 +8,7 @@ mod host;
 mod recovery;
 mod tree;
 
-use checklist_client::commands::mcp::{PROTOCOL, rpc_error, tool_error};
+use checklist_client::commands::mcp::{PROTOCOL, listing, rpc_error, tool_error};
 use recovery::{Installer, host_context_instruction, overall_recovery};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -147,30 +147,13 @@ pub(super) fn maybe_attach(reply: &mut Option<Value>, service_info: bool, local_
 }
 
 pub(super) fn attach_to_service_info(reply: &mut Value, local_skills: bool) {
-    if reply["result"]["isError"] == true {
+    let structured = &reply["result"]["structuredContent"];
+    if structured.get("worker_skill").is_some() {
         return;
     }
-    let Some(structured) = reply["result"]["structuredContent"].as_object_mut() else {
-        return;
-    };
-    if structured.contains_key("worker_skill") {
-        return;
-    }
-    let version = structured
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or(SERVER_VERSION)
-        .to_owned();
-    structured.insert("worker_skill".into(), report(local_skills, &version));
-    let updated = Value::Object(structured.clone()).to_string();
-    if let Some(first) = reply["result"]["content"].get_mut(0)
-        && first["type"] == "text"
-        && first["text"]
-            .as_str()
-            .is_some_and(|t| serde_json::from_str::<Value>(t).is_ok_and(|v| v.is_object()))
-    {
-        first["text"] = Value::String(updated);
-    }
+    let version = structured["version"].as_str().unwrap_or(SERVER_VERSION);
+    let report = report(local_skills, version);
+    listing::attach_to_result(reply, "worker_skill", report);
 }
 
 #[cfg(test)]

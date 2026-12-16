@@ -32,8 +32,9 @@ struct Fake {
     exchanges: usize,
     /// The arguments of each call that reached its session, unchanged.
     forwarded: Vec<Value>,
-    /// Each enrollment discovers a new copy of this catalog when it is set.
-    discovered: Option<Vec<Value>>,
+    /// Each enrollment discovers a new copy of the catalog of its number, the last one
+    /// for each later enrollment, when the list is not empty.
+    discovered: Vec<Vec<Value>>,
     /// The stored catalogs that keep each discovered catalog, as `resume_or_enroll` does.
     catalogs: Option<Catalogs>,
     /// The tools that the host adds to each enrollment, as the container host does.
@@ -110,12 +111,16 @@ impl Host for Fake {
         {
             return Ok(BeforeDispatch::Finished(Err(Box::new("test_enrollment"))));
         }
-        let mut tools = self.discovered.clone().unwrap_or_else(|| {
-            vec![
-                json!({"name":"ticket_get","annotations":{"readOnlyHint":true}}),
-                json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
-            ]
-        });
+        let number = self.enrolls.len().min(self.discovered.len());
+        let mut tools = number.checked_sub(1).map_or_else(
+            || {
+                vec![
+                    json!({"name":"ticket_get","annotations":{"readOnlyHint":true}}),
+                    json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
+                ]
+            },
+            |index| self.discovered[index].clone(),
+        );
         tools.extend(
             self.stored
                 .iter()
@@ -321,24 +326,6 @@ async fn a_failed_recheck_closes_the_channel_before_any_dispatch() {
     assert!(replies[0].to_string().contains("EXTRA_HOLDER"));
     assert!(host.enrolls.is_empty());
     assert_eq!(host.exchanges, 0);
-}
-
-#[tokio::test]
-async fn the_stored_catalog_lists_before_the_first_enrollment_only() {
-    let mut host = Fake {
-        stored: vec![
-            json!({"name":"ticket_list"}),
-            json!({"name":"service_info"}),
-        ],
-        ..Fake::default()
-    };
-    let replies = list_around_enrollment(&mut host).await;
-    assert_eq!(names(&replies[0]), ["service_info", "ticket_list"]);
-    assert_eq!(
-        names(&replies[2]),
-        ["service_info", "task_create", "ticket_get"]
-    );
-    assert!(host.enrolls.len() == 1 && host.exchanges == 1);
 }
 
 #[tokio::test]

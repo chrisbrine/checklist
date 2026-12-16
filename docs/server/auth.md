@@ -426,7 +426,8 @@ The broker refreshes the selected thread on demand and keeps its command
 recovery state through credential rotation. It requires fresh proof when
 that thread loses enrollment. Canceling proof or refresh affects only the
 selected thread. Discovery without thread metadata returns bootstrap
-tools and cached tool definitions. It uses no session credentials. A proof
+tools and cached tool definitions, each the current definition of the newest
+admission (CL-568). It uses no session credentials. A proof
 becomes available for tool dispatch only after the broker loads the scoped
 catalog. Each executing request checks its selected binding and grant again.
 Ordinary desktop dispatch and lifecycle reporting require
