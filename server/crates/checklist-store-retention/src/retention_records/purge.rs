@@ -5,8 +5,7 @@ mod planning;
 mod removal;
 
 pub(super) use graph::references;
-pub(super) use job_edges::JobScan;
-pub(super) use ownership::{Exclusive, exclusive, job_prescan};
+pub(super) use ownership::{Exclusive, exclusive};
 use removal::remove_records;
 
 use super::{LIMIT, Ticket, bytes, digest, failure, receipts, safe_ticket, ticket};
@@ -56,9 +55,8 @@ pub(super) struct Plan {
 
 /// Who asks for a purge plan.
 pub(super) enum Caller<'a> {
-    /// The closed-ticket sweep, with any storage-job match it made before
-    /// taking the corpus fence.
-    Sweep(Option<&'a JobScan>),
+    /// The closed-ticket sweep.
+    Sweep,
     /// An owner purge command: its principal and command ID.
     Command(&'a str, &'a str),
 }
@@ -72,15 +70,15 @@ pub(super) async fn plan(
 ) -> Result<Plan, Fault> {
     let task = ticket(db, project, lookup).await?;
     safe_ticket(db, project, &task, true).await?;
-    let (current_command, earlier) = match caller {
-        Caller::Sweep(earlier) => (None, earlier),
+    let current_command = match caller {
+        Caller::Sweep => None,
         Caller::Command(..) if task.data["trashed"] != true => {
             return Err(failure("TRASH_REQUIRED"));
         }
-        Caller::Command(principal, command) => (Some((principal, command)), None),
+        Caller::Command(principal, command) => Some((principal, command)),
     };
     require_settled_work(db, project, &task.id).await?;
-    let selection = planning::select(db, project, &task, current_command, earlier).await?;
+    let selection = planning::select(db, project, &task, current_command).await?;
     let shared = &selection.graph.shared;
     let counts = selection.counts()?;
     let shared_count = counts.shared_count;

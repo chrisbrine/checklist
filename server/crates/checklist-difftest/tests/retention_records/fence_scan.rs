@@ -1,6 +1,6 @@
-//! The store-wide storage-job match of the retention reference proof runs
-//! outside the corpus fence. Under the fence, a closed turn or a preview page
-//! rereads only the jobs written since that match.
+//! The storage-job match of the retention reference proof probes the token
+//! indexes of migration 070221 under the corpus fence, so it sees every job
+//! written before the fence and reads only candidate documents (CL-696).
 
 use super::identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
 use super::lock_starvation::{
@@ -9,21 +9,26 @@ use super::lock_starvation::{
 };
 use checklist_store_runtime::retention_records as store;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Transaction};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub(crate) const ALL_JOBS: &str = concat!(
-    include_str!("../../../checklist-store-retention/src/retention_records/jobs_all.sql"),
-    include_str!("../../../checklist-store-retention/src/retention_records/job_edges.sql"),
-);
-const JOBS_SINCE: &str = concat!(
-    include_str!("../../../checklist-store-retention/src/retention_records/jobs_since.sql"),
-    include_str!("../../../checklist-store-retention/src/retention_records/job_edges.sql"),
-);
-/// Only the reread under the fence filters jobs by xmin.
-const REREAD_MARK: &str = "age(xmin)";
+pub(crate) const JOB_EDGES: &str =
+    include_str!("../../../checklist-store-retention/src/retention_records/job_edges.sql");
+/// The match this replaced: the same walk over every retained document.
+pub(crate) fn full_walk() -> String {
+    let walk = JOB_EDGES
+        .find(", hits AS (")
+        .expect("job_edges.sql walks `hits`");
+    format!(
+        "{}{}",
+        include_str!("job_edges_full_walk.sql"),
+        &JOB_EDGES[walk..]
+    )
+}
+/// Only the storage-job match probes the token indexes.
+const MATCH_MARK: &str = "reference_tokens";
 
 /// One time a retention statement waited for `storage_job_items`.
 struct ItemsWait {
@@ -31,7 +36,7 @@ struct ItemsWait {
     query: String,
 }
 
-pub(crate) async fn store_wide_job_match_runs_outside_the_corpus_fence() {
+pub(crate) async fn storage_job_match_runs_under_the_corpus_fence() {
     let f = init_fixture().await;
     let att_id = seed_done_tickets_and_shared_object(&f).await;
     seed_bulk_storage_jobs(&f, att_id, 100).await;
@@ -39,12 +44,15 @@ pub(crate) async fn store_wide_job_match_runs_outside_the_corpus_fence() {
     let turn = store::closed_turn(&f.store, PROJECT, "done-with-obj");
     let (turn, waits) = items_waits(&f.pool, turn).await;
     assert_eq!(turn.unwrap()["cause"], "done_evidence");
-    assert_match_then_reread(&waits);
+    assert_matches_under_fence(&waits, 0);
 
+    // The page's check at a snapshot matches once without the fence, so a page
+    // with nothing to retire never takes it. The retiring proof matches again
+    // under the fence.
     let page = store::retire_cleanup_previews(&f.store, PROJECT, None);
     let (retired, waits) = items_waits(&f.pool, page).await;
     assert_eq!(retired.unwrap(), (1, Some("exp-unreferenced".into())));
-    assert_match_then_reread(&waits);
+    assert_matches_under_fence(&waits, 1);
     assert!(
         check_sql(
             &f,
@@ -58,23 +66,19 @@ pub(crate) async fn store_wide_job_match_runs_outside_the_corpus_fence() {
     );
 }
 
-/// The snapshot transaction reaches the items with the store-wide match, and
-/// another session can take the corpus fence meanwhile. The transaction under
-/// the fence reaches them first with the reread.
-fn assert_match_then_reread(waits: &[ItemsWait]) {
-    let (rereads, matches): (Vec<_>, Vec<_>) = waits
+/// Every storage-job match reached the items under the corpus fence, except
+/// `unfenced` snapshot checks before it, and at least one was fenced.
+fn assert_matches_under_fence(waits: &[ItemsWait], unfenced: usize) {
+    let matches: Vec<_> = waits
         .iter()
-        .partition(|wait| wait.query.contains(REREAD_MARK));
-    assert!(!matches.is_empty(), "the store-wide match never ran");
-    for wait in matches {
-        assert!(
-            wait.fence_free,
-            "a storage-job match ran under the corpus fence: {}",
-            wait.query
-        );
-    }
-    assert_eq!(rereads.len(), 1, "one reread under the fence");
-    assert!(!rereads[0].fence_free);
+        .filter(|wait| wait.query.contains(MATCH_MARK))
+        .collect();
+    let free = matches.iter().filter(|wait| wait.fence_free).count();
+    assert_eq!(free, unfenced, "storage-job matches without the fence");
+    assert!(
+        matches.len() > free,
+        "no storage-job match ran under the fence"
+    );
 }
 
 /// Run `op` while this session holds `storage_job_items` exclusively ahead of
@@ -176,7 +180,7 @@ pub(crate) async fn closed_turn_keeps_an_object_named_by_a_job_written_before_th
 }
 
 /// Run a closed turn on `ticket`. While it waits at the removal fence, after
-/// its unlocked storage-job match, a foreign job that names `att_id` commits.
+/// its due check at a snapshot, a foreign job that names `att_id` commits.
 async fn closed_turn_racing_a_job(f: &Fixture, ticket: &str, att_id: &str) -> Value {
     let mut removal = f.pool.begin().await.unwrap();
     sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR UPDATE")
@@ -240,78 +244,19 @@ async fn insert_job(f: &Fixture, project: &str, id: &str, details: Value) {
     .unwrap();
 }
 
-pub(crate) async fn job_reread_covers_every_write_after_the_horizon() {
-    let f = init_fixture().await;
-    let horizon = seed_jobs_around_a_horizon(&f).await;
-    let mut db = f.pool.acquire().await.unwrap();
-    let targets = ["old-token", "new-token"];
-    let both = hits(&[("old-match", "old-token"), ("old-quiet", "new-token")]);
-    assert_eq!(job_hits(&mut db, &targets, None).await, both);
-    let changed = job_hits(&mut db, &targets, Some((&horizon, &[]))).await;
-    assert_eq!(changed, hits(&[("old-quiet", "new-token")]));
-    let matched = job_hits(&mut db, &targets, Some((&horizon, &["old-match"]))).await;
-    assert_eq!(matched, both);
-}
-
-/// Two jobs before the returned horizon. After it, a new item that names
-/// `new-token` joins the job without a match, and the items are frozen.
-async fn seed_jobs_around_a_horizon(f: &Fixture) -> String {
-    insert_job(f, PROJECT, "old-match", json!({"ref": "old-token"})).await;
-    insert_job(f, PROJECT, "old-quiet", json!({"note": "quiet"})).await;
-    // An exact horizon: this transaction follows both old jobs and precedes
-    // every later write. The retention turns use their snapshot's xmin, which
-    // is never newer, so they reread at least these jobs.
-    let horizon: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    // A new item under an unchanged header, then frozen: the raw xmin stays.
-    sqlx::query(
-        "INSERT INTO checklist.storage_job_items(job_id,section,ordinal,state,descriptor)
-         VALUES ('old-quiet','objects',0,'removed','{\"ref\":\"new-token\"}')",
-    )
-    .execute(&f.pool)
+/// The (job, target) pairs that the storage-job match finds.
+pub(crate) async fn job_hits(db: &mut PgConnection, targets: &[&str]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT j.id::text,e.target FROM ({JOB_EDGES}) e
+         JOIN checklist.storage_jobs j
+           ON checklist.epic_reference_source_id('storage_jobs','record',jsonb_build_object('id',j.id))::text
+              =e.source_id"
+    )))
+    .bind(targets)
+    .bind(100_i64)
+    .fetch_all(db)
     .await
     .unwrap();
-    sqlx::query("VACUUM (FREEZE) checklist.storage_job_items")
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    assert!(
-        check_sql(
-            f,
-            "SELECT relallfrozen>0 FROM pg_class WHERE oid='checklist.storage_job_items'::regclass"
-        )
-        .await
-    );
-    horizon
-}
-
-fn hits(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-    pairs
-        .iter()
-        .map(|(job, target)| ((*job).to_owned(), (*target).to_owned()))
-        .collect()
-}
-
-async fn job_hits(
-    db: &mut PgConnection,
-    targets: &[&str],
-    since: Option<(&str, &[&str])>,
-) -> Vec<(String, String)> {
-    let query = match since {
-        Some((horizon, matched)) => sqlx::query_as(JOBS_SINCE)
-            .bind(targets)
-            .bind(100_i64)
-            .bind(horizon)
-            .bind(matched),
-        None => sqlx::query_as(ALL_JOBS).bind(targets).bind(100_i64),
-    };
-    let rows: Vec<(String, String, Option<String>, String)> = query.fetch_all(db).await.unwrap();
-    let mut found: Vec<_> = rows
-        .into_iter()
-        .map(|(job, _, _, target)| (job, target))
-        .collect();
     found.sort_unstable();
     found
 }
@@ -352,7 +297,7 @@ pub(crate) async fn job_match_covers_every_storage_job_column() {
         let Some((job, value)) = found else {
             panic!("populate storage_jobs.{column} in the column guard jobs");
         };
-        let found = job_hits(&mut tx, &[value.as_str()], None).await;
+        let found = job_hits(&mut tx, &[value.as_str()]).await;
         assert!(
             found.contains(&(job, value.clone())),
             "the storage-job match ignores storage_jobs.{column}"
