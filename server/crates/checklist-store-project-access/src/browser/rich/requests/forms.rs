@@ -1,4 +1,6 @@
 use super::*;
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 pub(super) fn fields(form: &Value) -> Vec<Value> {
     array(&form["questions"])
@@ -31,6 +33,13 @@ fn array(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
+fn canonical_uuid(raw: &str) -> Option<&str> {
+    Uuid::parse_str(raw)
+        .ok()
+        .filter(|parsed| parsed.to_string() == raw)
+        .map(|_| raw)
+}
+
 pub(super) async fn answers(db: &mut PgConnection, p: &str, r: &str) -> Result<Vec<Value>, Error> {
     let selected: Vec<(String, String, String, String, Value)> = sqlx::query_as(
         "SELECT id::text,origin,form_revision::text,created_at::text,payload FROM checklist.request_responses
@@ -40,11 +49,12 @@ pub(super) async fn answers(db: &mut PgConnection, p: &str, r: &str) -> Result<V
     if selected.len() > 10000 {
         return Err(Error::ResultTooLarge);
     }
+    let metadata = load_file_metadata(db, p, &selected).await?;
     let mut rows = Vec::with_capacity(selected.len());
     for (id, origin, revision, created, payload) in selected {
         let mut values = answers_text(&payload);
         for file in array(&payload["files"]) {
-            let files = file_metadata(db, p, file).await?;
+            let files = resolve_files(file, &metadata);
             values.push(
                 json!({"field_id":file["file_request_id"],"text":file["explanation"].as_str(),
                 "choice_ids":[],"files":files}),
@@ -63,23 +73,130 @@ fn answers_text(payload: &Value) -> Vec<Value> {
     }).collect()
 }
 
-async fn file_metadata(
+struct FileMetadata {
+    objects: HashMap<String, Value>,
+    attachments: HashMap<String, Value>,
+}
+
+async fn load_file_metadata(
     db: &mut PgConnection,
     project: &str,
-    value: &Value,
-) -> Result<Vec<Value>, Error> {
-    let objects: Vec<_> = array(&value["object_refs"])
+    selected: &[(String, String, String, String, Value)],
+) -> Result<FileMetadata, Error> {
+    let mut objects = Vec::new();
+    let mut refs = Vec::new();
+    let mut seen_objects = HashSet::new();
+    let mut seen_refs = HashSet::new();
+    for (_, _, _, _, payload) in selected {
+        collect_file_ids(
+            payload,
+            (&mut objects, &mut seen_objects),
+            (&mut refs, &mut seen_refs),
+        );
+    }
+    if objects.is_empty() && refs.is_empty() {
+        return Ok(FileMetadata {
+            objects: HashMap::new(),
+            attachments: HashMap::new(),
+        });
+    }
+    let rows: Vec<(String, String, Value)> = sqlx::query_as(
+        "SELECT 'object',id::text,jsonb_build_object('id',id,'display_name',display_name,'size',size::text,'sha256',encode(sha256,'hex'))
+         FROM checklist.objects WHERE project_id=$1 AND id=ANY($2::text[]::uuid[]) AND bucket_role='managed'
+         UNION ALL SELECT 'attachment',id::text,jsonb_build_object('id',id,'display_name',name,'size',size::text,'sha256',encode(sha256,'hex'))
+         FROM checklist.attachments WHERE project_id=$1 AND id=ANY($3::text[]) AND NOT unlinked",
+    )
+    .bind(project)
+    .bind(&objects)
+    .bind(&refs)
+    .fetch_all(db)
+    .await?;
+    let mut metadata = FileMetadata {
+        objects: HashMap::new(),
+        attachments: HashMap::new(),
+    };
+    for (kind, id, row) in rows {
+        if kind == "object" {
+            metadata.objects.insert(id, row);
+        } else {
+            metadata.attachments.insert(id, row);
+        }
+    }
+    Ok(metadata)
+}
+
+fn push_unique<'a>(
+    items: &'a [Value],
+    key: &str,
+    normalize: fn(&str) -> Option<&str>,
+    target: (&mut Vec<&'a str>, &mut HashSet<&'a str>),
+) {
+    for id in items
         .iter()
-        .filter_map(|item| item["object_id"].as_str())
-        .collect();
-    let refs: Vec<_> = array(&value["reference_refs"])
+        .filter_map(|item| item[key].as_str().and_then(normalize))
+    {
+        if target.1.insert(id) {
+            target.0.push(id);
+        }
+    }
+}
+
+fn collect_file_ids<'a>(
+    payload: &'a Value,
+    objects: (&mut Vec<&'a str>, &mut HashSet<&'a str>),
+    refs: (&mut Vec<&'a str>, &mut HashSet<&'a str>),
+) {
+    for file in array(&payload["files"]) {
+        push_unique(
+            array(&file["object_refs"]),
+            "object_id",
+            canonical_uuid,
+            (objects.0, objects.1),
+        );
+        push_unique(
+            array(&file["reference_refs"]),
+            "attachment_id",
+            |raw| Some(raw),
+            (refs.0, refs.1),
+        );
+    }
+}
+
+fn collect_resolved(
+    items: &[Value],
+    key: &str,
+    normalize: fn(&str) -> Option<&str>,
+    lookup: &HashMap<String, Value>,
+    files: &mut Vec<Value>,
+) {
+    let mut seen = HashSet::new();
+    for id in items
         .iter()
-        .filter_map(|item| item["attachment_id"].as_str())
-        .collect();
-    Ok(sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'display_name',display_name,'size',size::text,'sha256',encode(sha256,'hex'))
-         FROM checklist.objects WHERE project_id=$1 AND id::text=ANY($2::text[]) AND bucket_role='managed'
-         UNION ALL SELECT jsonb_build_object('id',id,'display_name',name,'size',size::text,'sha256',encode(sha256,'hex'))
-         FROM checklist.attachments WHERE project_id=$1 AND id::text=ANY($3::text[]) AND NOT unlinked")
-        .bind(project).bind(objects).bind(refs).fetch_all(db).await?)
+        .filter_map(|item| item[key].as_str().and_then(normalize))
+    {
+        if seen.insert(id)
+            && let Some(row) = lookup.get(id)
+        {
+            files.push(row.clone());
+        }
+    }
+}
+
+fn resolve_files(file: &Value, metadata: &FileMetadata) -> Vec<Value> {
+    let mut files = Vec::new();
+    collect_resolved(
+        array(&file["object_refs"]),
+        "object_id",
+        canonical_uuid,
+        &metadata.objects,
+        &mut files,
+    );
+    collect_resolved(
+        array(&file["reference_refs"]),
+        "attachment_id",
+        |raw| Some(raw),
+        &metadata.attachments,
+        &mut files,
+    );
+    files
 }

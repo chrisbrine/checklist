@@ -112,34 +112,22 @@ fn project_execution(mut record: Value) -> Value {
     record
 }
 
+const PROJECT_COUNTS: &str = include_str!("diagnostics_project_counts.sql");
+const INSTALL_COUNTS: &str = include_str!("diagnostics_install_counts.sql");
+
 async fn table_counts(
     db: &mut PgConnection,
     project: Option<&str>,
 ) -> Result<serde_json::Map<String, Value>, Error> {
-    let counts: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object(
-         'task',(SELECT count(*) FROM checklist.tickets WHERE $1::text IS NULL OR project_id=$1),
-         'status',(SELECT count(*) FROM checklist.statuses WHERE $1::text IS NULL OR project_id=$1),
-         'tag',(SELECT count(*) FROM checklist.tags WHERE $1::text IS NULL OR project_id=$1),
-         'epic',(SELECT count(*) FROM checklist.epics WHERE $1::text IS NULL OR project_id=$1),
-         'triage',(SELECT count(*) FROM checklist.triages WHERE $1::text IS NULL OR project_id=$1),
-         'attempt',(SELECT count(*) FROM checklist.attempts WHERE $1::text IS NULL OR project_id=$1),
-         'relation',(SELECT count(*) FROM checklist.relations WHERE $1::text IS NULL OR project_id=$1),
-         'event',(SELECT count(*) FROM checklist.events WHERE $1::text IS NULL OR project_id=$1),
-         'batch',(SELECT count(*) FROM checklist.batches WHERE $1::text IS NULL OR project_id=$1),
-         'manifest',(SELECT count(*) FROM checklist.manifests WHERE $1::text IS NULL OR project_id=$1),
-         'review_request',(SELECT count(*) FROM checklist.review_requests WHERE $1::text IS NULL OR project_id=$1),
-         'review',(SELECT count(*) FROM checklist.reviews WHERE $1::text IS NULL OR project_id=$1),
-         'finding',(SELECT count(*) FROM checklist.findings WHERE $1::text IS NULL OR project_id=$1),
-         'request',(SELECT count(*) FROM checklist.human_requests WHERE $1::text IS NULL OR project_id=$1),
-         'message',(SELECT count(*) FROM checklist.messages WHERE $1::text IS NULL OR project_id=$1),
-         'attachment',(SELECT count(*) FROM checklist.attachments WHERE $1::text IS NULL OR project_id=$1),
-         'session',CASE WHEN $1::text IS NULL THEN (SELECT count(*) FROM checklist.sessions)
-             ELSE (SELECT count(*) FROM checklist.session_projects WHERE project_id=$1) END)",
-    )
-    .bind(project)
-    .fetch_one(db)
-    .await?;
+    let counts: Value = match project {
+        Some(project) => {
+            sqlx::query_scalar(PROJECT_COUNTS)
+                .bind(project)
+                .fetch_one(db)
+                .await?
+        }
+        None => sqlx::query_scalar(INSTALL_COUNTS).fetch_one(db).await?,
+    };
     match counts {
         Value::Object(counts) => Ok(counts),
         _ => Err(Error::Conflict),
@@ -148,24 +136,45 @@ async fn table_counts(
 
 async fn diagnostics(db: &mut PgConnection, project: Option<&str>) -> Result<Value, Error> {
     let mut counts = table_counts(db, project).await?;
-    let project_count: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM checklist.projects WHERE ($1::text IS NULL OR id=$1)",
-    )
-    .bind(project)
-    .fetch_one(&mut *db)
-    .await?;
+    let (project_count, families): (i64, Vec<(String, i64)>) = match project {
+        Some(project) => (
+            sqlx::query_scalar("SELECT count(*)::bigint FROM checklist.projects WHERE id=$1")
+                .bind(project)
+                .fetch_one(&mut *db)
+                .await?,
+            sqlx::query_as(
+                "SELECT family,count(*)::bigint FROM (\
+                 SELECT family FROM checklist.workflow_records WHERE project_id=$1 \
+                 UNION ALL SELECT family FROM checklist.media_records WHERE project_id=$1\
+                 ) records GROUP BY family",
+            )
+            .bind(project)
+            .fetch_all(&mut *db)
+            .await?,
+        ),
+        None => (
+            sqlx::query_scalar("SELECT count(*)::bigint FROM checklist.projects")
+                .fetch_one(&mut *db)
+                .await?,
+            sqlx::query_as(
+                "SELECT family,count(*)::bigint FROM (\
+                 SELECT family FROM checklist.workflow_records \
+                 UNION ALL SELECT family FROM checklist.media_records\
+                 ) records GROUP BY family",
+            )
+            .fetch_all(&mut *db)
+            .await?,
+        ),
+    };
     counts.insert("project".into(), json!(project_count));
-    let families: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT family,count(*)::bigint FROM (
-          SELECT family FROM checklist.workflow_records WHERE ($1::text IS NULL OR project_id=$1)
-          UNION ALL SELECT family FROM checklist.media_records WHERE ($1::text IS NULL OR project_id=$1)
-         ) records GROUP BY family",
-    ).bind(project).fetch_all(&mut *db).await?;
     add_family_counts(&mut counts, families);
     if project.is_none() {
-        let count: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM checklist.commands")
-            .fetch_one(&mut *db)
-            .await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT GREATEST(pg_stat_get_live_tuples(c.oid),COALESCE(NULLIF(c.reltuples,-1)::bigint,0)) \
+             FROM pg_catalog.pg_class c WHERE c.oid='checklist.commands'::regclass",
+        )
+        .fetch_one(&mut *db)
+        .await?;
         counts.insert("command_receipt".into(), json!(count));
     }
     let observed_at: String = sqlx::query_scalar("SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")

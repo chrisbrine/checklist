@@ -10,7 +10,7 @@ fn load_sql() -> &'static str {
             SELECT d.project_id,m.task_id,m.created_at,d.id
             FROM checklist.deliveries d JOIN checklist.messages m
               ON m.project_id=d.project_id AND m.id=d.message_id
-            WHERE d.recipient_session_id=$1 AND d.project_id::text=ANY($2) AND d.storage_order=$4
+            WHERE d.recipient_session_id=$1 AND d.project_id=ANY($2::text[]) AND d.storage_order=$4
          ) SELECT d.storage_order,jsonb_build_object(
          'project_id',m.project_id,'task_id',m.task_id,'task_key',t.key,'status_category',st.category,
          'message_id',m.id,'sender',jsonb_build_object('id',m.author,'session_id',m.author_session_id,

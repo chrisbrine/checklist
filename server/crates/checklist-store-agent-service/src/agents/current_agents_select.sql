@@ -1,0 +1,15 @@
+WITH RECURSIVE session_base AS (
+    SELECT p.id AS project_id, p.name AS project_name, s.id AS session_id,
+           s.principal, s.authorization_generation,
+           COALESCE(h.computer_id::text,'legacy:' || inferred.id,'unknown') AS computer_id,
+           COALESCE(h.name,left(inferred.id,12),'Host identity unavailable') AS computer_name,
+           COALESCE(h.platform,'unknown') AS platform,
+           CASE WHEN h.name IS NOT NULL THEN 'reported' ELSE 'derived' END AS name_source,
+           CASE WHEN m.generation = b.machine_generation THEN s.last_seen END AS last_seen,
+           issuer.created_at AS started_at,
+           COALESCE(NULLIF(left(s.details->>'label',128),''),
+                    NULLIF(left(s.details->>'native_conversation_title',128),''),
+                    initcap(left(s.provider,64)) || ' · ' || left(s.id,8)) AS label,
+           CASE WHEN lower(s.provider) IN ('codex','claude','gemini') THEN lower(s.provider) ELSE 'other' END AS provider,
+           NULLIF(left(s.details->>'model',128),'') AS model,
+           sr.statement - 'session_revision' AS stated_role

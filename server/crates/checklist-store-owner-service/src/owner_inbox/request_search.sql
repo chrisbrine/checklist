@@ -9,7 +9,8 @@
         OR EXISTS (SELECT FROM checklist.messages m
             LEFT JOIN checklist.conversations c ON (c.project_id,c.id)=(m.project_id,m.conversation_id)
             WHERE m.project_id=h.project_id AND m.task_id IS NOT DISTINCT FROM h.task_id
-              AND m.triage_id IS NULL AND m.epic_id IS NULL AND m.details->>'human_request_id'=h.id
+              AND m.triage_id IS NULL AND m.epic_id IS NULL
+              AND (m.details->>'human_request_id') COLLATE "C"=h.id
               AND (m.conversation_id IS NULL OR c.owner_participant)
               AND strpos(casefold(m.body COLLATE "pg_unicode_fast"),s.term)>0)
         OR EXISTS (SELECT FROM checklist.request_responses a

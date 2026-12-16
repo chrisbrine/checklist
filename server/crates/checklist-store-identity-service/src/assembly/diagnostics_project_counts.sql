@@ -1,0 +1,18 @@
+SELECT jsonb_build_object(
+ 'task',(SELECT count(*) FROM checklist.tickets WHERE project_id=$1),
+ 'status',(SELECT count(*) FROM checklist.statuses WHERE project_id=$1),
+ 'tag',(SELECT count(*) FROM checklist.tags WHERE project_id=$1),
+ 'epic',(SELECT count(*) FROM checklist.epics WHERE project_id=$1),
+ 'triage',(SELECT count(*) FROM checklist.triages WHERE project_id=$1),
+ 'attempt',(SELECT count(*) FROM checklist.attempts WHERE project_id=$1),
+ 'relation',(SELECT count(*) FROM checklist.relations WHERE project_id=$1),
+ 'event',COALESCE((SELECT event_count FROM checklist.event_fence_counters WHERE project_id=$1 AND family=''),0),
+ 'batch',(SELECT count(*) FROM checklist.batches WHERE project_id=$1),
+ 'manifest',(SELECT count(*) FROM checklist.manifests WHERE project_id=$1),
+ 'review_request',(SELECT count(*) FROM checklist.review_requests WHERE project_id=$1),
+ 'review',(SELECT count(*) FROM checklist.reviews WHERE project_id=$1),
+ 'finding',(SELECT count(*) FROM checklist.findings WHERE project_id=$1),
+ 'request',(SELECT count(*) FROM checklist.human_requests WHERE project_id=$1),
+ 'message',(SELECT count(*) FROM checklist.messages WHERE project_id=$1),
+ 'attachment',(SELECT count(*) FROM checklist.attachments WHERE project_id=$1),
+ 'session',(SELECT count(*) FROM checklist.session_projects WHERE project_id=$1))

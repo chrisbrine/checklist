@@ -10,8 +10,10 @@
     "checklist-store-project-access/src/browser/rich/agents.rs"
   ],
   "agents_roster_sessions": [
+    "checklist-store-agent-service/src/agents/grouped.rs",
     "checklist-store-agent-service/src/agents/mod.rs",
     "checklist-store-agent-service/src/agents/roster.sql",
+    "checklist-store-communication/src/mentions_candidates.sql",
     "checklist-store-project-access/src/browser/rich/agents.rs"
   ],
   "agents_scope_revision": [
@@ -40,6 +42,15 @@
     "checklist-store-retention/src/retention_records/large_record_refs.sql",
     "checklist-store-retention/src/retention_records/objects.sql",
     "checklist-store-retention/src/retention_records/purge/graph.rs"
+  ],
+  "event_fence_counters": [
+    "checklist-store-communication-service/src/communication/reads/received_fence.sql",
+    "checklist-store-events/src/fences.rs",
+    "checklist-store-identity-service/src/assembly/diagnostics_install_counts.sql",
+    "checklist-store-identity-service/src/assembly/diagnostics_project_counts.sql",
+    "checklist-store-project-access/src/browser/rich/fence.sql",
+    "checklist-store-project-access/src/browser/ticket_head.sql",
+    "checklist-store-records/src/importer/project/indexes.sql"
   ],
   "media_deletion_journal_members": [
     "checklist-store-media-decisions/src/engine/deletion/history/selection.rs",

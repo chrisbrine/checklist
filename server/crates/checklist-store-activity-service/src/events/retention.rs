@@ -93,6 +93,7 @@ pub async fn retire_event_month(
         .execute(&mut *tx)
         .await
         .map_err(maintenance_error)?;
+    checklist_store_events::recount_event_fences(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }

@@ -1,4 +1,5 @@
 mod importing;
+mod remove;
 use super::{Effects, bump_revision, command_task, get, raw, retirement_safe};
 use crate::sql_edge;
 use checklist_domain::tickets::relation_kind;
@@ -9,6 +10,32 @@ use checklist_store_projects::{
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+
+async fn has_duplicate(
+    db: &mut PgConnection,
+    p: &str,
+    source: &str,
+    target: &str,
+    kind: &str,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(
+            SELECT 1 FROM checklist.relations
+            WHERE project_id=$1 AND source_task_id=$2 AND relation=$4 AND target_task_id=$3
+              AND state<>'removed'
+            UNION ALL
+            SELECT 1 FROM checklist.relations
+            WHERE $4='related_to' AND project_id=$1 AND source_task_id=$3 AND relation='related_to'
+              AND target_task_id=$2 AND state<>'removed'
+        )",
+    )
+    .bind(p)
+    .bind(source)
+    .bind(target)
+    .bind(kind)
+    .fetch_one(db)
+    .await?)
+}
 
 async fn validate(
     db: &mut PgConnection,
@@ -27,18 +54,7 @@ async fn validate(
     if state == "removed" {
         return Ok(());
     }
-    let duplicate: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM checklist.relations WHERE project_id=$1
-        AND relation=$4 AND state<>'removed' AND ((source_task_id=$2 AND target_task_id=$3)
-            OR ($4='related_to' AND source_task_id=$3 AND target_task_id=$2)))",
-    )
-    .bind(p)
-    .bind(source)
-    .bind(target)
-    .bind(kind)
-    .fetch_one(&mut *db)
-    .await?;
-    if duplicate {
+    if has_duplicate(db, p, source, target, kind).await? {
         return Err(Fault::code("RELATION_EXISTS"));
     }
     if matches!(kind, "depends_on" | "parent_child" | "duplicate_of") {
@@ -131,7 +147,7 @@ pub(super) async fn link(
     let (event_kind, edge, mut data) = match action {
         "remove" => (
             "relation_removed",
-            remove_link(db, p, source, args).await?,
+            remove::remove_link(db, p, source, args).await?,
             json!({}),
         ),
         "add" => {
@@ -168,29 +184,6 @@ pub(super) async fn link(
             .event(p, (source, "task"), event_kind, rev, data),
     );
     Ok(json!({"relation":edge,"task":get(db,p,source).await?}))
-}
-
-async fn remove_link(db: &mut PgConnection, p: &str, source: &str, args: &Value) -> CommandResult {
-    let target = args.get("target_task_id").map(id).transpose()?;
-    if let Some(target) = target {
-        raw(db, p, target).await?;
-    }
-    let kind = args["relation"].as_str();
-    let relation = args.get("relation_id").map(id).transpose()?;
-    if relation.is_none() && (target.is_none() || kind.is_none()) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    let mut edge: Value = sqlx::query_scalar(concat!("UPDATE checklist.relations r SET state='removed',
-        revision=revision+1,details=details || jsonb_build_object('removed_at',statement_timestamp()) WHERE project_id=$1
-        AND state<>'removed' AND (
-            ($5::text IS NOT NULL AND id=$5 AND source_task_id=$2
-             AND ($3::text IS NULL OR target_task_id=$3) AND ($4::text IS NULL OR relation=$4))
-            OR ($5::text IS NULL AND relation=$4 AND ((source_task_id=$2 AND target_task_id=$3)
-            OR (relation='related_to' AND source_task_id=$3 AND target_task_id=$2))))
-        RETURNING ",sql_edge!())).bind(p).bind(source).bind(target).bind(kind).bind(relation)
-        .fetch_optional(&mut *db).await?.ok_or(Error::NotFound)?;
-    edge["revision"] = json!(edge["revision"].as_i64().ok_or(Error::Conflict)? - 1);
-    Ok(edge)
 }
 
 pub(super) async fn import(

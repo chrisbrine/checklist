@@ -100,7 +100,11 @@ STORE_GATE_SPECS = {
         "tickets", "project-service", "project-access", "owner-service", "agent-service",
         "activity-service", "operations",
     )),
-    "event_fences": ("registry", (), ("project-access", "communication-service", "project-service")),
+    "event_fences": ("registry", (), (
+        "events", "project-access", "communication-service", "project-service",
+        "activity-service", "owner-service", "agent-service", "communication",
+        "tickets", "projects",
+    )),
     "ticket_context_parity": ("registry", ("object_operations",), (
         "tickets", "project-service", "project-access", "owner-service", "agent-service",
         "review", "review-mutations", "communication", "communication-service", "activity",

@@ -321,46 +321,7 @@ async fn acknowledgment_details(
     }
     Ok(details)
 }
-const PICKUP_MESSAGES: &str = "WITH RECURSIVE resumed AS (
-            SELECT o.id,o.triage_id,o.authorization_generation,o.details,ARRAY[o.id] AS ancestry
-            FROM checklist.triage_orchestrations o
-            WHERE o.project_id=$1 AND o.triage_id=$3 AND o.session_id=$5 AND o.ended_at IS NULL
-              AND o.authorization_generation=$6 AND o.state='active' AND $4='triage_orchestrator'
-            UNION ALL
-            SELECT o.id,o.triage_id,o.authorization_generation,o.details,r.ancestry||o.id
-            FROM resumed r JOIN checklist.triage_orchestrations o
-              ON o.project_id=$1 AND o.triage_id=r.triage_id AND o.session_id=$5 AND o.state='resumed'
-             AND o.id=r.details->>'resumed_from_orchestration_id'
-            WHERE NOT o.id=ANY(r.ancestry)
-          ), eligible AS (
-            SELECT m.id,m.storage_order,
-               m.pickup_pending AND (m.task_id=$2 OR
-                  ($3::text IS NOT NULL AND m.triage_id=$3 AND m.task_id IS NULL) OR
-                  ($3::text IS NOT NULL AND EXISTS (SELECT 1 FROM checklist.triage_memberships tm
-                    WHERE tm.project_id=m.project_id AND tm.task_id=m.task_id AND tm.triage_id=$3
-                      AND tm.exited_at IS NULL))) AS saved,
-               EXISTS (SELECT 1 FROM jsonb_array_elements(CASE
-                    WHEN jsonb_typeof(m.details->'delivery_omissions')='array'
-                    THEN m.details->'delivery_omissions' ELSE '[]'::jsonb END) omission
-                 JOIN resumed r ON r.id=omission->>'orchestration_id' AND r.triage_id=omission->>'triage_id'
-                   AND r.authorization_generation::text=omission->>'binding_authorization_generation'
-                 WHERE omission->>'recipient_session_id'=$5
-                   AND omission->>'state'='not_delivered_binding_stale' AND cardinality(r.ancestry)>1) AS missed
-            FROM checklist.messages m
-            WHERE m.project_id=$1
-              AND (m.pickup_pending OR ($4='triage_orchestrator' AND m.details ? 'delivery_omissions'))
-              AND m.author_session_id IS DISTINCT FROM $5
-              AND (m.requires_action OR m.effective_audience='all' OR
-                   m.effective_audience=CASE WHEN $4='triage_orchestrator' THEN 'orchestrator' ELSE 'holder' END)
-              AND NOT EXISTS (SELECT 1 FROM checklist.deliveries d WHERE d.project_id=m.project_id
-                             AND d.message_id=m.id AND d.recipient_session_id=$5)
-          ), selected AS (
-            (SELECT id,true AS saved,storage_order FROM eligible WHERE saved ORDER BY storage_order LIMIT 51)
-            UNION ALL
-            (SELECT id,false AS saved,storage_order FROM eligible WHERE missed AND NOT COALESCE(saved,false)
-               ORDER BY storage_order LIMIT 51)
-          )
-          SELECT id::text,saved FROM selected ORDER BY storage_order";
+const PICKUP_MESSAGES: &str = include_str!("pickup_messages.sql");
 
 async fn materialize_pickup(
     db: &mut PgConnection,

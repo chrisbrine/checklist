@@ -540,12 +540,11 @@ class ProjectionTests(Fixture):
         from types import SimpleNamespace
 
         expected = {
-            "media_terminal_links": dict(project_id="p", round_id="r", task_id="t",
-                                         linked_at="-infinity", unlinked_at=None, ref_count=2),
-            "agents_roster_sessions": dict(project_id="p", session_id="s", machine_id="unknown",
-                                           is_current=False, verified_seen=None, item={"state": "fenced"}),
+            "media_terminal_links": dict(project_id="p", round_id="r", task_id="t", linked_at="-infinity", unlinked_at=None, ref_count=2),
+            "agents_roster_sessions": dict(project_id="p", session_id="s", machine_id="unknown", is_current=False, verified_seen=None, item={"state": "fenced"}),
             "agents_roster_computers": dict(project_id="p", machine_id="unknown", label="Computer unknown", contact=None),
             "agents_ticket_recipients": dict(project_id="p", task_id="t", recipient="s", copies=2),
+            "event_fence_counters": dict(project_id="p", family="", max_seq=2, project_max_seq=2, owner_max_seq=2, event_count=2),
             "cleanup_backup_generations": dict(id="b", cleanup_proof_order=2),
             "operation_semantic_commits": dict(operation_id="o", principal="p", command_id="c",
                                                receipt_state="succeeded", replay_until=None),

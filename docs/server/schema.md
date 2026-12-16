@@ -475,22 +475,24 @@ default partition catches a provisioning mistake. A row in the default blocks re
 and requires operator repair before continued admission. Do not route an unparsed
 import timestamp to it.
 
-Swift-era imports keep `entity_kind` NULL. Event fences probe one of two indexes
-with `ORDER BY -seq LIMIT 1` (CL-690):
-
-- The newest event of given kinds in given projects: one probe per (project, kind)
-  pair on the partial `events_kind_scope_idx (project_id, entity_kind, (-seq)) WHERE
-  entity_kind IS NOT NULL`. The probe repeats `entity_kind IS NOT NULL` so a generic
-  prepared plan can prove the index predicate.
-- The newest event of any kind in a project, or installation-wide: one probe per
-  project on `events_scope_newest_idx (project_id, (-seq)) INCLUDE (seq)`. The
-  installation-wide probe orders by `project_id,-seq`, because `project_id IS NULL`
-  fixes no sort key.
-
-Only these indexes supply the `-seq` order. With a plain `seq` order the planner may
-walk a mostly typed month's `seq` index instead, and a `seq`-ordered scan filtered by
-kind walks every partition's NULL-kind history; that passed the 5 s statement timeout
-in production (CL-690).
+Swift-era imports keep `entity_kind` NULL. Event fences read O(1) per-scope watermarks
+and retained counts from `event_fence_counters(project_id, family)` (migration `070228`,
+CL-691 B3), using `project_id = ''` for installation-wide events (`events.project_id IS NULL`)
+and `family = ''` for all events regardless of `entity_kind`. Each row keeps monotonic
+`max_seq`, `project_max_seq` (`visibility = 'project'`), `owner_max_seq` (`visibility IN
+('project', 'owner')`) and exact retained `event_count`, maintained in the single
+`write_events` allocation statement and decremented on Epic event deletion and monthly
+partition retirement. The partial covering index `event_fence_counters_all_family_idx`
+serves `family = ''` reads (board capture fences and diagnostics event counts). The
+CL-690 partition indexes `events_kind_scope_idx (project_id, entity_kind, (-seq)) WHERE
+entity_kind IS NOT NULL` and `events_scope_newest_idx (project_id, (-seq)) INCLUDE (seq)`
+remain available for backfill and capture probes. Event catch-up reads prune monthly
+partitions through `event_ids` (`occurred_at`, `seq`). Message pickup, history and
+request-search reads use partial indexes (`messages_pickup_order_idx`,
+`messages_delivery_omissions_idx`, `messages_epic_idx`, `messages_conversation_idx`,
+`messages_human_request_idx`); live session lookups use `agents_roster_current` and
+`sessions_live_machine_idx`; and ticket relation reads probe `relations_source_idx` and
+`relations_target_idx` via `UNION ALL`.
 
 The final transaction section locks `installation`, allocates consecutive internal event
 numbers, inserts `event_ids` plus `events`, updates `event_head` and sends the notices.

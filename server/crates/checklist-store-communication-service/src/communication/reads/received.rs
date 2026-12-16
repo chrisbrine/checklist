@@ -26,7 +26,7 @@ const RECEIVED_JOIN: &str = " FROM checklist.deliveries d
    LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
    LEFT JOIN checklist.statuses st ON st.project_id=t.project_id AND st.id=t.status_id
    LEFT JOIN checklist.sessions sender ON sender.id=m.author_session_id
-   WHERE d.recipient_session_id=$1 AND d.project_id::text=ANY($2)
+   WHERE d.recipient_session_id=$1 AND d.project_id=ANY($2::text[])
      AND NOT COALESCE(t.purged,false) AND NOT COALESCE(t.trashed,false)";
 
 async fn owner_coverage(

@@ -37,6 +37,20 @@ DERIVED_READS = {
         SELECT DISTINCT project_id,machine_id,'Computer unknown' AS label,NULL::timestamptz AS contact
         FROM checklist.agents_roster_sessions WHERE project_id<>'' AND machine_id='unknown'
     """,
+    "event_fence_counters": """
+        SELECT COALESCE(e.project_id,'') AS project_id,f.family,
+               max(e.seq) AS max_seq,
+               COALESCE(max(e.seq) FILTER (WHERE e.visibility='project'),0) AS project_max_seq,
+               COALESCE(max(e.seq) FILTER (WHERE e.visibility IN ('project','owner')),0) AS owner_max_seq,
+               count(*) AS event_count
+        FROM checklist.events e
+        CROSS JOIN LATERAL (
+            SELECT ''::text COLLATE "C" AS family
+            UNION ALL
+            SELECT e.entity_kind COLLATE "C" WHERE e.entity_kind IS NOT NULL AND e.entity_kind<>''
+        ) f
+        GROUP BY 1,2
+    """,
 }
 
 

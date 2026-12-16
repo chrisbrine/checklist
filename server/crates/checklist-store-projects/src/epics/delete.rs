@@ -12,14 +12,18 @@ pub async fn delete(
     let rev = epic["revision"].as_i64().ok_or(Error::Conflict)?;
     revision(args, rev)?;
     require_empty(db, p, eid, &epic, begin).await?;
-    let history = proven_history(db, p, eid, &epic, rev, begin).await?;
+    let (history, min_occurred, max_occurred) =
+        proven_history(db, p, eid, &epic, rev, begin).await?;
     let targets = proven_references(db, p, eid, &history, begin).await?;
-    deadline(db, begin).await?;
-    sqlx::query("DELETE FROM checklist.events WHERE project_id=$1 AND entity_id=$2")
-        .bind(p)
-        .bind(eid)
-        .execute(&mut *db)
-        .await?;
+    delete_history_events(
+        db,
+        p,
+        eid,
+        history.len(),
+        (&min_occurred, &max_occurred),
+        begin,
+    )
+    .await?;
     deadline(db, begin).await?;
     sqlx::query("DELETE FROM checklist.epics WHERE project_id=$1 AND id=$2")
         .bind(p)
@@ -54,6 +58,33 @@ async fn deadline(db: &mut PgConnection, begin: Instant) -> Result<(), Fault> {
         .await?;
     Ok(())
 }
+async fn delete_history_events(
+    db: &mut PgConnection,
+    p: &str,
+    eid: &str,
+    expected: usize,
+    bounds: (&str, &str),
+    begin: Instant,
+) -> Result<(), Fault> {
+    deadline(db, begin).await?;
+    let deleted: Vec<Option<String>> = sqlx::query_scalar(
+        "DELETE FROM checklist.events
+         WHERE project_id=$1 AND entity_id=$2
+           AND occurred_at>=$3::timestamptz AND occurred_at<=$4::timestamptz
+         RETURNING entity_kind",
+    )
+    .bind(p)
+    .bind(eid)
+    .bind(bounds.0)
+    .bind(bounds.1)
+    .fetch_all(&mut *db)
+    .await?;
+    if deleted.len() != expected {
+        return Err(Fault::code("EPIC_HISTORY_UNPROVEN"));
+    }
+    checklist_store_events::decrement_event_counts(db, p, &deleted).await?;
+    Ok(())
+}
 async fn require_empty(
     db: &mut PgConnection,
     p: &str,
@@ -84,19 +115,30 @@ async fn proven_history(
     epic: &Value,
     rev: i64,
     begin: Instant,
-) -> Result<Vec<(String, String)>, Fault> {
+) -> Result<(Vec<(String, String)>, String, String), Fault> {
     deadline(db, begin).await?;
-    let history: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id::text,kind FROM checklist.events
-        WHERE project_id=$1 AND entity_id=$2 ORDER BY seq LIMIT 10001",
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "WITH limited AS (
+            SELECT id, kind, seq, occurred_at FROM checklist.events
+            WHERE project_id=$1 AND entity_id=$2 ORDER BY seq LIMIT 10001
+        )
+        SELECT id::text, kind, min(occurred_at) OVER ()::text, max(occurred_at) OVER ()::text
+        FROM limited ORDER BY seq",
     )
     .bind(p)
     .bind(eid)
     .fetch_all(&mut *db)
     .await?;
-    if history.len() > 10000 {
+    if rows.len() > 10000 {
         return Err(Fault::code("EPIC_HISTORY_UNPROVEN"));
     }
+    let bounds = rows
+        .first()
+        .map(|(_, _, min_at, max_at)| (min_at.clone(), max_at.clone()));
+    let history: Vec<(String, String)> = rows
+        .into_iter()
+        .map(|(id, kind, _, _)| (id, kind))
+        .collect();
     if epic["has_held_ticket"] == true
         || history
             .iter()
@@ -116,7 +158,9 @@ async fn proven_history(
     {
         return Err(Fault::code("EPIC_HISTORY_UNPROVEN"));
     }
-    Ok(history)
+    let (min_occurred, max_occurred) =
+        bounds.ok_or_else(|| Fault::code("EPIC_HISTORY_UNPROVEN"))?;
+    Ok((history, min_occurred, max_occurred))
 }
 async fn proven_references<'a>(
     db: &mut PgConnection,

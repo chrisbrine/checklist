@@ -70,6 +70,13 @@ pub(super) async fn scan(
     head: i64,
     replaying: bool,
 ) -> Result<PageScan, Error> {
+    if head <= after {
+        return Ok(PageScan::new(after, true));
+    }
+    let Some((min_at, max_at)) = checklist_store_events::event_time_bounds(db, after, head).await?
+    else {
+        return Ok(PageScan::new(after, true));
+    };
     let ids = |capability| {
         scope
             .projects
@@ -89,6 +96,8 @@ pub(super) async fn scan(
         .bind(ids(TicketDetailRead))
         .bind(ids(NeedsYouRead))
         .bind(ids(AgentsRead))
+        .bind(min_at)
+        .bind(max_at)
         .fetch(db);
     let mut result = PageScan::new(after, true);
     let reserve = if replaying { 8192 } else { 0 };
@@ -104,22 +113,22 @@ const CHANGES: &str = concat!(
     "SELECT e.seq,e.project_id::text,classes.projections
      FROM checklist.events e CROSS JOIN LATERAL (
        SELECT array_agg(name ORDER BY ordinal) AS projections FROM (VALUES
-         (1,'projects',e.project_id::text=ANY($4) AND e.entity_kind='project'),
-         (2,'tickets',(e.project_id::text=ANY($5) AND e.entity_kind IN ('task','ticket','status','tag','triage','epic','group'))
-           OR (e.project_id::text=ANY($7) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation'))),
-         (3,'triages',e.project_id::text=ANY($5) AND (e.entity_kind IN ('triage','group','status')
+         (1,'projects',e.project_id=ANY($4::text[]) AND e.entity_kind='project'),
+         (2,'tickets',(e.project_id=ANY($5::text[]) AND e.entity_kind IN ('task','ticket','status','tag','triage','epic','group'))
+           OR (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation'))),
+         (3,'triages',e.project_id=ANY($5::text[]) AND (e.entity_kind IN ('triage','group','status')
             OR (e.entity_kind IN ('task','ticket') AND EXISTS (SELECT FROM checklist.triage_memberships tm
                 WHERE tm.project_id=e.project_id AND tm.task_id=e.entity_id)))),
-         (4,'epics',e.project_id::text=ANY($6) AND e.entity_kind IN ('task','ticket','epic','group')),
-         (5,'policy',e.project_id::text=ANY($4) AND e.entity_kind IN ('policy','project')),
-         (6,'taxonomy',e.project_id::text=ANY($4) AND e.entity_kind IN ('status','tag','taxonomy')),
-         (7,'needs_you',e.project_id::text=ANY($8) AND e.entity_kind IN ('request','human_request','media_round','media_item','task','ticket')),
-         (8,'agents',e.project_id::text=ANY($9) AND e.entity_kind IN ('session','machine','project','task','ticket','delivery')),
-         (9,'received',e.project_id::text=ANY($9) AND (e.entity_kind IN ('task','ticket')
+         (4,'epics',e.project_id=ANY($6::text[]) AND e.entity_kind IN ('task','ticket','epic','group')),
+         (5,'policy',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('policy','project')),
+         (6,'taxonomy',e.project_id=ANY($4::text[]) AND e.entity_kind IN ('status','tag','taxonomy')),
+         (7,'needs_you',e.project_id=ANY($8::text[]) AND e.entity_kind IN ('request','human_request','media_round','media_item','task','ticket')),
+         (8,'agents',e.project_id=ANY($9::text[]) AND e.entity_kind IN ('session','machine','project','task','ticket','delivery')),
+         (9,'received',e.project_id=ANY($9::text[]) AND (e.entity_kind IN ('task','ticket')
            OR (e.entity_kind IN ('delivery','message') AND EXISTS (SELECT FROM checklist.agents_received_rows received
              WHERE received.project_id=e.project_id AND received.visible
                AND (received.message_id=e.entity_id OR received.sort_id='d:'||e.entity_id))))),
-         (10,'history',e.project_id::text=ANY($7) AND (
+         (10,'history',e.project_id=ANY($7::text[]) AND (
            (e.entity_kind IN ('task','ticket') AND e.visibility IN ('project','owner') AND EXISTS (
              SELECT FROM checklist.tickets t WHERE (t.project_id,t.id)=(e.project_id,e.entity_id)
                AND NOT t.trashed AND NOT t.purged))
@@ -137,11 +146,12 @@ const CHANGES: &str = concat!(
     "))))
        ) AS candidate(ordinal,name,allowed) WHERE allowed
      ) classes
-     WHERE e.seq>$1 AND e.seq<=$2 AND e.project_id::text=ANY($4) AND classes.projections IS NOT NULL
+     WHERE e.occurred_at>=$10::timestamptz AND e.occurred_at<=$11::timestamptz
+       AND e.seq>$1 AND e.seq<=$2 AND e.project_id=ANY($4::text[]) AND classes.projections IS NOT NULL
        AND ('history'=ANY(classes.projections) OR e.visibility='project'
-          OR (e.visibility='owner' AND (e.project_id::text=ANY($7) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation')
-             OR e.project_id::text=ANY($8) AND e.entity_kind IN ('request','human_request','media_round','media_item')))
-          OR (e.project_id::text=ANY($9) AND e.entity_kind IN ('delivery','message')
+          OR (e.visibility='owner' AND (e.project_id=ANY($7::text[]) AND e.entity_kind IN ('task','ticket','attachment','attempt','review','finding','relation')
+             OR e.project_id=ANY($8::text[]) AND e.entity_kind IN ('request','human_request','media_round','media_item')))
+          OR (e.project_id=ANY($9::text[]) AND e.entity_kind IN ('delivery','message')
           AND EXISTS (SELECT FROM checklist.agents_received_rows received
              WHERE received.project_id=e.project_id AND received.visible
                AND (received.message_id=e.entity_id OR received.sort_id='d:'||e.entity_id))))

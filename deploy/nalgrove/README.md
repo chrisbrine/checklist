@@ -243,7 +243,7 @@ GRANT INSERT, UPDATE ON checklist.commands, checklist.worker_jobs,
     checklist.internal_receipts, checklist.backup_capture_barriers,
     checklist.backup_capture_locators, checklist.backup_generations,
     checklist.backup_object_pins, checklist.backup_objects, checklist.clear_schedules,
-    checklist.object_removal_intents, checklist.objects, checklist.storage_holds,
+    checklist.event_fence_counters, checklist.object_removal_intents, checklist.objects, checklist.storage_holds,
     checklist.storage_jobs, checklist.storage_job_items TO :"recovery";
 GRANT INSERT ON checklist.event_ids, checklist.events, checklist.portable_exports,
     checklist.portable_export_items, checklist.payloads, checklist.payload_parts TO :"recovery";

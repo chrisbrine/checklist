@@ -247,6 +247,7 @@ epic_incoming_refs source_id source_kind source_project_id target
 epic_reference_fence index_ready singleton
 epic_unproven_sources reason source_id source_kind source_project_id
 epics archived created_at details id key name project_id revision storage_order updated_at
+event_fence_counters event_count family max_seq owner_max_seq project_id project_max_seq
 event_ids id occurred_at seq
 events actor entity_id entity_kind entity_revision id kind occurred_at owner_proof_id payload project_id seq visibility visibility_key
 findings created_at details first_review_id gate id latest_resolution_id project_id revision severity state task_id
@@ -318,10 +319,8 @@ for reason, names in (
         identity_browser_read_holds identity_browser_readers identity_machines identity_owner_recoveries
         identity_owner_state identity_token_families identity_workspace_capabilities issuer_bindings issuer_keys
         legacy_principal_bindings native_conversations orchestrator_designations owner_proofs project_grants workspace_grants"""),
-    ("Owner-approved workspace and local file references are bound to the destination.", """
-        owner_file_references owner_workspaces"""),
-    ("Destination workers supply roster role statements after enrollment.", """
-        roster_attempt_roles roster_orchestration_roles roster_session_roles"""),
+    ("Owner-approved workspace and local file references are bound to the destination.", "owner_file_references owner_workspaces"),
+    ("Destination workers supply roster role statements after enrollment.", "roster_attempt_roles roster_orchestration_roles roster_session_roles"),
     ("Destination machine enrollment supplies host records and capability history.", """
         machine_capability_history roster_host_history roster_machine_host_history roster_physical_hosts"""),
     ("Operational state starts empty. Retained semantics use the typed history tables.", """

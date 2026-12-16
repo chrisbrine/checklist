@@ -1,7 +1,15 @@
 WITH page AS MATERIALIZED (
-   SELECT seq,id,project_id,entity_id,entity_kind,entity_revision,kind,occurred_at,
-          visibility,visibility_key
-   FROM checklist.events WHERE seq>$1 AND seq<=$2 ORDER BY seq LIMIT $3
+   SELECT e.seq,e.id,e.project_id,e.entity_id,e.entity_kind,e.entity_revision,e.kind,e.occurred_at,
+          e.visibility,e.visibility_key
+   FROM checklist.event_ids w
+   CROSS JOIN LATERAL (
+      SELECT e.seq,e.id,e.project_id,e.entity_id,e.entity_kind,e.entity_revision,e.kind,
+             e.occurred_at,e.visibility,e.visibility_key
+      FROM checklist.events e
+      WHERE e.occurred_at=w.occurred_at AND e.seq=w.seq
+      LIMIT 1
+   ) e
+   WHERE w.seq>$1 AND w.seq<=$2 ORDER BY w.seq LIMIT $3
 )
 SELECT p.seq, p.id::text, p.project_id::text, p.entity_id::text,
        CASE WHEN octet_length(p.entity_kind)<=128 THEN p.entity_kind END AS entity_kind,

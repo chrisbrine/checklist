@@ -190,14 +190,61 @@ pub(super) async fn canonical(
 }
 
 async fn aliases(db: &mut PgConnection, p: &str, task: Option<&str>) -> Result<Vec<Value>, Error> {
+    if let Some(task) = task {
+        return Ok(sqlx::query_scalar(
+            "SELECT details || jsonb_strip_nulls(jsonb_build_object('id',id,'project_id',project_id,
+            'task_id',task_id,'revision',revision,'state',state,'created_at',created_at))
+            FROM checklist.workflow_records WHERE project_id=$1 AND task_id=$2 AND family='task_alias'
+            ORDER BY created_at NULLS FIRST,id LIMIT 1001",
+        )
+        .bind(p)
+        .bind(task)
+        .fetch_all(db)
+        .await?);
+    }
     Ok(sqlx::query_scalar(
         "SELECT details || jsonb_strip_nulls(jsonb_build_object('id',id,'project_id',project_id,
         'task_id',task_id,'revision',revision,'state',state,'created_at',created_at))
-        FROM checklist.workflow_records WHERE project_id=$1 AND ($2::text IS NULL OR task_id=$2) AND family='task_alias'
+        FROM checklist.workflow_records WHERE project_id=$1 AND family='task_alias'
         ORDER BY created_at NULLS FIRST,id LIMIT 1001",
     )
     .bind(p)
-    .bind(task)
+    .fetch_all(db)
+    .await?)
+}
+
+async fn relation_rows(
+    db: &mut PgConnection,
+    p: &str,
+    id: Option<&str>,
+) -> Result<Vec<Value>, Error> {
+    if let Some(id) = id {
+        return Ok(sqlx::query_scalar(concat!(
+            "WITH matched AS (
+                SELECT r.* FROM checklist.relations r
+                WHERE r.project_id=$1 AND r.source_task_id=$2 AND r.state<>'removed'
+                UNION ALL
+                SELECT r.* FROM checklist.relations r
+                WHERE r.project_id=$1 AND r.target_task_id=$2 AND r.source_task_id IS DISTINCT FROM $2
+                  AND r.state<>'removed'
+            )
+            SELECT ",
+            sql_edge!(),
+            " FROM matched r ORDER BY r.created_at NULLS FIRST,r.id LIMIT 1001"
+        ))
+        .bind(p)
+        .bind(id)
+        .fetch_all(db)
+        .await?);
+    }
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT ",
+        sql_edge!(),
+        " FROM checklist.relations r
+        WHERE r.project_id=$1 AND r.state<>'removed'
+        ORDER BY r.created_at NULLS FIRST,r.id LIMIT 1001"
+    ))
+    .bind(p)
     .fetch_all(db)
     .await?)
 }
@@ -212,17 +259,7 @@ pub async fn relation_list(
         None => None,
     };
     let id = task.as_ref().and_then(|task| task["id"].as_str());
-    let rows: Vec<Value> = sqlx::query_scalar(concat!(
-        "SELECT ",
-        sql_edge!(),
-        " FROM checklist.relations r
-        WHERE r.project_id=$1 AND ($2::text IS NULL OR r.source_task_id=$2 OR r.target_task_id=$2)
-        AND r.state<>'removed' ORDER BY r.created_at NULLS FIRST,r.id LIMIT 1001"
-    ))
-    .bind(p)
-    .bind(id)
-    .fetch_all(&mut *db)
-    .await?;
+    let rows = relation_rows(db, p, id).await?;
     let aliases = aliases(db, p, id).await?;
     if rows.len() > 1000 || aliases.len() > 1000 {
         return Err(Error::Conflict);

@@ -1,5 +1,7 @@
 //! Transactional event allocation, bounded catch-up and durable-window wakes.
 
+#[cfg(feature = "difftest-fixture")]
+mod page;
 mod retention;
 
 pub use retention::{
@@ -25,7 +27,7 @@ const PAGE_BYTES: usize = 256 * 1024;
 
 pub use checklist_store_events::EventDraft;
 
-#[derive(Debug)]
+#[derive(Debug, sqlx::FromRow)]
 #[cfg(feature = "difftest-fixture")]
 pub struct Change {
     seq: i64,
@@ -159,23 +161,8 @@ pub async fn read_events(
     {
         return Err(Error::CursorReset);
     }
-    let project = scope.project();
-    let rows = sqlx::query_as!(
-        Change,
-        r#"SELECT seq, id::text AS "event_id!", project_id::text AS "project_id?",
-                      entity_id::text AS "entity_id?", kind, entity_kind,
-                      entity_revision::bigint AS "entity_revision?", visibility,
-                      visibility_key::text AS "visibility_key?", occurred_at
-               FROM checklist.events
-               WHERE seq > $1 AND seq <= $2 AND ($3::text IS NULL OR project_id = $3)
-               ORDER BY seq LIMIT $4"#,
-        position.sequence,
-        current.head,
-        project,
-        PAGE_ROWS as i64
-    )
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows =
+        page::read_event_page(&mut tx, position.sequence, current.head, scope.project()).await?;
     let (changes, sequence) = project_page(rows, position.sequence, current.head, &mut visible)?;
     tx.commit().await?;
     Ok(Page {

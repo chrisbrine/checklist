@@ -1,8 +1,6 @@
--- One newest-first probe per (project, kind) on events_kind_scope_idx (CL-690). Only
--- that index supplies the -seq order. No writer or import has ever produced
--- `message_delivery_updated`, so the former unindexed `OR kind='message_delivery_updated'`
--- branch is gone. $1 projects.
-SELECT COALESCE((SELECT max(e.seq) FROM unnest($1::text[]) AS scope(project_id)
-    CROSS JOIN unnest('{message,delivery,session,task,status,attempt}'::text[]) AS family(kind)
-    CROSS JOIN LATERAL (SELECT seq FROM checklist.events WHERE project_id=scope.project_id
-      AND entity_kind=family.kind AND entity_kind IS NOT NULL ORDER BY -seq LIMIT 1) e),0)
+-- O(1) received fence from `event_fence_counters` (CL-691 B3). No writer or import has ever
+-- produced `message_delivery_updated`, so that former branch stays absent. $1 projects.
+SELECT COALESCE(max(max_seq),0)
+FROM checklist.event_fence_counters
+WHERE project_id=ANY($1::text[]) AND project_id<>''
+  AND family=ANY('{message,delivery,session,task,status,attempt}'::text[])

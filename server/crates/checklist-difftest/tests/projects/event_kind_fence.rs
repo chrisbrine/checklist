@@ -106,6 +106,13 @@ BEGIN
     FROM jsonb_path_query(plan, 'strict $.** ? (@.\"Node Type\" like_regex \"Scan$\"
         && @.\"Node Type\" != \"Function Scan\")') n;
 END $$;
+CREATE FUNCTION pg_temp.plan_json(statement text) RETURNS jsonb
+LANGUAGE plpgsql AS $$
+DECLARE plan jsonb;
+BEGIN
+    EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' || statement INTO plan;
+    RETURN plan;
+END $$;
 SET plan_cache_mode = force_generic_plan;";
 
 async fn open_seeded() -> PgConnection {
@@ -117,10 +124,15 @@ async fn open_seeded() -> PgConnection {
     let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
     migrator.dangerous_set_table_name("public._sqlx_migrations");
     migrator
+        .run_direct(Some(70222), &mut db, false)
+        .await
+        .expect("migrate through 070222");
+    exec(&mut db, SEED).await;
+    migrator
         .run_direct(None, &mut db, false)
         .await
-        .expect("migrate through latest");
-    exec(&mut db, SEED).await;
+        .expect("migrate through 070228 backfill");
+    exec(&mut db, "ANALYZE checklist.event_fence_counters;").await;
     exec(
         &mut db,
         &format!(
@@ -299,6 +311,32 @@ async fn assert_probes_within_budget(db: &mut PgConnection) {
         assert!(
             examined <= ROW_BUDGET,
             "{statement}: {buffers} buffers, {examined} rows"
+        );
+    }
+    assert_counter_fences_skip_events(db).await;
+}
+
+async fn assert_counter_fences_skip_events(db: &mut PgConnection) {
+    let counter_probes = [
+        "EXECUTE new_head('p1')".to_owned(),
+        "EXECUTE new_head('p3')".to_owned(),
+        format!("EXECUTE new_received('{}')", array(PROJECT_SETS[0])),
+        format!(
+            "EXECUTE new_fence('{}','{}',false,'{{}}',NULL)",
+            array(PROJECT_SETS[0]),
+            array(KIND_SETS[0])
+        ),
+    ];
+    for statement in counter_probes {
+        let plan: serde_json::Value = sqlx::query_scalar("SELECT pg_temp.plan_json($1)")
+            .bind(&statement)
+            .fetch_one(&mut *db)
+            .await
+            .expect("plan json");
+        let text = plan.to_string();
+        assert!(
+            !text.contains("\"events_"),
+            "{statement} must read event_fence_counters without scanning events partitions: {text}"
         );
     }
 }

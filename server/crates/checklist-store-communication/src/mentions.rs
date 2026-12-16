@@ -231,13 +231,12 @@ async fn candidates(
             description,
         });
     }
-    let sessions: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT s.id::text,s.provider,COALESCE(s.details->>'label',initcap(s.provider)||' · '||left(s.id::text,8)) AS label
-         FROM checklist.sessions s JOIN checklist.session_projects sp ON sp.session_id=s.id
-         WHERE sp.project_id=$1 AND sp.status='active'
-           AND (s.id=ANY($2::text[]) OR COALESCE(s.details->>'label',initcap(s.provider)||' · '||left(s.id::text,8))=ANY($2::text[]))
-         ORDER BY s.id",
-    ).bind(project).bind(queries).fetch_all(&mut *db).await?;
+    let sessions: Vec<(String, String, String)> =
+        sqlx::query_as(include_str!("mentions_candidates.sql"))
+            .bind(project)
+            .bind(queries)
+            .fetch_all(&mut *db)
+            .await?;
     for (session_id, provider, label) in sessions {
         let Some(current) =
             routing::live_session(db, project, &session_id, Some("session_inbox")).await?

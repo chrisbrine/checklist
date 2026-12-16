@@ -21,6 +21,7 @@ direction_dispositions actor=entity_id attempt_id=entity_id details=small_json d
 epic_incoming_refs source_id=entity_id source_kind=text source_project_id=entity_id target=entity_id
 epic_unproven_sources reason=text source_id=entity_id source_kind=text source_project_id=entity_id
 epics details=small_json id=entity_id key=text name=text project_id=entity_id revision=revision_number storage_order=bigint
+event_fence_counters event_count=bigint family=text max_seq=bigint owner_max_seq=bigint project_id=text project_max_seq=bigint
 event_ids id=entity_id seq=bigint
 events actor=entity_id entity_id=entity_id entity_kind=text entity_revision=revision_number id=entity_id kind=text payload=small_json project_id=entity_id seq=bigint visibility=text visibility_key=entity_id
 findings details=small_json first_review_id=entity_id gate=text id=entity_id latest_resolution_id=entity_id project_id=entity_id revision=revision_number severity=text state=text task_id=entity_id

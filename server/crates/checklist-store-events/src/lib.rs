@@ -1,5 +1,9 @@
 //! Durable allocation and transactional publication of Checklist events.
 
+mod fences;
+
+pub use fences::{decrement_event_counts, event_time_bounds, recount_event_fences};
+
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -46,7 +50,40 @@ macro_rules! write_events {
                    draft->>'visibility', draft->>'visibility_key',
                    (draft->>'owner_proof_id')::uuid, draft->'payload'
             FROM numbered JOIN reserved USING (seq)
-            RETURNING tableoid <> 'checklist.events_default'::regclass AS placed
+            RETURNING tableoid <> 'checklist.events_default'::regclass AS placed,
+                      seq, project_id, entity_kind, visibility
+        ), fence_updates AS (
+            SELECT COALESCE(project_id, '') AS project_id,
+                   family,
+                   max(seq) AS max_seq,
+                   COALESCE(max(seq) FILTER (WHERE visibility = 'project'), 0) AS project_max_seq,
+                   COALESCE(max(seq) FILTER (WHERE visibility IN ('project', 'owner')), 0) AS owner_max_seq,
+                   count(*) AS event_count
+            FROM inserted
+            CROSS JOIN LATERAL (
+                SELECT ''::text COLLATE "C" AS family
+                UNION ALL
+                SELECT entity_kind COLLATE "C"
+                WHERE entity_kind IS NOT NULL AND entity_kind <> ''
+            ) f
+            GROUP BY 1, 2
+        ), fenced AS (
+            INSERT INTO checklist.event_fence_counters
+                (project_id, family, max_seq, project_max_seq, owner_max_seq, event_count)
+            SELECT project_id, family, max_seq, project_max_seq, owner_max_seq, event_count
+            FROM fence_updates
+            ORDER BY project_id, family
+            ON CONFLICT (project_id, family) DO UPDATE SET
+                max_seq = GREATEST(checklist.event_fence_counters.max_seq, EXCLUDED.max_seq),
+                project_max_seq = GREATEST(
+                    checklist.event_fence_counters.project_max_seq,
+                    EXCLUDED.project_max_seq
+                ),
+                owner_max_seq = GREATEST(
+                    checklist.event_fence_counters.owner_max_seq,
+                    EXCLUDED.owner_max_seq
+                ),
+                event_count = checklist.event_fence_counters.event_count + EXCLUDED.event_count
         ), checked AS (
             SELECT count(*) = $3 AND COALESCE(bool_and(placed), false) AS placed FROM inserted
         )

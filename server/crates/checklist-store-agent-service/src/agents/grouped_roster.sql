@@ -1,11 +1,11 @@
 , visible AS (
-    SELECT * FROM agent_projection WHERE active OR $3::boolean
+    SELECT * FROM agent_projection WHERE active OR $2::boolean
 ), project_list AS (
     SELECT DISTINCT project_id,project_name COLLATE "C" AS project_name FROM visible
 ), next_projects AS (
     SELECT project_id,project_name FROM project_list
-    WHERE $4::text IS NULL OR (project_name,project_id)>($4 COLLATE "C",$5::text COLLATE "C")
-    ORDER BY project_name,project_id LIMIT $6
+    WHERE $3::text IS NULL OR (project_name,project_id)>($3 COLLATE "C",$4::text COLLATE "C")
+    ORDER BY project_name,project_id LIMIT $5
 ), computers AS (
     SELECT a.project_id,a.computer_id,a.computer_name,
            a.computer || jsonb_build_object(
