@@ -43,20 +43,12 @@ impl From<Vec<Value>> for Rows {
     }
 }
 
-pub(super) async fn bucket(db: &mut PgConnection) -> Result<i64, Error> {
-    Ok(
-        sqlx::query_scalar("SELECT extract(epoch from transaction_timestamp())::bigint / 3600")
-            .fetch_one(db)
-            .await?,
-    )
-}
-
 async fn cursor<'a>(
     db: &mut PgConnection,
     scope: &Scope<'_>,
     key: &'a CursorKey,
     binding: &Value,
-) -> Result<Cursor<'a>, Error> {
+) -> Result<(Cursor<'a>, i64), Error> {
     let (fence, epoch, now, read_revision): (i64, i64, i64, String) =
         sqlx::query_as(include_str!("fence.sql"))
             .bind(&scope.ids)
@@ -79,7 +71,10 @@ async fn cursor<'a>(
         epoch,
         read_revision
     ]);
-    Cursor::new(key, now, "browser-rich-v1", binding, &normalized)
+    Ok((
+        Cursor::new(key, now, "browser-rich-v1", binding, &normalized)?,
+        now / 3600,
+    ))
 }
 
 fn event_families(kind: ReadKind) -> &'static [&'static str] {
@@ -121,7 +116,7 @@ pub(super) async fn read(
     scope: &Scope<'_>,
     key: &CursorKey,
     binding: &Value,
-) -> Result<Value, Error> {
+) -> Result<(Value, i64), Error> {
     if scope.kind == ReadKind::Tickets
         && let Some(ids) = scope.query.ticket_ids()
     {
@@ -135,9 +130,9 @@ pub(super) async fn read(
         if json_bytes(&json!({"data":reply}))? > scope.kind.byte_limit(scope.query) {
             return Err(Error::ResultTooLarge);
         }
-        return Ok(reply);
+        return Ok((reply, 0));
     }
-    let cursor = cursor(db, scope, key, binding).await?;
+    let (cursor, bucket) = cursor(db, scope, key, binding).await?;
     let (offset, cursor_bytes) = if scope.kind == ReadKind::Tickets {
         let bytes = scope
             .query
@@ -160,7 +155,7 @@ pub(super) async fn read(
         limit: scope.query.limit(25),
     };
     let rows = select(db, scope, &window).await?;
-    page(scope, &window, &cursor, &rows)
+    Ok((page(scope, &window, &cursor, &rows)?, bucket))
 }
 
 async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Result<Rows, Error> {

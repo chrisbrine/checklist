@@ -40,7 +40,12 @@ impl PgRestore {
         {
             return Err(Error::Forbidden);
         }
-        let options: PgConnectOptions = text.trim().parse().map_err(|_| Error::Forbidden)?;
+        // Matches checklist_store_core::postgres::STATEMENT_CACHE_CAPACITY.
+        let options = text
+            .trim()
+            .parse::<PgConnectOptions>()
+            .map_err(|_| Error::Forbidden)?
+            .statement_cache_capacity(1024);
         Ok(Self {
             options,
             program: dump_program.with_file_name("pg_restore"),

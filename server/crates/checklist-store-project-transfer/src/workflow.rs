@@ -313,10 +313,7 @@ impl Work<'_> {
         {
             return Err(Fault::code("IMPORT_ROLLBACK_CHANGED"));
         }
-        let audit_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.events WHERE project_id=$1 AND id=$2 AND entity_id=$3 AND kind='project_imported')",
-        ).bind(self.project).bind(import_event).bind(receipt).fetch_one(&mut *db).await?;
-        if !audit_exists {
+        if !state::audit_exists(db, self.project, import_event, receipt).await? {
             return Err(Fault::code("IMPORT_ROLLBACK_CHANGED"));
         }
         let private = read_receipt_payload(db, payload.ok_or(Error::Conflict)?).await?;

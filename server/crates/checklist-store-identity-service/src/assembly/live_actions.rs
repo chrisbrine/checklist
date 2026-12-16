@@ -6,7 +6,7 @@ use super::{AgentAction, Audience, CredentialIdentity, Error, PgConnection, gran
 use checklist_store_core::agent_actions::workflow_action;
 pub use checklist_store_core::agent_actions::{LiveAgentActions, read_action};
 pub use sql::describe_session_proof;
-use sql::{fetch_actions, fetch_actions_with_primary};
+use sql::{fetch_actions, fetch_actions_with_primary, fetch_locked_project_actions};
 
 /// Read the capability intersection after validating the live broker binding
 /// in this same transaction.
@@ -18,22 +18,12 @@ pub async fn live_agent_actions(
     fetch_actions(db, issuer, project).await
 }
 
-pub(super) async fn project_actions(
-    db: &mut PgConnection,
-    issuer: &str,
-    project: &str,
-    generation: i64,
-) -> Result<Option<LiveAgentActions>, Error> {
-    let locked = sqlx::query(include_str!("project_actions_lock.sql"))
-        .bind(issuer)
-        .bind(project)
-        .bind(generation)
-        .fetch_optional(&mut *db)
-        .await?;
-    if locked.is_none() {
-        return Ok(None);
-    }
-    fetch_actions(db, issuer, Some(project)).await
+pub async fn locked_project_actions(db: &mut PgConnection, issuer: &str, project: &str) -> Result<Option<LiveAgentActions>, Error> {
+    fetch_locked_project_actions(db, issuer, project).await
+}
+
+pub(super) async fn project_actions(db: &mut PgConnection, issuer: &str, project: &str, generation: i64) -> Result<Option<LiveAgentActions>, Error> {
+    Ok(fetch_locked_project_actions(db, issuer, project).await?.filter(|live| live.generation == generation))
 }
 
 /// Read the live broker capability intersection for every accessible project,
@@ -116,15 +106,14 @@ pub async fn workflow_grant(
     subject: &CredentialIdentity,
     project: &str,
     method: &'static str,
-) -> Result<Option<AgentAction>, Error> {
+) -> Result<(i64, Option<AgentAction>), Error> {
     if subject.audience == Audience::Owner {
-        grants(db, subject, Some(project), None).await?;
-        return Ok(None);
+        let generation = super::authorization::project_generation(db, subject, project).await?;
+        return Ok((generation, None));
     }
-    let generation = super::authorization::project_generation(db, subject, project).await?;
-    let live = project_actions(db, &subject.id, project, generation)
+    let live = locked_project_actions(db, &subject.id, project)
         .await?
         .ok_or(Error::Unauthorized)?;
     let action = workflow_action(&live, method).ok_or(Error::Unauthorized)?;
-    Ok(Some(action))
+    Ok((live.generation, Some(action)))
 }

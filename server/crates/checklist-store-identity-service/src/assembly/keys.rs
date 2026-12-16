@@ -37,9 +37,9 @@ pub async fn authorize_and_resolve_workflow_read(
     project: &str,
     method: &'static str,
     args: &Value,
-) -> Result<Value, ReadError> {
-    workflow_grant(db, subject, project, method).await?;
-    Ok(resolve_args(db, project, args).await?)
+) -> Result<(i64, Value), ReadError> {
+    let (generation, _) = workflow_grant(db, subject, project, method).await?;
+    Ok((generation, resolve_args(db, project, args).await?))
 }
 
 pub async fn prepare_workflow_args(

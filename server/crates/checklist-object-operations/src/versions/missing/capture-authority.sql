@@ -1,7 +1,7 @@
 WITH RECURSIVE capture_refs AS NOT MATERIALIZED (
     SELECT r.object_id,r.ref_kind,r.ref_id,r.representation,r.ticket_id,
-           CASE WHEN r.ref_kind='source_capture' THEN r.ref_id::text
-                ELSE split_part(r.representation,':',1) END AS capture_id,
+           ((CASE WHEN r.ref_kind='source_capture' THEN r.ref_id::text
+                  ELSE split_part(r.representation,':',1) END) COLLATE "C") AS capture_id,
            COALESCE(w.revision,m.revision)::bigint AS revision,o.state,o.size,o.sha256
     FROM checklist.object_references r
     JOIN checklist.objects o ON o.id=r.object_id AND o.project_id=r.project_id
@@ -10,7 +10,7 @@ WITH RECURSIVE capture_refs AS NOT MATERIALIZED (
         AND (w.project_id,w.id,w.family)=(r.project_id,r.ref_id,r.ref_kind)
         AND w.task_id IS NOT DISTINCT FROM r.ticket_id
     LEFT JOIN checklist.manifests m ON r.ref_kind='manifest'
-        AND (m.project_id,m.id,m.task_id)=(r.project_id,r.ref_id,r.ticket_id)
+        AND m.project_id=r.project_id AND m.id=r.ref_id AND m.task_id=r.ticket_id
         AND o.kind='source_capture' AND strpos(r.representation,':')>1
         AND length(r.representation)>strpos(r.representation,':')
     WHERE r.project_id=$1 AND r.active AND r.ref_kind IN ('source_capture','manifest')

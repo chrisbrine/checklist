@@ -18,9 +18,30 @@ use uuid::Uuid;
 pub const GLOBAL_LIMIT: u32 = 32;
 pub const ISSUER_LIMIT: u32 = 2;
 pub const DEADLINE: Duration = Duration::from_secs(15 * 60);
+// Matches checklist_store_core::postgres::STATEMENT_CACHE_CAPACITY (edge has no store-core dep).
+const STATEMENT_CACHE_CAPACITY: usize = 1024;
 // Database lock ABI shared with checklist-store::base::ADMISSION_LOCK. The
 // store takes it exclusively before moving installation/incarnation fences.
 const INSTALLATION_LOCK: i64 = 0x434c_4144_4d49_5401;
+
+fn connect_options(database: &str, ca: Option<&[u8]>) -> Result<PgConnectOptions, Error> {
+    let mut config = PgConnectOptions::from_str(database)
+        .map_err(|_| Error::Unavailable)?
+        .disable_statement_logging()
+        .statement_cache_capacity(STATEMENT_CACHE_CAPACITY)
+        .options([("statement_timeout", "1500ms")]);
+    let loopback = config
+        .get_host()
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback());
+    if !loopback && config.get_socket().is_none() {
+        config = config.ssl_mode(PgSslMode::VerifyFull);
+    }
+    if let Some(ca) = ca {
+        config = config.ssl_root_cert_from_pem(ca.to_vec());
+    }
+    Ok(config)
+}
 
 pub struct Authority {
     pool: PgPool,
@@ -43,20 +64,7 @@ impl Authority {
         incarnation: Uuid,
         ca: Option<&[u8]>,
     ) -> Result<Self, Error> {
-        let mut config = PgConnectOptions::from_str(database)
-            .map_err(|_| Error::Unavailable)?
-            .disable_statement_logging()
-            .options([("statement_timeout", "1500ms")]);
-        let loopback = config
-            .get_host()
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-        if !loopback && config.get_socket().is_none() {
-            config = config.ssl_mode(PgSslMode::VerifyFull);
-        }
-        if let Some(ca) = ca {
-            config = config.ssl_root_cert_from_pem(ca.to_vec());
-        }
+        let config = connect_options(database, ca)?;
         let pool = PgPoolOptions::new()
             .max_connections(2)
             .min_connections(2)
@@ -178,5 +186,20 @@ impl Authority {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_connect_options_set_statement_cache_capacity_to_1024() {
+        let options = connect_options("postgres://postgres@127.0.0.1:5432/checklist", None).unwrap();
+        let debug = format!("{options:?}");
+        assert!(
+            debug.contains("statement_cache_capacity: 1024"),
+            "unexpected edge connect options: {debug}"
+        );
     }
 }

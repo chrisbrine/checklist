@@ -17,7 +17,25 @@ async fn main_pools_start_empty_and_keep_their_limits() {
         assert_eq!(options.get_acquire_timeout(), Duration::from_secs(5));
         assert_eq!(options.get_idle_timeout(), Some(Duration::from_secs(60)));
         assert!(options.get_test_before_acquire());
+        let connect_debug = format!("{:?}", pool.connect_options());
+        assert!(
+            connect_debug.contains("statement_cache_capacity: 1024"),
+            "unexpected connect options: {connect_debug}"
+        );
     }
+}
+
+#[tokio::test]
+async fn startup_pool_lane_sets_statement_cache_capacity_to_1024() {
+    let base = PgPoolOptions::new()
+        .connect_lazy("postgres://postgres@127.0.0.1:1/unused")
+        .unwrap();
+    let lane = crate::base::application::startup::pool_lane(&base, 2);
+    let debug = format!("{:?}", lane.connect_options());
+    assert!(
+        debug.contains("statement_cache_capacity: 1024"),
+        "unexpected lane connect options: {debug}"
+    );
 }
 
 #[test]

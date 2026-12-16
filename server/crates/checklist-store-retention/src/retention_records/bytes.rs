@@ -1,10 +1,13 @@
 //! Exact object targets. Admission must also prove the independent backup
 //! bytes and verified Trash copy through the object lifecycle.
 
+mod inventory;
 mod jobs;
 mod references;
 
-use super::{LIMIT, lock_corpus, lock_work, preview_refs, purge, safe_ticket, ticket};
+pub(super) use inventory::inventory;
+
+use super::{lock_corpus, lock_work, preview_refs, purge, safe_ticket, ticket};
 use checklist_store_core::{Error, lock_record_order};
 use checklist_store_projects::Fault;
 use serde_json::{Value, json};
@@ -24,63 +27,6 @@ struct InventoryRow {
     #[sqlx(flatten)]
     target: CleanupTarget,
     object_key: String,
-}
-
-/// Preserve any version whose attachment/byte ownership is ambiguous. A
-/// retired original remains a logical version in the objects index.
-pub(super) async fn inventory(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-    scope: ByteScope<'_>,
-    object: Option<Uuid>,
-    own_intent: Option<Uuid>,
-) -> Result<Vec<CleanupTarget>, Fault> {
-    let (archive, ids, sources): (bool, &[String], &[String]) = match scope {
-        ByteScope::Archive => (true, &[], &[]),
-        ByteScope::Ticket(None) => (false, &[], &[]),
-        ByteScope::Ticket(Some(own)) => (false, &own.ids, &own.sources),
-    };
-    let mut rows = sqlx::query_as::<_, InventoryRow>(include_str!("objects.sql"))
-        .bind(project)
-        .bind(task)
-        .bind(archive)
-        .bind(ids)
-        .bind(LIMIT + 1)
-        .bind(own_intent)
-        .bind(sources)
-        .bind(object)
-        .fetch_all(&mut *db)
-        .await?;
-    if rows.len() as i64 > LIMIT {
-        return Err(Fault::code("CLEANUP_INVENTORY_LIMIT"));
-    }
-    let references::ReferenceHolds {
-        object_ids,
-        held,
-        unproved,
-    } = references::holds(db, project, &scope, &rows, sources, archive).await?;
-    for (row, object_id) in rows.iter_mut().zip(object_ids) {
-        if row.target.reason.is_none() {
-            let reason = if unproved {
-                Some("reference_unproved")
-            } else if archive
-                && row
-                    .target
-                    .attachment_id
-                    .as_ref()
-                    .is_some_and(|id| held.contains(id))
-            {
-                Some("held")
-            } else if held.contains(&object_id) || held.contains(&row.object_key) {
-                Some("shared_reference")
-            } else {
-                None
-            };
-            row.target.reason = reason.map(str::to_owned);
-        }
-    }
-    Ok(rows.into_iter().map(|row| row.target).collect())
 }
 
 /// Archive/Done holds may be added after planning. Recheck eligibility under
@@ -355,11 +301,18 @@ pub async fn requeue_backup_waiters(
         .bind(i64::from(limit))
         .fetch_all(&mut *db)
         .await?;
-    for (project, id) in &rows {
-        let now: String = sqlx::query_scalar("SELECT clock_timestamp()::text")
-            .fetch_one(&mut *db)
+    if !rows.is_empty() {
+        let worker_ids: Vec<Uuid> = (0..rows.len()).map(|_| Uuid::new_v4()).collect();
+        let (projects, ids): (Vec<&str>, Vec<&str>) = rows
+            .iter()
+            .map(|(project, id)| (project.as_str(), id.as_str()))
+            .unzip();
+        sqlx::query(include_str!("requeue_waiters.sql"))
+            .bind(&worker_ids)
+            .bind(&projects)
+            .bind(&ids)
+            .execute(&mut *db)
             .await?;
-        enqueue_worker(db, project, id, &now).await?;
     }
     Ok(rows.len() as u64)
 }

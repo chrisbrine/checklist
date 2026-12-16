@@ -21,7 +21,7 @@ pub(super) fn open(options: PgConnectOptions, limit: u32, idle: Duration) -> Arc
                 let keep = keep_returned(&owner, &last_needed, idle);
                 Box::pin(std::future::ready(Ok(keep)))
             })
-            .connect_lazy_with(options)
+            .connect_lazy_with(checklist_store_core::postgres::configure_connect_options(options))
     })
 }
 

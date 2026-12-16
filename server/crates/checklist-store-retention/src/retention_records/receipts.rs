@@ -224,6 +224,7 @@ pub(super) async fn projections(
               ('task_purge_preview','media_intake_preview','attachment_cleanup_preview') AS protected
          FROM checklist.operations
          WHERE ROW(principal,command_id) IS DISTINCT FROM ROW($3::text,$4::text)
+           AND (intent IS NOT NULL OR intent_payload_id IS NOT NULL)
            AND (
               checklist.retention_references(intent,$1) OR
               (intent_payload_id IS NOT NULL AND COALESCE(checklist.retention_references(

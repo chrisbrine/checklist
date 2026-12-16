@@ -28,11 +28,11 @@ function surface(visible, outcomes = []) {
 }
 
 /** The Fetch API as the gateway answers it; `/v1/events` stays open until its request aborts. */
-function gateway(t, answer = () => null) {
+function gateway(t, answer = () => null, hooks = {}) {
   const streams = [];
   t.mock.method(globalThis, "fetch", async (path, request) => {
-    if (path === "/v1/web/session") return Response.json({data: {csrf_token: "A".repeat(43)}});
-    if (path === "/v1/workspace/bootstrap") return Response.json(bootstrapBody);
+    if (path === "/v1/web/session") return hooks.session?.() ?? Response.json({data: {csrf_token: "A".repeat(43)}});
+    if (path === "/v1/workspace/bootstrap") return hooks.bootstrap?.() ?? Response.json(bootstrapBody);
     if (path !== "/v1/events") return answer(path);
     const stream = {request, frames: null};
     streams.push(stream);
@@ -224,4 +224,47 @@ test("project lists follow continuation pages and restart once after CURSOR_RESE
   const overlap = async () => ({projects: [row("c")], has_more: true, next_cursor: "page_3"});
   resets = 0;
   await assert.rejects(readAllProjects(overlap, signal, decode), /overlap/);
+});
+
+test("CL-697: bootstrap retries HTTP 502/503 with backoff without error or sign-out", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  let sessionFailures = 1;
+  let bootstrapFailures = 1;
+  const streams = gateway(t, () => null, {
+    session: () => sessionFailures-- > 0 ? new Response(null, {status: 503}) : null,
+    bootstrap: () => bootstrapFailures-- > 0 ? new Response(null, {status: 502}) : null,
+  });
+  const main = surface(() => [paths.allTickets({}, null)]);
+  const {app, workspace, wipes, statuses} = workspaceWith({main, detail: surface(() => [])});
+  void workspace.bootstrap(false);
+  await settle();
+  assert.equal(wipes.length, 0, "503 during fence must not sign out");
+  assert.equal(statuses.at(-1)[1], true, "503 enters retry/stale state");
+  assert.match(statuses.at(-1)[0], /temporarily unavailable.*retrying/i);
+  assert.ok(!statuses.some(([text]) => /could not start this session/i.test(text)));
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(wipes.length, 0, "502 on bootstrap must not sign out");
+  assert.equal(statuses.at(-1)[1], true, "502 stays in retry/stale state");
+  assert.equal(workspace.frontier.applied, null);
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(wipes.length, 0);
+  assert.equal(app.session.active, true);
+  assert.equal(workspace.frontier.applied, "frontier");
+  assert.equal(streams.length, 1);
+
+  // SSE reset while upstream is fenced (503) also retries without signing out or terminal error.
+  sessionFailures = 1;
+  streams[0].frames.enqueue(new TextEncoder().encode("event: reset\nid: r1\ndata: {}\n\n"));
+  await settle();
+  assert.equal(wipes.length, 0, "SSE reset during 503 fence must not sign out");
+  assert.equal(statuses.at(-1)[1], true);
+  assert.ok(!statuses.some(([text]) => /could not start this session/i.test(text)));
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(app.session.active, true);
+  assert.equal(workspace.frontier.applied, "frontier");
+  assert.equal(streams.length, 2);
+  workspace.stop();
 });

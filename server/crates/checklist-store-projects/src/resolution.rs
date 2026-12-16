@@ -6,10 +6,10 @@
 mod tests;
 
 use checklist_domain::protocol::MAX_PROJECTS;
-use checklist_store_core::Error;
+use checklist_store_core::{Error, agent_actions::LiveAgentActions};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// The most compact candidates that one resolution lists; `candidate_count` gives the total.
 const CANDIDATE_LIMIT: usize = 100;
@@ -22,10 +22,34 @@ struct Candidate {
     key_prefix: String,
     archived: bool,
     revision: i64,
+    storage_order: i64,
     home: bool,
     all_projects: bool,
     folder: bool,
     container: bool,
+    permission: String,
+    roles: Value,
+    attested: Value,
+    owner_capabilities: Option<Value>,
+    agent: Value,
+    workspace: Value,
+    machine: Value,
+}
+
+/// Compact project row plus its ordering and access route, loaded alongside live actions.
+pub struct CompactProject {
+    pub id: String,
+    pub archived: bool,
+    pub storage_order: i64,
+    pub choice: Value,
+}
+
+/// One `broker_project_access` pass supplying project resolution, live actions and compact rows.
+pub struct SessionProjectAccess {
+    pub resolution: Resolution,
+    pub actions: Vec<LiveAgentActions>,
+    pub primary_project: Option<String>,
+    pub compact: Vec<CompactProject>,
 }
 
 /// The resolution, and the selected project with its grant generation.
@@ -57,6 +81,51 @@ pub async fn resolve(
     explicit: Option<&str>,
 ) -> Result<Resolution, Error> {
     resolution(candidates(db, issuer).await?, explicit)
+}
+
+/// Load the session's project resolution, live actions and compact choices in one query.
+pub async fn load_with_actions(
+    db: &mut PgConnection,
+    issuer: &str,
+    explicit: Option<&str>,
+) -> Result<SessionProjectAccess, Error> {
+    let rows = candidates(db, issuer).await?;
+    let primary_project = rows.iter().find(|row| row.home).map(|row| row.id.clone());
+    let actions = rows.iter().map(to_live_actions).collect();
+    let mut compact: Vec<CompactProject> = rows
+        .iter()
+        .map(|row| CompactProject {
+            id: row.id.clone(),
+            archived: row.archived,
+            storage_order: row.storage_order,
+            choice: compact(row),
+        })
+        .collect();
+    compact.sort_by_key(|row| row.storage_order);
+    let resolved = resolution(rows, explicit)?;
+    Ok(SessionProjectAccess {
+        resolution: resolved,
+        actions,
+        primary_project,
+        compact,
+    })
+}
+
+fn to_live_actions(row: &Candidate) -> LiveAgentActions {
+    let caps = [
+        row.attested.clone(),
+        row.agent.clone(),
+        row.workspace.clone(),
+        row.machine.clone(),
+    ];
+    LiveAgentActions::from_row(
+        row.id.clone(),
+        row.generation,
+        row.permission.clone(),
+        row.roles.clone(),
+        caps,
+        row.owner_capabilities.clone(),
+    )
 }
 
 async fn candidates(db: &mut PgConnection, issuer: &str) -> Result<Vec<Candidate>, Error> {
@@ -168,18 +237,6 @@ pub fn choice(project: &Value, access: &str) -> Value {
         choice[field] = project[field].clone();
     }
     choice
-}
-
-/// Each accessible project's route (`binding`, `workspace` or `all_projects`) for this session.
-pub async fn access_routes(
-    db: &mut PgConnection,
-    issuer: &str,
-) -> Result<HashMap<String, &'static str>, Error> {
-    Ok(candidates(db, issuer)
-        .await?
-        .iter()
-        .map(|row| (row.id.clone(), access(row)))
-        .collect())
 }
 
 /// Key prefixes that two or more candidates share, so a display key such as

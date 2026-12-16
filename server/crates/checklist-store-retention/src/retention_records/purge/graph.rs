@@ -30,9 +30,6 @@ pub(in super::super) async fn references(
     task: Option<&str>,
     ignored: &HashSet<String>,
 ) -> Result<References, Fault> {
-    let by_token = tokens(owned);
-    let targets = targets(&by_token, task);
-    let mut edges = stored_edges(db, &targets).await?;
     let unproved: bool = sqlx::query_scalar(
         "SELECT NOT index_ready OR EXISTS(SELECT FROM checklist.epic_unproven_sources
             WHERE source_kind='record' AND (reason<>'payload_too_large' OR source_project_id IS NULL))
@@ -41,6 +38,9 @@ pub(in super::super) async fn references(
     if unproved {
         return Err(failure("PURGE_LIMIT"));
     }
+    let by_token = tokens(owned);
+    let targets = targets(&by_token, task);
+    let mut edges = stored_edges(db, &targets).await?;
     let mut body_hashes = BTreeMap::new();
     let mut record_matches = |project: String, source: String, hash, matches: HashSet<&str>| {
         if (edges.len() + matches.len()) as i64 > EDGE_LIMIT {

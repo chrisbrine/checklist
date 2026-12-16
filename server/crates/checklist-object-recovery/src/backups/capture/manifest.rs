@@ -1,6 +1,7 @@
 use super::super::FileProof;
 use super::{
-    Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, PAGE, Res, StoredObject, unproved,
+    Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, Res, StoredObject,
+    managed::backup_keyset_page, unproved,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, types::Json};
@@ -88,17 +89,13 @@ pub(super) async fn verify_manifest_file(
     }
     let (id, mut ordinal, mut after) = (header.generation.to_string(), 0i64, None);
     loop {
-        let batch: Vec<ManifestProofRow> = sqlx::query_as(
-            "SELECT c.object_id,c.locator::jsonb AS source,b.locator,b.size::bigint,b.sha256::bytea
-             FROM checklist.backup_capture_locators c JOIN checklist.backup_objects b
-                 ON (c.backup_id,c.object_id)=(b.backup_id,b.object_id)
-             WHERE c.backup_id=$1 AND ($2::uuid IS NULL OR c.object_id>$2)
-             ORDER BY c.object_id LIMIT $3",
+        let batch: Vec<ManifestProofRow> = backup_keyset_page(
+            &mut *db,
+            include_str!("manifest_proof_first.sql"),
+            include_str!("manifest_proof_next.sql"),
+            &id,
+            after,
         )
-        .bind(&id)
-        .bind(after)
-        .bind(PAGE)
-        .fetch_all(&mut *db)
         .await?;
         if batch.is_empty() {
             break;

@@ -6,6 +6,8 @@
 //! so each test target stays within its 5,000-line limit.
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "retention_records/b1_b5_plans.rs"]
+mod b1_b5_plans;
 #[path = "retention_records/job_match.rs"]
 mod job_match;
 #[path = "retention_records/job_scope.rs"]
@@ -41,4 +43,19 @@ async fn worker_reads_use_their_indexes() {
 #[tokio::test]
 async fn receipt_reread_uses_the_writer_indexes() {
     job_match::receipt_reread_uses_the_writer_indexes().await;
+}
+
+#[tokio::test]
+async fn b1_ownership_and_objects_use_070229_indexes() {
+    b1_b5_plans::b1_ownership_and_objects_use_070229_indexes().await;
+}
+
+#[tokio::test]
+async fn b5_backup_missing_media_export_use_indexes() {
+    b1_b5_plans::b5_backup_missing_media_export_use_indexes().await;
+}
+
+#[tokio::test]
+async fn b1_owned_rows_reaches_multihop_workflow_and_both_relation_sides() {
+    b1_b5_plans::b1_owned_rows_reaches_multihop_workflow_and_both_relation_sides().await;
 }

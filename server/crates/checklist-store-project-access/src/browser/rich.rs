@@ -75,8 +75,8 @@ impl ProjectAccess<'_> {
     ) -> Result<BrowserResponse, AuthError> {
         let mut scope = Scope::new(reader, &spec)?;
         let binding = json!([reader.binding(self.primary.identity()), session]);
-        let body = scope.read(&mut tx, key, &binding).await?;
-        let etag = scope.validator(&mut tx, &binding, &body).await?;
+        let (body, bucket) = scope.read(&mut tx, key, &binding).await?;
+        let etag = scope.validator(&binding, &body, bucket)?;
         let not_modified = etag.is_some() && etag.as_deref() == spec.validator;
         tx.commit().await?;
         Ok(BrowserResponse {
@@ -161,22 +161,17 @@ impl<'a> Scope<'a> {
         self.object.as_deref().ok_or(Error::InvalidInput)
     }
 
-    async fn validator(
+    fn validator(
         &self,
-        db: &mut PgConnection,
         binding: &Value,
         body: &BrowserBody,
+        bucket: i64,
     ) -> Result<Option<String>, Error> {
         if !self.kind.cacheable(self.query) {
             return Ok(None);
         }
         let BrowserBody::Json(value) = body else {
             return Err(Error::Conflict);
-        };
-        let bucket = if self.kind.paged() {
-            pages::bucket(db).await?
-        } else {
-            0
         };
         tag(binding, &self.selector(), value, bucket).map(Some)
     }
@@ -215,7 +210,7 @@ impl<'a> Scope<'a> {
         db: &mut PgConnection,
         key: &CursorKey,
         binding: &Value,
-    ) -> Result<BrowserBody, Error> {
+    ) -> Result<(BrowserBody, i64), Error> {
         use ReadKind::*;
         if matches!(
             self.kind,
@@ -228,17 +223,17 @@ impl<'a> Scope<'a> {
         {
             return agents::message(db, self, message)
                 .await
-                .map(BrowserBody::Text);
+                .map(|text| (BrowserBody::Text(text), 0));
         }
-        let value = if self.kind.paged() {
+        let (value, bucket) = if self.kind.paged() {
             pages::read(db, self, key, binding).await?
         } else {
-            self.detail(db).await?
+            (self.detail(db).await?, 0)
         };
         if json_bytes(&json!({"data":value}))? > self.kind.byte_limit(self.query) {
             return Err(Error::ResultTooLarge);
         }
-        Ok(BrowserBody::Json(json!({"data":value})))
+        Ok((BrowserBody::Json(json!({"data":value})), bucket))
     }
 
     async fn detail(&self, db: &mut PgConnection) -> Result<Value, Error> {

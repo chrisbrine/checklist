@@ -10,10 +10,18 @@ fn row(id: &str, prefix: &str, home: bool) -> Candidate {
         key_prefix: prefix.into(),
         archived: false,
         revision: 7,
+        storage_order: 1,
         home,
         all_projects: false,
         folder: false,
         container: true,
+        permission: "read".into(),
+        roles: json!(["worker"]),
+        attested: json!([]),
+        owner_capabilities: None,
+        agent: json!([]),
+        workspace: json!([]),
+        machine: json!([]),
     }
 }
 
