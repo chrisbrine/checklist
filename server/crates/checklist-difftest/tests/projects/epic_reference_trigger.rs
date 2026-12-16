@@ -2,10 +2,10 @@ use crate::identity_fixture::{create_disposable_database, disposable_endpoint};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 
-type RefRow = (String, String, Option<String>, String);
-type Snapshot = (Vec<RefRow>, Vec<RefRow>);
+pub(crate) type RefRow = (String, String, Option<String>, String);
+pub(crate) type Snapshot = (Vec<RefRow>, Vec<RefRow>);
 
-async fn open_db(up_to_070217: bool) -> PgPool {
+pub(crate) async fn open_db_at(up_to: Option<i64>) -> PgPool {
     let endpoint = disposable_endpoint();
     let database = create_disposable_database(&endpoint).await;
     let pool = PgPoolOptions::new()
@@ -13,14 +13,14 @@ async fn open_db(up_to_070217: bool) -> PgPool {
         .connect_with(endpoint.database(&database))
         .await
         .expect("connect disposable epic-ref database");
-    if up_to_070217 {
+    if let Some(version) = up_to {
         let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
         migrator.dangerous_set_table_name("public._sqlx_migrations");
         let mut conn = pool.acquire().await.unwrap();
         migrator
-            .run_direct(Some(70217), &mut *conn, false)
+            .run_direct(Some(version), &mut *conn, false)
             .await
-            .expect("migrate through 070217");
+            .expect("migrate through the given version");
     } else {
         checklist_store_core::migrate(&pool)
             .await
@@ -29,14 +29,14 @@ async fn open_db(up_to_070217: bool) -> PgPool {
     pool
 }
 
-async fn exec(pool: &PgPool, sql: &str) {
+pub(crate) async fn exec(pool: &PgPool, sql: &str) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
         .execute(pool)
         .await
         .unwrap_or_else(|err| panic!("SQL failed: {err}\n{sql}"));
 }
 
-async fn snapshot(pool: &PgPool) -> Snapshot {
+pub(crate) async fn snapshot(pool: &PgPool) -> Snapshot {
     let refs: Vec<RefRow> = sqlx::query_as(
         r#"SELECT source_kind, source_id::text, source_project_id::text, target::text
            FROM checklist.epic_incoming_refs
@@ -277,8 +277,8 @@ async fn exercise_retired_targets_and_deletes(before: &PgPool, after: &PgPool) {
 }
 
 async fn open_seeded_pair() -> (PgPool, PgPool) {
-    let before = open_db(true).await;
-    let after = open_db(false).await;
+    let before = open_db_at(Some(70217)).await;
+    let after = open_db_at(None).await;
     seed_workload(&before).await;
     seed_workload(&after).await;
     (before, after)

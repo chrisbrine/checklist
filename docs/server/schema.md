@@ -305,6 +305,14 @@ refs, excluding command result snapshots as in Swift. Compare full UTF-8 bytes
 with no normalization, substring or case folding. Skip empty or over-512-byte
 tokens and any other token provably outside the target ID domain. A long field
 within a provable payload can coexist with a valid reference elsewhere in that payload.
+Server lifecycle values are outside that domain. `objects.retain_until` is
+`closed_at + closed_days`, written only by the retention triggers, so its value
+is masked out of the object's reference document. Its column name stays a token,
+like every column name (CL-693). A record update that keeps the source, its
+project, every key and every string value (only numbers, booleans or masked
+columns change) keeps its index rows without a rebuild. Closing a ticket
+therefore costs no index work per managed object. A row with a detached
+payload, or a document over the 2,000,000-byte bound, is always re-indexed.
 Use Swift's 2,000,000-byte bound on each logical record/event payload
 before splitting or indexing. Validate the original UTF-8 JSON size at import.
 Mark invalid or oversized sources in `epic_unproven_sources`. An explicit
