@@ -373,7 +373,8 @@ query:
   characters carry the space primary.
 - The plan names the wide characters that a match outside the folded substring
   check must contain. The 16 single spaces and `…` (equal to `...`) carry only ASCII
-  elements and are in no contraction. They are skipped, and `…` stays wide only when
+  elements and are in no contraction except U+FDD1 U+00A0, whose U+FDD1 is wide
+  itself. They are skipped, and `…` stays wide only when
   the ASCII equivalent contains `...`. With an ASCII equivalent, punctuation such as
   `– — ‘ ’ “ ” × → · §` can never be in a match, so it is skipped too.
 
@@ -387,7 +388,7 @@ Then for each text:
   either side. Islands are disjoint substrings that hold every such match, and a
   single-word query checks the wide words alone.
 - An island of up to 128 characters gets one `LIKE`. A longer one goes to
-  `ticket_search_sequence` when both texts have plain spaces and the query has at
+  `ticket_search_sequence` when both texts have plain spaces (no U+FDD1 U+00A0) and the query has at
   least two. There, a match's pieces are a word suffix, whole words and a word
   prefix, an ignorable first or last piece matches at the space, and the first
   failing piece stops each candidate. Otherwise a longer island goes to

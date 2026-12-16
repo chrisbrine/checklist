@@ -157,19 +157,24 @@ RETURNS integer LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 $$;
 
 -- True when every character that carries the space primary is a lone space
--- (U+0020, no-break and other single spaces), never part of a longer element list.
+-- (U+0020, no-break and other single spaces), never part of a longer element list
+-- and never in a contraction. U+FDD1 U+00A0 is the only contraction of a single
+-- space.
 CREATE FUNCTION ticket_search_plain_spaces(haystack text)
 RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-    SELECT checklist.ticket_search_gaps(haystack)
-        = regexp_count(haystack, U&'[ \00A0\1680\2000-\200A\202F\205F\3000]')
+    SELECT strpos(haystack, U&'\FDD1\00A0') = 0
+        AND checklist.ticket_search_gaps(haystack)
+            = regexp_count(haystack, U&'[ \00A0\1680\2000-\200A\202F\205F\3000]')
 $$;
 
 -- Per query: the folded ASCII equivalent, the space bound, the class of
 -- characters a match outside the folded strpos must contain, and the words of
 -- a phrase for ticket_search_sequence. The single spaces and U+2026 (equal to
--- "...") carry only ASCII elements and no contraction, so they never make a
--- match need a window: skip them, except U+2026 when the equivalent contains
--- "...". With an ASCII equivalent, the listed punctuation never matches: each
+-- "...") carry only ASCII elements and are in no contraction except U+FDD1
+-- U+00A0, whose U+FDD1 is wide, so they never make a match need a window: skip
+-- them, except U+2026 when the equivalent contains "...". OFFSET 0 keeps the
+-- planner from evaluating the ASCII parse once per reference. With an ASCII
+-- equivalent, the listed punctuation never matches: each
 -- yields a non-ASCII element alone and in its only contractions (l·, L· and
 -- U+FDD1 “).
 CREATE FUNCTION ticket_search_plan(needle text, locale text,
@@ -184,7 +189,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
         END,
         CASE WHEN bound.gaps >= 2 AND checklist.ticket_search_plain_spaces(needle)
             THEN string_to_array(translate(needle, U&'\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\202F\205F\3000', '                '), ' ') END
-    FROM (SELECT checklist.ticket_search_ascii(needle, locale) AS folded) equivalent,
+    FROM (SELECT checklist.ticket_search_ascii(needle, locale) AS folded OFFSET 0) equivalent,
         (SELECT checklist.ticket_search_gaps(needle) AS gaps) bound
 $$;
 
