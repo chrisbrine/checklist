@@ -54,27 +54,19 @@ async fn cursor<'a>(
     key: &'a CursorKey,
     binding: &Value,
 ) -> Result<Cursor<'a>, Error> {
-    let (fence, epoch, now, read_revision): (i64, i64, i64, String) = sqlx::query_as(
-        "SELECT COALESCE((SELECT max(seq) FROM checklist.events
-            WHERE project_id=ANY($1::text[]) AND entity_kind=ANY($2::text[])
-              AND (visibility='project' OR ($3 AND visibility='owner'))),0),
-            event_window_epoch,extract(epoch FROM transaction_timestamp())::bigint,
-            COALESCE((SELECT sum(revision)::text FROM checklist.agents_scope_revision
-              WHERE project_id=ANY($1::text[]) AND family=ANY($4::text[])
-                AND ($5::text IS NULL OR selector=$5 OR family='computers')),'0')
-         FROM checklist.installation WHERE singleton",
-    )
-    .bind(&scope.ids)
-    .bind(event_families(scope.kind))
-    .bind(matches!(scope.kind, ReadKind::History | ReadKind::NeedsYou))
-    .bind(agent_families(scope.kind))
-    .bind(scope.query.get("machine_id").or_else(|| {
-        (scope.kind == ReadKind::Received)
-            .then_some(scope.object.as_deref())
-            .flatten()
-    }))
-    .fetch_one(db)
-    .await?;
+    let (fence, epoch, now, read_revision): (i64, i64, i64, String) =
+        sqlx::query_as(include_str!("fence.sql"))
+            .bind(&scope.ids)
+            .bind(event_families(scope.kind))
+            .bind(matches!(scope.kind, ReadKind::History | ReadKind::NeedsYou))
+            .bind(agent_families(scope.kind))
+            .bind(scope.query.get("machine_id").or_else(|| {
+                (scope.kind == ReadKind::Received)
+                    .then_some(scope.object.as_deref())
+                    .flatten()
+            }))
+            .fetch_one(db)
+            .await?;
     let normalized = json!([
         scope.kind,
         scope.project,

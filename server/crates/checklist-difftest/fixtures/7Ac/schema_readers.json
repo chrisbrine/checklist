@@ -16,7 +16,7 @@
   ],
   "agents_scope_revision": [
     "checklist-store-agent-service/src/agents/scope_revision.sql",
-    "checklist-store-project-access/src/browser/rich/pages.rs",
+    "checklist-store-project-access/src/browser/rich/fence.sql",
     "checklist-store-records/src/importer/project/indexes.sql"
   ],
   "agents_ticket_recipients": [],

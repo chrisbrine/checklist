@@ -18,15 +18,10 @@ async fn ticket_content(
     project: &str,
 ) -> Result<(i64, i64, i64), Error> {
     reader.require(project, BrowserCapability::TicketsRead)?;
-    Ok(sqlx::query_as(
-        "SELECT COALESCE((SELECT seq FROM checklist.events WHERE project_id=$1 AND visibility='project'
-                            AND entity_kind IN ('task','status','project') ORDER BY seq DESC LIMIT 1),0),
-                event_window_epoch,extract(epoch from statement_timestamp())::bigint
-         FROM checklist.installation WHERE singleton",
-    )
-    .bind(project)
-    .fetch_one(db)
-    .await?)
+    Ok(sqlx::query_as(include_str!("browser/ticket_head.sql"))
+        .bind(project)
+        .fetch_one(db)
+        .await?)
 }
 
 async fn tickets(
