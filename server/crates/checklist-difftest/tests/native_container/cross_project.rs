@@ -29,7 +29,11 @@ mod source;
 #[path = "work.rs"]
 mod work;
 
-use super::{container_binding, fixtures::OTHER_PROJECT, *};
+use super::{
+    container_binding,
+    fixtures::{OTHER_PROJECT, add_other_project_workspace},
+    *,
+};
 use checklist_store_activity_service::activity::CursorKey;
 use checklist_store_runtime::identity::AgentEnroll;
 use http::Http;
@@ -64,12 +68,7 @@ impl Case {
         primary.binding_scope.clone_from(&binding.binding_scope);
         primary.capabilities.clone_from(&binding.capabilities);
         if sibling {
-            let mut secondary = primary.clone();
-            secondary.project_id = OTHER_PROJECT.into();
-            secondary.id = "second-workspace".into();
-            secondary.root_ref = "second-root".into();
-            secondary.root_fingerprint = Digest::hash(b"secondary fixture root");
-            approval.workspaces.push(secondary);
+            add_other_project_workspace(&mut approval);
         }
         let machine = fixture
             .enroll_approved_machine(MACHINE_ID, &key, approval)
