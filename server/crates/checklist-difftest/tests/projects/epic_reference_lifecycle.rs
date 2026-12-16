@@ -313,3 +313,57 @@ async fn check_hold_fence(up_to: Option<i64>, scans_objects: bool) {
     let scans = object_scans(&pool, &hold("att-free")).await;
     assert_eq!(scans > 0, scans_objects, "{up_to:?}: {scans} object scans");
 }
+
+/// Objects rewritten by saving the closed policy with `days` (rolled back),
+/// and whether every object of the closed ticket then has closed_at + days.
+async fn policy_save(pool: &PgPool, days: i32) -> (i64, bool) {
+    use checklist_store_retention::retention_records as retention;
+    let mut tx = pool.begin().await.unwrap();
+    // The view also holds this backend's unflushed counts of earlier
+    // transactions, so take the difference across the save.
+    let before = object_updates(&mut tx).await;
+    let mut policy = retention::closed_policy(&mut tx, "p1").await.unwrap();
+    policy.closed_days = days;
+    retention::save_closed_policy(&mut tx, "p1", policy)
+        .await
+        .unwrap();
+    let rewritten = object_updates(&mut tx).await - before;
+    let exact = sqlx::query_scalar(
+        "SELECT bool_and(o.retain_until = t.closed_at + $1 * interval '24 hours')
+         FROM checklist.objects o JOIN checklist.tickets t ON (t.project_id, t.id) = (o.project_id, o.ticket_id)
+         WHERE t.id = 't-many'",
+    )
+    .bind(days)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    (rewritten, exact)
+}
+
+/// Saving the closed policy rewrites only objects whose retain_until changes:
+/// none when closed_days stays, and each object once when it changes.
+pub(crate) async fn policy_save_rewrites_only_changed_retain_until() {
+    let pool = open_db_at(None).await;
+    seed(&pool).await;
+    exec(&pool, CLOSE_MANY).await;
+    assert_eq!(
+        policy_save(&pool, 15).await,
+        (0, true),
+        "unchanged closed_days"
+    );
+    assert_eq!(
+        policy_save(&pool, 16).await,
+        (OBJECTS, true),
+        "closed_days 15 -> 16"
+    );
+}
+
+async fn object_updates(db: &mut sqlx::PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT n_tup_upd FROM pg_stat_xact_user_tables WHERE relid = 'checklist.objects'::regclass",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
