@@ -168,7 +168,7 @@ impl Primary {
         Ok(())
     }
 
-    /// Includes SQL BEGIN round-trip as well as checkout from the primary pool.
+    /// Includes pool checkout, SQL BEGIN round-trip, and shared admission lock wait.
     pub fn pool_begin_metrics(&self) -> (u64, u64, u64) {
         self.pool_begin_metrics.counts()
     }

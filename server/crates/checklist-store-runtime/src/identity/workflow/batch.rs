@@ -21,7 +21,7 @@ impl IdentityService {
             return Err(Error::Unauthorized.into());
         }
         if subject.audience() != Audience::Agent {
-            return Err(AuthError::Unauthenticated.into());
+            return Err(Error::Unauthorized.into());
         }
         let command_scope = Scope::Project { id: project, grant_generation };
         let command = AgentCommand { project, action: BATCH_VERDICT, mutation, args };

@@ -200,6 +200,86 @@ async fn begin_shared_now_enforces_fast_timeout_restores_lock_timeout_and_observ
     read_tx.rollback().await.unwrap();
 }
 
+async fn advisory_lock_count(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_locks \
+         WHERE locktype = 'advisory' \
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19"]
+async fn snapshot_lane_observes_post_lock_fence_and_incarnation_updates() {
+    let (fixture, _pool, primary) = single_conn_primary().await;
+    let maint_primary = Primary::for_verified_primary(fixture.pool.clone(), fixture.store.identity());
+    let (mut maint, _) = maint_primary.begin_maintenance(None).await.unwrap();
+    let maint_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *maint).await.unwrap();
+    sqlx::query("UPDATE checklist.installation SET admission_mode='fenced', authority_epoch=authority_epoch+1 WHERE singleton")
+        .execute(&mut *maint)
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(async move { primary.begin(Lane::Snapshot).await });
+    wait_for_blocked_backend(&fixture.pool, maint_pid).await;
+    maint.commit().await.unwrap();
+    assert!(matches!(waiting.await.unwrap(), Err(Error::Fenced)));
+    assert_eq!(advisory_lock_count(&fixture.pool).await, 0);
+
+    let (fixture2, _pool2, primary2) = single_conn_primary().await;
+    let maint2_primary = Primary::for_verified_primary(fixture2.pool.clone(), fixture2.store.identity());
+    let (mut maint2, _) = maint2_primary.begin_maintenance(None).await.unwrap();
+    let maint2_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *maint2).await.unwrap();
+    sqlx::query("UPDATE checklist.installation SET incarnation=gen_random_uuid(), authority_epoch=authority_epoch+1 WHERE singleton")
+        .execute(&mut *maint2)
+        .await
+        .unwrap();
+    let waiting2 = tokio::spawn(async move {
+        let result = primary2.begin(Lane::Snapshot).await;
+        (result, primary2.is_blocked())
+    });
+    wait_for_blocked_backend(&fixture2.pool, maint2_pid).await;
+    maint2.commit().await.unwrap();
+    let (res2, blocked) = waiting2.await.unwrap();
+    assert!(matches!(res2, Err(Error::ContinuityUnproved)));
+    assert!(blocked);
+    assert_eq!(advisory_lock_count(&fixture2.pool).await, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19"]
+async fn snapshot_lane_now_and_cancellation_leave_zero_session_advisory_locks() {
+    let (fixture, _pool, primary) = single_conn_primary().await;
+    let maint_primary = Primary::for_verified_primary(fixture.pool.clone(), fixture.store.identity());
+
+    let (maint, _) = maint_primary.begin_maintenance(None).await.unwrap();
+    let started = Instant::now();
+    let err = primary.begin_with(Lane::Snapshot, false).await.err().unwrap();
+    assert_eq!(err.sqlstate(), Some("55P03"));
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    maint.rollback().await.unwrap();
+
+    let (mut tx, _) = primary.begin_with(Lane::Snapshot, false).await.unwrap();
+    assert_settings(&mut tx, ["repeatable read", "UTC", "ISO, YMD", "1500ms", "5s"]).await;
+    assert_eq!(advisory_lock_count(&fixture.pool).await, 1);
+    tx.rollback().await.unwrap();
+    assert_eq!(advisory_lock_count(&fixture.pool).await, 0);
+
+    let (mut maint, _) = maint_primary.begin_maintenance(None).await.unwrap();
+    let maint_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *maint).await.unwrap();
+    let waiter = tokio::spawn(async move { primary.begin(Lane::Snapshot).await });
+    wait_for_blocked_backend(&fixture.pool, maint_pid).await;
+    waiter.abort();
+    let _ = waiter.await;
+    maint.commit().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(advisory_lock_count(&fixture.pool).await, 0);
+    let (check_maint, _) = maint_primary.begin_maintenance(None).await.unwrap();
+    check_maint.rollback().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 19; measures full Primary admission"]
 async fn primary_admission_latency() {

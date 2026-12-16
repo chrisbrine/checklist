@@ -24,13 +24,31 @@ SET LOCAL lock_timeout = '1500ms';
 SET LOCAL statement_timeout = '5s';
 SELECT pg_advisory_xact_lock_shared(4849322660381414401)";
 
-const BEGIN_SHARED_SNAPSHOT: &str = "\
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SET LOCAL TIME ZONE 'UTC';
-SET LOCAL DateStyle = 'ISO, YMD';
-SET LOCAL lock_timeout = '1500ms';
-SET LOCAL statement_timeout = '5s';
-SELECT pg_advisory_xact_lock_shared(4849322660381414401)";
+// REPEATABLE READ freezes its transaction snapshot on the first SELECT.
+// Acquire the shared admission lock before opening the REPEATABLE READ
+// transaction, then hand it off to a transaction-scoped lock (instant via
+// PostgreSQL's LocalLockTable even with a queued exclusive waiter) so the
+// snapshot is guaranteed to observe every exclusive maintenance commit.
+macro_rules! shared_snapshot_sql {
+    ($acquire_lock_timeout:literal) => {
+        concat!(
+            "BEGIN ISOLATION LEVEL READ COMMITTED;\n",
+            "SET LOCAL lock_timeout = '", $acquire_lock_timeout, "';\n",
+            "SET LOCAL statement_timeout = '5s';\n",
+            "SELECT pg_advisory_lock_shared(4849322660381414401);\n",
+            "COMMIT;\n",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ;\n",
+            "SET LOCAL TIME ZONE 'UTC';\n",
+            "SET LOCAL DateStyle = 'ISO, YMD';\n",
+            "SET LOCAL lock_timeout = '1500ms';\n",
+            "SET LOCAL statement_timeout = '5s';\n",
+            "SELECT pg_advisory_xact_lock_shared(4849322660381414401),\n",
+            "       pg_advisory_unlock_shared(4849322660381414401)"
+        )
+    };
+}
+
+const BEGIN_SHARED_SNAPSHOT: &str = shared_snapshot_sql!("1500ms");
 
 const BEGIN_SHARED_NOW_READ_COMMITTED: &str = "\
 BEGIN ISOLATION LEVEL READ COMMITTED;
@@ -41,14 +59,7 @@ SET LOCAL statement_timeout = '5s';
 SELECT pg_advisory_xact_lock_shared(4849322660381414401);
 SET LOCAL lock_timeout = '1500ms'";
 
-const BEGIN_SHARED_NOW_SNAPSHOT: &str = "\
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SET LOCAL TIME ZONE 'UTC';
-SET LOCAL DateStyle = 'ISO, YMD';
-SET LOCAL lock_timeout = '1ms';
-SET LOCAL statement_timeout = '5s';
-SELECT pg_advisory_xact_lock_shared(4849322660381414401);
-SET LOCAL lock_timeout = '1500ms'";
+const BEGIN_SHARED_NOW_SNAPSHOT: &str = shared_snapshot_sql!("1ms");
 
 const BEGIN_EXCLUSIVE: &str = "\
 BEGIN ISOLATION LEVEL READ COMMITTED;

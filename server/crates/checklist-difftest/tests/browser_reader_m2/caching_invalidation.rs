@@ -345,3 +345,44 @@ async fn invalidation_after_authority_epoch_bump() {
     let browser_err = m.f.service.browser_snapshot(&breq.access, breq.peer()).await;
     assert!(matches!(browser_err, Err(AuthError::Unauthenticated)));
 }
+
+#[tokio::test]
+async fn owner_batch_review_record_returns_unauthorized_and_browser_peer_mismatch_refuses() {
+    let m = MeasuredFixture::new().await;
+    let err = m
+        .f
+        .service
+        .write_workflow(
+            &m.f.owner.access_token,
+            PROJECT,
+            "batch_review_record",
+            &json!({}),
+            (
+                Mutation {
+                    command_id: "00000000-0000-4000-8000-000000000694",
+                    admission: None,
+                    signature: None,
+                },
+                None,
+            ),
+        )
+        .await;
+    assert!(
+        matches!(err, Err(ReadError::Auth(AuthError::Store(Error::Unauthorized)))),
+        "owner calling batch_review_record must return 403 Unauthorized, got {err:?}"
+    );
+
+    let mut wrong_login = m.browser_request();
+    wrong_login.login = "other-reader".into();
+    assert!(matches!(
+        m.f.service.browser_snapshot(&wrong_login.access, wrong_login.peer()).await,
+        Err(AuthError::Unauthenticated)
+    ));
+
+    let mut wrong_origin = m.browser_request();
+    wrong_origin.origin = "https://other.nalgrove.home.arpa:8444".into();
+    assert!(matches!(
+        m.f.service.browser_snapshot(&wrong_origin.access, wrong_origin.peer()).await,
+        Err(AuthError::Unauthenticated)
+    ));
+}
