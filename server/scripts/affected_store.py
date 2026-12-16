@@ -223,6 +223,20 @@ STORE_GATE_SPECS = {
     "workspace_projection_parity": ("registry", (), (
         "owner-service", "project-service", "project-access", "activity-service",
     )),
+    # CL-638: unit tests of the catalog comparison rules in checklist-domain.
+    "catalog_discovery": (None, ("checklist-domain",), ()),
+    # CL-638: reads the production text of every crate that names agent_rule_changes
+    # (its gate files and the reviewed other files) against the checklist-wire table.
+    "rule_gate_inventory": (None, (
+        "checklist-domain", "checklist-wire", "checklist-api-registry", "checklist-client-transport",
+        "checklist-object-operations", "checklist-transfer-edge", "checklist-cli-move",
+        "checklist-server",
+    ), (
+        "core", "runtime", "authority", "backup-records", "communication", "identity-service",
+        "media-authoring", "media-intake", "media-service", "owner-service", "project-access",
+        "project-service", "project-transfer", "projects", "records", "records-service", "retention",
+        "review-mutations", "tickets",
+    )),
 }
 WEB_GATE_STORE_AREAS = {
     "browser_reader": ((), ("activity-service", "project-access", "owner-service")),

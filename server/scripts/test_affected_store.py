@@ -18,18 +18,22 @@ _DOMAIN_EXCLUDED = {
 _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edge",
                   "mac_supervisor", "move_export", "move_verify"}
 # (crate, required_gates, excluded_gates, unrelated_crate, max_gates)
+# Pass 30 raised tickets, triage, review (60 -> 63), communication (68 -> 69) and
+# media-authoring (66 -> 68) by three gates that read these crates through their
+# project-service, agent-service and api-registry dependents: CL-570 ticket_search,
+# CL-639 compact_lists and CL-638 rule_gate_inventory.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 60),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 60),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 68),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 69),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 60),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 63),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 66),
+     _COMM_EXCLUDED, "checklist-store-tickets", 68),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "store_admission", "parity_storage", "identity", "mcp_error_recovery", "browser_owner_writes", "catalog"},
