@@ -22,13 +22,16 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # media-authoring (66 -> 68) by three gates: CL-570 ticket_search and CL-639
 # compact_lists read these crates through their project-access, project-service and
 # agent-service dependents, and CL-638 rule_gate_inventory reads every crate's source.
+# Batch 2 raised communication (69 -> 70), backup-records (26 -> 28) and records-service
+# (24 -> 25, CL-674 guard) by the CL-698 retention_job_scope and CL-682 retention_measure
+# targets, which compile the identity fixture and the retention SQL these crates feed.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 69),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 70),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-tickets", 63),
     ("checklist-store-media-authoring",
@@ -38,7 +41,7 @@ STORE_AREA_CASES = (
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "store_admission", "parity_storage", "identity", "mcp_error_recovery", "browser_owner_writes", "catalog"},
      {"projects", "triages", "review", "media_authoring", "communication", "owner_inbox"},
-     "checklist-store-tickets", 26),
+     "checklist-store-tickets", 28),
     ("checklist-store-media-intake",
      {"media_intake", "media_decisions", "media_example_read_parity", "media_schema_contract",
       "upload_reissue_parity", "parity_media", "scenarios", "owner_inbox", "catalog"},
@@ -142,7 +145,7 @@ class AffectedStoreTests(unittest.TestCase):
         for crate, expected, max_gates in (
             ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 18),
             ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 20),
-            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records"}, 24),
+            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records"}, 25),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 20),
             ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 20),
         ):

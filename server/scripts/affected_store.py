@@ -163,6 +163,17 @@ STORE_GATE_SPECS = {
     "retention_records": ("registry", (), (
         "retention", "retention-effects", "records-service", "production-service", "project-access",
     )),
+    # CL-696/CL-698: the indexed storage-job match and worker reads, from the admission
+    # and retention SQL they include; the identity fixture brings the registry, as for
+    # retention_records.
+    "retention_job_scope": ("registry", (), (
+        "admission", "retention", "backup-records", "records-service",
+    )),
+    # CL-682: opt-in purge fence measurements over the retention SQL and runtime fence.
+    "retention_measure": ("registry", (), (
+        "retention", "runtime", "activity", "activity-service", "backup-records", "communication",
+        "records-service",
+    )),
     "project_transfer": ("registry", (), (
         "project-transfer", "project-access", "records", "activity-service",
     )),

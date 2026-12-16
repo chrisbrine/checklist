@@ -8,10 +8,12 @@
 -- fence first (`retention_proof_lock`), so this statement sees them all.
 --
 -- Each row's last writer is its indexed `write_xid` (migration 070224), so only
--- rows written since $4 are read. A row this statement sees has a writer below
--- its snapshot's xmax. Only a row restored from another cluster's dump can
--- carry a higher `write_xid`; the restore wrote it before $4, so the bound
--- leaves it out and keeps the read to recent rows.
+-- rows written since $4 are read. A row another transaction committed has a
+-- writer below this snapshot's xmax. A row this purge transaction wrote itself
+-- carries its own xid (at or above xmax) and is left out; the purge writes no
+-- command or operation before this reread. A row restored from another
+-- cluster's dump can also carry a higher `write_xid`; the restore wrote it
+-- before $4, so the bound leaves it out and keeps the read to recent rows.
 WITH changed AS MATERIALIZED (
     SELECT principal,command_id FROM checklist.commands
      WHERE write_xid >= $4::xid8 AND write_xid < pg_snapshot_xmax(pg_current_snapshot())
