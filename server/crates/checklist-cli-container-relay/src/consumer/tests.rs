@@ -70,6 +70,7 @@ fn wake_hint(session: Uuid) -> DeliveryHint {
         recipient_generation: 1,
         created_at: "2026-12-08T00:00:00Z".into(),
         ticket_key: Some("CL-2".into()),
+        context: None,
     });
     hint
 }

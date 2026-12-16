@@ -1,4 +1,5 @@
 mod inactive;
+use checklist_domain::communication::container_relay::{WakeContext, WakeContextRaw};
 use checklist_store_core::Error;
 use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
 pub use inactive::{HintFor, hint_target, inactive_hint};
@@ -11,18 +12,40 @@ pub struct DeliveryHint {
     pub message_id: String,
     pub authority: HintAuthority,
     wake: Option<serde_json::Value>,
+    wake_context: Option<WakeContext>,
 }
 
 impl DeliveryHint {
     pub fn payload(&self) -> serde_json::Value {
+        self.payload_for(false)
+    }
+
+    pub fn payload_with_context(&self) -> serde_json::Value {
+        self.payload_for(true)
+    }
+
+    fn payload_for(&self, include_context: bool) -> serde_json::Value {
         let mut payload = serde_json::json!({
             "recipient_session_id": self.recipient_session_id,
             "message_id": self.message_id,
         });
         if let Some(wake) = &self.wake {
-            payload["wake"] = wake.clone();
+            let mut wake = wake.clone();
+            let context = include_context.then_some(self.wake_context.as_ref()).flatten();
+            attach_context(&mut wake, context);
+            payload["wake"] = wake;
         }
         payload
+    }
+}
+
+fn attach_context(wake: &mut serde_json::Value, context: Option<&WakeContext>) {
+    let Some(context) = context else { return };
+    let Some(object) = wake.as_object_mut() else {
+        return;
+    };
+    if let Ok(value) = serde_json::to_value(context) {
+        object.insert("context".into(), value);
     }
 }
 
@@ -62,6 +85,7 @@ struct HintRow {
     generation: i64,
     grant: Option<serde_json::Value>,
     wake: Option<serde_json::Value>,
+    wake_context: Option<serde_json::Value>,
 }
 
 /// Use the same post-commit event order as the application activity stream.
@@ -102,6 +126,10 @@ pub async fn hint_page(
         && let Some(authority) = row.authority()
         && authority.current(db).await?
     {
+        let wake_context = row
+            .wake_context
+            .and_then(|value| serde_json::from_value::<WakeContextRaw>(value).ok())
+            .map(WakeContextRaw::into_context);
         result.hints.push((
             row.seq,
             DeliveryHint {
@@ -109,6 +137,7 @@ pub async fn hint_page(
                 message_id: row.message_id,
                 authority,
                 wake: row.wake,
+                wake_context,
             },
         ));
     }

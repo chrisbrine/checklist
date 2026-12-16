@@ -14,18 +14,14 @@ impl Machine {
         }
     }
 
-    pub async fn delivery_hint_stream(&self, checkpoint: Option<&str>) -> Result<Sse, Error> {
-        let mut request = self
-            .report_host(self.machine_access(self.server.request(Method::GET, PATH))?)
-            .header("accept", "text/event-stream");
-        if let Some(checkpoint) = checkpoint {
-            request = request.header("last-event-id", checkpoint);
-        }
-        let response = send(request).await?;
-        if !response.status().is_success() {
-            return Err(Error::Http(response.status()));
-        }
-        Sse::new(response, 1024)
+    pub async fn delivery_hint_stream(
+        &self,
+        checkpoint: Option<&str>,
+        wake_context: bool,
+    ) -> Result<Sse, Error> {
+        let request =
+            self.report_host(self.machine_access(self.server.request(Method::GET, PATH))?);
+        Sse::open_delivery_hints(request, checkpoint, wake_context).await
     }
 
     pub async fn observations(&self, body: Value) -> Result<Value, Error> {

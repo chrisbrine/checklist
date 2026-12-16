@@ -40,7 +40,7 @@ impl DeliveryHints {
         if let Some(checkpoint) = checkpoint {
             validate_checkpoint(checkpoint)?;
         }
-        Ok(Self(machine.delivery_hint_stream(checkpoint).await?))
+        Ok(Self(machine.delivery_hint_stream(checkpoint, false).await?))
     }
 
     pub async fn next(&mut self) -> Result<Option<HintFrame>, Error> {

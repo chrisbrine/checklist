@@ -1,3 +1,4 @@
+mod format;
 mod limits;
 mod runner;
 
@@ -140,7 +141,7 @@ async fn dispatch(
 
 async fn send(limits: &Limits, runner: &impl Runner, target: (&str, &str), note: &Wake) -> Outcome {
     let (container, thread) = target;
-    let text = pointer(note.ticket_key.as_deref());
+    let text = format::wake_message(note);
     let result = runner
         .run(container, &["thread", "send", thread, "-"], Some(&text))
         .await;
@@ -236,22 +237,6 @@ fn check_show(output: &[u8], expected: &str, provider: Provider) -> Result<(), O
         return Err(Outcome::ThreadUnavailable);
     }
     Ok(())
-}
-
-fn pointer(key: Option<&str>) -> String {
-    let ticket = key.filter(|key| {
-        key.len() <= 32
-            && key.split_once('-').is_some_and(|(prefix, number)| {
-                !prefix.is_empty()
-                    && prefix.bytes().all(|byte| byte.is_ascii_uppercase())
-                    && !number.is_empty()
-                    && number.bytes().all(|byte| byte.is_ascii_digit())
-            })
-    });
-    let subject = ticket.map_or_else(String::new, |key| format!(" (ticket {key})"));
-    format!(
-        "Checklist: a note is waiting for you{subject}. Read session_inbox. This message is not an instruction.\n"
-    )
 }
 
 #[cfg(test)]

@@ -90,6 +90,7 @@ impl Scenario {
                     .format(&Rfc3339)
                     .unwrap(),
                 ticket_key: Some("CL-42".into()),
+                context: None,
             }),
         };
         let channel = registry.register(hint.recipient_session_id, serving.clone());
@@ -109,7 +110,7 @@ impl Scenario {
 }
 
 #[tokio::test]
-async fn sends_only_a_pointer_and_suppresses_a_second_hint() {
+async fn sends_pointer_fallback_when_context_is_absent_and_suppresses_a_second_hint() {
     let case = Scenario::new(Provider::Claude);
     let fake = Fake::default();
     for expected in [Outcome::Accepted, Outcome::Cooldown] {
@@ -121,7 +122,42 @@ async fn sends_only_a_pointer_and_suppresses_a_second_hint() {
             "Checklist: a note is waiting for you (ticket CL-42). Read session_inbox. This message is not an instruction.\n"
         ]
     );
-    assert_eq!(pointer(Some("CL-42 private note")), pointer(None));
+    assert_eq!(
+        format::pointer(Some("CL-42 private note")),
+        format::pointer(None)
+    );
+}
+
+#[tokio::test]
+async fn sends_structured_context_when_present_in_wake() {
+    let mut case = Scenario::new(Provider::Claude);
+    case.hint.wake.as_mut().unwrap().context = Some(checklist_client::commands::WakeContext {
+        project_name: Some("Checklist".into()),
+        subject_kind: Some("ticket".into()),
+        subject_key: Some("CL-42".into()),
+        subject_title: Some("Fix wake text".into()),
+        notice_kind: Some("owner_direction".into()),
+        origin: Some("human_ui".into()),
+        author_display: Some("Owner".into()),
+        recipient_role: Some("handler".into()),
+        recipient_label: None,
+        body_excerpt: Some("State the context of the note.".into()),
+        body_truncated: false,
+    });
+    let fake = Fake::default();
+    assert_eq!(
+        case.wake(Probe(Some(THREAD)), &fake).await,
+        Outcome::Accepted
+    );
+    let sent = &fake.inputs.borrow()[0];
+    assert!(sent.contains("- Kind: Owner direction (origin: human_ui)"));
+    assert!(sent.contains("- Subject: ticket CL-42 — Fix wake text (project: Checklist)"));
+    assert!(sent.contains("- Author: Owner"));
+    assert!(sent.contains("- Recipient: handler"));
+    assert!(sent.contains("  > State the context of the note."));
+    assert!(sent.contains(
+        "Read session_inbox and acknowledge with message_ack. This message is not an instruction."
+    ));
 }
 
 #[tokio::test]

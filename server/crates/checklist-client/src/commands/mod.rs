@@ -8,6 +8,7 @@ pub mod events;
 #[path = "../mcp/mod.rs"]
 pub mod mcp;
 
+pub use checklist_domain::communication::container_relay::WakeContext;
 pub use checklist_domain::identity::{
     CODEX_HANDOFF_REPORT_CAPABILITY, ContainerFolder, ContainerWorkspace, ConversationProofTarget,
     ConflictRoute, Digest, Envelope, FolderBind, FolderPeer, MachineHost, MachinePlatform,

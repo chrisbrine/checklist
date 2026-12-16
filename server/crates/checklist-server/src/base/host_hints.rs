@@ -11,6 +11,7 @@ use axum::{
 use checklist_api::{
     activity::StreamAuthority, desktop_observations::HINTS_PATH, host_attestation::reported_host,
 };
+use checklist_domain::communication::container_relay::{WAKE_CONTEXT_HEADER, WAKE_CONTEXT_VERSION};
 use checklist_store_activity_service::activity::{Cursor, CursorKey};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_runtime::desktop_observations::{
@@ -47,6 +48,11 @@ pub(super) fn hint_router(
             slots: Arc::new(Semaphore::new(32)),
             key,
         })
+}
+
+#[cfg(feature = "difftest-fixture")]
+pub fn hint_router_for_fixture(identity: Arc<HintIdentity>, wake: watch::Receiver<()>, key: CursorKey) -> Router {
+    hint_router(identity, wake, key)
 }
 
 pub(super) fn inactive_hint_router(identity: Arc<HintIdentity>) -> Router {
@@ -107,7 +113,7 @@ async fn connect(State(routes): State<Routes>, headers: HeaderMap) -> Response {
     // Subscribe before capturing the committed head. Changes racing with the
     // capture remain pending in the same watch generation.
     wake.borrow_and_update();
-    let Ok(host) = reported_host(&headers) else {
+    let (Ok(host), Ok(wake_context)) = (reported_host(&headers), wake_context_requested(&headers)) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let (scope, initial) = match routes
@@ -133,6 +139,7 @@ async fn connect(State(routes): State<Routes>, headers: HeaderMap) -> Response {
         checkpoint: after.unwrap_or(initial.checkpoint),
         drain: after.is_some(),
         ready: true,
+        wake_context,
         witnesses: Arc::new(Mutex::new(Vec::new())),
         _slot: slot,
     };
@@ -201,6 +208,7 @@ struct Source {
     checkpoint: i64,
     drain: bool,
     ready: bool,
+    wake_context: bool,
     witnesses: Arc<Mutex<Vec<HintAuthority>>>,
     _slot: OwnedSemaphorePermit,
 }
@@ -256,13 +264,11 @@ impl Source {
             .and_then(|cursor| cursor.seal(sequence))
             .map_err(io::Error::other)?;
         let frame = Event::default().id(token);
-        match hint {
-            Some(hint) => frame
-                .event("delivery")
-                .json_data(hint.payload())
-                .map_err(io::Error::other),
-            None => Ok(frame.event("ready").data("{}")),
-        }
+        let Some(hint) = hint else {
+            return Ok(frame.event("ready").data("{}"));
+        };
+        let data = if self.wake_context { hint.payload_with_context() } else { hint.payload() };
+        frame.event("delivery").json_data(data).map_err(io::Error::other)
     }
 }
 
@@ -293,11 +299,17 @@ fn cursor<'a>(
         .map_err(|_| checklist_store_core::Error::Conflict)?
         .as_secs() as i64;
     let scope = scope.cursor_authority();
-    Cursor::new(
-        key,
-        now,
-        "machine-delivery-hints",
-        &scope,
-        &serde_json::Value::Null,
-    )
+    Cursor::new(key, now, "machine-delivery-hints", &scope, &serde_json::Value::Null)
 }
+
+fn wake_context_requested(headers: &HeaderMap) -> Result<bool, StatusCode> {
+    let mut values = headers.get_all(WAKE_CONTEXT_HEADER).iter();
+    let Some(value) = values.next() else { return Ok(false) };
+    if values.next().is_some() || value.to_str().ok() != Some(WAKE_CONTEXT_VERSION) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests;

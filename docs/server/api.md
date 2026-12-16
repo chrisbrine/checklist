@@ -1155,9 +1155,18 @@ See the [isolated broker contract](auth.md#isolated-linux-cli-broker).
 `ready` event contains an opaque cursor. Only committed delivery events
 for a current recipient on that machine can emit a `delivery` frame. Desktop
 frames contain `recipient_session_id` and `message_id`. Frames for
-`claude_container` and `codex_container` also contain a `wake` object with
-`delivery_id` (UUID), `recipient_generation` (integer), `created_at` (the note's
-RFC 3339 UTC timestamp) and `ticket_key` (the ticket's display key or `null`).
+`claude_container`, `codex_container` and `gemini_container` also contain a
+`wake` object with `delivery_id` (UUID), `recipient_generation` (integer),
+`created_at` (the note's RFC 3339 UTC timestamp) and `ticket_key` (the ticket's
+display key or `null`). When a container host sends the opt-in header
+`checklist-hint-wake-context: 1` (duplicate or invalid values return `400`),
+container `wake` objects also include a sanitized, bounded `context` object
+(`project_name`, `subject_kind`, `subject_key`, `subject_title`, `notice_kind`,
+`origin`, `author_display`, `recipient_role`, `recipient_label`, `body_excerpt`
+and `body_truncated`); hosts without that header continue receiving only the
+legacy four-field `wake` object for rolling-upgrade compatibility, and desktop
+frames never include `wake`. Container hosts use an 8,192-byte SSE frame bound
+when opting into `wake.context` (desktop streams keep 1,024 bytes).
 The stream keeps the one-hour note filter. Send the last processed
 event ID as `Last-Event-ID` on reconnect. Invalid or stale cursors return 409.
 Start at the current event head when no cursor is supplied. Earlier deliveries

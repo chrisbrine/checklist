@@ -1,10 +1,9 @@
-use checklist_client::commands::{Error, Machine, events::Sse};
+use checklist_client::commands::{Error, Machine, WakeContext, events::Sse};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct DeliveryHint {
     pub recipient_session_id: Uuid,
     pub message_id: Uuid,
@@ -13,12 +12,14 @@ pub(crate) struct DeliveryHint {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct Wake {
     pub delivery_id: Uuid,
     pub recipient_generation: i64,
     pub created_at: String,
+    #[serde(default)]
     pub ticket_key: Option<String>,
+    #[serde(default)]
+    pub context: Option<WakeContext>,
 }
 
 impl DeliveryHint {
@@ -39,7 +40,7 @@ impl DeliveryHints {
         machine: &Machine,
         checkpoint: Option<&str>,
     ) -> Result<Self, Error> {
-        Ok(Self(machine.delivery_hint_stream(checkpoint).await?))
+        Ok(Self(machine.delivery_hint_stream(checkpoint, true).await?))
     }
 
     pub(crate) async fn next(&mut self) -> Result<Option<HintFrame>, Error> {

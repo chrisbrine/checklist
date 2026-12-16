@@ -28,6 +28,8 @@ pub use cutover_owner_grant::grant_cutover_owner_project;
 pub use cutover_owner_grant::running::grant_owner_projects;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
+#[cfg(feature = "difftest-fixture")]
+pub use host_hints::hint_router_for_fixture;
 use listener::{LimitedListener, Peer, TransportOutput};
 pub use private_backup::run as run_private_backup_worker;
 pub use private_backup::seal_object_delta;

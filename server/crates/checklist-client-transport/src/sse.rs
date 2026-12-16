@@ -1,8 +1,11 @@
 use crate::{
     Error,
-    http::{check_encoding, media_type},
+    http::{check_encoding, media_type, send},
 };
-use reqwest::Response;
+use checklist_domain::communication::container_relay::{
+    CONTAINER_HINT_SSE_LIMIT, WAKE_CONTEXT_HEADER, WAKE_CONTEXT_VERSION,
+};
+use reqwest::{RequestBuilder, Response};
 
 #[derive(Default)]
 pub struct Frame {
@@ -136,5 +139,29 @@ impl Sse {
             _ => {}
         }
         Ok(None)
+    }
+
+    pub async fn open_delivery_hints(
+        mut request: RequestBuilder,
+        checkpoint: Option<&str>,
+        wake_context: bool,
+    ) -> Result<Self, Error> {
+        request = request.header("accept", "text/event-stream");
+        if wake_context {
+            request = request.header(WAKE_CONTEXT_HEADER, WAKE_CONTEXT_VERSION);
+        }
+        if let Some(checkpoint) = checkpoint {
+            request = request.header("last-event-id", checkpoint);
+        }
+        let response = send(request).await?;
+        if !response.status().is_success() {
+            return Err(Error::Http(response.status()));
+        }
+        let limit = if wake_context {
+            CONTAINER_HINT_SSE_LIMIT
+        } else {
+            1024
+        };
+        Self::new(response, limit)
     }
 }

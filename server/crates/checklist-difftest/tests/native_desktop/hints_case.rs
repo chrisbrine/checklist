@@ -1,3 +1,6 @@
+#[path = "wake_context_case.rs"]
+mod wake_context_case;
+
 use super::{Case, DesktopProvider, TASK, case::approve_machine, delivery};
 use crate::identity_fixture::{Key, PROJECT, native_binding};
 use checklist_store_runtime::identity::{CommunicationProjection, CommunicationRead};

@@ -8,3 +8,4 @@ mod catalog_gates;
 mod catalog_sets;
 pub mod json_input;
 pub mod protocol;
+pub mod wake_context;

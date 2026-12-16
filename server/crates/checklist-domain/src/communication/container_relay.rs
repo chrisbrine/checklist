@@ -1,3 +1,8 @@
+pub use checklist_wire::wake_context::{
+    CONTAINER_HINT_SSE_LIMIT, WAKE_CONTEXT_HEADER, WAKE_CONTEXT_VERSION, WakeContext,
+    WakeContextRaw,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

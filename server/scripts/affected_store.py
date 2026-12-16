@@ -195,7 +195,7 @@ STORE_GATE_SPECS = {
     "native_cli": ("asm_native", (), (
         "native", "native-service", "agent-service", "project-access", "owner-service",
     )),
-    "native_desktop": ("registry", ("checklist-cli", "native", "checklist-client"), (
+    "native_desktop": ("registry", ("checklist-cli", "native", "checklist-client", "checklist-server"), (
         "native", "native-service", "agent-service", "project-access", "activity-service",
     )),
     "native_handoff": ("registry", ("checklist-cli", "native", "checklist-client"), (
