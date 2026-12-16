@@ -20,6 +20,9 @@ pub(crate) struct Config {
     pub(crate) expected_browser_host: String,
     pub(crate) expected_browser_origin: String,
     pub(crate) expected_login: String,
+    /// The Authelia login of the read-only diagnostic probe (CL-692), if any.
+    #[serde(default)]
+    pub(crate) probe_login: Option<String>,
     #[serde(default)]
     pub(crate) allow_owner_writes: bool,
     #[cfg(feature = "difftest-fixture")]
@@ -58,10 +61,20 @@ impl Config {
         {
             return Err(Failure("invalid configured HTTPS origin"));
         }
-        if !canonical_id(&self.issuer_id) || !login_valid(&self.expected_login) {
+        if !self.identity_valid() {
             return Err(Failure("invalid configured browser identity"));
         }
         Ok(())
+    }
+
+    /// The owner login and the optional probe login are distinct valid logins.
+    pub(crate) fn identity_valid(&self) -> bool {
+        canonical_id(&self.issuer_id)
+            && login_valid(&self.expected_login)
+            && self
+                .probe_login
+                .as_deref()
+                .is_none_or(|probe| login_valid(probe) && probe != self.expected_login)
     }
 
     pub(crate) fn objects(&self) -> Result<Option<(SocketAddr, &Path, &Path)>> {

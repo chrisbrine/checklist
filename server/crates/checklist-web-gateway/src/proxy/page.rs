@@ -10,6 +10,8 @@ impl Gateway {
         let probe_id = crate::wire::random::<16>().map_err(|_| UNAVAILABLE)?;
         let read = ReadRequest {
             route: Route::Projects,
+            caller: admission::Caller::Owner,
+            login: &self.config.expected_login,
             path: "/v1/projects",
             query: Vec::new(),
             cookie: None,

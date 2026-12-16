@@ -22,6 +22,7 @@ fn config() -> Config {
         expected_browser_host: HOST.into(),
         expected_browser_origin: ORIGIN.into(),
         expected_login: LOGIN.into(),
+        probe_login: None,
         api_dial_addr: "172.25.0.2:8443".parse().unwrap(),
         api_sni_host: "checklist.nalgrove.home.arpa".into(),
         api_authority: "checklist.nalgrove.home.arpa:8443".into(),
@@ -241,25 +242,25 @@ fn rejects_path_aliases_and_ambiguous_session_or_cursor_inputs() {
 #[test]
 fn reuses_only_active_same_login_sessions_and_fails_closed_at_capacity() {
     let sessions = Sessions::default();
-    let (cookie, session) = sessions.establish(None, LOGIN).unwrap();
-    let reused = sessions.establish(Some(&cookie), LOGIN).unwrap();
+    let (cookie, session) = sessions.establish(None, LOGIN, false).unwrap();
+    let reused = sessions.establish(Some(&cookie), LOGIN, false).unwrap();
     assert_eq!(reused.0, cookie);
     assert_eq!(reused.1.csrf, session.csrf);
     assert!(wire::opaque(&cookie, 32) && wire::opaque(&session.csrf, 32));
     assert!(wire::opaque(&session.upstream_id, 16));
     assert_ne!(cookie, session.csrf);
     assert_eq!(
-        sessions.establish(Some(&cookie), "Other").err(),
+        sessions.establish(Some(&cookie), "Other", false).err(),
         Some(StatusCode::FORBIDDEN)
     );
     let expiry = session.expiry();
     assert!(sessions.get(Some(&cookie), LOGIN, false).is_ok());
     assert_eq!(session.expiry(), expiry);
     for _ in 1..64 {
-        assert!(sessions.establish(None, LOGIN).is_ok());
+        assert!(sessions.establish(None, LOGIN, false).is_ok());
     }
     assert_eq!(
-        sessions.establish(None, LOGIN).err(),
+        sessions.establish(None, LOGIN, false).err(),
         Some(StatusCode::TOO_MANY_REQUESTS)
     );
     session.revoked.cancel();
@@ -267,7 +268,7 @@ fn reuses_only_active_same_login_sessions_and_fails_closed_at_capacity() {
         sessions.get(Some(&cookie), LOGIN, true).err(),
         Some(StatusCode::UNAUTHORIZED)
     );
-    assert_ne!(sessions.establish(Some(&cookie), LOGIN).unwrap().0, cookie);
+    assert_ne!(sessions.establish(Some(&cookie), LOGIN, false).unwrap().0, cookie);
 }
 
 #[test]
@@ -292,3 +293,6 @@ mod m2;
 
 #[path = "tests_owner.rs"]
 mod owner;
+
+#[path = "tests_probe.rs"]
+mod probe;

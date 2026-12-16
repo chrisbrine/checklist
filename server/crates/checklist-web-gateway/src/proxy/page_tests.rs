@@ -6,6 +6,8 @@ fn read(validator: Option<&str>, limit: usize) -> ReadRequest<'_> {
         byte_limit: limit,
         path: "/v1/tickets",
         route: Route::Read(crate::browser_protocol::ReadKind::Tickets),
+        caller: admission::Caller::Owner,
+        login: "test",
         query: vec![],
         cookie: None,
         received_text: false,
@@ -15,7 +17,7 @@ fn read(validator: Option<&str>, limit: usize) -> ReadRequest<'_> {
 
 #[tokio::test]
 async fn preserves_only_the_matching_304_and_keeps_scope_errors() {
-    let (_, session) = Sessions::default().establish(None, "test").unwrap();
+    let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
     let mut receipt = Receipt::new();
     for (etag, status) in [
         ("\"exact\"", Ok(StatusCode::NOT_MODIFIED)),
@@ -48,7 +50,7 @@ async fn preserves_only_the_matching_304_and_keeps_scope_errors() {
 
 #[tokio::test]
 async fn rejects_reply_above_its_projection_budget() {
-    let (_, session) = Sessions::default().establish(None, "test").unwrap();
+    let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
     let reply = axum::http::Response::builder()
         .header(header::CONTENT_TYPE, "application/json")
         .body(vec![b' '; 256 * 1024 + 1])
@@ -65,7 +67,7 @@ async fn rejects_reply_above_its_projection_budget() {
 
 #[tokio::test]
 async fn scoped_capability_403_is_typed_and_preserves_session() {
-    let (_, session) = Sessions::default().establish(None, "test").unwrap();
+    let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
     let projected = response(
         &read(None, 256),
         &session,
@@ -98,7 +100,7 @@ async fn anchor_403_and_scoped_401_revoke_and_return_bare_status() {
             StatusCode::UNAUTHORIZED,
         ),
     ] {
-        let (_, session) = Sessions::default().establish(None, "test").unwrap();
+        let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
         let mut request = read(None, 256);
         request.route = route;
         let reply = response(&request, &session, &mut Receipt::new(), refusal(status))

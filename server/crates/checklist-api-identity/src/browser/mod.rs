@@ -1,4 +1,6 @@
 mod credentials;
+mod diagnostics;
+pub use diagnostics::Observation;
 mod owner;
 pub use owner::owner_route;
 mod owner_web;
@@ -110,11 +112,15 @@ impl BrowserApi {
     }
 
     pub fn reject_private_route(&self) -> Response {
-        refusal(
+        let mut response = refusal(
             StatusCode::FORBIDDEN,
             "FORBIDDEN",
             json!({"reason":"browser_route_forbidden"}),
-        )
+        );
+        response
+            .extensions_mut()
+            .insert(diagnostics::Refusal::new("BROWSER_ROUTE_FORBIDDEN", None));
+        response
     }
 
     pub async fn reject_private_native_bearer(&self, headers: &HeaderMap) -> Option<Response> {
@@ -150,7 +156,15 @@ pub fn reject(error: AuthError) -> Response {
         }
         AuthError::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
-    refusal(status, error.code(), json!({}))
+    let sqlstate = match &error {
+        AuthError::Store(store) => store.sqlstate(),
+        AuthError::Unauthenticated => None,
+    };
+    let mut response = refusal(status, error.code(), json!({}));
+    response
+        .extensions_mut()
+        .insert(diagnostics::Refusal::new(error.code(), sqlstate));
+    response
 }
 
 fn refusal(status: StatusCode, code: &str, details: Value) -> Response {

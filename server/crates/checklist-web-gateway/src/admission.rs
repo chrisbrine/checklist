@@ -41,8 +41,40 @@ impl Route {
     }
 }
 
+impl Route {
+    /// The probe identity may only sign in, list projects and read one ticket
+    /// page and one Epic page: the fixed diagnostic reads of CL-692.
+    fn probe_allowed(self) -> bool {
+        matches!(
+            self,
+            Self::Session
+                | Self::Bootstrap
+                | Self::Projects
+                | Self::Read(ReadKind::Tickets | ReadKind::Epics)
+        )
+    }
+}
+
+/// Who the edge verified: the configured owner login or the separate probe login.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Caller {
+    Owner,
+    Probe,
+}
+
+impl Caller {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Probe => "probe",
+        }
+    }
+}
+
 pub(crate) struct ReadRequest<'a> {
     pub(crate) route: Route,
+    pub(crate) caller: Caller,
+    pub(crate) login: &'a str,
     pub(crate) path: &'a str,
     pub(crate) query: Vec<(String, String)>,
     pub(crate) cookie: Option<&'a str>,
@@ -77,9 +109,11 @@ pub(crate) fn edge(headers: &HeaderMap, config: &Config, token: &[u8]) -> Result
     Ok(())
 }
 
-fn browser(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
-    browser_peer(headers, config)?;
-    fetch_json(headers)
+fn browser<'a>(headers: &'a HeaderMap, config: &Config) -> Result<(Caller, &'a str), StatusCode> {
+    let caller = verified_caller(headers, config)?;
+    request_shape(headers, config)?;
+    fetch_json(headers)?;
+    Ok(caller)
 }
 
 fn fetch_json(headers: &HeaderMap) -> Result<(), StatusCode> {
@@ -93,6 +127,10 @@ fn fetch_json(headers: &HeaderMap) -> Result<(), StatusCode> {
 
 pub(crate) fn browser_peer(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
     verified_peer(headers, config)?;
+    request_shape(headers, config)
+}
+
+fn request_shape(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
     if singleton(headers, "origin")?.is_some_and(|value| value != config.expected_browser_origin)
         || singleton(headers, "content-length")?.is_some_and(|value| value != "0")
     {
@@ -101,24 +139,34 @@ pub(crate) fn browser_peer(headers: &HeaderMap, config: &Config) -> Result<(), S
     Ok(())
 }
 
+/// Media and owner writes stay with the owner login; the probe never reaches them.
 fn verified_peer(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
-    let exact = [
-        (
-            "x-checklist-verified-origin",
-            config.expected_browser_origin.as_str(),
-        ),
-        ("x-checklist-verified-user", config.expected_login.as_str()),
-        ("sec-fetch-site", "same-origin"),
-    ];
-    for (name, expected) in exact {
-        if singleton(headers, name)? != Some(expected) {
-            return Err(FORBIDDEN);
-        }
+    match verified_caller(headers, config)? {
+        (Caller::Owner, _) => Ok(()),
+        (Caller::Probe, _) => Err(FORBIDDEN),
     }
-    if has_override(headers) {
+}
+
+fn verified_caller<'a>(
+    headers: &'a HeaderMap,
+    config: &Config,
+) -> Result<(Caller, &'a str), StatusCode> {
+    let user = singleton(headers, "x-checklist-verified-user")?.ok_or(FORBIDDEN)?;
+    let caller = if user == config.expected_login {
+        Caller::Owner
+    } else if config.probe_login.as_deref() == Some(user) {
+        Caller::Probe
+    } else {
+        return Err(FORBIDDEN);
+    };
+    if singleton(headers, "x-checklist-verified-origin")?
+        != Some(config.expected_browser_origin.as_str())
+        || singleton(headers, "sec-fetch-site")? != Some("same-origin")
+        || has_override(headers)
+    {
         return Err(FORBIDDEN);
     }
-    Ok(())
+    Ok((caller, user))
 }
 
 pub(crate) fn owner_write(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
@@ -173,9 +221,12 @@ pub(crate) fn read<'a>(
     headers: &'a HeaderMap,
     config: &Config,
 ) -> Result<ReadRequest<'a>, StatusCode> {
-    browser(headers, config)?;
+    let (caller, login) = browser(headers, config)?;
     let path = uri.path();
     let route = route(method, path)?;
+    if caller == Caller::Probe && !route.probe_allowed() {
+        return Err(FORBIDDEN);
+    }
     let input = ReadQuery::parse(route.kind(), uri.query()).map_err(|_| StatusCode::BAD_REQUEST)?;
     let query: Vec<_> = input
         .pairs()
@@ -201,6 +252,8 @@ pub(crate) fn read<'a>(
     }
     Ok(ReadRequest {
         route,
+        caller,
+        login,
         path,
         query,
         cookie,

@@ -45,6 +45,7 @@ pub(crate) async fn dispatch(State(gateway): State<Arc<Gateway>>, request: Reque
 pub(crate) struct Receipt {
     correlation_id: uuid::Uuid,
     pub(super) route: &'static str,
+    pub(super) caller: &'static str,
     pub(super) status: StatusCode,
     pub(crate) started: Instant,
     pub(crate) bytes: usize,
@@ -56,6 +57,7 @@ impl Receipt {
         Self {
             correlation_id: uuid::Uuid::new_v4(),
             route: "refused",
+            caller: "unverified",
             status: StatusCode::OK,
             started: Instant::now(),
             bytes: 0,
@@ -66,7 +68,8 @@ impl Receipt {
     pub(crate) fn log(&self) {
         let elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::info!(
-            route = self.route, status = self.status.as_u16(), elapsed_ms, bytes = self.bytes,
+            route = self.route, caller = self.caller, status = self.status.as_u16(), elapsed_ms,
+            bytes = self.bytes,
             correlation_id = %self.correlation_id,
         );
     }

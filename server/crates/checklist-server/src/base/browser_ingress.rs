@@ -11,7 +11,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use checklist_api::browser::BrowserApi;
+use checklist_api::browser::{BrowserApi, Observation};
 use checklist_api_registry::registry::Registry;
 use std::net::{IpAddr, SocketAddr};
 use tokio::sync::watch;
@@ -98,8 +98,11 @@ impl Ingress {
         if let Some((bridge, authority, router)) = self.private
             && bridge.verified(&request)
         {
-            return private_request(&self.api, &authority, router, request, self.owner_writes)
-                .await;
+            let observation = Observation::start(request.method(), request.uri().path());
+            let response =
+                private_request(&self.api, &authority, router, request, self.owner_writes).await;
+            observation.record(&response);
+            return response;
         }
         if (Registry::client_protected_route(method, path)
             || checklist_api::browser::owner_route(method, path))

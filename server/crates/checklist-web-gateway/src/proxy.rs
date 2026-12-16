@@ -93,13 +93,12 @@ impl Gateway {
             &self.config,
         )?;
         receipt.route = read.route.label();
+        receipt.caller = read.caller.label();
         if matches!(read.route, Route::Session) {
-            return self.establish(read.cookie, receipt);
+            return self.establish(&read, receipt);
         }
         let events = matches!(read.route, Route::Events);
-        let session = self
-            .sessions
-            .get(read.cookie, &self.config.expected_login, !events)?;
+        let session = self.sessions.get(read.cookie, read.login, !events)?;
         if events {
             return self.events(read, session, receipt).await;
         }
@@ -118,12 +117,14 @@ impl Gateway {
 
     fn establish(
         &self,
-        cookie: Option<&str>,
+        read: &ReadRequest<'_>,
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
-        let (token, session) = self
-            .sessions
-            .establish(cookie, &self.config.expected_login)?;
+        let (token, session) = self.sessions.establish(
+            read.cookie,
+            read.login,
+            read.caller == admission::Caller::Probe,
+        )?;
         let body = serde_json::json!({"data":{"csrf_token":session.csrf}}).to_string();
         receipt.bytes = body.len();
         let mut response = typed_response("application/json", body.into(), false);

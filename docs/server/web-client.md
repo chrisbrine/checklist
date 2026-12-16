@@ -42,6 +42,13 @@ Use `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on assets an
 
 Allow only fixed route labels, status, elapsed time, byte counts and generated correlation IDs in Caddy, gateway, API and transfer diagnostics. Keep raw targets, headers, cookies, IPs, user/scope/filter values, filenames, bodies, CSRF, signing inputs, signed URLs and transport credentials out of logs, metrics and traces. Disable raw access logs, request dumps and core dumps on these legs. Verify Authelia's diagnostic fields with the fixed application auth URI and the restricted document route. [Network route and log boundary](architecture.md#network-route-and-log-boundary)
 
+Bounded diagnostics (CL-692). These logs stay within that boundary, and Docker's `local` driver bounds them: 3 x 10 MB each for the edge and gateway, and 5 x 20 MB for the server.
+- The Wave 4 edge writes one filtered access line per request: `web_route`, status, duration and sizes. Caddy's request, response-header and user fields are deleted, also from its own messages. M1 to M3 renderings keep `output discard`.
+- The gateway writes one receipt per request: route label, `caller` (`owner`, `probe` or `unverified`), status, elapsed milliseconds, bytes and correlation ID.
+- The server writes one line for each refused, failed or slow (2 s or more) request on private browser ingress, under target `checklist_server::browser`: route kind, outcome (`refused`, `failed` or `slow`), status, refusal code, SQLSTATE and elapsed milliseconds.
+
+Diagnostic probe login (CL-692). The gateway may also admit one configured `probe_login`, a separate Authelia account in its own group. That login may only establish a session and read the workspace bootstrap, the project list, ticket pages and Epic pages. It gets no events, media, owner writes or other reads. The gateway keeps at most one live probe session, and a new one revokes the previous one. Upstream reads still use the gateway's enrolled issuer and login, so the server sees them as reads of that reader. The root-local probe that uses this login is in the Diagnostics section of Fleet `stacks/checklist/README.md`.
+
 ## Milestone 1 — Browser reader enrollment and authority
 
 ### Identity and migration

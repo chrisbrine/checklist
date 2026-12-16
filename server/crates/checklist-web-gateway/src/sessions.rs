@@ -27,10 +27,13 @@ pub(crate) struct Session {
 }
 
 impl Sessions {
+    /// An `exclusive` login (the diagnostic probe) keeps at most one live session:
+    /// a new one revokes the earlier one, so the probe never crowds out the owner.
     pub(crate) fn establish(
         &self,
         cookie: Option<&str>,
         login: &str,
+        exclusive: bool,
     ) -> Result<(String, Arc<Session>), StatusCode> {
         let mut sessions = self.0.lock().expect("session store lock");
         let now = Instant::now();
@@ -38,6 +41,9 @@ impl Sessions {
         if let Some((token, session)) = cookie.and_then(|token| sessions.get_key_value(token)) {
             session.admit(login, now, true)?;
             return Ok((token.clone(), session.clone()));
+        }
+        if exclusive {
+            revoke_login(&mut sessions, login);
         }
         if sessions.len() >= MAX_SESSIONS {
             return Err(StatusCode::TOO_MANY_REQUESTS);
@@ -64,6 +70,13 @@ impl Sessions {
             .ok_or(StatusCode::UNAUTHORIZED)?;
         session.admit(login, Instant::now(), renew)?;
         Ok(session.clone())
+    }
+}
+
+/// Revoke and forget every session of `login`.
+fn revoke_login(sessions: &mut HashMap<String, Arc<Session>>, login: &str) {
+    for (_, earlier) in sessions.extract_if(|_, session| session.login == login) {
+        earlier.revoked.cancel();
     }
 }
 

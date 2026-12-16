@@ -20,4 +20,5 @@ A server deploy is a coordinated rollout. It is finished only when Checklist web
    - A changed frontend or gateway needs fresh web checks; nothing carries.
 6. A web release's record pins its native slot, so after a switch only the newly staged release can open. The open release's gateway image stays tagged `checklist-web-gateway:open-retained` until the next release opens.
 7. Client deploys: build and sign the current macOS client (`apps/macos/`) on adama via `apps/macos/scripts/deploy_mac.sh <commit>` (retires older bundles to Trash via `script/retire_old_bundles.py`). Package the shared web/macOS frontend with `./apps/web/build.sh --target web` (or `--target macos`).
-8. Record the rollout and the web state in your host deployment log (on Nalgrove, `/evidence/nalgrove/`; host-specific stack commands live in Fleet's `stacks/checklist/README.md`).
+8. To diagnose web reads, logs or the database, use [diagnose](diagnose.md).
+9. Record the rollout and the web state in your host deployment log (on Nalgrove, `/evidence/nalgrove/`; host-specific stack commands live in Fleet's `stacks/checklist/README.md`).
