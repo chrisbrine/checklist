@@ -22,6 +22,7 @@
   "agents_ticket_recipients": [],
   "cleanup_backup_generations": [
     "checklist-store-operations/src/maintenance/mod.rs",
+    "checklist-store-retention/src/retention_records/backup_waiters.sql",
     "checklist-store-retention/src/retention_records/bytes.rs",
     "checklist-store-retention/src/retention_records/objects.sql"
   ],
