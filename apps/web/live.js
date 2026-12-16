@@ -173,13 +173,27 @@ export class Workspace {
     this.app.cache.clear();
     if (!preserve) this.app.detail.clear();
     this.app.status("Loading Checklist…");
-    try {
-      const {core} = this.app;
-      const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, core.decodeBootstrap, core.decodeProjects));
-      this.app.adopt(snapshot.projects, preserve);
-      await this.#settle(snapshot.events_covered ? snapshot.event_cursor : null, preserve ? "passive" : "initial");
-    } catch (error) {
-      if (!interrupted(error)) this.app.status("Checklist could not start this session. Try Refresh.");
+    const epoch = this.#epoch;
+    const backoff = new Backoff();
+    while (true) {
+      try {
+        const {core} = this.app;
+        const snapshot = await this.boot.run(signal => this.app.session.bootstrap(signal, core.decodeBootstrap, core.decodeProjects));
+        if (epoch !== this.#epoch) return;
+        this.app.adopt(snapshot.projects, preserve);
+        await this.#settle(snapshot.events_covered ? snapshot.event_cursor : null, preserve ? "passive" : "initial");
+        return;
+      } catch (error) {
+        if (interrupted(error) || epoch !== this.#epoch) return;
+        if (error instanceof TemporaryReadFailure) {
+          this.app.status(failureText(error), true);
+          await new Promise(resolve => { this.#pause = setTimeout(resolve, backoff.next()); });
+          if (epoch !== this.#epoch) return;
+          continue;
+        }
+        this.app.status("Checklist could not start this session. Try Refresh.");
+        return;
+      }
     }
   }
 
