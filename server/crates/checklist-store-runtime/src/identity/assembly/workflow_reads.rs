@@ -95,6 +95,7 @@ impl IdentityService {
     ) -> Result<Value, ReadError> {
         match input.method {
             "task_context" => self.task_context_projection(db, input).await,
+            "work_resume" => self.work_resume_projection(db, input).await,
             "review_context" | "review_prepare" => self.review_context_projection(db, input).await,
             "review_request_get" => {
                 crate::review::request_view(
@@ -110,28 +111,26 @@ impl IdentityService {
             _ => Err(Error::NotFound.into()),
         }
     }
-    async fn task_context_projection(
-        &self,
-        db: &mut PgConnection,
-        input: &WorkflowRead<'_>,
-    ) -> Result<Value, ReadError> {
+    async fn direction_cursor(&self, db: &mut PgConnection, i: &WorkflowRead<'_>, task: &str) -> Result<String, ReadError> {
+        if i.owner { crate::review::owner_direction_cursor(&self.store, db, i.project, task, i.subject.principal()).await }
+        else { crate::review::mint_direction_cursor(&self.store, db, i.project, task, &i.agent()).await }
+    }
+    async fn work_resume_projection(&self, db: &mut PgConnection, i: &WorkflowRead<'_>) -> Result<Value, ReadError> {
+        use checklist_store_agent_service::work_resume::{ResumeCaller, ResumeQuery, attach_ticket_extras, read_work_resume};
+        let c = ResumeCaller { session_id: i.subject.issuer_id(), generation: i.subject.generation(), authority_epoch: i.subject.authority_epoch(), identity: self.store.identity, owner: i.owner };
+        let mut out = read_work_resume(db, c, ResumeQuery::from_args(i.project, i.args)).await?;
+        if out["mode"] == "ticket" && let Some(tid) = out["target"]["id"].as_str().map(str::to_owned) {
+            let cur = self.direction_cursor(db, i, &tid).await?;
+            let delta = checklist_store_activity_service::activity::summarize_resume_changes(db, i.project, &tid, &out, (c.session_id, c.generation)).await?;
+            attach_ticket_extras(&mut out, Some(cur), Some(delta));
+        }
+        Ok(out)
+    }
+    async fn task_context_projection(&self, db: &mut PgConnection, input: &WorkflowRead<'_>) -> Result<Value, ReadError> {
         let project = input.project;
-        let task = required_field(input.args, "task_id")?;
-        let mut ticket = self.store.cached_ticket(db, project, task).await?;
+        let mut ticket = self.store.cached_ticket(db, project, required_field(input.args, "task_id")?).await?;
         let id = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
-        let cursor = if input.owner {
-            crate::review::owner_direction_cursor(
-                &self.store,
-                db,
-                project,
-                &id,
-                input.subject.principal(),
-            )
-            .await?
-        } else {
-            crate::review::mint_direction_cursor(&self.store, db, project, &id, &input.agent())
-                .await?
-        };
+        let cursor = self.direction_cursor(db, input, &id).await?;
         crate::native_handoff::project_ticket(db, project, &mut ticket).await?;
         let (open, measures) = task_context_extras(db, project, &ticket).await?;
         let mut result = json!({"task":ticket,"direction_cursor":cursor,"project_id":project,"open_review_requests":open,"evidence_measures":measures});

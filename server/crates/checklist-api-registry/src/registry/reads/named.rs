@@ -1,10 +1,9 @@
+mod work_activity;
+
 use super::super::Registry;
 use super::validation::{project_query, ticket_read};
 use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
-use checklist_store_runtime::identity::{
-    ActivityAuthority, CommunicationProjection, CommunicationRead,
-};
 use serde_json::{Value, json};
 
 impl Registry {
@@ -88,6 +87,7 @@ impl Registry {
         }
         if let Some(method) = [
             "task_context",
+            "work_resume",
             "review_context",
             "review_prepare",
             "review_request_get",
@@ -251,50 +251,6 @@ impl Registry {
                 )
                 .await?,
             ));
-        }
-        Ok(None)
-    }
-
-    async fn read_work_activity(
-        &self,
-        access: &str,
-        method: &str,
-        args: &Value,
-    ) -> Result<Option<Value>, ReadError> {
-        let project = args["project_id"].as_str();
-        let scoped = || project.ok_or(Error::InvalidInput);
-        if method == "work_health_get" {
-            let auth = ActivityAuthority::new(self.0.config.identity.clone(), access)?;
-            let task = args["task_id"].as_str().ok_or(Error::InvalidInput)?;
-            return Ok(Some(
-                checklist_store_runtime::activity::health_get(
-                    &self.0.config.store,
-                    &auth,
-                    &checklist_store_runtime::production::Health,
-                    scoped()?,
-                    task,
-                )
-                .await?
-                .data,
-            ));
-        }
-        if method == "message_delivery_list" {
-            let query = CommunicationRead::Deliveries {
-                project: scoped()?,
-                message: args["message_id"].as_str().ok_or(Error::InvalidInput)?,
-                task: args["task_id"].as_str(),
-                triage: args["triage_id"].as_str(),
-            };
-            let CommunicationProjection::Json(data) = self
-                .0
-                .config
-                .identity
-                .communication_read(access, query)
-                .await?
-            else {
-                return Err(Error::Conflict.into());
-            };
-            return Ok(Some(data));
         }
         Ok(None)
     }

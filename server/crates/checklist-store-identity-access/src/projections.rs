@@ -100,6 +100,17 @@ impl IdentityService {
         tx.commit().await?;
         Ok(result)
     }
+
+    pub async fn my_work(&self, access: &str, args: &Value, key: &[u8; 32]) -> Result<Value, ReadError> {
+        use checklist_store_agent_service::my_work::{MyWorkCaller, MyWorkQuery, read_my_work};
+        let query = MyWorkQuery::from_args(args)?;
+        let (mut tx, s) = self.scoped_snapshot(access, audience(access)?).await?;
+        let projects = live_actions::authorize_my_work(&mut tx, &super::owner::credential_identity(&s), query.project_id).await?;
+        let caller = MyWorkCaller { session_id: s.issuer_id(), generation: s.generation(), authority_epoch: s.authority_epoch(), identity: self.primary.identity(), projects: &projects };
+        let result = read_my_work(&mut tx, caller, query, key).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
 }
 
 impl IdentityService {

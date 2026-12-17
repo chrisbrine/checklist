@@ -18,12 +18,23 @@ pub async fn live_agent_actions(
     fetch_actions(db, issuer, project).await
 }
 
-pub async fn locked_project_actions(db: &mut PgConnection, issuer: &str, project: &str) -> Result<Option<LiveAgentActions>, Error> {
+pub async fn locked_project_actions(
+    db: &mut PgConnection,
+    issuer: &str,
+    project: &str,
+) -> Result<Option<LiveAgentActions>, Error> {
     fetch_locked_project_actions(db, issuer, project).await
 }
 
-pub(super) async fn project_actions(db: &mut PgConnection, issuer: &str, project: &str, generation: i64) -> Result<Option<LiveAgentActions>, Error> {
-    Ok(fetch_locked_project_actions(db, issuer, project).await?.filter(|live| live.generation == generation))
+pub(super) async fn project_actions(
+    db: &mut PgConnection,
+    issuer: &str,
+    project: &str,
+    generation: i64,
+) -> Result<Option<LiveAgentActions>, Error> {
+    Ok(fetch_locked_project_actions(db, issuer, project)
+        .await?
+        .filter(|live| live.generation == generation))
 }
 
 /// Read the live broker capability intersection for every accessible project,
@@ -79,6 +90,24 @@ pub async fn authorize_session_list(
         subject,
         project,
         "session_list",
+        &["worker", "reviewer", "orchestrator"],
+    )
+    .await
+}
+
+pub async fn authorize_my_work(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    project: Option<&str>,
+) -> Result<Vec<(String, i64)>, Error> {
+    if subject.audience == Audience::Machine {
+        return Err(Error::Unauthorized);
+    }
+    super::messages::role_grants(
+        db,
+        subject,
+        project,
+        read_action("my_work"),
         &["worker", "reviewer", "orchestrator"],
     )
     .await

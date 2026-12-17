@@ -1,5 +1,8 @@
 //! Safe scoped next-action builders with strict argument allowlists (CL-636).
 
+mod filters;
+use filters::copy_cursor_filters;
+
 use super::{
     CallHint,
     builders::{
@@ -104,6 +107,9 @@ fn cursor_next_action(hint: &CallHint<'_>) -> Option<Value> {
         "key",
         "epic_id",
         "triage_id",
+        "conversation_id",
+        "entity",
+        "scope",
         "detail_level",
         "attempt_id",
         "round_id",
@@ -113,14 +119,7 @@ fn cursor_next_action(hint: &CallHint<'_>) -> Option<Value> {
             args.insert(key.into(), json!(val));
         }
     }
-    for key in ["archived", "include_ended"] {
-        if let Some(flag) = hint.args[key].as_bool() {
-            args.insert(key.into(), json!(flag));
-        }
-    }
-    if let Some(limit) = hint.args["limit"].as_i64().filter(|&n| n > 0) {
-        args.insert("limit".into(), json!(limit));
-    }
+    copy_cursor_filters(hint.args, &mut args);
     Some(action(
         hint.tool,
         "read",

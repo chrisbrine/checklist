@@ -12,11 +12,12 @@ pub(super) fn input_schema(fields: &[&str], required: &[&str]) -> Value {
             "timeout_seconds" => json!({"type":"number","minimum":0}),
             "limit"
             | "expected_revision"
+            | "expected_policy_revision"
             | "expected_task_revision"
             | "revision"
             | "settings_revision"
             | "acceptance_revision" => json!({"type":"integer","minimum":0}),
-            "include_archived" | "cleanup" | "archived" | "blocking" | "include_unrecorded"
+            "include_archived" | "include_suggestions" | "cleanup" | "archived" | "blocking" | "include_unrecorded"
             | "required" | "preview" => json!({"type":"boolean"}),
             "fields" | "tag_ids" | "direction_ids" => {
                 json!({"type":"array","items":{"type":"string"}})

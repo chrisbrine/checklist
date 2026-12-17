@@ -57,6 +57,7 @@ STORE_GATE_SPECS = {
         "activity-service", "project-service", "project-access", "owner-service",
         "backup-records", "records-service", "cursors",
     )),
+    "pass31": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "authority", "activity", "activity-service", "agent-service", "project-service", "owner-service", "communication-service")),
     "scenarios": ("assembled", ("checklist-cli", "object_operations", "edge"), (
         "tickets", "triage", "authority", "review", "review-mutations", "communication",
         "communication-service", "media-authoring", "media-decisions", "media-intake",

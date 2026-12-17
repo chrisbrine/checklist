@@ -25,7 +25,37 @@ pub(super) fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
 #[cfg(not(test))]
 fn refuse(code: &str) -> Result<ExitCode, Box<dyn std::error::Error>> {
     eprintln!("Checklist container host refused this channel: {code}");
+    eprintln!("Recovery: {}", recovery_guidance(code));
     Ok(ExitCode::FAILURE)
+}
+
+fn recovery_guidance(code: &str) -> &'static str {
+    match code {
+        "UNKNOWN_SHIM" => {
+            "this running shim binary was retired and verified re-exec of /shared/bin/checklist could not complete; reload the provider MCP server or start a new conversation so the installed shim runs, then reconcile any interrupted write with command_status before retrying"
+        }
+        "UNKNOWN_PROCESS" => {
+            "this process does not have an approved native provider parent (for example an unrelated shell); use Checklist tools through the provider's built-in MCP channel or run /shared/bin/checklist for read-only queries from an approved workspace"
+        }
+        "NO_WORKSPACE" => {
+            "this directory is not a uniquely matched approved workspace or valid linked Git worktree; start the conversation inside an approved /workspaces/<slug> directory or valid linked worktree, or bind a top-level /workspaces/<slug> folder with project_workspace_bind"
+        }
+        "FOLDER_ROUTE_CHANGED" => {
+            "the directory's approved, worktree, or dynamic binding changed since enrollment; start a new conversation in this directory so it enrolls on the current route"
+        }
+        "HOST_BUSY" => {
+            "the container host reached its live channel limit; close idle sessions or retry once capacity is free"
+        }
+        "EXTRA_HOLDER" => {
+            "another process holds this channel's stdio pipes; restart the provider conversation without wrapping or teeing stdio"
+        }
+        "WRONG_USER" | "WRONG_CONTAINER" | "UNKNOWN_CONTAINER" => {
+            "this process is outside a configured Checklist agent container or user; run from an enrolled agent container"
+        }
+        _ => {
+            "check checklist-container-host.service status, start a new native conversation if the channel ended, and reconcile any in-flight write with command_status before retrying"
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", not(test)))]
@@ -150,5 +180,20 @@ mod tests {
         assert!(matches_pin(&executable, &pin));
         let different = fs::File::open("/bin/cat").unwrap();
         assert!(!matches_pin(&different, &"0".repeat(64)));
+    }
+}
+
+#[cfg(test)]
+mod guidance_tests {
+    use super::recovery_guidance;
+
+    #[test]
+    fn refusal_guidance_is_specific_and_actionable_for_shim_and_worktree_codes() {
+        assert!(recovery_guidance("UNKNOWN_SHIM").contains("command_status"));
+        assert!(recovery_guidance("UNKNOWN_SHIM").contains("/shared/bin/checklist"));
+        assert!(recovery_guidance("UNKNOWN_PROCESS").contains("native provider"));
+        assert!(recovery_guidance("NO_WORKSPACE").contains("linked Git worktree"));
+        assert!(recovery_guidance("FOLDER_ROUTE_CHANGED").contains("new conversation"));
+        assert!(recovery_guidance("OTHER_CODE").contains("command_status"));
     }
 }

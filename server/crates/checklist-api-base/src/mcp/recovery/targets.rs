@@ -124,6 +124,8 @@ pub(super) fn is_unscoped_tool(tool: &str) -> bool {
             | "operation_get"
             | "operation_wait"
             | "session_inbox"
+            | "my_work"
+            | "changes_list"
             | "storage_status"
             | "backup_create"
             | "backup_retention_status"
@@ -231,6 +233,8 @@ const FIELD_RESOURCES: &[(&str, &str)] = &[
 const TOOL_RESOURCES: &[(&str, &str)] = &[
     ("task", "task"),
     ("work", "task"),
+    ("my", "task"),
+    ("changes", "task"),
     ("finding", "task"),
     ("direction", "task"),
     ("human", "task"),

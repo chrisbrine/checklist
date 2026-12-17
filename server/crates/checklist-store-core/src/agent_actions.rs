@@ -121,6 +121,7 @@ pub fn workflow_action(live: &LiveAgentActions, method: &'static str) -> Option<
 
 pub fn workflow_actions(method: &'static str) -> Vec<AgentAction> {
     let roles: &[&str] = match method {
+        "work_resume" => &["worker", "reviewer", "orchestrator"],
         "task_context"
         | "batch_get"
         | "batch_list"

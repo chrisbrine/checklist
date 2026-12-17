@@ -151,12 +151,20 @@ fn auth_denials_and_not_found_omit_inaccessible_identifiers() {
 
 #[test]
 fn cursor_reset_strips_stale_cursor_and_keeps_safe_filters() {
-    let args = json!({
+    let expected = json!({
         "project_id": "proj-1",
-        "epic_id": "epic-1",
+        "epic_id": "CL-E1",
+        "triage_id": "CL-T1",
+        "text": "Pim\u{2019}s 568 \u{00d7} 320",
+        "keys": ["CL-1", "CL-2"],
+        "status_ids": ["status-queued"],
+        "fields": ["key", "title"],
+        "archived": false,
         "limit": 25,
-        "cursor": "stale-opaque-cursor-secret"
+        "detail_level": "full"
     });
+    let mut args = expected.clone();
+    args["cursor"] = json!("stale-opaque-cursor-secret");
     let mut reply = tool_err(json!({"error": {"code": "CURSOR_RESET", "details": {}}}));
     decorate_tool_reply(
         &mut reply,
@@ -173,16 +181,27 @@ fn cursor_reset_strips_stale_cursor_and_keeps_safe_filters() {
         },
     );
     let rec = &reply["structuredContent"]["recovery"];
-    assert_eq!(
-        rec["affected"],
-        json!({"field": "cursor", "resource": "cursor"})
-    );
+    assert_eq!(rec["affected"], json!({"field": "cursor", "resource": "cursor"}));
     assert_eq!(rec["next_action"]["tool"], "task_list");
-    assert_eq!(
-        rec["next_action"]["arguments"],
-        json!({"project_id": "proj-1", "epic_id": "epic-1", "limit": 25})
-    );
+    assert_eq!(rec["next_action"]["arguments"], expected);
     assert!(!rec.to_string().contains("stale-opaque-cursor-secret"));
+}
+
+#[test]
+fn cursor_reset_drops_invalid_and_oversized_filters() {
+    let bad = json!({
+        "project_id": "proj-1",
+        "text": "x".repeat(4001),
+        "keys": ["ok", ""],
+        "status_ids": ["bad\nval"],
+        "fields": ["ok"],
+        "cursor": "stale"
+    });
+    let next = next_action_for("task_list", true, bad, "CURSOR_RESET", json!({}));
+    assert_eq!(
+        next["arguments"],
+        json!({"project_id": "proj-1", "fields": ["ok"]})
+    );
 }
 
 #[test]

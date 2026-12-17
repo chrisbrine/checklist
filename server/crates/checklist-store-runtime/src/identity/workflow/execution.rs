@@ -104,6 +104,9 @@ impl Execution {
             directions: Some(review::direction_proof(&self.store)),
         };
         let mut work = authority::apply(db, &prepared, method, args, subject, proofs).await?;
+        if method == "work_checkpoint" {
+            checklist_store_activity_service::activity::attach_checkpoint_changes(db, project, &mut work.outcome, self.subject.issuer_id(), self.subject.generation()).await?;
+        }
         self.pin_authority_review(db, owner, &work, review).await?;
         self.pickup_authority(db, owner, &mut work).await?;
         Ok(work)

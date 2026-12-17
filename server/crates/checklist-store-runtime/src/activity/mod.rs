@@ -61,6 +61,9 @@ impl Store {
     ) -> Result<(), ReadError> {
         service::activity_history(&self.primary, &Authority(auth), key, query, output).await
     }
+    pub async fn activity_changes(&self, auth: &impl AuthorizeActivity, key: &CursorKey, query: service::ChangesQuery<'_>) -> Result<Value, ReadError> {
+        service::activity_changes(&self.primary, &Authority(auth), key, query).await
+    }
     pub async fn observe_activity_health(
         &self,
         lookup: &impl HealthLookup,

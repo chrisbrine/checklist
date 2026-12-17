@@ -154,30 +154,50 @@ pub async fn add_new_task(
     project: &str,
     actor: &Actor,
     events: &mut Vec<EventDraft>,
-    triage_arg: &Value,
+    (triage_arg, expected_revision): (&Value, Option<i64>),
     task_id: &str,
 ) -> Result<Value, Fault> {
     let triage = id(triage_arg)?;
+    check_expected_triage_revision(db, project, triage, expected_revision).await?;
     let task = tickets::raw(db, project, task_id).await?;
-    let mut write = TriageWrite {
-        project,
-        actor,
-        events: Vec::new(),
-    };
+    let mut write = TriageWrite { project, actor, events: Vec::new() };
     write.member_destination(db, triage, &task, false).await?;
-    write
-        .join(db, task_id, triage, "explicit_add", None)
-        .await?;
+    write.join(db, task_id, triage, "explicit_add", None).await?;
     events.extend(write.events);
     let group = projection::group(db, project, triage).await?;
+    format_new_membership(triage, &task, &group)
+}
+
+async fn check_expected_triage_revision(
+    db: &mut PgConnection,
+    project: &str,
+    triage: &str,
+    expected_revision: Option<i64>,
+) -> Result<(), Fault> {
+    let before = projection::group(db, project, triage).await?;
+    let current_revision = row_revision(&before)?;
+    if let Some(expected) = expected_revision
+        && expected != current_revision
+    {
+        return Err(Fault::Rule(
+            "REVISION_CONFLICT",
+            json!({"field": "expected_triage_revision", "triage_id": triage, "current_revision": current_revision}),
+        ));
+    }
+    Ok(())
+}
+
+fn format_new_membership(triage: &str, task: &Value, group: &Value) -> Result<Value, Fault> {
     let task_key = task["key"].as_str().ok_or(Error::Conflict)?;
     let triage_key = group["key"].as_str().ok_or(Error::Conflict)?;
     let triage_name = group["name"].as_str().ok_or(Error::Conflict)?;
+    let triage_revision = row_revision(group)?;
     Ok(json!({
         "state": "member",
         "triage_id": triage,
         "triage_key": triage_key,
         "triage_name": triage_name,
+        "triage_revision": triage_revision,
         "text": format!("{task_key} is in {triage_key} \"{triage_name}\".")
     }))
 }

@@ -310,6 +310,7 @@ pub async fn owner_task_project(
 }
 
 mod actor;
+pub mod checkpoint;
 pub mod compatibility_policy;
 pub mod context;
 pub mod context_versions;

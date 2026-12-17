@@ -26,6 +26,8 @@ fn messages(tools: &mut Vec<Tool>) {
             .roles(&["worker", "reviewer"]),
         Tool::read("history_list", &["project_id", "task_id", "triage_id", "epic_id", "conversation_id", "entity", "cursor", "limit"], &["project_id"])
             .roles(&["worker", "reviewer"]),
+        Tool::read("changes_list", &["project_id", "task_id", "triage_id", "scope", "cursor", "limit"], &[])
+            .with_actions(read_roles(worker_read("changes_list"), PICKUP_ROLES)),
     ]);
 }
 
@@ -281,6 +283,7 @@ mod capability_tests {
             [true, true, false],
         ),
         ("history_list", "history_list", [true, true, false]),
+        ("changes_list", "changes_list", [true, true, true]),
         ("session_inbox", "session_inbox", [true, true, true]),
         ("session_list", "session_list", [true, true, true]),
         (

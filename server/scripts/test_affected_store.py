@@ -34,18 +34,21 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # CL-704 raised communication (71 -> 72), backup-records (29 -> 30) and records-service
 # (25 -> 26, CL-674 guard) by one gate for the incremental_backups difftest target
 # (which runs prepare_event_window via activity-service plus backup/retention records).
+# Pass 31 (CL-T157) raised tickets (65 -> 66), triage (64 -> 65), communication (72 -> 73),
+# review (64 -> 65), media-authoring (70 -> 71) and project-service (51 -> 52) by one gate
+# for the pass31 difftest target covering CL-705, CL-572, CL-563, and CL-641..CL-645.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 65),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 66),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 64),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 65),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 72),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 73),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 64),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 65),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 70),
+     _COMM_EXCLUDED, "checklist-store-tickets", 71),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "incremental_backups", "store_admission", "parity_storage", "identity", "mcp_error_recovery",
@@ -95,7 +98,7 @@ STORE_AREA_CASES = (
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 51),
+     "checklist-store-backup-records", 52),
 )
 
 

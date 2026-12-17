@@ -2,6 +2,9 @@ use super::*;
 use checklist_store_projects::detail::Detail;
 use checklist_store_tickets::compact;
 
+const TEXT_CHAR_LIMIT: usize = 4000;
+const ARRAY_FILTER_LIMIT: usize = 200;
+
 pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault> {
     let view = input.view.as_ref();
     let owner_view = view.is_some();
@@ -17,23 +20,43 @@ pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault
     } else {
         &input.text
     };
-    if invalid_query_inputs(input, query) {
+    validate_query_inputs(input, query)
+}
+
+fn validate_query_inputs(input: &Input, query: &str) -> Result<(), Fault> {
+    if query.chars().count() > TEXT_CHAR_LIMIT || query.contains('\0') {
+        return Err(Fault::Rule(
+            "INVALID_INPUT",
+            json!({
+                "field": "text",
+                "limit": TEXT_CHAR_LIMIT,
+                "unit": "characters",
+                "expected": "at most 4000 characters without NUL"
+            }),
+        ));
+    }
+    if input.status_ids.len() > ARRAY_FILTER_LIMIT {
+        return Err(Fault::Rule(
+            "INVALID_INPUT",
+            json!({"field": "status_ids", "limit": ARRAY_FILTER_LIMIT}),
+        ));
+    }
+    if input.keys.as_deref().is_some_and(invalid_keys) {
+        return Err(Fault::Rule(
+            "INVALID_INPUT",
+            json!({"field": "keys", "limit": ARRAY_FILTER_LIMIT}),
+        ));
+    }
+    if input
+        .facets
+        .as_deref()
+        .is_some_and(|mode| !matches!(mode, "all" | "none"))
+        || (input.ids.is_some() && input.cursor.is_some())
+        || input.ids.as_deref().is_some_and(invalid_ids)
+    {
         return Err(Error::InvalidInput.into());
     }
     Ok(())
-}
-
-fn invalid_query_inputs(input: &Input, query: &str) -> bool {
-    query.len() > 4000
-        || query.contains('\0')
-        || input.status_ids.len() > 200
-        || input
-            .facets
-            .as_deref()
-            .is_some_and(|mode| !matches!(mode, "all" | "none"))
-        || (input.ids.is_some() && input.cursor.is_some())
-        || input.ids.as_deref().is_some_and(invalid_ids)
-        || input.keys.as_deref().is_some_and(invalid_keys)
 }
 
 fn invalid_keys(keys: &[String]) -> bool {
@@ -192,4 +215,41 @@ async fn named_fields(
     }
     selected.extend(fields.iter().cloned());
     Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_limit_counts_unicode_characters_and_names_field_on_refusal() {
+        let input = Input::default();
+        // 3,951 chars with multibyte code points (> 4,000 UTF-8 bytes) passes.
+        let near_limit = format!("{}{}", "…".repeat(43), "a".repeat(3908));
+        assert_eq!(near_limit.chars().count(), 3951);
+        assert!(near_limit.len() > 4000);
+        assert!(validate_query_inputs(&input, &near_limit).is_ok());
+
+        // Exact 4,000-character multibyte boundary (12,000 and 16,000 bytes) passes.
+        let exact_three = "…".repeat(4000);
+        assert_eq!(exact_three.chars().count(), 4000);
+        assert_eq!(exact_three.len(), 12000);
+        assert!(validate_query_inputs(&input, &exact_three).is_ok());
+        let exact_four = "😀".repeat(4000);
+        assert_eq!(exact_four.chars().count(), 4000);
+        assert_eq!(exact_four.len(), 16000);
+        assert!(validate_query_inputs(&input, &exact_four).is_ok());
+
+        // 4,001 characters (ASCII and multibyte) and embedded NUL refuse with field & limit.
+        for bad in ["a".repeat(4001), "…".repeat(4001), "abc\0def".to_owned()] {
+            let err = validate_query_inputs(&input, &bad).unwrap_err();
+            let Fault::Rule(code, details) = err else {
+                panic!("expected Rule fault, got {err:?}");
+            };
+            assert_eq!(code, "INVALID_INPUT");
+            assert_eq!(details["field"], "text");
+            assert_eq!(details["limit"], 4000);
+            assert_eq!(details["unit"], "characters");
+        }
+    }
 }

@@ -38,7 +38,16 @@ impl ReadContext<'_> {
             role: "worker",
             permission: Permission::Read,
         };
-        let permitted = if matches!(request.method, "history_list" | "work_health_get") {
+        let permitted = if request.method == "changes_list" {
+            role_grants(
+                db,
+                &subject,
+                request.project,
+                action,
+                &["worker", "reviewer", "orchestrator"],
+            )
+            .await?
+        } else if matches!(request.method, "history_list" | "work_health_get") {
             role_grants(
                 db,
                 &subject,
@@ -71,12 +80,17 @@ async fn agent_activity_grants(
     action: AgentAction,
 ) -> Result<Vec<(String, i64)>, Error> {
     let rows = match request.project {
-        Some(project) => locked_project_actions(db, &subject.id, project).await?.into_iter().collect(),
+        Some(project) => locked_project_actions(db, &subject.id, project)
+            .await?
+            .into_iter()
+            .collect(),
         None => live_agent_actions_all(db, &subject.id).await?,
     };
     let (permitted, _) = select_role_grants(&rows, action, &["worker"]);
     if request.project.is_some() {
-        return (!permitted.is_empty()).then_some(permitted).ok_or(Error::Unauthorized);
+        return (!permitted.is_empty())
+            .then_some(permitted)
+            .ok_or(Error::Unauthorized);
     }
     if request.method != "events" || !permitted.is_empty() {
         return Ok(permitted);

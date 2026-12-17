@@ -1,0 +1,16 @@
+//! Pass 31 end-to-end PostgreSQL 19 + MCP integration tests (CL-705, CL-641..CL-645, CL-563, CL-572).
+
+#[path = "pass31/capture_and_search.rs"]
+mod capture_and_search;
+#[path = "pass31/changes_and_my_work.rs"]
+mod changes_and_my_work;
+#[path = "pass31/checkpoints_and_resume.rs"]
+mod checkpoints_and_resume;
+#[path = "pass31/harness.rs"]
+mod harness;
+#[path = "pass31/server.rs"]
+mod server;
+#[path = "identity/fixtures.rs"]
+pub mod identity_fixture;
+#[path = "pass31/shim_and_worktree.rs"]
+mod shim_and_worktree;

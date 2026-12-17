@@ -1,7 +1,7 @@
 //! Owner projections over the retained session and communication records.
 
 mod grouped;
-mod page;
+pub(crate) mod page;
 mod received;
 pub mod t3;
 

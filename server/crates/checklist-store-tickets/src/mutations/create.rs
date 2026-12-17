@@ -1,12 +1,19 @@
-use super::{
-    assignment, assignment_provenance, get, replace_tags, starter_fields, status_for,
-    validate_kind, validate_priority, validate_tags,
-};
+mod links;
+
+use super::{assignment, assignment_provenance, get, replace_tags, starter_fields, status_for};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
-use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, new_id, string};
+use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, new_id};
+use links::{insert_links, parse_create_input};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+
+struct EpicInfo<'a> {
+    id: &'a str,
+    key: String,
+    name: String,
+    revision: i64,
+}
 
 pub(super) async fn create(
     db: &mut PgConnection,
@@ -15,38 +22,45 @@ pub(super) async fn create(
     actor: &Actor,
     events: &mut Vec<EventDraft>,
 ) -> CommandResult {
-    let title = string(&args["title"], 2000, false)?;
-    let brief = args
-        .get("brief")
-        .map(|v| string(v, 65536, true))
-        .transpose()?
-        .unwrap_or_default();
-    let kind = args["kind"].as_str().unwrap_or("work");
-    validate_kind(kind)?;
-    let priority = args["priority"].as_str().unwrap_or("normal");
-    validate_priority(priority)?;
+    let input = parse_create_input(args)?;
     let status = status_for(db, p, "queued").await?;
-    let epic = required_epic(db, p, args).await?;
+    let mut epic = required_epic(db, p, args).await?;
     let (key, number) = next_key(db, p, args).await?;
     let task = new_id();
-    let tags = validate_tags(db, p, args.get("tag_ids")).await?;
-    let (owner, assignee) = assignment(db, p, kind, args.get("planned_assignee")).await?;
-    let details = details(db, p, args, actor, kind, &tags).await?;
+    let tags = super::validate_tags(db, p, args.get("tag_ids")).await?;
+    let (owner, assignee) = assignment(db, p, input.kind, args.get("planned_assignee")).await?;
+    let details = details(db, p, args, actor, input.kind, &tags).await?;
     sqlx::query("INSERT INTO checklist.tickets
         (project_id,id,key,revision,epic_id,status_id,title,brief,kind,readiness,priority,assigned_owner,assigned_session_id,details,created_at,updated_at)
-        VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8,'draft',$9,$10,$11,$12,statement_timestamp(),statement_timestamp())")
-        .bind(p).bind(&task).bind(&key).bind(epic).bind(status["id"].as_str()).bind(title).bind(brief)
-        .bind(kind).bind(priority).bind(owner).bind(assignee).bind(details).execute(&mut *db).await?;
+        VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,statement_timestamp(),statement_timestamp())")
+        .bind(p).bind(&task).bind(&key).bind(epic.id).bind(status["id"].as_str()).bind(input.title).bind(input.brief)
+        .bind(input.kind).bind(input.readiness).bind(input.priority).bind(owner).bind(assignee).bind(details).execute(&mut *db).await?;
     replace_tags(db, p, &task, &tags).await?;
+    let created_links = insert_links(db, p, &task, &input.links, actor, events).await?;
     sqlx::query("UPDATE checklist.projects SET next_ticket_number=$2 WHERE id=$1")
         .bind(p)
         .bind(number)
         .execute(&mut *db)
         .await?;
-    epics::record_membership(db, p, epic).await?;
+    epic.revision = epics::record_membership(db, p, epic.id).await?;
     events.push(actor.event(p, (&task, "task"), "task_created", 1, json!({"key":key})));
-    let mut data = get(db, p, &task).await?;
-    data["triage_membership"] = json!({"state":"none","text":format!("{} is in no Triage.", data["key"].as_str().ok_or(Error::Conflict)?)});
+    format_created_ticket(db, p, &task, &epic, created_links).await
+}
+
+async fn format_created_ticket(
+    db: &mut PgConnection,
+    p: &str,
+    task: &str,
+    epic: &EpicInfo<'_>,
+    created_links: Vec<Value>,
+) -> CommandResult {
+    let mut data = get(db, p, task).await?;
+    let key = data["key"].as_str().ok_or(Error::Conflict)?;
+    data["triage_membership"] = json!({"state":"none","text":format!("{key} is in no Triage.")});
+    data["epic_membership"] = json!({
+        "epic_id": epic.id, "epic_key": epic.key, "epic_name": epic.name, "revision": epic.revision
+    });
+    data["links"] = Value::Array(created_links);
     Ok(data)
 }
 
@@ -91,7 +105,7 @@ async fn required_epic<'a>(
     db: &mut PgConnection,
     p: &str,
     args: &'a Value,
-) -> Result<&'a str, Fault> {
+) -> Result<EpicInfo<'a>, Fault> {
     let epic = match id(&args["epic_id"]) {
         Ok(epic) => epic,
         Err(_) => {
@@ -101,21 +115,44 @@ async fn required_epic<'a>(
             return Err(Fault::Rule("EPIC_REQUIRED", json!({"epics":epics})));
         }
     };
-    let archived: bool =
-        sqlx::query_scalar("SELECT archived FROM checklist.epics WHERE project_id=$1 AND id=$2")
-            .bind(p)
-            .bind(epic)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or(Error::NotFound)?;
+    let (archived, revision, key, name): (bool, i64, String, String) = sqlx::query_as(
+        "SELECT archived,revision::bigint,key,name FROM checklist.epics WHERE project_id=$1 AND id=$2",
+    )
+    .bind(p)
+    .bind(epic)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or_else(|| Fault::Rule("NOT_FOUND", json!({"field": "epic_id"})))?;
     if archived {
         return Err(Fault::Rule(
             "INVALID_INPUT",
             json!({"field":"epic_id","expected":"non-archived epic"}),
         ));
     }
+    if let Some(expected) = args
+        .get("expected_epic_revision")
+        .filter(|value| !value.is_null())
+    {
+        let expected = expected.as_i64().filter(|&n| n >= 0).ok_or_else(|| {
+            Fault::Rule(
+                "INVALID_INPUT",
+                json!({"field": "expected_epic_revision", "expected": "nonnegative integer"}),
+            )
+        })?;
+        if expected != revision {
+            return Err(Fault::Rule(
+                "REVISION_CONFLICT",
+                json!({"field": "expected_epic_revision", "epic_id": epic, "current_revision": revision}),
+            ));
+        }
+    }
 
-    Ok(epic)
+    Ok(EpicInfo {
+        id: epic,
+        key,
+        name,
+        revision,
+    })
 }
 async fn next_key(db: &mut PgConnection, p: &str, args: &Value) -> Result<(String, i64), Fault> {
     let (prefix, mut number): (String, i64) =

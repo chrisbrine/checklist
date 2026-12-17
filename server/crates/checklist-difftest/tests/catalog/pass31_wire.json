@@ -1,0 +1,74 @@
+[
+  {
+    "tool": "task_create",
+    "field": "/inputSchema/properties/expected_epic_revision",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"description": "Optional Epic revision guard; refuses with REVISION_CONFLICT when stale.", "minimum": 1, "type": "integer"}
+  },
+  {
+    "tool": "task_create",
+    "field": "/inputSchema/properties/expected_triage_revision",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"description": "Optional Triage revision guard when triage_id is set; refuses with REVISION_CONFLICT when stale.", "minimum": 1, "type": "integer"}
+  },
+  {
+    "tool": "task_create",
+    "field": "/inputSchema/properties/links",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"description": "Optional atomic links created with the ticket (at most 50). required defaults to true for depends_on; set required=false for ordering-only links.", "items": {"additionalProperties": false, "properties": {"relation": {"enum": ["depends_on", "related_to", "parent_child"], "type": "string"}, "required": {"type": "boolean"}, "target_task_id": {"maxLength": 4000, "minLength": 1, "type": "string"}}, "required": ["relation", "target_task_id"], "type": "object"}, "maxItems": 50, "type": "array"}
+  },
+  {
+    "tool": "task_create",
+    "field": "/inputSchema/properties/priority",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"enum": ["urgent", "high", "normal", "low", "none"], "type": "string"}
+  },
+  {
+    "tool": "task_create",
+    "field": "/inputSchema/properties/readiness",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"description": "Initial readiness: draft (default) or ready (requires non-empty brief).", "enum": ["draft", "ready"], "type": "string"}
+  },
+  {
+    "tool": "work_checkpoint",
+    "field": "/inputSchema/properties/evidence_refs",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"items": {"additionalProperties": false, "properties": {"id": {"maxLength": 512, "type": "string"}, "kind": {"maxLength": 64, "type": "string"}, "name": {"maxLength": 256, "type": "string"}, "sha256": {"pattern": "^[a-fA-F0-9]{64}$", "type": "string"}}, "required": ["kind"], "type": "object"}, "maxItems": 50, "type": "array"}
+  },
+  {
+    "tool": "work_checkpoint",
+    "field": "/inputSchema/properties/handoff",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"additionalProperties": false, "properties": {"context_notes": {"maxLength": 8000, "type": "string"}, "summary": {"maxLength": 4000, "type": "string"}, "touched_paths": {"items": {"maxLength": 512, "type": "string"}, "maxItems": 100, "type": "array"}}, "type": ["object", "null"]}
+  },
+  {
+    "tool": "work_checkpoint",
+    "field": "/inputSchema/properties/next_responsible_role",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"enum": ["implementer", "reviewer", "coordinator", "owner"], "type": "string"}
+  },
+  {
+    "tool": "work_checkpoint",
+    "field": "/inputSchema/properties/next_step",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"maxLength": 4000, "type": ["string", "null"]}
+  },
+  {
+    "tool": "work_checkpoint",
+    "field": "/inputSchema/properties/open_issues",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"items": {"additionalProperties": false, "properties": {"kind": {"maxLength": 64, "type": "string"}, "severity": {"enum": ["blocking", "non_blocking"], "type": "string"}, "summary": {"maxLength": 1000, "type": "string"}}, "required": ["summary"], "type": "object"}, "maxItems": 50, "type": "array"}
+  },
+  {
+    "tool": "work_checkpoint",
+    "field": "/inputSchema/properties/remaining_steps",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"items": {"maxLength": 1000, "type": "string"}, "maxItems": 50, "type": "array"}
+  },
+  {
+    "tool": "work_checkpoint",
+    "field": "/inputSchema/properties/waits",
+    "contract": "docs/mcp-contract.md#task-and-work-tools",
+    "rust": {"items": {"additionalProperties": false, "properties": {"kind": {"enum": ["resource", "human_request", "review", "external"], "type": "string"}, "label": {"maxLength": 200, "type": "string"}, "reference_id": {"maxLength": 512, "type": "string"}}, "required": ["kind", "label"], "type": "object"}, "maxItems": 20, "type": "array"}
+  }
+]

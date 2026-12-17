@@ -2,9 +2,9 @@
 
 Use discovered MCP schemas only. Omit `command_id` on new MCP writes (`COMMAND_ADMISSION_REQUIRED` on client UUIDs); reuse a `command_id` with identical input only to retry an unknown outcome. Cite `KEY "Title"` in text; pass UUIDs or keys (`EX-12`, `EX-E1`, `EX-T4`) to tools.
 
-1. **Discover (`project_resolve`)**: `project_resolve({})` (refuses `workspace_path`); on `ambiguous`, pass a `candidates` ID as `project_id`; on `unregistered`, call `project_list({})`.
-   - Done/wait: `state:"registered"`, one `project_id`. `selected_by:"only_candidate"` is no binding proof; if unbound, `project_create` + `project_workspace_bind` ([setup](setup.md)) or ask the human. Never guess.
-2. **Read (`task_context`)**: `{"project_id":"<proj>","task_id":"EX-12"}` (`detail_level` `"summary"` default, `"full"` for 50 records + `history_cursor`).
+1. **Discover (`project_resolve`, `my_work`)**: `project_resolve({})`; on `ambiguous`, pass a `candidates` ID; on `unregistered`, `project_list({})`. Start turns with `my_work({})` / `changes_list`.
+   - Done/wait: `state:"registered"`, one `project_id`; if unbound, `project_create` + `project_workspace_bind` ([setup](setup.md)).
+2. **Read/Resume (`task_context`, `work_resume`)**: `task_context({"project_id":"<proj>","task_id":"EX-12"})` (`"summary"` default, `"full"` 50 records); use `work_resume` after interruption.
    - Done/wait: returns `task.revision`, `task.acceptance`, `source_revisions.acceptance_revision`, `direction_cursor`, `next_action`, `open_review_requests`, `pending_requests`, `project.pinned_decisions`. Wait before claiming on `wait_for_prerequisites`, `refine_draft`, `await_human_answer`/`await_human_approval`.
 3. **Claim (`work_claim`)**: `project_id`, `task_id`, `expected_revision` (+ `direction_cursor`/`file_scopes`; review adds `phase:"review"`, `review_request_id`, `target_manifest_id`, `gate`).
    - Done/wait: `succeeded` returns `id` (`attempt_id`), `claim_token`, `revision`, `task.revision`, `triage_membership`. On `accepted`, `operation_wait({"operation_id","project_id"})`; on `queued`, `command_status`. Helpers with `triage_membership.state:"none"` on a Triage ticket notify the orchestrator.

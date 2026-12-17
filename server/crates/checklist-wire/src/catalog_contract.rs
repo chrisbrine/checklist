@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 // published catalog omits them (CL-638). Policy previews and review preparation
 // have optional freshness guards, too.
 pub fn ignored_revision(name: &str, read_only: bool) -> bool {
-    (read_only && !matches!(name, "policy_preview" | "review_prepare"))
+    (read_only && !matches!(name, "policy_preview" | "review_prepare" | "work_resume"))
         || matches!(
             name,
             "attachment_cleanup_preview"
@@ -76,30 +76,40 @@ pub fn publish_input_contract(name: &str, read_only: bool, definition: &mut Valu
 }
 
 fn input_rule(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "agent_resolve" => "Give exactly one of name or agent_profile_id.",
-        "attachment_add" => {
-            "For a staged upload, send staged_upload, name and expected_sha256. A native broker can instead stage path or source."
-        }
-        "epic_edit" => "Give epic_id or its alias group_id.",
-        "group_membership" => "Give group_id and task_id.",
-        "history_list" => {
-            "Give exactly one of task_id, triage_id, epic_id, conversation_id or entity (project or backup)."
-        }
-        "human_request_create" => {
-            "Give at least one question or file request. Omit title to use Needs your input."
-        }
-        "policy_apply" => "Give policy, or proposal_id with digest.",
+    match name {
+        "agent_resolve" => Some("Give exactly one of name or agent_profile_id."),
+        "attachment_add" => Some(
+            "For a staged upload, send staged_upload, name and expected_sha256. A native broker can instead stage path or source.",
+        ),
+        "epic_edit" => Some("Give epic_id or its alias group_id."),
+        "group_membership" => Some("Give group_id and task_id."),
+        "history_list" => Some(
+            "Give exactly one of task_id, triage_id, epic_id, conversation_id or entity (project or backup).",
+        ),
+        "human_request_create" => Some(
+            "Give at least one question or file request. Omit title to use Needs your input.",
+        ),
+        "policy_apply" => Some("Give policy, or proposal_id with digest."),
         "storage_missing_settle" => {
-            "authority_record_id is accepted only for family source_capture."
+            Some("authority_record_id is accepted only for family source_capture.")
         }
-        "task_get" => "Give task_id or key.",
-        "task_link" => {
-            "Give task_id and its revision. Add requires relation and target_task_id. Remove requires relation_id or the relation and target_task_id pair."
-        }
-        "triage_edit" => "Give triage_id or its alias group_id.",
-        _ => return None,
-    })
+        "task_get" => Some("Give task_id or key."),
+        "task_link" => Some(
+            "Give task_id and its revision. Add requires relation and target_task_id. Remove requires relation_id or the relation and target_task_id pair.",
+        ),
+        "triage_edit" => Some("Give triage_id or its alias group_id."),
+        _ => workflow_input_rule(name),
+    }
+}
+
+fn workflow_input_rule(name: &str) -> Option<&'static str> {
+    match name {
+        "changes_list" => Some(
+            "Give task_id or triage_id with project_id, or use scope=my_work (project_id optional).",
+        ),
+        "work_resume" => Some("Give exactly one of task_id or triage_id."),
+        _ => None,
+    }
 }
 
 fn required_fields(name: &str) -> &'static [&'static str] {

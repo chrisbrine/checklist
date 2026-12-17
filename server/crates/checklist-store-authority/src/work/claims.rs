@@ -1,9 +1,4 @@
-mod acquire;
-mod checkpoint;
-mod credential;
-mod owner_closure;
-mod recovery;
-
+mod acquire; mod checkpoint; mod checkpoint_details; mod credential; mod owner_closure; mod recovery;
 pub(super) use checkpoint::checkpoint;
 pub(super) use credential::recover_credential;
 

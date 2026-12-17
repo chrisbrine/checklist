@@ -35,7 +35,7 @@ pub(super) struct PageRow {
     pub item: Value,
 }
 
-pub(super) struct Page {
+pub(crate) struct Page {
     cipher: aead::LessSafeKey,
     scope: Digest,
     limit: usize,
@@ -51,7 +51,7 @@ pub(super) fn limit(requested: Option<u8>) -> Result<u8, Error> {
 }
 
 impl Page {
-    pub(super) fn new(
+    pub(crate) fn new(
         key: &[u8; 32],
         scope: &Value,
         limit: u8,
@@ -69,6 +69,24 @@ impl Page {
         };
         page.cursor = cursor.map(|cursor| page.open(cursor)).transpose()?;
         Ok(page)
+    }
+
+    pub(crate) fn offset(&self) -> Result<i64, Error> {
+        let Some(cursor) = &self.cursor else {
+            return Ok(0);
+        };
+        if cursor.after.time < 0 {
+            return Err(Error::CursorReset);
+        }
+        Ok(cursor.after.time)
+    }
+
+    pub(crate) fn seal_offset(&self, offset: i64) -> Result<String, Error> {
+        let boundary = Boundary {
+            time: offset,
+            ..Boundary::default()
+        };
+        self.seal(&boundary, "offset")
     }
 
     pub(super) fn after(&self) -> Option<&Boundary> {

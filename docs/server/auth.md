@@ -676,11 +676,35 @@ never marks, the Mac broker in Local mode, gets one reload request after the fir
 successful call.
 
 The Linux container host can include its configured current shim SHA-256 after an
-`UNKNOWN_SHIM` refusal. The CLI accepts that pin from the kernel-identified root
-peer outside the container PID namespace. It verifies the different protected
-installed executable against the pin and executes that open file with the same
-process, parent and stdio. The replacement goes through normal host admission.
-An already closed provider MCP client needs its native runtime to reopen it.
+`UNKNOWN_SHIM` refusal (CL-563). The CLI accepts that pin only from the
+kernel-identified root peer outside the container PID namespace. It verifies the
+different protected installed executable against the pin and executes that open
+file with the same process, parent and stdio. The replacement goes through
+normal host admission and refreshes its tool catalog when definitions change.
+If a mutating command loses its reply during host reconnect, callers reconcile
+via `command_status` with the original `command_id` before any retry so the
+command applies at most once. Refusals (`UNKNOWN_SHIM`, `UNKNOWN_PROCESS`,
+`NO_WORKSPACE`, `FOLDER_ROUTE_CHANGED`, `HOST_BUSY`, `EXTRA_HOLDER`,
+`WRONG_*`) and reconnect timeouts emit actionable stderr guidance naming the
+next step without bypassing executable or parent-chain checks. An already closed
+provider MCP client still needs its native runtime to reopen it.
+
+#### Linked T3 worktrees (CL-572)
+
+Supported container host and CLI releases (`checklist-container-host.service`
+and `/shared/bin/checklist`, verified live on Nalgrove on 17 December 2026)
+resolve a linked Git worktree back to its approved repository when `.git` is a
+valid `gitdir:` file whose reciprocal backlink matches the worktree's device
+and inode. Each T3 worktree conversation enrolls under its own distinct session
+identity and keeps the verified project grant without borrowing another
+conversation's session or crossing into other projects (including projects that
+share ticket keys). Unrelated shell processes and read-only CLI channels remain
+isolated from the native worktree MCP channel. Limitation: when a linked
+worktree lives outside `/workspaces/` (such as `/home/agent/.t3/worktrees/...`),
+identity and project grants work (`repo_bound = true`), while
+`git_capture_allowed` stays `false` because the directory is outside the
+`/workspaces/` mount, so `work_source_capture` and workspace file staging remain
+scoped to `/workspaces/...`.
 
 #### Container folder binding (CL-586)
 

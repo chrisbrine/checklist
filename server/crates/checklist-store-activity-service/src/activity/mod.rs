@@ -1,9 +1,14 @@
 //! Snapshot-authorized activity projections and transactional advisory observations.
 
 mod browser;
+mod changes;
 mod health;
 mod history;
 mod stream;
+
+pub use changes::{
+    ChangesQuery, activity_changes, attach_checkpoint_changes, summarize_resume_changes,
+};
 
 pub use checklist_store_activity::{
     Cursor, CursorKey, EventPage, HistoryQuery, HistorySubject, Start,

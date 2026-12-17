@@ -104,6 +104,7 @@ fn wire_rules() -> &'static [Value] {
             serde_json::from_str(include_str!("../../fixtures/catalog/legacy-wire.json")).unwrap();
         rules
             .extend(serde_json::from_str::<Vec<Value>>(include_str!("storage_wire.json")).unwrap());
+        rules.extend(serde_json::from_str::<Vec<Value>>(include_str!("pass31_wire.json")).unwrap());
         rules
     })
 }

@@ -109,7 +109,9 @@ fn reconnect(
         }
     }
     let cause = last.map_or_else(|| "no attempt".to_owned(), |error| error.to_string());
-    let message = format!("Checklist container host did not come back (last attempt: {cause})");
+    let message = format!(
+        "Checklist container host did not come back (last attempt: {cause}). Recovery: verify checklist-container-host.service is running, reload MCP or start a new conversation, and call command_status before retrying any in-flight write."
+    );
     Err(io::Error::new(io::ErrorKind::TimedOut, message))
 }
 

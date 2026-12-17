@@ -142,6 +142,8 @@ async fn extend_worker_context(
         .bind(ticket["current_manifest_id"].as_str())
         .fetch_one(&mut *db)
         .await?;
+    checklist_store_projects::checkpoint::attach_checkpoint_summary(db, project, &mut summary)
+        .await?;
     let open = result["open_review_requests"]
         .as_array()
         .ok_or(Error::Conflict)?;
