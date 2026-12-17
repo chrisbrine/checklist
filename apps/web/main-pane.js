@@ -1,4 +1,5 @@
 import {rosterView, machineKey} from "./agents-view.js";
+import {resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
 import {inboxToolbar, ticketToolbar} from "./filters-view.js";
 import {requestRows} from "./inbox-view.js";
@@ -9,6 +10,7 @@ import {
   patchPageBuckets, settledFailure,
 } from "./loader.js";
 import {infoView} from "./project-view.js";
+import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
 import {defaultRowHeight, epicRows, ticketSections, virtualThreshold} from "./tickets-view.js";
 
@@ -135,19 +137,30 @@ export class MainPane {
     return this.app.run(this.lane, signal => current.kind === "info" ? this.#info(signal, mode) : this.#page(current, signal, mode));
   }
 
-  /** Apply SSE ticket ID deltas in place via `?ids=` without reloading pages (hook for CL-694 live.js). */
-  async applyTicketDelta(projectId, ticketChanges, signal) {
+  async #applyDeltaBatch(updates, signal) {
     const {state} = this.app;
-    if (this.page?.kind !== "tickets" || state.filters.text || (state.filters.assignee && state.filters.assignee !== "all")) return false;
-    if (state.surface === "project" && state.project !== projectId) return true;
-    const ids = [...new Set((ticketChanges ?? []).map(item => typeof item === "string" ? item : item?.id).filter(Boolean))];
-    if (!ids.length || ids.length > 50) return false;
-    const result = await this.app.reader.json(paths.ticketDelta(projectId, ids, state.filters), "decodeRichTickets", {project_id: projectId}, signal);
-    const nextPage = patchPageBuckets(this.page, result.data, ids.map(id => scopedKey(projectId, id)), state.filters);
-    if (!nextPage) return false;
-    this.page = nextPage;
-    this.render("passive");
-    return true;
+    let nextPage = this.page;
+    for (const {projectId, ids} of updates) {
+      try {
+        const res = await this.app.reader.json(paths.ticketDelta(projectId, ids, state.filters), "decodeRichTickets", {project_id: projectId}, signal);
+        nextPage = patchPageBuckets(nextPage, res.data, ids.map(id => scopedKey(projectId, id)), state.filters, {crossProject: state.surface === "all"});
+      } catch (error) { if (error instanceof ReadRefused || error instanceof Unavailable) return false; throw error; }
+      if (!nextPage) return false;
+    }
+    this.page = nextPage; this.render("passive"); return true;
+  }
+
+  /** Apply coalesced SSE deltas (`Map<selector, Map<ticketId, rev|null>>`) via `?ids=` or return false to reload. */
+  async applyDeltas(deltas) {
+    const updates = resolveDeltaUpdates(deltas, this.page, this.app.state, this);
+    return !updates ? false : updates.length ? this.app.run(this.lane, signal => this.#applyDeltaBatch(updates, signal)) : true;
+  }
+
+  /** Apply SSE ticket ID deltas in place via `?ids=` without reloading pages. */
+  async applyTicketDelta(projectId, ticketChanges, signal) {
+    const ids = new Map((ticketChanges ?? []).map(item => [typeof item === "string" ? item : item?.id, null]).filter(([id]) => Boolean(id)));
+    const updates = resolveDeltaUpdates(new Map([[projectId, ids]]), this.page, this.app.state, this);
+    return !updates ? false : updates.length ? this.#applyDeltaBatch(updates, signal) : true;
   }
 
   #resetBeforeLoad() {

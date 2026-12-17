@@ -1,10 +1,11 @@
 //! CL-691 batch B3 regression tests: live `event_fence_counters` maintenance and
 //! generic-plan index usage across F4, F9, F12, F13, F14, F15 and F16.
+use crate::generic_plan;
 use crate::identity_fixture::disposable_pool;
 use checklist_store_events::{
     EventDraft, decrement_event_counts, finish_transaction, recount_event_fences,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -158,15 +159,6 @@ pub(crate) async fn event_fence_counters_stay_exact() {
     assert_eq!(counter_summary(&mut conn, "p1").await, (6, 4));
 }
 
-async fn generic_plan(conn: &mut PgConnection, sql: &str) -> String {
-    let plan: Value = sqlx::query_scalar("SELECT pg_temp.generic_plan($1)")
-        .bind(sql)
-        .fetch_one(conn)
-        .await
-        .unwrap_or_else(|err| panic!("GENERIC_PLAN failed: {err}\n{sql}"));
-    plan.to_string()
-}
-
 const PLAN_CASES: [(&str, &str, &[&str], &[&str]); 10] = [
     (
         "F4 fence",
@@ -245,23 +237,10 @@ pub(crate) async fn non_board_read_plans_use_indexes() {
         .expect("migrate latest");
     seed_base_store(&pool).await;
     let mut conn = pool.acquire().await.expect("acquire");
-    sqlx::raw_sql(
-        "CREATE FUNCTION pg_temp.generic_plan(statement text) RETURNS jsonb
-         LANGUAGE plpgsql AS $$
-         DECLARE plan jsonb;
-         BEGIN
-             EXECUTE 'EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' || statement INTO plan;
-             RETURN plan;
-         END $$;
-         SET enable_seqscan = off;
-         SET plan_cache_mode = force_generic_plan;",
-    )
-    .execute(&mut *conn)
-    .await
-    .expect("set planner options");
+    generic_plan::install(&mut conn).await;
 
     for (label, sql, must_contain, must_omit) in PLAN_CASES {
-        let plan = generic_plan(&mut conn, sql).await;
+        let plan = generic_plan::explain(&mut conn, sql).await;
         for needle in must_contain {
             assert!(
                 plan.contains(needle),

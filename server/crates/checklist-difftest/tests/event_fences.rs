@@ -6,6 +6,8 @@ mod b3_read_plans;
 mod event_kind_fence;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "scenario_support/generic_plan.rs"]
+pub(crate) mod generic_plan;
 
 #[tokio::test]
 async fn typed_event_fences_skip_null_kind_history() {

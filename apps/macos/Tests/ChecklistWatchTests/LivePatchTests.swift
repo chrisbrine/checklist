@@ -140,7 +140,7 @@ final class LivePatchTests: XCTestCase {
         try await waitForWatch { model.tickets.value?.tasks.map(\.id.id) == ["t2"] }
         XCTAssertEqual([listReads.values.count, model.tickets.value?.loadedPages ?? 0], [before, 2])
         stream.write(ActivityFrame.change("e4", cursor: "c4", project: "p", entity: .init(id: "g1", kind: "triage"), kind: "triage_updated") + ActivityFrame.checkpoint("c4"))
-        try await waitForWatch { listReads.values.count >= before + 2 }
+        try await waitForWatch { listReads.values.count >= before + 2 && model.tickets.value?.tasks.count == 2 }
         XCTAssertEqual([model.tickets.value?.loadedPages ?? 0, model.tickets.value?.tasks.count ?? 0], [2, 2])
     }
 }

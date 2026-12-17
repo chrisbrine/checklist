@@ -12,6 +12,8 @@ pub mod net;
 pub mod reader;
 #[path = "browser_reader/seed.rs"]
 pub mod seed;
+#[path = "scenario_support/generic_plan.rs"]
+mod generic_plan;
 
 use axum::http::StatusCode;
 use checklist_domain::{browser_selector, identity::encode_secret};
@@ -382,24 +384,8 @@ async fn enroll_browser(f: &Fixture) -> Reader {
 async fn cl695_plans_use_counter_tables_and_keyset_indexes() {
     let f = Fixture::new().await;
     let mut conn = f.pool.acquire().await.unwrap();
-    sqlx::raw_sql(
-        "CREATE FUNCTION pg_temp.generic_plan(statement text) RETURNS jsonb
-         LANGUAGE plpgsql AS $$ DECLARE plan jsonb; BEGIN
-             EXECUTE 'EXPLAIN (GENERIC_PLAN, FORMAT JSON) ' || statement INTO plan;
-             RETURN plan;
-         END $$;
-         SET enable_seqscan = off; SET plan_cache_mode = force_generic_plan;",
-    )
-    .execute(&mut *conn)
-    .await
-    .unwrap();
-
-    let fence_str = sqlx::query_scalar::<_, Value>("SELECT pg_temp.generic_plan($1)")
-        .bind(CAPTURE_FENCE)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap()
-        .to_string();
+    generic_plan::install(&mut conn).await;
+    let fence_str = generic_plan::explain(&mut conn, CAPTURE_FENCE).await;
     assert!(fence_str.contains("event_fence_counters"), "{fence_str}");
     assert!(
         !fence_str.contains("\"Relation Name\":\"events\""),
@@ -410,12 +396,7 @@ async fn cl695_plans_use_counter_tables_and_keyset_indexes() {
         .replace("/*OP*/", ">")
         .replace("/*DIR*/", "ASC")
         .replace("/*NULLS*/", "NULLS FIRST");
-    let board_str = sqlx::query_scalar::<_, Value>("SELECT pg_temp.generic_plan($1)")
-        .bind(&board_sql)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap()
-        .to_string();
+    let board_str = generic_plan::explain(&mut conn, &board_sql).await;
     assert!(
         board_str.contains("ticket_category_counters"),
         "{board_str}"

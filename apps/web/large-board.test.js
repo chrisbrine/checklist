@@ -335,3 +335,41 @@ test("loader filter semantics, multi-bucket delta patching, and stale trailing b
   assert.equal(afterShift.next, "c2-v2");
   assert.equal(afterShift.pageBuckets.length, 1);
 });
+
+test("buildDeltaCounts guards cross-project All Tickets totals from single-project delta counts", () => {
+  const otherProject = "project-other";
+  const allCounts = {
+    scoped: "25", matched: "25",
+    categories: [{category: "queued", count: "20"}, {category: "active", count: "5"}],
+  };
+  const allPage = {
+    schema_version: 1,
+    tickets_page: {
+      project_id: null, has_more: false, next_cursor: null, facets: fullFacets,
+      units: [
+        {kind: "ticket", ticket: makeTicket(1, {title: "Old 1"})},
+        {kind: "ticket", ticket: makeTicket(2, {project_id: otherProject, key: "OT-2", title: "Other"})},
+      ],
+      counts: allCounts,
+    },
+  };
+  const singleDelta = makePage(
+    [{kind: "ticket", ticket: makeTicket(1, {title: "Updated 1", revision: "2"})}],
+    {matched: "1", scoped: "2", facets: emptyFacets},
+  );
+  const filters = {status: "queued", group: "status", order: "manual", archived: false};
+  const patched = applyTicketDeltas(allPage, singleDelta, [scopedKey(project, "t-1")], filters, {crossProject: true});
+  assert.equal(patched.applied, true);
+  assert.equal(patched.data.tickets_page.units[0].ticket.title, "Updated 1");
+  assert.deepEqual(patched.data.tickets_page.counts, allCounts, "single-project delta must not overwrite All Tickets scoped/categories");
+
+  const exitedDelta = makePage(
+    [{kind: "ticket", ticket: makeTicket(1, {status_category: "active", status_name: "Active"})}],
+    {matched: "1", scoped: "2", facets: emptyFacets},
+  );
+  const afterExit = applyTicketDeltas(allPage, exitedDelta, [scopedKey(project, "t-1")], filters);
+  assert.equal(afterExit.applied, true);
+  assert.equal(afterExit.data.tickets_page.counts.matched, "24");
+  assert.equal(afterExit.data.tickets_page.counts.scoped, "25", "inferred cross-project mismatch preserves multi-project scoped");
+  assert.deepEqual(afterExit.data.tickets_page.counts.categories, allCounts.categories, "preserves multi-project categories");
+});

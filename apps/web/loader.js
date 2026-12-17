@@ -325,14 +325,15 @@ function patchUnitList(units, returned, requested, filters) {
   return {existingKeys, nextUnits, updated, removed};
 }
 
-function buildDeltaCounts(prevCounts, deltaCounts, removed) {
+function buildDeltaCounts(prevCounts, deltaCounts, removed, crossProject = false) {
   const nextMatched = Math.max(0, Number(prevCounts.matched) - removed);
-  const nextScoped = deltaCounts ? Math.max(nextMatched, Number(deltaCounts.scoped)) : Number(prevCounts.scoped);
-  return {scoped: String(nextScoped), matched: String(nextMatched), categories: deltaCounts?.categories ?? prevCounts.categories};
+  const useDelta = !crossProject && Boolean(deltaCounts);
+  const nextScoped = useDelta ? Math.max(nextMatched, Number(deltaCounts.scoped)) : Math.max(nextMatched, Number(prevCounts.scoped));
+  return {scoped: String(nextScoped), matched: String(nextMatched), categories: useDelta ? (deltaCounts.categories ?? prevCounts.categories) : prevCounts.categories};
 }
 
 /** Patch a loaded tickets page in place from a `?ids=` delta response. */
-export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters) {
+export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters, options = null) {
   if (!canFilterDelta(filters)) return {applied: false, reason: "unsupported_filter"};
   const returned = new Map((deltaData?.tickets_page?.units ?? []).filter(u => u.kind === "ticket").map(u => [scopedKey(u.ticket.project_id, u.ticket.id), u.ticket]));
   const requested = new Set(requestedKeys);
@@ -341,21 +342,22 @@ export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters) {
   for (const key of requested) {
     if (!patched.existingKeys.has(key) && returned.has(key) && ticketMatchesFilters(returned.get(key), filters)) return {applied: false, reason: "membership_entered"};
   }
-  const counts = buildDeltaCounts(pageData.tickets_page.counts, deltaData?.tickets_page?.counts, patched.removed);
+  const crossProject = Boolean(options?.crossProject) || (pageData.tickets_page.project_id ?? null) !== (deltaData?.tickets_page?.project_id ?? null);
+  const counts = buildDeltaCounts(pageData.tickets_page.counts, deltaData?.tickets_page?.counts, patched.removed, crossProject);
   return {applied: true, data: {...pageData, tickets_page: {...pageData.tickets_page, units: patched.nextUnits, counts}}, updated: patched.updated, removed: patched.removed};
 }
 
 const bucketTicketKeys = bucket => new Set((bucket?.tickets_page?.units ?? []).filter(u => u.kind === "ticket").map(u => scopedKey(u.ticket.project_id, u.ticket.id)));
 
 /** Patch accumulated page + individual page buckets in place from a `?ids=` delta payload. */
-export function patchPageBuckets(page, deltaData, requestedKeys, filters) {
-  const patched = applyTicketDeltas(page.data, deltaData, requestedKeys, filters);
+export function patchPageBuckets(page, deltaData, requestedKeys, filters, options = null) {
+  const patched = applyTicketDeltas(page.data, deltaData, requestedKeys, filters, options);
   if (!patched.applied) return null;
   const pageBuckets = [];
   for (const bucket of page.pageBuckets ?? []) {
     const present = bucketTicketKeys(bucket), localKeys = requestedKeys.filter(key => present.has(key));
     if (!localKeys.length) { pageBuckets.push(bucket); continue; }
-    const next = applyTicketDeltas(bucket, deltaData, localKeys, filters);
+    const next = applyTicketDeltas(bucket, deltaData, localKeys, filters, options);
     if (!next.applied) return null;
     pageBuckets.push(next.data);
   }

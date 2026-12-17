@@ -1,5 +1,5 @@
 import {readResponse} from "./read.js";
-import {cacheable, describe, normalize} from "./routes.js";
+import {cacheable, describe, normalize, projectSelector} from "./routes.js";
 
 export const maxEntries = 64;
 export const maxBytes = 24 * 1024 * 1024;
@@ -271,4 +271,35 @@ export function rowDeltaPayload(batch, listed) {
     if (!collectDeltaProjects(batch, info, affected)) return null;
   }
   return affected.size > 0 ? affected : null;
+}
+
+function canApplyDelta(page, {filters}, loadingMore) {
+  return page?.kind === "tickets" && !loadingMore && !filters.text && (!filters.assignee || filters.assignee === "all");
+}
+
+function hasExpandedTriage(triageLoads, state, projectId) {
+  return Boolean(triageLoads) && [...triageLoads.entries()].some(
+    ([key, entry]) => entry.triage.project_id === projectId && state.expanded.has(`triage:${key}`),
+  );
+}
+
+function resolveProjectDelta(selector, tickets, state, triageLoads) {
+  const project = state.projects.find(p => (p.selector ?? projectSelector(p.id)) === selector || p.id === selector);
+  if (!project) return null;
+  if (state.surface === "project" && state.project !== project.id) return {skip: true};
+  const ids = [...tickets.keys()];
+  if (!ids.length || ids.length > 50 || hasExpandedTriage(triageLoads, state, project.id)) return null;
+  return {projectId: project.id, ids};
+}
+
+/** Resolve a row-delta map into per-project `{projectId, ids}` batches, or null to fall back. */
+export function resolveDeltaUpdates(deltas, page, state, {loadingMore = false, triageLoads = null} = {}) {
+  if (!deltas?.size || !canApplyDelta(page, state, loadingMore)) return null;
+  const updates = [];
+  for (const [selector, tickets] of deltas) {
+    const item = resolveProjectDelta(selector, tickets, state, triageLoads);
+    if (!item) return null;
+    if (!item.skip) updates.push(item);
+  }
+  return updates;
 }
