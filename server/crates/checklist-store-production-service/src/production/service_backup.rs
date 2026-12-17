@@ -22,14 +22,6 @@ const METHOD: &str = "backup_create";
 const SERVICE_BACKUP_RETRY: Duration = Duration::from_secs(60 * 60);
 const SERVICE_BACKUP_HOURLY_RETRY: Duration = Duration::from_secs(15 * 60);
 
-fn retry_wait(schedule: BackupSchedule) -> Duration {
-    if schedule.interval <= Duration::from_secs(60 * 60) {
-        SERVICE_BACKUP_HOURLY_RETRY
-    } else {
-        SERVICE_BACKUP_RETRY
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BackupSchedule {
     pub interval: Duration,
@@ -41,6 +33,15 @@ impl BackupSchedule {
         (1..=168).contains(&hours).then(|| Self {
             interval: Duration::from_secs(u64::from(hours) * 60 * 60),
         })
+    }
+
+    /// Retry wait after a refused, failed or interrupted service backup attempt.
+    pub fn retry_wait(self) -> Duration {
+        if self.interval <= Duration::from_secs(60 * 60) {
+            SERVICE_BACKUP_HOURLY_RETRY
+        } else {
+            SERVICE_BACKUP_RETRY
+        }
     }
 }
 
@@ -76,7 +77,7 @@ fn decide(facts: &ScheduleFacts, schedule: BackupSchedule) -> Decision {
         return Decision::Wait;
     }
     match &facts.last {
-        Some(last) if last.age < retry_wait(schedule) => Decision::Wait,
+        Some(last) if last.age < schedule.retry_wait() => Decision::Wait,
         last => Decision::Start {
             after_failure: last
                 .as_ref()

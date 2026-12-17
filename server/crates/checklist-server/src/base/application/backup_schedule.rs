@@ -5,11 +5,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-/// A refused schedule check waits this long in memory before the next check.
-const REFUSAL_WAIT: Duration = Duration::from_secs(60 * 60);
-
-/// The schedule check of the maintenance turn. A refusal pauses the checks
-/// for one hour, so a persistent fault gives one warn line each hour.
+/// The schedule check of the maintenance turn. A refusal pauses checks in
+/// memory for `plan.retry_wait()` (15 min hourly, 1 h otherwise).
 pub(super) struct ScheduleTurns {
     plan: Option<BackupSchedule>,
     pause: Pause,
@@ -17,10 +14,7 @@ pub(super) struct ScheduleTurns {
 
 impl ScheduleTurns {
     pub(super) fn new(plan: Option<BackupSchedule>) -> Self {
-        Self {
-            plan,
-            pause: Pause::default(),
-        }
+        Self { plan, pause: Pause::default() }
     }
 
     pub(super) async fn run(&mut self, store: &Store) {
@@ -28,9 +22,10 @@ impl ScheduleTurns {
         if !self.pause.ready(Instant::now()) {
             return;
         }
+        let wait = plan.retry_wait();
         let result = store.service_backup(plan).await;
-        self.pause.record(result.is_err(), Instant::now());
-        report(result);
+        self.pause.record(result.is_err(), Instant::now(), wait);
+        report(result, wait);
     }
 }
 
@@ -44,23 +39,21 @@ impl Pause {
         self.until.is_none_or(|until| now >= until)
     }
 
-    fn record(&mut self, refused: bool, now: Instant) {
-        self.until = refused.then(|| now + REFUSAL_WAIT);
+    fn record(&mut self, refused: bool, now: Instant, wait: Duration) {
+        self.until = refused.then(|| now + wait);
     }
 }
 
-/// Each started attempt and each schedule refusal goes to the service log.
-/// A failed capture also stays in owner backup attention until a verified
-/// backup clears it, and the Kuma backup-age push turns down at 26 hours.
-fn report(result: Result<Option<Started>, Error>) {
+/// Started attempts and refusals go to the service log; Kuma alerts past the
+/// schedule threshold (2 h hourly, 26 h legacy 24 h).
+fn report(result: Result<Option<Started>, Error>, wait: Duration) {
     match result {
-        Ok(Some(Started {
-            operation,
-            after_failure: Some((failed, code)),
-        })) => admitted_after_failure(operation, failed, &code),
+        Ok(Some(Started { operation, after_failure: Some((failed, code)) })) => {
+            admitted_after_failure(operation, failed, &code)
+        }
         Ok(Some(started)) => admitted(started.operation),
         Ok(None) => (),
-        Err(error) => refused(error),
+        Err(error) => refused(error, wait),
     }
 }
 
@@ -72,10 +65,11 @@ fn admitted_after_failure(operation: Uuid, failed: Uuid, code: &str) {
     tracing::warn!(%operation, %failed, code, "scheduled verified backup admitted after a failed attempt");
 }
 
-fn refused(error: Error) {
+fn refused(error: Error, wait: Duration) {
     tracing::warn!(
         code = error.code(),
-        "scheduled verified backup refused; next check in 1 hour"
+        wait_seconds = wait.as_secs(),
+        "scheduled verified backup refused; pausing schedule checks"
     );
 }
 
@@ -84,14 +78,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refusal_pauses_checks_for_one_hour() {
+    fn refusal_pause_uses_schedule_retry_wait() {
         let now = Instant::now();
+        let day = BackupSchedule::every_hours(24).expect("24h").retry_wait();
+        let hour = BackupSchedule::every_hours(1).expect("1h").retry_wait();
+        assert_eq!(day, Duration::from_secs(60 * 60));
+        assert_eq!(hour, Duration::from_secs(15 * 60));
         let mut pause = Pause::default();
         assert!(pause.ready(now));
-        pause.record(true, now);
-        assert!(!pause.ready(now + REFUSAL_WAIT - Duration::from_secs(1)));
-        assert!(pause.ready(now + REFUSAL_WAIT));
-        pause.record(false, now + REFUSAL_WAIT);
-        assert!(pause.ready(now + REFUSAL_WAIT));
+        pause.record(true, now, hour);
+        assert!(!pause.ready(now + hour - Duration::from_secs(1)));
+        assert!(pause.ready(now + hour));
+        pause.record(false, now + hour, hour);
+        assert!(pause.ready(now + hour));
     }
 }
