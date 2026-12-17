@@ -194,12 +194,14 @@ async fn publish_incremental_sealed(
          WHERE d.backup_id = $1::checklist.entity_id
            AND d.change = 'added'
            AND s.object_id = d.object_id AND s.sha256 = d.sha256
-           AND s.first_proof_order IS NULL",
+           AND s.first_proof_order IS NULL
+           AND s.retiring_by_backup_id IS NULL",
     )
     .bind(id)
     .bind(proof_order)
     .execute(&mut *db)
     .await?;
+    verify_added_sealed(db, id).await?;
     sqlx::query(
         "UPDATE checklist.backup_sealed_objects s
          SET removed_before_proof_order = $2
@@ -224,6 +226,27 @@ async fn publish_incremental_sealed(
     .bind(id)
     .execute(&mut *db)
     .await?;
+    Ok(())
+}
+
+async fn verify_added_sealed(db: &mut PgConnection, id: &str) -> Result<(), Error> {
+    let unbacked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM checklist.backup_generation_deltas d
+             LEFT JOIN checklist.backup_sealed_objects s
+               ON s.object_id = d.object_id AND s.sha256 = d.sha256
+             WHERE d.backup_id = $1::checklist.entity_id
+               AND d.change = 'added'
+               AND (s.object_id IS NULL OR s.retiring_by_backup_id IS NOT NULL
+                    OR s.first_proof_order IS NULL)
+         )",
+    )
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
+    if unbacked {
+        return Err(Error::Conflict);
+    }
     Ok(())
 }
 

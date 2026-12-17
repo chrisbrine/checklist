@@ -72,7 +72,8 @@ SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o
              THEN 'active_reader'
          WHEN EXISTS (SELECT FROM checklist.backup_capture_barriers b
              JOIN checklist.backup_generations bg ON bg.id=b.backup_id
-             WHERE b.state IN ('draining','capturing') AND bg.storage_format='full_v1')
+             WHERE b.state='draining'
+                OR (b.state='capturing' AND bg.storage_format='full_v1'))
            OR EXISTS (SELECT FROM checklist.backup_capture_locators c
              WHERE c.object_id=o.id AND c.released_at IS NULL) THEN 'backup_capture'
          WHEN EXISTS (SELECT FROM checklist.object_removal_intents r

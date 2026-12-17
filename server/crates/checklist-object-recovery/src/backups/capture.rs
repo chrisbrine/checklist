@@ -115,6 +115,10 @@ impl Captures {
         self
     }
 
+    pub async fn has_retiring_incremental(&self) -> Res<bool> {
+        checklist_object_delta::incremental::has_retiring_incremental(&self.primary).await
+    }
+
     /// Commit the coarse fence first. Previously admitted effects stay
     /// eligible for exact reconciliation. They must drain before snapshot.
     pub async fn begin(&self, operation: Uuid) -> Res<()> {
@@ -132,14 +136,7 @@ impl Captures {
         if !running {
             return Err(Error::Forbidden);
         }
-        let other: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers
-                           WHERE backup_id<>$1 AND state IN ('draining','capturing'))",
-        )
-        .bind(&id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if other {
+        if checklist_object_delta::incremental::has_conflicting_activity(&mut tx, &id).await? {
             return Err(Error::Busy);
         }
         for sql in [

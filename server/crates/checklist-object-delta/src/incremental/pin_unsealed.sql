@@ -10,3 +10,8 @@ LEFT JOIN checklist.backup_sealed_objects s
 WHERE o.bucket_role = 'managed'
   AND o.state IN ('available', 'trashed')
   AND s.object_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM checklist.backup_sealed_objects r
+      WHERE r.object_id = o.id AND r.sha256 = o.sha256
+        AND r.retiring_by_backup_id IS NOT NULL
+  )

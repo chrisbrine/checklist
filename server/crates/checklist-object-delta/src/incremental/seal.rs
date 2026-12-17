@@ -26,15 +26,6 @@ pub struct SealSummary {
 }
 
 #[derive(sqlx::FromRow)]
-pub struct ManifestLiveRow {
-    pub object_id: Uuid,
-    pub source_locator: Json<Locator>,
-    pub locator: String,
-    pub size: i64,
-    pub sha256: Vec<u8>,
-}
-
-#[derive(sqlx::FromRow)]
 struct PendingSeal {
     object_id: Uuid,
     locator: Json<Locator>,
@@ -214,12 +205,31 @@ async fn record_sealed_batch(
     let keys: Vec<&str> = copies.iter().map(|(_, dst, _)| dst.locator.key()).collect();
     let mut tx = db.begin().await?;
     verify_primary(&mut tx, incarnation).await?;
+    sqlx::query("SELECT checklist.lock_object_retention()")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(include_str!("upsert_sealed_batch.sql"))
         .bind(id)
         .bind(&ids)
         .bind(&keys)
         .execute(&mut *tx)
         .await?;
+    let confirmed: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM checklist.backup_capture_locators c
+         JOIN checklist.backup_sealed_objects s
+           ON s.object_id = c.object_id AND s.sha256 = c.sha256
+         WHERE c.backup_id = $1::checklist.entity_id
+           AND c.object_id = ANY($2)
+           AND c.released_at IS NULL
+           AND s.retiring_by_backup_id IS NULL",
+    )
+    .bind(id)
+    .bind(&ids)
+    .fetch_one(&mut *tx)
+    .await?;
+    if confirmed != i64::try_from(ids.len()).map_err(unproved)? {
+        return Err(Error::Busy);
+    }
     sqlx::query(include_str!("record_delta_added.sql"))
         .bind(id)
         .bind(&ids)
@@ -290,22 +300,4 @@ async fn try_reuse_or_clone(
         counts.copied += 1;
     }
     Ok(true)
-}
-
-/// Keyset-paged read of all live objects belonging to `backup_id` in sorted
-/// `object_id` order (each page runs as a short query).
-pub async fn manifest_live_page(
-    db: &mut PgConnection,
-    backup_id: &str,
-    parent_proof_order: Option<i64>,
-    after: Option<Uuid>,
-    limit: i64,
-) -> Res<Vec<ManifestLiveRow>> {
-    Ok(sqlx::query_as(include_str!("manifest_live_page.sql"))
-        .bind(backup_id)
-        .bind(parent_proof_order)
-        .bind(after)
-        .bind(limit)
-        .fetch_all(db)
-        .await?)
 }

@@ -54,7 +54,8 @@ pub(crate) async fn capture_active(db: &mut PgConnection) -> Result<bool, Error>
         "SELECT EXISTS(
              SELECT FROM checklist.backup_capture_barriers b
              JOIN checklist.backup_generations g ON g.id = b.backup_id
-             WHERE b.state IN ('draining','capturing') AND g.storage_format = 'full_v1'
+             WHERE b.state = 'draining'
+                OR (b.state = 'capturing' AND g.storage_format = 'full_v1')
          )",
     )
     .fetch_one(db)

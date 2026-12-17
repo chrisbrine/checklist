@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, path::PathBuf, time::Duration};
 use uuid::Uuid;
 
-pub(super) const WAL_CHECKPOINT_FORMAT: &str = "checklist-wal-checkpoint/1";
+pub(crate) const WAL_CHECKPOINT_FORMAT: &str = "checklist-wal-checkpoint/1";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealCounts {
@@ -71,6 +71,8 @@ pub struct WalCheckpoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_point: Option<String>,
     pub event_head: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_epoch: Option<i64>,
     pub ledger_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub object_manifest_digest: Option<String>,

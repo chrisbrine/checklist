@@ -283,10 +283,15 @@ timing/delta telemetry (`backup_create` operation receipt and `diagnostics_summa
 and narrows the capture barrier to hold removals only for objects still unsealed in
 `backup_capture_locators`, releasing each object immediately as its 128-object
 batch seals. When `backup_wal_state_dir` is configured against Fleet's continuous
-sealed WAL archive (`wal-ledger.jsonl` / `base-ledger.jsonl`), capture pins an
-exact WAL LSN in a short transaction and writes a `checklist-wal-checkpoint/1`
-database descriptor instead of running `pg_dump` on production; otherwise it falls
-back to an exported-snapshot `pg_dump`. The signed installation setting
+sealed WAL archive (`wal-ledger.jsonl` / `base-ledger.jsonl`), capture pairs its
+`REPEATABLE READ` snapshot with a matching `pg_create_restore_point` / LSN under
+a sub-millisecond `epic_reference_fence` hold and writes a
+`checklist-wal-checkpoint/1` database descriptor instead of running `pg_dump` on
+production; `restore_preview` / `restore_create` authenticate the manifest,
+checkpoint descriptor, WAL ledger coverage, and sealed managed objects before
+returning `WAL_CHECKPOINT_HOST_RESTORE_REQUIRED` with the verified host PITR
+coordinates. Otherwise capture falls back to an exported-snapshot `pg_dump` and
+isolated `pg_restore` preview/create. The signed installation setting
 `backup_keep_count` defaults to 2, and retirement reclaims unreferenced sealed
 objects crash-safely via `backup_sealed_objects.retiring_by_backup_id`. See
 [backup and migration](objects.md#backup-and-migration).

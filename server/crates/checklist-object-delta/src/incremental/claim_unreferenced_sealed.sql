@@ -14,6 +14,12 @@ WHERE s.retiring_by_backup_id IS NULL
        AND (s.removed_before_proof_order IS NULL
             OR s.removed_before_proof_order > target.cleanup_proof_order))
       OR (s.first_backup_id = target.id AND s.first_proof_order IS NULL)
+      OR (s.first_backup_id IS NULL AND s.first_proof_order IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM checklist.objects o
+              WHERE o.id = s.object_id AND o.sha256 = s.sha256 AND o.size = s.size
+                AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed')
+          ))
   )
   AND NOT EXISTS (
       SELECT 1 FROM checklist.backup_generations other

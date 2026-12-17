@@ -2,6 +2,13 @@ use super::*;
 use checklist_object_recovery::cleanup::{Error as CleanupError, WorkerPermit};
 
 impl BackupWorker {
+    pub(super) async fn drain_retiring(&mut self, store: &Store) -> Result<bool, Error> {
+        if !self.captures.has_retiring_incremental().await.unwrap_or(false) {
+            return Ok(false);
+        }
+        self.automatic_retention(store).await
+    }
+
     pub(super) async fn manual_prune(
         &self,
         operation: &mut PrivateOperation<'_>,
@@ -153,5 +160,13 @@ impl BackupWorker {
         } else {
             self.cleanup.step(permit).await
         }
+    }
+}
+
+fn prune_refusal(result: Result<(), PruneError>) -> Result<Option<&'static str>, Error> {
+    match result {
+        Ok(()) => Ok(None),
+        Err(PruneError::Store(error)) => Err(error),
+        Err(error) => Ok(Some(error.code())),
     }
 }

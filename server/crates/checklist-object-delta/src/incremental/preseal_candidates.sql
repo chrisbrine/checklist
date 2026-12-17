@@ -12,5 +12,10 @@ WHERE o.bucket_role = 'managed'
   AND (o.state <> 'trashed'
        OR (o.trash_key IS NOT NULL AND o.trash_provider_version IS NULL))
   AND s.object_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM checklist.backup_sealed_objects r
+      WHERE r.object_id = o.id AND r.sha256 = o.sha256
+        AND r.retiring_by_backup_id IS NOT NULL
+  )
 ORDER BY o.id
 LIMIT $2

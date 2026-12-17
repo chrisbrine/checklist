@@ -208,7 +208,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE :"api" IN SCHEMA checklist
     REVOKE SELECT ON TABLES FROM :"dump";
 
 GRANT USAGE ON SCHEMA checklist TO :"api", :"recovery", :"dump";
-GRANT SELECT ON public._sqlx_migrations TO :"api", :"dump";
+GRANT SELECT ON public._sqlx_migrations TO :"api", :"recovery", :"dump";
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA checklist TO :"api";
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA checklist TO :"api", :"recovery";
 GRANT SELECT ON ALL TABLES IN SCHEMA checklist TO :"recovery", :"dump";
@@ -216,7 +216,8 @@ GRANT SELECT ON ALL SEQUENCES IN SCHEMA checklist TO :"dump";
 
 -- Keep retirement approval and backup evidence outside API write authority.
 REVOKE ALL ON checklist.event_partition_retirement_approvals FROM :"api", :"api_login";
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON checklist.backup_generations FROM :"api", :"api_login";
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON checklist.backup_generations,
+    checklist.backup_sealed_objects, checklist.backup_generation_deltas FROM :"api", :"api_login";
 GRANT UPDATE (revision, details, pinned, upgrade_protection) ON checklist.backup_generations TO :"api";
 -- The objects trigger protects both old and new recovery rows. Its EXECUTE grant identifies the backup writer.
 REVOKE EXECUTE ON FUNCTION checklist.guard_recovery_object_writes() FROM PUBLIC, :"api", :"api_login", :"dump";
@@ -268,6 +269,8 @@ GRANT UPDATE (session_id) ON checklist.identity_broker_sessions TO :"recovery";
 GRANT DELETE ON checklist.backup_generation_deltas, checklist.backup_object_pins,
     checklist.backup_objects, checklist.backup_sealed_objects,
     checklist.clear_schedules TO :"recovery";
+GRANT EXECUTE ON FUNCTION pg_catalog.pg_create_restore_point(text),
+    pg_catalog.pg_switch_wal() TO :"recovery";
 
 \if :{?edge}
 GRANT CONNECT ON DATABASE :"target_db" TO :"edge";
@@ -339,8 +342,8 @@ including inherited grants, against this table.
 | --- | --- | --- | --- | --- | --- |
 | Fleet administrator (`postgres`) | Yes | Yes | Yes | Yes | Unrestricted superuser. Administration and readiness probe only |
 | Migration | No | Yes | Yes | Yes | Owns Checklist objects and the ledger |
-| API role and API login | No | No | No | No | Application DML and sequence USAGE. Backup updates are limited to the listed columns. Recovery object writes are refused. The API role can execute partition maintenance and has no approval-table access. |
-| Recovery | No | No | No | No | Listed table and column grants, and USAGE on sequences |
+| API role and API login | No | No | No | No | Application DML and sequence USAGE. Backup updates are limited to the listed columns on `backup_generations`; `backup_sealed_objects` and `backup_generation_deltas` are read-only. Recovery object writes are refused. The API role can execute partition maintenance and has no approval-table access. |
+| Recovery | No | No | No | No | Listed table and column grants, SELECT on `public._sqlx_migrations`, EXECUTE on `pg_create_restore_point(text)` and `pg_switch_wal()`, and USAGE on sequences |
 | Dump | No | No | No | No | None |
 | Transfer edge (objects release) | No | No | No | No | Listed row-lock column UPDATE, and column INSERT and UPDATE on `transfer_admissions` |
 

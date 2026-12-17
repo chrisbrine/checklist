@@ -10,4 +10,7 @@ JOIN checklist.backup_capture_locators c
  AND c.object_id = body.object_id
  AND c.dispatch_at IS NOT NULL
  AND c.released_at IS NULL
-ON CONFLICT (object_id, sha256) DO NOTHING
+ON CONFLICT (object_id, sha256) DO UPDATE
+SET first_backup_id = COALESCE(checklist.backup_sealed_objects.first_backup_id, EXCLUDED.first_backup_id),
+    verified_at = EXCLUDED.verified_at
+WHERE checklist.backup_sealed_objects.retiring_by_backup_id IS NULL

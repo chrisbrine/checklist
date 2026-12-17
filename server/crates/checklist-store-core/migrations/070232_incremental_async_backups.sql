@@ -10,6 +10,10 @@ ALTER TABLE backup_generations
     ADD COLUMN base_backup_name text,
     ADD COLUMN object_manifest_digest sha256_digest;
 
+CREATE INDEX backup_generations_parent_backup_idx
+    ON backup_generations(parent_backup_id)
+    WHERE parent_backup_id IS NOT NULL;
+
 CREATE TABLE backup_sealed_objects (
     object_id uuid NOT NULL CONSTRAINT backup_sealed_objects_object_fk REFERENCES objects,
     sha256 sha256_digest NOT NULL,
@@ -44,6 +48,10 @@ CREATE INDEX backup_sealed_objects_removed_order_idx
 CREATE INDEX backup_sealed_objects_retiring_idx
     ON backup_sealed_objects(retiring_by_backup_id, object_id)
     WHERE retiring_by_backup_id IS NOT NULL;
+
+CREATE INDEX backup_sealed_objects_first_backup_idx
+    ON backup_sealed_objects(first_backup_id)
+    WHERE first_backup_id IS NOT NULL;
 
 CREATE TABLE backup_generation_deltas (
     backup_id entity_id NOT NULL CONSTRAINT backup_generation_deltas_backup_fk REFERENCES backup_generations,

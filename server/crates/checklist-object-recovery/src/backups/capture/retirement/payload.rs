@@ -39,7 +39,7 @@ impl Captures {
         expected: Option<i64>,
     ) -> Res<i64> {
         let gen_id = run.generation.to_string();
-        let keys = claim_unreferenced_sealed_objects(db, &gen_id, self.incarnation, expected.is_some()).await?;
+        let keys = claim_unreferenced_sealed_objects(db, &gen_id, &run.receipt, self.incarnation).await?;
         let total = i64::try_from(keys.len()).map_err(unproved)?;
         if !(0..=total).contains(&next) || expected.is_some_and(|n| total != n) {
             return Err(Error::Unproved);

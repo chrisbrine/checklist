@@ -25,6 +25,7 @@ pub async fn freeze_incremental(
 ) -> Res<DeltaFreeze> {
     let (objects, logical_bytes, projects) =
         snapshot_bounds(tx, managed_bucket, max_objects).await?;
+    ensure_no_retiring_live_objects(tx).await?;
     let parent: Option<(String, i64)> = sqlx::query_as(include_str!("latest_parent.sql"))
         .fetch_optional(&mut **tx)
         .await?;
@@ -131,4 +132,23 @@ async fn snapshot_bounds(
         return Err(Error::Unproved);
     }
     Ok((objects, logical_bytes, projects))
+}
+
+async fn ensure_no_retiring_live_objects(tx: &mut Transaction<'_, Postgres>) -> Res<()> {
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM checklist.objects o
+             JOIN checklist.backup_sealed_objects s
+               ON s.object_id = o.id AND s.sha256 = o.sha256
+             WHERE o.bucket_role = 'managed'
+               AND o.state IN ('available', 'trashed')
+               AND s.retiring_by_backup_id IS NOT NULL
+         )",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if blocked {
+        return Err(Error::Busy);
+    }
+    Ok(())
 }

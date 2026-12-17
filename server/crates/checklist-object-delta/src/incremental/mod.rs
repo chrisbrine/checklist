@@ -9,6 +9,7 @@ mod retire;
 mod seal;
 mod types;
 mod wal;
+mod wal_ledger;
 
 pub use freeze::{DeltaFreeze, freeze_incremental};
 pub use manifest_v2::{
@@ -17,13 +18,18 @@ pub use manifest_v2::{
 };
 pub use metadata::CaptureMetadata;
 pub use preseal::preseal_unsealed_objects;
-pub use retire::claim_unreferenced_sealed_objects;
-pub use seal::{ManifestLiveRow, SealSummary, manifest_live_page, seal_incremental_objects};
+pub use reconcile::{ManifestLiveRow, manifest_live_page};
+pub use retire::{
+    claim_unreferenced_sealed_objects, has_conflicting_activity, has_retiring_incremental,
+    verify_retire_batch_unreferenced,
+};
+pub use seal::{SealSummary, seal_incremental_objects};
 pub use types::{
     CaptureTelemetry, PhaseTimingsMs, SealCounts, WalCheckpoint, WalSnapshotConfig,
     is_sealed_object_key,
 };
-pub use wal::{WalPin, WalPoint, finish_wal_seal, pin_wal_lsn};
+pub use wal::{WalPin, WalPoint, finish_wal_seal, pin_consistent_wal_snapshot};
+pub use wal_ledger::parse_and_verify_wal_checkpoint;
 
 use checklist_object_operations::StorageError as Error;
 use sqlx::PgConnection;

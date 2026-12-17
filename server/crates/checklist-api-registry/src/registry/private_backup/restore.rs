@@ -1,5 +1,23 @@
 use super::*;
 use checklist_object_operations::StorageError as RecoveryError;
+use checklist_object_recovery::backups::{StagedRecovery, WalCheckpoint};
+use serde_json::{Value, json};
+
+enum RestoreError {
+    Changed,
+    TargetUnavailable,
+    VerificationFailed,
+    WalHostRestoreRequired(Value),
+}
+
+impl From<RecoveryError> for RestoreError {
+    fn from(error: RecoveryError) -> Self {
+        match error {
+            RecoveryError::Changed => Self::Changed,
+            _ => Self::VerificationFailed,
+        }
+    }
+}
 
 impl BackupWorker {
     pub(super) async fn restore(
@@ -18,14 +36,6 @@ impl BackupWorker {
         let id = operation.id();
         let directory = self.scratch.join(id.to_string());
         let keep = operation.method() == "restore_create";
-        let pg = match PgRestore::load(&self.scratch, &self.dump.program, &self.dump.service_file) {
-            Ok(pg) => pg,
-            Err(_) => {
-                return operation
-                    .finish_restore(Err(restore_failure("RESTORE_TARGET_UNAVAILABLE")))
-                    .await;
-            }
-        };
         if !matches!(tokio::fs::symlink_metadata(&directory).await, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
         {
             return operation
@@ -37,63 +47,57 @@ impl BackupWorker {
             generation,
             directory,
             keep,
-            pg,
         };
         let restore = tokio::time::timeout(
             CAPTURE_TIMEOUT,
             self.restore_selected(store, selected, &target),
         );
-        let result = renew_during(restore, async || operation.renew().await).await?;
-        let result = match result {
-            Ok(Ok(verified)) => Ok(verified),
-            Ok(Err(RecoveryError::Changed)) => Err(restore_failure("RESTORE_PREVIEW_CHANGED")),
-            Ok(Err(_)) | Err(_) => Err(restore_failure("RESTORE_VERIFICATION_FAILED")),
-        };
-        if !keep || result.is_err() {
-            match tokio::fs::remove_dir_all(&target.directory).await {
-                Ok(()) => (),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(_) => {
-                    return operation
-                        .finish_restore(Err(restore_failure("RESTORE_CLEANUP_FAILED")))
-                        .await;
-                }
-            }
+        let result = map_restore_outcome(renew_during(restore, async || operation.renew().await).await?);
+        if (!keep || result.is_err()) && remove_staging_dir(&target.directory).await.is_err() {
+            return operation
+                .finish_restore(Err(restore_failure("RESTORE_CLEANUP_FAILED")))
+                .await;
         }
         operation.finish_restore(result).await
     }
+
     async fn restore_selected(
         &self,
         store: &Store,
         selected: checklist_store_backup_records::restore::RestoreSelection,
         target: &RestoreTarget,
-    ) -> Result<VerifiedRestore, RecoveryError> {
-        let RestoreTarget {
-            id,
-            generation,
-            directory,
-            keep,
-            pg,
-        } = target;
-        let (id, generation, keep) = (*id, *generation, *keep);
+    ) -> Result<VerifiedRestore, RestoreError> {
         let staged = self
             .captures
-            .stage_recovery(id, generation, directory)
+            .stage_recovery(target.id, target.generation, &target.directory)
             .await?;
         let manifest =
-            Digest::from_slice(&staged.manifest_sha256()).map_err(|_| RecoveryError::Unproved)?;
+            Digest::from_slice(&staged.manifest_sha256()).map_err(|_| RestoreError::VerificationFailed)?;
         if selected
             .expected_manifest
             .is_some_and(|expected| expected != manifest)
         {
-            return Err(RecoveryError::Changed);
+            return Err(RestoreError::Changed);
         }
+        if let Some(cp) = staged.wal_checkpoint() {
+            return Err(RestoreError::WalHostRestoreRequired(wal_host_restore_body(
+                &staged, manifest, cp,
+            )));
+        }
+        let pg = PgRestore::load(&self.scratch, &self.dump.program, &self.dump.service_file)
+            .map_err(|_| RestoreError::TargetUnavailable)?;
         let server = store.identity().server_id;
         let result = pg
-            .restore(id, &directory.join("database.pg"), keep, async |db| {
-                verify_isolated_restore(db, &staged, directory, server, keep.then_some(id))
-                    .await
-                    .map_err(|_| RecoveryError::Unproved)
+            .restore(target.id, &target.directory.join("database.pg"), target.keep, async |db| {
+                verify_isolated_restore(
+                    db,
+                    &staged,
+                    &target.directory,
+                    server,
+                    target.keep.then_some(target.id),
+                )
+                .await
+                .map_err(|_| RecoveryError::Unproved)
             })
             .await?;
         Ok(VerifiedRestore {
@@ -104,10 +108,56 @@ impl BackupWorker {
     }
 }
 
+fn map_restore_outcome(
+    outcome: Result<Result<VerifiedRestore, RestoreError>, tokio::time::error::Elapsed>,
+) -> Result<VerifiedRestore, Terminal> {
+    match outcome {
+        Ok(Ok(verified)) => Ok(verified),
+        Ok(Err(RestoreError::Changed)) => Err(restore_failure("RESTORE_PREVIEW_CHANGED")),
+        Ok(Err(RestoreError::TargetUnavailable)) => {
+            Err(restore_failure("RESTORE_TARGET_UNAVAILABLE"))
+        }
+        Ok(Err(RestoreError::WalHostRestoreRequired(body))) => Err(Terminal::Failure {
+            code: "WAL_CHECKPOINT_HOST_RESTORE_REQUIRED".into(),
+            body: Some(ReceiptBody::Inline(body)),
+        }),
+        Ok(Err(RestoreError::VerificationFailed)) | Err(_) => {
+            Err(restore_failure("RESTORE_VERIFICATION_FAILED"))
+        }
+    }
+}
+
+fn wal_host_restore_body(staged: &StagedRecovery, manifest: Digest, cp: &WalCheckpoint) -> Value {
+    json!({
+        "backup_id": staged.generation().to_string(),
+        "manifest_sha256": manifest,
+        "database_kind": "wal_lsn",
+        "verified": true,
+        "host_restore_required": true,
+        "base_backup": cp.base_backup,
+        "end_lsn": cp.end_lsn,
+        "restore_point": cp.restore_point,
+        "timeline": cp.timeline,
+        "event_head": cp.event_head,
+        "authority_epoch": cp.authority_epoch,
+        "ledger_sha256": cp.ledger_sha256,
+        "wal_segment": cp.wal_segment,
+        "managed_files": staged.object_count(),
+        "managed_bytes": staged.logical_bytes(),
+    })
+}
+
+async fn remove_staging_dir(directory: &std::path::Path) -> std::io::Result<()> {
+    match tokio::fs::remove_dir_all(directory).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 struct RestoreTarget {
     id: Uuid,
     generation: Uuid,
     directory: PathBuf,
     keep: bool,
-    pg: PgRestore,
 }

@@ -12,6 +12,33 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
+pub struct ManifestLiveRow {
+    pub object_id: Uuid,
+    pub source_locator: Json<Locator>,
+    pub locator: String,
+    pub size: i64,
+    pub sha256: Vec<u8>,
+}
+
+/// Keyset-paged read of all live objects belonging to `backup_id` in sorted
+/// `object_id` order (each page runs as a short query).
+pub async fn manifest_live_page(
+    db: &mut PgConnection,
+    backup_id: &str,
+    parent_proof_order: Option<i64>,
+    after: Option<Uuid>,
+    limit: i64,
+) -> Res<Vec<ManifestLiveRow>> {
+    Ok(sqlx::query_as(include_str!("manifest_live_page.sql"))
+        .bind(backup_id)
+        .bind(parent_proof_order)
+        .bind(after)
+        .bind(limit)
+        .fetch_all(db)
+        .await?)
+}
+
+#[derive(sqlx::FromRow)]
 struct DeltaAddedRow {
     object_id: Uuid,
     source_locator: Json<Locator>,

@@ -5,6 +5,7 @@ use super::{
     manifest::{ManifestHeader, expect_line},
     primary, unproved,
 };
+use checklist_object_delta::incremental::verify_retire_batch_unreferenced;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
@@ -216,7 +217,7 @@ impl Captures {
             // Keep the validated count with progress so replay can finish after the manifest is gone.
             let changed = sqlx::query(
                 "UPDATE checklist.internal_receipts SET revision=revision+1,
-                 details=jsonb_build_object('next',$2::bigint,'object_count',$4::bigint)
+                 details=(details - 'dispatch') || jsonb_build_object('next',$2::bigint,'object_count',$4::bigint)
                  WHERE id=$1 AND details->>'dispatch'=$3",
             )
             .bind(&run.receipt)
@@ -243,18 +244,35 @@ impl Captures {
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
         lock(&mut tx).await?;
+        verify_retire_batch_unreferenced(&mut tx, &run.generation.to_string(), locators).await?;
         let old = fetch_dispatch(&mut tx, run, start).await?;
-        let claimed = match old {
-            Some(key) if key == token => (locators.len(), token),
-            Some(key) if key == locators[0].key() => (1, key),
-            Some(_) => return Err(Error::Unproved),
-            None => {
-                sqlx::query("UPDATE checklist.internal_receipts SET details=details||jsonb_build_object('dispatch',$2::text) WHERE id=$1")
-                    .bind(&run.receipt).bind(&token).execute(&mut *tx).await?;
-                (locators.len(), token)
-            }
-        };
+        let claimed = record_dispatch(&mut tx, run, old, locators, token).await?;
         tx.commit().await?;
         Ok(claimed)
+    }
+}
+
+async fn record_dispatch(
+    tx: &mut PgConnection,
+    run: &RetirementRun<'_>,
+    old: Option<String>,
+    locators: &[Locator],
+    token: String,
+) -> Res<(usize, String)> {
+    match old {
+        Some(key) if key == token => Ok((locators.len(), token)),
+        Some(key) if key == locators[0].key() => Ok((1, key)),
+        Some(_) => Err(Error::Unproved),
+        None => {
+            sqlx::query(
+                "UPDATE checklist.internal_receipts
+                 SET details=details||jsonb_build_object('dispatch',$2::text) WHERE id=$1",
+            )
+            .bind(&run.receipt)
+            .bind(&token)
+            .execute(tx)
+            .await?;
+            Ok((locators.len(), token))
+        }
     }
 }

@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{Res, unproved};
 use checklist_object_operations::{backend::Locator, backups::ExactStorage};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
@@ -18,8 +18,16 @@ struct PresealCandidate {
     sha256: Vec<u8>,
 }
 
+#[derive(sqlx::FromRow)]
+struct OrphanSealed {
+    object_id: Uuid,
+    sha256: Vec<u8>,
+    locator: String,
+}
+
 /// Continuously pre-seal up to `limit` newly available managed objects into
-/// `system/objects/<id>/<sha256>` outside any capture barrier.
+/// `system/objects/<id>/<sha256>` outside any capture barrier, and retire dead
+/// unadopted pre-sealed orphans so no stale sealed files accumulate.
 pub async fn preseal_unsealed_objects(
     pool: &PgPool,
     incarnation: Uuid,
@@ -27,11 +35,13 @@ pub async fn preseal_unsealed_objects(
     recovery: &ExactStorage,
     limit: i64,
 ) -> Res<SealCounts> {
+    let clamped = limit.clamp(1, SEAL_BATCH);
+    sweep_presealed_orphans(pool, incarnation, recovery, clamped).await?;
     let mut tx = pool.begin().await?;
     verify_primary(&mut tx, incarnation).await?;
     let rows: Vec<PresealCandidate> = sqlx::query_as(include_str!("preseal_candidates.sql"))
         .bind(managed.bucket())
-        .bind(limit.clamp(1, SEAL_BATCH))
+        .bind(clamped)
         .fetch_all(&mut *tx)
         .await?;
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
@@ -48,6 +58,59 @@ pub async fn preseal_unsealed_objects(
     let counts = seal_copies(managed, recovery, &copies, Arc::new(())).await?;
     record_presealed(pool, incarnation, &rows, &copies).await?;
     Ok(counts)
+}
+
+async fn begin_retention_tx(pool: &PgPool, incarnation: Uuid) -> Res<Transaction<'_, Postgres>> {
+    let mut tx = pool.begin().await?;
+    verify_primary(&mut tx, incarnation).await?;
+    sqlx::query("SELECT checklist.lock_object_retention()")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+async fn sweep_presealed_orphans(
+    pool: &PgPool,
+    incarnation: Uuid,
+    recovery: &ExactStorage,
+    limit: i64,
+) -> Res<()> {
+    let mut tx = begin_retention_tx(pool, incarnation).await?;
+    let orphans: Vec<OrphanSealed> = sqlx::query_as(include_str!("preseal_orphans.sql"))
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if orphans.is_empty() {
+        return Ok(());
+    }
+    let locators: Vec<Locator> = orphans
+        .iter()
+        .map(|row| recovery.locator(&row.locator))
+        .collect::<Res<_>>()?;
+    recovery.remove_backup_batch(&locators).await?;
+    delete_orphan_rows(pool, incarnation, &orphans).await
+}
+
+async fn delete_orphan_rows(pool: &PgPool, incarnation: Uuid, orphans: &[OrphanSealed]) -> Res<()> {
+    let ids: Vec<Uuid> = orphans.iter().map(|row| row.object_id).collect();
+    let shas: Vec<&[u8]> = orphans.iter().map(|row| row.sha256.as_slice()).collect();
+    let mut tx = begin_retention_tx(pool, incarnation).await?;
+    sqlx::query(
+        "DELETE FROM checklist.backup_sealed_objects s
+         USING unnest($1::uuid[], $2::bytea[]) AS dead(object_id, sha256)
+         WHERE s.object_id = dead.object_id
+           AND s.sha256 = dead.sha256
+           AND s.first_backup_id IS NULL
+           AND s.first_proof_order IS NULL
+           AND s.retiring_by_backup_id IS NULL",
+    )
+    .bind(&ids)
+    .bind(&shas)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 fn build_preseal_copies(
@@ -77,8 +140,7 @@ async fn record_presealed(
         .iter()
         .map(|(src, _, _)| serde_json::to_value(&src.locator).map_err(unproved))
         .collect::<Res<_>>()?;
-    let mut tx = pool.begin().await?;
-    verify_primary(&mut tx, incarnation).await?;
+    let mut tx = begin_retention_tx(pool, incarnation).await?;
     sqlx::query(include_str!("insert_presealed.sql"))
         .bind(&ids)
         .bind(&shas)

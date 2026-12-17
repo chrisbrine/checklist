@@ -130,14 +130,6 @@ impl Captures {
         id: &str,
     ) -> Res<()> {
         primary(tx, self.incarnation).await?;
-        sqlx::query(
-            "SELECT 1 FROM checklist.backup_capture_barriers
-             WHERE backup_id=$1 AND state='draining' FOR UPDATE",
-        )
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(Error::Changed)?;
         let in_flight: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM checklist.object_removal_intents
                            WHERE state='admitted' OR (release_verified_at IS NOT NULL AND released_at IS NULL))",
@@ -147,14 +139,7 @@ impl Captures {
         if in_flight {
             return Err(Error::CaptureBlocked);
         }
-        for sql in [
-            "DELETE FROM checklist.backup_capture_locators WHERE backup_id=$1::checklist.entity_id",
-            "DELETE FROM checklist.backup_generation_deltas WHERE backup_id=$1::checklist.entity_id",
-            "DELETE FROM checklist.backup_objects WHERE backup_id=$1::checklist.entity_id",
-        ] {
-            sqlx::query(sql).bind(id).execute(&mut **tx).await?;
-        }
-        Ok(())
+        lock_and_clear_draining(tx, id).await
     }
 
     async fn write_dump(
@@ -233,6 +218,28 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for DumpProofWriter<W> {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
+}
+
+pub(super) async fn lock_and_clear_draining(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+) -> Res<()> {
+    sqlx::query(
+        "SELECT 1 FROM checklist.backup_capture_barriers
+         WHERE backup_id=$1 AND state='draining' FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Error::Changed)?;
+    for sql in [
+        "DELETE FROM checklist.backup_capture_locators WHERE backup_id=$1::checklist.entity_id",
+        "DELETE FROM checklist.backup_generation_deltas WHERE backup_id=$1::checklist.entity_id",
+        "DELETE FROM checklist.backup_objects WHERE backup_id=$1::checklist.entity_id",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut **tx).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn commit_capturing(

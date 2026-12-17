@@ -106,19 +106,27 @@ impl BackupWorker {
 
     pub async fn turn(&mut self, store: &Store) -> Result<bool, Error> {
         self.periodic_cleanup(store).await?;
-        if self.reconcile_exhausted_capture(store).await? {
+        if self.reconcile_exhausted_capture(store).await? || self.drain_retiring(store).await? {
             return Ok(true);
         }
         let Some(mut operation) = store.claim_private_operation(self.owner).await? else {
             return self.idle_turn(store).await;
         };
-        match operation.method() {
-            "backup_export" => self.export(&mut operation).await?,
-            "restore_preview" | "restore_create" => self.restore(store, &mut operation).await?,
-            "backup_create" => self.capture(store, &mut operation).await?,
-            _ => self.prune(&mut operation).await?,
-        }
+        self.dispatch_operation(store, &mut operation).await?;
         Ok(true)
+    }
+
+    async fn dispatch_operation(
+        &mut self,
+        store: &Store,
+        operation: &mut PrivateOperation<'_>,
+    ) -> Result<(), Error> {
+        match operation.method() {
+            "backup_export" => self.export(operation).await,
+            "restore_preview" | "restore_create" => self.restore(store, operation).await,
+            "backup_create" => self.capture(store, operation).await,
+            _ => self.prune(operation).await,
+        }
     }
 
     async fn reconcile_exhausted_capture(&self, store: &Store) -> Result<bool, Error> {
@@ -172,10 +180,11 @@ impl BackupWorker {
         let database = directory.join("database.pg");
         let manifest = directory.join("manifest.json");
         let t_begin = tokio::time::Instant::now();
-        self.captures
-            .begin(id)
-            .await
-            .map_err(|_| Error::RetentionUnproved)?;
+        match self.captures.begin(id).await {
+            Ok(()) => (),
+            Err(StorageError::Busy) => return operation.yield_work().await,
+            Err(_) => return Err(Error::RetentionUnproved),
+        }
         let begin_ms = t_begin.elapsed().as_millis() as u64;
         let files = CaptureFiles {
             database: &database,
@@ -274,14 +283,6 @@ impl BackupWorker {
             eprintln!("private clear schedule deferred [{}]", error.code());
         }
         Ok(())
-    }
-}
-
-fn prune_refusal(result: Result<(), PruneError>) -> Result<Option<&'static str>, Error> {
-    match result {
-        Ok(()) => Ok(None),
-        Err(PruneError::Store(error)) => Err(error),
-        Err(error) => Ok(Some(error.code())),
     }
 }
 
