@@ -47,10 +47,11 @@ pub(super) async fn input(db: &mut PgConnection, input: &Input) -> Result<Value,
     }
     Ok(query_input)
 }
-pub(super) async fn read(
+pub(super) async fn read_after_capture(
     db: &mut PgConnection,
     state: &ReadState<'_>,
     context: &QueryContext<'_>,
+    captured: Captured,
 ) -> Result<SearchPage, Fault> {
     let input = context.input;
     let query = input.query();
@@ -60,7 +61,8 @@ pub(super) async fn read(
         binding,
         now,
         offset,
-    } = capture(db, state, context).await?;
+        ..
+    } = captured;
     let pattern = pattern(query);
     let Window {
         scoped,
@@ -106,16 +108,18 @@ pub(super) fn pattern(text: &str) -> String {
     pattern
 }
 
-struct Captured {
-    query_key: String,
-    binding: String,
-    now: i64,
-    offset: i64,
+pub(super) struct Captured {
+    pub(super) query_key: String,
+    pub(super) binding: String,
+    pub(super) validator_base: String,
+    pub(super) now: i64,
+    pub(super) offset: i64,
 }
-async fn capture(
+pub(super) async fn capture(
     db: &mut PgConnection,
     state: &ReadState<'_>,
     context: &QueryContext<'_>,
+    project_revisions: &[(String, i64, bool, bool)],
 ) -> Result<Captured, Fault> {
     let input = context.input;
     let view = input.view.as_ref();
@@ -124,11 +128,17 @@ async fn capture(
     let ids = context.ids;
     let fields = context.fields;
     let query_input = &context.query_input;
-    let (fence, retention_epoch, now, matcher): (i64, i64, i64, String) =
-        sqlx::query_as(include_str!("capture_fence.sql"))
-            .bind(ids)
-            .fetch_one(&mut *db)
-            .await?;
+    let (fence, event_count, retention_epoch, now, matcher, agents_rev): (
+        i64,
+        i64,
+        i64,
+        i64,
+        String,
+        String,
+    ) = sqlx::query_as(include_str!("capture_fence.sql"))
+        .bind(ids)
+        .fetch_one(&mut *db)
+        .await?;
     let query_key = Digest::canonical(&(
         &state.binding,
         ids,
@@ -141,7 +151,14 @@ async fn capture(
         page_kind(input, fields),
     ))?
     .to_string();
-    let binding = Digest::canonical(&(&query_key, fence, retention_epoch))?.to_string();
+    let binding = Digest::canonical(&(&query_key, fence, event_count, retention_epoch))?.to_string();
+    let validator_base = Digest::canonical(&(
+        &binding,
+        event_count,
+        &agents_rev,
+        project_revisions,
+    ))?
+    .to_string();
     let offset = input
         .cursor
         .as_deref()
@@ -151,6 +168,7 @@ async fn capture(
     Ok(Captured {
         query_key,
         binding,
+        validator_base,
         now,
         offset,
     })

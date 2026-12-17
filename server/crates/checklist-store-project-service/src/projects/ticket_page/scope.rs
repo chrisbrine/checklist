@@ -34,7 +34,7 @@ pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault
 pub(super) fn ids<'a>(
     p: Option<&'a str>,
     owner_view: bool,
-    projects: &'a [Value],
+    projects: &'a [(String, i64, bool, bool)],
     state: &'a ReadState<'_>,
 ) -> Result<Vec<&'a str>, Fault> {
     if let Some(p) = p {
@@ -47,8 +47,8 @@ pub(super) fn ids<'a>(
     } else {
         Ok(projects
             .iter()
-            .filter(|row| row["archived"] != true)
-            .filter_map(|row| row["id"].as_str())
+            .filter(|(_, _, archived, _)| !*archived)
+            .map(|(id, _, _, _)| id.as_str())
             .collect())
     }
 }

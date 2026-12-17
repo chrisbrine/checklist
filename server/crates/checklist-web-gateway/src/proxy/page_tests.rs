@@ -125,3 +125,52 @@ fn refusal(status: StatusCode) -> reqwest::Response {
         .unwrap()
         .into()
 }
+
+#[tokio::test]
+async fn projects_and_bootstrap_pass_strong_etag_and_matching_304() {
+    let (_, session) = Sessions::default().establish(None, "test", false).unwrap();
+    for (route, path) in [
+        (Route::Projects, "/v1/projects"),
+        (Route::Bootstrap, "/v1/workspace/bootstrap"),
+    ] {
+        let mut req = read(Some("\"strong-tag\""), 4 * 1024 * 1024);
+        req.route = route;
+        req.path = path;
+        let ok_reply = axum::http::Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ETAG, "\"strong-tag\"")
+            .body(r#"{"data":{"projects":[]}}"#)
+            .unwrap();
+        let ok_out = response(&req, &session, &mut Receipt::new(), ok_reply.into())
+            .await
+            .unwrap();
+        assert_eq!(ok_out.status(), StatusCode::OK);
+        assert_eq!(ok_out.headers()[header::ETAG], "\"strong-tag\"");
+
+        let hit_reply = axum::http::Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, "\"strong-tag\"")
+            .body(Vec::new())
+            .unwrap();
+        let mut receipt = Receipt::new();
+        let hit_out = response(&req, &session, &mut receipt, hit_reply.into())
+            .await
+            .unwrap();
+        assert_eq!(hit_out.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(hit_out.headers()[header::ETAG], "\"strong-tag\"");
+        assert_eq!(receipt.bytes, 0);
+
+        let mismatch = axum::http::Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, "\"different\"")
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(
+            response(&req, &session, &mut Receipt::new(), mismatch.into())
+                .await
+                .err(),
+            Some(BAD_GATEWAY)
+        );
+    }
+}

@@ -7,54 +7,38 @@ public struct ProjectionQuery: Sendable {
     public let scopeGeneration: String?
     public let reusable: Bool
 
-    public init(
-        _ path: [String], arguments: [URLQueryItem] = [], projectID: String? = nil,
-        scopeGeneration: String? = nil, reusable: Bool = true
-    ) {
-        self.path = path
-        self.arguments = arguments
-        self.projectID = projectID
-        self.scopeGeneration = scopeGeneration
-        self.reusable = reusable
+    public init(_ path: [String], arguments: [URLQueryItem] = [], projectID: String? = nil, scopeGeneration: String? = nil, reusable: Bool = true) {
+        self.path = path; self.arguments = arguments; self.projectID = projectID
+        self.scopeGeneration = scopeGeneration; self.reusable = reusable
     }
 }
 
 public struct Projection: Sendable {
     public let body: Data
     public let etag: String?
-
-    public func decode<T: Decodable>(_ data: T.Type) throws -> T {
-        try JSONDecoder().decode(Envelope<T>.self, from: body).data
-    }
-
+    public func decode<T: Decodable>(_ data: T.Type) throws -> T { try JSONDecoder().decode(Envelope<T>.self, from: body).data }
     private struct Envelope<T: Decodable>: Decodable { let data: T }
 }
 
 struct QueryIdentity: Hashable {
-    let url: URL
-    let projectID: String?
-    let generation: String?
-
+    let url: URL; let projectID: String?; let generation: String?
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.url.absoluteString.opaqueID == rhs.url.absoluteString.opaqueID &&
             lhs.projectID.opaqueID == rhs.projectID.opaqueID && lhs.generation.opaqueID == rhs.generation.opaqueID
     }
-
     func hash(into hasher: inout Hasher) {
-        hasher.combine(url.absoluteString.opaqueID)
-        hasher.combine(projectID.opaqueID)
-        hasher.combine(generation.opaqueID)
+        hasher.combine(url.absoluteString.opaqueID); hasher.combine(projectID.opaqueID); hasher.combine(generation.opaqueID)
     }
 }
 
-struct ProjectionKey: Hashable {
-    let installation: InstallationScope
-    let query: QueryIdentity
-}
+struct ProjectionKey: Hashable { let installation: InstallationScope; let query: QueryIdentity }
+struct ActiveRead { let id: UUID; let task: Task<HTTPReply, Error> }
 
-struct ActiveRead {
-    let id: UUID
-    let task: Task<HTTPReply, Error>
+public struct ProjectionCacheMetrics: Sendable, Equatable {
+    public let requests: Int; public let revalidated: Int; public let fullReads: Int
+    public let bytesReceived: Int; public let bytesSaved: Int; public let entryCount: Int
+    public let retainedBytes: Int; public let evictions: Int
+    public var hitRate: Double { requests == 0 ? 0 : Double(revalidated) / Double(requests) }
 }
 
 struct ProjectionCache {
@@ -62,40 +46,45 @@ struct ProjectionCache {
     private static let entryLimit = 128
     private var entries: [ProjectionKey: Projection] = [:]
     private var usage: [ProjectionKey] = []
-    private var bytes = 0
+    private var bytes = 0; private var requests = 0; private var revalidated = 0
+    private var fullReads = 0; private var bytesReceived = 0; private var bytesSaved = 0; private var evictions = 0
+
+    var metrics: ProjectionCacheMetrics {
+        ProjectionCacheMetrics(requests: requests, revalidated: revalidated, fullReads: fullReads,
+                               bytesReceived: bytesReceived, bytesSaved: bytesSaved,
+                               entryCount: usage.count, retainedBytes: bytes, evictions: evictions)
+    }
 
     mutating func value(for key: ProjectionKey) -> Projection? {
         guard let value = entries[key] else { return nil }
-        usage.removeAll { $0 == key }
-        usage.append(key)
-        return value
+        usage.removeAll { $0 == key }; usage.append(key); return value
     }
+
+    mutating func recordRevalidated(savedBytes: Int) { requests += 1; revalidated += 1; bytesSaved += savedBytes }
+    mutating func recordFullRead(receivedBytes: Int) { requests += 1; fullReads += 1; bytesReceived += receivedBytes }
 
     mutating func insert(_ value: Projection, for key: ProjectionKey) {
         remove(key)
         let cost = charge(value, key)
         guard cost <= Self.byteLimit else { return }
         while let oldest = usage.first, bytes + cost > Self.byteLimit || usage.count >= Self.entryLimit {
-            remove(oldest)
+            remove(oldest); evictions += 1
         }
-        entries[key] = value
-        usage.append(key)
-        bytes += cost
+        entries[key] = value; usage.append(key); bytes += cost
     }
 
     mutating func purge(project: String?) {
-        // Installation-wide lists may also contain the affected project.
-        for key in usage where key.query.projectID.opaqueID == project.opaqueID || key.query.projectID == nil { remove(key) }
+        purge { $0.query.projectID.opaqueID == project.opaqueID || $0.query.projectID == nil }
     }
+
+    mutating func purge(where predicate: (ProjectionKey) -> Bool) { for key in usage where predicate(key) { remove(key) } }
 
     mutating func remove(_ key: ProjectionKey) {
         guard let value = entries.removeValue(forKey: key) else { return }
-        usage.removeAll { $0 == key }
-        bytes -= charge(value, key)
+        usage.removeAll { $0 == key }; bytes -= charge(value, key)
     }
 
     private func charge(_ value: Projection, _ key: ProjectionKey) -> Int {
-        // Include spare Data capacity, the full query key, and entry/LRU overhead.
         value.body.count * 2 + key.query.url.absoluteString.utf8.count * 2 + 1024
     }
 }
@@ -109,6 +98,8 @@ extension String {
 }
 
 extension ChecklistClient {
+    public func cacheMetrics() -> ProjectionCacheMetrics { cache.metrics }
+
     public func read(_ query: ProjectionQuery) async throws -> Projection {
         var (request, key) = try projectionRequest(query)
         let canReuse = query.reusable && (query.projectID == nil || query.scopeGeneration != nil)
@@ -118,10 +109,8 @@ extension ChecklistClient {
         return try await exchangeProjection(request, key: key) { reply in
             if reply.response.statusCode == 304 {
                 guard let cached, !reply.noStore, let etag = reply.response.value(forHTTPHeaderField: "ETag"),
-                      etag == cached.etag else {
-                    cache.remove(key)
-                    throw ClientError.invalidResponse
-                }
+                      etag == cached.etag else { cache.remove(key); throw ClientError.invalidResponse }
+                cache.recordRevalidated(savedBytes: cached.body.count)
                 return cached
             }
             try reply.validate()
@@ -130,8 +119,8 @@ extension ChecklistClient {
             let serverTag = reply.response.value(forHTTPHeaderField: "ETag")
             let tag = reply.noStore ? nil : serverTag.flatMap { $0.isStrongChecklistETag ? $0 : nil }
             let result = Projection(body: reply.body, etag: tag)
-            if canReuse && tag != nil { cache.insert(result, for: key) }
-            else { cache.remove(key) }
+            cache.recordFullRead(receivedBytes: reply.body.count)
+            if canReuse && tag != nil { cache.insert(result, for: key) } else { cache.remove(key) }
             return result
         }
     }
@@ -145,7 +134,6 @@ extension ChecklistClient {
                   reply.response.mimeType == "text/plain", reply.response.textEncodingName?.lowercased() == "utf-8"
             else { throw ClientError.invalidResponse }
             let text = String(decoding: reply.body, as: UTF8.self)
-            // Reject decoder repairs and preserve every stored byte, including a leading U+FEFF.
             guard text.utf8.elementsEqual(reply.body) else { throw ClientError.invalidResponse }
             return text
         }
@@ -156,34 +144,25 @@ extension ChecklistClient {
         if let project = query.projectID, deniedProjects.contains(project.opaqueID) { throw ClientError.revoked }
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
         let bearer: String
-        do { bearer = try token() }
-        catch ClientError.pairingRequired { throw ClientError.stale }
+        do { bearer = try token() } catch ClientError.pairingRequired { throw ClientError.stale }
         let request = try http.request("GET", query.path, query: query.arguments, token: bearer)
-        let key = ProjectionKey(
-            installation: scope,
-            query: QueryIdentity(url: request.url!, projectID: query.projectID, generation: query.scopeGeneration)
-        )
+        let key = ProjectionKey(installation: scope, query: QueryIdentity(url: request.url!, projectID: query.projectID, generation: query.scopeGeneration))
         return (request, key)
     }
 
     private func exchangeProjection<Result>(
         _ request: URLRequest, key: ProjectionKey, process: (HTTPReply) throws -> Result
     ) async throws -> Result {
-        // Only the latest request for an exact projection can publish.
-        let requestID = UUID()
-        let stamp = authorityStamp
+        let requestID = UUID(); let stamp = authorityStamp
         guard reads[key] != nil || reads.count < 64 else { throw ClientError.stale }
         reads[key]?.task.cancel()
         let task = Task { [http] in try await http.exchange(request) }
         reads[key] = ActiveRead(id: requestID, task: task)
         defer { if reads[key]?.id == requestID { reads[key] = nil } }
-        let reply = try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: { task.cancel() }
+        let reply = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         try checkStamp(stamp)
         let project = key.query.projectID
-        guard reads[key]?.id == requestID,
-              project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+        guard reads[key]?.id == requestID, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
         noteRefusal(reply.response.statusCode, project: project)
         return try process(reply)
     }

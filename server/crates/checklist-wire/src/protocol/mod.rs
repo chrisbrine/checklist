@@ -169,10 +169,7 @@ impl ReadKind {
     }
 
     pub fn cacheable(self, query: &ReadQuery) -> bool {
-        !matches!(
-            self,
-            Self::Projects | Self::Bootstrap | Self::Events | Self::Request
-        ) && !query.has("message_id")
+        !matches!(self, Self::Events | Self::Request) && !query.has("message_id")
     }
 
     pub fn byte_limit(self, query: &ReadQuery) -> usize {

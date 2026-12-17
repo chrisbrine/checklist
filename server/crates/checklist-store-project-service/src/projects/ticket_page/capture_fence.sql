@@ -1,12 +1,18 @@
--- Newest event per covered project and installation-wide (CL-690): one probe each on
--- events_scope_newest_idx. Only that index supplies the -seq order, and the IS NULL
--- probe orders by project_id too because IS NULL fixes no sort key. $1 projects.
-SELECT GREATEST(
-    COALESCE((SELECT max(seq) FROM unnest($1::text[]) AS coverage(id)
-        CROSS JOIN LATERAL (SELECT seq FROM checklist.events WHERE project_id=coverage.id
-          ORDER BY -seq LIMIT 1) e),0),
-    COALESCE((SELECT seq FROM checklist.events WHERE project_id IS NULL
-      ORDER BY project_id,-seq LIMIT 1),0)),
-    event_window_epoch,extract(epoch from statement_timestamp())::bigint,
-    COALESCE(pg_collation_actual_version('checklist.ticket_search_default'::regcollation),'unknown')
-FROM checklist.installation WHERE singleton
+-- O(1) board capture fence from `event_fence_counters` (CL-691 B3 / CL-694),
+-- reading only `event_fence_counters_all_family_idx` (0 event partitions touched).
+-- $1 projects.
+SELECT COALESCE(f.max_seq, 0),
+       COALESCE(f.event_count, 0),
+       i.event_window_epoch,
+       extract(epoch from statement_timestamp())::bigint,
+       COALESCE(pg_collation_actual_version('checklist.ticket_search_default'::regcollation),'unknown'),
+       COALESCE((SELECT sum(revision)::text FROM checklist.agents_scope_revision
+         WHERE project_id=ANY($1::text[])), '0')
+FROM checklist.installation i
+LEFT JOIN LATERAL (
+    SELECT max(max_seq) AS max_seq,
+           sum(event_count)::bigint AS event_count
+    FROM checklist.event_fence_counters
+    WHERE family = '' AND project_id = ANY(array_append($1::text[], ''))
+) f ON true
+WHERE i.singleton

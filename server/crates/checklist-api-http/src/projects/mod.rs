@@ -125,9 +125,10 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
     let (parts, _) = request.into_parts();
     let result = async {
         let (token, args) = (bearer(&parts.headers)?, read_arguments(&parts, read)?);
+        let if_none_match = field(&parts.headers, "if-none-match")?;
         let view = routes
             .service
-            .read_project_resource(token, read, &args)
+            .read_project_resource_conditional(token, read, &args, if_none_match)
             .await?;
         conditional::respond(routes.project, &parts, read, view)
     }

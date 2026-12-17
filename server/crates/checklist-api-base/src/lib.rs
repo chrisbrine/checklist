@@ -21,6 +21,27 @@ pub type ReserveOutput =
 #[derive(Clone, Copy)]
 pub struct BoundedRawOutput;
 
+/// True when any comma-separated tag in a single `If-None-Match` value matches `etag`
+/// (rejecting wildcard `*` because a scoped validator is required).
+pub fn tags_match(header_value: &str, etag: &str) -> bool {
+    !etag.is_empty()
+        && etag != "*"
+        && header_value
+            .split(',')
+            .map(str::trim)
+            .any(|tag| tag != "*" && tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
+/// True when any `If-None-Match` header matches `etag` (rejecting wildcard `*`).
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    !etag.is_empty()
+        && etag != "*"
+        && headers
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .any(|field| field.to_str().is_ok_and(|tags| tags_match(tags, etag)))
+}
+
 /// Revalidate a representation from a currently authorized read.
 pub fn conditional_read(
     headers: &HeaderMap,
@@ -28,14 +49,7 @@ pub fn conditional_read(
     cacheable: bool,
     send: impl FnOnce() -> Response,
 ) -> Response {
-    let matches = cacheable
-        && headers.get_all(header::IF_NONE_MATCH).iter().any(|field| {
-            field.to_str().is_ok_and(|tags| {
-                tags.split(',')
-                    .map(str::trim)
-                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
-            })
-        });
+    let matches = cacheable && if_none_match_matches(headers, etag);
     let mut response = if matches {
         StatusCode::NOT_MODIFIED.into_response()
     } else {

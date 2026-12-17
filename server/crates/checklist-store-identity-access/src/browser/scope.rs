@@ -7,17 +7,17 @@ use checklist_store_identity_service::activity::{ActivitySubject, Coverage};
 use serde_json::Value;
 use sqlx::PgConnection;
 
-/// The reader's live grants up to the web's live-project bound, returned in
-/// project order: projects it can stream first, then the newest, so the bound
-/// never strips its last `events_read` project and breaks its stream. Beyond
-/// the bound a project is hidden rather than refusing the reader (CL-591; CL-592).
+type GrantRow = (String, i64, Option<String>, Value, i64, i64, i64);
+
 pub(super) async fn browser_grants(
     db: &mut PgConnection,
     issuer: &str,
 ) -> Result<Vec<BrowserProjectGrant>, AuthError> {
-    let rows: Vec<(String, i64, Option<String>, Value)> = sqlx::query_as(
-        "SELECT project_id,generation,workspace_id,capabilities FROM (
-           SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,g.capabilities::jsonb
+    let rows: Vec<GrantRow> = sqlx::query_as(
+        "SELECT project_id,generation,workspace_id,capabilities,project_revision,policy_revision,taxonomy_revision FROM (
+           SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,
+                  g.capabilities::jsonb,p.revision::bigint AS project_revision,
+                  p.policy_revision::bigint,p.taxonomy_revision::bigint
            FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
            WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived
            ORDER BY g.capabilities ? 'events_read' DESC,p.created_at DESC,p.id LIMIT $2) newest
@@ -30,11 +30,10 @@ pub(super) async fn browser_grants(
     rows.into_iter().map(decode_grant).collect()
 }
 
-fn decode_grant(
-    (project_id, generation, workspace, encoded): (String, i64, Option<String>, Value),
-) -> Result<BrowserProjectGrant, AuthError> {
+fn decode_grant(row: GrantRow) -> Result<BrowserProjectGrant, AuthError> {
+    let (project_id, generation, workspace_id, encoded, project_revision, policy_revision, taxonomy_revision) = row;
     let capabilities: Vec<_> = serde_json::from_value(encoded).map_err(|_| Error::Unauthorized)?;
-    if workspace.is_some()
+    if workspace_id.is_some()
         || !browser_capabilities_valid(&capabilities)
         || capabilities.windows(2).any(|pair| pair[0] >= pair[1])
     {
@@ -44,6 +43,10 @@ fn decode_grant(
         project_id,
         generation,
         capabilities,
+        project_revision,
+        policy_revision,
+        taxonomy_revision,
+        project_archived: false,
     })
 }
 
@@ -119,6 +122,10 @@ mod tests {
                     project_id: project_id.into(),
                     generation: 1,
                     capabilities,
+                    project_revision: 1,
+                    policy_revision: 1,
+                    taxonomy_revision: 1,
+                    project_archived: false,
                 })
                 .collect(),
             remaining_millis: 0,

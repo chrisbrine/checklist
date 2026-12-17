@@ -168,7 +168,7 @@ async fn fence(
     kinds: &[&str],
     owner: bool,
 ) -> (i64, i64) {
-    let (new, _, _, _): (i64, i64, i64, String) = sqlx::query_as(FENCE)
+    let (new, _, _, _, _, _): (i64, i64, i64, i64, i64, String) = sqlx::query_as(FENCE)
         .bind(projects)
         .bind(kinds)
         .bind(owner)
@@ -202,7 +202,7 @@ async fn received(db: &mut PgConnection, projects: &[&str]) -> (i64, i64) {
 }
 
 async fn ticket_head(db: &mut PgConnection, project: &str) -> (i64, i64) {
-    let (new, _, _): (i64, i64, i64) = sqlx::query_as(TICKET_HEAD)
+    let (new, _, _, _, _): (i64, i64, i64, i64, i64) = sqlx::query_as(TICKET_HEAD)
         .bind(project)
         .fetch_one(&mut *db)
         .await
@@ -216,7 +216,7 @@ async fn ticket_head(db: &mut PgConnection, project: &str) -> (i64, i64) {
 }
 
 async fn capture(db: &mut PgConnection, projects: &[&str]) -> (i64, i64) {
-    let (new, _, _, _): (i64, i64, i64, String) = sqlx::query_as(CAPTURE)
+    let (new, _, _, _, _, _): (i64, i64, i64, i64, String, String) = sqlx::query_as(CAPTURE)
         .bind(projects)
         .fetch_one(&mut *db)
         .await
@@ -321,6 +321,7 @@ async fn assert_counter_fences_skip_events(db: &mut PgConnection) {
         "EXECUTE new_head('p1')".to_owned(),
         "EXECUTE new_head('p3')".to_owned(),
         format!("EXECUTE new_received('{}')", array(PROJECT_SETS[0])),
+        format!("EXECUTE new_capture('{}')", array(PROJECT_SETS[0])),
         format!(
             "EXECUTE new_fence('{}','{}',false,'{{}}',NULL)",
             array(PROJECT_SETS[0]),

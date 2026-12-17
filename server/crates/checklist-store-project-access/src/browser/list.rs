@@ -103,8 +103,8 @@ async fn rows(
         .collect();
     let mut projects: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'selector','p1_' || pg_catalog.encode(pg_catalog.convert_to(id,'UTF8'),'hex'),
-                'name',left(name,256),'tickets_readable',id::text=ANY($2))
-         FROM checklist.projects WHERE id::text=ANY($1) AND NOT archived ORDER BY name,id",
+                'name',left(name,256),'tickets_readable',id=ANY($2::text[]))
+         FROM checklist.projects WHERE id=ANY($1::text[]) AND NOT archived ORDER BY name,id",
     )
     .bind(grants.keys().copied().collect::<Vec<_>>())
     .bind(readable_tickets)

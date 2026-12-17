@@ -40,38 +40,66 @@ impl From<Vec<Value>> for Rows {
     }
 }
 
-async fn cursor<'a>(
+struct Fence<'a> {
+    cursor: Cursor<'a>,
+    state: Value,
+    bucket: i64,
+}
+
+fn fence_projects<'a>(scope: &'a Scope<'a>) -> Vec<&'a str> {
+    if scope.kind != ReadKind::NeedsYou || scope.media_ids.is_empty() {
+        return scope.ids.clone();
+    }
+    let mut ids = scope.ids.clone();
+    for id in &scope.media_ids {
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    ids
+}
+
+async fn fence<'a>(
     db: &mut PgConnection,
     scope: &Scope<'_>,
     key: &'a CursorKey,
     binding: &Value,
-) -> Result<(Cursor<'a>, i64), Error> {
-    let (fence, epoch, now, read_revision): (i64, i64, i64, String) =
-        sqlx::query_as(include_str!("fence.sql"))
-            .bind(&scope.ids)
-            .bind(event_families(scope.kind))
-            .bind(matches!(scope.kind, ReadKind::History | ReadKind::NeedsYou))
-            .bind(agent_families(scope.kind))
-            .bind(scope.query.get("machine_id").or_else(|| {
-                (scope.kind == ReadKind::Received)
-                    .then_some(scope.object.as_deref())
-                    .flatten()
-            }))
-            .fetch_one(db)
-            .await?;
+) -> Result<Fence<'a>, Error> {
+    let projects = fence_projects(scope);
+    let (cursor_seq, validator_seq, event_count, epoch, now, read_revision): (
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        String,
+    ) = sqlx::query_as(include_str!("fence.sql"))
+        .bind(&projects)
+        .bind(event_families(scope.kind))
+        .bind(matches!(scope.kind, ReadKind::History | ReadKind::NeedsYou))
+        .bind(agent_families(scope.kind))
+        .bind(scope.query.get("machine_id").or_else(|| {
+            (scope.kind == ReadKind::Received)
+                .then_some(scope.object.as_deref())
+                .flatten()
+        }))
+        .fetch_one(db)
+        .await?;
     let normalized = json!([
         scope.kind,
         scope.project,
         scope.object,
         scope.query.without_cursor(),
-        fence,
+        cursor_seq,
         epoch,
         read_revision
     ]);
-    Ok((
-        Cursor::new(key, now, "browser-rich-v1", binding, &normalized)?,
-        now / 3600,
-    ))
+    let state = json!([cursor_seq, validator_seq, event_count, epoch, read_revision]);
+    Ok(Fence {
+        cursor: Cursor::new(key, now, "browser-rich-v1", binding, &normalized)?,
+        state,
+        bucket: now.div_euclid(3600),
+    })
 }
 
 fn event_families(kind: ReadKind) -> &'static [&'static str] {
@@ -79,10 +107,14 @@ fn event_families(kind: ReadKind) -> &'static [&'static str] {
     match kind {
         Tickets => &[
             "task", "ticket", "project", "tag", "status", "epic", "triage", "group", "message",
+            "attempt", "session", "taxonomy",
         ],
-        Triages => &["task", "ticket", "triage", "group", "status"],
-        Epics => &["task", "ticket", "epic", "group"],
-        History => &["task", "ticket", "message", "delivery"],
+        Triages => &[
+            "task", "ticket", "triage", "group", "status", "project", "taxonomy", "attempt",
+            "session",
+        ],
+        Epics => &["task", "ticket", "epic", "group", "project", "status"],
+        History => &["task", "ticket", "message", "delivery", "conversation"],
         NeedsYou => &[
             "task",
             "ticket",
@@ -90,11 +122,27 @@ fn event_families(kind: ReadKind) -> &'static [&'static str] {
             "human_request",
             "media_item",
             "media_round",
+            "media_review_type",
+            "media_intake",
+            "media_review_context",
+            "attachment",
+            "object",
+            "project",
         ],
         Attachments => &["task", "ticket", "attachment", "object"],
-        Attempts => &["task", "ticket", "attempt"],
-        Review => &["task", "ticket", "review", "finding", "manifest"],
+        Attempts => &["task", "ticket", "attempt", "session"],
+        Review => &[
+            "task",
+            "ticket",
+            "review",
+            "finding",
+            "manifest",
+            "review_request",
+            "batch",
+        ],
         Relations => &["task", "ticket", "relation"],
+        Roster | Agents => &["session", "machine", "project"],
+        Received => &["task", "ticket", "message", "delivery"],
         _ => &[],
     }
 }
@@ -103,7 +151,8 @@ fn agent_families(kind: ReadKind) -> &'static [&'static str] {
     match kind {
         ReadKind::Roster => &["computers", "current", "sessions"],
         ReadKind::Agents => &["current", "sessions"],
-        ReadKind::Received => &["received"],
+        ReadKind::Received => &["received", "sessions"],
+        ReadKind::Tickets | ReadKind::Triages | ReadKind::Attempts => &["sessions"],
         _ => &[],
     }
 }
@@ -113,20 +162,48 @@ pub(super) async fn read(
     scope: &Scope<'_>,
     key: &CursorKey,
     binding: &Value,
-) -> Result<(Value, i64), Error> {
-    let (cursor, bucket) = cursor(db, scope, key, binding).await?;
+    validator: Option<&str>,
+) -> Result<BrowserResponse, Error> {
+    let fence = fence(db, scope, key, binding).await?;
     let offset = scope
         .query
         .get("cursor")
-        .map(|value| cursor.open(value))
+        .map(|value| fence.cursor.open(value))
         .transpose()?
         .unwrap_or(0);
+    let cacheable = scope.kind.cacheable(scope.query);
+    let selector = scope.selector();
+    let tags = if cacheable {
+        let plain = validator::validator_tag(binding, &selector, &fence.state, None)?;
+        let bucketed =
+            validator::validator_tag(binding, &selector, &fence.state, Some(fence.bucket))?;
+        if let Some(matched) = validator::match_paged_tag(validator, true, &plain, &bucketed) {
+            return Ok(BrowserResponse {
+                body: BrowserBody::Json(Value::Null),
+                etag: Some(matched.to_owned()),
+                not_modified: true,
+            });
+        }
+        Some((plain, bucketed))
+    } else {
+        None
+    };
     let window = Window {
         offset,
         limit: scope.query.limit(25),
     };
     let rows = select(db, scope, &window).await?;
-    Ok((page(scope, &window, &cursor, &rows)?, bucket))
+    let (value, has_more) = page(scope, &window, &fence.cursor, &rows)?;
+    let wrapped = json!({"data":value});
+    if json_bytes(&wrapped)? > scope.kind.byte_limit(scope.query) {
+        return Err(Error::ResultTooLarge);
+    }
+    let etag = tags.map(|(plain, bucketed)| if has_more { bucketed } else { plain });
+    Ok(BrowserResponse {
+        body: BrowserBody::Json(wrapped),
+        etag,
+        not_modified: false,
+    })
 }
 
 async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Result<Rows, Error> {
@@ -149,12 +226,13 @@ fn page(
     window: &Window,
     cursor: &Cursor<'_>,
     rows: &Rows,
-) -> Result<Value, Error> {
+) -> Result<(Value, bool), Error> {
     let count = fitting_rows(scope, window, cursor, rows)?;
     let next = (count < rows.rows.len())
         .then(|| cursor.seal_stable(window.offset + count as i64))
         .transpose()?;
-    Ok(envelope(scope, rows, count, next))
+    let has_more = next.is_some();
+    Ok((envelope(scope, rows, count, next), has_more))
 }
 
 fn fitting_rows(

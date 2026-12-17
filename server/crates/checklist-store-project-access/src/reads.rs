@@ -1,3 +1,4 @@
+mod conditional;
 mod resolve;
 mod source_attempt;
 
@@ -55,6 +56,17 @@ impl ProjectAccess<'_> {
         read: Read<'_>,
         args: &Value,
     ) -> Result<ResourceView, ReadError> {
+        self.read_project_resource_conditional(access, read, args, None)
+            .await
+    }
+
+    pub async fn read_project_resource_conditional(
+        &self,
+        access: &str,
+        read: Read<'_>,
+        args: &Value,
+        if_none_match: Option<&str>,
+    ) -> Result<ResourceView, ReadError> {
         let audience = request_audience(access)?;
         let (mut tx, installation) = self.primary.begin(Lane::Snapshot).await?;
         let subject = self
@@ -65,49 +77,67 @@ impl ProjectAccess<'_> {
         if !owner && args.get("view").is_some() {
             return Err(Error::Unauthorized.into());
         }
-
-        let (
-            ReadGrants {
-                projects: grants,
-                roles,
-            },
-            preloaded,
-        ) = self
+        let (ReadGrants { projects: grants, roles }, preloaded) = self
             .project_read_grants(&mut tx, &subject, read, args, owner)
             .await?;
-        // Derive a separate key from the installation's identity verifier key.
-        // This binds all replicas sharing that configured key and store.
         let signed = self.identity.credentials().project_cursor_key();
-        let read_state = ReadState {
-            owner,
-            grants: &grants,
-            binding: bind_reader_roles(
-                json!([
-                    self.primary.identity().incarnation,
-                    installation.authority_epoch,
-                    audience,
-                    subject.issuer_id(),
-                    subject.generation(),
-                    self.key_version,
-                    grants
-                ]),
-                &roles,
-            ),
-            key: signed.as_ref(),
-        };
-        if let Read::Triages(project) = read {
-            let view = self
-                .project_triage_view(&mut tx, project, args, &read_state)
-                .await?;
-            tx.commit().await?;
-            return Ok(view);
-        }
-        let (result, content) = self
-            .project_result(&mut tx, (read, preloaded.as_ref()), args, &read_state)
+        let binding = self.read_binding(
+            installation.authority_epoch,
+            audience,
+            &subject,
+            &grants,
+            &roles,
+        );
+        let read_state = ReadState { owner, grants: &grants, binding, key: signed.as_ref() };
+        let view = self
+            .dispatch_conditional_read(&mut tx, (read, preloaded.as_ref()), args, &read_state, if_none_match)
             .await?;
-        let etag = project_read_etag(read, args, &read_state, &result, content.as_deref())?;
         tx.commit().await?;
+        Ok(view)
+    }
+
+    async fn dispatch_conditional_read(
+        &self,
+        db: &mut sqlx::PgConnection,
+        (read, preloaded): (
+            Read<'_>,
+            Option<&checklist_store_projects::resolution::SessionProjectAccess>,
+        ),
+        args: &Value,
+        state: &ReadState<'_>,
+        if_none_match: Option<&str>,
+    ) -> Result<ResourceView, ReadError> {
+        if let Read::Triages(project) = read {
+            return self.project_triage_view(db, project, args, state).await;
+        }
+        if let Some(etag) = conditional::precheck(db, read, args, state, if_none_match).await? {
+            return Ok(ResourceView { data: Value::Null, etag });
+        }
+        let (result, content) = self.project_result(db, (read, preloaded), args, state).await?;
+        let etag = conditional::compute_etag(db, read, args, state, &result, content.as_deref()).await?;
         Ok(ResourceView { data: result, etag })
+    }
+
+    fn read_binding(
+        &self,
+        authority_epoch: i64,
+        audience: Audience,
+        subject: &Subject,
+        grants: &[(String, i64)],
+        roles: &[(&'static str, String)],
+    ) -> Value {
+        bind_reader_roles(
+            json!([
+                self.primary.identity().incarnation,
+                authority_epoch,
+                audience,
+                subject.issuer_id(),
+                subject.generation(),
+                self.key_version,
+                grants
+            ]),
+            roles,
+        )
     }
 
     async fn project_result(
@@ -246,23 +276,6 @@ impl ProjectAccess<'_> {
 
         Ok(view)
     }
-}
-
-fn project_read_etag(
-    read: Read<'_>,
-    args: &Value,
-    state: &ReadState<'_>,
-    result: &Value,
-    content: Option<&str>,
-) -> Result<String, Error> {
-    projects::resource_etag(
-        &state.binding,
-        read.method(),
-        read.project(),
-        args,
-        result,
-        content,
-    )
 }
 
 fn bind_reader_roles(mut binding: Value, roles: &[(&str, String)]) -> Value {
