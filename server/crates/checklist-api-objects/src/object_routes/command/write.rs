@@ -1,3 +1,4 @@
+mod events;
 mod reservation;
 
 pub(super) use super::submission::Submission;
@@ -17,7 +18,6 @@ use checklist_store_admission::{
     CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
 };
 use checklist_store_core::Error;
-use checklist_store_runtime::events::EventDraft;
 use checklist_store_runtime::identity::{AgentAction, AgentCommand, Mutation, OwnerCommand};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -115,7 +115,10 @@ async fn apply_intent(
         Intent::Commit(..) | Intent::Add(..) => {
             return queue_upload(db, (objects, project, issuer), intent, proof_digest).await;
         }
-        Intent::Update(args) => attachment_changes::update(db, project, issuer, args).await,
+        Intent::Update(args) => {
+            let data = attachment_changes::update(db, project, issuer, args).await;
+            return events::finish_attachment_update(intent, data, (project, principal, proof));
+        }
         Intent::Settle(args, original) => {
             let result = missing::settle(
                 db,
@@ -125,7 +128,7 @@ async fn apply_intent(
                 missing.as_ref().ok_or(Error::InvalidInput)?,
             )
             .await;
-            return finish_settlement(intent, result, (project, principal, proof), *original);
+            return events::finish_settlement(intent, result, (project, principal, proof), *original);
         }
     };
     finish_write(intent, data)
@@ -157,46 +160,6 @@ async fn queue_upload(
         })),
         Err(error) => finish_write(intent, Err(error)),
     }
-}
-
-fn finish_settlement(
-    intent: &Intent,
-    result: Result<(Value, bool), ObjectsError>,
-    (project, principal, proof): (&str, String, Option<Uuid>),
-    original: bool,
-) -> Result<TransactionWork<CommandOutcome>, Error> {
-    let event = result
-        .as_ref()
-        .ok()
-        .filter(|(_, changed)| *changed)
-        .map(|(data, _)| {
-            let kind = if original {
-                "attachment_original_loss_settled"
-            } else {
-                "storage_managed_file_loss_settled"
-            };
-            let entity = data["task_id"]
-                .as_str()
-                .or_else(|| data["attachment_id"].as_str())
-                .or_else(|| data["record_id"].as_str());
-            let global = data["family"] == "historical_backup_catalog";
-            EventDraft {
-                id: Uuid::new_v4(),
-                project_id: (!global).then(|| project.into()),
-                entity_id: entity.map(str::to_owned),
-                actor: principal,
-                kind: kind.into(),
-                entity_kind: None,
-                entity_revision: None,
-                visibility: if global { "owner" } else { "project" }.into(),
-                visibility_key: None,
-                owner_proof_id: proof,
-                payload: data.clone(),
-            }
-        });
-    let mut work = finish_write(intent, result.map(|(value, _)| value))?;
-    work.events.extend(event);
-    Ok(work)
 }
 
 fn finish_write(

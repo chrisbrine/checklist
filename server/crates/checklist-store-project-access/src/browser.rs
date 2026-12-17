@@ -131,11 +131,12 @@ impl ProjectAccess<'_> {
         let mut snapshot =
             prepare_covered_bootstrap(self.primary, tx, &coverage, options.key).await?;
         let (epoch, head, now) = snapshot.validator_state();
+        let key_fp = options.key.fingerprint()?;
         let etag = rich::validator_tag(
             &scoped,
             &json!(["bootstrap", options.owner_writes]),
             &json!([&projects_state, true, epoch, head]),
-            Some(now.div_euclid(3600)),
+            Some((now.div_euclid(3600), &key_fp)),
         )?;
         if options.validator == Some(etag.as_str()) {
             snapshot.commit().await?;
@@ -180,7 +181,9 @@ impl ProjectAccess<'_> {
         }
         let page = list::ListPage { key: options.key, binding: identity_binding, cursor };
         let data = list::projects(&mut tx, reader, options.owner_writes, &page).await?;
-        let etag = projects_etag(&mut tx, &scoped, &selector, &state, &data, tag_plain).await?;
+        let etag =
+            projects_etag(&mut tx, options.key, (&scoped, &selector, &state), &data, tag_plain)
+                .await?;
         let not_modified = options.validator == Some(etag.as_str());
         tx.commit().await?;
         if not_modified {
@@ -227,6 +230,7 @@ impl ProjectAccess<'_> {
             &json!(["compact_tickets", &sel, options.query]),
             &json!([validator_seq, event_count, window]),
             now.div_euclid(3600),
+            options.key,
         )?;
         if let Some(matched) = rich::match_paged_tag(options.validator, offset == 0, &tag_plain, &tag_bucketed) {
             return Ok(not_modified_response(matched.to_owned()));
@@ -249,10 +253,12 @@ fn compact_tags(
     key_selector: &Value,
     state: &Value,
     bucket: i64,
+    key: &CursorKey,
 ) -> Result<(String, String), Error> {
+    let key_fp = key.fingerprint()?;
     Ok((
         rich::validator_tag(scoped, key_selector, state, None)?,
-        rich::validator_tag(scoped, key_selector, state, Some(bucket))?,
+        rich::validator_tag(scoped, key_selector, state, Some((bucket, &key_fp)))?,
     ))
 }
 
@@ -262,9 +268,8 @@ fn projects_selector(bootstrap: bool, owner_writes: bool, cursor: Option<&str>) 
 
 async fn projects_etag(
     tx: &mut PgConnection,
-    scoped: &Value,
-    selector: &Value,
-    state: &Value,
+    key: &CursorKey,
+    (scoped, selector, state): (&Value, &Value, &Value),
     data: &Value,
     tag_plain: String,
 ) -> Result<String, Error> {
@@ -274,7 +279,8 @@ async fn projects_etag(
     let now: i64 = sqlx::query_scalar("SELECT extract(epoch from statement_timestamp())::bigint")
         .fetch_one(tx)
         .await?;
-    rich::validator_tag(scoped, selector, state, Some(now.div_euclid(3600)))
+    let key_fp = key.fingerprint()?;
+    rich::validator_tag(scoped, selector, state, Some((now.div_euclid(3600), &key_fp)))
 }
 
 fn projects_response(bootstrap: bool, data: Value, etag: String) -> BrowserResponse {

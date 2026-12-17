@@ -2,19 +2,20 @@
 
 use super::{projects::ICON_SQL, *};
 
-/// Deterministic strong ETag computed solely from `(binding, selector, state, bucket)`.
-/// Non-cursor projections omit the hourly bucket (`bucket = None`).
+/// Deterministic strong ETag computed solely from `(binding, selector, state, cursor_window)`.
+/// Cursorless projections pass `cursor_window = None`; cursor-bearing projections bind both
+/// the hourly bucket and a one-way `CursorKey` fingerprint.
 pub(in crate::browser) fn validator_tag(
     binding: &Value,
     selector: &Value,
     state: &Value,
-    bucket: Option<i64>,
+    cursor_window: Option<(i64, &Digest)>,
 ) -> Result<String, Error> {
     let hash = Digest::canonical(&(
         "checklist-browser-read-v2",
         binding,
         selector,
-        bucket,
+        cursor_window,
         state,
     ))?;
     Ok(format!("\"{hash}\""))
@@ -80,7 +81,7 @@ pub(super) async fn ticket_state(
              SELECT max(max_seq) AS max_seq, sum(event_count)::bigint AS event_count
              FROM checklist.event_fence_counters
              WHERE project_id=$1 AND project_id<>''
-               AND family=ANY('{task,ticket,group,triage,attempt,status,tag,taxonomy,manifest}'::text[])
+               AND family=ANY('{task,ticket,group,triage,attempt,status,tag,taxonomy,manifest,session,import_receipt}'::text[])
          ) f ON true
          WHERE t.project_id=$1 AND t.id=$2 AND NOT t.trashed AND NOT t.purged",
     )

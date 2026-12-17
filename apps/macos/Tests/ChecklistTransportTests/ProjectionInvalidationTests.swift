@@ -46,23 +46,8 @@ final class ProjectionInvalidationTests: XCTestCase, @unchecked Sendable {
     }
 
     func testTargetedEventInvalidationPreservesUnrelatedProjections() async throws {
-        let server = try LoopbackHTTPS()
+        let (server, client, validators, tag) = try await makeValidatorClient()
         defer { server.close() }
-        let device = SoftwareDevice()
-        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
-        let tag = "\"1-\(String(repeating: "d", count: 64))\""
-        let validators = Record<(String, String)>()
-        service.install(on: server) { request, reply in
-            guard request.path.hasPrefix("/v1/projects/") || request.path == "/v1/projects" else { return false }
-            let inm = request.headers["if-none-match"]
-            validators.add((request.path, inm ?? "<none>"))
-            let headers = ["ETag": tag, "Cache-Control": "private, no-cache"]
-            if inm == tag { reply.send(304, headers: headers) }
-            else { reply.json(["data": ["path": request.path]], headers: headers) }
-            return true
-        }
-        let client = server.client(storage: MemoryVault(), device: device)
-        try await pairClient(client, device: device, service: service)
         let queries = targetedQueries()
         for query in queries { _ = try await client.read(query) }
         await client.invalidateProjections(for: [
@@ -75,36 +60,31 @@ final class ProjectionInvalidationTests: XCTestCase, @unchecked Sendable {
         let secondRound = Dictionary(uniqueKeysWithValues: validators.values.suffix(queries.count))
         XCTAssertEqual(secondRound["/v1/projects/p/tickets"], "<none>")
         XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-1"], "<none>")
-        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2"], tag)
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2/context"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2/relations"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/by-key/CL-2"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-1/attachments"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2/attachments"], tag)
+        XCTAssertEqual(secondRound["/v1/projects/p/history"], tag)
         XCTAssertEqual(secondRound["/v1/projects/p/policy"], tag)
         XCTAssertEqual(secondRound["/v1/projects/p/taxonomy"], tag)
         XCTAssertEqual(secondRound["/v1/projects/other/tickets"], tag)
-        XCTAssertEqual(secondRound["/v1/projects"], tag)
+        XCTAssertEqual(secondRound["/v1/projects"], "<none>")
         await client.close()
     }
 
     func testCommittedCommandInvalidationIsTargeted() async throws {
-        let server = try LoopbackHTTPS()
+        let (server, client, validators, tag) = try await makeValidatorClient()
         defer { server.close() }
-        let device = SoftwareDevice()
-        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
-        let tag = "\"1-\(String(repeating: "e", count: 64))\""
-        let validators = Record<(String, String)>()
-        service.install(on: server) { request, reply in
-            guard request.path.hasPrefix("/v1/projects/") else { return false }
-            let inm = request.headers["if-none-match"]
-            validators.add((request.path, inm ?? "<none>"))
-            let headers = ["ETag": tag, "Cache-Control": "private, no-cache"]
-            if inm == tag { reply.send(304, headers: headers) }
-            else { reply.json(["data": [:]], headers: headers) }
-            return true
-        }
-        let client = server.client(storage: MemoryVault(), device: device)
-        try await pairClient(client, device: device, service: service)
         let queries = [
             ProjectionQuery(["v1", "projects", "p", "tickets", "t-1"], projectID: "p", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects", "p", "tickets", "t-2"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "by-key", "CL-2"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-1", "attachments"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-2", "attachments"], projectID: "p", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects", "p", "policy"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects"]),
         ]
         for query in queries { _ = try await client.read(query) }
         let intent = OwnerIntent(
@@ -116,9 +96,62 @@ final class ProjectionInvalidationTests: XCTestCase, @unchecked Sendable {
         for query in queries { _ = try await client.read(query) }
         let secondRound = Dictionary(uniqueKeysWithValues: validators.values.suffix(queries.count))
         XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-1"], "<none>")
-        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2"], tag)
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/by-key/CL-2"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-1/attachments"], "<none>")
+        XCTAssertEqual(secondRound["/v1/projects/p/tickets/t-2/attachments"], tag)
         XCTAssertEqual(secondRound["/v1/projects/p/policy"], tag)
+        XCTAssertEqual(secondRound["/v1/projects"], "<none>")
         await client.close()
+    }
+
+    func testQueriesOrchestratorBackupsAndDependentClassesInvalidate() async throws {
+        let (server, client, validators, tag) = try await makeValidatorClient()
+        defer { server.close() }
+        let queries = m1DependentQueries()
+        for query in queries { _ = try await client.read(query) }
+        await client.invalidateProjections(for: [
+            ResourceInvalidation(
+                id: "ev-pol", projectID: "p", entityID: "p", entityKind: "policy",
+                kind: "policy_updated", revision: 2, occurredAt: nil, delivery: nil
+            ),
+        ])
+        for query in queries { _ = try await client.read(query) }
+        let afterPolicy = Dictionary(uniqueKeysWithValues: validators.values.suffix(queries.count))
+        XCTAssertEqual(afterPolicy["/v1/projects"], "<none>")
+        XCTAssertEqual(afterPolicy["/v1/projects/p/tickets"], "<none>")
+        XCTAssertEqual(afterPolicy["/v1/projects/p/tickets/t-1"], "<none>")
+        XCTAssertEqual(afterPolicy["/v1/queries/storage_missing_list"], "<none>")
+        XCTAssertEqual(afterPolicy["/v1/backups/b-1"], "<none>")
+        XCTAssertEqual(afterPolicy["/v1/orchestrator"], tag)
+        XCTAssertEqual(afterPolicy["/v1/queries/media_round_list"], tag)
+        await assertProjectAndOrchestratorInvalidation(client: client, queries: queries, validators: validators, tag: tag)
+        await client.close()
+    }
+
+    private func assertProjectAndOrchestratorInvalidation(
+        client: ChecklistClient, queries: [ProjectionQuery], validators: Record<(String, String)>, tag: String
+    ) async {
+        await client.invalidateProjections(forCommitted: OwnerIntent(
+            method: "project_edit", target: .init(projectID: "p", form: "edit:p"), arguments: Data("{}".utf8)
+        ))
+        for query in queries { _ = try? await client.read(query) }
+        let afterProject = Dictionary(uniqueKeysWithValues: validators.values.suffix(queries.count))
+        XCTAssertEqual(afterProject["/v1/projects/p/tickets/t-1"], "<none>")
+        XCTAssertEqual(afterProject["/v1/projects/p/media/rounds"], "<none>")
+        XCTAssertEqual(afterProject["/v1/projects/p/messages"], "<none>")
+        XCTAssertEqual(afterProject["/v1/projects/p/history"], "<none>")
+        XCTAssertEqual(afterProject["/v1/queries/media_round_list"], "<none>")
+        XCTAssertEqual(afterProject["/v1/orchestrator"], "<none>")
+        XCTAssertEqual(afterProject["/v1/backups/b-1"], "<none>")
+        XCTAssertEqual(afterProject["/v1/queries/cleanup_job_get"], tag)
+
+        await client.invalidateProjections(forCommitted: OwnerIntent(
+            method: "epic_create", target: .init(projectID: "p", form: "epic:new"), arguments: Data("{}".utf8)
+        ))
+        for query in queries { _ = try? await client.read(query) }
+        let afterEpic = Dictionary(uniqueKeysWithValues: validators.values.suffix(queries.count))
+        XCTAssertEqual(afterEpic["/v1/projects"], "<none>")
     }
 
     func testRevocationEpochBumpFenceAndReauthPurgeCache() async throws {
@@ -167,14 +200,16 @@ final class ProjectionInvalidationTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(afterDeny.entryCount, 0)
         await client.close()
     }
+}
 
-    private func pairClient(_ client: ChecklistClient, device: SoftwareDevice, service: ScriptedService) async throws {
+private extension ProjectionInvalidationTests {
+    func pairClient(_ client: ChecklistClient, device: SoftwareDevice, service: ScriptedService) async throws {
         _ = try await client.probe()
         device.permit()
         try await client.pair(approvalID: service.approval, code: service.code, confirmedServerID: service.serverID)
     }
 
-    private func assertClientError(_ expected: ClientError, _ body: () async throws -> Void) async {
+    func assertClientError(_ expected: ClientError, _ body: () async throws -> Void) async {
         do {
             try await body()
             XCTFail("Expected \(expected)")
@@ -185,15 +220,60 @@ final class ProjectionInvalidationTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    private func targetedQueries() -> [ProjectionQuery] {
+    func makeValidatorClient() async throws -> (LoopbackHTTPS, ChecklistClient, Record<(String, String)>, String) {
+        let server = try LoopbackHTTPS()
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
+        let tag = "\"1-\(String(repeating: "e", count: 64))\""
+        let validators = Record<(String, String)>()
+        service.install(on: server) { request, reply in
+            let matches = request.path == "/v1/projects" || request.path.hasPrefix("/v1/projects/")
+                || request.path.hasPrefix("/v1/queries/") || request.path == "/v1/orchestrator"
+                || request.path.hasPrefix("/v1/backups/")
+            guard matches else { return false }
+            let inm = request.headers["if-none-match"]
+            validators.add((request.path, inm ?? "<none>"))
+            let headers = ["ETag": tag, "Cache-Control": "private, no-cache"]
+            if inm == tag { reply.send(304, headers: headers) }
+            else { reply.json(["data": ["path": request.path]], headers: headers) }
+            return true
+        }
+        let client = server.client(storage: MemoryVault(), device: device)
+        try await pairClient(client, device: device, service: service)
+        return (server, client, validators, tag)
+    }
+
+    func targetedQueries() -> [ProjectionQuery] {
         [
             ProjectionQuery(["v1", "projects", "p", "tickets"], projectID: "p", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects", "p", "tickets", "t-1"], projectID: "p", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects", "p", "tickets", "t-2"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-2", "context"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-2", "relations"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "by-key", "CL-2"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-1", "attachments"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-2", "attachments"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "history"], arguments: [.init(name: "task_id", value: "t-2")], projectID: "p", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects", "p", "policy"], projectID: "p", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects", "p", "taxonomy"], projectID: "p", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects", "other", "tickets"], projectID: "other", scopeGeneration: "1"),
             ProjectionQuery(["v1", "projects"]),
+        ]
+    }
+
+    func m1DependentQueries() -> [ProjectionQuery] {
+        [
+            ProjectionQuery(["v1", "projects"]),
+            ProjectionQuery(["v1", "projects", "p", "tickets"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "tickets", "t-1"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "media", "rounds"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "messages"], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "projects", "p", "history"], arguments: [.init(name: "task_id", value: "t-1")], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "queries", "media_round_list"], arguments: [.init(name: "project_id", value: "p")], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "queries", "storage_missing_list"], arguments: [.init(name: "project_id", value: "p")], projectID: "p", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "queries", "cleanup_job_get"], arguments: [.init(name: "project_id", value: "other")], projectID: "other", scopeGeneration: "1"),
+            ProjectionQuery(["v1", "orchestrator"]),
+            ProjectionQuery(["v1", "backups", "b-1"]),
         ]
     }
 }

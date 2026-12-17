@@ -128,3 +128,53 @@ pub(super) fn copy_text(details: &mut Value, raw: &Value, fields: &[&str], limit
         }
     }
 }
+
+pub(super) async fn finish_project_commit(
+    db: &mut PgConnection,
+    project: &str,
+    keys: &Keys,
+    created: &BTreeMap<&'static str, Vec<String>>,
+) -> Result<(), Error> {
+    let taxonomy_changed = created.contains_key("statuses") || created.contains_key("tags");
+    sqlx::query(
+        "UPDATE checklist.projects SET revision=revision+1,
+            taxonomy_revision=taxonomy_revision+CASE WHEN $5 THEN 1 ELSE 0 END,
+            next_ticket_number=$2,next_epic_number=$3,
+            next_triage_number=$4,updated_at=statement_timestamp()
+         WHERE id=$1",
+    )
+    .bind(project)
+    .bind(keys.ticket)
+    .bind(keys.epic)
+    .bind(keys.triage)
+    .bind(taxonomy_changed)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn restore_project_rollback(
+    db: &mut PgConnection,
+    project: &str,
+    created: &Value,
+    previous: &Value,
+) -> Result<(), Error> {
+    let taxonomy_changed = ["statuses", "tags"]
+        .iter()
+        .any(|k| created[*k].as_array().is_some_and(|v| !v.is_empty()));
+    sqlx::query(
+        "UPDATE checklist.projects SET revision=revision+1,
+           taxonomy_revision=taxonomy_revision+CASE WHEN $3 THEN 1 ELSE 0 END,
+           next_ticket_number=($2->>'next_ticket_number')::bigint,
+           next_epic_number=($2->>'next_epic_number')::bigint,
+           next_triage_number=($2->>'next_triage_number')::bigint,
+           updated_at=statement_timestamp()
+         WHERE id=$1",
+    )
+    .bind(project)
+    .bind(previous)
+    .bind(taxonomy_changed)
+    .execute(db)
+    .await?;
+    Ok(())
+}

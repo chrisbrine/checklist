@@ -119,7 +119,7 @@ pub(super) async fn capture(
     db: &mut PgConnection,
     state: &ReadState<'_>,
     context: &QueryContext<'_>,
-    project_revisions: &[(String, i64, bool, bool)],
+    project_revisions: &[ProjectRevision],
 ) -> Result<Captured, Fault> {
     let input = context.input;
     let view = input.view.as_ref();

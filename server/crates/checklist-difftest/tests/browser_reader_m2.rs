@@ -12,6 +12,10 @@ mod caching_invalidation;
 mod caching_part2;
 #[path = "browser_reader_m2/caching_part2_invalidation.rs"]
 mod caching_part2_invalidation;
+#[path = "browser_reader_m2/caching_part2_regressions.rs"]
+mod caching_part2_regressions;
+#[path = "browser_reader_m2/caching_part2_regressions_io.rs"]
+mod caching_part2_regressions_io;
 #[path = "browser_reader_m2/events.rs"]
 mod m2_events;
 #[path = "browser_reader_m2/seed.rs"]

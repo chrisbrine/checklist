@@ -240,3 +240,87 @@ test("CL-694 Part 2: Workspace uses row-level deltas, reconnects without full re
   assert.ok(loadCalls.includes("initial") && loadCalls.includes("passive"));
   assert.ok(statusLog.some(entry => entry.text === "Connected" && entry.warning === false));
 });
+
+test("CL-694 W1: consecutive Workspace.recheck() revalidates /v1/projects with If-None-Match", async t => {
+  const projectsList = [{id: project, selector, name: "One"}];
+  const body = JSON.stringify({data: {projects: projectsList, has_more: false}});
+  const bodyBytes = new TextEncoder().encode(body).length;
+  const cache = new ProjectionCache("v");
+  const calls = serve(t, (path, headers) => {
+    assert.equal(path, "/v1/projects");
+    return headers["If-None-Match"] === '"p-etag-1"' ? notModified('"p-etag-1"') : reply(body, '"p-etag-1"');
+  });
+  const app = makeWorkspaceApp({
+    cache, projectsList, listPath: paths.tickets(project, {}, null),
+    loadCalls: [], deltaCalls: [], statusLog: [],
+    onBootstrap: async () => ({events_covered: false, event_cursor: null, projects: projectsList}),
+  });
+  const workspace = new Workspace(app);
+  workspace.recheck();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  workspace.recheck();
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.deepEqual(calls.map(c => c.validator), [null, '"p-etag-1"']);
+  assert.equal(cache.stats.requests, 2);
+  assert.equal(cache.stats.revalidated, 1);
+  assert.equal(cache.stats.bytesSaved, bodyBytes);
+});
+
+test("CL-694 W2: /relations ignores single-ticket narrowing and applyDeltas keeps detail cache for revalidation", async t => {
+  const frontier = new LiveFrontier();
+  frontier.receive(
+    {type: "change", cursor: "c-1"},
+    JSON.stringify({project_id: project, projection: "tickets", ticket_ids: ["t-1"]}),
+    text => JSON.parse(text),
+  );
+  const batch = frontier.take();
+  const t2Relations = paths.section(project, "t-2", "relations", null);
+  const t2Attachments = paths.section(project, "t-2", "attachments", null);
+  assert.equal(affects(batch, describe(t2Relations), t2Relations), true, "target ticket edit must invalidate other ticket's /relations");
+  assert.equal(affects(batch, describe(t2Attachments), t2Attachments), false, "unrelated ticket /attachments stays cached");
+
+  // When main.applyDeltas returns true, detail cache entry must survive until detail.load revalidates.
+  const projectsList = [{id: project, selector, name: "One"}];
+  const cache = new ProjectionCache("v");
+  const listPath = paths.tickets(project, {}, null);
+  const t1Path = paths.ticket(project, "t-1");
+  let detailLoadCount = 0;
+  let detailHadTag = false;
+  let releaseDetail;
+  const detailRefreshed = new Promise(resolve => { releaseDetail = resolve; });
+  t.mock.method(globalThis, "fetch", async (_url, init = {}) => makeOpenStream([
+    `event: ready\nid: c-1\ndata: {}\n\nevent: change\nid: c-2\ndata: ${JSON.stringify({project_id: project, projection: "tickets", ticket_ids: ["t-1"]})}\n\n`,
+  ], init.signal));
+  const deltaCalls = [];
+  const app = makeWorkspaceApp({
+    cache, projectsList, listPath, loadCalls: [], deltaCalls, statusLog: [],
+    onBootstrap: async () => ({events_covered: true, event_cursor: "boot-1", projects: projectsList}),
+  });
+  app.detail = {
+    view: {ticket: "t-1"},
+    paths: () => [t1Path],
+    clear: () => {},
+    load: async () => {
+      detailLoadCount += 1;
+      if (detailLoadCount === 1) {
+        cache.put(listPath, '"list-1"', '{"rows":[]}', 11);
+        cache.put(t1Path, '"t1-1"', '{"id":"t-1"}', 12);
+        return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 15));
+      detailHadTag = cache.get(t1Path)?.etag === '"t1-1"';
+      releaseDetail();
+      return true;
+    },
+  };
+  const workspace = new Workspace(app);
+  await workspace.bootstrap(false);
+  await detailRefreshed;
+  await new Promise(resolve => setTimeout(resolve, 15));
+  workspace.stop();
+
+  assert.equal(deltaCalls.length, 1);
+  assert.equal(detailHadTag, true, "applyDeltas must preserve detailed entry in keep for concurrent detail.load revalidation");
+  assert.equal(cache.get(listPath), null, "list-page cache entry must still be evicted after applyDeltas");
+});

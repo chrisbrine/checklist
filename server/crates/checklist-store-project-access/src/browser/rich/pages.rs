@@ -107,14 +107,16 @@ fn event_families(kind: ReadKind) -> &'static [&'static str] {
     match kind {
         Tickets => &[
             "task", "ticket", "project", "tag", "status", "epic", "triage", "group", "message",
-            "attempt", "session", "taxonomy",
+            "attempt", "session", "taxonomy", "import_receipt",
         ],
         Triages => &[
-            "task", "ticket", "triage", "group", "status", "project", "taxonomy", "attempt",
-            "session",
+            "task", "ticket", "triage", "group", "status", "tag", "project", "taxonomy", "attempt",
+            "session", "import_receipt",
         ],
-        Epics => &["task", "ticket", "epic", "group", "project", "status"],
-        History => &["task", "ticket", "message", "delivery", "conversation"],
+        Epics => &["task", "ticket", "epic", "group", "project", "status", "import_receipt"],
+        History => &[
+            "task", "ticket", "message", "delivery", "conversation", "session", "import_receipt",
+        ],
         NeedsYou => &[
             "task",
             "ticket",
@@ -128,9 +130,10 @@ fn event_families(kind: ReadKind) -> &'static [&'static str] {
             "attachment",
             "object",
             "project",
+            "import_receipt",
         ],
-        Attachments => &["task", "ticket", "attachment", "object"],
-        Attempts => &["task", "ticket", "attempt", "session"],
+        Attachments => &["task", "ticket", "attachment", "object", "import_receipt"],
+        Attempts => &["task", "ticket", "attempt", "session", "import_receipt"],
         Review => &[
             "task",
             "ticket",
@@ -139,10 +142,11 @@ fn event_families(kind: ReadKind) -> &'static [&'static str] {
             "manifest",
             "review_request",
             "batch",
+            "import_receipt",
         ],
-        Relations => &["task", "ticket", "relation"],
+        Relations => &["task", "ticket", "relation", "project", "import_receipt"],
         Roster | Agents => &["session", "machine", "project"],
-        Received => &["task", "ticket", "message", "delivery"],
+        Received => &["task", "ticket", "message", "delivery", "session", "import_receipt"],
         _ => &[],
     }
 }
@@ -152,9 +156,37 @@ fn agent_families(kind: ReadKind) -> &'static [&'static str] {
         ReadKind::Roster => &["computers", "current", "sessions"],
         ReadKind::Agents => &["current", "sessions"],
         ReadKind::Received => &["received", "sessions"],
-        ReadKind::Tickets | ReadKind::Triages | ReadKind::Attempts => &["sessions"],
+        ReadKind::Tickets | ReadKind::Triages | ReadKind::Attempts | ReadKind::History => {
+            &["sessions"]
+        }
         _ => &[],
     }
+}
+
+enum PageTags {
+    Hit(String),
+    Miss(Option<(String, String)>),
+}
+
+fn prepare_tags(
+    scope: &Scope<'_>,
+    key: &CursorKey,
+    binding: &Value,
+    fence: &Fence,
+    validator: Option<&str>,
+) -> Result<PageTags, Error> {
+    if !scope.kind.cacheable(scope.query) {
+        return Ok(PageTags::Miss(None));
+    }
+    let selector = scope.selector();
+    let plain = validator::validator_tag(binding, &selector, &fence.state, None)?;
+    let key_fp = key.fingerprint()?;
+    let bucketed =
+        validator::validator_tag(binding, &selector, &fence.state, Some((fence.bucket, &key_fp)))?;
+    if let Some(matched) = validator::match_paged_tag(validator, true, &plain, &bucketed) {
+        return Ok(PageTags::Hit(matched.to_owned()));
+    }
+    Ok(PageTags::Miss(Some((plain, bucketed))))
 }
 
 pub(super) async fn read(
@@ -171,22 +203,15 @@ pub(super) async fn read(
         .map(|value| fence.cursor.open(value))
         .transpose()?
         .unwrap_or(0);
-    let cacheable = scope.kind.cacheable(scope.query);
-    let selector = scope.selector();
-    let tags = if cacheable {
-        let plain = validator::validator_tag(binding, &selector, &fence.state, None)?;
-        let bucketed =
-            validator::validator_tag(binding, &selector, &fence.state, Some(fence.bucket))?;
-        if let Some(matched) = validator::match_paged_tag(validator, true, &plain, &bucketed) {
+    let tags = match prepare_tags(scope, key, binding, &fence, validator)? {
+        PageTags::Hit(etag) => {
             return Ok(BrowserResponse {
                 body: BrowserBody::Json(Value::Null),
-                etag: Some(matched.to_owned()),
+                etag: Some(etag),
                 not_modified: true,
             });
         }
-        Some((plain, bucketed))
-    } else {
-        None
+        PageTags::Miss(tags) => tags,
     };
     let window = Window {
         offset,

@@ -219,8 +219,9 @@ export function mergeBatch(target, source) {
 function ticketPathTarget(path) {
   if (typeof path !== "string") return null;
   const url = new URL(path, "https://checklist.invalid");
-  const detail = url.pathname.match(/^\/v1\/projects\/([^/]+)\/tickets\/([^/]+)(?:\/[a-z]+)?$/);
+  const detail = url.pathname.match(/^\/v1\/projects\/([^/]+)\/tickets\/([^/]+)(?:\/([a-z]+))?$/);
   if (detail) {
+    if (detail[3] === "relations") return null;
     try { return {project: detail[1], ticketId: decodeURIComponent(detail[2])}; } catch { return null; }
   }
   const history = url.pathname.match(/^\/v1\/projects\/([^/]+)\/history$/);

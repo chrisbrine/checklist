@@ -3,7 +3,7 @@ use crate::browser_protocol::View;
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::{Fault, ReadState};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashSet};
@@ -91,62 +91,60 @@ impl Input {
             .map_or("tickets", |view| view.surface.as_str())
     }
 }
+#[derive(Serialize, sqlx::FromRow)]
+pub struct ProjectRevision {
+    id: String,
+    revision: i64,
+    archived: bool,
+    icon_ok: bool,
+    next_number: i64,
+    next_epic_number: i64,
+    next_triage_number: i64,
+    workspace_label: Option<String>,
+}
+
 pub async fn project_revisions(
     db: &mut PgConnection,
     ids: &[&str],
     include_archived: bool,
-    include_icon_ok: bool,
-) -> Result<Vec<(String, i64, bool, bool)>, Error> {
+    include_full: bool,
+    include_workspace: bool,
+) -> Result<Vec<ProjectRevision>, Error> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let sql = if include_icon_ok {
-        "SELECT p.id::text,p.revision::bigint,p.archived,
-                CASE WHEN jsonb_typeof(p.details->'icon_asset')='object' THEN
-                  (SELECT count(*)=1 FROM (
-                     SELECT 1 FROM checklist.object_references r
-                     JOIN checklist.objects o ON o.id=r.object_id
-                     WHERE r.project_id=p.id AND r.ref_id=p.id AND r.ref_kind='project'
-                       AND r.representation='icon' AND r.ticket_id IS NULL AND r.active
-                       AND o.project_id=p.id AND o.ticket_id IS NULL AND o.kind='project_icon'
-                       AND o.state='available' AND o.bucket_role='managed'
-                       AND o.provider_version IS NULL AND o.size>0
-                     LIMIT 2
-                   ) candidate)
-                ELSE false END
-         FROM checklist.projects p
-         WHERE p.id=ANY($1::text[]) AND ($2 OR NOT p.archived) ORDER BY p.id"
-    } else {
-        "SELECT id::text,revision::bigint,archived,false
-         FROM checklist.projects
-         WHERE id=ANY($1::text[]) AND ($2 OR NOT archived) ORDER BY id"
-    };
-    Ok(sqlx::query_as(sql)
+    Ok(sqlx::query_as(include_str!("ticket_page/project_revisions.sql"))
         .bind(ids)
         .bind(include_archived)
+        .bind(include_full)
+        .bind(include_workspace)
         .fetch_all(db)
         .await?)
 }
 
-pub fn revisions_from_projects(
-    projects: &[Value],
-    include_icon_ok: bool,
-) -> Vec<(String, i64, bool, bool)> {
+pub fn revisions_from_projects(projects: &[Value], include_full: bool) -> Vec<ProjectRevision> {
     let mut rows: Vec<_> = projects
         .iter()
         .filter_map(|row| {
-            let icon_ok = include_icon_ok
+            let icon_ok = include_full
                 && row.pointer("/icon_asset/availability")
                     == Some(&Value::String("available".into()));
-            Some((
-                row["id"].as_str()?.to_owned(),
-                row["revision"].as_i64()?,
-                row["archived"].as_bool().unwrap_or(false),
+            let counter = |field| include_full.then(|| row[field].as_i64()).flatten().unwrap_or(0);
+            Some(ProjectRevision {
+                id: row["id"].as_str()?.to_owned(),
+                revision: row["revision"].as_i64()?,
+                archived: row["archived"].as_bool().unwrap_or(false),
                 icon_ok,
-            ))
+                next_number: counter("next_number"),
+                next_epic_number: counter("next_epic_number"),
+                next_triage_number: counter("next_triage_number"),
+                workspace_label: include_full
+                    .then(|| row["workspace_label"].as_str().map(str::to_owned))
+                    .flatten(),
+            })
         })
         .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
     rows
 }
 
@@ -154,14 +152,14 @@ async fn load_owner_revisions(
     db: &mut PgConnection,
     input: &Input,
     state: &ReadState<'_>,
-) -> Result<(Option<Vec<Value>>, Vec<(String, i64, bool, bool)>), Fault> {
+) -> Result<(Option<Vec<Value>>, Vec<ProjectRevision>), Fault> {
     if !input.owner_view() {
         return Ok((None, Vec::new()));
     }
     let has_validator = input.http_summary.as_deref().is_some_and(|s| !s.is_empty());
     if has_validator && input.surface() != "overview" {
         let ids: Vec<&str> = state.grants.iter().map(|(id, _)| id.as_str()).collect();
-        return Ok((None, project_revisions(db, &ids, true, true).await?));
+        return Ok((None, project_revisions(db, &ids, true, true, state.owner).await?));
     }
     let projects = project_list(db, state).await?;
     let revisions = revisions_from_projects(&projects, true);

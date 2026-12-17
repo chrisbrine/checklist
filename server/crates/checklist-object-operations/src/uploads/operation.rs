@@ -86,24 +86,26 @@ impl Objects {
         issuer: &Issuer<'_>,
         operation: CommitOperation,
         copied: CopyResult<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Upload>, Error> {
         if !copied.matches(operation.upload, operation.command) {
             return Err(Error::Conflict);
         }
         let Some(pending) = pending(db, project, issuer, operation).await? else {
-            return Ok(());
+            return Ok(None);
         };
         if !pending.running {
-            return Ok(());
+            return Ok(None);
         }
-        let outcome = match self.finish_commit(db, project, issuer, copied).await {
+        let (published, outcome) = match self.finish_commit(db, project, issuer, copied).await {
             Ok(CommitOutcome::Published(upload)) => {
-                Ok(published_result(db, project, &upload, &pending).await?)
+                let data = published_result(db, project, &upload, &pending).await?;
+                (Some(upload), Ok(data))
             }
-            Ok(CommitOutcome::Rejected(reason)) => Err(reason.error()),
+            Ok(CommitOutcome::Rejected(reason)) => (None, Err(reason.error())),
             Err(error) => return Err(error),
         };
-        complete(db, &pending.principal, operation, outcome).await
+        complete(db, &pending.principal, operation, outcome).await?;
+        Ok(published)
     }
 }
 

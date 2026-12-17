@@ -11,6 +11,6 @@ LEFT JOIN LATERAL (
            sum(event_count)::bigint AS event_count
     FROM checklist.event_fence_counters
     WHERE project_id=$1 AND project_id<>''
-      AND family=ANY('{task,ticket,status,project,taxonomy}'::text[])
+      AND family=ANY('{task,ticket,status,project,taxonomy,import_receipt}'::text[])
 ) f ON true
 WHERE i.singleton

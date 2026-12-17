@@ -33,7 +33,7 @@ fn revision_tag(
 fn projects_tag(
     state: &ReadState<'_>,
     args: &Value,
-    rows: &[(String, i64, bool, bool)],
+    rows: &[projects::ticket_page::ProjectRevision],
 ) -> Result<String, Error> {
     format_tag(
         1,
@@ -92,11 +92,13 @@ async fn precheck_projects(
     state: &ReadState<'_>,
 ) -> Result<Option<String>, ReadError> {
     let ids: Vec<&str> = state.grants.iter().map(|(id, _)| id.as_str()).collect();
+    let full = args["detail_level"] != "compact";
     let rows = projects::ticket_page::project_revisions(
         db,
         &ids,
         args["include_archived"] == true,
-        args["detail_level"] != "compact",
+        full,
+        state.owner && full,
     )
     .await?;
     Ok(Some(projects_tag(state, args, &rows)?))
@@ -150,7 +152,7 @@ async fn epics_fence(db: &mut sqlx::PgConnection, project: &str) -> Result<(i64,
         "SELECT COALESCE(max(max_seq), 0), COALESCE(sum(event_count)::bigint, 0)
          FROM checklist.event_fence_counters
          WHERE project_id=$1 AND project_id<>''
-           AND family=ANY('{task,ticket,epic,group,project,status}'::text[])",
+           AND family=ANY('{task,ticket,epic,group,project,status,import_receipt}'::text[])",
     )
     .bind(project)
     .fetch_one(db)

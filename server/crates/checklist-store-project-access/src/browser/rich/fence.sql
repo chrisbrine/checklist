@@ -8,7 +8,8 @@ SELECT COALESCE(f.cursor_seq, 0),
        extract(epoch FROM transaction_timestamp())::bigint,
        COALESCE((SELECT sum(revision)::text FROM checklist.agents_scope_revision
          WHERE project_id=ANY($1::text[]) AND family=ANY($4::text[])
-           AND ($5::text IS NULL OR selector=$5 OR family='computers')),'0')
+           AND ($5::text IS NULL OR selector=$5 OR family='computers'
+                OR (family='sessions' AND 'received'=ANY($4::text[])))),'0')
 FROM checklist.installation i
 LEFT JOIN LATERAL (
     SELECT max(CASE WHEN $3 THEN owner_max_seq ELSE project_max_seq END) AS cursor_seq,

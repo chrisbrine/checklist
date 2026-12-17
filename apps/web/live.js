@@ -237,12 +237,14 @@ export class Workspace {
     return this.app.applyProjects(projects);
   }
 
-  async #refreshMain(batch, listed) {
+  async #refreshMain(batch, listed, detailed) {
     const deltas = typeof this.app.main.applyDeltas === "function" ? rowDeltaPayload(batch, listed) : null;
     if (deltas) {
       const handled = await this.app.main.applyDeltas(deltas);
       if (handled === true) {
-        this.app.cache.invalidate((info, path) => affects(batch, info, path));
+        const keep = new Set(detailed.map(normalize));
+        if (projectsChanged(batch)) keep.add("/v1/projects");
+        this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
         return true;
       }
     }
@@ -254,10 +256,11 @@ export class Workspace {
     const listed = this.app.main.paths();
     const detailed = this.app.detail.paths();
     const keep = new Set([...listed, ...detailed].map(normalize));
+    if (projectsChanged(batch)) keep.add("/v1/projects");
     this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
     const work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
-    if (listed.some(path => affects(batch, describe(path), path))) work.push(this.#refreshMain(batch, listed));
+    if (listed.some(path => affects(batch, describe(path), path))) work.push(this.#refreshMain(batch, listed, detailed));
     if (detailed.some(path => affects(batch, describe(path), path))) work.push(this.app.detail.load("passive"));
     await allCurrent(work);
   }

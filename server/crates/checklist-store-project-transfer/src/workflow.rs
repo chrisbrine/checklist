@@ -259,14 +259,9 @@ impl Work<'_> {
             .ok_or(Error::InvalidInput)?;
         let (revision, private) = self.rollback_material(db, receipt).await?;
         history::remove(db, self.project, receipt).await?;
-        materialize::remove(db, self.project, &private["created"]).await?;
-        let previous = &private["previous_project"];
-        sqlx::query(
-            "UPDATE checklist.projects SET revision=revision+1,
-               next_ticket_number=($2->>'next_ticket_number')::bigint,next_epic_number=($2->>'next_epic_number')::bigint,
-               next_triage_number=($2->>'next_triage_number')::bigint,updated_at=statement_timestamp()
-             WHERE id=$1",
-        ).bind(self.project).bind(previous).execute(&mut *db).await?;
+        let created = &private["created"];
+        materialize::remove(db, self.project, created).await?;
+        materialize::restore_project_rollback(db, self.project, created, &private["previous_project"]).await?;
         sqlx::query(
             "UPDATE checklist.workflow_records SET revision=revision+1,state='rolled_back',
                details=details||jsonb_build_object('rolled_back_by',$3::text)

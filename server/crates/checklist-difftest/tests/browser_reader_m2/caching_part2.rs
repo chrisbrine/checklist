@@ -111,12 +111,16 @@ pub(super) async fn owner_write(m: &MeasuredFixture, method: &'static str, args:
         .write_project_resource(&m.f.owner.access_token, method, Some(PROJECT), args, signed.mutation())
         .await
         .unwrap();
-    assert!(matches!(
-        receipt.outcome,
-        checklist_store_admission::ReceiptOutcome::Terminal(
-            checklist_store_admission::Terminal::Success(_)
-        )
-    ));
+    assert!(
+        matches!(
+            receipt.outcome,
+            checklist_store_admission::ReceiptOutcome::Terminal(
+                checklist_store_admission::Terminal::Success(_)
+            )
+        ),
+        "{method} failed: {:?}",
+        receipt.outcome
+    );
 }
 
 pub(super) async fn send_owner_note(m: &MeasuredFixture, body: &str) {
@@ -350,8 +354,16 @@ async fn cl694_part2_explain_o1_validators_zero_event_partitions() {
     let epics_lines: Vec<String> = sqlx::query_scalar(
         "EXPLAIN (ANALYZE, BUFFERS) SELECT COALESCE(max(max_seq), 0), COALESCE(sum(event_count)::bigint, 0) \
          FROM checklist.event_fence_counters WHERE project_id=$1 AND project_id<>'' \
-         AND family=ANY('{task,ticket,epic,group,project,status}'::text[])",
+         AND family=ANY('{task,ticket,epic,group,project,status,import_receipt}'::text[])",
     )
     .bind(PROJECT).fetch_all(&m.f.pool).await.unwrap();
     assert_no_event_partition_scan("reads/conditional.rs epics_fence", &epics_lines);
+
+    let proj_sql = include_str!("../../../checklist-store-project-service/src/projects/ticket_page/project_revisions.sql");
+    let proj_lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, BUFFERS) {proj_sql}")))
+        .bind(vec![PROJECT]).bind(true).bind(true).bind(true)
+        .fetch_all(&m.f.pool).await.unwrap();
+    let proj_plan = proj_lines.join("\n");
+    eprintln!("EXPLAIN ticket_page/project_revisions.sql:\n{proj_plan}");
+    assert!(!proj_plan.contains("events_20") && !proj_plan.contains("events_default"), "project_revisions bad plan:\n{proj_plan}");
 }
