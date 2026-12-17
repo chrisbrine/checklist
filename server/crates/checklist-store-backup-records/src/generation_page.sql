@@ -20,7 +20,12 @@ WITH page AS MATERIALIZED (
         )) THEN jsonb_build_object('object_id',m.id,'bucket',m.bucket,
             'key',m.object_key,'object_revision',m.revision,'provider_version',m.provider_version,
             'size',m.size,'sha256',encode(m.sha256,'hex')) END AS locator,
-        COALESCE(dc.active, false) AS direct_capture,
+        (COALESCE(dc.active, false)
+         OR g.state='capturing'
+         OR EXISTS(SELECT FROM checklist.backup_capture_barriers b
+                   JOIN checklist.backup_generations active ON active.id=b.backup_id
+                   WHERE b.state IN ('draining','capturing')
+                     AND active.parent_backup_id=g.id)) AS direct_capture,
         (EXISTS(SELECT FROM checklist.storage_holds h WHERE h.kind='restore_backup'
                 AND h.state='active' AND h.owner_reference_id=g.id)
          OR EXISTS(SELECT FROM checklist.backup_object_pins p

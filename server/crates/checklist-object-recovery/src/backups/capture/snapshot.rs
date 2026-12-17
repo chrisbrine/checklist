@@ -4,8 +4,8 @@ use super::{
     spool::{attempt_path, create_private, retire_spool, sync_parent},
     unproved,
 };
+use checklist_object_delta::incremental::{CaptureMetadata, freeze_incremental};
 use checklist_object_operations::backups::evict_page_cache;
-use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection, Postgres, Transaction, types::Json};
 use std::{
     path::{Path, PathBuf},
@@ -16,16 +16,6 @@ use std::{
 use tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter};
 use uuid::Uuid;
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CaptureMetadata {
-    pub(super) incarnation: Uuid,
-    pub(super) event_head: i64,
-    pub(super) projects: Vec<String>,
-    pub(super) objects: i64,
-    pub(super) logical_bytes: i64,
-    pub(super) database: StoredObject,
-}
 /// The snapshot token is valid only while the same primary transaction lives.
 /// The trusted provider must write a custom-format, full PostgreSQL dump from it.
 pub trait SnapshotWriter {
@@ -35,6 +25,7 @@ pub trait SnapshotWriter {
         output: &'a mut (impl AsyncWrite + Unpin + Send),
     ) -> impl Future<Output = Res<()>> + Send + 'a;
 }
+
 /// Connection parameters come from an operator-owned libpq service file.
 /// Neither DSNs nor credentials are put on the command line or logged.
 pub struct PgDump {
@@ -42,6 +33,7 @@ pub struct PgDump {
     pub service_file: PathBuf,
     pub service: String,
 }
+
 impl SnapshotWriter for PgDump {
     async fn write(
         &self,
@@ -77,8 +69,23 @@ impl SnapshotWriter for PgDump {
         ok.then_some(()).ok_or(Error::Unproved)
     }
 }
+
 impl Captures {
     pub(super) async fn freeze(
+        &self,
+        db: &mut PgConnection,
+        operation: Uuid,
+        path: &Path,
+        writer: &impl SnapshotWriter,
+    ) -> Res<()> {
+        if let Some(cfg) = &self.wal_config {
+            self.freeze_wal(db, operation, path, cfg).await
+        } else {
+            self.freeze_logical(db, operation, path, writer).await
+        }
+    }
+
+    async fn freeze_logical(
         &self,
         db: &mut PgConnection,
         operation: Uuid,
@@ -89,22 +96,14 @@ impl Captures {
         let mut tx = db
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
             .await?;
-        primary(&mut tx, self.incarnation).await?;
-        sqlx::query("SELECT 1 FROM checklist.backup_capture_barriers WHERE backup_id=$1 AND state='draining' FOR UPDATE")
-            .bind(&id).fetch_optional(&mut *tx).await?.ok_or(Error::Changed)?;
-        let in_flight: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.object_removal_intents
-                           WHERE state='admitted' OR (release_verified_at IS NOT NULL AND released_at IS NULL))",
-        ).fetch_one(&mut *tx).await?;
-        if in_flight {
-            return Err(Error::CaptureBlocked);
-        }
+        self.prepare_draining(&mut tx, &id).await?;
         let (event_head, snapshot): (i64, String) = sqlx::query_as(
             "SELECT event_head,pg_export_snapshot() FROM checklist.installation WHERE singleton",
         )
         .fetch_one(&mut *tx)
         .await?;
-        let (objects, logical_bytes, projects) = self.snapshot_bounds(&mut tx).await?;
+        let freeze =
+            freeze_incremental(&mut tx, &id, self.managed.bucket(), MAX_CAPTURE_OBJECTS).await?;
         retire_spool(path).await?;
         let database_part = Uuid::new_v4();
         let proof = self
@@ -113,47 +112,36 @@ impl Captures {
         let locator = self.recovery.locator(&format!(
             "system/backups/{operation}/database/{database_part}"
         ))?;
-        let metadata = CaptureMetadata {
-            incarnation: self.incarnation,
+        let metadata = CaptureMetadata::from_freeze(
+            self.incarnation,
             event_head,
-            projects,
-            objects,
-            logical_bytes,
-            database: StoredObject { locator, proof },
-        };
-        pin_snapshot(&mut tx, &id, database_part, &metadata).await?;
+            freeze,
+            StoredObject { locator, proof },
+            ("logical_pg_dump", None, None, 0),
+        );
+        commit_capturing(&mut tx, &id, database_part, &metadata).await?;
         tx.commit().await?;
         Ok(())
     }
-    async fn snapshot_bounds(
+
+    pub(super) async fn prepare_draining(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-    ) -> Res<(i64, i64, Vec<String>)> {
-        // Bound count and byte totals independently before any object dispatch.
-        // No SQL path silently drops a reachable or unsupported locator.
-        let (objects, logical_bytes, invalid): (i64, i64, bool) =
-            sqlx::query_as(include_str!("snapshot_bounds.sql"))
-                .bind(self.managed.bucket())
-                .bind(MAX_CAPTURE_OBJECTS + 1)
-                .fetch_one(&mut **tx)
-                .await?;
-        if objects > MAX_CAPTURE_OBJECTS {
-            return Err(Error::CaptureObjectCapacity);
+        id: &str,
+    ) -> Res<()> {
+        primary(tx, self.incarnation).await?;
+        let in_flight: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM checklist.object_removal_intents
+                           WHERE state='admitted' OR (release_verified_at IS NOT NULL AND released_at IS NULL))",
+        )
+        .fetch_one(&mut **tx)
+        .await?;
+        if in_flight {
+            return Err(Error::CaptureBlocked);
         }
-        if invalid {
-            return Err(Error::Unproved);
-        }
-        let projects: Vec<String> =
-            sqlx::query_scalar("SELECT id::text FROM checklist.projects ORDER BY id LIMIT 4097")
-                .fetch_all(&mut **tx)
-                .await?;
-        if projects.len() > 4096
-            || serde_json::to_vec(&projects).map_err(unproved)?.len() > 64 * 1024
-        {
-            return Err(Error::Unproved);
-        }
-        Ok((objects, logical_bytes, projects))
+        lock_and_clear_draining(tx, id).await
     }
+
     async fn write_dump(
         &self,
         path: &Path,
@@ -174,12 +162,14 @@ impl Captures {
         Ok(proof)
     }
 }
+
 struct DumpProofWriter<W> {
     inner: BufWriter<W>,
     hash: ring::digest::Context,
     bytes: u64,
     magic: [u8; 5],
 }
+
 impl<W: AsyncWrite + Unpin> DumpProofWriter<W> {
     fn new(inner: W) -> Self {
         Self {
@@ -189,6 +179,7 @@ impl<W: AsyncWrite + Unpin> DumpProofWriter<W> {
             magic: [0; 5],
         }
     }
+
     fn finish(self) -> Res<FileProof> {
         if self.bytes < 5 || &self.magic != b"PGDMP" {
             return Err(Error::Unproved);
@@ -200,6 +191,7 @@ impl<W: AsyncWrite + Unpin> DumpProofWriter<W> {
         })
     }
 }
+
 impl<W: AsyncWrite + Unpin> AsyncWrite for DumpProofWriter<W> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -218,27 +210,44 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for DumpProofWriter<W> {
         this.bytes += n as u64;
         Poll::Ready(Ok(n))
     }
+
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_flush(cx)
     }
+
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
-async fn pin_snapshot(
+
+pub(super) async fn lock_and_clear_draining(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+) -> Res<()> {
+    sqlx::query(
+        "SELECT 1 FROM checklist.backup_capture_barriers
+         WHERE backup_id=$1 AND state='draining' FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(Error::Changed)?;
+    for sql in [
+        "DELETE FROM checklist.backup_capture_locators WHERE backup_id=$1::checklist.entity_id",
+        "DELETE FROM checklist.backup_generation_deltas WHERE backup_id=$1::checklist.entity_id",
+        "DELETE FROM checklist.backup_objects WHERE backup_id=$1::checklist.entity_id",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn commit_capturing(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     database_part: Uuid,
     metadata: &CaptureMetadata,
 ) -> Res<()> {
-    let pinned = sqlx::query(include_str!("pin_snapshot.sql"))
-        .bind(id)
-        .execute(&mut **tx)
-        .await?
-        .rows_affected();
-    if pinned != metadata.objects as u64 {
-        return Err(Error::Unproved);
-    }
     reserve_recovery(tx, database_part, &metadata.database).await?;
     sqlx::query(include_str!("mark_capturing.sql"))
         .bind(id)
@@ -248,8 +257,19 @@ async fn pin_snapshot(
         .bind(Json(metadata))
         .execute(&mut **tx)
         .await?;
+    sqlx::query(
+        "UPDATE checklist.backup_generations
+         SET end_lsn = $2, base_backup_name = $3
+         WHERE id = $1 AND state = 'capturing'",
+    )
+    .bind(id)
+    .bind(&metadata.end_lsn)
+    .bind(&metadata.base_backup_name)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
+
 pub(super) async fn reserve_recovery(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,

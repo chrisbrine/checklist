@@ -42,6 +42,7 @@ impl Default for Settings {
             backup_age_identity_file: None,
             backup_pg_dump: None,
             backup_pg_service_file: None,
+            backup_wal_state_dir: None,
             backup_interval_hours: None,
         }
     }

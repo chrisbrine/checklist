@@ -17,8 +17,18 @@ use uuid::Uuid;
 /// The only principal that the private worker runs as a setup caller.
 pub const SERVICE_BACKUP_PRINCIPAL: &str = "service:backup-schedule";
 const METHOD: &str = "backup_create";
-/// A refused, failed or interrupted service attempt waits this long.
+/// A refused, failed or interrupted service attempt waits this long for
+/// intervals over one hour, and 15 minutes for hourly schedules.
 const SERVICE_BACKUP_RETRY: Duration = Duration::from_secs(60 * 60);
+const SERVICE_BACKUP_HOURLY_RETRY: Duration = Duration::from_secs(15 * 60);
+
+fn retry_wait(schedule: BackupSchedule) -> Duration {
+    if schedule.interval <= Duration::from_secs(60 * 60) {
+        SERVICE_BACKUP_HOURLY_RETRY
+    } else {
+        SERVICE_BACKUP_RETRY
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BackupSchedule {
@@ -66,7 +76,7 @@ fn decide(facts: &ScheduleFacts, schedule: BackupSchedule) -> Decision {
         return Decision::Wait;
     }
     match &facts.last {
-        Some(last) if last.age < SERVICE_BACKUP_RETRY => Decision::Wait,
+        Some(last) if last.age < retry_wait(schedule) => Decision::Wait,
         last => Decision::Start {
             after_failure: last
                 .as_ref()
@@ -337,6 +347,19 @@ mod tests {
         let due = attempt(hours(1), Some("BACKUP_IO_ERROR"));
         assert_eq!(
             decide(&facts(Some(hours(25)), false, Some(due)), DAY),
+            Decision::Start {
+                after_failure: Some((Uuid::nil(), "BACKUP_IO_ERROR".into()))
+            }
+        );
+        let hourly = BackupSchedule::every_hours(1).unwrap();
+        let recent_hourly = attempt(Duration::from_secs(14 * 60), Some("BACKUP_IO_ERROR"));
+        assert_eq!(
+            decide(&facts(Some(hours(2)), false, Some(recent_hourly)), hourly),
+            Decision::Wait
+        );
+        let due_hourly = attempt(Duration::from_secs(15 * 60), Some("BACKUP_IO_ERROR"));
+        assert_eq!(
+            decide(&facts(Some(hours(2)), false, Some(due_hourly)), hourly),
             Decision::Start {
                 after_failure: Some((Uuid::nil(), "BACKUP_IO_ERROR".into()))
             }

@@ -11,7 +11,7 @@ use checklist_domain::{
 use checklist_object_recovery::{
     backups::{
         CAPTURE_TIMEOUT, CaptureFiles, Captures, ExportRequest, PgDump, PgRestore,
-        PortablePublisher, VerifiedRetirement, projection_spool,
+        PortablePublisher, VerifiedRetirement, WalSnapshotConfig, projection_spool,
     },
     cleanup::{Cleanup, Step, Sweep},
 };
@@ -99,21 +99,34 @@ impl BackupWorker {
         })
     }
 
+    pub fn with_wal_state_dir(mut self, dir: PathBuf) -> Self {
+        self.captures = self.captures.with_wal_config(WalSnapshotConfig::new(dir));
+        self
+    }
+
     pub async fn turn(&mut self, store: &Store) -> Result<bool, Error> {
         self.periodic_cleanup(store).await?;
-        if self.reconcile_exhausted_capture(store).await? {
+        if self.reconcile_exhausted_capture(store).await? || self.drain_retiring(store).await? {
             return Ok(true);
         }
         let Some(mut operation) = store.claim_private_operation(self.owner).await? else {
             return self.idle_turn(store).await;
         };
-        match operation.method() {
-            "backup_export" => self.export(&mut operation).await?,
-            "restore_preview" | "restore_create" => self.restore(store, &mut operation).await?,
-            "backup_create" => self.capture(store, &mut operation).await?,
-            _ => self.prune(&mut operation).await?,
-        }
+        self.dispatch_operation(store, &mut operation).await?;
         Ok(true)
+    }
+
+    async fn dispatch_operation(
+        &mut self,
+        store: &Store,
+        operation: &mut PrivateOperation<'_>,
+    ) -> Result<(), Error> {
+        match operation.method() {
+            "backup_export" => self.export(operation).await,
+            "restore_preview" | "restore_create" => self.restore(store, operation).await,
+            "backup_create" => self.capture(store, operation).await,
+            _ => self.prune(operation).await,
+        }
     }
 
     async fn reconcile_exhausted_capture(&self, store: &Store) -> Result<bool, Error> {
@@ -142,7 +155,18 @@ impl BackupWorker {
             .cleanup_turn(store, checklist_api::object_retention::CLEAR_JOB)
             .await;
         let exact = self.cleanup_turn(store, "retention_bytes").await;
-        Ok(scheduled? || exact?)
+        if scheduled? || exact? {
+            return Ok(true);
+        }
+        match self.captures.preseal_batch(64).await {
+            Ok(counts) => {
+                Ok(counts.encrypted + counts.reflinked + counts.copied + counts.reused > 0)
+            }
+            Err(error) => {
+                eprintln!("private object preseal deferred [{}]", error.code());
+                Ok(false)
+            }
+        }
     }
 
     async fn capture(
@@ -155,22 +179,26 @@ impl BackupWorker {
         create_generation_dir(&directory)?;
         let database = directory.join("database.pg");
         let manifest = directory.join("manifest.json");
-        self.captures
-            .begin(id)
-            .await
-            .map_err(|_| Error::RetentionUnproved)?;
+        let t_begin = tokio::time::Instant::now();
+        match self.captures.begin(id).await {
+            Ok(()) => (),
+            Err(StorageError::Busy) => return operation.yield_work().await,
+            Err(_) => return Err(Error::RetentionUnproved),
+        }
+        let begin_ms = t_begin.elapsed().as_millis() as u64;
         let files = CaptureFiles {
             database: &database,
             manifest: &manifest,
         };
-        let capture = self.captures.materialize(id, files, &self.dump);
+        let capture = self.materialize_with_drain_retry(id, files);
         let result = renew_during(capture, async || operation.renew().await).await?;
         files
             .retire()
             .await
             .map_err(|_| Error::EffectRequiresReconciliation)?;
         match result {
-            Ok(verified) => {
+            Ok(mut verified) => {
+                verified.telemetry.phase_ms.begin_ms = begin_ms;
                 operation
                     .finish(async move |db| {
                         checklist_api::object_retention::finish_capture(db, id, verified).await
@@ -195,6 +223,22 @@ impl BackupWorker {
             }
         }
         Ok(())
+    }
+
+    async fn materialize_with_drain_retry(
+        &self,
+        id: Uuid,
+        files: CaptureFiles<'_>,
+    ) -> Result<checklist_object_recovery::backups::VerifiedCapture, StorageError> {
+        for attempt in 0..20 {
+            match self.captures.materialize(id, files, &self.dump).await {
+                Err(StorageError::CaptureBlocked) if attempt < 19 => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                outcome => return outcome,
+            }
+        }
+        Err(StorageError::CaptureBlocked)
     }
 
     async fn prune(&self, operation: &mut PrivateOperation<'_>) -> Result<(), Error> {
@@ -239,14 +283,6 @@ impl BackupWorker {
             eprintln!("private clear schedule deferred [{}]", error.code());
         }
         Ok(())
-    }
-}
-
-fn prune_refusal(result: Result<(), PruneError>) -> Result<Option<&'static str>, Error> {
-    match result {
-        Ok(()) => Ok(None),
-        Err(PruneError::Store(error)) => Err(error),
-        Err(error) => Ok(Some(error.code())),
     }
 }
 

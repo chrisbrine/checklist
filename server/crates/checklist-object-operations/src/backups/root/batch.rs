@@ -24,22 +24,10 @@ impl BackupRoot {
             runtime: Handle::current(),
         };
         let (root, hold) = (self.clone(), ctx.clone());
-        let (parents, entries) = disk(move || {
-            let _hold = hold;
-            let parents = Arc::new(root.parents(&keys[0], true)?.ok_or(Error::Unproved)?);
-            let p = last_parent(&parents);
-            let rows = keys
-                .into_iter()
-                .map(|k| Ok((file_at(p, &k.name)?.is_some(), k)))
-                .collect::<Res<Vec<_>>>()?;
-            Ok((parents, rows))
-        })
-        .await?;
+        let entries = disk(move || prepare_managed(&root, keys, hold)).await?;
         let budget = Arc::new(Semaphore::new(MANAGED_COPY_BYTE_BUDGET));
-        let mut staged: Vec<PendingFile> = stream::iter(copies.iter().zip(entries))
-            .map(|((s, d), (e, k))| {
-                self.stage_managed(garage, &parents, &budget, &ctx, (s, d, k, e))
-            })
+        let staged: Vec<PendingFile> = stream::iter(copies.iter().zip(entries))
+            .map(|((s, d), (p, e, k))| self.stage_managed(garage, p, &budget, &ctx, (s, d, k, e)))
             .buffer_unordered(MANAGED_COPY_CONCURRENCY)
             .try_collect::<Vec<_>>()
             .await?
@@ -47,26 +35,18 @@ impl BackupRoot {
             .flatten()
             .collect();
         let root = self.clone();
-        disk(move || {
-            let _pub = ctx;
-            let files: Vec<_> = staged.iter_mut().filter_map(|p| p.staged.take()).collect();
-            sync_batch(last_parent(&parents), &files)?;
-            drop(files);
-            staged.into_iter().try_for_each(|mut p| p.publish())?;
-            sync_parents(&root.directory, &parents)
-        })
-        .await
+        disk(move || publish_staged(&root, staged, ctx)).await
     }
     async fn stage_managed(
         &self,
         garage: &ExactStorage,
-        parents: &Arc<Vec<StdFile>>,
+        parents: Arc<Vec<StdFile>>,
         budget: &Arc<Semaphore>,
         ctx: &Publication,
         (src, dst, key, exists): (&StoredObject, &StoredObject, BackupKey, bool),
     ) -> Res<Option<PendingFile>> {
         if exists {
-            let (root, p, exp, hold) = (self.clone(), parents.clone(), dst.proof, ctx.clone());
+            let (root, p, exp, hold) = (self.clone(), parents, dst.proof, ctx.clone());
             let ok = disk(move || verify_existing(&root, &p, &key, exp, hold)).await?;
             return ok.then_some(None).ok_or(Error::Changed);
         }
@@ -77,18 +57,60 @@ impl BackupRoot {
             .await
             .map_err(unproved)?;
         let (body, _) = garage.open(src).await.map_err(|e| map_open_err(e, &key))?;
-        let spec = (parents.clone(), key, dst.proof, Some(ctx.clone()));
+        let spec = (parents, key, dst.proof, Some(ctx.clone()));
         self.stage_reader(spec, body.into_async_read())
             .await
             .map(Some)
     }
 }
+type PreparedTarget = (Arc<Vec<StdFile>>, bool, BackupKey);
+fn publish_staged(root: &BackupRoot, mut staged: Vec<PendingFile>, _pub: Publication) -> Res<()> {
+    if staged.is_empty() {
+        return Ok(());
+    }
+    let files: Vec<_> = staged.iter_mut().filter_map(|p| p.staged.take()).collect();
+    sync_batch(&root.directory, &files)?;
+    drop(files);
+    staged.iter_mut().try_for_each(PendingFile::publish)?;
+    let mut prev = None;
+    for p in &staged {
+        let ptr = Arc::as_ptr(p.parents());
+        if prev.replace(ptr) != Some(ptr) {
+            sync(last_parent(p.parents()))?;
+        }
+    }
+    sync_parents(&root.directory, staged[0].parents())
+}
+fn resolve_parents(
+    root: &BackupRoot,
+    shared: &mut Option<Arc<Vec<StdFile>>>,
+    k: &BackupKey,
+) -> Res<Arc<Vec<StdFile>>> {
+    if !k.is_managed_backup() {
+        return Ok(Arc::new(root.parents(k, true)?.ok_or(Error::Unproved)?));
+    }
+    if let Some(p) = shared {
+        return Ok(p.clone());
+    }
+    Ok(shared
+        .insert(Arc::new(root.parents(k, true)?.ok_or(Error::Unproved)?))
+        .clone())
+}
+fn prepare_managed(root: &BackupRoot, keys: Vec<BackupKey>, _hold: Publication) -> Res<Vec<PreparedTarget>> {
+    let mut shared: Option<Arc<Vec<StdFile>>> = None;
+    keys.into_iter()
+        .map(|k| {
+            let parents = resolve_parents(root, &mut shared, &k)?;
+            let exists = file_at(last_parent(&parents), &k.name)?.is_some();
+            Ok((parents, exists, k))
+        })
+        .collect()
+}
 fn map_open_err(err: Error, key: &BackupKey) -> Error {
     match err {
-        Error::Storage(crate::backend::Error::Missing) => {
-            uuid::Uuid::try_parse_ascii(key.name.as_bytes())
-                .map_or(Error::Unproved, Error::CaptureSourceMissing)
-        }
+        Error::Storage(crate::backend::Error::Missing) => key
+            .object_id()
+            .map_or(Error::Unproved, Error::CaptureSourceMissing),
         other => other,
     }
 }
@@ -112,17 +134,20 @@ fn managed_keys(copies: &[(StoredObject, StoredObject)]) -> Res<Vec<BackupKey>> 
     let ordered = copies
         .windows(2)
         .all(|p| p[0].1.locator.key() < p[1].1.locator.key());
-    if copies.len() > ExactStorage::MANAGED_COPY_BATCH
-        || dir.parents[3].as_c_str() != c"managed"
-        || !ordered
-    {
+    let valid_first = dir.is_managed_backup() || dir.is_sealed_object();
+    if copies.len() > ExactStorage::MANAGED_COPY_BATCH || !valid_first || !ordered {
         return Err(Error::Forbidden);
     }
     copies
         .iter()
         .map(|(src, dst)| {
             let key = BackupKey::new(&dst.locator)?;
-            (src.proof == dst.proof && key.parents == dir.parents)
+            let same = if dir.is_managed_backup() {
+                key.parents == dir.parents
+            } else {
+                key.is_sealed_object()
+            };
+            (src.proof == dst.proof && same)
                 .then_some(key)
                 .ok_or(Error::Forbidden)
         })

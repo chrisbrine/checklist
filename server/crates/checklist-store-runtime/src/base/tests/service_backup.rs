@@ -102,6 +102,8 @@ pub(super) async fn stage_capture(pool: &PgPool, operation: Uuid) -> VerifiedBac
         object_count: 0,
         logical_bytes: 0,
         captured_project_ids: vec![PROJECT.into()],
+        object_manifest_digest: None,
+        telemetry: None,
     }
 }
 

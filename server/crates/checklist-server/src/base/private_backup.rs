@@ -19,6 +19,16 @@ pub async fn run(root: Option<OwnedFd>) -> Res<()> {
     let settings = Settings::load()?;
     let (pool, id, store, recovery, descriptor_mode) = open_verified(&settings, root).await?;
     let mut guard = private_guard(&pool).await?;
+    let (mut worker, _scratch_owner) = build_worker(pool, id.incarnation, settings, recovery)?;
+    serve_worker(&mut worker, &store, &mut guard, descriptor_mode).await
+}
+
+fn build_worker(
+    pool: sqlx::PgPool,
+    incarnation: uuid::Uuid,
+    settings: Settings,
+    recovery: ExactStorage,
+) -> Res<(BackupWorker, std::fs::File)> {
     let storage = worker_storage(&settings, recovery)?;
     let program = settings
         .backup_pg_dump
@@ -34,9 +44,15 @@ pub async fn run(root: Option<OwnedFd>) -> Res<()> {
     }
     // Keep the local owner lock across the process lifetime. A PostgreSQL
     // connection loss alone does not establish that the old writer stopped.
-    let _scratch_owner = lock_scratch(&scratch)?;
-    let mut worker = BackupWorker::new(pool, id.incarnation, storage, program, service, scratch)?;
-    serve_worker(&mut worker, &store, &mut guard, descriptor_mode).await
+    let scratch_owner = lock_scratch(&scratch)?;
+    let mut worker = BackupWorker::new(pool, incarnation, storage, program, service, scratch)?;
+    if let Some(wal_state_dir) = settings.backup_wal_state_dir {
+        if !wal_state_dir.is_absolute() {
+            return Err("private WAL state directory must be absolute".into());
+        }
+        worker = worker.with_wal_state_dir(wal_state_dir);
+    }
+    Ok((worker, scratch_owner))
 }
 
 pub async fn seal_object_delta(request: &OsStr, root: Option<OwnedFd>) -> Res<()> {

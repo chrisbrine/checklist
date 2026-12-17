@@ -53,6 +53,36 @@ impl BackupRoot {
             stage_stream(self.clone(), s, r).await
         }
     }
+    pub(in crate::backups) async fn clone_file(
+        &self,
+        src: &Locator,
+        dst: &Locator,
+        exp: FileProof,
+    ) -> Res<Option<bool>> {
+        let (src_key, dst_key, root) = (BackupKey::new(src)?, BackupKey::new(dst)?, self.clone());
+        disk(move || clone_file_sync(&root, src_key, dst_key, exp)).await
+    }
+}
+fn clone_file_sync(
+    root: &BackupRoot,
+    src_key: BackupKey,
+    dst_key: BackupKey,
+    exp: FileProof,
+) -> Res<Option<bool>> {
+    let Some(src_parents) = root.parents(&src_key, false)? else {
+        return Ok(None);
+    };
+    let Some(src_file) = file_at(last_parent(&src_parents), &src_key.name)? else {
+        return Ok(None);
+    };
+    let parents = Arc::new(root.parents(&dst_key, true)?.ok_or(Error::Unproved)?);
+    let mut reflinked = false;
+    let pending = write_pending(root, (parents.clone(), dst_key, exp, None), |d| {
+        reflinked = clone_or_copy_file(&src_file, &d)?;
+        Ok(())
+    })?;
+    publish_single(&root.directory, &parents, pending)?;
+    Ok(Some(reflinked))
 }
 fn publish_spool_sync(root: &BackupRoot, key: BackupKey, spool: &Path, exp: FileProof) -> Res<()> {
     let parents = Arc::new(root.parents(&key, true)?.ok_or(Error::Unproved)?);
@@ -177,6 +207,9 @@ impl PendingFile {
             },
             file,
         ))
+    }
+    pub(super) fn parents(&self) -> &Arc<Vec<StdFile>> {
+        &self.parents
     }
     pub(super) fn publish(&mut self) -> Res<()> {
         let parent = last_parent(&self.parents);

@@ -365,7 +365,7 @@ pub async fn automatic_candidate(
            AND (t.purged OR s.category IN ('done','completed','canceled','cancelled'))
            AND EXISTS(SELECT FROM checklist.objects o WHERE (o.project_id,o.ticket_id)=(t.project_id,t.id)
                 AND o.bucket_role='managed' AND o.state='available' AND o.retain_until<=statement_timestamp()
-                AND checklist.clear_object_reason(o,statement_timestamp()) IS NULL)
+                AND checklist.clear_object_reason_v2(o,statement_timestamp()) IS NULL)
            AND NOT EXISTS(SELECT FROM checklist.storage_jobs j WHERE j.project_id=t.project_id
                 AND j.state IN ('queued','running') AND (j.task_id=t.id
                   OR (j.kind='object_clear_schedule' AND j.details->>'automatic_ticket_id'=t.id)))

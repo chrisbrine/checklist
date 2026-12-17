@@ -28,7 +28,7 @@ impl Cleanup {
         tx.commit().await?;
 
         self.recovery
-            .verify(&admitted.proof.bytes(admitted.live.proof)?)
+            .verify(&admitted.proof.bytes(entry.item.id(), admitted.live.proof)?)
             .await?;
         self.managed.verify(&admitted.trash).await?;
         self.remove_then_prove_absent(&admitted.live.locator)

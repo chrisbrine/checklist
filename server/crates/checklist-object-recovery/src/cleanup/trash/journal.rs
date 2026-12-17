@@ -92,10 +92,7 @@ pub(super) async fn exact_recheck(
     if reader {
         return Err(Error::Busy);
     }
-    let capture: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state IN ('draining','capturing'))",
-    ).fetch_one(&mut *db).await?;
-    if capture {
+    if blocked(db, item.object_id).await? {
         return Err(Error::CaptureBlocked);
     }
     let reason = recheck(db, job, item, own).await?;
@@ -167,7 +164,7 @@ pub(super) async fn lock_object(
                 p.policy_revision::bigint,p.settings_revision::bigint,t.revision::bigint AS ticket_revision,
                 o.size::bigint,o.sha256::bytea,o.bucket,o.object_key,o.provider_version,o.state,o.retain_until,
                 t.closed_at IS NOT NULL AND (t.purged OR coalesce(s.category IN ('done','completed','canceled','cancelled'),false)) AS closed,
-                checklist.clear_object_reason(o,clock_timestamp()) AS reason
+                checklist.clear_object_reason_v2(o,clock_timestamp()) AS reason
          FROM checklist.objects o LEFT JOIN checklist.tickets t ON (o.project_id,o.ticket_id)=(t.project_id,t.id)
          JOIN checklist.projects p ON p.id=o.project_id
          LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id)
@@ -209,16 +206,13 @@ pub(super) async fn proof_for(
     object: &ObjectRow,
     backup: Option<&str>,
 ) -> Result<Option<Backup>, Error> {
-    Ok(sqlx::query_as(
-        "SELECT b.backup_id::text,m.bucket,b.locator
-         FROM checklist.backup_objects b JOIN checklist.backup_generations g ON g.id=b.backup_id
-         JOIN checklist.objects m ON m.id=g.manifest_object
-         WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=$3 AND b.provider_version IS NULL
-           AND g.state='complete' AND g.cleanup_proof_order IS NOT NULL AND g.verified_at IS NOT NULL
-           AND m.state='available' AND m.bucket_role='operator_recovery' AND m.sha256=g.manifest_sha256
-           AND ($4::text IS NULL OR b.backup_id=$4)
-         ORDER BY g.cleanup_proof_order DESC LIMIT 1",
-    ).bind(object.id).bind(object.size).bind(&object.sha256).bind(backup).fetch_optional(db).await?)
+    Ok(sqlx::query_as(include_str!("proof_for.sql"))
+        .bind(object.id)
+        .bind(object.size)
+        .bind(&object.sha256)
+        .bind(backup)
+        .fetch_optional(db)
+        .await?)
 }
 
 pub(super) async fn live_worker(

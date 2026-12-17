@@ -20,20 +20,7 @@ use sqlx::{
 use uuid::Uuid;
 
 pub(crate) async fn primary(db: &mut PgConnection, incarnation: Uuid) -> Result<(), Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(4849322660381414401)")
-        .execute(&mut *db)
-        .await?;
-    let same: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.installation
-                       WHERE singleton AND incarnation=$1 AND admission_mode='writable'
-                         AND NOT pg_is_in_recovery()
-                         AND NOT EXISTS(SELECT FROM checklist.promotion_boundary
-                                        WHERE promoted_at IS NULL))",
-    )
-    .bind(incarnation)
-    .fetch_one(db)
-    .await?;
-    if same { Ok(()) } else { Err(Error::Forbidden) }
+    checklist_object_delta::incremental::verify_primary(db, incarnation).await
 }
 
 pub(crate) async fn lock(db: &mut PgConnection) -> Result<(), Error> {
@@ -64,7 +51,12 @@ pub(crate) async fn exclusive_effect(
 
 pub(crate) async fn capture_active(db: &mut PgConnection) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state='draining')",
+        "SELECT EXISTS(
+             SELECT FROM checklist.backup_capture_barriers b
+             JOIN checklist.backup_generations g ON g.id = b.backup_id
+             WHERE b.state = 'draining'
+                OR (b.state = 'capturing' AND g.storage_format = 'full_v1')
+         )",
     )
     .fetch_one(db)
     .await?)

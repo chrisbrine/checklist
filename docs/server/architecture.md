@@ -75,8 +75,8 @@ store or routes the action to a different server.
 | checklist-cli-move | Offline legacy store export, owner archive conversion and migration import. | checklist-move-json |
 | checklist-move-json | Exact numeric JSON for legacy move export, staging and projection. |  |
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
-| checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-operations |
-| checklist-object-delta | CL-697 object deltas: seal the live managed objects a verified backup generation and earlier deltas do not cover | checklist-object-operations |
+| checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-delta, checklist-object-operations |
+| checklist-object-delta | CL-697/CL-704 incremental object sealing, WAL checkpoints, delta manifests, and retirement planning | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
 | checklist-wire | Portable JSON admission and browser read, media and write wire types. |  |
 | checklist-web-core | Portable WebAssembly decoding for scoped browser projections | checklist-domain |
@@ -271,13 +271,31 @@ does not change observable behavior.
 | Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use the same HTTPS API on TCP 8443. The qualified private Checklist browser origin and selected operator views use Authelia. Client API and S3 routes use Checklist and SigV4 authentication. |
 | Operations | Named volumes, configurable private backup root and explicit bootstrap. | Pin images by digest. Kuma checks liveness and private readiness. Give the recovery worker its own identity and mount the backup root at `/mnt/pool/backups/checklist` on the HDD pool, separate from the live SSD volumes. Backrest's nightly `/srv/appdata` snapshot covers configuration. Phase 8 qualifies the mount, reachability and denied access. |
 
-The recovery worker publishes a PostgreSQL dump, its matching object copies and
-their manifest as independent binary `age` streams. It derives the X25519
-recipient from its identity file and verifies each stream by decrypting it and
-comparing the recorded plaintext size and digest before publication.
-The signed installation setting `backup_keep_count` defaults to 2. The server
-uses these snapshots for recovery. There is no continuous WAL archive or
-off-box copy. See [backup and migration](objects.md#backup-and-migration).
+The recovery worker publishes incremental backup generations (`storage_format =
+'incremental_v2'`, migration `070232`, CL-704) as independent binary `age` X25519
+streams. Managed objects are sealed once into a content-addressed store under
+`system/objects/<object_id>/<sha256>` (migrating from legacy `full_v1` generations
+via Linux `FICLONE` reflink or raw ciphertext copy without re-reading Garage or
+re-encrypting), and idle worker turns continuously pre-seal unsealed live objects
+outside any capture barrier. Each generation inserts only delta bookkeeping rows
+into `backup_generation_deltas` and `backup_objects`, persists its parent
+generation, `end_lsn`, `base_backup_name`, `object_manifest_digest` and per-phase
+timing/delta telemetry (`backup_create` operation receipt and `diagnostics_summary`),
+and narrows the capture barrier to hold removals only for objects still unsealed in
+`backup_capture_locators`, releasing each object immediately as its 128-object
+batch seals. When `backup_wal_state_dir` is configured against Fleet's continuous
+sealed WAL archive (`wal-ledger.jsonl` / `base-ledger.jsonl`), capture pairs its
+`REPEATABLE READ` snapshot with a matching `pg_create_restore_point` / LSN under
+a sub-millisecond `epic_reference_fence` hold and writes a
+`checklist-wal-checkpoint/1` database descriptor instead of running `pg_dump` on
+production; `restore_preview` / `restore_create` authenticate the manifest,
+checkpoint descriptor, WAL ledger coverage, and sealed managed objects before
+returning `WAL_CHECKPOINT_HOST_RESTORE_REQUIRED` with the verified host PITR
+coordinates. Otherwise capture falls back to an exported-snapshot `pg_dump` and
+isolated `pg_restore` preview/create. The signed installation setting
+`backup_keep_count` defaults to 2, and retirement reclaims unreferenced sealed
+objects crash-safely via `backup_sealed_objects.retiring_by_backup_id`. See
+[backup and migration](objects.md#backup-and-migration).
 
 The HTTP binary hosts the logical operation and advisory observation workers on
 its Tokio runtime. Fleet invokes `checklist-server --private-backup-worker-btrfs-fd`
@@ -319,15 +337,16 @@ It only reads the store, so a protected upgrade can cover the live inventory wit
 a base plus small deltas instead of a full capture.
 
 Scheduled backups: when the API settings have `backup_interval_hours` (1 to
-168; production uses 24), the HTTP process checks every 30 seconds. It admits one
-ordinary installation-wide `backup_create` as the setup principal
+168; production uses `1` under CL-704), the HTTP process checks every 30 seconds.
+It admits one ordinary installation-wide `backup_create` as the setup principal
 `service:backup-schedule` when no `backup_create` is queued or running, the
 newest complete verified generation started at least one interval ago, and the
-last scheduled attempt is at least 1 hour old. The private worker runs it like an
-owner backup and records `origin=service`. A failed capture keeps its failure
+last scheduled attempt is past its retry wait (15 minutes when
+`backup_interval_hours == 1`, 1 hour otherwise). The private worker runs it like
+an owner backup and records `origin=service`. A failed capture keeps its failure
 code in backup attention. Every failed attempt, interrupted attempts included,
-waits 1 hour, and the next attempt logs its code. A refused check pauses the
-checks for 1 hour in memory and logs one warning. Without the setting the
+waits one retry period, and the next attempt logs its code. A refused check pauses
+the checks for 1 hour in memory and logs one warning. Without the setting the
 server starts no backup.
 
 Application ingress uses separate external files for the identity verifier, command

@@ -78,12 +78,8 @@ impl Objects {
             "INSERT INTO checklist.storage_holds(id,object_id,revision,owner_reference_id,kind,state,expires_at)
              VALUES($1,$2,1,$3,'read','active',$4)",
         ).bind(&hold).bind(request.part_id).bind(issuer.id).bind(hold_until).execute(&mut *db).await?;
-        sqlx::query(
-            "INSERT INTO checklist.transfer_grants(id,object_id,method,source_scope,generation,locator,expected_bytes,
-                     hold_id,created_at,expires_at,issuer_id,issuer_generation,portable_export_id,
-                     portable_manifest_digest,portable_object_sha256,portable_object_version)
-             VALUES($1,$2,'GET',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
-        ).bind(grant).bind(request.part_id).bind(member.scope_digest).bind(live.epoch)
+        sqlx::query(include_str!("portable_read_grant.sql"))
+            .bind(grant).bind(request.part_id).bind(member.scope_digest).bind(live.epoch)
             .bind(Json(&signed.binding)).bind(member.size)
             .bind(hold).bind(now).bind(expires).bind(issuer.id).bind(live.issuer_generation).bind(request.export_id)
             .bind(digest.as_slice()).bind(&member.sha256).bind(member.object_version)
@@ -116,21 +112,8 @@ async fn load_member(
     request: &PartRequest,
     digest: &[u8; 32],
 ) -> Result<PortableMember, Error> {
-    sqlx::query_as(
-            "SELECT o.bucket,o.object_key,o.size::bigint,o.sha256::bytea,o.object_version::bigint,
-                    e.scope_digest::bytea
-             FROM checklist.portable_exports e JOIN checklist.objects m ON m.id=e.manifest_object
-             JOIN checklist.portable_export_items i ON i.export_id=e.id
-             JOIN checklist.objects o ON o.id=i.object_id
-             WHERE e.id=$1 AND e.project_id=$2 AND e.issuer_id=$3 AND e.issuer_generation=$4
-                AND e.grant_generation=$5 AND e.incarnation=$6 AND e.principal=$7 AND e.revoked_at IS NULL
-                AND e.manifest_digest=$8 AND m.sha256=$8 AND m.state='available' AND m.provider_version IS NULL
-                AND m.kind='export' AND m.bucket=o.bucket AND m.object_key='portable/'||e.id::text||'/'||m.id::text
-                AND o.id=$9 AND o.state='available' AND o.provider_version IS NULL
-                AND o.kind='export' AND o.bucket_role='portable_export'
-                AND o.object_key='portable/'||e.id::text||'/'||o.id::text
-             FOR SHARE OF e,m,i,o",
-        ).bind(request.export_id).bind(project).bind(issuer).bind(live.issuer_generation)
+    sqlx::query_as(include_str!("portable_read_member.sql"))
+        .bind(request.export_id).bind(project).bind(issuer).bind(live.issuer_generation)
             .bind(live.grant_generation).bind(live.incarnation).bind(&live.principal).bind(digest.as_slice())
             .bind(request.part_id).fetch_optional(&mut *db).await?.ok_or(Error::Missing)
 }

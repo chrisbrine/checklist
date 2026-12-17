@@ -1,6 +1,7 @@
 use super::{
     Backup, Cleanup, Error, Intent, Item, ObjectRow, RecheckExact, Step, StoredObject,
     WorkerPermit,
+    admit::admit,
     journal::{
         abandon, blocked, exact_next, exact_recheck, exact_scope, intent_for, live_worker,
         lock_exact_receipt, lock_object, proof_for, record,
@@ -25,12 +26,12 @@ pub(super) struct Entry {
     pub(super) item: Item,
 }
 
-struct PendingCopy {
-    intent: Uuid,
-    revision: i64,
-    live: StoredObject,
-    trash: Locator,
-    backup: Backup,
+pub(super) struct PendingCopy {
+    pub(super) intent: Uuid,
+    pub(super) revision: i64,
+    pub(super) live: StoredObject,
+    pub(super) trash: Locator,
+    pub(super) backup: Backup,
 }
 
 type Decision = (&'static str, &'static str);
@@ -90,7 +91,7 @@ impl Cleanup {
         entry: &Entry,
         copy: PendingCopy,
     ) -> Result<Step, Error> {
-        let backup_bytes = copy.backup.bytes(copy.live.proof)?;
+        let backup_bytes = copy.backup.bytes(entry.item.id(), copy.live.proof)?;
         self.managed
             .ensure_local_copy(&copy.live, copy.trash.clone())
             .await?;
@@ -414,54 +415,9 @@ impl PendingCopy {
         let present = proof_for(db, target, Some(&self.backup.backup_id))
             .await?
             .ok_or(Error::BackupRequired)?;
-        if present.bytes(self.live.proof)?.locator != backup_bytes.locator {
+        if present.bytes(target.id, self.live.proof)?.locator != backup_bytes.locator {
             return Err(Error::BackupRequired);
         }
         Ok(())
     }
-}
-
-async fn admit(
-    db: &mut PgConnection,
-    worker: Uuid,
-    object: Uuid,
-    copy: &PendingCopy,
-) -> Result<(), Error> {
-    let changed = sqlx::query(
-        "UPDATE checklist.object_removal_intents
-             SET state='admitted',admitted_at=clock_timestamp(),backup_id=$2
-             WHERE id=$1 AND cleanup_worker_id=$3 AND live_revision=$4
-                 AND live_locator=$5 AND trash_locator=$6 AND state IN ('copying','verified')",
-    )
-    .bind(copy.intent)
-    .bind(&copy.backup.backup_id)
-    .bind(worker)
-    .bind(copy.revision)
-    .bind(Json(&copy.live.locator))
-    .bind(Json(&copy.trash))
-    .execute(&mut *db)
-    .await?
-    .rows_affected();
-    if changed != 1 {
-        return Err(Error::Changed);
-    }
-    sqlx::query(
-        "INSERT INTO checklist.backup_object_pins(backup_id,object_id,cleanup_job_id,created_at)
-             VALUES ($1,$2,$3,clock_timestamp())",
-    )
-    .bind(&copy.backup.backup_id)
-    .bind(object)
-    .bind(worker)
-    .execute(&mut *db)
-    .await?;
-    sqlx::query(
-            "UPDATE checklist.objects SET state='trash_pending',trash_key=$2,updated_at=clock_timestamp() WHERE id=$1",
-        ).bind(object).bind(copy.trash.key()).execute(&mut *db).await?;
-    sqlx::query(
-        "UPDATE checklist.promotion_boundary SET external_effect_admitted=true
-                     WHERE promoted_at IS NOT NULL AND NOT external_effect_admitted",
-    )
-    .execute(&mut *db)
-    .await?;
-    Ok(())
 }

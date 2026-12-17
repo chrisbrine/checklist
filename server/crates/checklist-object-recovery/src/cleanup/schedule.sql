@@ -23,7 +23,7 @@ WITH mark AS MATERIALIZED (
                WHERE t.project_id=c.project_id AND t.id=c.ticket_id AND t.closed_at IS NOT NULL
                    AND (t.purged OR s.category IN ('done','completed','canceled','cancelled'))
            ) THEN 'ticket_open'
-           ELSE checklist.clear_object_reason(o,mark.at)
+           ELSE checklist.clear_object_reason_v2(o,mark.at)
            END AS reason
     FROM candidates c JOIN checklist.objects o ON o.id=c.id CROSS JOIN mark
     WHERE (SELECT count(*) FROM candidates)<=20000

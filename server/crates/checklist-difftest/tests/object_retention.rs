@@ -147,3 +147,24 @@ async fn seal_object_delta_covers_only_what_the_base_and_earlier_deltas_miss() {
     }
     cases::object_delta().await;
 }
+
+#[tokio::test]
+async fn incremental_zero_delta_and_reflink_from_v1() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::incremental_async::incremental_zero_delta_and_reflink_from_v1().await;
+    }
+}
+
+#[tokio::test]
+async fn wal_snapshot_and_continuous_preseal() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::incremental_async::wal_snapshot_and_continuous_preseal().await;
+    }
+}
+
+#[tokio::test]
+async fn narrowed_barrier_and_resumable_retirement() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::incremental_async::narrowed_barrier_and_resumable_retirement().await;
+    }
+}

@@ -23,6 +23,8 @@ pub(crate) use schedule::{large_schedule, schedule_page_bytes};
 #[path = "private_capture.rs"]
 mod private_capture;
 pub(crate) use private_capture::*;
+#[path = "incremental_async.rs"]
+pub(crate) mod incremental_async;
 
 use crate::identity_fixture::{
     Fixture, OTHER_PROJECT, OWNER_ID, OWNER_PRINCIPAL, PROJECT, sign_command,
@@ -415,13 +417,8 @@ async fn backup_finish(
         assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
         assert!(!bytes.windows(5).any(|part| part == b"PGDMP"));
     }
-    CaptureFiles {
-        database: &db,
-        manifest: &manifest,
-    }
-    .retire()
-    .await
-    .unwrap();
+    let files = CaptureFiles { database: &db, manifest: &manifest };
+    files.retire().await.unwrap();
     assert!(!db.exists());
     assert!(!manifest.exists());
     publish_finished_backup(g, operation, lease, run, verified).await

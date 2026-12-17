@@ -107,6 +107,15 @@ impl ExactStorage {
         }
         target.root()?.write_managed(self, copies, effect).await
     }
+    pub async fn clone_backup_file(
+        &self,
+        src: &Locator,
+        dst: &Locator,
+        proof: FileProof,
+    ) -> Res<Option<bool>> {
+        self.require(src)?;
+        self.root_for(dst)?.clone_file(src, dst, proof).await
+    }
     pub async fn open_backup_file(&self, l: &Locator) -> Res<impl AsyncRead + Unpin> {
         self.root_for(l)?.read(l).await
     }

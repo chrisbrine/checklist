@@ -1904,6 +1904,10 @@ fence and sealed move bundle. This path does not accept a Finder folder
 on behalf of the restore command.
 A missing target configuration returns
 `RESTORE_TARGET_UNAVAILABLE`. Failed verification returns `RESTORE_VERIFICATION_FAILED`.
+WAL-checkpoint (`wal_lsn`) generations authenticate and verify their manifest, `checklist-wal-checkpoint/1`
+descriptor and sealed managed objects, then return `WAL_CHECKPOINT_HOST_RESTORE_REQUIRED` with the
+verified PITR coordinates (`base_backup`, `end_lsn`, `restore_point`, `timeline`, `event_head`,
+`ledger_sha256`, `wal_segment`, managed counts) because physical base+WAL recovery runs on the host.
 Failure to retire temporary staging returns `RESTORE_CLEANUP_FAILED`.
 Production promotion follows the explicit procedure in [migration](migration.md).
 Historical assistant artifacts, storage families,

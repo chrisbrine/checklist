@@ -2,25 +2,29 @@ use super::super::FileProof;
 use super::{
     CAPTURE_TIMEOUT, Captures, Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, Res,
     StoredObject, exclusive_effect, lock,
-    manifest::{ManifestHeader, ManifestObject, expect_line, read_line},
+    manifest::{ManifestHeader, expect_line},
     primary, unproved,
 };
+use checklist_object_delta::incremental::verify_retire_batch_unreferenced;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use tokio::io::BufReader;
 use uuid::Uuid;
 
+mod payload;
 mod receipt;
 use receipt::{dispatch_token, fetch_dispatch, start_retirement};
 
 const RETIRE_BATCH: usize = 128;
+
 /// The private worker constructs this only after all exact moves have been
 /// reconciled. The terminal callback passes it to the 3Hb tombstone writer.
 pub struct VerifiedRetirement {
     generation: Uuid,
     intent: Value,
 }
+
 impl VerifiedRetirement {
     fn new(generation: Uuid, intent: &Value) -> Self {
         Self {
@@ -32,12 +36,14 @@ impl VerifiedRetirement {
         (self.generation, self.intent)
     }
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RetirementBinding {
     intent_id: Uuid,
     manifest: ManifestLocator,
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManifestLocator {
@@ -49,6 +55,7 @@ struct ManifestLocator {
     size: i64,
     sha256: String,
 }
+
 impl ManifestLocator {
     fn source(&self, generation: Uuid, bucket: &str) -> Res<StoredObject> {
         let key = format!("system/backups/{generation}/manifest/{}", self.object_id);
@@ -69,17 +76,20 @@ impl ManifestLocator {
         })
     }
 }
+
 struct RetirementRun<'a> {
     generation: Uuid,
     receipt: String,
     intent: &'a Value,
 }
+
 struct RetireWindow {
     next: i64,
     start: i64,
     objects: i64,
     items: Vec<Locator>,
 }
+
 impl Captures {
     /// Reconcile the already-admitted intent. Keep the manifest until the
     /// managed bytes and dump are gone. An uncertain effect stays retiring.
@@ -88,6 +98,7 @@ impl Captures {
             .await
             .map_err(unproved)?
     }
+
     async fn retire_inner(&self, generation: Uuid, intent: &Value) -> Res<VerifiedRetirement> {
         let binding: RetirementBinding =
             serde_json::from_value(intent.clone()).map_err(unproved)?;
@@ -136,6 +147,7 @@ impl Captures {
             .then(|| VerifiedRetirement::new(generation, intent))
             .ok_or(Error::Unproved)
     }
+
     async fn retire_payload(
         &self,
         db: &mut PgConnection,
@@ -151,39 +163,24 @@ impl Captures {
             Vec::with_capacity(512),
         );
         expect_line(&mut input, &mut line).await?;
-        let header = ManifestHeader::parse(&line, run.generation)?;
+        let header = ManifestHeader::parse(&line, run.generation, MAX_CAPTURE_OBJECTS)?;
+        if header.database.locator.bucket() != self.recovery.bucket() {
+            return Err(Error::Unproved);
+        }
+        if header.version == 2 {
+            return self
+                .retire_incremental_payload(db, run, &header.database.locator, next, expected)
+                .await;
+        }
         if !(0..=header.objects).contains(&next)
             || expected.is_some_and(|n| header.objects != n)
-            || header.database.locator.bucket() != self.recovery.bucket()
         {
             return Err(Error::Unproved);
         }
-        let mut prior = None;
-        let mut win = RetireWindow {
-            next,
-            start: next,
-            objects: header.objects,
-            items: Vec::with_capacity(RETIRE_BATCH),
-        };
-        for ordinal in 0..header.objects {
-            expect_line(&mut input, &mut line).await?;
-            let item =
-                ManifestObject::parse(&line, run.generation, self.recovery.bucket(), &mut prior)?;
-            self.push_retire_item(db, run, &mut win, (ordinal, item.backup.locator))
-                .await?;
-        }
-        if read_line(&mut input, &mut line).await? {
-            return Err(Error::Unproved);
-        }
-        if !win.items.is_empty() {
-            self.retire_batch(db, run, win.start, &win.items, win.objects)
-                .await?;
-        }
-        let dump = std::slice::from_ref(&header.database.locator);
-        self.retire_batch(db, run, header.objects, dump, header.objects)
-            .await?;
-        Ok(header.objects)
+        self.retire_v1_payload(db, run, &header, &mut input, next)
+            .await
     }
+
     async fn push_retire_item(
         &self,
         db: &mut PgConnection,
@@ -205,6 +202,7 @@ impl Captures {
         }
         Ok(())
     }
+
     async fn retire_batch(
         &self,
         db: &mut PgConnection,
@@ -219,7 +217,7 @@ impl Captures {
             // Keep the validated count with progress so replay can finish after the manifest is gone.
             let changed = sqlx::query(
                 "UPDATE checklist.internal_receipts SET revision=revision+1,
-                 details=jsonb_build_object('next',$2::bigint,'object_count',$4::bigint)
+                 details=(details - 'dispatch') || jsonb_build_object('next',$2::bigint,'object_count',$4::bigint)
                  WHERE id=$1 AND details->>'dispatch'=$3",
             )
             .bind(&run.receipt)
@@ -234,6 +232,7 @@ impl Captures {
         }
         Ok(())
     }
+
     async fn claim_retire_batch(
         &self,
         db: &mut PgConnection,
@@ -245,18 +244,35 @@ impl Captures {
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
         lock(&mut tx).await?;
+        verify_retire_batch_unreferenced(&mut tx, &run.generation.to_string(), locators).await?;
         let old = fetch_dispatch(&mut tx, run, start).await?;
-        let claimed = match old {
-            Some(key) if key == token => (locators.len(), token),
-            Some(key) if key == locators[0].key() => (1, key),
-            Some(_) => return Err(Error::Unproved),
-            None => {
-                sqlx::query("UPDATE checklist.internal_receipts SET details=details||jsonb_build_object('dispatch',$2::text) WHERE id=$1")
-                    .bind(&run.receipt).bind(&token).execute(&mut *tx).await?;
-                (locators.len(), token)
-            }
-        };
+        let claimed = record_dispatch(&mut tx, run, old, locators, token).await?;
         tx.commit().await?;
         Ok(claimed)
+    }
+}
+
+async fn record_dispatch(
+    tx: &mut PgConnection,
+    run: &RetirementRun<'_>,
+    old: Option<String>,
+    locators: &[Locator],
+    token: String,
+) -> Res<(usize, String)> {
+    match old {
+        Some(key) if key == token => Ok((locators.len(), token)),
+        Some(key) if key == locators[0].key() => Ok((1, key)),
+        Some(_) => Err(Error::Unproved),
+        None => {
+            sqlx::query(
+                "UPDATE checklist.internal_receipts
+                 SET details=details||jsonb_build_object('dispatch',$2::text) WHERE id=$1",
+            )
+            .bind(&run.receipt)
+            .bind(&token)
+            .execute(tx)
+            .await?;
+            Ok((locators.len(), token))
+        }
     }
 }

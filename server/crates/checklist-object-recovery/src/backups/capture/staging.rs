@@ -6,6 +6,7 @@ use super::{
     spool::{create_private, file_reader, sync_parent},
     unproved,
 };
+use checklist_object_delta::incremental::{WalCheckpoint, parse_and_verify_wal_checkpoint};
 use sqlx::PgConnection;
 use std::path::Path;
 use tokio::io::AsyncBufReadExt;
@@ -25,6 +26,7 @@ pub struct StagedRecovery {
     logical_bytes: i64,
     database_proof: FileProof,
     captured_at: time::OffsetDateTime,
+    wal_checkpoint: Option<WalCheckpoint>,
 }
 impl StagedRecovery {
     pub fn generation(&self) -> Uuid {
@@ -50,6 +52,9 @@ impl StagedRecovery {
     }
     pub fn captured_at(&self) -> time::OffsetDateTime {
         self.captured_at
+    }
+    pub fn wal_checkpoint(&self) -> Option<&WalCheckpoint> {
+        self.wal_checkpoint.as_ref()
     }
     /// Match the restored inventory to the authenticated manifest in order.
     /// Keyset-page through `objects_pkey` so verification needs no full-table sort.
@@ -142,9 +147,10 @@ impl Captures {
         self.stage_file(&manifest, &path).await?;
         let (mut input, mut line) = (file_reader(&path).await?, Vec::with_capacity(512));
         expect_line(&mut input, &mut line).await?;
-        let header = ManifestHeader::parse(&line, generation)?;
-        self.stage_file(&header.database, &output.join("database.pg"))
-            .await?;
+        let header = ManifestHeader::parse(&line, generation, super::MAX_CAPTURE_OBJECTS)?;
+        let db_path = output.join("database.pg");
+        self.stage_file(&header.database, &db_path).await?;
+        let wal_checkpoint = self.load_wal_checkpoint(&header, &db_path).await?;
         self.stage_managed_files(&mut input, &header, output)
             .await?;
         sync_parent(&path).await?;
@@ -158,7 +164,25 @@ impl Captures {
             logical_bytes: header.logical_bytes,
             database_proof: header.database.proof,
             captured_at,
+            wal_checkpoint,
         })
+    }
+    async fn load_wal_checkpoint(
+        &self,
+        header: &ManifestHeader,
+        db_path: &Path,
+    ) -> Res<Option<WalCheckpoint>> {
+        match header.database_kind.as_deref() {
+            None | Some("logical_pg_dump") => Ok(None),
+            Some("wal_lsn") => {
+                let bytes = tokio::fs::read(db_path).await.map_err(unproved)?;
+                let dir = self.wal_config.as_ref().map(|c| c.state_dir.as_path());
+                Ok(Some(
+                    parse_and_verify_wal_checkpoint(&bytes, header, dir).await?,
+                ))
+            }
+            Some(_) => Err(Error::Unproved),
+        }
     }
     async fn restore_manifest(
         &self,
@@ -202,6 +226,7 @@ impl Captures {
             expect_line(input, &mut line).await?;
             let item = ManifestObject::parse(
                 &line,
+                header.version,
                 header.generation,
                 self.recovery.bucket(),
                 &mut previous,

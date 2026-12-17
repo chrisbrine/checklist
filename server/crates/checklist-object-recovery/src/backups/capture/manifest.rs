@@ -1,180 +1,54 @@
-use super::super::FileProof;
-use super::{
-    Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, Res, StoredObject,
-    managed::backup_keyset_page, unproved,
+use super::{CaptureEffect, Captures, FileProof, Res, spool::*, unproved};
+pub(super) use checklist_object_delta::incremental::{
+    SnapshotManifestHeader as ManifestHeader, SnapshotManifestObject as ManifestObject,
+    SnapshotManifestWriter as ManifestWriter, expect_manifest_line as expect_line,
+    read_manifest_line as read_line, verify_snapshot_manifest as verify_manifest_file,
 };
-use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, types::Json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter};
+use checklist_object_delta::incremental::{
+    CaptureMetadata, MANIFEST_BUFFER_BYTES, SealCounts, SealSummary, preseal_unsealed_objects,
+};
+use checklist_object_operations::backups::evict_page_cache;
+use sqlx::PgConnection;
+use std::path::{Path, PathBuf};
+use tokio::{io::BufReader, time::Instant};
 use uuid::Uuid;
 
-const MAX_MANIFEST_LINE: u64 = 16 * 1024;
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ManifestHeader {
-    pub(super) format: String,
-    pub(super) version: u32,
-    pub(super) generation: Uuid,
-    pub(super) incarnation: Uuid,
-    pub(super) event_head: i64,
-    pub(super) objects: i64,
-    pub(super) logical_bytes: i64,
-    pub(super) database: StoredObject,
-}
-impl ManifestHeader {
-    pub(super) fn parse(line: &[u8], generation: Uuid) -> Res<Self> {
-        let h: Self = serde_json::from_slice(line).map_err(unproved)?;
-        let prefix = format!("system/backups/{generation}/database/");
-        if h.format != "checklist-store-snapshot"
-            || h.version != 1
-            || h.generation != generation
-            || !(0..=MAX_CAPTURE_OBJECTS).contains(&h.objects)
-            || !h.database.locator.key().starts_with(&prefix)
-        {
-            return Err(Error::Unproved);
-        }
-        Ok(h)
+impl Captures {
+    /// Continuously pre-seal newly available managed objects into the
+    /// content-addressed sealed store outside any capture barrier.
+    pub async fn preseal_batch(&self, limit: i64) -> Res<SealCounts> {
+        let Ok(_local) = self.materializing.clone().try_lock_owned() else {
+            return Ok(SealCounts::default());
+        };
+        preseal_unsealed_objects(&self.primary, self.incarnation, &self.managed, &self.recovery, limit).await
     }
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ManifestObject {
-    pub(super) id: Uuid,
-    pub(super) source: Locator,
-    pub(super) backup: StoredObject,
-}
-impl ManifestObject {
-    pub(super) fn parse(
-        line: &[u8],
-        gen_id: Uuid,
-        bucket: &str,
-        prior: &mut Option<Uuid>,
-    ) -> Res<Self> {
-        let item: Self = serde_json::from_slice(line).map_err(unproved)?;
-        let key = format!("system/backups/{gen_id}/managed/{}", item.id);
-        if prior.is_some_and(|id| id >= item.id)
-            || item.backup.locator.bucket() != bucket
-            || item.backup.locator.key() != key
-        {
-            return Err(Error::Unproved);
-        }
-        *prior = Some(item.id);
-        Ok(item)
+
+    pub(super) async fn write_manifest(
+        &self,
+        db: &mut PgConnection,
+        operation: Uuid,
+        path: &Path,
+        metadata: &CaptureMetadata,
+        effect: &CaptureEffect,
+    ) -> Res<((PathBuf, FileProof, [u8; 32]), SealSummary, (u64, u64))> {
+        let header = ManifestHeader::from_metadata(operation, metadata);
+        retire_spool(path).await?;
+        let staged = attempt_path(path, operation)?;
+        let mut encrypted = create_private(&staged).await?;
+        let mut manifest = ManifestWriter::new(self.recovery.spool_writer(&mut encrypted).await?);
+        manifest.write_line(&header).await?;
+        let t_seal = Instant::now();
+        let summary = self.seal_and_stream_manifest(db, operation, metadata, &mut manifest, effect).await?;
+        let seal_ms = t_seal.elapsed().as_millis() as u64;
+        let t_ver = Instant::now();
+        manifest.shutdown().await?;
+        encrypted.sync_all().await.map_err(unproved)?;
+        evict_page_cache(&encrypted);
+        drop(encrypted);
+        let reader = self.recovery.spool_reader(open_private(&staged).await?).await?;
+        let r = BufReader::with_capacity(MANIFEST_BUFFER_BYTES, reader);
+        let (proof, inv_digest) = verify_manifest_file(db, r, &header, metadata.parent_proof_order).await?;
+        let verify_ms = t_ver.elapsed().as_millis() as u64;
+        Ok(((staged, proof, inv_digest), summary, (seal_ms, verify_ms)))
     }
-}
-#[derive(sqlx::FromRow)]
-struct ManifestProofRow {
-    object_id: Uuid,
-    source: Json<Locator>,
-    locator: String,
-    size: i64,
-    sha256: Vec<u8>,
-}
-pub(super) async fn verify_manifest_file(
-    db: &mut PgConnection,
-    mut file: impl AsyncBufReadExt + Unpin,
-    expected: &ManifestHeader,
-) -> Res<FileProof> {
-    let mut line = Vec::with_capacity(512);
-    expect_line(&mut file, &mut line).await?;
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut bytes = (line.len() + 1) as u64;
-    hash.update(&line);
-    hash.update(b"\n");
-    let header: ManifestHeader = serde_json::from_slice(&line).map_err(unproved)?;
-    if serde_json::to_vec(&header).map_err(unproved)?
-        != serde_json::to_vec(expected).map_err(unproved)?
-    {
-        return Err(Error::Unproved);
-    }
-    let (id, mut ordinal, mut after) = (header.generation.to_string(), 0i64, None);
-    loop {
-        let batch: Vec<ManifestProofRow> = backup_keyset_page(
-            &mut *db,
-            include_str!("manifest_proof_first.sql"),
-            include_str!("manifest_proof_next.sql"),
-            &id,
-            after,
-        )
-        .await?;
-        if batch.is_empty() {
-            break;
-        }
-        for proof in batch {
-            expect_line(&mut file, &mut line).await?;
-            hash.update(&line);
-            hash.update(b"\n");
-            bytes += (line.len() + 1) as u64;
-            proof.verify(&line, header.database.locator.bucket())?;
-            ordinal += 1;
-            after = Some(proof.object_id);
-        }
-    }
-    if ordinal != header.objects || read_line(&mut file, &mut line).await? {
-        return Err(Error::Unproved);
-    }
-    let sha256 = hash.finish().as_ref().try_into().map_err(unproved)?;
-    Ok(FileProof { bytes, sha256 })
-}
-impl ManifestProofRow {
-    fn verify(&self, line: &[u8], bucket: &str) -> Res<()> {
-        let row: ManifestObject = serde_json::from_slice(line).map_err(unproved)?;
-        let ok = row.id == self.object_id
-            && row.source == self.source.0
-            && row.backup.locator.key() == self.locator
-            && row.backup.locator.bucket() == bucket
-            && i64::try_from(row.backup.proof.bytes).ok() == Some(self.size)
-            && row.backup.proof.sha256.as_slice() == self.sha256;
-        ok.then_some(()).ok_or(Error::Unproved)
-    }
-}
-pub(super) struct ManifestWriter<W> {
-    writer: BufWriter<W>,
-    line: Vec<u8>,
-}
-impl<W: AsyncWrite + Unpin> ManifestWriter<W> {
-    pub(super) fn new(writer: W) -> Self {
-        Self {
-            writer: BufWriter::with_capacity(MANIFEST_BUFFER_BYTES, writer),
-            line: Vec::with_capacity(512),
-        }
-    }
-    pub(super) async fn write_line(&mut self, value: &impl Serialize) -> Res<()> {
-        self.line.clear();
-        serde_json::to_writer(&mut self.line, value).map_err(unproved)?;
-        self.line.push(b'\n');
-        if self.line.len() as u64 > MAX_MANIFEST_LINE {
-            return Err(Error::Unproved);
-        }
-        self.writer.write_all(&self.line).await.map_err(unproved)
-    }
-    pub(super) async fn shutdown(mut self) -> Res<()> {
-        self.writer.shutdown().await.map_err(unproved)
-    }
-}
-pub(super) async fn expect_line(
-    file: &mut (impl AsyncBufReadExt + Unpin),
-    line: &mut Vec<u8>,
-) -> Res<()> {
-    read_line(file, line)
-        .await?
-        .then_some(())
-        .ok_or(Error::Unproved)
-}
-pub(super) async fn read_line(
-    file: &mut (impl AsyncBufReadExt + Unpin),
-    line: &mut Vec<u8>,
-) -> Res<bool> {
-    line.clear();
-    let n = file
-        .take(MAX_MANIFEST_LINE)
-        .read_until(b'\n', line)
-        .await
-        .map_err(unproved)?;
-    if n == 0 {
-        return Ok(false);
-    }
-    (line.pop() == Some(b'\n'))
-        .then_some(true)
-        .ok_or(Error::Unproved)
 }

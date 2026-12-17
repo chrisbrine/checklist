@@ -67,9 +67,9 @@ struct Plan {
 impl Plan {
     async fn new(db: &mut PgConnection, selection: Selection) -> Result<Self, Error> {
         let keep_count = keep_count(db).await?;
-        let capture_active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state IN ('draining','capturing'))",
-        ).fetch_one(db).await?;
+        let capture_active: bool = sqlx::query_scalar(include_str!("capture_active.sql"))
+            .fetch_one(db)
+            .await?;
         Ok(Self {
             selection,
             keep_count,
@@ -390,14 +390,14 @@ pub async fn finish_retirement(db: &mut PgConnection, proof: &Retirement) -> Res
             Err(Error::Conflict)
         };
     }
-    sqlx::query("DELETE FROM checklist.backup_object_pins WHERE backup_id=$1::checklist.entity_id AND released_at IS NOT NULL")
-        .bind(&proof.backup_id)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("DELETE FROM checklist.backup_objects WHERE backup_id=$1::checklist.entity_id")
-        .bind(&proof.backup_id)
-        .execute(&mut *db)
-        .await?;
+    for sql in [
+        "DELETE FROM checklist.backup_object_pins WHERE backup_id=$1::checklist.entity_id AND released_at IS NOT NULL",
+        "DELETE FROM checklist.backup_objects WHERE backup_id=$1::checklist.entity_id",
+        "DELETE FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id=$1::checklist.entity_id",
+        "DELETE FROM checklist.backup_generation_deltas WHERE backup_id=$1::checklist.entity_id",
+    ] {
+        sqlx::query(sql).bind(&proof.backup_id).execute(&mut *db).await?;
+    }
     sqlx::query(
         "UPDATE checklist.commands c SET protected_refcount=protected_refcount-1
          FROM checklist.backup_generations g WHERE g.id=$1 AND c.principal=g.receipt_principal

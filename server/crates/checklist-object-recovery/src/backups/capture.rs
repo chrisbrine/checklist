@@ -1,13 +1,14 @@
 use super::{Error, ExactStorage, FileProof, StoredObject};
 use crate::backend::Locator;
 use crate::cleanup::{exclusive_effect, lock, primary};
-use checklist_object_operations::backups::evict_page_cache;
+use checklist_object_delta::incremental::{
+    CaptureMetadata, CaptureTelemetry, MANIFEST_BUFFER_BYTES, PhaseTimingsMs, WalSnapshotConfig,
+};
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgAdvisoryLockGuard;
 use sqlx::{Connection, PgConnection, PgPool, Postgres, types::Json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::{sync::Arc, time::Duration};
-use tokio::io::BufReader;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
@@ -19,18 +20,15 @@ mod retirement;
 mod snapshot;
 mod spool;
 mod staging;
+mod wal_snapshot;
 
-use manifest::{ManifestHeader, ManifestWriter, verify_manifest_file};
 use publication::{RecoveryFile, reserve_manifest};
 pub use retirement::VerifiedRetirement;
-use snapshot::CaptureMetadata;
 pub use snapshot::{PgDump, SnapshotWriter};
 pub(super) use spool::create_private;
-use spool::{attempt_path, complete_file, open_private, path_exists, retire_spool};
+use spool::{attempt_path, complete_file, path_exists, retire_spool};
 pub use staging::StagedRecovery;
 
-const PAGE: i64 = 256;
-pub(super) const MANIFEST_BUFFER_BYTES: usize = 64 * 1024;
 const MAX_CAPTURE_OBJECTS: i64 = 500_000;
 pub const CAPTURE_TIMEOUT: Duration = Duration::from_secs(1800);
 // The copy and verification pass does per-body work on the recovery store.
@@ -60,6 +58,7 @@ pub struct Captures {
     incarnation: Uuid,
     managed: ExactStorage,
     recovery: ExactStorage,
+    wal_config: Option<WalSnapshotConfig>,
     materializing: Arc<Mutex<()>>,
 }
 
@@ -84,6 +83,8 @@ pub struct VerifiedCapture {
     pub object_count: i64,
     pub logical_bytes: i64,
     pub captured_project_ids: Vec<String>,
+    pub object_manifest_digest: [u8; 32],
+    pub telemetry: CaptureTelemetry,
 }
 
 impl Captures {
@@ -104,8 +105,18 @@ impl Captures {
             incarnation,
             managed,
             recovery,
+            wal_config: None,
             materializing: Arc::new(Mutex::new(())),
         })
+    }
+
+    pub fn with_wal_config(mut self, config: WalSnapshotConfig) -> Self {
+        self.wal_config = Some(config);
+        self
+    }
+
+    pub async fn has_retiring_incremental(&self) -> Res<bool> {
+        checklist_object_delta::incremental::has_retiring_incremental(&self.primary).await
     }
 
     /// Commit the coarse fence first. Previously admitted effects stay
@@ -125,19 +136,12 @@ impl Captures {
         if !running {
             return Err(Error::Forbidden);
         }
-        let other: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers
-                           WHERE backup_id<>$1 AND state IN ('draining','capturing'))",
-        )
-        .bind(&id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if other {
+        if checklist_object_delta::incremental::has_conflicting_activity(&mut tx, &id).await? {
             return Err(Error::Busy);
         }
         for sql in [
-            "INSERT INTO checklist.backup_generations(id,revision,state,created_at)
-             VALUES($1,1,'capturing',clock_timestamp()) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO checklist.backup_generations(id,revision,state,storage_format,created_at)
+             VALUES($1,1,'capturing','incremental_v2',clock_timestamp()) ON CONFLICT(id) DO NOTHING",
             "INSERT INTO checklist.backup_capture_barriers(backup_id,state) VALUES($1,'draining')
              ON CONFLICT(backup_id) DO NOTHING",
         ] {
@@ -148,7 +152,7 @@ impl Captures {
     }
 
     /// A draining generation can retry the snapshot with a fresh private file.
-    /// A capturing generation can only resume the original committed dump.
+    /// A capturing generation can only resume the original committed snapshot.
     pub async fn materialize(
         &self,
         operation: Uuid,
@@ -156,23 +160,30 @@ impl Captures {
         writer: &impl SnapshotWriter,
     ) -> Res<VerifiedCapture> {
         let started = Instant::now();
-        let (effect, metadata) = timeout_at(started + CAPTURE_TIMEOUT, async {
+        let (effect, metadata, freeze_ms) = timeout_at(started + CAPTURE_TIMEOUT, async {
             let local = self.materializing.clone().lock_owned().await;
             let db = Mutex::new(exclusive_effect(&self.primary, operation).await?);
             let effect = Arc::new(CaptureLease { db, _local: local });
+            let t0 = Instant::now();
             let metadata = {
                 let mut db = effect.db.lock().await;
                 self.capture_database(&mut db, operation, files.database, writer)
                     .await?
             };
-            Ok::<_, Error>((effect, metadata))
+            Ok::<_, Error>((effect, metadata, t0.elapsed().as_millis() as u64))
         })
         .await
         .map_err(|_| Error::CaptureDeadline)??;
         let deadline = started + materialization_timeout(metadata.objects)?;
         let result = timeout_at(
             deadline,
-            self.publish_capture(&effect, operation, files.manifest, metadata),
+            self.publish_capture(
+                &effect,
+                operation,
+                files.manifest,
+                metadata,
+                (started, freeze_ms),
+            ),
         )
         .await
         .map_err(|_| Error::CaptureDeadline);
@@ -181,17 +192,20 @@ impl Captures {
         }
         result?
     }
+
     async fn publish_capture(
         &self,
         effect: &CaptureEffect,
         operation: Uuid,
         manifest: &Path,
         metadata: CaptureMetadata,
+        (started, freeze_ms): (Instant, u64),
     ) -> Res<VerifiedCapture> {
         let (mut db, id) = (effect.db.lock().await, operation.to_string());
-        let (staged, proof) = self
+        let ((staged, proof, inv_digest), seal, (object_seal_ms, manifest_ms)) = self
             .write_manifest(&mut db, operation, manifest, &metadata, effect)
             .await?;
+        let t_pub = Instant::now();
         let obj =
             reserve_manifest(&mut db, self.incarnation, &self.recovery, operation, proof).await?;
         complete_file(&staged, manifest).await?;
@@ -201,14 +215,31 @@ impl Captures {
         let file = StoredObject { locator, proof };
         self.publish_file(&mut db, &id, RecoveryFile::Manifest(obj), manifest, &file)
             .await?;
+        let publish_ms = t_pub.elapsed().as_millis() as u64;
+        let telemetry = metadata.telemetry(
+            &seal,
+            inv_digest,
+            PhaseTimingsMs {
+                begin_ms: 0,
+                freeze_ms,
+                wal_seal_ms: metadata.wal_seal_ms,
+                object_seal_ms,
+                manifest_ms,
+                publish_ms,
+                total_ms: started.elapsed().as_millis() as u64,
+            },
+        );
         Ok(VerifiedCapture {
             manifest_object: obj,
             manifest_sha256: proof.sha256,
             object_count: metadata.objects,
             logical_bytes: metadata.logical_bytes,
             captured_project_ids: metadata.projects,
+            object_manifest_digest: inv_digest,
+            telemetry,
         })
     }
+
     async fn capture_database(
         &self,
         db: &mut PgConnection,
@@ -253,41 +284,6 @@ impl Captures {
         Ok(metadata)
     }
 
-    async fn write_manifest(
-        &self,
-        db: &mut PgConnection,
-        operation: Uuid,
-        path: &Path,
-        metadata: &CaptureMetadata,
-        effect: &CaptureEffect,
-    ) -> Result<(PathBuf, FileProof), Error> {
-        let header = ManifestHeader {
-            format: "checklist-store-snapshot".into(),
-            version: 1,
-            generation: operation,
-            incarnation: metadata.incarnation,
-            event_head: metadata.event_head,
-            objects: metadata.objects,
-            logical_bytes: metadata.logical_bytes,
-            database: metadata.database.clone(),
-        };
-        retire_spool(path).await?;
-        let staged = attempt_path(path, operation)?;
-        let mut encrypted = create_private(&staged).await?;
-        let mut manifest = ManifestWriter::new(self.recovery.spool_writer(&mut encrypted).await?);
-        manifest.write_line(&header).await?;
-        self.copy_managed_objects(db, operation, metadata.objects, &mut manifest, effect)
-            .await?;
-        manifest.shutdown().await?;
-        encrypted.sync_all().await.map_err(unproved)?;
-        evict_page_cache(&encrypted);
-        drop(encrypted);
-        let r = BufReader::with_capacity(MANIFEST_BUFFER_BYTES, self.open_spool(&staged).await?);
-        Ok((staged, verify_manifest_file(db, r, &header).await?))
-    }
-    async fn open_spool(&self, path: &Path) -> Res<impl tokio::io::AsyncRead + Unpin + use<>> {
-        self.recovery.spool_reader(open_private(path).await?).await
-    }
     /// An explicit service abort after the original I/O has stopped. Aborted
     /// private parts stay quarantined for exact-locator retirement.
     pub async fn abort(&self, operation: Uuid) -> Res<()> {

@@ -234,7 +234,7 @@ agents_roster_sessions is_current item machine_id project_id session_id verified
 agents_ticket_recipients copies project_id recipient task_id
 attachments artifact_id availability created_at details id keep_original mode name project_id revision sha256 size task_id unlinked
 attempts authority_epoch authority_incarnation authorization_generation details ended_at gate health_progress_at id manifest_id parent_attempt_id phase policy_revision principal project_id return_triage_id review_request_id revision session_id started_at state task_id token_epoch token_verifier
-backup_generations applied_event_head cleanup_proof_order completed_at created_at details id logical_bytes manifest_object manifest_role manifest_sha256 object_count pinned receipt_command_id receipt_principal retirement revision state upgrade_protection verified_at
+backup_generations applied_event_head base_backup_name cleanup_proof_order completed_at created_at details end_lsn id logical_bytes manifest_object manifest_role manifest_sha256 object_count object_manifest_digest parent_backup_id pinned receipt_command_id receipt_principal retirement revision state storage_format upgrade_protection verified_at
 batch_members batch_id expected_revision ordinal project_id snapshot task_id
 batches created_at details digest id phase policy_revision project_id revision triage_id triage_revision
 cleanup_previews applied_job_id created_at details expires_at historical id payload_id plan_fingerprint preview_id project_id revision settings_revision task_id task_revision
@@ -325,11 +325,10 @@ for reason, names in (
     ("Destination machine enrollment supplies host records and capability history.", """
         machine_capability_history roster_host_history roster_machine_host_history roster_physical_hosts"""),
     ("Operational state starts empty. Retained semantics use the typed history tables.", """
-        backup_capture_barriers backup_capture_locators backup_object_pins backup_objects
-        backup_retention_confirmations clear_schedule_items clear_schedules
-        delivery_effect_attempts media_terminal_grant_changes media_terminal_grant_epoch
-        object_removal_intents portable_export_items portable_exports query_snapshots
-        reservation_path_prefixes reservation_storage reservations transfer_admissions transfer_grants uploads worker_jobs"""),
+        backup_capture_barriers backup_capture_locators backup_generation_deltas backup_object_pins backup_objects
+        backup_retention_confirmations backup_sealed_objects clear_schedule_items clear_schedules delivery_effect_attempts
+        media_terminal_grant_changes media_terminal_grant_epoch object_removal_intents portable_export_items portable_exports
+        query_snapshots reservation_path_prefixes reservation_storage reservations transfer_admissions transfer_grants uploads worker_jobs"""),
 ):
     EMPTY_RELATIONS.update(dict.fromkeys(names.split(), reason))
 RELATION_EXCLUSIONS = FRESH_SEQUENCES | EMPTY_RELATIONS
