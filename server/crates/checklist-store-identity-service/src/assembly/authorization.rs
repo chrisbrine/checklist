@@ -1,9 +1,13 @@
-use super::live_actions::project_actions;
+use super::live_actions::{
+    LiveAgentActions, live_agent_actions_all, locked_project_actions, project_actions,
+};
 use super::*;
 use checklist_store_admission::Scope;
 use checklist_store_admission::authority::{
     CommandScope, DesignatedProject, designated_request_method,
 };
+use checklist_store_communication_service::communication::{Designation, request_designation};
+use checklist_store_identity::broker::verify_broker_session;
 
 pub(super) const MAX_PROJECTS: i64 = 2048;
 // Checklist web reads as many projects as the authorization reads (CL-592).
@@ -13,10 +17,7 @@ pub use checklist_store_core::agent_actions::AgentAction;
 
 pub enum AgentScope {
     Project(i64),
-    Designated(
-        checklist_store_communication_service::communication::Designation,
-        i64,
-    ),
+    Designated(Designation, i64),
 }
 
 impl AgentScope {
@@ -62,13 +63,7 @@ pub async fn agent_scope(
     project: &str,
     action: AgentAction,
 ) -> Result<AgentScope, Error> {
-    checklist_store_identity::broker::verify_broker_session(
-        db,
-        &subject.id,
-        subject.generation,
-        None,
-    )
-    .await?;
+    verify_broker_session(db, &subject.id, subject.generation, None).await?;
     match project_generation(db, subject, project).await {
         Ok(generation) => return Ok(AgentScope::Project(generation)),
         Err(Error::Unauthorized) => (),
@@ -85,12 +80,10 @@ pub(super) async fn designated_agent_scope(
 ) -> Result<AgentScope, Error> {
     let capability = designated_action_capability(action).ok_or(Error::Unauthorized)?;
     let (designation, grant) =
-        checklist_store_communication_service::communication::request_designation(
-            db, &subject.id, subject.generation, capability, false,
-        )
-        .await?
-        .filter(|(designation, _)| designation.home_project != project)
-        .ok_or(Error::Unauthorized)?;
+        request_designation(db, &subject.id, subject.generation, capability, false)
+            .await?
+            .filter(|(designation, _)| designation.home_project != project)
+            .ok_or(Error::Unauthorized)?;
     Ok(AgentScope::Designated(designation, grant))
 }
 
@@ -114,13 +107,7 @@ pub async fn check_agent_project(
     if !matches!(scope, Scope::Project { .. }) {
         return Err(Error::Unauthorized);
     }
-    checklist_store_identity::broker::verify_broker_session(
-        db,
-        &subject.id,
-        subject.generation,
-        None,
-    )
-    .await?;
+    verify_broker_session(db, &subject.id, subject.generation, None).await?;
     check_verified_agent_project(db, subject, scope, action).await
 }
 
@@ -132,20 +119,26 @@ pub async fn check_verified_agent_project(
     scope: Scope<'_>,
     action: AgentAction,
 ) -> Result<(), Error> {
-    let Scope::Project { id, grant_generation } = scope else {
+    let Scope::Project {
+        id,
+        grant_generation,
+    } = scope
+    else {
         return Err(Error::Unauthorized);
     };
     let live = project_actions(db, &subject.id, id, grant_generation)
         .await?
         .ok_or(Error::Unauthorized)?;
-    live.permits(action).then_some(()).ok_or(Error::Unauthorized)
+    live.permits(action)
+        .then_some(())
+        .ok_or(Error::Unauthorized)
 }
 
 pub type RoleGrants = (Vec<(String, i64)>, Vec<(&'static str, String)>);
 
 /// Filter preloaded live agent actions across candidate roles in order.
 pub fn select_role_grants(
-    live: &[super::live_actions::LiveAgentActions],
+    live: &[LiveAgentActions],
     base: AgentAction,
     roles: &[&'static str],
 ) -> RoleGrants {
@@ -171,8 +164,11 @@ pub async fn verified_agent_role_grants(
     roles: &[&'static str],
 ) -> Result<RoleGrants, Error> {
     let rows = match project {
-        Some(id) => super::live_actions::locked_project_actions(db, issuer, id).await?.into_iter().collect(),
-        None => super::live_actions::live_agent_actions_all(db, issuer).await?,
+        Some(id) => locked_project_actions(db, issuer, id)
+            .await?
+            .into_iter()
+            .collect(),
+        None => live_agent_actions_all(db, issuer).await?,
     };
     let (permitted, selected) = select_role_grants(&rows, base, roles);
     if project.is_some() && permitted.is_empty() {

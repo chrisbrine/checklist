@@ -13,11 +13,7 @@ const closedCategories = new Set(["done", "canceled"]);
 
 /** A capability this browser grant does not include for one project. */
 export class Unavailable extends Error {
-  constructor(capability, fresh) {
-    super(`${capabilityNames[capability] ?? "This read"} is not granted for this project.`);
-    this.capability = capability;
-    this.fresh = fresh;
-  }
+  constructor(capability, fresh) { super(`${capabilityNames[capability] ?? "This read"} is not granted for this project.`); this.capability = capability; this.fresh = fresh; }
 }
 
 const pathname = path => new URL(path, "https://checklist.invalid").pathname;
@@ -34,11 +30,7 @@ export class Reader {
 
   #refused(info, error) {
     if (!(error instanceof CapabilityRefused) || !info) return error;
-    if (info.project) {
-      const known = this.#missing.get(info.project) ?? new Set();
-      known.add(info.capability);
-      this.#missing.set(info.project, known);
-    }
+    if (info.project) { const known = this.#missing.get(info.project) ?? new Set(); known.add(info.capability); this.#missing.set(info.project, known); }
     return new Unavailable(info.capability, true);
   }
 
@@ -130,12 +122,7 @@ export function mergeTickets(base, addition) {
 /** Merge two row-based pages without duplicating project-scoped rows. */
 export function mergeRows(base, addition) {
   const seen = new Set();
-  const rows = [...base.rows, ...addition.rows].filter(row => {
-    const key = scopedKey(row.project_id, row.id);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  const rows = [...base.rows, ...addition.rows].filter(row => { const key = scopedKey(row.project_id, row.id); return !seen.has(key) && Boolean(seen.add(key)); });
   return {...addition, rows};
 }
 
@@ -229,25 +216,38 @@ export async function fetchPages(reader, current, targetPages, signal) {
   return makePage(current.kind, first.data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [first.data]});
 }
 
+function advanceViewportBoundary(freshNext, idx, nextIndex, nextCursors) {
+  if (!freshNext) return idx + 1;
+  if (idx + 1 >= nextCursors.length || freshNext === nextCursors[idx + 1]) return null;
+  if (nextIndex === idx + 1) { nextCursors[idx + 1] = freshNext; return null; }
+  return idx + 1;
+}
+
+function finalizeViewportPage(kind, buckets, cursors, pathsList, counts) {
+  let merged = mergeBuckets(kind, buckets);
+  if (kind === "tickets" && counts) merged = {...merged, tickets_page: {...merged.tickets_page, counts}};
+  return makePage(kind, merged, buckets.length, pathsList, {pageCursors: cursors, pageBuckets: buckets});
+}
+
+const canRefreshViewport = (existing, indices) =>
+  Boolean(existing?.pageBuckets?.length && existing.pageBuckets.length === existing?.pageCursors?.length && indices.length < existing.pageBuckets.length);
+
 /** Re-read only the loaded pages intersecting the viewport, splicing them into accumulated state. */
 export async function fetchViewportPages(reader, current, existing, indices, signal) {
-  const buckets = existing?.pageBuckets, cursors = existing?.pageCursors;
-  if (!buckets?.length || buckets.length !== cursors?.length || indices.length >= buckets.length) {
-    return fetchPages(reader, current, Math.max(1, existing?.pagesLoaded ?? 1), signal);
-  }
-  const nextBuckets = [...buckets], nextPaths = [...(existing.loadedPaths ?? [])];
-  let latestCounts = null;
-  for (const idx of indices) {
-    const cursor = cursors[idx] ?? null;
+  if (!canRefreshViewport(existing, indices)) return fetchPages(reader, current, Math.max(1, existing?.pagesLoaded ?? 1), signal);
+  const nextBuckets = [...existing.pageBuckets], nextCursors = [...existing.pageCursors], nextPaths = [...(existing.loadedPaths ?? [])];
+  let latestCounts = null, truncateAt = null;
+  for (let i = 0; i < indices.length && truncateAt === null; i += 1) {
+    const idx = indices[i], cursor = nextCursors[idx] ?? null;
     const result = await reader.page(current.build, cursor, current.decoder, current.scope, signal);
-    if (result.reset) return fetchPages(reader, current, Math.min(buckets.length, 2), signal);
+    if (result.reset) return fetchPages(reader, current, Math.min(nextBuckets.length, 2), signal);
     nextBuckets[idx] = result.data;
     nextPaths[idx] = current.build(cursor);
     if (current.kind === "tickets") latestCounts = result.data.tickets_page.counts;
+    truncateAt = advanceViewportBoundary(nextCursor(current.kind, result.data), idx, indices[i + 1], nextCursors);
   }
-  let merged = mergeBuckets(current.kind, nextBuckets);
-  if (current.kind === "tickets" && latestCounts) merged = {...merged, tickets_page: {...merged.tickets_page, counts: latestCounts}};
-  return makePage(current.kind, merged, nextBuckets.length, nextPaths, {pageCursors: [...cursors], pageBuckets: nextBuckets});
+  if (truncateAt !== null) { nextBuckets.length = truncateAt; nextCursors.length = truncateAt; nextPaths.length = truncateAt; }
+  return finalizeViewportPage(current.kind, nextBuckets, nextCursors, nextPaths, latestCounts);
 }
 
 /** Load either viewport-intersecting pages on passive refresh or page 1 on initial navigation. */
@@ -269,34 +269,43 @@ export function appendPageBucket(existing, kind, path, cursor, data) {
 
 const normalizedCategory = t => { const r = categoryAliases[t.status_category] ?? t.status_category; return t.readiness === "draft" && r === "queued" ? "draft" : r; };
 const scopedId = value => scopedParts(value)?.[1] || value || "";
+const canFilterDelta = filters => !filters?.text && (!filters?.assignee || filters.assignee === "all");
+const matchesGroupFilter = (filterValue, actual) => { const want = scopedId(filterValue); return !want || want === "all" ? true : want === "none" ? !actual : actual === want; };
+const matchesAssigneeFilter = (ticket, assignee) => !assignee || assignee === "all" ? true : assignee === "unassigned" ? !ticket.actual_assignee : assignee === "agent" && Boolean(ticket.actual_assignee);
 
 function matchesFacetFilters(ticket, filters) {
-  const tag = scopedId(filters.tag), epic = scopedParts(filters.epic)?.[1] || "", triage = scopedParts(filters.triage)?.[1] || "";
-  if (tag && !(ticket.tags ?? []).some(item => item.id === tag)) return false;
-  return (!epic || ticket.epic_id === epic) && (!triage || ticket.triage_id === triage) && (!filters.assignee || ticket.actual_assignee === filters.assignee);
+  const tag = scopedId(filters?.tag);
+  if (tag && tag !== "all" && !(ticket.tags ?? []).some(item => item.id === tag)) return false;
+  return matchesGroupFilter(filters?.epic, ticket.epic_id) && matchesGroupFilter(filters?.triage, ticket.triage_id) && matchesAssigneeFilter(ticket, filters?.assignee);
+}
+
+const specialStatusChecks = {
+  archived: t => Boolean(t.archived), draft: (t, _r, closed) => t.readiness === "draft" && !closed,
+  ready: (t, raw) => t.readiness === "ready" && raw === "queued", queued: (t, raw) => raw === "queued" || (raw === "draft" && t.readiness === "draft"),
+};
+
+function matchesStatusFilter(ticket, status, closed) {
+  if (status === "all") return true;
+  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
+  if (status !== "active" && ticket.status_id === status) return true;
+  return specialStatusChecks[status] ? specialStatusChecks[status](ticket, raw, closed) : raw === status;
 }
 
 /** True when `ticket` satisfies the active non-text ticket view filters. */
 export function ticketMatchesFilters(ticket, filters) {
-  const category = normalizedCategory(ticket);
-  if ((Boolean(ticket.archived) || closedCategories.has(category)) !== Boolean(filters.archived)) return false;
-  const status = scopedId(filters.status) || "all";
-  return (status === "all" || status === category || status === ticket.status_id) && matchesFacetFilters(ticket, filters);
+  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
+  const closed = Boolean(ticket.archived) || closedCategories.has(raw);
+  return closed === Boolean(filters?.archived) && matchesStatusFilter(ticket, scopedId(filters?.status) || "all", closed) && matchesFacetFilters(ticket, filters);
 }
 
 function groupChanged(next, prev, group) {
   if (next.triage_id !== prev.triage_id) return true;
-  if (group === "epic") return next.epic_id !== prev.epic_id;
-  return group === "status" && (normalizedCategory(next) !== normalizedCategory(prev)
-    || next.status_name !== prev.status_name || Boolean(next.archived) !== Boolean(prev.archived));
+  const statusChanged = normalizedCategory(next) !== normalizedCategory(prev) || next.status_name !== prev.status_name || next.status_id !== prev.status_id || Boolean(next.archived) !== Boolean(prev.archived);
+  return prev.triage_id ? statusChanged : group === "epic" ? next.epic_id !== prev.epic_id : group === "status" && statusChanged;
 }
 
-function orderChanged(next, prev, order) {
-  if (order === "priority") return next.priority !== prev.priority || next.order !== prev.order;
-  if (order === "updated_desc") return next.updated_at !== prev.updated_at;
-  return order === "manual" && next.order !== prev.order;
-}
-
+const orderChanged = (next, prev, order) => order === "priority" ? next.priority !== prev.priority || next.order !== prev.order
+  : order === "updated_desc" ? next.updated_at !== prev.updated_at : order === "manual" && next.order !== prev.order;
 const orderOrGroupChanged = (next, prev, filters) => groupChanged(next, prev, filters.group || "status") || orderChanged(next, prev, filters.order || "manual");
 
 function patchUnitList(units, returned, requested, filters) {
@@ -308,7 +317,7 @@ function patchUnitList(units, returned, requested, filters) {
     existingKeys.add(key);
     if (!requested.has(key)) { nextUnits.push(unit); continue; }
     const fresh = returned.get(key);
-    if (!fresh || !ticketMatchesFilters(fresh, filters)) { removed += 1; continue; }
+    if (!fresh || !ticketMatchesFilters(fresh, filters)) { if (unit.ticket.triage_id) return null; removed += 1; continue; }
     if (orderOrGroupChanged(fresh, unit.ticket, filters)) return null;
     updated += 1;
     nextUnits.push({kind: "ticket", ticket: fresh});
@@ -324,6 +333,7 @@ function buildDeltaCounts(prevCounts, deltaCounts, removed) {
 
 /** Patch a loaded tickets page in place from a `?ids=` delta response. */
 export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters) {
+  if (!canFilterDelta(filters)) return {applied: false, reason: "unsupported_filter"};
   const returned = new Map((deltaData?.tickets_page?.units ?? []).filter(u => u.kind === "ticket").map(u => [scopedKey(u.ticket.project_id, u.ticket.id), u.ticket]));
   const requested = new Set(requestedKeys);
   const patched = patchUnitList(pageData.tickets_page.units, returned, requested, filters);
@@ -335,10 +345,19 @@ export function applyTicketDeltas(pageData, deltaData, requestedKeys, filters) {
   return {applied: true, data: {...pageData, tickets_page: {...pageData.tickets_page, units: patched.nextUnits, counts}}, updated: patched.updated, removed: patched.removed};
 }
 
+const bucketTicketKeys = bucket => new Set((bucket?.tickets_page?.units ?? []).filter(u => u.kind === "ticket").map(u => scopedKey(u.ticket.project_id, u.ticket.id)));
+
 /** Patch accumulated page + individual page buckets in place from a `?ids=` delta payload. */
 export function patchPageBuckets(page, deltaData, requestedKeys, filters) {
   const patched = applyTicketDeltas(page.data, deltaData, requestedKeys, filters);
   if (!patched.applied) return null;
-  const pageBuckets = (page.pageBuckets ?? []).map(b => { const next = applyTicketDeltas(b, deltaData, requestedKeys, filters); return next.applied ? next.data : b; });
+  const pageBuckets = [];
+  for (const bucket of page.pageBuckets ?? []) {
+    const present = bucketTicketKeys(bucket), localKeys = requestedKeys.filter(key => present.has(key));
+    if (!localKeys.length) { pageBuckets.push(bucket); continue; }
+    const next = applyTicketDeltas(bucket, deltaData, localKeys, filters);
+    if (!next.applied) return null;
+    pageBuckets.push(next.data);
+  }
   return {...page, data: patched.data, pageBuckets, pageSizes: pageBuckets.map(b => b.tickets_page.units.length)};
 }

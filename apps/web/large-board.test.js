@@ -3,11 +3,14 @@ import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
 import {loadWebCore} from "./testing/web-core.js";
 import {cacheable, paths, projectSelector, scopedKey} from "./routes.js";
-import {ticketSections, virtualRange} from "./tickets-view.js";
+import {estimateTriageHeight, ticketSections, triageDisclosureKey, virtualRange} from "./tickets-view.js";
 
 installDom();
 const {App} = await import("./app.js");
-const {applyTicketDeltas, mergeFacets, visiblePageIndices} = await import("./loader.js");
+const {
+  appendPageBucket, applyTicketDeltas, fetchViewportPages, makePage: makeLoaderPage,
+  mergeFacets, patchPageBuckets, ticketMatchesFilters, visiblePageIndices,
+} = await import("./loader.js");
 const {ui} = await import("./layout.js");
 const {core, skip} = await loadWebCore();
 
@@ -191,4 +194,144 @@ test("applyTicketDelta patches rows in place via ?ids=, handles filter exits, an
   );
   assert.deepEqual(res, {applied: false, reason: "order_or_group_changed"});
   assert.deepEqual(mergeFacets(fullFacets, emptyFacets).epics, fullFacets.epics);
+});
+
+test("narrow viewport uses window scroll instead of pinned #main scrollTop=0 and avoids scroll focus theft", () => {
+  const app = makeApp();
+  const mainEl = document.getElementById("main");
+  const prevScrollY = window.scrollY, prevInnerHeight = window.innerHeight;
+  try {
+    // Narrow (< 1100px): #main is unclipped (scrollHeight === clientHeight, scrollTop === 0), window scrolls.
+    Object.assign(mainEl, {scrollTop: 0, scrollHeight: 5000, clientHeight: 5000});
+    window.scrollY = 2300;
+    window.innerHeight = 600;
+    const narrowVp = app.main.viewport();
+    assert.equal(narrowVp.scrollTop, 2300);
+    assert.equal(narrowVp.height, 600);
+
+    // Wide (>= 1100px): #main scrolls independently (scrollHeight > clientHeight).
+    Object.assign(mainEl, {scrollTop: 1800, scrollHeight: 46000, clientHeight: 700});
+    const wideVp = app.main.viewport();
+    assert.equal(wideVp.scrollTop, 1800);
+    assert.equal(wideVp.height, 700);
+
+    // Scroll-only virtual render must NOT steal focus or announce "no longer listed" when focused row scrolls offscreen.
+    const units = Array.from({length: 200}, (_, idx) => ({kind: "ticket", ticket: makeTicket(idx + 1)}));
+    app.main.page = makeLoaderPage("tickets", makePage(units, {matched: "200", scoped: "200"}), 1, ["/v1/tickets"]);
+    Object.assign(mainEl, {scrollTop: 0, scrollHeight: 9200, clientHeight: 600});
+    app.main.render("enter");
+    const row2 = ui.list.querySelector(`[data-key="ticket:${scopedKey(project, "t-2")}"]`);
+    assert.ok(row2, "t-2 should be mounted at scrollTop=0");
+    row2.focus();
+    ui.announcer.textContent = "";
+
+    // Scroll far away so t-2 leaves the virtual window: scroll render must not announce or steal focus.
+    mainEl.scrollTop = 6000;
+    app.main.render("scroll");
+    assert.equal(ui.announcer.textContent, "");
+    assert.equal(ui.list.querySelector(`[data-key="ticket:${scopedKey(project, "t-2")}"]`), null);
+    assert.equal(ui.list.contains(document.activeElement), false, "focus must not be stolen to an arbitrary visible row");
+
+    // Verify genuine passive removal still announces (proves fake-dom [data-key] focus tracking is live).
+    const visibleBtn = ui.list.querySelectorAll("[data-key]").find(node => node.dataset.key.startsWith("ticket:"));
+    assert.ok(visibleBtn, "a visible ticket button should be mounted after scroll");
+    visibleBtn.focus();
+    const removedKey = visibleBtn.dataset.key;
+    app.main.page = makeLoaderPage("tickets", makePage([], {matched: "0", scoped: "0"}), 1, ["/v1/tickets"]);
+    app.main.render("passive");
+    assert.match(ui.announcer.textContent, /no longer listed/);
+    assert.notEqual(document.activeElement?.dataset?.key, removedKey);
+  } finally {
+    window.scrollY = prevScrollY;
+    window.innerHeight = prevInnerHeight;
+    delete mainEl.scrollTop; delete mainEl.scrollHeight; delete mainEl.clientHeight;
+  }
+});
+
+test("expanded Triage heights offset ordinary sections accurately during virtualization", () => {
+  const triage = {id: "tri-1", project_id: project, key: "LG-T1", name: "Big Triage", member_count: "40", status_state: "mixed"};
+  const members = Array.from({length: 40}, (_, i) => ({
+    kind: "ticket",
+    ticket: makeTicket(i + 1, {triage_id: "tri-1", status_category: i < 20 ? "active" : "queued", status_name: i < 20 ? "Active" : "Queued"}),
+  }));
+  const ordinary = Array.from({length: 120}, (_, i) => ({kind: "ticket", ticket: makeTicket(100 + i + 1)}));
+  const page = makePage([{kind: "triage", triage}, ...members, ...ordinary], {matched: "160", scoped: "160"});
+  const expandedKey = triageDisclosureKey(triage);
+  const ctx = {
+    group: "status", statusFilter: "all", selected: null, showProject: false,
+    expanded: new Set([expandedKey]), projectName: () => "Large", onSelect: () => {}, onToggle: () => {},
+    viewport: {scrollTop: 2000, height: 600, rowHeight: 46, overscan: 4, threshold: 80},
+  };
+  const nodes = ticketSections(page, ctx);
+  const ordinarySection = nodes.find(node => node.dataset?.section === "queued");
+  assert.ok(ordinarySection, "ordinary queued section should render");
+  const listEl = ordinarySection.querySelector("ul");
+  assert.equal(listEl.dataset.windowStart, "0", "first ordinary row must stay mounted right below an expanded 40-member Triage");
+  const entry = {triage, statusGroups: [{tickets: members.slice(0, 20)}, {tickets: members.slice(20)}]};
+  assert.ok(estimateTriageHeight(entry, ctx, 46) > 1900);
+  assert.equal(estimateTriageHeight(entry, {...ctx, expanded: new Set()}, 46), 56);
+});
+
+test("loader filter semantics, multi-bucket delta patching, and stale trailing bucket truncation", async () => {
+  // 1. ticketMatchesFilters matches server semantics for ready, queued, draft, active, and assignee fallback.
+  const readyQueued = makeTicket(1, {status_category: "queued", readiness: "ready"});
+  const draftServer = makeTicket(2, {status_category: "draft", readiness: "draft"});
+  const draftActive = makeTicket(3, {status_id: "active", status_category: "active", readiness: "draft"});
+  const triageMember = makeTicket(4, {triage_id: "tri-1", status_category: "queued", status_name: "Queued"});
+  assert.equal(ticketMatchesFilters(readyQueued, {status: "ready", archived: false}), true);
+  assert.equal(ticketMatchesFilters(draftServer, {status: "ready", archived: false}), false);
+  assert.equal(ticketMatchesFilters(draftServer, {status: "queued", archived: false}), true);
+  assert.equal(ticketMatchesFilters(draftActive, {status: "draft", archived: false}), true);
+  assert.equal(ticketMatchesFilters(makeTicket(5, {status_id: "active", status_category: "queued"}), {status: "active", archived: false}), false);
+  assert.equal(ticketMatchesFilters(readyQueued, {epic: "none", triage: "none", archived: false}), true);
+  assert.equal(ticketMatchesFilters(triageMember, {triage: "none", archived: false}), false);
+
+  const single = makePage([{kind: "ticket", ticket: triageMember}], {matched: "1", scoped: "1"});
+  assert.equal(applyTicketDeltas(single, single, [scopedKey(project, "t-4")], {assignee: "session-42", archived: false}).applied, false);
+  const movedMember = makePage([{kind: "ticket", ticket: makeTicket(4, {triage_id: "tri-1", status_category: "active", status_name: "Active"})}], {matched: "1", scoped: "1"});
+  assert.equal(applyTicketDeltas(single, movedMember, [scopedKey(project, "t-4")], {group: "none", order: "manual", archived: false}).applied, false);
+  const exitedMember = makePage([{kind: "ticket", ticket: makeTicket(4, {triage_id: "tri-1", archived: true})}], {matched: "0", scoped: "0"});
+  assert.equal(applyTicketDeltas(single, exitedMember, [scopedKey(project, "t-4")], {group: "none", order: "manual", archived: false}).applied, false);
+
+  // 2. patchPageBuckets patches multi-bucket coalesced deltas without spurious membership_entered.
+  const b0 = makePage([{kind: "ticket", ticket: makeTicket(1, {title: "Old 1"})}], {hasMore: true, cursor: "c2", matched: "2", scoped: "2"});
+  const b1 = makePage([{kind: "ticket", ticket: makeTicket(2, {title: "Old 2"})}], {hasMore: false, cursor: null, matched: "2", scoped: "2"});
+  const acc = appendPageBucket(makeLoaderPage("tickets", b0, 1, ["/p1"], {pageCursors: [null], pageBuckets: [b0]}), "tickets", "/p2", "c2", b1);
+  const delta = makePage([
+    {kind: "ticket", ticket: makeTicket(1, {title: "New 1"})},
+    {kind: "ticket", ticket: makeTicket(2, {title: "New 2"})},
+  ], {matched: "2", scoped: "2", facets: emptyFacets});
+  const patched = patchPageBuckets(acc, delta, [scopedKey(project, "t-1"), scopedKey(project, "t-2")], {status: "all", group: "status", order: "manual", archived: false});
+  assert.ok(patched, "coalesced multi-bucket delta should apply");
+  assert.deepEqual(patched.data.tickets_page.units.map(u => u.ticket.title), ["New 1", "New 2"]);
+  assert.equal(patched.pageBuckets[0].tickets_page.units[0].ticket.title, "New 1");
+  assert.equal(patched.pageBuckets[1].tickets_page.units[0].ticket.title, "New 2");
+
+  // 3. fetchViewportPages truncates trailing stale buckets when has_more becomes false or next_cursor shifts.
+  const b2 = makePage([{kind: "ticket", ticket: makeTicket(3, {title: "Old 3"})}], {hasMore: false, cursor: null, matched: "3", scoped: "3"});
+  const b1More = makePage([{kind: "ticket", ticket: makeTicket(2, {title: "Old 2"})}], {hasMore: true, cursor: "c3", matched: "3", scoped: "3"});
+  const threePages = appendPageBucket(
+    appendPageBucket(makeLoaderPage("tickets", b0, 1, ["/p1"], {pageCursors: [null], pageBuckets: [b0]}), "tickets", "/p2", "c2", b1More),
+    "tickets", "/p3", "c3", b2,
+  );
+  const current = {kind: "tickets", build: c => c ? `/p?c=${c}` : "/p", decoder: "decodeRichTickets", scope: {project_id: project}};
+  const shrunkReader = {
+    async page() {
+      return {data: makePage([{kind: "ticket", ticket: makeTicket(1, {title: "Only Remaining"})}], {hasMore: false, cursor: null, matched: "1", scoped: "1"}), reset: false};
+    },
+  };
+  const afterShrink = await fetchViewportPages(shrunkReader, current, threePages, [0], new AbortController().signal);
+  assert.equal(afterShrink.pagesLoaded, 1);
+  assert.equal(afterShrink.next, null);
+  assert.deepEqual(afterShrink.data.tickets_page.units.map(u => u.ticket.title), ["Only Remaining"]);
+
+  const shiftedReader = {
+    async page() {
+      return {data: makePage([{kind: "ticket", ticket: makeTicket(1, {title: "Shifted"})}], {hasMore: true, cursor: "c2-v2", matched: "2", scoped: "2"}), reset: false};
+    },
+  };
+  const afterShift = await fetchViewportPages(shiftedReader, current, threePages, [0], new AbortController().signal);
+  assert.equal(afterShift.pagesLoaded, 1);
+  assert.equal(afterShift.next, "c2-v2");
+  assert.equal(afterShift.pageBuckets.length, 1);
 });

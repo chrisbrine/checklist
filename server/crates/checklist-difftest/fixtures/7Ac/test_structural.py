@@ -243,3 +243,31 @@ class DerivedDefinitions(base.Fixture):
                 replacement[column] = "changed"
                 changed[index] = kind, name, replacement
                 self.assertNotEqual(catalog_definitions(changed), original)
+
+    def test_verify_empty_destination_checks_schema_and_residue(self):
+        from target_checks import SCHEMA_SQL, verify_empty_destination
+
+        actual = base.migrated_schema()
+        schema_rows = [(table, kind, col, parent) for table, (kind, parent, cols) in actual.items()
+                       for col in cols or {None}]
+        destination = {"server": "00000000-0000-4000-8000-000000000001",
+                       "incarnation": "00000000-0000-4000-8000-000000000002"}
+        queries = []
+
+        def run(residue=(), extra_schema=()):
+            queries.clear()
+            def rows(sql):
+                queries.append(sql)
+                return iter((*schema_rows, *extra_schema)) if sql == SCHEMA_SQL else iter(residue)
+            verify_empty_destination(SimpleNamespace(rows=rows), destination)
+
+        run()
+        self.assertEqual(len(queries), 2)
+        self.assertIn("ticket_category_counters", queries[1])
+        self.assertIn("admission_mode='importing'", queries[1])
+        self.assertNotIn("events_default", queries[1])
+        self.assertNotIn("cleanup_backup_generations", queries[1])
+        with self.assertRaisesRegex(Refusal, "freshly initialized: tickets"):
+            run(residue=("tickets",))
+        with self.assertRaisesRegex(Refusal, "comparison rule: extra_table"):
+            run(extra_schema=(("extra_table", "r", "id", None),))

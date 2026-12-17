@@ -373,8 +373,7 @@ def schema_relations(db):
 
 
 def verify_schema(db, ledger_tables):
-    compared = ledger_tables.union(*NON_LEDGER_ROUTES.values())
-    unmatched = compared.symmetric_difference(SCHEMA_COLUMNS)
+    unmatched = ledger_tables.union(*NON_LEDGER_ROUTES.values()).symmetric_difference(SCHEMA_COLUMNS)
     require(not unmatched, "target relation has no comparison route: " + ", ".join(sorted(unmatched)))
     check_schema(schema_relations(db))
 
@@ -397,7 +396,8 @@ def check_schema(actual):
 
 
 def verify_empty_destination(db, destination):
-    check_schema(schema_relations(db))
+    actual = schema_relations(db)
+    check_schema(actual)
     seeds = {
         "installation": f"server_id={literal(destination['server'])}::uuid AND "
                         f"incarnation={literal(destination['incarnation'])}::uuid AND "

@@ -44,13 +44,11 @@ fn invalid_keys(keys: &[String]) -> bool {
 }
 
 fn invalid_ids(ids: &[String]) -> bool {
-    if ids.is_empty() || ids.len() > 200 {
-        return true;
-    }
+    use checklist_domain::browser_selector::identifier_valid as valid;
     let mut seen = HashSet::with_capacity(ids.len());
-    ids.iter()
-        .any(|id| id.is_empty() || id.len() > 512 || id.contains('\0') || !seen.insert(id.as_str()))
+    ids.is_empty() || ids.len() > 50 || ids.iter().any(|id| !valid(id) || !seen.insert(id.as_str()))
 }
+
 pub(super) fn ids<'a>(
     p: Option<&'a str>,
     owner_view: bool,

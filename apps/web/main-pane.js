@@ -2,7 +2,7 @@ import {rosterView, machineKey} from "./agents-view.js";
 import {note, replace} from "./dom.js";
 import {inboxToolbar, ticketToolbar} from "./filters-view.js";
 import {requestRows} from "./inbox-view.js";
-import {announce, observePager, pagerNearBottom, renderTabs, setPager, setStatus, ui} from "./layout.js";
+import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {
   Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows,
   fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts,
@@ -80,17 +80,12 @@ export class MainPane {
   }
 
   /** Current scroll viewport geometry for DOM virtualization and viewport-only refresh. */
-  viewport() {
+  viewport(measureTriages = false) {
     if (this.viewportOverride) return this.viewportOverride;
-    const box = document.getElementById?.("main");
-    return {
-      scrollTop: box?.scrollTop ?? globalThis.window?.scrollY ?? 0,
-      height: box?.clientHeight || globalThis.window?.innerHeight || 0,
-      rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold,
-    };
+    return {...scrollViewport(measureTriages), rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold};
   }
 
-  /** Attach IntersectionObserver and scroll fallback for dynamic live pagination and virtualization. */
+  /** Attach IntersectionObserver and scroll listeners for dynamic live pagination and virtualization. */
   observeScroll() {
     observePager(preloadMarginPx, () => { void this.loadMore(); }, () => {
       this.autoFills = 0;
@@ -101,11 +96,11 @@ export class MainPane {
 
   #scheduleVirtualRender() {
     if (this.page?.kind !== "tickets" || this.#scrollRaf !== null) return;
-    const vp = this.viewport();
+    const vp = this.viewport(true);
     if (!vp.height || this.page.data.tickets_page.units.length <= (vp.threshold ?? virtualThreshold)) return;
     const band = Math.floor(vp.scrollTop / ((vp.rowHeight ?? defaultRowHeight) * 4));
     if (band === this.#lastVirtualBand) return;
-    const run = () => { this.#scrollRaf = null; this.#lastVirtualBand = band; this.render("passive"); };
+    const run = () => { this.#scrollRaf = null; const cur = this.viewport(true); this.#lastVirtualBand = Math.floor(cur.scrollTop / ((cur.rowHeight ?? defaultRowHeight) * 4)); this.render("scroll"); };
     if (typeof window?.requestAnimationFrame === "function") this.#scrollRaf = window.requestAnimationFrame(run);
     else run();
   }
@@ -143,7 +138,7 @@ export class MainPane {
   /** Apply SSE ticket ID deltas in place via `?ids=` without reloading pages (hook for CL-694 live.js). */
   async applyTicketDelta(projectId, ticketChanges, signal) {
     const {state} = this.app;
-    if (this.page?.kind !== "tickets" || state.filters.text) return false;
+    if (this.page?.kind !== "tickets" || state.filters.text || (state.filters.assignee && state.filters.assignee !== "all")) return false;
     if (state.surface === "project" && state.project !== projectId) return true;
     const ids = [...new Set((ticketChanges ?? []).map(item => typeof item === "string" ? item : item?.id).filter(Boolean))];
     if (!ids.length || ids.length > 50) return false;
@@ -226,13 +221,12 @@ export class MainPane {
   /** Render the accumulated pages again without a read, keeping focus and scroll. */
   render(mode = "passive") {
     if (!this.page) return;
-    const view = views[this.page.kind](this.page.data, this.app, this.viewport());
-    const passive = mode === "passive" || mode === "filter";
-    if (mode !== "passive" || !ui.toolbar.contains(document.activeElement)) replace(ui.toolbar, [view.toolbar], {passive, announce});
-    replace(ui.list, view.nodes, {passive, announce});
+    const scroll = mode === "scroll", passive = mode === "passive" || mode === "filter" || scroll;
+    const view = views[this.page.kind](this.page.data, this.app, this.viewport(scroll));
+    if (!scroll && (mode !== "passive" || !ui.toolbar.contains(document.activeElement))) replace(ui.toolbar, [view.toolbar], {passive, announce});
+    replace(ui.list, view.nodes, {passive, scroll, announce});
     this.next = view.next;
-    this.#updatePager();
-    setStatus(view.status ?? "");
+    if (!scroll) { this.#updatePager(); setStatus(view.status ?? ""); }
     if (mode === "enter") ui.mainHeading.focus();
   }
 

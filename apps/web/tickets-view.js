@@ -5,8 +5,7 @@ const rank = ["active", "review", "ready", "queued", "blocked", "parked", "draft
 const aliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
 export const virtualThreshold = 80;
 export const defaultRowHeight = 46;
-const sectionHeaderPx = 36;
-const triageItemPx = 56;
+const sectionHeaderPx = 36, triageItemPx = 56, triageStatusHeadPx = 32, triageControlPx = 36, dividerPx = 24;
 export const categoryLabels = {
   active: "Active", review: "Review", ready: "Ready", queued: "Queued", blocked: "Blocked",
   parked: "Parked", draft: "Draft", done: "Done", canceled: "Canceled", unknown: "Other",
@@ -132,13 +131,8 @@ export function arrange(window, group, extraMembers = null) {
   };
 }
 
-export function triageDisclosureKey(triage) {
-  return `triage:${scopedKey(triage.project_id, triage.id)}`;
-}
-
-function ticketKey(ticket) {
-  return `ticket:${scopedKey(ticket.project_id, ticket.id)}`;
-}
+export const triageDisclosureKey = triage => `triage:${scopedKey(triage.project_id, triage.id)}`;
+const ticketKey = ticket => `ticket:${scopedKey(ticket.project_id, ticket.id)}`;
 
 function ticketRow(ticket, ctx) {
   const key = ticketKey(ticket);
@@ -292,18 +286,30 @@ function triagesBlock(triages, hasMore, ctx) {
     el("ul", {className: "rows"}, ...triages.map(entry => triageBlock(entry, ctx))));
 }
 
+/** Estimate the rendered vertical height of one Triage item, including expanded member rows. */
+export function estimateTriageHeight(entry, ctx, rowHeight = defaultRowHeight) {
+  if (!ctx.expanded?.has(triageDisclosureKey(entry.triage))) return triageItemPx;
+  const body = entry.statusGroups.length
+    ? entry.statusGroups.reduce((sum, group) => sum + triageStatusHeadPx + group.tickets.length * rowHeight, 0)
+    : triageControlPx;
+  return triageItemPx + (entry.triage.purpose ? triageControlPx : 0) + (ctx.onTriage ? triageControlPx : 0) + body;
+}
+
+const triagesHeight = (triages, scoped, vp, rowHeight) => vp?.triagesHeight > 0
+  ? vp.triagesHeight
+  : sectionHeaderPx + triages.reduce((sum, entry) => sum + estimateTriageHeight(entry, scoped, rowHeight), 0);
+
 /** Render accumulated ticket units as top-level Triages plus ungrouped status/Epic sections. */
 export function ticketSections(page, ctx) {
-  const window = page.tickets_page;
-  const scoped = {...ctx, facets: window.facets};
+  const window = page.tickets_page, scoped = {...ctx, facets: window.facets};
   const {triages, sections, loadedTickets} = arrange(window, scoped.group, scoped.triageLoads);
   const vp = scoped.viewport ? {rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold, ...scoped.viewport} : null;
   const virtualize = Boolean(vp && vp.height > 0 && sections.reduce((sum, s) => sum + s.entries.length, 0) > vp.threshold);
   const rowHeight = vp?.rowHeight ?? defaultRowHeight;
   let cursorY = sectionHeaderPx;
   const blocks = [];
-  if (triages.length) { blocks.push(triagesBlock(triages, window.has_more, scoped)); cursorY += sectionHeaderPx + triages.length * triageItemPx; }
-  if (triages.length && sections.length) blocks.push(el("hr", {className: "section-divider"}));
+  if (triages.length) { blocks.push(triagesBlock(triages, window.has_more, scoped)); cursorY += triagesHeight(triages, scoped, vp, rowHeight); }
+  if (triages.length && sections.length) { blocks.push(el("hr", {className: "section-divider"})); cursorY += dividerPx; }
   for (const section of sections) {
     cursorY += sectionHeaderPx;
     blocks.push(ordinarySection(section, cursorY, vp, virtualize, scoped));

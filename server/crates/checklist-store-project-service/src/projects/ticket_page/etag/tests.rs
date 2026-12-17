@@ -54,4 +54,19 @@ fn reply_tag_binds_scope_query_cursor_and_content_but_reuses_the_previous_repres
     ] {
         assert_ne!(changed, initial);
     }
+
+    let mut delta = json!({"tasks":[]});
+    let delta_input = Input {
+        http_summary: Some(String::new()),
+        ids: Some(vec!["t-1".into()]),
+        ..Input::default()
+    };
+    let state = ReadState {
+        owner: true,
+        grants: &[],
+        binding: json!([1]),
+        key: &[],
+    };
+    tag_response(&mut delta, &delta_input, &state, Some("project"), "fence").unwrap();
+    assert!(delta.get("_http_ticket_etag").is_none());
 }

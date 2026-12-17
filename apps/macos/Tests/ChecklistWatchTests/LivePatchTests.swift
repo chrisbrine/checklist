@@ -56,11 +56,7 @@ final class LivePatchTests: XCTestCase {
             switch request.path {
             case "/v1/projects": WatchFixture.projects(reply)
             case "/v1/tickets", "/v1/projects/p/tickets":
-                listReads.add(request.path)
-                reply.json(WatchFixture.page(tasks: [
-                    WatchFixture.record("t1", "p", "active", title: currentTitle),
-                    WatchFixture.record("t2", "p", "queued", title: "Second"),
-                ]))
+                Self.replyPatchList(request, reply: reply, listReads: listReads, title: currentTitle)
             case "/v1/projects/p/tickets/t1": reply.json(["data": WatchFixture.record("t1", "p", "active", title: currentTitle)])
             case "/v1/projects/p/tickets/t2":
                 t2DetailReads.add(request.path); reply.json(["data": WatchFixture.record("t2", "p", "queued", title: "Second")])
@@ -69,6 +65,17 @@ final class LivePatchTests: XCTestCase {
             }
             return true
         }
+    }
+
+    nonisolated private static func replyPatchList(_ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply, listReads: Record<String>, title: String) {
+        let rows = [WatchFixture.record("t1", "p", "active", title: title), WatchFixture.record("t2", "p", "queued", title: "Second")]
+        if let ids = WatchFixture.args(request)["ids"] {
+            let subset = subsetRows(rows, ids: ids); reply.json(WatchFixture.page(tasks: subset, matched: subset.count, scoped: 2))
+        } else { listReads.add(request.path); reply.json(WatchFixture.page(tasks: rows)) }
+    }
+
+    nonisolated private static func subsetRows(_ rows: [[String: Any]], ids: String) -> [[String: Any]] {
+        let wanted = Set(ids.split(separator: ",").map(String.init)); return rows.filter { wanted.contains($0["id"] as? String ?? "") }
     }
 
     func testSameScopeTokenRefreshKeepsLiveStreamWithoutRebootstrap() async throws {
@@ -92,9 +99,7 @@ final class LivePatchTests: XCTestCase {
         XCTAssertEqual(model.tickets.value?.tasks.first?.id.id, "t1")
     }
 
-    nonisolated private static func taskRow(
-        _ id: String, _ title: String, _ category: String, _ priority: String, _ order: Int
-    ) -> [String: Any] {
+    nonisolated private static func taskRow(_ id: String, _ title: String, _ category: String, _ priority: String, _ order: Int) -> [String: Any] {
         WatchFixture.record(id, "p", category, title: title).merging(["priority": priority, "order": order]) { _, b in b }
     }
 
@@ -103,13 +108,13 @@ final class LivePatchTests: XCTestCase {
         state.add(("Alpha", "active"))
         let fixture = try WatchFixture { req, reply, _ in
             let (title, cat) = state.values.last ?? ("Alpha", "active")
-            let t1 = Self.taskRow("t1", title, cat, "high", 1)
-            let t2 = Self.taskRow("t2", "Beta", "active", "normal", 2)
+            let t1 = Self.taskRow("t1", title, cat, "high", 1), t2 = Self.taskRow("t2", "Beta", "active", "normal", 2)
             if req.path == "/v1/projects" { WatchFixture.projects(reply); return true }
-            if req.path == "/v1/projects/p/tickets/t1" { reply.json(["data": t1]); return true }
             guard req.path == "/v1/tickets" || req.path == "/v1/projects/p/tickets" else { return false }
             let args = WatchFixture.args(req)
-            if let ids = args["ids"] { deltaReads.add(ids); reply.json(WatchFixture.page(tasks: [t1, t2], matched: 2, scoped: 10)); return true }
+            if let ids = args["ids"] {
+                let rows = Self.subsetRows([t1, t2], ids: ids); deltaReads.add(ids); reply.json(WatchFixture.page(tasks: rows, matched: rows.count, scoped: 10)); return true
+            }
             listReads.add(args["cursor"] ?? "p1")
             reply.json(args["cursor"] == "p2" ? WatchFixture.page(tasks: [t2], matched: 2, scoped: 10)
                 : WatchFixture.page(tasks: [t1], matched: 2, scoped: 10, cursors: .init(next: "p2")))

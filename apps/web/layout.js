@@ -165,6 +165,46 @@ function scrollRoot() {
   return wide.matches ? document.getElementById("main") : null;
 }
 
+function paneScrolls(box) {
+  if (!box) return false;
+  const overflow = globalThis.getComputedStyle?.(box)?.overflowY;
+  if (overflow && overflow !== "auto" && overflow !== "scroll") return false;
+  if ((box.scrollHeight ?? 0) > (box.clientHeight ?? 0)) return true;
+  return overflow === "auto" || overflow === "scroll" ? (box.clientHeight ?? 0) > 0 : (box.scrollTop ?? 0) > 0;
+}
+
+function paneScrollTop(box) {
+  if (typeof ui.list?.getBoundingClientRect === "function" && typeof box.getBoundingClientRect === "function") {
+    const listRect = ui.list.getBoundingClientRect(), boxRect = box.getBoundingClientRect();
+    if (listRect.height > 0 || listRect.top !== boxRect.top) return Math.max(0, boxRect.top - listRect.top);
+  }
+  return box.scrollTop || 0;
+}
+
+function windowScrollTop() {
+  if (typeof ui.list?.getBoundingClientRect === "function") {
+    const rect = ui.list.getBoundingClientRect();
+    if (rect.height > 0 || rect.top !== 0) return Math.max(0, -rect.top);
+  }
+  return globalThis.window?.scrollY || globalThis.document?.documentElement?.scrollTop
+    || globalThis.document?.scrollingElement?.scrollTop || 0;
+}
+
+/** Active scroll container geometry (wide #main pane vs narrow window scroll). */
+export function scrollViewport(measureTriages = false) {
+  const box = document.getElementById?.("main");
+  const usePane = paneScrolls(box);
+  const height = usePane
+    ? (box.clientHeight || 0)
+    : (globalThis.window?.innerHeight || globalThis.document?.documentElement?.clientHeight || 0);
+  const triagesEl = measureTriages ? ui.list?.querySelector?.(".triages-section") : null;
+  return {
+    scrollTop: usePane ? paneScrollTop(box) : windowScrollTop(),
+    height,
+    triagesHeight: triagesEl?.offsetHeight > 0 ? triagesEl.offsetHeight : 0,
+  };
+}
+
 export function pagerNearBottom(marginPx) {
   if (typeof ui.pager?.getBoundingClientRect !== "function") return false;
   const rect = ui.pager.getBoundingClientRect();

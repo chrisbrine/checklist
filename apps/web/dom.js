@@ -83,9 +83,11 @@ function capture(container) {
 }
 
 /** Restore focus and scroll; announce when the focused row disappeared. */
-function restore(container, saved, announce) {
-  scrollParent(container).scrollTop = saved.pane;
-  window.scrollTo({top: saved.page});
+function restore(container, saved, announce, scroll = false) {
+  if (!scroll) {
+    scrollParent(container).scrollTop = saved.pane;
+    window.scrollTo({top: saved.page});
+  }
   if (!saved.key) return;
   const rows = [...container.querySelectorAll("[data-key]")];
   const same = rows.find(node => node.dataset.key === saved.key);
@@ -93,16 +95,17 @@ function restore(container, saved, announce) {
     same.focus({preventScroll: true});
     return;
   }
+  if (scroll) return;
   const nearest = rows[Math.min(saved.index, rows.length - 1)] ?? container.querySelector("h2, h3");
   nearest?.focus({preventScroll: true});
   announce("The focused item is no longer listed. Focus moved to the nearest remaining item.");
 }
 
 /** Replace a container's content while keeping focus, scroll and selection by stable key. */
-export function replace(container, nodes, {passive, announce}) {
+export function replace(container, nodes, {passive, announce, scroll = false}) {
   const saved = passive ? capture(container) : null;
   container.replaceChildren(...nodes.filter(Boolean));
-  if (saved) restore(container, saved, announce);
+  if (saved) restore(container, saved, announce, scroll);
 }
 
 const shelfLimit = 64;

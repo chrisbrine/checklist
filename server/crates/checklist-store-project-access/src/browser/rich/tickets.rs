@@ -241,7 +241,9 @@ async fn summary_by_ids(
          JOIN checklist.tickets t ON t.project_id=ANY($1::text[]) AND t.id=req.id
          {SUMMARY_JOINS}
          WHERE NOT t.trashed AND NOT t.purged
-         ORDER BY req.ord,t.project_id"
+         ORDER BY req.ord,t.project_id
+         LIMIT {}",
+        browser_protocol::MAX_ROWS
     );
     let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(projects)

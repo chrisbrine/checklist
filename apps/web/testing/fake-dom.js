@@ -24,12 +24,18 @@ export class FakeNode {
   replaceChildren(...nodes) { for (const node of [...this.childNodes]) node.remove(); this.text = ""; this.append(...nodes); }
   remove() { this.parentNode?.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1); this.parentNode = null; }
   focus() { globalThis.document.activeElement = this; }
-  closest() { return null; }
+  closest(selector) {
+    if (selector === "[data-key]") {
+      for (let node = this; node; node = node.parentNode) if (node.dataset.key) return node;
+    }
+    return null;
+  }
   contains(node) { return node === this || this.childNodes.some(child => child.contains(node)); }
   querySelectorAll(selector) {
     const all = this.childNodes.flatMap(node => [node, ...node.querySelectorAll("*")]);
     const keyed = /^\[data-key="(.*)"\]$/.exec(selector)?.[1];
     if (selector === "*") return all;
+    if (selector === "[data-key]") return all.filter(node => Boolean(node.dataset.key));
     if (keyed !== undefined) return all.filter(node => node.dataset.key === keyed);
     return all.filter(node => selector.toUpperCase().split(", ").includes(node.tagName));
   }

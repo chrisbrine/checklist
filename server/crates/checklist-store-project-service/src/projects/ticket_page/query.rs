@@ -106,7 +106,7 @@ async fn read_delta_page(
     let matched = keyed.len() as i64;
     let units = keyed.into_iter().map(KeyedUnit::into_unit).collect();
     Ok(SearchPage {
-        scoped,
+        scoped: scoped.max(matched),
         matched,
         units,
         more: false,

@@ -2,6 +2,8 @@
 //! keyset forward/backward equivalence, `?ids=` row-delta reads, `facets=none`,
 //! browser SSE ticket delta fields, and index-backed query plans.
 
+#[path = "large_board/delta.rs"]
+mod delta;
 #[path = "identity_support/core.rs"]
 pub mod fixtures;
 #[path = "browser_reader/net.rs"]
@@ -185,19 +187,31 @@ async fn walk_native_pages(
     (walked, second_prev)
 }
 
+fn owner_read_state<'a>(
+    binding: &str,
+    key: &'a [u8; 32],
+    grants: &'a [(String, i64)],
+) -> ReadState<'a> {
+    ReadState {
+        binding: json!(binding),
+        key,
+        owner: true,
+        grants,
+    }
+}
+
+fn default_board_view() -> Value {
+    json!({
+        "surface": "tickets", "status_filter": "all", "tag_filter": "all",
+        "group_by": "status", "order_by": "manual"
+    })
+}
+
 async fn verify_native_keyset_and_delta(f: &Fixture) {
     let key = [7u8; 32];
     let grants = [(PROJECT.to_owned(), 1_i64)];
-    let state = ReadState {
-        binding: json!("cl695-test"),
-        key: &key,
-        owner: true,
-        grants: &grants,
-    };
-    let view = json!({
-        "surface": "tickets", "status_filter": "all", "tag_filter": "all",
-        "group_by": "status", "order_by": "manual"
-    });
+    let state = owner_read_state("cl695-test", &key, &grants);
+    let view = default_board_view();
     let mut tx = f.pool.begin().await.unwrap();
     let (all_data, _) = ticket_page::page(
         &mut tx,

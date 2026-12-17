@@ -310,7 +310,7 @@ final class WatchTests: XCTestCase {
         model.selectProject(.init("p", "p"))
         try await waitForWatch { model.tickets.value?.tasks.first?.title == "read 2" }
         stream.write(ActivityFrame.change("other-project", cursor: "unrelated", project: "q"))
-        stream.write(ActivityFrame.change("visible-ticket", cursor: "related", project: "p") + ActivityFrame.checkpoint("related"))
+        stream.write(ActivityFrame.change("visible-ticket", cursor: "related", project: "p", entity: .init(id: "p-ticket", kind: "task")) + ActivityFrame.checkpoint("related"))
         try await waitForWatch { model.tickets.value?.tasks.first?.title == "read 3" }
         XCTAssertEqual(reads.values, ["/v1/tickets", "/v1/projects/p/tickets", "/v1/projects/p/tickets"])
         model.open(.ticket(.init("p", "p-ticket")))

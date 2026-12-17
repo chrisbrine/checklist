@@ -71,18 +71,14 @@ impl Captures {
             .bind(size)
             .fetch_one(&mut *tx)
             .await?;
-        if !exact {
-            return Err(Error::Unproved);
-        }
+        exact.then_some(()).ok_or(Error::Unproved)?;
         let recorded = sqlx::query(query)
             .bind(id)
             .bind(part)
             .execute(&mut *tx)
             .await?
             .rows_affected();
-        if recorded != 1 {
-            return Err(Error::Changed);
-        }
+        (recorded == 1).then_some(()).ok_or(Error::Changed)?;
         tx.commit().await?;
         Ok(part)
     }
@@ -110,9 +106,7 @@ pub(super) async fn reserve_manifest(
             let exact: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM checklist.objects WHERE id=$1 AND sha256=$2 AND size=$3)",
         ).bind(part).bind(proof.sha256.as_slice()).bind(size).fetch_one(&mut *tx).await?;
-            if !exact {
-                return Err(Error::Unproved);
-            }
+            exact.then_some(()).ok_or(Error::Unproved)?;
             part
         } else {
             let part = Uuid::new_v4();

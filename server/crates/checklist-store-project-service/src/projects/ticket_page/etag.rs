@@ -12,7 +12,7 @@ pub(super) fn tag_response(
     let Some(previous) = input.http_summary.as_deref() else {
         return Ok(());
     };
-    if data.pointer("/tickets_page/overview_requests/0").is_some() {
+    if input.ids.is_some() || data.pointer("/tickets_page/overview_requests/0").is_some() {
         return Ok(());
     }
     let base = resource_etag(

@@ -301,6 +301,13 @@ package struct WatchTicketPage: Sendable {
         let ids = Set(triage.pageMemberIDs)
         return tasks.filter { $0.id.project.opaqueID == triage.id.project.opaqueID && ids.contains($0.id.id.opaqueID) }
     }
+
+    package func isGroupedMember(_ id: WatchID) -> Bool {
+        triages.contains { triage in
+            triage.id.project.opaqueID == id.project.opaqueID
+                && triage.pageMemberIDs.contains(id.id.opaqueID)
+        }
+    }
 }
 
 package func fetchProjects(_ client: ChecklistClient, denied: Set<OpaqueID>) async throws -> [WatchRow] {
