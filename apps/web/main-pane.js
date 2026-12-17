@@ -165,9 +165,13 @@ export class MainPane {
     setStatus("Loading…");
   }
 
+  #facetsStale(current) { return current.kind === "tickets" && !current.refreshFacets && !this.#facetCache.has(this.#facetKey()); }
+
   async #page(current, signal, mode) {
     try {
-      this.page = this.#applyCachedFacets(await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal));
+      let next = await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal);
+      if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
+      this.page = this.#applyCachedFacets(next);
       this.next = this.page.next; this.loadMoreError = null;
       if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
@@ -200,7 +204,9 @@ export class MainPane {
     const result = await this.app.reader.page(current.build, cursor, current.decoder, current.scope, signal);
     if (!this.page || this.page.kind !== kind) return false;
     if (result.reset) {
-      this.page = this.#applyCachedFacets(makePage(kind, result.data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [result.data]}));
+      const fresh = this.#facetsStale(current) ? this.#currentSpec() : null;
+      const data = fresh ? (await this.app.reader.page(fresh.build, null, fresh.decoder, fresh.scope, signal)).data : result.data;
+      this.page = this.#applyCachedFacets(makePage(kind, data, 1, [(fresh ?? current).build(null)], {pageCursors: [null], pageBuckets: [data]}));
       announce("This list changed. Reloaded from the top.");
     } else {
       const appended = appendPageBucket(this.page, kind, current.build(cursor), cursor, result.data);

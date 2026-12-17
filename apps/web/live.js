@@ -212,9 +212,8 @@ export class Workspace {
   }
 
   async #visibleCurrent(mode) {
-    const work = [this.app.main.load(mode)];
-    if (this.app.detail.view) work.push(this.app.detail.load("passive"));
-    await allCurrent(work);
+    await allCurrent([this.app.main.load(mode)]);
+    if (this.app.detail.view) await allCurrent([this.app.detail.load("passive")]);
   }
 
   async #refreshProjects() {
