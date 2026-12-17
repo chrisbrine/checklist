@@ -136,27 +136,21 @@ pub(super) fn clone_or_copy_file(src: &StdFile, mut dst: &StdFile) -> Res<bool> 
 pub(super) fn sync(file: &StdFile) -> Res<()> {
     file.sync_all().map_err(unproved)
 }
+#[cfg(target_os = "linux")]
 pub(super) fn sync_fs(directory: &StdFile) -> Res<()> {
-    #[cfg(target_os = "linux")]
-    return check_zero(unsafe { libc::syncfs(directory.as_raw_fd()) });
-    #[cfg(not(target_os = "linux"))]
-    sync(directory)
+    check_zero(unsafe { libc::syncfs(directory.as_raw_fd()) })
 }
+#[cfg(target_os = "linux")]
 pub(super) fn sync_batch(directory: &StdFile, files: &[StdFile]) -> Res<()> {
-    if files.is_empty() {
-        return Ok(());
-    }
-    #[cfg(target_os = "linux")]
-    {
+    if !files.is_empty() {
         sync_fs(directory)?;
         files.iter().for_each(evict_page_cache);
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = directory;
-        files.iter().try_for_each(sync)?;
-    }
     Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+pub(super) fn sync_batch(_directory: &StdFile, files: &[StdFile]) -> Res<()> {
+    files.iter().try_for_each(sync)
 }
 pub fn evict_page_cache(file: &impl AsRawFd) {
     #[cfg(target_os = "linux")]

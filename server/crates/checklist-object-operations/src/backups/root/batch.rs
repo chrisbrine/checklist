@@ -23,13 +23,14 @@ impl BackupRoot {
         let ctx = Publication { _effect: effect, runtime: Handle::current() };
         let (root, hold) = (self.clone(), ctx.clone());
         let entries = disk(move || prepare_managed(&root, keys, hold)).await?;
+        let reused = entries.iter().any(|(_, e, _)| *e);
         let budget = Arc::new(Semaphore::new(MANAGED_COPY_BYTE_BUDGET));
         let staged: Vec<PendingFile> = stream::iter(copies.iter().zip(entries))
             .map(|((s, d), (p, e, k))| self.stage_managed(garage, p, &budget, &ctx, (s, d, k, e)))
             .buffer_unordered(MANAGED_COPY_CONCURRENCY)
             .try_collect::<Vec<_>>().await?.into_iter().flatten().collect();
         let root = self.clone();
-        disk(move || publish_staged(&root, staged, ctx)).await
+        disk(move || publish_staged(&root, staged, reused, ctx)).await
     }
     pub(in crate::backups) async fn clone_batch(
         &self,
@@ -45,9 +46,10 @@ impl BackupRoot {
             })
             .buffered(MANAGED_COPY_CONCURRENCY).try_collect().await?;
         let (outcomes, maybe): (Vec<_>, Vec<_>) = res.into_iter().unzip();
+        let reused = outcomes.contains(&CloneOutcome::Reused);
         let staged: Vec<_> = maybe.into_iter().flatten().collect();
         let root = self.clone();
-        disk(move || publish_staged(&root, staged, ctx)).await?;
+        disk(move || publish_staged(&root, staged, reused, ctx)).await?;
         Ok(outcomes)
     }
     async fn stage_managed(
@@ -71,8 +73,15 @@ impl BackupRoot {
     }
 }
 type PreparedTarget = (Arc<Vec<StdFile>>, bool, BackupKey);
-fn publish_staged(root: &BackupRoot, mut staged: Vec<PendingFile>, _pub: Publication) -> Res<()> {
-    if staged.is_empty() { return Ok(()); }
+fn publish_staged(
+    root: &BackupRoot,
+    mut staged: Vec<PendingFile>,
+    reused: bool,
+    _pub: Publication,
+) -> Res<()> {
+    if staged.is_empty() {
+        return if reused { sync_published(&root.directory, &[]) } else { Ok(()) };
+    }
     let files: Vec<_> = staged.iter_mut().filter_map(|p| p.staged.take()).collect();
     sync_batch(&root.directory, &files)?;
     drop(files);
@@ -83,12 +92,7 @@ fn publish_staged(root: &BackupRoot, mut staged: Vec<PendingFile>, _pub: Publica
 fn sync_published(root: &StdFile, _staged: &[PendingFile]) -> Res<()> { sync_fs(root) }
 #[cfg(not(target_os = "linux"))]
 fn sync_published(root: &StdFile, staged: &[PendingFile]) -> Res<()> {
-    let mut prev = None;
-    for p in staged {
-        let ptr = Arc::as_ptr(p.parents());
-        if prev.replace(ptr) != Some(ptr) { sync(last_parent(p.parents()))?; }
-    }
-    sync_parents(root, staged[0].parents())
+    staged.iter().try_for_each(|p| sync_parents(root, p.parents()))
 }
 fn clone_specs(
     items: &[(StoredObject, Option<Locator>)],
@@ -97,7 +101,9 @@ fn clone_specs(
     let mut seen = HashSet::with_capacity(items.len());
     items.iter().map(|(d, p)| {
         if !seen.insert(d.locator.key()) { return Err(Error::Forbidden); }
-        Ok((BackupKey::new(&d.locator)?, d.proof, p.as_ref().map(BackupKey::new).transpose()?))
+        let dk = BackupKey::new(&d.locator)?;
+        if !dk.is_sealed_object() { return Err(Error::Forbidden); }
+        Ok((dk, d.proof, p.as_ref().map(BackupKey::new).transpose()?))
     }).collect()
 }
 fn stage_or_reuse_clone(
@@ -148,6 +154,8 @@ fn verify_existing(root: &BackupRoot, p: &[StdFile], k: &BackupKey, e: FileProof
     let Some(f) = file_at(last_parent(p), &k.name)? else { return Ok(false); };
     verify_age_file(&root.identity, &f, e)?;
     evict_page_cache(&f);
+    #[cfg(not(target_os = "linux"))]
+    sync_parents(&root.directory, p)?;
     Ok(true)
 }
 fn managed_keys(copies: &[(StoredObject, StoredObject)]) -> Res<Vec<BackupKey>> {

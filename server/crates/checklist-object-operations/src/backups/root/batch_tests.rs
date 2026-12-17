@@ -45,7 +45,7 @@ async fn serve_mock(mut sock: tokio::net::TcpStream, objects: Arc<HashMap<String
     }
 }
 
-fn write_private(path: &Path, data: &[u8]) {
+pub(super) fn write_private(path: &Path, data: &[u8]) {
     OpenOptions::new()
         .create_new(true)
         .write(true)

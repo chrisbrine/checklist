@@ -257,3 +257,5 @@ async fn recovery_retry_replaces_only_encrypted_staging() {
 
 #[path = "batch_tests.rs"]
 mod batch_tests;
+#[path = "clone_tests.rs"]
+mod clone_tests;
