@@ -27,7 +27,7 @@ DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-o
              "checklist-object-recovery", "checklist-move-json"}
 DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
-EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention"}
+EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "incremental_backups"}
 
 
 def git(repo, *args):

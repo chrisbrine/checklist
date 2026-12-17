@@ -59,9 +59,9 @@ ticket = "CL-691"
 max_worst_cost = 665.0
 
 [[allow]]
-id = "0b2f8d700793"
+id = "0bb809c3487b"
 rule = "index_filter_heavy"
-reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy) at inventory.rs"
+reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy; re-hashed from a7057f62212c) at inventory.rs"
 ticket = "CL-691"
 max_worst_cost = 3520.0
 
@@ -115,6 +115,13 @@ ticket = "CL-691"
 max_worst_cost = 10288.0
 
 [[allow]]
+id = "269bf0e50a85"
+rule = "ordered_index_walk_filter"
+reason = "Private recovery worker hourly capture anti-join pinning unsealed live managed objects (replaces 2be4148b6794; never on API/browser path) at freeze.rs"
+ticket = "CL-704"
+max_worst_cost = 12900.0
+
+[[allow]]
 id = "2a547d0a51a9"
 rule = "seq_scan_large"
 reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
@@ -127,13 +134,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at retained_inspection.rs"
 ticket = "CL-691"
 max_worst_cost = 6396.0
-
-[[allow]]
-id = "2be4148b6794"
-rule = "seq_scan_large"
-reason = "Pre-B5 backup/restore query (seq_scan_large) at snapshot.rs"
-ticket = "CL-691"
-max_worst_cost = 6952.0
 
 [[allow]]
 id = "2c6da3f7b232"
@@ -311,6 +311,13 @@ ticket = "CL-691"
 max_worst_cost = 53.0
 
 [[allow]]
+id = "770c96dab4db"
+rule = "ordered_index_walk_filter"
+reason = "Private recovery worker background pre-sealer bounded LIMIT 64 anti-join over live managed objects (never on API/browser path) at preseal.rs"
+ticket = "CL-704"
+max_worst_cost = 13600.0
+
+[[allow]]
 id = "78a13165f1ce"
 rule = "unpruned_partitions"
 reason = "Filtered/search ticket_window.sql fallback inner message_saved visibility subquery on events (fast_board.sql has 0 findings; re-hashed from b6a180b573cc) at browser.rs"
@@ -486,13 +493,6 @@ ticket = "CL-691"
 max_worst_cost = 99.0
 
 [[allow]]
-id = "a2a4d4e380db"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at publish.rs"
-ticket = "CL-691"
-max_worst_cost = 38.0
-
-[[allow]]
 id = "a49bc2384abc"
 rule = "seq_scan_large"
 reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
@@ -500,11 +500,18 @@ ticket = "CL-691"
 max_worst_cost = 5461.0
 
 [[allow]]
-id = "a7057f62212c"
-rule = "index_filter_heavy"
-reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy) at inventory.rs"
+id = "a6d456d22908"
+rule = "limit_hope"
+reason = "Pre-B5 backup capture snapshot bounds scan (limit_hope; moved/re-hashed from f73605dd6ccd) at freeze.rs"
 ticket = "CL-691"
-max_worst_cost = 3520.0
+max_worst_cost = 5450.0
+
+[[allow]]
+id = "a6d456d22908"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup capture snapshot bounds scan (seq_scan_large; moved/re-hashed from f73605dd6ccd) at freeze.rs"
+ticket = "CL-691"
+max_worst_cost = 5450.0
 
 [[allow]]
 id = "a71a92ee214c"
@@ -577,6 +584,13 @@ ticket = "CL-691"
 max_worst_cost = 22.0
 
 [[allow]]
+id = "bf4cd912fb45"
+rule = "index_filter_heavy"
+reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy; re-hashed from 0b2f8d700793) at inventory.rs"
+ticket = "CL-691"
+max_worst_cost = 3520.0
+
+[[allow]]
 id = "c424ddd44ff0"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 ticket lifecycle events scan without occurred_at bound (unpruned_partitions) at lifecycle.rs"
@@ -612,27 +626,6 @@ ticket = "CL-691"
 max_worst_cost = 1807.0
 
 [[allow]]
-id = "e1ea19c054e1"
-rule = "index_filter_heavy"
-reason = "Pre-B5 backup/restore query (index_filter_heavy) at lib.rs"
-ticket = "CL-691"
-max_worst_cost = 18965.0
-
-[[allow]]
-id = "e1ea19c054e1"
-rule = "ordered_index_walk_filter"
-reason = "Pre-B5 backup/restore query (ordered_index_walk_filter) at lib.rs"
-ticket = "CL-691"
-max_worst_cost = 18965.0
-
-[[allow]]
-id = "e1ea19c054e1"
-rule = "seq_scan_large"
-reason = "Pre-B5 backup/restore query (seq_scan_large) at lib.rs"
-ticket = "CL-691"
-max_worst_cost = 18965.0
-
-[[allow]]
 id = "e3b13b43a6ab"
 rule = "unpruned_partitions"
 reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
@@ -645,6 +638,13 @@ rule = "unpruned_partitions"
 reason = "Pre-B7/B8 baseline plan (unpruned_partitions) at hints.rs"
 ticket = "CL-691"
 max_worst_cost = 127.0
+
+[[allow]]
+id = "e7bbed330009"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast; re-hashed from a2a4d4e380db) at publish.rs"
+ticket = "CL-691"
+max_worst_cost = 38.0
 
 [[allow]]
 id = "e7faa7d9828c"
@@ -682,6 +682,27 @@ ticket = "CL-691"
 max_worst_cost = 380251.0
 
 [[allow]]
+id = "f1812394df33"
+rule = "index_filter_heavy"
+reason = "Pre-B5 offline backup delta scan (index_filter_heavy; re-hashed from e1ea19c054e1) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 18965.0
+
+[[allow]]
+id = "f1812394df33"
+rule = "ordered_index_walk_filter"
+reason = "Pre-B5 offline backup delta scan (ordered_index_walk_filter; re-hashed from e1ea19c054e1) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 18965.0
+
+[[allow]]
+id = "f1812394df33"
+rule = "seq_scan_large"
+reason = "Pre-B5 offline backup delta scan (seq_scan_large; re-hashed from e1ea19c054e1) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 18965.0
+
+[[allow]]
 id = "f5290f5b1f36"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at inventory.rs"
@@ -703,20 +724,6 @@ ticket = "CL-691"
 max_worst_cost = 17628.0
 
 [[allow]]
-id = "f73605dd6ccd"
-rule = "limit_hope"
-reason = "Pre-B5 backup/restore query (limit_hope) at snapshot.rs"
-ticket = "CL-691"
-max_worst_cost = 5460.0
-
-[[allow]]
-id = "f73605dd6ccd"
-rule = "seq_scan_large"
-reason = "Pre-B5 backup/restore query (seq_scan_large) at snapshot.rs"
-ticket = "CL-691"
-max_worst_cost = 5460.0
-
-[[allow]]
 id = "f757aed0e57d"
 rule = "index_filter_heavy"
 reason = "Pre-B7/CL-695 owner inbox read (index_filter_heavy) at activity.rs"
@@ -736,13 +743,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at lib.rs"
 ticket = "CL-691"
 max_worst_cost = 126.0
-
-[[allow]]
-id = "fa5575338ffb"
-rule = "limit_hope"
-reason = "Pre-B1 retention query (limit_hope) at mod.rs"
-ticket = "CL-691"
-max_worst_cost = 3887.0
 
 [[allow]]
 id = "fc748d4cea61"

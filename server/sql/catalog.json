@@ -308,18 +308,6 @@
       ]
     },
     {
-      "id": "03fcd16843fa",
-      "sql": "SELECT c.object_id,c.locator::jsonb,c.size::bigint,c.sha256::bytea,c.dispatch_at, b.object_id IS NOT NULL AS copied FROM checklist.backup_capture_locators c LEFT JOIN checklist.backup_objects b ON b.backup_id=$1::checklist.entity_id AND b.object_id=c.object_id WHERE c.backup_id=$1::checklist.entity_id AND c.released_at IS NULL ORDER BY c.object_id LIMIT $2",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/managed.rs",
-          "function": "backup_keyset_page",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "03fd0b325731",
       "sql": "DELETE FROM checklist.query_snapshots WHERE id=ANY($1::text[]::uuid[])",
       "sites": [
@@ -512,18 +500,6 @@
       ]
     },
     {
-      "id": "06942576cb8b",
-      "sql": "SELECT family,count(*)::bigint FROM (SELECT family FROM checklist.workflow_records WHERE project_id=$1 UNION ALL SELECT family FROM checklist.media_records WHERE project_id=$1) records GROUP BY family",
-      "sites": [
-        {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/compatibility_reads.rs",
-          "function": "diagnostics",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "06dedeae2ee3",
       "sql": "INSERT INTO checklist.object_removal_intents (id,object_id,live_revision,live_locator,trash_locator,state,cleanup_worker_id) VALUES ($1,$2,$3,$4,$5,'copying',$6)",
       "sites": [
@@ -628,6 +604,18 @@
           "file": "server/crates/checklist-store-project-access/src/browser/rich/projects.rs",
           "function": "project_detail",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "0845a9fbe9b1",
+      "sql": "SELECT DISTINCT ON (b.object_id, b.sha256) b.object_id, b.sha256::bytea, b.locator FROM checklist.backup_objects b JOIN checklist.backup_generations g ON g.id = b.backup_id WHERE b.object_id = ANY($1) AND b.provider_version IS NULL AND g.state = 'complete' AND g.verified_at IS NOT NULL AND g.cleanup_proof_order IS NOT NULL ORDER BY b.object_id, b.sha256, g.cleanup_proof_order DESC",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "prior_v1_map",
+          "kind": "query_as"
         }
       ]
     },
@@ -981,18 +969,6 @@
       ]
     },
     {
-      "id": "0b2f8d700793",
-      "sql": "WITH target_objects AS NOT MATERIALIZED ( SELECT * FROM checklist.objects WHERE id=$8 AND project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available' ) , candidates AS ( SELECT o.*, CASE WHEN link.original THEN link.attachment_id END AS attachment_id, CASE WHEN link.original THEN link.attachment_revision END AS attachment_revision, link.link_count, link.foreign_reference, link.original, link.protected_attachment FROM target_objects o CROSS JOIN LATERAL ( SELECT min(a.id::text) FILTER (WHERE exact.original) AS attachment_id, (max(a.revision) FILTER (WHERE exact.original))::bigint AS attachment_revision, count(*) FILTER (WHERE r.active AND NOT exact.series_head) AS link_count, bool_or(r.active AND NOT exact.series_head AND ( r.project_id IS DISTINCT FROM $1 OR r.ticket_id IS DISTINCT FROM $2 OR ($3 AND r.ref_kind<>'attachment') OR (NOT $3 AND NOT r.ref_id=ANY($4)))) AS foreign_reference, count(*) FILTER (WHERE exact.original) = 1 AS original, bool_or(r.ref_kind='attachment' AND (a.keep_original OR a.mode<>'managed' OR a.details ? 'media_capture_history' OR EXISTS(SELECT FROM checklist.storage_holds h WHERE h.project_id=a.project_id AND h.attachment_id=a.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) OR ($3 AND EXISTS(SELECT FROM checklist.epic_incoming_refs e WHERE e.target=a.id AND e.source_kind='record' AND (e.source_project_id IS DISTINCT FROM $1 OR e.source_id NOT IN ( checklist.epic_reference_source_id('attachments','record',to_jsonb(a)), checklist.epic_reference_source_id('tickets','record',jsonb_build_object('id',$2)), checklist.epic_reference_source_id('objects','record',to_jsonb(o)), checklist.epic_reference_source_id('object_references','record',jsonb_build_object( 'object_id',o.id,'ref_kind','object_series','ref_id',o.object_series_id,'representation','current')), checklist.epic_reference_source_id('object_references','record',to_jsonb(r)) )))) )) AS protected_attachment FROM checklist.object_references r LEFT JOIN checklist.attachments a ON (a.project_id,a.id)=(r.project_id,r.ref_id) CROSS JOIN LATERAL ( SELECT r.active AND r.ref_kind='attachment' AND r.project_id=$1 AND r.ticket_id=$2 AND r.representation='original' AND a.task_id=$2 AND a.mode='managed' AND NOT a.unlinked AND a.availability='available' AND (a.size,a.sha256)=(o.size,o.sha256) AS original, (r.ref_kind='object_series' AND r.representation='current' AND r.ref_id=o.object_series_id::text AND r.project_id IS NOT DISTINCT FROM o.project_id AND r.ticket_id IS NOT DISTINCT FROM o.ticket_id) AS series_head ) exact WHERE r.object_id=o.id ) link WHERE (NOT $3 OR link.original) ) SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256, o.kind,o.attachment_id,o.attachment_revision, CASE WHEN o.hold OR o.protected_attachment THEN 'held' WHEN o.foreign_reference OR ($3 AND o.link_count<>1) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target IN (o.id::text,o.object_key) AND NOT (e.source_project_id IS NOT DISTINCT FROM $1 AND e.source_id=ANY($7)) AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id)) AND NOT EXISTS (SELECT FROM checklist.object_references own WHERE own.object_id=o.id AND own.project_id=$1 AND own.ticket_id=$2 AND (NOT own.active OR ($3 AND own.ref_kind='attachment') OR own.ref_id=ANY($4) OR (own.ref_kind='object_series' AND own.representation='current' AND own.ref_id=o.object_series_id::text)) AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(own)))) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources WHERE source_kind<>'record' OR reason<>'payload_too_large' OR source_project_id IS NULL) THEN 'reference_unproved' WHEN EXISTS (SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) THEN 'active_hold' WHEN EXISTS (SELECT FROM checklist.transfer_grants g WHERE g.object_id=o.id AND g.method='GET' AND (g.expires_at>statement_timestamp() OR EXISTS (SELECT FROM checklist.transfer_admissions d WHERE d.grant_id=g.id AND d.finished_at IS NULL AND d.deadline>statement_timestamp()))) THEN 'active_reader' WHEN EXISTS (SELECT FROM checklist.backup_capture_barriers b WHERE b.state IN ('draining','capturing')) THEN 'backup_capture' WHEN EXISTS (SELECT FROM checklist.object_removal_intents r WHERE r.object_id=o.id AND r.state IN ('copying','verified','admitted') AND (r.id IS DISTINCT FROM $6 OR r.state='admitted')) THEN 'removal_in_flight' WHEN NOT $3 AND NOT EXISTS (SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id WHERE b.object_id=o.id AND (b.size,b.sha256)=(o.size,o.sha256)) THEN 'backup_required' END AS reason FROM candidates o ORDER BY o.id LIMIT $5",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/inventory.rs",
-          "function": "fetch_inventory_rows",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "0b76c9a5f2fe",
       "sql": "SELECT incarnation,EXTRACT(EPOCH FROM statement_timestamp())::bigint FROM checklist.installation",
       "sites": [
@@ -1023,6 +999,18 @@
       ]
     },
     {
+      "id": "0bb809c3487b",
+      "sql": "WITH target_objects AS NOT MATERIALIZED ( SELECT * FROM checklist.objects WHERE project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available' ) , candidates AS ( SELECT o.*, CASE WHEN link.original THEN link.attachment_id END AS attachment_id, CASE WHEN link.original THEN link.attachment_revision END AS attachment_revision, link.link_count, link.foreign_reference, link.original, link.protected_attachment FROM target_objects o CROSS JOIN LATERAL ( SELECT min(a.id::text) FILTER (WHERE exact.original) AS attachment_id, (max(a.revision) FILTER (WHERE exact.original))::bigint AS attachment_revision, count(*) FILTER (WHERE r.active AND NOT exact.series_head) AS link_count, bool_or(r.active AND NOT exact.series_head AND ( r.project_id IS DISTINCT FROM $1 OR r.ticket_id IS DISTINCT FROM $2 OR ($3 AND r.ref_kind<>'attachment') OR (NOT $3 AND NOT r.ref_id=ANY($4)))) AS foreign_reference, count(*) FILTER (WHERE exact.original) = 1 AS original, bool_or(r.ref_kind='attachment' AND (a.keep_original OR a.mode<>'managed' OR a.details ? 'media_capture_history' OR EXISTS(SELECT FROM checklist.storage_holds h WHERE h.project_id=a.project_id AND h.attachment_id=a.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) OR ($3 AND EXISTS(SELECT FROM checklist.epic_incoming_refs e WHERE e.target=a.id AND e.source_kind='record' AND (e.source_project_id IS DISTINCT FROM $1 OR e.source_id NOT IN ( checklist.epic_reference_source_id('attachments','record',to_jsonb(a)), checklist.epic_reference_source_id('tickets','record',jsonb_build_object('id',$2)), checklist.epic_reference_source_id('objects','record',to_jsonb(o)), checklist.epic_reference_source_id('object_references','record',jsonb_build_object( 'object_id',o.id,'ref_kind','object_series','ref_id',o.object_series_id,'representation','current')), checklist.epic_reference_source_id('object_references','record',to_jsonb(r)) )))) )) AS protected_attachment FROM checklist.object_references r LEFT JOIN checklist.attachments a ON (a.project_id,a.id)=(r.project_id,r.ref_id) CROSS JOIN LATERAL ( SELECT r.active AND r.ref_kind='attachment' AND r.project_id=$1 AND r.ticket_id=$2 AND r.representation='original' AND a.task_id=$2 AND a.mode='managed' AND NOT a.unlinked AND a.availability='available' AND (a.size,a.sha256)=(o.size,o.sha256) AS original, (r.ref_kind='object_series' AND r.representation='current' AND r.ref_id=o.object_series_id::text AND r.project_id IS NOT DISTINCT FROM o.project_id AND r.ticket_id IS NOT DISTINCT FROM o.ticket_id) AS series_head ) exact WHERE r.object_id=o.id ) link WHERE (NOT $3 OR link.original) ) SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256, o.kind,o.attachment_id,o.attachment_revision, CASE WHEN o.hold OR o.protected_attachment THEN 'held' WHEN o.foreign_reference OR ($3 AND o.link_count<>1) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target IN (o.id::text,o.object_key) AND NOT (e.source_project_id IS NOT DISTINCT FROM $1 AND e.source_id=ANY($7)) AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id)) AND NOT EXISTS (SELECT FROM checklist.object_references own WHERE own.object_id=o.id AND own.project_id=$1 AND own.ticket_id=$2 AND (NOT own.active OR ($3 AND own.ref_kind='attachment') OR own.ref_id=ANY($4) OR (own.ref_kind='object_series' AND own.representation='current' AND own.ref_id=o.object_series_id::text)) AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(own)))) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources WHERE source_kind<>'record' OR reason<>'payload_too_large' OR source_project_id IS NULL) THEN 'reference_unproved' WHEN EXISTS (SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) THEN 'active_hold' WHEN EXISTS (SELECT FROM checklist.transfer_grants g WHERE g.object_id=o.id AND g.method='GET' AND (g.expires_at>statement_timestamp() OR EXISTS (SELECT FROM checklist.transfer_admissions d WHERE d.grant_id=g.id AND d.finished_at IS NULL AND d.deadline>statement_timestamp()))) THEN 'active_reader' WHEN EXISTS (SELECT FROM checklist.backup_capture_barriers b JOIN checklist.backup_generations bg ON bg.id=b.backup_id WHERE b.state='draining' OR (b.state='capturing' AND bg.storage_format='full_v1')) OR EXISTS (SELECT FROM checklist.backup_capture_locators c WHERE c.object_id=o.id AND c.released_at IS NULL) THEN 'backup_capture' WHEN EXISTS (SELECT FROM checklist.object_removal_intents r WHERE r.object_id=o.id AND r.state IN ('copying','verified','admitted') AND (r.id IS DISTINCT FROM $6 OR r.state='admitted')) THEN 'removal_in_flight' WHEN NOT $3 AND NOT EXISTS (SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id WHERE b.object_id=o.id AND (b.size,b.sha256)=(o.size,o.sha256)) AND NOT checklist.object_sealed_backup_exists(o.id,o.size,o.sha256) THEN 'backup_required' END AS reason FROM candidates o ORDER BY o.id LIMIT $5",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/inventory.rs",
+          "function": "fetch_inventory_rows",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "0bca3303d84c",
       "sql": "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR UPDATE",
       "sites": [
@@ -1036,18 +1024,6 @@
           "crate": "checklist-store-retention-effects",
           "file": "server/crates/checklist-store-retention-effects/src/fences.rs",
           "function": "lock_removal",
-          "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "0bf76d716127",
-      "sql": "INSERT INTO checklist.backup_objects(backup_id,object_id,sha256,size,locator,verified_at) SELECT c.backup_id,c.object_id,c.sha256,c.size,body.locator,clock_timestamp() FROM unnest($2::uuid[],$3::text[]) AS body(object_id,locator) CROSS JOIN LATERAL ( SELECT c.backup_id,c.object_id,c.sha256,c.size FROM checklist.backup_capture_locators c WHERE c.backup_id=$1::checklist.entity_id AND c.object_id=body.object_id AND c.dispatch_at IS NOT NULL AND c.released_at IS NULL OFFSET 0 ) c",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/managed.rs",
-          "function": "remember_group",
           "kind": "query"
         }
       ]
@@ -2004,6 +1980,18 @@
       ]
     },
     {
+      "id": "1559832c944b",
+      "sql": "SELECT t.project_id::text,t.id::text,statement_timestamp() FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) JOIN checklist.projects p ON p.id=t.project_id AND NOT p.archived WHERE ($1::text IS NULL OR (t.project_id,t.id)>($1,$2)) AND t.closed_at IS NOT NULL AND (t.purged OR s.category IN ('done','completed','canceled','cancelled')) AND EXISTS(SELECT FROM checklist.objects o WHERE (o.project_id,o.ticket_id)=(t.project_id,t.id) AND o.bucket_role='managed' AND o.state='available' AND o.retain_until<=statement_timestamp() AND checklist.clear_object_reason_v2(o,statement_timestamp()) IS NULL) AND NOT EXISTS(SELECT FROM checklist.storage_jobs j WHERE j.project_id=t.project_id AND j.state IN ('queued','running') AND (j.task_id=t.id OR (j.kind='object_clear_schedule' AND j.details->>'automatic_ticket_id'=t.id))) ORDER BY t.project_id,t.id LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/schedule.rs",
+          "function": "automatic_candidate",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "15904d5220ac",
       "sql": "SELECT workspace_id::text FROM checklist.identity_broker_sessions WHERE session_id=$1",
       "sites": [
@@ -2083,6 +2071,18 @@
           "crate": "checklist-store-retention",
           "file": "server/crates/checklist-store-retention/src/retention_records/receipts.rs",
           "function": "retire",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "16d696348e35",
+      "sql": "INSERT INTO checklist.backup_generations(id,revision,state,storage_format,created_at) VALUES($1,1,'capturing','incremental_v2',clock_timestamp()) ON CONFLICT(id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
+          "function": "begin",
           "kind": "query"
         }
       ]
@@ -2346,14 +2346,14 @@
       ]
     },
     {
-      "id": "19440bd7a556",
-      "sql": "SELECT o.id,o.project_id::text,o.ticket_id::text,o.revision::bigint,o.object_version::bigint, p.policy_revision::bigint,p.settings_revision::bigint,t.revision::bigint AS ticket_revision, o.size::bigint,o.sha256::bytea,o.bucket,o.object_key,o.provider_version,o.state,o.retain_until, t.closed_at IS NOT NULL AND (t.purged OR coalesce(s.category IN ('done','completed','canceled','cancelled'),false)) AS closed, checklist.clear_object_reason(o,clock_timestamp()) AS reason FROM checklist.objects o LEFT JOIN checklist.tickets t ON (o.project_id,o.ticket_id)=(t.project_id,t.id) JOIN checklist.projects p ON p.id=o.project_id LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) WHERE o.id=$1 AND o.project_id=$2 AND o.ticket_id IS NOT DISTINCT FROM $3::text AND o.bucket_role='managed' FOR UPDATE OF o NOWAIT",
+      "id": "194552a8fe7c",
+      "sql": "UPDATE checklist.internal_receipts SET revision = revision + 1, details = details || jsonb_build_object('claimed', true, 'object_count', $2::bigint) WHERE id = $1",
       "sites": [
         {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
-          "function": "lock_object",
-          "kind": "query_as"
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "persist_claimed",
+          "kind": "query"
         }
       ]
     },
@@ -2402,6 +2402,18 @@
           "file": "server/crates/checklist-store-review-mutations/src/review/targets.rs",
           "function": "supersede_open",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "1986993a6c6b",
+      "sql": "WITH mark AS MATERIALIZED ( SELECT statement_timestamp() AS at ), candidates AS MATERIALIZED ( SELECT o.id,o.object_version,o.revision AS object_revision,o.size,encode(o.sha256,'hex') AS sha256,o.retain_until AS due_at, o.kind,o.display_name,o.state AS physical_state,t.id::text AS ticket_id, t.revision AS ticket_revision,p.policy_revision,p.settings_revision, p.id::text AS project_id FROM checklist.projects p JOIN checklist.tickets t ON t.project_id=p.id JOIN checklist.objects o ON (o.project_id,o.ticket_id)=(t.project_id,t.id) WHERE p.id=$2 AND o.bucket_role='managed' AND o.state IN ('available','trash_pending','trashed') AND o.retain_until IS NOT NULL AND ($4::text IS NULL OR t.id=$4) AND ($5::text IS NULL OR o.kind=$5) AND ($6::timestamptz IS NULL OR o.retain_until <= $6) ORDER BY o.retain_until,o.id LIMIT 20001 ), inventory AS MATERIALIZED ( SELECT c.*, CASE WHEN c.physical_state='trash_pending' THEN 'removal_in_flight' WHEN c.physical_state='trashed' THEN 'protected_trash' WHEN NOT EXISTS ( SELECT FROM checklist.tickets t LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) WHERE t.project_id=c.project_id AND t.id=c.ticket_id AND t.closed_at IS NOT NULL AND (t.purged OR s.category IN ('done','completed','canceled','cancelled')) ) THEN 'ticket_open' ELSE checklist.clear_object_reason_v2(o,mark.at) END AS reason FROM candidates c JOIN checklist.objects o ON o.id=c.id CROSS JOIN mark WHERE (SELECT count(*) FROM candidates)<=20000 ), sealed AS ( SELECT coalesce(jsonb_agg((to_jsonb(i)-'physical_state') || jsonb_build_object('state', CASE WHEN i.physical_state='trash_pending' THEN 'trash_pending' WHEN i.physical_state='trashed' THEN 'trashed' WHEN i.reason IS NULL THEN 'eligible' WHEN i.reason='not_due' THEN 'future' ELSE 'held' END) ORDER BY i.due_at,i.id), '[]'::jsonb) AS doc, coalesce(sum(i.size),0)::bigint AS bytes FROM inventory i ) INSERT INTO checklist.clear_schedules (id,project_id,scope_digest,query_digest,item_count,logical_bytes,created_at,expires_at,manifest,manifest_digest) SELECT $1,$2,$3,$7,jsonb_array_length(doc),bytes,mark.at,mark.at+interval '30 minutes',doc, sha256(convert_to(jsonb_build_array($1::uuid,$2::text,encode($3::bytea,'hex'),encode($7::bytea,'hex'),bytes, extract(epoch FROM mark.at),doc)::text,'UTF8')) FROM sealed CROSS JOIN mark WHERE (SELECT count(*) FROM candidates)<=20000 RETURNING id,project_id::text,item_count,logical_bytes::bigint,expires_at,encode(manifest_digest,'hex') AS digest",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/schedule.rs",
+          "function": "freeze",
+          "kind": "query_as"
         }
       ]
     },
@@ -2827,6 +2839,18 @@
       ]
     },
     {
+      "id": "1e8c6ed9d27e",
+      "sql": "INSERT INTO checklist.backup_generation_deltas( backup_id, object_id, change, sha256, size, locator, source_locator, verified_at ) SELECT c.backup_id, c.object_id, 'added', c.sha256, c.size, body.locator, c.locator, clock_timestamp() FROM unnest($2::uuid[], $3::text[]) AS body(object_id, locator) JOIN checklist.backup_capture_locators c ON c.backup_id = $1::checklist.entity_id AND c.object_id = body.object_id AND c.dispatch_at IS NOT NULL AND c.released_at IS NULL ON CONFLICT (backup_id, object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "record_sealed_batch",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "1eb5f74f6bd7",
       "sql": "SELECT id,bucket,CASE WHEN state='trashed' THEN trash_key ELSE object_key END, size::bigint,sha256::bytea FROM checklist.objects WHERE bucket_role='managed' AND state IN ('available','trashed') AND id>$1 ORDER BY id LIMIT $2",
       "sites": [
@@ -2911,18 +2935,6 @@
       ]
     },
     {
-      "id": "1f3a8f5c6d30",
-      "sql": "SELECT jsonb_build_object('backup_id',g.id,'status',g.state,'format','checklist-store-snapshot', 'manifest_sha256',encode(g.manifest_sha256,'hex'),'captured_at',g.created_at, 'verified_at',g.verified_at,'object_count',g.object_count,'logical_bytes',g.logical_bytes) FROM checklist.backup_generations g JOIN checklist.objects m ON m.id=g.manifest_object AND m.sha256=g.manifest_sha256 WHERE g.id=$1 AND g.state='complete' AND g.verified_at IS NOT NULL AND m.bucket_role='operator_recovery' AND m.state='available'",
-      "sites": [
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
-          "function": "receipt",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "1f3f6d25a083",
       "sql": "SELECT count(*) FROM checklist.backup_generations WHERE pinned AND state<>'retired'",
       "sites": [
@@ -2971,13 +2983,13 @@
       ]
     },
     {
-      "id": "1f9739fae384",
-      "sql": "SELECT r.state='complete',(r.details->>'next')::bigint, COALESCE((r.details->>'object_count')::bigint,g.object_count) FROM checklist.internal_receipts r JOIN checklist.backup_generations g ON g.id=r.subject_id AND g.state='retiring' AND g.retirement=$3 WHERE r.id=$1 AND r.subject_id=$2 AND r.family='backup_trash'",
+      "id": "1fb12d2724d4",
+      "sql": "SELECT object_id, source_locator, locator, size, sha256 FROM ( (SELECT s.object_id, COALESCE(rel.source_locator, s.source_locator)::jsonb AS source_locator, s.locator, s.size::bigint, s.sha256::bytea FROM checklist.backup_sealed_objects s LEFT JOIN checklist.backup_generation_deltas rem ON rem.backup_id = $1::checklist.entity_id AND rem.object_id = s.object_id AND rem.change = 'removed' LEFT JOIN checklist.backup_generation_deltas rel ON rel.backup_id = $1::checklist.entity_id AND rel.object_id = s.object_id AND rel.change = 'relocated' WHERE $2::bigint IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= $2 AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > $2) AND s.retiring_by_backup_id IS NULL AND rem.object_id IS NULL AND ($3::uuid IS NULL OR s.object_id > $3) ORDER BY s.object_id LIMIT $4) UNION ALL (SELECT d.object_id, d.source_locator::jsonb, d.locator, d.size::bigint, d.sha256::bytea FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND ($3::uuid IS NULL OR d.object_id > $3) ORDER BY d.object_id LIMIT $4) ) page ORDER BY object_id LIMIT $4",
       "sites": [
         {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/retirement/receipt.rs",
-          "function": "start_retirement",
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/reconcile.rs",
+          "function": "manifest_live_page",
           "kind": "query_as"
         }
       ]
@@ -3027,6 +3039,18 @@
           "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
           "function": "capture_database",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "20ab456980a5",
+      "sql": "SELECT count(*)::bigint FROM unnest($2::text[]) AS wanted(locator) JOIN checklist.backup_sealed_objects s ON s.locator = wanted.locator AND s.retiring_by_backup_id = $1::checklist.entity_id WHERE NOT EXISTS ( SELECT 1 FROM checklist.backup_generations other WHERE other.id <> $1::checklist.entity_id AND other.state IN ('complete', 'retiring') AND other.storage_format = 'incremental_v2' AND other.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= other.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > other.cleanup_proof_order) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations cap LEFT JOIN checklist.backup_generations parent ON parent.id = cap.parent_backup_id WHERE cap.id <> $1::checklist.entity_id AND cap.state = 'capturing' AND cap.storage_format = 'incremental_v2' AND ( (parent.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= parent.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > parent.cleanup_proof_order)) OR EXISTS ( SELECT 1 FROM checklist.backup_generation_deltas d WHERE d.backup_id = cap.id AND d.object_id = s.object_id AND d.sha256 = s.sha256 AND d.change = 'added' ) ) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_locators c WHERE c.object_id = s.object_id AND c.released_at IS NULL ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_object_pins p WHERE p.object_id = s.object_id AND p.released_at IS NULL )",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "verify_retire_batch_unreferenced",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -3295,6 +3319,30 @@
       ]
     },
     {
+      "id": "2376baaab1b2",
+      "sql": "SELECT backup_id, bucket, locator FROM ( (SELECT b.backup_id::text AS backup_id, m.bucket, b.locator, g.cleanup_proof_order FROM checklist.backup_objects b JOIN checklist.backup_generations g ON g.id = b.backup_id JOIN checklist.objects m ON m.id = g.manifest_object WHERE b.object_id = $1 AND b.size = $2 AND b.sha256 = $3 AND b.provider_version IS NULL AND g.state = 'complete' AND g.cleanup_proof_order IS NOT NULL AND g.verified_at IS NOT NULL AND m.state = 'available' AND m.bucket_role = 'operator_recovery' AND m.sha256 = g.manifest_sha256 AND ($4::text IS NULL OR b.backup_id = $4) ORDER BY g.cleanup_proof_order DESC LIMIT 1) UNION ALL (SELECT g.id::text AS backup_id, m.bucket, s.locator, g.cleanup_proof_order FROM checklist.backup_sealed_objects s JOIN checklist.backup_generations g ON g.storage_format = 'incremental_v2' AND g.state = 'complete' AND g.cleanup_proof_order IS NOT NULL AND g.verified_at IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= g.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > g.cleanup_proof_order) JOIN checklist.objects m ON m.id = g.manifest_object WHERE s.object_id = $1 AND s.size = $2 AND s.sha256 = $3 AND s.retiring_by_backup_id IS NULL AND m.state = 'available' AND m.bucket_role = 'operator_recovery' AND m.sha256 = g.manifest_sha256 AND ($4::text IS NULL OR g.id = $4) ORDER BY g.cleanup_proof_order DESC LIMIT 1) ) proof ORDER BY cleanup_proof_order DESC LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
+          "function": "proof_for",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "23a7f367850c",
+      "sql": "SELECT jsonb_build_object('backup_id',g.id,'status',g.state,'format','checklist-store-snapshot', 'storage_format',g.storage_format, 'manifest_sha256',encode(g.manifest_sha256,'hex'),'captured_at',g.created_at, 'verified_at',g.verified_at,'object_count',g.object_count,'logical_bytes',g.logical_bytes) || jsonb_strip_nulls(jsonb_build_object( 'parent_backup_id',g.parent_backup_id, 'end_lsn',g.end_lsn, 'base_backup_name',g.base_backup_name, 'object_manifest_digest',encode(g.object_manifest_digest,'hex'), 'telemetry',g.details->'telemetry')) FROM checklist.backup_generations g JOIN checklist.objects m ON m.id=g.manifest_object AND m.sha256=g.manifest_sha256 WHERE g.id=$1 AND g.state='complete' AND g.verified_at IS NOT NULL AND m.bucket_role='operator_recovery' AND m.state='available'",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "function": "receipt",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "23d05e2e2b19",
       "sql": "INSERT INTO checklist.identity_challenge_bindings (challenge_id,incarnation,authority_epoch,origin,issuer_generation, method,project_id,command_id,grant_generation) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
       "sites": [
@@ -3548,6 +3596,18 @@
       ]
     },
     {
+      "id": "25a4452639b5",
+      "sql": "SELECT EXISTS( SELECT 1 FROM checklist.backup_generation_deltas d LEFT JOIN checklist.backup_sealed_objects s ON s.object_id = d.object_id AND s.sha256 = d.sha256 WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND (s.object_id IS NULL OR s.retiring_by_backup_id IS NOT NULL OR s.first_proof_order IS NULL) )",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "verify_added_sealed",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "25aa8cadf866",
       "sql": "DELETE FROM checklist.attempts WHERE project_id=$1 AND id=ANY($2)",
       "sites": [
@@ -3632,6 +3692,18 @@
       ]
     },
     {
+      "id": "269bf0e50a85",
+      "sql": "INSERT INTO checklist.backup_capture_locators(backup_id, object_id, size, sha256, locator) SELECT $1, o.id, o.size, o.sha256, jsonb_build_object('bucket', o.bucket, 'key', CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END) FROM checklist.objects o LEFT JOIN checklist.backup_sealed_objects s ON s.object_id = o.id AND s.sha256 = o.sha256 AND s.size = o.size AND s.retiring_by_backup_id IS NULL AND s.removed_before_proof_order IS NULL WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND s.object_id IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.backup_sealed_objects r WHERE r.object_id = o.id AND r.sha256 = o.sha256 AND r.retiring_by_backup_id IS NOT NULL )",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "freeze_incremental",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "26ba923b5eee",
       "sql": "SELECT a.revision::bigint FROM checklist.attachments a WHERE a.project_id=$1 AND a.task_id=$2 AND a.id=$3 AND a.mode='external_reference' AND NOT a.unlinked FOR UPDATE OF a",
       "sites": [
@@ -3704,18 +3776,6 @@
       ]
     },
     {
-      "id": "27584c29b48c",
-      "sql": "UPDATE checklist.backup_capture_locators SET dispatch_at=clock_timestamp() WHERE backup_id=$1::checklist.entity_id AND object_id=ANY($2) AND released_at IS NULL AND dispatch_at IS NULL",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/managed.rs",
-          "function": "dispatch_managed_group",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "27679efcf5b9",
       "sql": "WITH snapshots AS ( SELECT m.id, m.id AS manifest_id, m.created_at, jsonb_build_object( 'source','submission','source_id',m.id,'manifest_id',m.id,'created_at',m.created_at, 'author',m.details->'author_principal','author_session_id',m.details->'author_session_id', 'measures',m.details->'evidence'->'measures') AS data FROM checklist.manifests m WHERE m.project_id=$1 AND m.task_id=$2 AND jsonb_typeof(m.details->'evidence'->'measures')='array' AND m.details->'evidence'->'measures'<>'[]'::jsonb UNION ALL SELECT a.id, a.details->>'target_manifest_id', a.created_at, jsonb_build_object( 'source','review_report','source_id',a.id,'manifest_id',a.details->'target_manifest_id', 'created_at',a.created_at,'name',a.name,'author',a.details->'author', 'author_session_id',a.details->'author_session_id','sha256',encode(a.sha256,'hex'), 'review_attempt_id',a.details->'review_attempt_id','measures',a.details->'measures') FROM checklist.attachments a WHERE a.project_id=$1 AND a.task_id=$2 AND a.details->>'evidence_class'='reviewer_report' AND jsonb_typeof(a.details->'measures')='array' AND a.details->'measures'<>'[]'::jsonb ) SELECT s.data, COALESCE(s.manifest_id=t.current_manifest_id,false) AS is_current FROM snapshots s JOIN checklist.tickets t ON t.project_id=$1 AND t.id=$2 ORDER BY is_current DESC, s.created_at DESC, s.id DESC, s.data->>'source' LIMIT $3",
       "sites": [
@@ -3760,6 +3820,24 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/purge/history.rs",
           "function": "event_history",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "27ebf9d7c75c",
+      "sql": "SELECT EXISTS( SELECT FROM checklist.backup_capture_barriers b JOIN checklist.backup_generations g ON g.id = b.backup_id WHERE b.state = 'draining' OR (b.state = 'capturing' AND g.storage_format = 'full_v1') )",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/mod.rs",
+          "function": "capture_active",
+          "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "function": "new",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -4094,18 +4172,6 @@
       ]
     },
     {
-      "id": "2be4148b6794",
-      "sql": "INSERT INTO checklist.backup_capture_locators(backup_id,object_id,size,sha256,locator) SELECT $1,id,size,sha256,jsonb_build_object('bucket',bucket,'key', CASE WHEN state='trashed' THEN trash_key ELSE object_key END) FROM checklist.objects WHERE bucket_role='managed' AND state IN ('available','trashed')",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
-          "function": "pin_snapshot",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "2c0c0b1a9b1b",
       "sql": "SELECT s.machine_id::text AS \"machine_id!\", b.machine_generation::bigint AS \"machine_generation!\", b.workspace_revision::bigint AS \"workspace_revision!\", b.machine_grant_generation::bigint AS \"machine_grant_generation!\", b.attestation::jsonb AS \"attestation!\" FROM checklist.identity_broker_sessions b JOIN checklist.sessions s ON s.id=b.session_id WHERE s.id=$1 AND s.machine_id IS NOT NULL AND s.authorization_generation=$2 AND s.state='active' AND s.ended_at IS NULL FOR SHARE OF b,s",
       "sites": [
@@ -4306,6 +4372,18 @@
           "file": "server/crates/checklist-store-tickets/src/mutations/bulk.rs",
           "function": "progress",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "2e37877ef458",
+      "sql": "SELECT s.object_id, s.sha256::bytea AS sha256, s.locator FROM checklist.backup_sealed_objects s WHERE s.first_backup_id IS NULL AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.objects o WHERE o.id = s.object_id AND o.sha256 = s.sha256 AND o.size = s.size AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_barriers b WHERE b.state IN ('draining', 'capturing') ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations g WHERE g.state = 'retiring' ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generation_deltas d WHERE d.object_id = s.object_id AND d.sha256 = s.sha256 ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_locators c WHERE c.object_id = s.object_id AND c.released_at IS NULL ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_object_pins p WHERE p.object_id = s.object_id AND p.released_at IS NULL ) ORDER BY s.object_id, s.sha256 LIMIT $1",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
+          "function": "sweep_presealed_orphans",
+          "kind": "query_as"
         }
       ]
     },
@@ -4533,6 +4611,18 @@
       ]
     },
     {
+      "id": "305def8ffe98",
+      "sql": "INSERT INTO checklist.backup_objects(backup_id, object_id, sha256, size, locator, verified_at) SELECT d.backup_id, d.object_id, d.sha256, d.size, d.locator, d.verified_at FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' ON CONFLICT (backup_id, object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "adopt_presealed",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "305f2c7d5777",
       "sql": "SELECT id::text,count(*) OVER() FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup' ORDER BY storage_order DESC LIMIT 20",
       "sites": [
@@ -4654,6 +4744,18 @@
           "crate": "checklist-store-admission",
           "file": "server/crates/checklist-store-admission/src/payload.rs",
           "function": "read_raw_receipt_payload",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "322e64883a00",
+      "sql": "SELECT r.state='complete',(r.details->>'next')::bigint, CASE WHEN g.storage_format='incremental_v2' THEN (r.details->>'object_count')::bigint ELSE COALESCE((r.details->>'object_count')::bigint,g.object_count) END FROM checklist.internal_receipts r JOIN checklist.backup_generations g ON g.id=r.subject_id AND g.state='retiring' AND g.retirement=$3 WHERE r.id=$1 AND r.subject_id=$2 AND r.family='backup_trash'",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture/retirement/receipt.rs",
+          "function": "start_retirement",
           "kind": "query_as"
         }
       ]
@@ -4918,14 +5020,14 @@
       ]
     },
     {
-      "id": "355d477f4cb9",
-      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state='draining')",
+      "id": "35d4c11cf381",
+      "sql": "SELECT c.object_id, c.locator::jsonb AS source, b.locator, b.size::bigint, b.sha256::bytea FROM checklist.backup_capture_locators c JOIN checklist.backup_objects b ON b.backup_id = $1::checklist.entity_id AND b.object_id = c.object_id WHERE c.backup_id = $1::checklist.entity_id ORDER BY c.object_id LIMIT $2",
       "sites": [
         {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/mod.rs",
-          "function": "capture_active",
-          "kind": "query_scalar"
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/manifest_v2.rs",
+          "function": "next_proof_page",
+          "kind": "query_as"
         }
       ]
     },
@@ -5608,6 +5710,18 @@
       ]
     },
     {
+      "id": "3f0e4b97ebf9",
+      "sql": "SELECT pg_current_wal_insert_lsn()::text",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/wal.rs",
+          "function": "write_wal_marker",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "3f2f30fa7ccb",
       "sql": "INSERT INTO checklist.epics(project_id,id,key,revision,name,created_at,updated_at,details) VALUES($1,$2,$3,1,$4,statement_timestamp(),statement_timestamp(),$5)",
       "sites": [
@@ -5955,7 +6069,7 @@
       "sites": [
         {
           "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/drive.rs",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/admit.rs",
           "function": "admit",
           "kind": "query"
         }
@@ -6005,6 +6119,18 @@
           "crate": "checklist-server",
           "file": "server/crates/checklist-server/src/base/dependencies.rs",
           "function": "check_database",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "449a41e72a80",
+      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE backup_id<>$1 AND state IN ('draining','capturing')) OR EXISTS(SELECT FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id IS NOT NULL) OR EXISTS(SELECT FROM checklist.backup_generations WHERE state='retiring' AND storage_format='incremental_v2')",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "has_conflicting_activity",
           "kind": "query_scalar"
         }
       ]
@@ -6244,6 +6370,18 @@
       ]
     },
     {
+      "id": "47bd2a1f601d",
+      "sql": "SELECT c.object_id, c.locator::jsonb AS source, b.locator, b.size::bigint, b.sha256::bytea FROM checklist.backup_capture_locators c JOIN checklist.backup_objects b ON b.backup_id = $1::checklist.entity_id AND b.object_id = c.object_id WHERE c.backup_id = $1::checklist.entity_id AND c.object_id > $2 ORDER BY c.object_id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/manifest_v2.rs",
+          "function": "next_proof_page",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "47ead79b6e94",
       "sql": "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name, 'revision',revision::text,'category',category,'color',color,'sort_order',sort_order::text,'retired',retired) FROM checklist.statuses WHERE project_id=ANY($1::text[]) ORDER BY sort_order,project_id,id LIMIT $2",
       "sites": [
@@ -6270,6 +6408,18 @@
           "file": "server/crates/checklist-store-owner-service/src/owner_inbox/overview.rs",
           "function": "workspace_overview",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "47ffd7d1e609",
+      "sql": "SELECT pg_switch_wal()",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/wal.rs",
+          "function": "finish_wal_seal",
+          "kind": "query"
         }
       ]
     },
@@ -6442,6 +6592,18 @@
       ]
     },
     {
+      "id": "4a6e2d6c6c51",
+      "sql": "UPDATE checklist.backup_generations SET end_lsn = $2, base_backup_name = $3 WHERE id = $1 AND state = 'capturing'",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
+          "function": "commit_capturing",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "4a82f82be2cd",
       "sql": "WITH page AS MATERIALIZED ( SELECT rr.request_id,rr.id,rr.created_at,rr.form_revision,rr.payload->'answers' AS answers FROM checklist.request_responses rr WHERE rr.project_id=$1 AND rr.origin IN ('owner_verified','legacy_human') AND rr.payload->>'action' IN ('send','answered') AND ($2::timestamptz IS NULL OR (rr.created_at,rr.id)>($2,$3)) ORDER BY rr.created_at,rr.id LIMIT $4 ) SELECT rr.request_id::text AS request,rr.id::text,r.task_id::text AS task,rr.created_at, CASE WHEN rr.form_revision=r.form_revision THEN jsonb_build_object('title',r.form->'title','questions',r.form->'questions') ELSE history.form END AS form,rr.answers FROM page rr JOIN checklist.human_requests r ON r.project_id=$1 AND r.id=rr.request_id LEFT JOIN LATERAL ( SELECT jsonb_build_object('title',historical.value->'title','questions',historical.value->'questions') AS form FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.details->'form_history')='array' THEN r.details->'form_history' ELSE '[]'::jsonb END) AS historical(value) WHERE rr.form_revision<>r.form_revision AND historical.value->'form_revision'=to_jsonb(rr.form_revision::bigint) LIMIT 1 ) history ON true ORDER BY rr.created_at,rr.id",
       "sites": [
@@ -6562,7 +6724,7 @@
         {
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
-          "function": "freeze",
+          "function": "lock_and_clear_draining",
           "kind": "query"
         }
       ]
@@ -6672,6 +6834,18 @@
           "file": "server/crates/checklist-api-objects/src/object_routes/missing/settlement/record.rs",
           "function": "mark_capture_incomplete",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "4e1bb99e0473",
+      "sql": "SELECT EXISTS( SELECT FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id IS NOT NULL ) OR EXISTS( SELECT FROM checklist.backup_generations WHERE state = 'retiring' AND storage_format = 'incremental_v2' )",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "has_retiring_incremental",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -7264,18 +7438,6 @@
       ]
     },
     {
-      "id": "55f1c1b72617",
-      "sql": "INSERT INTO checklist.backup_generations(id,revision,state,created_at) VALUES($1,1,'capturing',clock_timestamp()) ON CONFLICT(id) DO NOTHING",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
-          "function": "begin",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "561816d3368f",
       "sql": "SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal FROM checklist.media_records WHERE family='media_round_manifest_page' AND project_id=$1 AND round_id=$2 AND details->>'manifest_id'=$3 AND (details->>'ordinal')::bigint >= $4 ORDER BY ordinal NULLS FIRST LIMIT 16",
       "sites": [
@@ -7296,6 +7458,18 @@
           "file": "server/crates/checklist-store-operations/src/maintenance/media_wait.rs",
           "function": "find_import_blocker",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "563a81f6051d",
+      "sql": "SELECT c.object_id, c.locator::jsonb, c.size::bigint, c.sha256::bytea, c.dispatch_at FROM checklist.backup_capture_locators c WHERE c.backup_id = $1::checklist.entity_id AND c.released_at IS NULL AND ($2::uuid IS NULL OR c.object_id > $2) ORDER BY c.object_id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "seal_incremental_objects",
+          "kind": "query_as"
         }
       ]
     },
@@ -7392,6 +7566,18 @@
           "file": "server/crates/checklist-store-identity-access/src/broker/session.rs",
           "function": "persist_session_projects",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "56fb878f80a6",
+      "sql": "SELECT count(*)::bigint FROM checklist.backup_capture_locators c JOIN checklist.backup_sealed_objects s ON s.object_id = c.object_id AND s.sha256 = c.sha256 WHERE c.backup_id = $1::checklist.entity_id AND c.object_id = ANY($2) AND c.released_at IS NULL AND s.retiring_by_backup_id IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "record_sealed_batch",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -7494,6 +7680,18 @@
           "file": "server/crates/checklist-store-runtime/src/media_decisions/warning_dispatch.rs",
           "function": "dispatch_terminal_media",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "5828d9d0b76b",
+      "sql": "INSERT INTO checklist.backup_generation_deltas( backup_id, object_id, change, sha256, size, locator, source_locator, verified_at ) SELECT $1, o.id, 'added', o.sha256, o.size, s.locator, jsonb_build_object('bucket', o.bucket, 'key', CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END), clock_timestamp() FROM checklist.objects o JOIN checklist.backup_sealed_objects s ON s.object_id = o.id AND s.sha256 = o.sha256 AND s.size = o.size AND s.retiring_by_backup_id IS NULL AND s.removed_before_proof_order IS NULL WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND ($2::bigint IS NULL OR s.first_proof_order IS NULL OR s.first_proof_order > $2) ON CONFLICT (backup_id, object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "adopt_presealed",
+          "kind": "query"
         }
       ]
     },
@@ -7613,6 +7811,18 @@
           "crate": "checklist-store-production-service",
           "file": "server/crates/checklist-store-production-service/src/production/service_backup.rs",
           "function": "last_attempt",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "58c42da22ba0",
+      "sql": "SELECT g.id::text, g.cleanup_proof_order FROM checklist.backup_generations g JOIN checklist.objects m ON m.id = g.manifest_object AND m.sha256 = g.manifest_sha256 WHERE g.state = 'complete' AND g.verified_at IS NOT NULL AND g.cleanup_proof_order IS NOT NULL AND g.storage_format = 'incremental_v2' AND m.bucket_role = 'operator_recovery' AND m.state = 'available' ORDER BY g.cleanup_proof_order DESC LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "freeze_incremental",
           "kind": "query_as"
         }
       ]
@@ -7902,6 +8112,18 @@
           "crate": "checklist-store-tickets",
           "file": "server/crates/checklist-store-tickets/src/mutations/fields.rs",
           "function": "replace_tags",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "5c56a071e116",
+      "sql": "UPDATE checklist.backup_generations SET storage_format = 'incremental_v2', parent_backup_id = $2 WHERE id = $1 AND state = 'capturing'",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "freeze_incremental",
           "kind": "query"
         }
       ]
@@ -8261,6 +8483,18 @@
       ]
     },
     {
+      "id": "60fa522e1f03",
+      "sql": "SELECT family, count(*)::bigint FROM ( SELECT family FROM checklist.workflow_records WHERE project_id = $1 UNION ALL SELECT family FROM checklist.media_records WHERE project_id = $1 ) records GROUP BY family",
+      "sites": [
+        {
+          "crate": "checklist-store-identity-service",
+          "file": "server/crates/checklist-store-identity-service/src/assembly/compatibility_reads.rs",
+          "function": "diagnostics",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "61073ff750f2",
       "sql": "INSERT INTO checklist.review_requests(project_id,id,revision,task_id,manifest_id,gate,state, prior_request_id,created_at,details) VALUES($1,$2,1,$3,$4,$5,'queued',$6,statement_timestamp(),$7)",
       "sites": [
@@ -8328,6 +8562,18 @@
           "crate": "checklist-store-runtime",
           "file": "server/crates/checklist-store-runtime/src/media_decisions/warning_dispatch/page.rs",
           "function": "append_terminal_recipient",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "61bbbde6b613",
+      "sql": "SELECT 1 FROM checklist.epic_reference_fence WHERE singleton FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/wal.rs",
+          "function": "capture_under_fence",
           "kind": "query"
         }
       ]
@@ -8591,6 +8837,18 @@
       ]
     },
     {
+      "id": "641c950fcf4d",
+      "sql": "INSERT INTO checklist.backup_generation_deltas( backup_id, object_id, change, sha256, size, locator, source_locator, verified_at ) SELECT $1, s.object_id, 'relocated', s.sha256, s.size, s.locator, jsonb_build_object('bucket', o.bucket, 'key', CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END), clock_timestamp() FROM checklist.backup_sealed_objects s JOIN checklist.objects o ON o.id = s.object_id AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND o.sha256 = s.sha256 AND o.size = s.size WHERE s.first_proof_order IS NOT NULL AND s.first_proof_order <= $2 AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > $2) AND s.retiring_by_backup_id IS NULL AND s.source_locator IS DISTINCT FROM jsonb_build_object('bucket', o.bucket, 'key', CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END) ON CONFLICT (backup_id, object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "record_parent_deltas",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "64e61ded4e89",
       "sql": "UPDATE checklist.identity_token_families SET revoked_at=clock_timestamp() WHERE id=$1 AND revoked_at IS NULL",
       "sites": [
@@ -8659,6 +8917,18 @@
           "file": "server/crates/checklist-store-records-service/src/backup_records/consent.rs",
           "function": "set",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "654403ba9d06",
+      "sql": "SELECT family, count(*)::bigint FROM ( SELECT family FROM checklist.workflow_records UNION ALL SELECT family FROM checklist.media_records ) records GROUP BY family",
+      "sites": [
+        {
+          "crate": "checklist-store-identity-service",
+          "file": "server/crates/checklist-store-identity-service/src/assembly/compatibility_reads.rs",
+          "function": "diagnostics",
+          "kind": "query_as"
         }
       ]
     },
@@ -8791,6 +9061,30 @@
           "file": "server/crates/checklist-store-projects/src/epics.rs",
           "function": "projection",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "66c6089fff29",
+      "sql": "DELETE FROM checklist.backup_sealed_objects s USING unnest($1::uuid[], $2::bytea[]) AS dead(object_id, sha256) WHERE s.object_id = dead.object_id AND s.sha256 = dead.sha256 AND s.first_backup_id IS NULL AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
+          "function": "delete_orphan_rows",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "66eec7d980d4",
+      "sql": "UPDATE checklist.backup_capture_locators SET released_at = clock_timestamp() WHERE backup_id = $1::checklist.entity_id AND object_id = ANY($2) AND released_at IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "record_sealed_batch",
+          "kind": "query"
         }
       ]
     },
@@ -8934,6 +9228,18 @@
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
           "function": "abort",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "696d933dbb47",
+      "sql": "DELETE FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id=$1::checklist.entity_id",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "function": "finish_retirement",
           "kind": "query"
         }
       ]
@@ -9096,6 +9402,18 @@
       ]
     },
     {
+      "id": "6c49378789cd",
+      "sql": "WITH page AS MATERIALIZED ( SELECT id FROM checklist.backup_generations g WHERE g.state NOT IN ('retiring','retired') AND ($1::timestamptz IS NULL OR (g.created_at=$1 AND g.id COLLATE \"C\">$2)) ORDER BY g.created_at DESC,g.id COLLATE \"C\" LIMIT $3 ), older AS MATERIALIZED ( SELECT id FROM checklist.backup_generations g WHERE g.state NOT IN ('retiring','retired') AND g.created_at<$1 ORDER BY g.created_at DESC,g.id COLLATE \"C\" LIMIT ($3 - (SELECT count(*) FROM page)) ) SELECT g.id::text,g.revision::bigint,g.state,g.created_at,g.manifest_sha256::bytea AS digest, g.pinned,g.upgrade_protection AS protection, g.state='complete' AND g.verified_at IS NOT NULL AND m.id IS NOT NULL AS verified, CASE WHEN m.id IS NOT NULL AND (g.state='complete' OR ( g.state='incomplete' AND m.bucket='checklist-recovery' AND m.provider_version IS NULL AND g.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' AND m.object_key='system/backups/'||g.id||'/manifest/'||m.id::text )) THEN jsonb_build_object('object_id',m.id,'bucket',m.bucket, 'key',m.object_key,'object_revision',m.revision,'provider_version',m.provider_version, 'size',m.size,'sha256',encode(m.sha256,'hex')) END AS locator, (COALESCE(dc.active, false) OR g.state='capturing' OR EXISTS(SELECT FROM checklist.backup_capture_barriers b JOIN checklist.backup_generations active ON active.id=b.backup_id WHERE b.state IN ('draining','capturing') AND active.parent_backup_id=g.id)) AS direct_capture, (EXISTS(SELECT FROM checklist.storage_holds h WHERE h.kind='restore_backup' AND h.state='active' AND h.owner_reference_id=g.id) OR EXISTS(SELECT FROM checklist.backup_object_pins p WHERE p.backup_id=g.id AND p.released_at IS NULL)) AS in_use FROM (SELECT id FROM page UNION ALL SELECT id FROM older) scanned JOIN checklist.backup_generations g ON g.id=scanned.id LEFT JOIN checklist.objects m ON m.id=g.manifest_object AND m.bucket_role='operator_recovery' AND m.state='available' AND g.manifest_sha256=m.sha256 LEFT JOIN LATERAL ( SELECT true AS active FROM checklist.backup_capture_locators c WHERE c.object_id=g.manifest_object AND c.released_at IS NULL LIMIT 1 ) dc ON g.manifest_object IS NOT NULL ORDER BY g.created_at DESC,g.id COLLATE \"C\"",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "function": "next_page",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "6c52f9c9ae00",
       "sql": "SELECT i.server_id, i.incarnation, clock_timestamp() AS now, a.principal::text, m.id::text AS machine, m.generation::bigint AS machine_generation, w.revision::bigint AS workspace_revision, k.public_key AS key, w.binding_scope::text AS binding_scope, checklist.native_proof_level(NULL, w.binding_scope::text) AS proof_level FROM checklist.attempts a JOIN checklist.sessions s ON s.id=a.session_id AND s.principal=a.principal JOIN checklist.identity_broker_sessions b ON b.session_id=s.id JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.machine_id=s.machine_id JOIN checklist.issuer_bindings m ON m.id=s.machine_id AND m.kind='machine' JOIN checklist.issuer_keys k ON k.issuer_id=m.id AND k.generation=m.generation AND k.purpose='machine_attestation' CROSS JOIN checklist.installation i WHERE a.project_id=$1 AND s.id=$2 AND a.authorization_generation=$3 AND s.authorization_generation=$3 AND a.task_id=$4 AND a.id=$5 AND a.revision=$6 AND a.phase='implementation' AND a.state='active' AND a.parent_attempt_id IS NULL AND a.authority_incarnation=i.incarnation AND a.authority_epoch=i.authority_epoch AND a.details->>'workspace_id'=w.id::text AND a.details->'workspace_revision'=to_jsonb(w.revision) AND a.details->>'execution_domain'=w.binding_scope::text AND w.id=$7 AND w.root_fingerprint=$8 AND w.project_id=a.project_id AND w.permission='write' AND ((w.binding_scope IN ('codex_cli','codex_container') AND s.provider='codex') OR (w.binding_scope IN ('claude_cli','claude_container') AND s.provider='claude') OR (w.binding_scope = 'gemini_container' AND s.provider='gemini')) AND m.generation=b.machine_generation AND w.revision=b.workspace_revision AND s.state IN ('active','connected') AND s.ended_at IS NULL AND m.revoked_at IS NULL AND w.revoked_at IS NULL AND k.revoked_at IS NULL FOR SHARE OF a, s, b, w, m, k",
       "sites": [
@@ -9163,6 +9481,18 @@
           "crate": "checklist-store-media-decisions",
           "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/projection.rs",
           "function": "validate_pages",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "6cf73de711d6",
+      "sql": "SELECT pg_create_restore_point($1)::text",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/wal.rs",
+          "function": "write_wal_marker",
           "kind": "query_scalar"
         }
       ]
@@ -10097,6 +10427,12 @@
       "sql": "DELETE FROM checklist.backup_objects WHERE backup_id=$1::checklist.entity_id",
       "sites": [
         {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
+          "function": "lock_and_clear_draining",
+          "kind": "query"
+        },
+        {
           "crate": "checklist-store-backup-records",
           "file": "server/crates/checklist-store-backup-records/src/generations.rs",
           "function": "finish_retirement",
@@ -10137,6 +10473,18 @@
           "file": "server/crates/checklist-store-admission/src/commands/lookup.rs",
           "function": "owner_owns_command",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "770c96dab4db",
+      "sql": "SELECT o.id, o.bucket, CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END AS key, o.size::bigint AS size, o.sha256::bytea AS sha256 FROM checklist.objects o LEFT JOIN checklist.backup_sealed_objects s ON s.object_id = o.id AND s.sha256 = o.sha256 AND s.size = o.size AND s.retiring_by_backup_id IS NULL AND s.removed_before_proof_order IS NULL WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND o.bucket = $1 AND o.provider_version IS NULL AND (o.state <> 'trashed' OR (o.trash_key IS NOT NULL AND o.trash_provider_version IS NULL)) AND s.object_id IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.backup_sealed_objects r WHERE r.object_id = o.id AND r.sha256 = o.sha256 AND r.retiring_by_backup_id IS NOT NULL ) ORDER BY o.id LIMIT $2",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
+          "function": "preseal_unsealed_objects",
+          "kind": "query_as"
         }
       ]
     },
@@ -10265,9 +10613,9 @@
       "sql": "SELECT EXISTS(SELECT FROM checklist.installation WHERE singleton AND incarnation=$1 AND admission_mode='writable' AND NOT pg_is_in_recovery() AND NOT EXISTS(SELECT FROM checklist.promotion_boundary WHERE promoted_at IS NULL))",
       "sites": [
         {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/mod.rs",
-          "function": "primary",
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/mod.rs",
+          "function": "verify_primary",
           "kind": "query_scalar"
         }
       ]
@@ -10503,6 +10851,18 @@
           "file": "server/crates/checklist-store-review/src/completion.rs",
           "function": "accepted_verdicts",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "7b367d01268f",
+      "sql": "WITH target AS ( SELECT id, cleanup_proof_order FROM checklist.backup_generations WHERE id = $1::checklist.entity_id AND state = 'retiring' ) UPDATE checklist.backup_sealed_objects s SET retiring_by_backup_id = target.id FROM target WHERE s.retiring_by_backup_id IS NULL AND ( (target.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= target.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > target.cleanup_proof_order)) OR (s.first_backup_id = target.id AND s.first_proof_order IS NULL) OR (s.first_backup_id IS NULL AND s.first_proof_order IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.objects o WHERE o.id = s.object_id AND o.sha256 = s.sha256 AND o.size = s.size AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') )) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations other WHERE other.id <> target.id AND other.state IN ('complete', 'retiring') AND other.storage_format = 'incremental_v2' AND other.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= other.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > other.cleanup_proof_order) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations cap LEFT JOIN checklist.backup_generations parent ON parent.id = cap.parent_backup_id WHERE cap.id <> target.id AND cap.state = 'capturing' AND cap.storage_format = 'incremental_v2' AND ( (parent.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= parent.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > parent.cleanup_proof_order)) OR EXISTS ( SELECT 1 FROM checklist.backup_generation_deltas d WHERE d.backup_id = cap.id AND d.object_id = s.object_id AND d.change = 'added' ) ) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_locators c WHERE c.object_id = s.object_id AND c.released_at IS NULL ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_object_pins p WHERE p.object_id = s.object_id AND p.released_at IS NULL )",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "claim_once",
+          "kind": "query"
         }
       ]
     },
@@ -10963,18 +11323,6 @@
       ]
     },
     {
-      "id": "80d040f949f0",
-      "sql": "WITH mark AS MATERIALIZED ( SELECT statement_timestamp() AS at ), candidates AS MATERIALIZED ( SELECT o.id,o.object_version,o.revision AS object_revision,o.size,encode(o.sha256,'hex') AS sha256,o.retain_until AS due_at, o.kind,o.display_name,o.state AS physical_state,t.id::text AS ticket_id, t.revision AS ticket_revision,p.policy_revision,p.settings_revision, p.id::text AS project_id FROM checklist.projects p JOIN checklist.tickets t ON t.project_id=p.id JOIN checklist.objects o ON (o.project_id,o.ticket_id)=(t.project_id,t.id) WHERE p.id=$2 AND o.bucket_role='managed' AND o.state IN ('available','trash_pending','trashed') AND o.retain_until IS NOT NULL AND ($4::text IS NULL OR t.id=$4) AND ($5::text IS NULL OR o.kind=$5) AND ($6::timestamptz IS NULL OR o.retain_until <= $6) ORDER BY o.retain_until,o.id LIMIT 20001 ), inventory AS MATERIALIZED ( SELECT c.*, CASE WHEN c.physical_state='trash_pending' THEN 'removal_in_flight' WHEN c.physical_state='trashed' THEN 'protected_trash' WHEN NOT EXISTS ( SELECT FROM checklist.tickets t LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) WHERE t.project_id=c.project_id AND t.id=c.ticket_id AND t.closed_at IS NOT NULL AND (t.purged OR s.category IN ('done','completed','canceled','cancelled')) ) THEN 'ticket_open' ELSE checklist.clear_object_reason(o,mark.at) END AS reason FROM candidates c JOIN checklist.objects o ON o.id=c.id CROSS JOIN mark WHERE (SELECT count(*) FROM candidates)<=20000 ), sealed AS ( SELECT coalesce(jsonb_agg((to_jsonb(i)-'physical_state') || jsonb_build_object('state', CASE WHEN i.physical_state='trash_pending' THEN 'trash_pending' WHEN i.physical_state='trashed' THEN 'trashed' WHEN i.reason IS NULL THEN 'eligible' WHEN i.reason='not_due' THEN 'future' ELSE 'held' END) ORDER BY i.due_at,i.id), '[]'::jsonb) AS doc, coalesce(sum(i.size),0)::bigint AS bytes FROM inventory i ) INSERT INTO checklist.clear_schedules (id,project_id,scope_digest,query_digest,item_count,logical_bytes,created_at,expires_at,manifest,manifest_digest) SELECT $1,$2,$3,$7,jsonb_array_length(doc),bytes,mark.at,mark.at+interval '30 minutes',doc, sha256(convert_to(jsonb_build_array($1::uuid,$2::text,encode($3::bytea,'hex'),encode($7::bytea,'hex'),bytes, extract(epoch FROM mark.at),doc)::text,'UTF8')) FROM sealed CROSS JOIN mark WHERE (SELECT count(*) FROM candidates)<=20000 RETURNING id,project_id::text,item_count,logical_bytes::bigint,expires_at,encode(manifest_digest,'hex') AS digest",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/schedule.rs",
-          "function": "freeze",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "80d2e204e540",
       "sql": "SELECT CASE WHEN g.issuer_id IS NOT NULL THEN jsonb_build_object('project',m.project_id,'task',m.task_id,'triage',m.triage_id, 'session',o.session_id,'generation',o.authorization_generation, 'grant',jsonb_build_object('project_grant_generation',g.generation,'designation',NULL)) END FROM LATERAL ( SELECT project_id,task_id,triage_id FROM checklist.triage_memberships WHERE project_id=$1 AND task_id=$2 AND joined_at<=$3 AND (exited_at IS NULL OR exited_at>$3) ORDER BY joined_at DESC LIMIT 1 ) m JOIN LATERAL ( SELECT session_id,authorization_generation FROM checklist.triage_orchestrations WHERE project_id=m.project_id AND triage_id=m.triage_id AND started_at<=$3 AND ((ended_at IS NULL AND state='active') OR ended_at>$3) ORDER BY started_at DESC LIMIT 1 ) o ON true LEFT JOIN checklist.project_grants g ON g.project_id=m.project_id AND g.issuer_id=o.session_id AND g.revoked_at IS NULL AND checklist.capability_allows(g.capabilities, 'session_inbox', true) AND NOT EXISTS (SELECT FROM checklist.media_terminal_grant_changes c WHERE c.project_id=g.project_id AND c.issuer_id=g.issuer_id AND c.revision>$4)",
       "sites": [
@@ -11179,7 +11527,7 @@
       "sites": [
         {
           "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/drive.rs",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/admit.rs",
           "function": "admit",
           "kind": "query"
         }
@@ -11360,6 +11708,18 @@
       ]
     },
     {
+      "id": "85efbea53cbb",
+      "sql": "SELECT (pg_control_system()).system_identifier::text AS system_identifier, (pg_control_checkpoint()).timeline_id::bigint AS timeline, i.event_head, i.authority_epoch::bigint AS authority_epoch, (SELECT encode(sha256(convert_to(coalesce(string_agg( version::text || ':' || encode(checksum, 'hex') || ':' || success::text || E'\\n', '' ORDER BY version), ''), 'UTF8')), 'hex') FROM public._sqlx_migrations) AS ledger_sha256, has_function_privilege('pg_catalog.pg_create_restore_point(text)', 'EXECUTE') AS can_restore_point, has_function_privilege('pg_catalog.pg_switch_wal()', 'EXECUTE') AS can_switch_wal FROM checklist.installation i WHERE i.singleton",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/wal.rs",
+          "function": "capture_under_fence",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "85f24b2e8ddd",
       "sql": "SELECT ticket_id::text FROM checklist.objects WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -11516,6 +11876,18 @@
       ]
     },
     {
+      "id": "873ada430be9",
+      "sql": "SELECT o.id,o.project_id::text,o.ticket_id::text,o.revision::bigint,o.object_version::bigint, p.policy_revision::bigint,p.settings_revision::bigint,t.revision::bigint AS ticket_revision, o.size::bigint,o.sha256::bytea,o.bucket,o.object_key,o.provider_version,o.state,o.retain_until, t.closed_at IS NOT NULL AND (t.purged OR coalesce(s.category IN ('done','completed','canceled','cancelled'),false)) AS closed, checklist.clear_object_reason_v2(o,clock_timestamp()) AS reason FROM checklist.objects o LEFT JOIN checklist.tickets t ON (o.project_id,o.ticket_id)=(t.project_id,t.id) JOIN checklist.projects p ON p.id=o.project_id LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) WHERE o.id=$1 AND o.project_id=$2 AND o.ticket_id IS NOT DISTINCT FROM $3::text AND o.bucket_role='managed' FOR UPDATE OF o NOWAIT",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
+          "function": "lock_object",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "875ef8aaf70b",
       "sql": "SELECT t.storage_order,jsonb_build_object('id',t.id,'project_id',t.project_id, 'key',left(t.key,128),'title',left(t.title,512),'status_name',left(s.name,128)) FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND NOT t.archived AND NOT t.trashed AND NOT t.purged ORDER BY t.storage_order LIMIT $3",
       "sites": [
@@ -11558,7 +11930,7 @@
         {
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/backups/capture/retirement.rs",
-          "function": "claim_retire_batch",
+          "function": "record_dispatch",
           "kind": "query"
         }
       ]
@@ -12116,7 +12488,7 @@
       "sites": [
         {
           "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/drive.rs",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/admit.rs",
           "function": "admit",
           "kind": "query"
         }
@@ -12868,24 +13240,6 @@
       ]
     },
     {
-      "id": "97e05b304ec6",
-      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state IN ('draining','capturing'))",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
-          "function": "exact_recheck",
-          "kind": "query_scalar"
-        },
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
-          "function": "new",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "980281f3d935",
       "sql": "INSERT INTO checklist.internal_receipts (id,project_id,family,revision,subject_id,state,created_at,details) VALUES($1,$2,'upload_cleanup',1,$3,'quarantined',clock_timestamp(),$4)",
       "sites": [
@@ -12974,9 +13328,9 @@
       "sql": "SELECT pg_advisory_xact_lock_shared(4849322660381414401)",
       "sites": [
         {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/mod.rs",
-          "function": "primary",
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/mod.rs",
+          "function": "verify_primary",
           "kind": "query"
         }
       ]
@@ -13039,18 +13393,6 @@
           "file": "server/crates/checklist-transfer-edge/src/transfer_edge/db/grant.rs",
           "function": "read_grant",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "990ea25fd8f4",
-      "sql": "UPDATE checklist.internal_receipts SET revision=revision+1, details=jsonb_build_object('next',$2::bigint,'object_count',$4::bigint) WHERE id=$1 AND details->>'dispatch'=$3",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/retirement.rs",
-          "function": "retire_batch",
-          "kind": "query"
         }
       ]
     },
@@ -13566,6 +13908,18 @@
       ]
     },
     {
+      "id": "9e1e5611a129",
+      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=decode($3,'hex')) OR checklist.object_sealed_backup_exists($1,$2,decode($3,'hex'))",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes.rs",
+          "function": "require_archive_backup",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "9e3e68f127ab",
       "sql": "SELECT revision::bigint,form_revision::bigint,state,form::jsonb, (target_attachment_id IS NOT NULL OR target_manifest_id IS NOT NULL OR details ? 'review_request_id' OR form->>'target_attachment_id' IS NOT NULL OR form->>'target_manifest_id' IS NOT NULL OR form->>'review_request_id' IS NOT NULL) FROM checklist.human_requests WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -13583,7 +13937,7 @@
       "sites": [
         {
           "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/drive.rs",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/admit.rs",
           "function": "admit",
           "kind": "query"
         }
@@ -13860,18 +14214,6 @@
       ]
     },
     {
-      "id": "a0c599427dc5",
-      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=decode($3,'hex'))",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/bytes.rs",
-          "function": "require_archive_backup",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "a0f3d9b2f107",
       "sql": "WITH member_triages AS ( SELECT m.task_id, g.id AS triage_id FROM checklist.triage_memberships m JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id WHERE m.project_id=$1 AND m.task_id=ANY($2::text[]) AND m.exited_at IS NULL AND NOT g.archived ), hot_triages AS ( SELECT dt.triage_id FROM (SELECT DISTINCT triage_id FROM member_triages) dt WHERE EXISTS( SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id=$1 AND o.triage_id=dt.triage_id AND o.ended_at IS NULL AND o.state='active' ) OR EXISTS( SELECT 1 FROM checklist.triage_memberships n JOIN checklist.tickets t ON t.project_id=n.project_id AND t.id=n.task_id LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE n.project_id=$1 AND n.triage_id=dt.triage_id AND n.exited_at IS NULL AND (t.active_attempt_id IS NOT NULL OR s.category='active') ) ) SELECT mt.task_id::text FROM member_triages mt JOIN hot_triages ht ON ht.triage_id=mt.triage_id",
       "sites": [
@@ -13988,18 +14330,6 @@
           "file": "server/crates/checklist-store-agent-service/src/agents/grouped.rs",
           "function": "overview",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "a2a4d4e380db",
-      "sql": "UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1, completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3, applied_event_head=b.source_head,cleanup_proof_order=nextval('checklist.cleanup_backup_proof_order'), object_count=$4,logical_bytes=$5,receipt_principal=o.principal,receipt_command_id=o.command_id, details=g.details || jsonb_strip_nulls(jsonb_build_object('qualification_name',o.intent#>'{args,qualification_name}')) FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation JOIN checklist.backup_capture_barriers b ON b.backup_id=o.id::text AND b.state='capturing' JOIN checklist.internal_receipts r ON r.id='operation-authority:' || o.id::text AND r.family='operation_authority' JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery' AND m.state='available' AND m.sha256=$3 WHERE o.id=$1 AND o.method='backup_create' AND o.state='running' AND g.id=b.backup_id AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text, o.intent,r.details#>>'{identity,issuer}' AS issuer, CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent' WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin",
-      "sites": [
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
-          "function": "publish_generation",
-          "kind": "query_as"
         }
       ]
     },
@@ -14209,18 +14539,6 @@
       ]
     },
     {
-      "id": "a58132475263",
-      "sql": "SELECT t.project_id::text,t.id::text,statement_timestamp() FROM checklist.tickets t JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) JOIN checklist.projects p ON p.id=t.project_id AND NOT p.archived WHERE ($1::text IS NULL OR (t.project_id,t.id)>($1,$2)) AND t.closed_at IS NOT NULL AND (t.purged OR s.category IN ('done','completed','canceled','cancelled')) AND EXISTS(SELECT FROM checklist.objects o WHERE (o.project_id,o.ticket_id)=(t.project_id,t.id) AND o.bucket_role='managed' AND o.state='available' AND o.retain_until<=statement_timestamp() AND checklist.clear_object_reason(o,statement_timestamp()) IS NULL) AND NOT EXISTS(SELECT FROM checklist.storage_jobs j WHERE j.project_id=t.project_id AND j.state IN ('queued','running') AND (j.task_id=t.id OR (j.kind='object_clear_schedule' AND j.details->>'automatic_ticket_id'=t.id))) ORDER BY t.project_id,t.id LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/schedule.rs",
-          "function": "automatic_candidate",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "a595a20f4696",
       "sql": "UPDATE checklist.tickets SET active_attempt_id=$3,status_id=COALESCE($4,status_id), details=CASE WHEN $5 THEN details-'release_hold' ELSE details END, revision=revision+1,updated_at=statement_timestamp() WHERE project_id=$1 AND id=$2 AND active_attempt_id IS NOT DISTINCT FROM $6 AND revision=$7 RETURNING revision::bigint",
       "sites": [
@@ -14293,6 +14611,18 @@
       ]
     },
     {
+      "id": "a60976e5c835",
+      "sql": "SELECT 1 FROM checklist.installation WHERE singleton FOR SHARE",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/wal.rs",
+          "function": "capture_under_fence",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "a65fa319169b",
       "sql": "SELECT a.id::text,a.project_id::text,COALESCE(a.task_id::text,'') AS task_id, a.artifact_id::text,a.revision::bigint,a.name,a.mode, a.availability,a.size::bigint,encode(a.sha256,'hex') AS sha256,a.keep_original,a.unlinked, a.details->>'description' AS description,a.details->>'author' AS author,a.details->>'origin' AS origin FROM checklist.attachments a LEFT JOIN checklist.tickets t ON t.project_id=a.project_id AND t.id=a.task_id WHERE a.project_id=$1 AND a.id=$2 AND (a.task_id IS NULL OR (NOT t.purged AND NOT t.trashed))",
       "sites": [
@@ -14335,13 +14665,13 @@
       ]
     },
     {
-      "id": "a7057f62212c",
-      "sql": "WITH target_objects AS NOT MATERIALIZED ( SELECT * FROM checklist.objects WHERE project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available' ) , candidates AS ( SELECT o.*, CASE WHEN link.original THEN link.attachment_id END AS attachment_id, CASE WHEN link.original THEN link.attachment_revision END AS attachment_revision, link.link_count, link.foreign_reference, link.original, link.protected_attachment FROM target_objects o CROSS JOIN LATERAL ( SELECT min(a.id::text) FILTER (WHERE exact.original) AS attachment_id, (max(a.revision) FILTER (WHERE exact.original))::bigint AS attachment_revision, count(*) FILTER (WHERE r.active AND NOT exact.series_head) AS link_count, bool_or(r.active AND NOT exact.series_head AND ( r.project_id IS DISTINCT FROM $1 OR r.ticket_id IS DISTINCT FROM $2 OR ($3 AND r.ref_kind<>'attachment') OR (NOT $3 AND NOT r.ref_id=ANY($4)))) AS foreign_reference, count(*) FILTER (WHERE exact.original) = 1 AS original, bool_or(r.ref_kind='attachment' AND (a.keep_original OR a.mode<>'managed' OR a.details ? 'media_capture_history' OR EXISTS(SELECT FROM checklist.storage_holds h WHERE h.project_id=a.project_id AND h.attachment_id=a.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) OR ($3 AND EXISTS(SELECT FROM checklist.epic_incoming_refs e WHERE e.target=a.id AND e.source_kind='record' AND (e.source_project_id IS DISTINCT FROM $1 OR e.source_id NOT IN ( checklist.epic_reference_source_id('attachments','record',to_jsonb(a)), checklist.epic_reference_source_id('tickets','record',jsonb_build_object('id',$2)), checklist.epic_reference_source_id('objects','record',to_jsonb(o)), checklist.epic_reference_source_id('object_references','record',jsonb_build_object( 'object_id',o.id,'ref_kind','object_series','ref_id',o.object_series_id,'representation','current')), checklist.epic_reference_source_id('object_references','record',to_jsonb(r)) )))) )) AS protected_attachment FROM checklist.object_references r LEFT JOIN checklist.attachments a ON (a.project_id,a.id)=(r.project_id,r.ref_id) CROSS JOIN LATERAL ( SELECT r.active AND r.ref_kind='attachment' AND r.project_id=$1 AND r.ticket_id=$2 AND r.representation='original' AND a.task_id=$2 AND a.mode='managed' AND NOT a.unlinked AND a.availability='available' AND (a.size,a.sha256)=(o.size,o.sha256) AS original, (r.ref_kind='object_series' AND r.representation='current' AND r.ref_id=o.object_series_id::text AND r.project_id IS NOT DISTINCT FROM o.project_id AND r.ticket_id IS NOT DISTINCT FROM o.ticket_id) AS series_head ) exact WHERE r.object_id=o.id ) link WHERE (NOT $3 OR link.original) ) SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256, o.kind,o.attachment_id,o.attachment_revision, CASE WHEN o.hold OR o.protected_attachment THEN 'held' WHEN o.foreign_reference OR ($3 AND o.link_count<>1) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target IN (o.id::text,o.object_key) AND NOT (e.source_project_id IS NOT DISTINCT FROM $1 AND e.source_id=ANY($7)) AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id)) AND NOT EXISTS (SELECT FROM checklist.object_references own WHERE own.object_id=o.id AND own.project_id=$1 AND own.ticket_id=$2 AND (NOT own.active OR ($3 AND own.ref_kind='attachment') OR own.ref_id=ANY($4) OR (own.ref_kind='object_series' AND own.representation='current' AND own.ref_id=o.object_series_id::text)) AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(own)))) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources WHERE source_kind<>'record' OR reason<>'payload_too_large' OR source_project_id IS NULL) THEN 'reference_unproved' WHEN EXISTS (SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) THEN 'active_hold' WHEN EXISTS (SELECT FROM checklist.transfer_grants g WHERE g.object_id=o.id AND g.method='GET' AND (g.expires_at>statement_timestamp() OR EXISTS (SELECT FROM checklist.transfer_admissions d WHERE d.grant_id=g.id AND d.finished_at IS NULL AND d.deadline>statement_timestamp()))) THEN 'active_reader' WHEN EXISTS (SELECT FROM checklist.backup_capture_barriers b WHERE b.state IN ('draining','capturing')) THEN 'backup_capture' WHEN EXISTS (SELECT FROM checklist.object_removal_intents r WHERE r.object_id=o.id AND r.state IN ('copying','verified','admitted') AND (r.id IS DISTINCT FROM $6 OR r.state='admitted')) THEN 'removal_in_flight' WHEN NOT $3 AND NOT EXISTS (SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id WHERE b.object_id=o.id AND (b.size,b.sha256)=(o.size,o.sha256)) THEN 'backup_required' END AS reason FROM candidates o ORDER BY o.id LIMIT $5",
+      "id": "a6d456d22908",
+      "sql": "SELECT count(*), coalesce(sum(size), 0)::bigint, coalesce(bool_or(bucket <> $1 OR provider_version IS NOT NULL OR (state = 'trashed' AND (trash_key IS NULL OR trash_provider_version IS NOT NULL))), false) FROM (SELECT bucket, size, state, provider_version, trash_key, trash_provider_version FROM checklist.objects WHERE bucket_role = 'managed' AND state IN ('available', 'trashed') LIMIT $2) candidate",
       "sites": [
         {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/inventory.rs",
-          "function": "fetch_inventory_rows",
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "snapshot_bounds",
           "kind": "query_as"
         }
       ]
@@ -14833,6 +15163,18 @@
       ]
     },
     {
+      "id": "ac74f2514a0d",
+      "sql": "INSERT INTO checklist.backup_objects(backup_id,object_id,sha256,size,locator,verified_at) VALUES ($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT (backup_id,object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/admit.rs",
+          "function": "admit",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "ac8021ef33ac",
       "sql": "WITH saved AS ( INSERT INTO checklist.storage_holds (id,project_id,object_id,attachment_id,revision, owner_reference_id,kind,state,expires_at,details) VALUES ($1,$2,$3, CASE WHEN $7='reader' AND NOT EXISTS ( SELECT FROM checklist.attachments WHERE project_id=$2 AND id=$4 ) THEN NULL ELSE $4 END, $5,$6,$7,$8,$9,$10) RETURNING object_id ) UPDATE checklist.objects o SET hold=true FROM saved WHERE o.id=saved.object_id AND $11",
       "sites": [
@@ -14907,6 +15249,30 @@
           "file": "server/crates/checklist-store-media-service/src/media_authoring/access/read.rs",
           "function": "pending_snapshot",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "ae2cdfdd3de0",
+      "sql": "SELECT (r.details ? 'claimed')::bool, (r.details->>'object_count')::bigint FROM checklist.internal_receipts r JOIN checklist.backup_generations g ON g.id = r.subject_id WHERE r.id = $1 AND r.subject_id = $2::checklist.entity_id AND r.family = 'backup_trash' AND g.state = 'retiring' FOR UPDATE OF g, r",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "begin_retirement_claim",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "ae3bc33bd0bd",
+      "sql": "INSERT INTO checklist.backup_objects(backup_id, object_id, sha256, size, locator, verified_at) SELECT d.backup_id, d.object_id, d.sha256, d.size, d.locator, clock_timestamp() FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND d.object_id = ANY($2) ON CONFLICT (backup_id, object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/reconcile.rs",
+          "function": "restore_delta_backup_objects",
+          "kind": "query"
         }
       ]
     },
@@ -15093,6 +15459,18 @@
           "file": "server/crates/checklist-store-project-service/src/projects/records/agent.rs",
           "function": "check_project_limit",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "b11533cc1dbe",
+      "sql": "INSERT INTO checklist.backup_generation_deltas( backup_id, object_id, change, sha256, size, locator, source_locator, verified_at ) SELECT $1, s.object_id, 'removed', s.sha256, s.size, s.locator, s.source_locator, clock_timestamp() FROM checklist.backup_sealed_objects s LEFT JOIN checklist.objects o ON o.id = s.object_id AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND o.sha256 = s.sha256 AND o.size = s.size WHERE s.first_proof_order IS NOT NULL AND s.first_proof_order <= $2 AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > $2) AND s.retiring_by_backup_id IS NULL AND o.id IS NULL ON CONFLICT (backup_id, object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "record_parent_deltas",
+          "kind": "query"
         }
       ]
     },
@@ -15390,6 +15768,24 @@
           "kind": "query"
         },
         {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
+          "function": "begin_retention_tx",
+          "kind": "query"
+        },
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "begin_retirement_claim",
+          "kind": "query"
+        },
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "record_sealed_batch",
+          "kind": "query"
+        },
+        {
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/cleanup/mod.rs",
           "function": "lock",
@@ -15610,6 +16006,18 @@
           "file": "server/crates/checklist-store-media-service/src/media_intake/access/examples.rs",
           "function": "example_fence",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "b7a44f8a487b",
+      "sql": "UPDATE checklist.backup_sealed_objects s SET removed_before_proof_order = $2 FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'removed' AND s.object_id = d.object_id AND s.sha256 = d.sha256 AND s.removed_before_proof_order IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "publish_incremental_sealed",
+          "kind": "query"
         }
       ]
     },
@@ -15863,6 +16271,18 @@
           "file": "server/crates/checklist-store-media-authoring/src/types.rs",
           "function": "change_retirement",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "bb1ba9d73567",
+      "sql": "UPDATE checklist.backup_sealed_objects s SET source_locator = d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'relocated' AND s.object_id = d.object_id AND s.sha256 = d.sha256",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "publish_incremental_sealed",
+          "kind": "query"
         }
       ]
     },
@@ -16209,6 +16629,18 @@
       ]
     },
     {
+      "id": "bf4cd912fb45",
+      "sql": "WITH target_objects AS NOT MATERIALIZED ( SELECT * FROM checklist.objects WHERE id=$8 AND project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available' ) , candidates AS ( SELECT o.*, CASE WHEN link.original THEN link.attachment_id END AS attachment_id, CASE WHEN link.original THEN link.attachment_revision END AS attachment_revision, link.link_count, link.foreign_reference, link.original, link.protected_attachment FROM target_objects o CROSS JOIN LATERAL ( SELECT min(a.id::text) FILTER (WHERE exact.original) AS attachment_id, (max(a.revision) FILTER (WHERE exact.original))::bigint AS attachment_revision, count(*) FILTER (WHERE r.active AND NOT exact.series_head) AS link_count, bool_or(r.active AND NOT exact.series_head AND ( r.project_id IS DISTINCT FROM $1 OR r.ticket_id IS DISTINCT FROM $2 OR ($3 AND r.ref_kind<>'attachment') OR (NOT $3 AND NOT r.ref_id=ANY($4)))) AS foreign_reference, count(*) FILTER (WHERE exact.original) = 1 AS original, bool_or(r.ref_kind='attachment' AND (a.keep_original OR a.mode<>'managed' OR a.details ? 'media_capture_history' OR EXISTS(SELECT FROM checklist.storage_holds h WHERE h.project_id=a.project_id AND h.attachment_id=a.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) OR ($3 AND EXISTS(SELECT FROM checklist.epic_incoming_refs e WHERE e.target=a.id AND e.source_kind='record' AND (e.source_project_id IS DISTINCT FROM $1 OR e.source_id NOT IN ( checklist.epic_reference_source_id('attachments','record',to_jsonb(a)), checklist.epic_reference_source_id('tickets','record',jsonb_build_object('id',$2)), checklist.epic_reference_source_id('objects','record',to_jsonb(o)), checklist.epic_reference_source_id('object_references','record',jsonb_build_object( 'object_id',o.id,'ref_kind','object_series','ref_id',o.object_series_id,'representation','current')), checklist.epic_reference_source_id('object_references','record',to_jsonb(r)) )))) )) AS protected_attachment FROM checklist.object_references r LEFT JOIN checklist.attachments a ON (a.project_id,a.id)=(r.project_id,r.ref_id) CROSS JOIN LATERAL ( SELECT r.active AND r.ref_kind='attachment' AND r.project_id=$1 AND r.ticket_id=$2 AND r.representation='original' AND a.task_id=$2 AND a.mode='managed' AND NOT a.unlinked AND a.availability='available' AND (a.size,a.sha256)=(o.size,o.sha256) AS original, (r.ref_kind='object_series' AND r.representation='current' AND r.ref_id=o.object_series_id::text AND r.project_id IS NOT DISTINCT FROM o.project_id AND r.ticket_id IS NOT DISTINCT FROM o.ticket_id) AS series_head ) exact WHERE r.object_id=o.id ) link WHERE (NOT $3 OR link.original) ) SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256, o.kind,o.attachment_id,o.attachment_revision, CASE WHEN o.hold OR o.protected_attachment THEN 'held' WHEN o.foreign_reference OR ($3 AND o.link_count<>1) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target IN (o.id::text,o.object_key) AND NOT (e.source_project_id IS NOT DISTINCT FROM $1 AND e.source_id=ANY($7)) AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id)) AND NOT EXISTS (SELECT FROM checklist.object_references own WHERE own.object_id=o.id AND own.project_id=$1 AND own.ticket_id=$2 AND (NOT own.active OR ($3 AND own.ref_kind='attachment') OR own.ref_id=ANY($4) OR (own.ref_kind='object_series' AND own.representation='current' AND own.ref_id=o.object_series_id::text)) AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(own)))) THEN 'shared_reference' WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources WHERE source_kind<>'record' OR reason<>'payload_too_large' OR source_project_id IS NULL) THEN 'reference_unproved' WHEN EXISTS (SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) THEN 'active_hold' WHEN EXISTS (SELECT FROM checklist.transfer_grants g WHERE g.object_id=o.id AND g.method='GET' AND (g.expires_at>statement_timestamp() OR EXISTS (SELECT FROM checklist.transfer_admissions d WHERE d.grant_id=g.id AND d.finished_at IS NULL AND d.deadline>statement_timestamp()))) THEN 'active_reader' WHEN EXISTS (SELECT FROM checklist.backup_capture_barriers b JOIN checklist.backup_generations bg ON bg.id=b.backup_id WHERE b.state='draining' OR (b.state='capturing' AND bg.storage_format='full_v1')) OR EXISTS (SELECT FROM checklist.backup_capture_locators c WHERE c.object_id=o.id AND c.released_at IS NULL) THEN 'backup_capture' WHEN EXISTS (SELECT FROM checklist.object_removal_intents r WHERE r.object_id=o.id AND r.state IN ('copying','verified','admitted') AND (r.id IS DISTINCT FROM $6 OR r.state='admitted')) THEN 'removal_in_flight' WHEN NOT $3 AND NOT EXISTS (SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id WHERE b.object_id=o.id AND (b.size,b.sha256)=(o.size,o.sha256)) AND NOT checklist.object_sealed_backup_exists(o.id,o.size,o.sha256) THEN 'backup_required' END AS reason FROM candidates o ORDER BY o.id LIMIT $5",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/inventory.rs",
+          "function": "fetch_inventory_rows",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "bf56b61f42ae",
       "sql": "UPDATE checklist.operations SET state = 'failed', revision = revision + 1, error_command_id = $2, terminal_at = clock_timestamp(), recoverable = ($3 = 'BATCH_REVIEW_RETRY' AND revision = 2 AND NOT first_terminal) WHERE id = $1",
       "sites": [
@@ -16377,18 +16809,6 @@
       ]
     },
     {
-      "id": "c08bb0d98178",
-      "sql": "SELECT c.object_id,c.locator::jsonb,c.size::bigint,c.sha256::bytea,c.dispatch_at, b.object_id IS NOT NULL AS copied FROM checklist.backup_capture_locators c LEFT JOIN checklist.backup_objects b ON b.backup_id=$1::checklist.entity_id AND b.object_id=c.object_id WHERE c.backup_id=$1::checklist.entity_id AND c.released_at IS NULL AND c.object_id>$2 ORDER BY c.object_id LIMIT $3",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/managed.rs",
-          "function": "backup_keyset_page",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "c08ea891fca2",
       "sql": "UPDATE checklist.issuer_bindings SET generation=$2, public_key=$3 WHERE id=$1",
       "sites": [
@@ -16444,6 +16864,18 @@
           "crate": "checklist-store-media-intake",
           "file": "server/crates/checklist-store-media-intake/src/engine/capture.rs",
           "function": "commit_row",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "c164883855de",
+      "sql": "UPDATE checklist.backup_sealed_objects s SET first_proof_order = $2, first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id), source_locator = d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND s.object_id = d.object_id AND s.sha256 = d.sha256 AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "publish_incremental_sealed",
           "kind": "query"
         }
       ]
@@ -16695,6 +17127,18 @@
       ]
     },
     {
+      "id": "c5255fadce65",
+      "sql": "UPDATE checklist.backup_capture_locators SET dispatch_at = clock_timestamp() WHERE backup_id = $1::checklist.entity_id AND object_id = ANY($2) AND released_at IS NULL AND dispatch_at IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "mark_dispatched",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "c527a8d04705",
       "sql": "SET LOCAL lock_timeout='1500ms'",
       "utility": true,
@@ -16764,18 +17208,6 @@
           "file": "server/crates/checklist-store-native-service/src/desktop_observations/observations.rs",
           "function": "record_claude_status",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "c6269f3ce37b",
-      "sql": "SELECT b.backup_id::text,m.bucket,b.locator FROM checklist.backup_objects b JOIN checklist.backup_generations g ON g.id=b.backup_id JOIN checklist.objects m ON m.id=g.manifest_object WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=$3 AND b.provider_version IS NULL AND g.state='complete' AND g.cleanup_proof_order IS NOT NULL AND g.verified_at IS NOT NULL AND m.state='available' AND m.bucket_role='operator_recovery' AND m.sha256=g.manifest_sha256 AND ($4::text IS NULL OR b.backup_id=$4) ORDER BY g.cleanup_proof_order DESC LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
-          "function": "proof_for",
-          "kind": "query_as"
         }
       ]
     },
@@ -17324,9 +17756,15 @@
       "sql": "SELECT EXISTS(SELECT FROM checklist.object_removal_intents WHERE state='admitted' OR (release_verified_at IS NOT NULL AND released_at IS NULL))",
       "sites": [
         {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/wal.rs",
+          "function": "has_in_flight_removal",
+          "kind": "query_scalar"
+        },
+        {
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
-          "function": "freeze",
+          "function": "prepare_draining",
           "kind": "query_scalar"
         }
       ]
@@ -17422,7 +17860,7 @@
         {
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
-          "function": "freeze",
+          "function": "freeze_logical",
           "kind": "query_as"
         }
       ]
@@ -17436,6 +17874,18 @@
           "file": "server/crates/checklist-store-projects/src/keys/mod.rs",
           "function": "resolve_in_projects",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "cdc6e1770bf5",
+      "sql": "INSERT INTO checklist.backup_sealed_objects( object_id, sha256, size, locator, source_locator, first_backup_id, sealed_at, verified_at ) SELECT c.object_id, c.sha256, c.size, body.locator, c.locator, c.backup_id, clock_timestamp(), clock_timestamp() FROM unnest($2::uuid[], $3::text[]) AS body(object_id, locator) JOIN checklist.backup_capture_locators c ON c.backup_id = $1::checklist.entity_id AND c.object_id = body.object_id AND c.dispatch_at IS NOT NULL AND c.released_at IS NULL ON CONFLICT (object_id, sha256) DO UPDATE SET first_backup_id = COALESCE(checklist.backup_sealed_objects.first_backup_id, EXCLUDED.first_backup_id), verified_at = EXCLUDED.verified_at WHERE checklist.backup_sealed_objects.retiring_by_backup_id IS NULL",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "record_sealed_batch",
+          "kind": "query"
         }
       ]
     },
@@ -17530,14 +17980,14 @@
       ]
     },
     {
-      "id": "cef07d83f2dc",
-      "sql": "SELECT family,count(*)::bigint FROM (SELECT family FROM checklist.workflow_records UNION ALL SELECT family FROM checklist.media_records) records GROUP BY family",
+      "id": "cf0e622b3911",
+      "sql": "DELETE FROM checklist.backup_capture_locators WHERE backup_id=$1::checklist.entity_id",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/compatibility_reads.rs",
-          "function": "diagnostics",
-          "kind": "query_as"
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
+          "function": "lock_and_clear_draining",
+          "kind": "query"
         }
       ]
     },
@@ -17574,6 +18024,18 @@
           "file": "server/crates/checklist-store-native/src/handoff/mod.rs",
           "function": "desktop_starter",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "cfc5e86d1bad",
+      "sql": "SELECT EXISTS( SELECT 1 FROM checklist.objects o JOIN checklist.backup_sealed_objects s ON s.object_id = o.id AND s.sha256 = o.sha256 WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND s.retiring_by_backup_id IS NOT NULL )",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
+          "function": "ensure_no_retiring_live_objects",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -18358,6 +18820,18 @@
       ]
     },
     {
+      "id": "d89b5c3ed535",
+      "sql": "INSERT INTO checklist.backup_objects(backup_id, object_id, sha256, size, locator, verified_at) SELECT c.backup_id, c.object_id, c.sha256, c.size, body.locator, clock_timestamp() FROM unnest($2::uuid[], $3::text[]) AS body(object_id, locator) JOIN checklist.backup_capture_locators c ON c.backup_id = $1::checklist.entity_id AND c.object_id = body.object_id AND c.dispatch_at IS NOT NULL AND c.released_at IS NULL ON CONFLICT (backup_id, object_id) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/seal.rs",
+          "function": "record_sealed_batch",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "d8c6bf3c5464",
       "sql": "DELETE FROM checklist.relations WHERE project_id=$1 AND id=ANY($2)",
       "sites": [
@@ -18420,6 +18894,18 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/requests/target_attachment.rs",
           "function": "managed_attachment",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "d9609de6fff9",
+      "sql": "UPDATE checklist.internal_receipts SET revision=revision+1, details=(details - 'dispatch') || jsonb_build_object('next',$2::bigint,'object_count',$4::bigint) WHERE id=$1 AND details->>'dispatch'=$3",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture/retirement.rs",
+          "function": "retire_batch",
+          "kind": "query"
         }
       ]
     },
@@ -18748,7 +19234,7 @@
         {
           "crate": "checklist-object-recovery",
           "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
-          "function": "pin_snapshot",
+          "function": "commit_capturing",
           "kind": "query"
         }
       ]
@@ -18810,6 +19296,18 @@
           "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
           "function": "require_no_active_work",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "df44acf625e1",
+      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state = 'draining')",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "claim_once",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -19043,18 +19541,6 @@
           "crate": "checklist-store-tickets",
           "file": "server/crates/checklist-store-tickets/src/mutations/create.rs",
           "function": "next_key",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "e1ea19c054e1",
-      "sql": "SELECT o.id, o.bucket, CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END AS key, o.size::bigint AS size, o.sha256::bytea AS sha256, (o.bucket <> $2 OR o.provider_version IS NOT NULL OR (o.state = 'trashed' AND (o.trash_key IS NULL OR o.trash_provider_version IS NOT NULL))) AS unsupported FROM checklist.objects o LEFT JOIN checklist.backup_objects b ON b.backup_id = $1 AND b.object_id = o.id AND b.sha256 = o.sha256 AND b.size = o.size AND b.provider_version IS NULL WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND (b.object_id IS NULL OR o.bucket <> $2 OR o.provider_version IS NOT NULL OR (o.state = 'trashed' AND (o.trash_key IS NULL OR o.trash_provider_version IS NOT NULL)))",
-      "sites": [
-        {
-          "crate": "checklist-object-delta",
-          "file": "server/crates/checklist-object-delta/src/lib.rs",
-          "function": "uncovered",
           "kind": "query_as"
         }
       ]
@@ -19360,18 +19846,6 @@
       ]
     },
     {
-      "id": "e4f023dbc683",
-      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE backup_id<>$1 AND state IN ('draining','capturing'))",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
-          "function": "begin",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "e50aa0fdcd05",
       "sql": "SELECT g.details || jsonb_build_object('id',g.id,'project_id',g.project_id, 'kind','triage','key',g.key,'revision',g.revision,'name',g.name,'archived',g.archived, 'created_at',g.created_at,'updated_at',g.updated_at) FROM checklist.triages g WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -19603,6 +20077,18 @@
           "file": "server/crates/checklist-store-tickets/src/mutations/relations/importing.rs",
           "function": "relation",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "e7bbed330009",
+      "sql": "UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1, completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3, applied_event_head=b.source_head,cleanup_proof_order=nextval('checklist.cleanup_backup_proof_order'), object_count=$4,logical_bytes=$5, object_manifest_digest=COALESCE($6, g.object_manifest_digest), receipt_principal=o.principal,receipt_command_id=o.command_id, details=g.details || jsonb_strip_nulls(jsonb_build_object( 'qualification_name',o.intent#>'{args,qualification_name}', 'telemetry',$7::jsonb)) FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation JOIN checklist.backup_capture_barriers b ON b.backup_id=o.id::text AND b.state='capturing' JOIN checklist.internal_receipts r ON r.id='operation-authority:' || o.id::text AND r.family='operation_authority' JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery' AND m.state='available' AND m.sha256=$3 WHERE o.id=$1 AND o.method='backup_create' AND o.state='running' AND g.id=b.backup_id AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text, o.intent,r.details#>>'{identity,issuer}' AS issuer, CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent' WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin, g.storage_format,g.cleanup_proof_order,g.parent_backup_id::text, g.end_lsn,g.base_backup_name",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "publish_generation",
+          "kind": "query_as"
         }
       ]
     },
@@ -20298,6 +20784,18 @@
       ]
     },
     {
+      "id": "f1812394df33",
+      "sql": "SELECT o.id, o.bucket, CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END AS key, o.size::bigint AS size, o.sha256::bytea AS sha256, (o.bucket <> $2 OR o.provider_version IS NOT NULL OR (o.state = 'trashed' AND (o.trash_key IS NULL OR o.trash_provider_version IS NOT NULL))) AS unsupported FROM checklist.objects o JOIN checklist.backup_generations g ON g.id = $1 LEFT JOIN checklist.backup_objects b ON b.backup_id = $1 AND b.object_id = o.id AND b.sha256 = o.sha256 AND b.size = o.size AND b.provider_version IS NULL LEFT JOIN checklist.backup_sealed_objects s ON g.storage_format = 'incremental_v2' AND s.object_id = o.id AND s.sha256 = o.sha256 AND s.size = o.size AND s.retiring_by_backup_id IS NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= g.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > g.cleanup_proof_order) WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND ((b.object_id IS NULL AND s.object_id IS NULL) OR o.bucket <> $2 OR o.provider_version IS NOT NULL OR (o.state = 'trashed' AND (o.trash_key IS NULL OR o.trash_provider_version IS NOT NULL)))",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/lib.rs",
+          "function": "uncovered",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "f1e50f233d88",
       "sql": "UPDATE checklist.objects SET state='missing',revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 AND state='available'",
       "sites": [
@@ -20366,18 +20864,6 @@
           "file": "server/crates/checklist-store-records/src/importer/project/records/storage_history.rs",
           "function": "project_cleanup_metadata",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "f2eec1d2a8e4",
-      "sql": "WITH page AS MATERIALIZED ( SELECT id FROM checklist.backup_generations g WHERE g.state NOT IN ('retiring','retired') AND ($1::timestamptz IS NULL OR (g.created_at=$1 AND g.id COLLATE \"C\">$2)) ORDER BY g.created_at DESC,g.id COLLATE \"C\" LIMIT $3 ), older AS MATERIALIZED ( SELECT id FROM checklist.backup_generations g WHERE g.state NOT IN ('retiring','retired') AND g.created_at<$1 ORDER BY g.created_at DESC,g.id COLLATE \"C\" LIMIT ($3 - (SELECT count(*) FROM page)) ) SELECT g.id::text,g.revision::bigint,g.state,g.created_at,g.manifest_sha256::bytea AS digest, g.pinned,g.upgrade_protection AS protection, g.state='complete' AND g.verified_at IS NOT NULL AND m.id IS NOT NULL AS verified, CASE WHEN m.id IS NOT NULL AND (g.state='complete' OR ( g.state='incomplete' AND m.bucket='checklist-recovery' AND m.provider_version IS NULL AND g.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' AND m.object_key='system/backups/'||g.id||'/manifest/'||m.id::text )) THEN jsonb_build_object('object_id',m.id,'bucket',m.bucket, 'key',m.object_key,'object_revision',m.revision,'provider_version',m.provider_version, 'size',m.size,'sha256',encode(m.sha256,'hex')) END AS locator, COALESCE(dc.active, false) AS direct_capture, (EXISTS(SELECT FROM checklist.storage_holds h WHERE h.kind='restore_backup' AND h.state='active' AND h.owner_reference_id=g.id) OR EXISTS(SELECT FROM checklist.backup_object_pins p WHERE p.backup_id=g.id AND p.released_at IS NULL)) AS in_use FROM (SELECT id FROM page UNION ALL SELECT id FROM older) scanned JOIN checklist.backup_generations g ON g.id=scanned.id LEFT JOIN checklist.objects m ON m.id=g.manifest_object AND m.bucket_role='operator_recovery' AND m.state='available' AND g.manifest_sha256=m.sha256 LEFT JOIN LATERAL ( SELECT true AS active FROM checklist.backup_capture_locators c WHERE c.object_id=g.manifest_object AND c.released_at IS NULL LIMIT 1 ) dc ON g.manifest_object IS NOT NULL ORDER BY g.created_at DESC,g.id COLLATE \"C\"",
-      "sites": [
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
-          "function": "next_page",
-          "kind": "query_as"
         }
       ]
     },
@@ -20712,6 +21198,18 @@
       ]
     },
     {
+      "id": "f5ef4f638fc5",
+      "sql": "WITH latest AS ( SELECT g.id, g.storage_format, g.verified_at, g.object_count, g.logical_bytes, g.parent_backup_id, g.end_lsn, g.base_backup_name, encode(g.object_manifest_digest, 'hex') AS object_manifest_digest, g.details->'telemetry' AS telemetry FROM checklist.backup_generations g JOIN checklist.objects m ON m.id = g.manifest_object AND m.sha256 = g.manifest_sha256 WHERE g.state = 'complete' AND g.verified_at IS NOT NULL AND m.bucket_role = 'operator_recovery' AND m.state = 'available' ORDER BY g.completed_at DESC, g.id DESC LIMIT 1 ) SELECT jsonb_strip_nulls(jsonb_build_object( 'latest_generation', ( SELECT jsonb_strip_nulls(jsonb_build_object( 'backup_id', id, 'storage_format', storage_format, 'verified_at', verified_at, 'object_count', object_count, 'logical_bytes', logical_bytes, 'parent_backup_id', parent_backup_id, 'end_lsn', end_lsn, 'base_backup_name', base_backup_name, 'object_manifest_digest', object_manifest_digest, 'telemetry', telemetry )) FROM latest ), 'sealed_object_count', ( SELECT count(*)::bigint FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id IS NULL AND removed_before_proof_order IS NULL ), 'active_capture_locks', ( SELECT count(*)::bigint FROM checklist.backup_capture_locators WHERE released_at IS NULL ) ))",
+      "sites": [
+        {
+          "crate": "checklist-store-identity-service",
+          "file": "server/crates/checklist-store-identity-service/src/assembly/compatibility_reads.rs",
+          "function": "diagnostics",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "f5f9741012cc",
       "sql": "WITH actual AS ( SELECT COALESCE(project_id, '') AS project_id, ''::text COLLATE \"C\" AS family, count(*) AS cnt FROM checklist.events GROUP BY 1 UNION ALL SELECT COALESCE(project_id, ''), entity_kind COLLATE \"C\", count(*) FROM checklist.events WHERE entity_kind IS NOT NULL AND entity_kind <> '' GROUP BY 1, 2 ) UPDATE checklist.event_fence_counters c SET event_count = COALESCE(a.cnt, 0) FROM (SELECT project_id, family FROM checklist.event_fence_counters) target LEFT JOIN actual a ON a.project_id = target.project_id AND a.family = target.family WHERE c.project_id = target.project_id AND c.family = target.family AND c.event_count IS DISTINCT FROM COALESCE(a.cnt, 0)",
       "sites": [
@@ -20820,6 +21318,18 @@
       ]
     },
     {
+      "id": "f7164ea6ffa0",
+      "sql": "SELECT EXISTS( SELECT FROM checklist.backup_capture_barriers c JOIN checklist.backup_generations g ON g.id = c.backup_id JOIN checklist.objects m ON m.id = c.manifest_part JOIN checklist.objects d ON d.id = c.database_part WHERE c.backup_id = $1 AND c.state = 'capturing' AND c.manifest_part = $2 AND m.sha256 = $3 AND m.state = 'available' AND d.state = 'available' AND d.sha256 = c.source_snapshot_digest AND CASE WHEN g.storage_format = 'incremental_v2' THEN NOT EXISTS(SELECT FROM checklist.backup_capture_locators l WHERE l.backup_id = c.backup_id AND l.released_at IS NULL) AND (SELECT count(*) FROM checklist.backup_generation_deltas d WHERE d.backup_id = c.backup_id AND d.change = 'added') = (SELECT count(*) FROM checklist.backup_objects b WHERE b.backup_id = c.backup_id) ELSE (SELECT count(*) FROM checklist.backup_objects b WHERE b.backup_id = c.backup_id) = $4 AND (SELECT count(*) FROM checklist.backup_capture_locators l WHERE l.backup_id = c.backup_id AND l.released_at IS NULL) = $4 END )",
+      "sites": [
+        {
+          "crate": "checklist-api-objects",
+          "file": "server/crates/checklist-api-objects/src/object_retention/mod.rs",
+          "function": "finish_capture",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "f71bc3b15463",
       "sql": "SELECT count(*) FROM checklist.attachments WHERE project_id=$1 AND task_id=$2 AND availability='original_cleaned'",
       "sites": [
@@ -20840,18 +21350,6 @@
           "file": "server/crates/checklist-object-recovery/src/backups/capture/publication.rs",
           "function": "reserve_manifest",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "f73605dd6ccd",
-      "sql": "SELECT count(*),coalesce(sum(size),0)::bigint, coalesce(bool_or(bucket<>$1 OR provider_version IS NOT NULL OR (state='trashed' AND (trash_key IS NULL OR trash_provider_version IS NOT NULL))),false) FROM (SELECT * FROM checklist.objects WHERE bucket_role='managed' AND state IN ('available','trashed') LIMIT $2) candidate",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
-          "function": "snapshot_bounds",
-          "kind": "query_as"
         }
       ]
     },
@@ -20888,6 +21386,18 @@
           "file": "server/crates/checklist-store-retention-effects/src/fences.rs",
           "function": "lock_removal",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "f7a8f1a49291",
+      "sql": "SELECT d.object_id, d.source_locator::jsonb, d.locator, d.size::bigint, d.sha256::bytea, bo.object_id IS NOT NULL AS has_backup_object FROM checklist.backup_generation_deltas d LEFT JOIN checklist.backup_objects bo ON bo.backup_id = d.backup_id AND bo.object_id = d.object_id WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND ($2::uuid IS NULL OR d.object_id > $2) ORDER BY d.object_id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/reconcile.rs",
+          "function": "reconcile_delta_added",
+          "kind": "query_as"
         }
       ]
     },
@@ -21022,8 +21532,8 @@
       "sql": "SELECT id::text FROM checklist.projects ORDER BY id LIMIT 4097",
       "sites": [
         {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/freeze.rs",
           "function": "snapshot_bounds",
           "kind": "query_scalar"
         }
@@ -21240,18 +21750,6 @@
       ]
     },
     {
-      "id": "fa5575338ffb",
-      "sql": "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers c JOIN checklist.objects m ON m.id=c.manifest_part JOIN checklist.objects d ON d.id=c.database_part WHERE c.backup_id=$1 AND c.state='capturing' AND c.manifest_part=$2 AND m.sha256=$3 AND m.state='available' AND d.state='available' AND d.sha256=c.source_snapshot_digest AND (SELECT count(*) FROM checklist.backup_objects b WHERE b.backup_id=c.backup_id)=$4 AND (SELECT count(*) FROM checklist.backup_capture_locators l WHERE l.backup_id=c.backup_id AND l.released_at IS NULL)=$4)",
-      "sites": [
-        {
-          "crate": "checklist-api-objects",
-          "file": "server/crates/checklist-api-objects/src/object_retention/mod.rs",
-          "function": "finish_capture",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "fa7f075605d5",
       "sql": "SELECT jsonb_build_object('id',g.id,'key',g.key,'name',g.name,'revision',g.revision), COALESCE(( SELECT array_agg(m.task_id::text ORDER BY m.joined_at,m.id) FROM checklist.triage_memberships m WHERE m.project_id=g.project_id AND m.triage_id=g.id AND m.exited_at IS NULL ),ARRAY[]::text[]) FROM checklist.triages g WHERE g.project_id=$1 AND g.id=$2",
       "sites": [
@@ -21272,6 +21770,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project.rs",
           "function": "split",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "fb05d892bdbf",
+      "sql": "SELECT locator FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id = $1::checklist.entity_id ORDER BY object_id, sha256",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
+          "function": "fetch_claimed_locators",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -21594,6 +22104,24 @@
       ]
     },
     {
+      "id": "fdde110db367",
+      "sql": "DELETE FROM checklist.backup_generation_deltas WHERE backup_id=$1::checklist.entity_id",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs",
+          "function": "lock_and_clear_draining",
+          "kind": "query"
+        },
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/generations.rs",
+          "function": "finish_retirement",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "fe2731cc77ce",
       "sql": "SELECT id, purged FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
       "sites": [
@@ -21638,6 +22166,18 @@
           "file": "server/crates/checklist-store-native/src/handoff/dispatch.rs",
           "function": "membership",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "fefad71fa91f",
+      "sql": "INSERT INTO checklist.backup_sealed_objects( object_id, sha256, size, locator, source_locator, sealed_at, verified_at ) SELECT id, sha, sz, loc, src, clock_timestamp(), clock_timestamp() FROM unnest($1::uuid[], $2::bytea[], $3::bigint[], $4::text[], $5::jsonb[]) AS t(id, sha, sz, loc, src) ON CONFLICT (object_id, sha256) DO NOTHING",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
+          "function": "record_presealed",
+          "kind": "query"
         }
       ]
     },

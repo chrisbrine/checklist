@@ -120,7 +120,7 @@ GATE_PATHS = {
     "object_lifecycle": (
         IDENTITY_FIXTURE, *STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL,
     ),
-    "object_retention": (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION),
+    **dict.fromkeys(("object_retention", "incremental_backups"), (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION)),
     "triages": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
 }
 FIXTURE_GATES = {
@@ -191,9 +191,8 @@ SERVICE_GATES = {
     "owner_agents": (DATABASE_URL,),
     "owner_slice": (DATABASE_URL,),
     **dict.fromkeys(("project_transfer", "projects", "large_board", "review"), (DATABASE_URL,)),
-    "s3_backend": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
-    "object_lifecycle": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
-    "object_retention": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
+    **dict.fromkeys(("s3_backend", "object_lifecycle", "object_retention"), (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR")),
+    "incremental_backups": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_4B_PG_TOOLS"),
     "triages": (DATABASE_URL,),
 }
 register_web_gates(ASSEMBLED_PACKAGES, DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)

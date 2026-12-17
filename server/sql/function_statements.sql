@@ -93,6 +93,9 @@ SELECT recipient FROM checklist.agents_ticket_recipients WHERE project_id=$1::te
 -- @function: clear_object_reason/2
 -- @migration_hash: 58d4238cf67a8a00
 -- @prosrc_hash: 88a49c6fe39e4bd6
+-- @function: clear_object_reason_v2/2
+-- @migration_hash: e57c8a4db55f67b0
+-- @prosrc_hash: 9f974cc1d0f1ebe5
 -- @function: close_media_original_grants/0
 -- @migration_hash: 8d8408b08ed5cc97
 -- @prosrc_hash: 4721811ec5ae4fb7
@@ -211,6 +214,11 @@ SELECT 1 FROM checklist.retired_epic_targets WHERE target=ANY($1::text[]);
 -- @function: object_authority/7
 -- @migration_hash: a7f2a3d3570c314d
 -- @prosrc_hash: f2797720cfbc661f
+-- @function: object_sealed_backup_exists/3
+-- @migration_hash: 34b203919be148d8
+-- @prosrc_hash: 805d65a2e133f59e
+-- @stmt: object_sealed_backup_exists.exists
+SELECT EXISTS (SELECT FROM checklist.backup_sealed_objects s JOIN checklist.cleanup_backup_generations g ON s.first_proof_order IS NOT NULL AND s.first_proof_order <= g.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > g.cleanup_proof_order) JOIN checklist.backup_generations generation ON generation.id = g.id JOIN checklist.objects m ON m.id = generation.manifest_object WHERE s.object_id = $1::uuid AND (s.size, s.sha256) = ($2::bigint, $3::bytea) AND s.retiring_by_backup_id IS NULL AND generation.storage_format = 'incremental_v2' AND m.bucket_role = 'operator_recovery' AND m.state = 'available' AND m.sha256 = generation.manifest_sha256);
 -- @function: operation_semantic_commits_for/1
 -- @migration_hash: c6a66399e929ea0e
 -- @prosrc_hash: 4404145ed98fba30
