@@ -185,23 +185,27 @@ async fn publish_incremental_sealed(
     id: &str,
     proof_order: i64,
 ) -> Result<(), Error> {
-    sqlx::query(
-        "UPDATE checklist.backup_sealed_objects s
-         SET first_proof_order = $2,
-             first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id),
-             source_locator = d.source_locator
-         FROM checklist.backup_generation_deltas d
-         WHERE d.backup_id = $1::checklist.entity_id
-           AND d.change = 'added'
-           AND s.object_id = d.object_id AND s.sha256 = d.sha256
-           AND s.first_proof_order IS NULL
-           AND s.retiring_by_backup_id IS NULL",
-    )
-    .bind(id)
-    .bind(proof_order)
-    .execute(&mut *db)
-    .await?;
-    verify_added_sealed(db, id).await?;
+    if unbacked_added_sealed(db, id, proof_order).await? {
+        sqlx::query(
+            "UPDATE checklist.backup_sealed_objects s
+             SET first_proof_order = $2,
+                 first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id),
+                 source_locator = d.source_locator
+             FROM checklist.backup_generation_deltas d
+             WHERE d.backup_id = $1::checklist.entity_id
+               AND d.change = 'added'
+               AND s.object_id = d.object_id AND s.sha256 = d.sha256
+               AND s.first_proof_order IS NULL
+               AND s.retiring_by_backup_id IS NULL",
+        )
+        .bind(id)
+        .bind(proof_order)
+        .execute(&mut *db)
+        .await?;
+        if unbacked_added_sealed(db, id, proof_order).await? {
+            return Err(Error::Conflict);
+        }
+    }
     sqlx::query(
         "UPDATE checklist.backup_sealed_objects s
          SET removed_before_proof_order = $2
@@ -229,7 +233,11 @@ async fn publish_incremental_sealed(
     Ok(())
 }
 
-async fn verify_added_sealed(db: &mut PgConnection, id: &str) -> Result<(), Error> {
+async fn unbacked_added_sealed(
+    db: &mut PgConnection,
+    id: &str,
+    proof_order: i64,
+) -> Result<bool, Error> {
     let unbacked: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM checklist.backup_generation_deltas d
@@ -238,16 +246,14 @@ async fn verify_added_sealed(db: &mut PgConnection, id: &str) -> Result<(), Erro
              WHERE d.backup_id = $1::checklist.entity_id
                AND d.change = 'added'
                AND (s.object_id IS NULL OR s.retiring_by_backup_id IS NOT NULL
-                    OR s.first_proof_order IS NULL)
+                    OR s.first_proof_order IS NULL OR s.first_proof_order > $2)
          )",
     )
     .bind(id)
+    .bind(proof_order)
     .fetch_one(&mut *db)
     .await?;
-    if unbacked {
-        return Err(Error::Conflict);
-    }
-    Ok(())
+    Ok(unbacked)
 }
 
 pub fn retention_completed_event(mut payload: Value, operation: String) -> EventDraft {

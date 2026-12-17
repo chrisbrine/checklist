@@ -1931,6 +1931,18 @@
       ]
     },
     {
+      "id": "1476a8817f30",
+      "sql": "WITH page AS ( SELECT s.object_id, s.sha256 FROM checklist.backup_sealed_objects s WHERE s.first_proof_order = $1 ORDER BY s.object_id LIMIT $2 ), cleared AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = NULL, first_backup_id = CASE WHEN s.first_backup_id = $3::checklist.entity_id THEN NULL ELSE s.first_backup_id END FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order = $1 RETURNING s.object_id ) SELECT count(*)::bigint FROM cleared",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "clear_staged_batch",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "1477979f2a00",
       "sql": "UPDATE checklist.attachments SET keep_original=$3,unlinked=$4,details=$5,revision=revision+1 WHERE project_id=$1 AND id=$2 RETURNING jsonb_strip_nulls(jsonb_build_object( 'id',id,'project_id',project_id,'task_id',task_id,'artifact_id',artifact_id, 'revision',revision,'name',name,'mode',mode,'availability',availability, 'sha256',encode(sha256,'hex'),'size',size,'keep_original',keep_original,'unlinked',unlinked, 'description',details->>'description','author',details->>'author','origin',details->>'origin', 'hold_released_by',details->>'hold_released_by','hold_release_origin',details->>'hold_release_origin'))",
       "sites": [
@@ -3592,18 +3604,6 @@
           "file": "server/crates/checklist-store-authority/src/work/connection_access/transition.rs",
           "function": "allow",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "25a4452639b5",
-      "sql": "SELECT EXISTS( SELECT 1 FROM checklist.backup_generation_deltas d LEFT JOIN checklist.backup_sealed_objects s ON s.object_id = d.object_id AND s.sha256 = d.sha256 WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND (s.object_id IS NULL OR s.retiring_by_backup_id IS NOT NULL OR s.first_proof_order IS NULL) )",
-      "sites": [
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
-          "function": "verify_added_sealed",
-          "kind": "query_scalar"
         }
       ]
     },
@@ -5806,6 +5806,18 @@
       ]
     },
     {
+      "id": "40a1701f2633",
+      "sql": "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1,details=details-'staged_proof_order' WHERE id=$1 AND state='capturing'",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
+          "function": "abort",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "40b4e00cf9d5",
       "sql": "SELECT server_id FROM checklist.installation WHERE singleton",
       "sites": [
@@ -6846,6 +6858,18 @@
           "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
           "function": "has_retiring_incremental",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "4e566927cbe0",
+      "sql": "WITH page AS ( SELECT d.object_id, d.sha256, d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND ($2::uuid IS NULL OR d.object_id > $2) ORDER BY d.object_id LIMIT $3 ), stamped AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = $4, first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id), source_locator = p.source_locator FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL RETURNING s.object_id ) SELECT (SELECT object_id FROM page ORDER BY object_id DESC LIMIT 1) AS last_id, (SELECT count(*)::bigint FROM page) AS scanned, (SELECT count(*)::bigint FROM stamped) AS updated",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "stamp_publish_batch",
+          "kind": "query_as"
         }
       ]
     },
@@ -8165,6 +8189,18 @@
       ]
     },
     {
+      "id": "5d6abf15140f",
+      "sql": "UPDATE checklist.backup_generations SET details = details || jsonb_build_object( 'staged_proof_order', CASE WHEN jsonb_typeof(details->'staged_proof_order') = 'number' THEN (details->>'staged_proof_order')::bigint ELSE nextval('checklist.cleanup_backup_proof_order') END ) WHERE id = $1::checklist.entity_id AND state = 'capturing' AND storage_format = 'incremental_v2' RETURNING (details->>'staged_proof_order')::bigint",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "allocate_staged_proof_order",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "5d6fb8adb797",
       "sql": "INSERT INTO checklist.media_records (project_id,id,revision,family,type_id,round_id,item_id,task_id,state,origin,owner_proof_id,authored_at,details,payload_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::timestamptz,$13,$14)",
       "sites": [
@@ -8503,6 +8539,18 @@
           "file": "server/crates/checklist-store-review-mutations/src/review/targets.rs",
           "function": "insert_request",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "61130e70cbbd",
+      "sql": "SELECT EXISTS( SELECT 1 FROM checklist.backup_generation_deltas d LEFT JOIN checklist.backup_sealed_objects s ON s.object_id = d.object_id AND s.sha256 = d.sha256 WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND (s.object_id IS NULL OR s.retiring_by_backup_id IS NOT NULL OR s.first_proof_order IS NULL OR s.first_proof_order > $2) )",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "unbacked_added_sealed",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -9221,18 +9269,6 @@
       ]
     },
     {
-      "id": "68cc74696060",
-      "sql": "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1 WHERE id=$1 AND state='capturing'",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
-          "function": "abort",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "696d933dbb47",
       "sql": "DELETE FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id=$1::checklist.entity_id",
       "sites": [
@@ -9638,6 +9674,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project.rs",
           "function": "project_event_row",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "6e0be6a05a95",
+      "sql": "UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1, completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3, applied_event_head=b.source_head, cleanup_proof_order=COALESCE( CASE WHEN jsonb_typeof(g.details->'staged_proof_order')='number' THEN (g.details->>'staged_proof_order')::bigint END, nextval('checklist.cleanup_backup_proof_order') ), object_count=$4,logical_bytes=$5, object_manifest_digest=COALESCE($6, g.object_manifest_digest), receipt_principal=o.principal,receipt_command_id=o.command_id, details=(g.details - 'staged_proof_order') || jsonb_strip_nulls(jsonb_build_object( 'qualification_name',o.intent#>'{args,qualification_name}', 'telemetry',$7::jsonb)) FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation JOIN checklist.backup_capture_barriers b ON b.backup_id=$1::uuid::text AND b.state='capturing' JOIN checklist.internal_receipts r ON r.id='operation-authority:' || $1::uuid::text AND r.family='operation_authority' JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery' AND m.state='available' AND m.sha256=$3 WHERE o.id=$1::uuid AND o.method='backup_create' AND o.state='running' AND g.id=$1::uuid::text AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text, o.intent,r.details#>>'{identity,issuer}' AS issuer, CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent' WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin, g.storage_format,g.cleanup_proof_order,g.parent_backup_id::text, g.end_lsn,g.base_backup_name",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "publish_generation",
+          "kind": "query_as"
         }
       ]
     },
@@ -14230,6 +14278,12 @@
       "sql": "SELECT checklist.lock_backup_records()",
       "sites": [
         {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "allocate_staged_proof_order",
+          "kind": "query"
+        },
+        {
           "crate": "checklist-store-backup-records",
           "file": "server/crates/checklist-store-backup-records/src/lib.rs",
           "function": "lock",
@@ -17926,6 +17980,18 @@
       ]
     },
     {
+      "id": "ce835d9b3b93",
+      "sql": "SELECT (details->>'staged_proof_order')::bigint FROM checklist.backup_generations WHERE id = $1::checklist.entity_id AND state = 'capturing' AND jsonb_typeof(details->'staged_proof_order') = 'number'",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "read_staged_proof_order",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "cea7c1917b6b",
       "sql": "SELECT agent_rule_changes='allowed' FROM checklist.projects WHERE id=$1",
       "sites": [
@@ -20077,18 +20143,6 @@
           "file": "server/crates/checklist-store-tickets/src/mutations/relations/importing.rs",
           "function": "relation",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "e7bbed330009",
-      "sql": "UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1, completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3, applied_event_head=b.source_head,cleanup_proof_order=nextval('checklist.cleanup_backup_proof_order'), object_count=$4,logical_bytes=$5, object_manifest_digest=COALESCE($6, g.object_manifest_digest), receipt_principal=o.principal,receipt_command_id=o.command_id, details=g.details || jsonb_strip_nulls(jsonb_build_object( 'qualification_name',o.intent#>'{args,qualification_name}', 'telemetry',$7::jsonb)) FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation JOIN checklist.backup_capture_barriers b ON b.backup_id=o.id::text AND b.state='capturing' JOIN checklist.internal_receipts r ON r.id='operation-authority:' || o.id::text AND r.family='operation_authority' JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery' AND m.state='available' AND m.sha256=$3 WHERE o.id=$1 AND o.method='backup_create' AND o.state='running' AND g.id=b.backup_id AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text, o.intent,r.details#>>'{identity,issuer}' AS issuer, CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent' WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin, g.storage_format,g.cleanup_proof_order,g.parent_backup_id::text, g.end_lsn,g.base_backup_name",
-      "sites": [
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
-          "function": "publish_generation",
-          "kind": "query_as"
         }
       ]
     },

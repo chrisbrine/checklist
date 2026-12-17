@@ -7,6 +7,7 @@ mod preseal;
 mod reconcile;
 mod retire;
 mod seal;
+mod stage_publish;
 mod types;
 mod wal;
 mod wal_ledger;
@@ -24,6 +25,7 @@ pub use retire::{
     verify_retire_batch_unreferenced,
 };
 pub use seal::{SealSummary, seal_incremental_objects};
+pub use stage_publish::{clear_staged_proof_order, stage_publish_proof_order};
 pub use types::{
     CaptureTelemetry, PhaseTimingsMs, SealCounts, WalCheckpoint, WalSnapshotConfig,
     is_sealed_object_key,

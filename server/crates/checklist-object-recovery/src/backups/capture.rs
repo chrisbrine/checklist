@@ -3,6 +3,7 @@ use crate::backend::Locator;
 use crate::cleanup::{exclusive_effect, lock, primary};
 use checklist_object_delta::incremental::{
     CaptureMetadata, CaptureTelemetry, MANIFEST_BUFFER_BYTES, PhaseTimingsMs, WalSnapshotConfig,
+    clear_staged_proof_order, stage_publish_proof_order,
 };
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgAdvisoryLockGuard;
@@ -215,6 +216,9 @@ impl Captures {
         let file = StoredObject { locator, proof };
         self.publish_file(&mut db, &id, RecoveryFile::Manifest(obj), manifest, &file)
             .await?;
+        if metadata.is_incremental() {
+            stage_publish_proof_order(&mut db, self.incarnation, &id).await?;
+        }
         let publish_ms = t_pub.elapsed().as_millis() as u64;
         let telemetry = metadata.telemetry(
             &seal,
@@ -289,10 +293,11 @@ impl Captures {
     pub async fn abort(&self, operation: Uuid) -> Res<()> {
         let _local = self.materializing.lock().await;
         let mut db = exclusive_effect(&self.primary, operation).await?;
+        let id = operation.to_string();
+        clear_staged_proof_order(&mut db, self.incarnation, &id).await?;
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
         lock(&mut tx).await?;
-        let id = operation.to_string();
         let changed = sqlx::query(
             "UPDATE checklist.backup_capture_barriers SET state='aborted'
              WHERE backup_id=$1 AND state IN ('draining','capturing')",
@@ -307,7 +312,8 @@ impl Captures {
         for sql in [
             "UPDATE checklist.backup_capture_locators SET released_at=clock_timestamp()
              WHERE backup_id=$1::checklist.entity_id AND released_at IS NULL",
-            "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1
+            "UPDATE checklist.backup_generations
+             SET state='incomplete',revision=revision+1,details=details-'staged_proof_order'
              WHERE id=$1 AND state='capturing'",
         ] {
             sqlx::query(sql).bind(&id).execute(&mut *tx).await?;

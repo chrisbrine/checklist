@@ -640,13 +640,6 @@ ticket = "CL-691"
 max_worst_cost = 127.0
 
 [[allow]]
-id = "e7bbed330009"
-rule = "uuid_text_cast"
-reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast; re-hashed from a2a4d4e380db) at publish.rs"
-ticket = "CL-691"
-max_worst_cost = 38.0
-
-[[allow]]
 id = "e7faa7d9828c"
 rule = "uuid_text_cast"
 reason = "Pre-B7 owner_proofs uuid-as-text lookup (uuid_text_cast) at outcomes.rs"
