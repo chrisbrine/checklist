@@ -1,14 +1,16 @@
 //! CL-704 pre-merge audit regressions (B1–B5, NB1–NB2) on disposable PG 19 + Garage.
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
 #[path = "object_retention/backup_identity.rs"]
 mod backup_identity;
 #[path = "incremental_backups/gear.rs"]
 mod gear;
+#[path = "identity/fixtures.rs"]
+pub mod identity_fixture;
 #[path = "incremental_backups/pg19_grants.rs"]
 mod pg19_grants;
 #[path = "incremental_backups/pg19_wal.rs"]
 mod pg19_wal;
+#[path = "incremental_backups/preseal.rs"]
+mod preseal;
 #[path = "incremental_backups/retirement.rs"]
 mod retirement;
 #[path = "incremental_backups/staged_publish.rs"]

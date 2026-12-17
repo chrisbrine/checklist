@@ -4520,18 +4520,6 @@
       ]
     },
     {
-      "id": "2e37877ef458",
-      "sql": "SELECT s.object_id, s.sha256::bytea AS sha256, s.locator FROM checklist.backup_sealed_objects s WHERE s.first_backup_id IS NULL AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.objects o WHERE o.id = s.object_id AND o.sha256 = s.sha256 AND o.size = s.size AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_barriers b WHERE b.state IN ('draining', 'capturing') ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations g WHERE g.state = 'retiring' ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generation_deltas d WHERE d.object_id = s.object_id AND d.sha256 = s.sha256 ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_locators c WHERE c.object_id = s.object_id AND c.released_at IS NULL ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_object_pins p WHERE p.object_id = s.object_id AND p.released_at IS NULL ) ORDER BY s.object_id, s.sha256 LIMIT $1",
-      "sites": [
-        {
-          "crate": "checklist-object-delta",
-          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
-          "function": "sweep_presealed_orphans",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "2e50d2d12dc0",
       "sql": "SELECT to_jsonb(t)-'storage_order' FROM checklist.tags t WHERE project_id=ANY($1::text[]) ORDER BY storage_order LIMIT 10001",
       "sites": [
@@ -6288,6 +6276,18 @@
           "file": "server/crates/checklist-server/src/base/dependencies.rs",
           "function": "check_database",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "43e60a1d893a",
+      "sql": "WITH seal_page AS ( SELECT s.object_id, s.sha256, s.size, s.locator, s.first_backup_id, s.first_proof_order, s.retiring_by_backup_id, row_number() OVER (ORDER BY s.object_id, s.sha256) = 2049 AS resume FROM checklist.backup_sealed_objects s WHERE (s.object_id, s.sha256) >= ($1, $2::bytea) ORDER BY s.object_id, s.sha256 LIMIT 2049 ), orphans AS ( SELECT s.object_id, s.sha256::bytea AS sha256, s.locator, s.resume, row_number() OVER (ORDER BY s.object_id, s.sha256) AS slot FROM seal_page s WHERE NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_barriers b WHERE b.state IN ('draining', 'capturing') ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations g WHERE g.state = 'retiring' ) AND (s.resume OR ( s.first_backup_id IS NULL AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.objects o WHERE o.id = s.object_id AND o.sha256 = s.sha256 AND o.size = s.size AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generation_deltas d WHERE d.object_id = s.object_id AND d.sha256 = s.sha256 ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_locators c WHERE c.object_id = s.object_id AND c.released_at IS NULL ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_object_pins p WHERE p.object_id = s.object_id AND p.released_at IS NULL ) )) ) SELECT object_id, sha256, locator, resume OR slot = $3 AS resume FROM orphans WHERE slot <= $3 ORDER BY object_id, sha256",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
+          "function": "sweep_orphans",
+          "kind": "query_as"
         }
       ]
     },
@@ -10773,18 +10773,6 @@
           "file": "server/crates/checklist-store-admission/src/commands/lookup.rs",
           "function": "owner_owns_command",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "770c96dab4db",
-      "sql": "SELECT o.id, o.bucket, CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END AS key, o.size::bigint AS size, o.sha256::bytea AS sha256 FROM checklist.objects o LEFT JOIN checklist.backup_sealed_objects s ON s.object_id = o.id AND s.sha256 = o.sha256 AND s.size = o.size AND s.retiring_by_backup_id IS NULL AND s.removed_before_proof_order IS NULL WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND o.bucket = $1 AND o.provider_version IS NULL AND (o.state <> 'trashed' OR (o.trash_key IS NOT NULL AND o.trash_provider_version IS NULL)) AND s.object_id IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.backup_sealed_objects r WHERE r.object_id = o.id AND r.sha256 = o.sha256 AND r.retiring_by_backup_id IS NOT NULL ) ORDER BY o.id LIMIT $2",
-      "sites": [
-        {
-          "crate": "checklist-object-delta",
-          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
-          "function": "preseal_unsealed_objects",
-          "kind": "query_as"
         }
       ]
     },
@@ -16318,6 +16306,18 @@
           "file": "server/crates/checklist-store-identity/src/pairing/issuers.rs",
           "function": "insert_issuer",
           "kind": "query!"
+        }
+      ]
+    },
+    {
+      "id": "b4b3e37cd63c",
+      "sql": "WITH preseal_page AS ( SELECT o.id, o.bucket, o.state, o.bucket_role, o.object_key, o.trash_key, o.provider_version, o.trash_provider_version, o.size, o.sha256 FROM checklist.objects o WHERE o.id >= $2 ORDER BY o.id LIMIT 2049 ), numbered AS ( SELECT p.*, row_number() OVER (ORDER BY id) = 2049 AS resume FROM preseal_page p ), matches AS ( SELECT o.id, o.bucket, CASE WHEN o.state = 'trashed' THEN o.trash_key ELSE o.object_key END AS key, o.size::bigint AS size, o.sha256::bytea AS sha256, o.resume, row_number() OVER (ORDER BY id) AS slot FROM numbered o WHERE o.resume OR ( o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') AND o.bucket = $1 AND o.provider_version IS NULL AND (o.state <> 'trashed' OR (o.trash_key IS NOT NULL AND o.trash_provider_version IS NULL)) AND (SELECT s.retiring_by_backup_id IS NOT NULL OR (s.size = o.size AND s.removed_before_proof_order IS NULL) FROM checklist.backup_sealed_objects s WHERE s.object_id = o.id AND s.sha256 = o.sha256) IS NOT TRUE ) ) SELECT id, bucket, key, size, sha256, resume OR slot = $3 AS resume FROM matches WHERE slot <= $3 ORDER BY id",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
+          "function": "preseal_batch",
+          "kind": "query_as"
         }
       ]
     },

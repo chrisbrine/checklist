@@ -2,8 +2,8 @@ use super::{Error, ExactStorage, FileProof, StoredObject};
 use crate::backend::Locator;
 use crate::cleanup::{exclusive_effect, lock, primary};
 use checklist_object_delta::incremental::{
-    CaptureMetadata, CaptureTelemetry, MANIFEST_BUFFER_BYTES, PhaseTimingsMs, WalSnapshotConfig,
-    clear_staged_proof_order, stage_publish_proof_order,
+    CaptureMetadata, CaptureTelemetry, MANIFEST_BUFFER_BYTES, PhaseTimingsMs, PresealCursor,
+    WalSnapshotConfig, clear_staged_proof_order, stage_publish_proof_order,
 };
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgAdvisoryLockGuard;
@@ -40,7 +40,7 @@ fn unproved<E>(_: E) -> Error {
 }
 struct CaptureLease {
     db: Mutex<PgAdvisoryLockGuard<PoolConnection<Postgres>>>,
-    _local: OwnedMutexGuard<()>,
+    _local: OwnedMutexGuard<PresealCursor>,
 }
 type CaptureEffect = Arc<CaptureLease>;
 
@@ -60,7 +60,7 @@ pub struct Captures {
     managed: ExactStorage,
     recovery: ExactStorage,
     wal_config: Option<WalSnapshotConfig>,
-    materializing: Arc<Mutex<()>>,
+    materializing: Arc<Mutex<PresealCursor>>,
 }
 
 #[derive(Clone, Copy)]
@@ -107,7 +107,7 @@ impl Captures {
             managed,
             recovery,
             wal_config: None,
-            materializing: Arc::new(Mutex::new(())),
+            materializing: Arc::default(),
         })
     }
 

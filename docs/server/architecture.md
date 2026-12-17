@@ -276,8 +276,16 @@ The recovery worker publishes incremental backup generations (`storage_format =
 streams. Managed objects are sealed once into a content-addressed store under
 `system/objects/<object_id>/<sha256>` (migrating from legacy `full_v1` generations
 via Linux `FICLONE` reflink or raw ciphertext copy without re-reading Garage or
-re-encrypting), and idle worker turns continuously pre-seal unsealed live objects
-outside any capture barrier. Each generation inserts only delta bookkeeping rows
+re-encrypting). Outside the capture barrier the idle worker checks up to 2,048
+object IDs in index order and pre-seals up to 64 objects per turn. It resumes
+at the first unprocessed ID and wraps at the end. An empty check defers only
+the next candidate read for 15 seconds. Orphan cleanup checks its own page
+of up to 2,048 seals on each idle turn, ordered by object ID and digest.
+A restart resets both cursors. Queued work and the readiness guard keep
+their normal cadence.
+Capture still seals every missing object in its snapshot.
+
+Each generation inserts only delta bookkeeping rows
 into `backup_generation_deltas` and `backup_objects`, persists its parent
 generation, `end_lsn`, `base_backup_name`, `object_manifest_digest` and per-phase
 timing/delta telemetry (`backup_create` operation receipt and `diagnostics_summary`),

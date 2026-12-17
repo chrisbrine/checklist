@@ -311,13 +311,6 @@ ticket = "CL-691"
 max_worst_cost = 53.0
 
 [[allow]]
-id = "770c96dab4db"
-rule = "ordered_index_walk_filter"
-reason = "Private recovery worker background pre-sealer bounded LIMIT 64 anti-join over live managed objects (never on API/browser path) at preseal.rs"
-ticket = "CL-704"
-max_worst_cost = 13600.0
-
-[[allow]]
 id = "78a13165f1ce"
 rule = "unpruned_partitions"
 reason = "Filtered/search ticket_window.sql fallback inner message_saved visibility subquery on events (fast_board.sql has 0 findings; re-hashed from b6a180b573cc) at browser.rs"

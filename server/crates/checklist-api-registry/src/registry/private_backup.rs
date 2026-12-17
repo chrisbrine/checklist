@@ -1,6 +1,7 @@
 //! Operator-only backup execution. This module cannot mount an HTTP route.
 
 mod export;
+mod idle;
 mod restore;
 mod retention;
 
@@ -53,6 +54,7 @@ pub struct BackupWorker {
     cleanup_sweep: Sweep,
     automatic_clear_after: Option<(String, String)>,
     next_cleanup_sweep: tokio::time::Instant,
+    next_preseal: tokio::time::Instant,
     dump: PgDump,
     scratch: PathBuf,
     owner: Uuid,
@@ -89,6 +91,7 @@ impl BackupWorker {
             cleanup_sweep: Sweep::default(),
             automatic_clear_after: None,
             next_cleanup_sweep: tokio::time::Instant::now(),
+            next_preseal: tokio::time::Instant::now(),
             dump: PgDump {
                 program: dump_program,
                 service_file: dump_service_file,
@@ -145,28 +148,6 @@ impl BackupWorker {
             store.rearm_backup_waiters().await?;
         }
         Ok(finished)
-    }
-
-    async fn idle_turn(&mut self, store: &Store) -> Result<bool, Error> {
-        if self.automatic_retention(store).await? {
-            return Ok(true);
-        }
-        let scheduled = self
-            .cleanup_turn(store, checklist_api::object_retention::CLEAR_JOB)
-            .await;
-        let exact = self.cleanup_turn(store, "retention_bytes").await;
-        if scheduled? || exact? {
-            return Ok(true);
-        }
-        match self.captures.preseal_batch(64).await {
-            Ok(counts) => {
-                Ok(counts.encrypted + counts.reflinked + counts.copied + counts.reused > 0)
-            }
-            Err(error) => {
-                eprintln!("private object preseal deferred [{}]", error.code());
-                Ok(false)
-            }
-        }
     }
 
     async fn capture(

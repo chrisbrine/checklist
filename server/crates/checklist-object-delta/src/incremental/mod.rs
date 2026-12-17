@@ -18,7 +18,7 @@ pub use manifest_v2::{
     expect_manifest_line, read_manifest_line, verify_snapshot_manifest,
 };
 pub use metadata::CaptureMetadata;
-pub use preseal::preseal_unsealed_objects;
+pub use preseal::PresealCursor;
 pub use reconcile::{ManifestLiveRow, manifest_live_page};
 pub use retire::{
     claim_unreferenced_sealed_objects, has_conflicting_activity, has_retiring_incremental,
