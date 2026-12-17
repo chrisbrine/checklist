@@ -13,6 +13,7 @@ pub mod broker;
 mod catalog;
 pub mod claude_transcripts;
 mod consumer;
+mod declared;
 pub mod docker;
 mod file_tail;
 mod gate;
@@ -26,11 +27,13 @@ mod registry;
 pub mod route_conflict;
 mod session_cache;
 mod session_reuse;
+mod supervisor;
 mod t3;
 pub mod workspace_bind;
 
 pub use catalog::{Catalogs, Tools, write_private};
-pub use consumer::{MachineSource, spawn};
+pub use consumer::{HintMachine, MachineSource, hint_renewal_window, spawn};
+pub use declared::{DeclaredCatalogs, channel_key};
 pub use gate::{Gate, Permit};
 pub use refusal::{Refusal, retry_transient_holder};
 pub use registry::{Provider, Registration, Registry, Serving};
@@ -39,4 +42,5 @@ pub use session_reuse::{
     ActiveSession, EnrollmentFailure, ReuseTarget, accept_loop, read_only_socket_path,
     resume_or_enroll, spawn_accept,
 };
+pub use supervisor::{RECHECK_BOUND, Supervisor};
 pub use t3::ProcessProbe;

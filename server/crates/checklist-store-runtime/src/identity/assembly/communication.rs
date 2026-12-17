@@ -1,6 +1,20 @@
 use super::*;
 use crate::identity::owner::credential_identity;
-use checklist_store_identity_service::assembly::keys::authorized_deliveries;
+use checklist_store_identity_service::assembly::{
+    keys::authorized_deliveries, live_actions::authorize_project_read,
+};
+
+async fn human_request_projection(
+    db: &mut PgConnection, subject: &Subject, project: &str, request: &str,
+) -> Result<CommunicationProjection, ReadError> {
+    use checklist_store_communication_service::communication as cs;
+    let caller = credential_identity(subject);
+    authorize_project_read(db, &caller, project, "human_request_get", &["worker", "reviewer", "orchestrator"]).await?;
+    let data = cs::request_get(db, &caller, project, request).await?;
+    let mut detail = crate::owner_inbox::request_detail(db, data).await?;
+    if subject.audience() != Audience::Owner { cs::prepare_agent_request_view(&mut detail); }
+    Ok(CommunicationProjection::Json(detail))
+}
 
 impl IdentityService {
     pub async fn communication_read(
@@ -46,11 +60,7 @@ impl IdentityService {
                 CommunicationProjection::Json(data)
             }
             CommunicationRead::Request { project, request } => {
-                grants(&mut tx, &subject, Some(project), None).await?;
-                let data = comm::request_get(&mut tx, &subject, project, request).await?;
-                CommunicationProjection::Json(
-                    crate::owner_inbox::request_detail(&mut tx, data).await?,
-                )
+                human_request_projection(&mut tx, &subject, project, request).await?
             }
             CommunicationRead::Received(query) => {
                 let key = self.credentials().received_cursor_key();

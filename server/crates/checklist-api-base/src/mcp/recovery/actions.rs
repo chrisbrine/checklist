@@ -112,6 +112,9 @@ fn cursor_next_action(hint: &CallHint<'_>) -> Option<Value> {
         "scope",
         "detail_level",
         "attempt_id",
+        "view",
+        "delivery_id",
+        "message_id",
         "round_id",
         "type_id",
     ] {

@@ -66,6 +66,7 @@ const WORK: &[&str] = &[
     "history_list",
     "human_request_cancel",
     "human_request_create",
+    "human_request_get",
     "human_request_revise",
     "human_request_snooze",
     "message_ack",

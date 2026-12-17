@@ -8,19 +8,22 @@
 //! the channel before each dispatch; a failed check closes the channel.
 
 mod catalog;
+mod dispatch;
 mod refusal;
 
 use crate::{ConversationTarget, Refusal, Tools};
-use catalog::{Announced, is_allowed_read_only_call};
+use catalog::Announced;
 use checklist_client::commands::mcp::{
-    channel::{
-        BeforeDispatch, BrokerIo, BrokerReply, Disposition, broker_deadline, cancel_request,
-        read_value,
-    },
-    listing::REQUEST_CANCELLED,
+    channel::{BeforeDispatch, BrokerIo, BrokerReply, Disposition, cancel_request, read_value},
+    listing::{DeclaredSnapshot, REQUEST_CANCELLED},
     rpc_error,
 };
-use refusal::{deadline_expired, enrollment_refusal, reject, unidentified};
+#[cfg(test)]
+use dispatch::capacity_failure;
+use dispatch::{
+    enroll_conversation, execute_enrolled, finalize_call, recheck_channel, request_deadline,
+};
+use refusal::unidentified;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -47,11 +50,25 @@ pub trait Host {
     fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal>;
 
     /// The shim, the provider and the pipe holders are unchanged.
-    fn recheck(&self) -> Result<(), Refusal>;
+    fn recheck(&self) -> impl Future<Output = Result<(), Refusal>>;
+
+    /// Refresh off-thread discovery verification before listing tools on shared channels.
+    fn prepare_discovery(&self) -> impl Future<Output = ()> {
+        std::future::ready(())
+    }
 
     fn discovery_current(&self) -> bool {
         true
     }
+
+    /// Declared tool listings persisted for this channel across a host restart, and
+    /// whether the shim reconnected after a host loss (CL-701).
+    fn declared_catalog(&self) -> (DeclaredSnapshot, bool) {
+        (DeclaredSnapshot::default(), false)
+    }
+
+    /// Persist this channel's declared tool listings for reconnect guidance (CL-701).
+    fn remember_declared(&self, _snapshot: DeclaredSnapshot) {}
 
     /// The tools that the last enrollment in this workspace read; empty before any.
     fn stored_catalog(&self) -> Tools;
@@ -111,11 +128,11 @@ pub async fn serve<H: Host>(
     let mut io = BrokerIo::new(reader, writer);
     io.reply(&json!({"ready":true})).await?;
     let mut enrolled = BTreeMap::new();
-    let mut announced = Announced::default();
+    let mut announced = Announced::restored(host);
     while let Some(request) = io.next_request().await? {
         if request == cancel_request(&request["cancel_request_id"]) {
             // A cancel that comes after the reply means that the shim dropped it.
-            announced.reply_dropped(&request["cancel_request_id"]);
+            announced.reply_dropped(host, &request["cancel_request_id"]);
             continue;
         }
         let channel = (&mut enrolled, &mut announced);
@@ -148,140 +165,43 @@ async fn call<H: Host>(
         Err(reply) => return respond(reply),
     };
     match request["method"].as_str() {
-        Some("tools/list") => return respond(announced.list(host, id, enrolled)),
+        Some("tools/list") => {
+            host.prepare_discovery().await;
+            return respond(announced.list(host, id, enrolled));
+        }
         Some("tools/call") => {}
         _ => return respond(rpc_error(id, -32601, "Method not found")),
     }
-    if let Err(refusal) = host.recheck() {
-        let reply = reject(
-            id,
-            refusal.code(),
-            "Checklist closed this container channel.",
-        );
-        return Ok(Some((reply, Disposition::Closing)));
+    if let ControlFlow::Break(reply) = recheck_channel(host, io, &id, deadline).await? {
+        return Ok(reply);
     }
     let conversation = match host.conversation(&request) {
         Ok(conversation) => conversation,
         Err(refusal) => return respond(unidentified(id, refusal)),
     };
     let enrolling = !enrolled.contains_key(&conversation);
-    let held = enrolled.len();
-    if enrolling {
-        if let Some(status) = capacity_failure(host, enrolled, deadline) {
-            let reason = format!("channel_capacity: {} enrolled ({status})", enrolled.len());
-            return respond(enrollment_refusal(id, reason));
-        }
-        let outcome = host.enroll(&conversation, io, (&id, deadline)).await?;
-        if let ControlFlow::Break(reply) =
-            retain_enrollment(enrolled, conversation.clone(), outcome, &id)
-        {
-            // An enrollment that failed after an eviction still changed the list.
-            let evicted = enrolled.len() < held;
-            return Ok(announced.mark_change(host, enrolled, reply, evicted));
-        }
-        announced.enrolled(conversation.conversation, enrolled);
+    if enrolling
+        && let ControlFlow::Break(reply) = enroll_conversation(
+            host,
+            io,
+            (enrolled, announced),
+            &conversation,
+            (&id, deadline),
+        )
+        .await?
+    {
+        return Ok(reply);
     }
     let service_info = request["params"]["name"] == "service_info";
-    let mut reply = execute_enrolled(host, io, enrolled, &conversation, request, deadline).await?;
-    let revoked = reply
-        .as_ref()
-        .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked);
-    let guided = service_info.then_some(conversation.conversation);
-    announced.guide(host, enrolled, reply.as_mut(), guided);
-    Ok(announced.mark_change(host, enrolled, reply, enrolling || revoked))
-}
-
-fn request_deadline(request: &Value, id: &Value) -> Result<Instant, Value> {
-    if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
-        return Err(rpc_error(id.clone(), -32600, "Invalid Request"));
-    }
-    broker_deadline(request).ok_or_else(|| deadline_expired(id.clone()))
-}
-
-fn capacity_failure<H: Host>(
-    host: &H,
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-    deadline: Instant,
-) -> Option<&'static str> {
-    if enrolled.len() < CONVERSATION_LIMIT {
-        return None;
-    }
-    let Some(held) = host.held_conversations(deadline) else {
-        return Some("rollout inventory unavailable");
-    };
-    // Normal drop saves the enrollment for authenticated resume.
-    enrolled.retain(|thread, entry| {
-        held.contains(&thread.conversation) || !host.can_release_checkout(&mut entry.session)
-    });
-    (enrolled.len() >= CONVERSATION_LIMIT).then_some("held rollouts or local replay state")
-}
-
-async fn execute_enrolled<H: Host>(
-    host: &mut H,
-    io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
-    conversation: &ConversationTarget,
-    request: Value,
-    deadline: Instant,
-) -> io::Result<Option<BrokerReply>> {
-    let id = request["id"].clone();
-    let Some(entry) = enrolled.get_mut(conversation) else {
-        return Err(io::Error::other(
-            "Checklist broker lost its enrollment before dispatch",
-        ));
-    };
-    if let Some(reply) = read_only_refusal(host.read_only(), &id, &request, &entry.tools) {
-        return Ok(Some((reply, Disposition::Continue)));
-    }
-    let reply = host
-        .exchange(&mut entry.session, io, request, deadline)
-        .await?;
-    if reply
-        .as_ref()
-        .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked)
-    {
-        host.revoke(&mut entry.session);
-        enrolled.remove(conversation);
-    }
-    Ok(reply)
-}
-
-fn read_only_refusal(read_only: bool, id: &Value, request: &Value, tools: &Tools) -> Option<Value> {
-    (read_only && !is_allowed_read_only_call(request, tools)).then(|| {
-        reject(id.clone(), "READ_ONLY_CLI_CHANNEL", "This container CLI channel is read-only. Run mutating tools from an active agent MCP session.")
-    })
-}
-
-fn retain_enrollment<S>(
-    enrolled: &mut BTreeMap<ConversationTarget, Enrolled<S>>,
-    conversation: ConversationTarget,
-    outcome: Enrollment<S>,
-    id: &Value,
-) -> ControlFlow<Option<BrokerReply>> {
-    let reply = match outcome {
-        BeforeDispatch::Finished(Ok((session, tools))) => {
-            let discovered = enrolled.values().map(|entry| entry.discovered + 1).max();
-            let discovered = discovered.unwrap_or_default();
-            enrolled.insert(
-                conversation,
-                Enrolled {
-                    session,
-                    tools,
-                    discovered,
-                },
-            );
-            return ControlFlow::Continue(());
-        }
-        BeforeDispatch::Finished(Err(reason)) => enrollment_refusal(id.clone(), reason),
-        BeforeDispatch::Closed => return ControlFlow::Break(None),
-        BeforeDispatch::Cancelled => rpc_error(
-            id.clone(),
-            REQUEST_CANCELLED,
-            "Checklist request cancelled.",
-        ),
-        BeforeDispatch::Expired => deadline_expired(id.clone()),
-    };
-    ControlFlow::Break(Some((reply, Disposition::Continue)))
+    let reply = execute_enrolled(host, io, enrolled, &conversation, request, deadline).await?;
+    Ok(finalize_call(
+        host,
+        (enrolled, announced),
+        conversation.conversation,
+        (enrolling, service_info),
+        reply,
+    )
+    .await)
 }
 
 #[cfg(test)]

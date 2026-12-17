@@ -60,6 +60,12 @@ async fn check_variants(
             Some((kind, variant))
         }) {
             let mut args = minimum.clone();
+            if name == "message_send" && field == "expected_reply_from" {
+                args["expects_reply"] = json!(true);
+                if kind == "session" {
+                    args["recipient"] = json!({"kind": "session", "session_id": "core-a-reviewer"});
+                }
+            }
             args[field] = variant_sample(name, &format!("{field}.{kind}"))
                 .unwrap_or_else(|| required_arguments(name, variant));
             let reply = call(mcp, name, tool, args).await;
@@ -218,7 +224,15 @@ fn shows_validation(name: &str, field: &str, reply: &Value, validated: bool) -> 
     match reply["error"]["code"].as_str() {
         None => completed(name, reply),
         Some("INVALID_INPUT" | "REVISION_REQUIRED") => known_refusal(name, field).is_some(),
-        Some("CURSOR_RESET") => matches!(field, "cursor" | "after" | "direction_cursor" | "history_cursor"),
+        Some("CURSOR_RESET") => matches!(
+            field,
+            "cursor"
+                | "after"
+                | "direction_cursor"
+                | "history_cursor"
+                | "since_cursor"
+                | "notification_ref"
+        ),
         Some("NOT_FOUND") if !minimum => reply["error"]["details"]["field"] == field || validated,
         Some("FORBIDDEN") => validated && forbidden_expected(name, field),
         Some(_) => validated && needs_control(reply),

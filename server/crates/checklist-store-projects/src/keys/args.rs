@@ -130,7 +130,13 @@ async fn resolve_task_arrays(
     map: &mut Map<String, Value>,
 ) -> Result<(), Fault> {
     let skip_tasks = matches!(method, "task_bulk_edit" | "task_bulk_undo");
-    for field in ["tasks", "members", "task_ids", "changes"] {
+    for field in [
+        "tasks",
+        "members",
+        "task_ids",
+        "related_task_ids",
+        "changes",
+    ] {
         if skip_tasks && field == "tasks" {
             continue;
         }

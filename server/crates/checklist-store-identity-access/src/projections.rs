@@ -256,7 +256,7 @@ impl IdentityService {
         }
     }
 }
-pub async fn bound_grants(
+pub(crate) async fn bound_grants(
     db: &mut PgConnection,
     subject: &Subject,
     project: Option<&str>,

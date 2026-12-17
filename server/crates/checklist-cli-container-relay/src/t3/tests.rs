@@ -143,6 +143,7 @@ async fn sends_structured_context_when_present_in_wake() {
         recipient_label: None,
         body_excerpt: Some("State the context of the note.".into()),
         body_truncated: false,
+        ..checklist_client::commands::WakeContext::default()
     });
     let fake = Fake::default();
     assert_eq!(

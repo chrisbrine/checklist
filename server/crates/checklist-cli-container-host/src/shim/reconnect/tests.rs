@@ -45,9 +45,11 @@ fn identity(fd: BorrowedFd<'_>) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+type ReceivedStdio = ([(u64, u64); 2], bool);
+
 /// Serve `steps` on one connection each and return the stdio identities received.
 /// A shim that stops early leaves the host waiting at most 10 s for a connection.
-fn host(listener: UnixListener, steps: Vec<Step>) -> JoinHandle<Vec<[(u64, u64); 2]>> {
+fn host(listener: UnixListener, steps: Vec<Step>) -> JoinHandle<Vec<ReceivedStdio>> {
     listener.set_nonblocking(true).unwrap();
     thread::spawn(move || {
         steps
@@ -70,7 +72,7 @@ fn accept(listener: &UnixListener) -> Option<UnixStream> {
     None
 }
 
-fn serve(stream: &UnixStream, step: Step) -> Option<[(u64, u64); 2]> {
+fn serve(stream: &UnixStream, step: Step) -> Option<([(u64, u64); 2], bool)> {
     let outcome = match step {
         Step::Busy => {
             stream.set_nonblocking(true).unwrap();
@@ -80,11 +82,14 @@ fn serve(stream: &UnixStream, step: Step) -> Option<[(u64, u64); 2]> {
         Step::Vanish => None,
         Step::Reply(outcome) => Some(outcome),
     };
-    let (requests, replies) = receive_stdio(stream).unwrap();
+    let (requests, replies, reconnected) = receive_stdio(stream).unwrap();
     if let Some(outcome) = outcome {
         answer(stream, outcome).unwrap();
     }
-    Some([identity(requests.fd.as_fd()), identity(replies.fd.as_fd())])
+    Some((
+        [identity(requests.fd.as_fd()), identity(replies.fd.as_fd())],
+        reconnected,
+    ))
 }
 
 struct Provider {
@@ -115,6 +120,14 @@ impl Provider {
 
 /// Run the shim against a fake host that follows `steps`.
 fn shim(steps: Vec<Step>, provider: &dyn Fn() -> bool) -> (io::Result<Reply>, usize, bool) {
+    let (reply, received, same) = shim_flags(steps, provider);
+    (reply, received.len(), same)
+}
+
+fn shim_flags(
+    steps: Vec<Step>,
+    provider: &dyn Fn() -> bool,
+) -> (io::Result<Reply>, Vec<bool>, bool) {
     let path = socket();
     let listener = UnixListener::bind(&path).unwrap();
     let host = host(listener, steps);
@@ -122,16 +135,17 @@ fn shim(steps: Vec<Step>, provider: &dyn Fn() -> bool) -> (io::Result<Reply>, us
     let reply = run(&path, pipes.stdio(), &FAST, provider);
     let _ = std::fs::remove_file(&path);
     let received = host.join().unwrap();
-    let same = received.iter().all(|ends| *ends == pipes.identities());
-    (reply, received.len(), same)
+    let same = received.iter().all(|(ends, _)| *ends == pipes.identities());
+    let flags = received.into_iter().map(|(_, flag)| flag).collect();
+    (reply, flags, same)
 }
 
 #[test]
 fn a_lost_host_gets_the_same_stdio_again() {
     let steps = vec![Step::Vanish, Step::Vanish, Step::Reply(Ok(()))];
-    let (reply, connections, same) = shim(steps, &|| true);
+    let (reply, flags, same) = shim_flags(steps, &|| true);
     assert_eq!(reply.unwrap(), Reply::Admitted);
-    assert_eq!(connections, 3);
+    assert_eq!(flags, [false, true, true]);
     assert!(same, "the host received other descriptors");
 }
 

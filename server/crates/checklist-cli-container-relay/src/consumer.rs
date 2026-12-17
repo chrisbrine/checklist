@@ -1,5 +1,10 @@
 //! The hint consumer of one container issuer.
 
+mod renewal;
+pub use renewal::{HintMachine, hint_renewal_window};
+pub(crate) use renewal::{Connected, Opened};
+use renewal::{NextFrame, next_or_renew, renew_sleep, sleep_if_nonzero};
+
 use crate::{
     hint::{DeliveryHint, DeliveryHints, HintFrame},
     registry::{Registry, Serving},
@@ -28,6 +33,9 @@ const STALE_CHECKPOINT: u16 = 409;
 pub trait MachineSource {
     /// The issuer's machine with a current credential; `None` while it is not paired.
     fn machine(&self) -> impl Future<Output = io::Result<Option<Machine>>>;
+
+    /// The issuer's machine for a hint stream with its renewal deadline and rotation watch.
+    fn hint_machine(&self) -> impl Future<Output = io::Result<Option<HintMachine>>>;
 }
 
 /// Start the hint consumer of `issuer` on its own thread. It runs until the host ends.
@@ -57,7 +65,10 @@ pub(crate) trait Server {
     type Stream: HintStream;
 
     /// Open the stream after `checkpoint`. `None`: the issuer is not paired.
-    async fn connect(&self, checkpoint: Option<&str>) -> Result<Option<Self::Stream>, Error>;
+    async fn connect(
+        &self,
+        checkpoint: Option<&str>,
+    ) -> Result<Option<Opened<Self::Stream>>, Error>;
 
     /// Tell the server that no live channel serves the hint's session.
     async fn inactive(&self, hint: &DeliveryHint) -> Result<(), Error>;
@@ -86,16 +97,31 @@ impl<M: MachineSource> MachineServer<M> {
             .await
             .map_err(|_| Error::Protocol("container machine state unavailable"))
     }
+
+    async fn hint_machine(&self) -> Result<Option<HintMachine>, Error> {
+        self.0
+            .hint_machine()
+            .await
+            .map_err(|_| Error::Protocol("container machine state unavailable"))
+    }
 }
 
 impl<M: MachineSource> Server for MachineServer<M> {
     type Stream = DeliveryHints;
 
-    async fn connect(&self, checkpoint: Option<&str>) -> Result<Option<DeliveryHints>, Error> {
-        let Some(machine) = self.machine().await? else {
+    async fn connect(
+        &self,
+        checkpoint: Option<&str>,
+    ) -> Result<Option<Opened<DeliveryHints>>, Error> {
+        let Some(lease) = self.hint_machine().await? else {
             return Ok(None);
         };
-        DeliveryHints::connect(&machine, checkpoint).await.map(Some)
+        let stream = DeliveryHints::connect(&lease.machine, checkpoint).await?;
+        Ok(Some(Opened {
+            stream,
+            renew_after: Some(lease.renew_after),
+            rotated: Some(lease.rotated),
+        }))
     }
 
     async fn inactive(&self, hint: &DeliveryHint) -> Result<(), Error> {
@@ -168,22 +194,29 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
         loop {
             let started = Instant::now();
             let outcome = self.connection().await;
-            pause = self.next_pause(outcome, started.elapsed(), pause);
-            tokio::time::sleep(pause).await;
+            let (sleep, next) = self.next_pause(outcome, started.elapsed(), pause);
+            pause = next;
+            sleep_if_nonzero(sleep).await;
         }
     }
 
-    /// Read one connection until the server ends it. `Ok(false)`: the issuer is not paired.
-    /// A reconnect resumes after the last checkpoint.
-    pub(crate) async fn connection(&mut self) -> Result<bool, Error> {
-        let Some(mut stream) = self.server.connect(self.checkpoint.as_deref()).await? else {
-            return Ok(false);
+    /// Read one connection until the server ends it or local renewal triggers before
+    /// credential rotation/expiry. In-flight delivery reports finish before closing.
+    pub(crate) async fn connection(&mut self) -> Result<Connected, Error> {
+        let Some(mut opened) = self.server.connect(self.checkpoint.as_deref()).await? else {
+            return Ok(Connected::Unpaired);
         };
-        while let Some(frame) = stream.next().await? {
+        let deadline = opened.renew_after.map(|after| Instant::now() + after);
+        loop {
+            let frame =
+                match next_or_renew(&mut opened.stream, deadline, opened.rotated.as_mut()).await? {
+                    NextFrame::Frame(frame) => *frame,
+                    NextFrame::Ended => return Ok(Connected::Ended),
+                    NextFrame::Renew => return Ok(Connected::Renewed),
+                };
             self.report(frame.hint).await?;
             self.checkpoint = Some(frame.checkpoint);
         }
-        Ok(true)
     }
 
     /// Route one hint and log the outcome: IDs only, no note content. A ready frame has none.
@@ -241,16 +274,18 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
         }
     }
 
-    /// The pause before the next connection. A stale checkpoint starts again at the head.
+    /// The pause before the next connection and the carried backoff pause.
+    /// A stale checkpoint starts again at the head.
     pub(crate) fn next_pause(
         &mut self,
-        outcome: Result<bool, Error>,
+        outcome: Result<Connected, Error>,
         lasted: Duration,
         pause: Duration,
-    ) -> Duration {
+    ) -> (Duration, Duration) {
         match outcome {
-            Ok(false) => return UNPAIRED_PAUSE,
-            Ok(true) => {}
+            Ok(Connected::Unpaired) => return (UNPAIRED_PAUSE, PAUSE),
+            Ok(Connected::Renewed) => return (renew_sleep(lasted), PAUSE),
+            Ok(Connected::Ended) => {}
             Err(Error::Http(status)) if status.as_u16() == STALE_CHECKPOINT => {
                 self.checkpoint = None;
             }
@@ -259,11 +294,12 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
                 self.issuer
             ),
         }
-        if lasted >= STEADY {
+        let next = if lasted >= STEADY {
             PAUSE
         } else {
             (pause * 2).min(LONGEST_PAUSE)
-        }
+        };
+        (next, next)
     }
 }
 

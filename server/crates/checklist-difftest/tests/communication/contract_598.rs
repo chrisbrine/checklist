@@ -1,24 +1,12 @@
 use super::*;
 use checklist_client::commands::mcp::PROTOCOL;
-use checklist_domain::identity::Origin;
 
 #[tokio::test]
 async fn mcp_inbox_pages_attempt_subjects_and_rejects_cursor_scope_changes() {
     let c = Case::new().await;
     let messages = send_group_notes(&c).await;
-    let registry = c
-        .fixture
-        .registry(Origin::parse("https://checklist.test").unwrap());
-    let routes = registry.routers();
-    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(
-        checklist_api::base::limits::TRANSIENT_BYTES,
-    ));
-    let router = registry
-        .protect_mcp(routes.mcp)
-        .layer(axum::Extension(permits));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (base, server) = start_mcp_server(&c, false).await;
+    let url = format!("{base}/mcp");
     let holder = &c.agents[HOLDER].access_token;
     assert_inbox_pages(&url, holder, &c.agents[OTHER].access_token, &messages).await;
     assert_schema_valid_limits(&url, holder).await;
@@ -163,34 +151,9 @@ async fn takeover_notifies_a_prior_orchestrator_that_enrolled_again_before_resum
 
 async fn orchestrate(c: &Case, agent: usize, action: &str, revision: i64) -> Value {
     let access = &c.agents[agent].access_token;
-    let admission = c
-        .fixture
-        .service
-        .mint(access, Audience::Agent)
-        .await
-        .unwrap();
     let args = json!({"triage_id":"triage","expected_revision":revision,
                      "action":action,"reason":"Fixture handover"});
-    let receipt = c
-        .fixture
-        .service
-        .write_workflow(
-            access,
-            PROJECT,
-            "triage_orchestrate",
-            &args,
-            (
-                Mutation {
-                    command_id: &admission.command_id.to_string(),
-                    admission: Some(admission.proof()),
-                    signature: None,
-                },
-                None,
-            ),
-        )
-        .await
-        .unwrap();
-    unpack(&c.fixture.pool, Ok(receipt)).await.unwrap()
+    workflow(c, access, "triage_orchestrate", args).await
 }
 
 async fn seed_checkpoint_messages(c: &Case) {

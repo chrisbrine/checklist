@@ -1,9 +1,11 @@
 //! Message writes under the caller's admitted command transaction.
 mod carry_over;
 mod disposition;
+mod expected_reply;
 pub mod health_outcome;
 mod persist;
 mod reply;
+mod semantics;
 mod send;
 pub mod terminal_notes;
 mod transfer;

@@ -164,7 +164,7 @@ pub fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn read(path: &Path, owner_uid: u32) -> io::Result<BTreeMap<String, Vec<Value>>> {
+pub(crate) fn read_private(path: &Path, owner_uid: u32, max_bytes: u64) -> io::Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink()
         || metadata.uid() != owner_uid
@@ -175,10 +175,15 @@ fn read(path: &Path, owner_uid: u32) -> io::Result<BTreeMap<String, Vec<Value>>>
             "catalog is not private",
         ));
     }
-    if metadata.len() > MAX_BYTES {
+    if metadata.len() > max_bytes {
         return Err(io::Error::new(ErrorKind::InvalidData, "catalog too large"));
     }
-    serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
+    fs::read(path)
+}
+
+fn read(path: &Path, owner_uid: u32) -> io::Result<BTreeMap<String, Vec<Value>>> {
+    let bytes = read_private(path, owner_uid, MAX_BYTES)?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
 #[cfg(test)]

@@ -133,6 +133,7 @@ fn named_read_families_reject_unknown_fields_and_wrong_types() {
         "session_list",
         "work_health_get",
         "message_delivery_list",
+        "human_request_get",
         "project_list",
         "project_resolve",
         "task_list",
@@ -289,4 +290,17 @@ fn task_get_preserves_task_id_versus_key_argument() {
     assert!(matches!(ticket_read("p", &json!({"key": "CL-1"})), Ok(Read::TicketKey("p", "CL-1"))));
     assert!(matches!(ticket_read("p", &json!({"task_id": "t-1", "key": "CL-1"})), Ok(Read::Ticket("p", "t-1"))));
     assert!(matches!(ticket_read("p", &json!({})), Err(Error::InvalidInput)));
+}
+
+#[test]
+fn human_request_get_requires_project_and_request_identifiers() {
+    for (args, field) in [
+        (json!({"project_id": "p"}), "request_id"),
+        (json!({"request_id": "r"}), "project_id"),
+        (json!({"project_id": "p", "request_id": 7}), "request_id"),
+    ] {
+        let error = validate("human_request_get", &args).unwrap_err();
+        assert!(matches!(error, ReadError::Rule("INVALID_INPUT", ref d) if d["field"] == field));
+    }
+    validate("human_request_get", &json!({"project_id": "p", "request_id": "r"})).unwrap();
 }

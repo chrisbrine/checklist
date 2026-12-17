@@ -1,5 +1,8 @@
 mod inactive;
-use checklist_domain::communication::container_relay::{WakeContext, WakeContextRaw};
+use checklist_domain::communication::{
+    container_relay::{WakeContext, WakeContextRaw},
+    expected_response::session_owes_reply,
+};
 use checklist_store_core::Error;
 use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
 pub use inactive::{HintFor, hint_target, inactive_hint};
@@ -31,7 +34,9 @@ impl DeliveryHint {
         });
         if let Some(wake) = &self.wake {
             let mut wake = wake.clone();
-            let context = include_context.then_some(self.wake_context.as_ref()).flatten();
+            let context = include_context
+                .then_some(self.wake_context.as_ref())
+                .flatten();
             attach_context(&mut wake, context);
             payload["wake"] = wake;
         }
@@ -126,10 +131,14 @@ pub async fn hint_page(
         && let Some(authority) = row.authority()
         && authority.current(db).await?
     {
-        let wake_context = row
+        let mut wake_context = row
             .wake_context
-            .and_then(|value| serde_json::from_value::<WakeContextRaw>(value).ok())
+            .as_ref()
+            .and_then(|value| serde_json::from_value::<WakeContextRaw>(value.clone()).ok())
             .map(WakeContextRaw::into_context);
+        if let Some(ctx) = wake_context.as_mut() {
+            enrich_wake_context(db, &row, ctx).await?;
+        }
         result.hints.push((
             row.seq,
             DeliveryHint {
@@ -142,6 +151,50 @@ pub async fn hint_page(
         ));
     }
     Ok(result)
+}
+
+async fn enrich_wake_context(
+    db: &mut PgConnection,
+    row: &HintRow,
+    ctx: &mut WakeContext,
+) -> Result<(), Error> {
+    ctx.project_id = Some(row.project.clone());
+    ctx.message_id = Some(row.message_id.clone());
+    ctx.delivery_id = row
+        .wake
+        .as_ref()
+        .and_then(|w| w["delivery_id"].as_str())
+        .map(str::to_owned);
+    type WakeMetaRow = (
+        Option<String>,
+        Option<String>,
+        Option<serde_json::Value>,
+        Option<String>,
+    );
+    let meta: Option<WakeMetaRow> =
+        sqlx::query_as(
+            "SELECT m.details->>'purpose', m.details->>'action_requested',
+                    m.details->'expected_response', d.recipient_role
+             FROM checklist.messages m
+             LEFT JOIN checklist.deliveries d
+               ON d.project_id=m.project_id AND d.id=$3
+             WHERE m.project_id=$1 AND m.id=$2",
+        )
+        .bind(&row.project)
+        .bind(&row.message_id)
+        .bind(ctx.delivery_id.as_deref())
+        .fetch_optional(db)
+        .await?;
+    if let Some((purpose, action_requested, expected_response, recipient_role)) = meta {
+        let roles: Vec<&str> = recipient_role.as_deref().into_iter().collect();
+        ctx.purpose = purpose;
+        ctx.action_requested = action_requested;
+        ctx.expects_reply = expected_response
+            .as_ref()
+            .is_some_and(|exp| session_owes_reply(exp, &row.recipient_session_id, &roles));
+    }
+    *ctx = ctx.sanitized();
+    Ok(())
 }
 
 impl HintRow {

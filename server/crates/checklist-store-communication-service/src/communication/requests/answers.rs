@@ -15,6 +15,7 @@ struct AnswerContext<'a, 'proof> {
     hooks: Option<&'a ApprovalContext<'proof>>,
     task: &'a str,
     input: &'a AnswerInput<'a>,
+    files: &'a [Value],
 }
 pub(in crate::communication) async fn answer(
     db: &mut PgConnection,
@@ -47,6 +48,7 @@ pub(in crate::communication) async fn answer(
         hooks,
         task,
         input: &input,
+        files: &files,
     };
     let verified = phases::verified_target(db, work, &context).await?;
     if input.complete {
@@ -59,8 +61,7 @@ pub(in crate::communication) async fn answer(
         .await
         .map_err(review_fault)?;
     }
-    let response =
-        phases::save_response(db, work, &context, proof, &files, verified.as_ref()).await?;
+    let response = phases::save_response(db, work, &context, proof, verified.as_ref()).await?;
     let note = phases::continuation_note(db, work, &context, &ticket, &response).await?;
     let gate = phases::gate(db, work, &context, &response).await?;
     phases::finish(db, work, &context, &response, note, gate).await

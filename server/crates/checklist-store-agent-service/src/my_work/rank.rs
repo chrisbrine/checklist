@@ -1,6 +1,7 @@
 //! Prioritization, message splitting, and next-step recommendation for `my_work` (CL-643).
 
 use super::queries::{ProjectMeta, UnreadMessage};
+use checklist_domain::communication::message_semantics::MessagePurpose;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -12,6 +13,8 @@ pub(super) struct AssembleInput<'a> {
     pub(super) eligible_reviews: Vec<Value>,
     pub(super) coordination: Vec<Value>,
     pub(super) messages: Vec<UnreadMessage>,
+    pub(super) outstanding_replies: Vec<Value>,
+    pub(super) pending_replies_owed: Vec<Value>,
     pub(super) answered_requests: Vec<Value>,
     pub(super) blocked_coworkers: Vec<Value>,
     pub(super) returned_reviews: Vec<Value>,
@@ -23,13 +26,23 @@ pub(super) struct AssembleInput<'a> {
 }
 
 pub(super) fn assemble_reply(mut input: AssembleInput<'_>) -> Value {
-    let (needs_attention, ordinary, owner_directions) = split_messages(&input.messages);
-    let counts = build_counts(&input, &owner_directions, &needs_attention, &ordinary);
+    let (needs_attention, ordinary, owner_directions, unread_replies) =
+        split_messages(&input.messages);
+    let mut owed = unread_replies;
+    owed.extend(std::mem::take(&mut input.pending_replies_owed));
+    let counts = build_counts(
+        &input,
+        &owner_directions,
+        &needs_attention,
+        &ordinary,
+        owed.len(),
+    );
     let mut attention = Vec::new();
     attention.extend(owner_directions);
     attention.extend(std::mem::take(&mut input.answered_requests));
     attention.extend(std::mem::take(&mut input.returned_reviews));
     attention.extend(std::mem::take(&mut input.blocked_coworkers));
+    attention.extend(owed);
     attention.sort_by_key(|item| item["priority_rank"].as_i64().unwrap_or(99));
 
     let recommended = pick_recommended(&attention, &input);
@@ -53,6 +66,7 @@ pub(super) fn assemble_reply(mut input: AssembleInput<'_>) -> Value {
         "eligible_reviews": input.eligible_reviews,
         "coordination": input.coordination,
         "waits": input.waits,
+        "outstanding_replies": input.outstanding_replies,
         "messages": {
             "needs_attention": needs_attention,
             "ordinary": ordinary,
@@ -73,17 +87,21 @@ fn build_counts(
     owner_directions: &[Value],
     needs_attention: &[Value],
     ordinary: &[Value],
+    owed_replies: usize,
 ) -> Value {
     let urgent = owner_directions.len()
         + input.answered_requests.len()
         + input.returned_reviews.len()
-        + input.blocked_coworkers.len();
+        + input.blocked_coworkers.len()
+        + owed_replies;
     json!({
         "urgent_attention": urgent,
         "owner_directions": owner_directions.len(),
         "answered_requests": input.answered_requests.len(),
         "returned_reviews": input.returned_reviews.len(),
         "blocked_coworkers": input.blocked_coworkers.len(),
+        "pending_replies_owed": owed_replies,
+        "outstanding_replies": input.outstanding_replies.len(),
         "active_claims": input.active_claims.len(),
         "active_reviews": input.active_reviews.len(),
         "eligible_reviews": input.eligible_reviews.len(),
@@ -96,12 +114,18 @@ fn build_counts(
     })
 }
 
-fn split_messages(messages: &[UnreadMessage]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
-    let (mut attention_msgs, mut ordinary_msgs, mut owner_dirs) =
-        (Vec::new(), Vec::new(), Vec::new());
+fn split_messages(messages: &[UnreadMessage]) -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>) {
+    let (mut attention_msgs, mut ordinary_msgs, mut owner_dirs, mut owed_replies) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for msg in messages {
         let is_owner_dir = msg.origin == "human_ui" || msg.kind == "direction";
-        let needs_attn = is_owner_dir || msg.requires_action;
+        let purpose_attn = msg
+            .purpose
+            .as_deref()
+            .and_then(MessagePurpose::from_wire)
+            .is_some_and(MessagePurpose::is_attention);
+        let needs_attn = is_owner_dir || msg.requires_action || msg.expects_reply || purpose_attn;
+        let read_route = json!({"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}});
         let row = json!({
             "delivery_id": msg.delivery_id,
             "message_id": msg.message_id,
@@ -112,32 +136,21 @@ fn split_messages(messages: &[UnreadMessage]) -> (Vec<Value>, Vec<Value>, Vec<Va
             "triage_id": msg.triage_id,
             "origin": msg.origin,
             "kind": msg.kind,
+            "purpose": msg.purpose,
+            "action_requested": msg.action_requested,
+            "expects_reply": msg.expects_reply,
             "requires_action": msg.requires_action,
             "recipient_role": msg.recipient_role,
             "created_at": msg.created_at,
             "excerpt": msg.excerpt,
             "attention_level": if needs_attn { "needs_attention" } else { "ordinary" },
+            "read_route": read_route,
             "next_action": {"tool": "message_ack", "kind": "command", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}}
         });
         if is_owner_dir {
-            let next = msg.task_id.as_deref().map_or_else(
-                || json!({"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id}}),
-                |tid| json!({"tool": "task_context", "kind": "read", "arguments": {"project_id": msg.project_id, "task_id": tid}}),
-            );
-            owner_dirs.push(json!({
-                "kind": "owner_direction",
-                "priority_rank": 1,
-                "project_id": msg.project_id,
-                "task_id": msg.task_id,
-                "key": msg.task_key,
-                "title": msg.task_title.clone().unwrap_or_else(|| "Owner direction".into()),
-                "delivery_id": msg.delivery_id,
-                "message_id": msg.message_id,
-                "excerpt": msg.excerpt,
-                "responsible_role": msg.recipient_role.as_deref().unwrap_or("implementer"),
-                "reason": "Unread owner direction requires review and acknowledgment.",
-                "next_action": next
-            }));
+            owner_dirs.push(owner_direction_item(msg));
+        } else if msg.expects_reply {
+            owed_replies.push(expected_reply_item(msg));
         }
         if needs_attn {
             attention_msgs.push(row);
@@ -145,7 +158,56 @@ fn split_messages(messages: &[UnreadMessage]) -> (Vec<Value>, Vec<Value>, Vec<Va
             ordinary_msgs.push(row);
         }
     }
-    (attention_msgs, ordinary_msgs, owner_dirs)
+    (attention_msgs, ordinary_msgs, owner_dirs, owed_replies)
+}
+
+fn owner_direction_item(msg: &UnreadMessage) -> Value {
+    let next = msg.task_id.as_deref().map_or_else(
+        || json!({"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}}),
+        |tid| json!({"tool": "task_context", "kind": "read", "arguments": {"project_id": msg.project_id, "task_id": tid}}),
+    );
+    json!({
+        "kind": "owner_direction",
+        "priority_rank": 1,
+        "project_id": msg.project_id,
+        "task_id": msg.task_id,
+        "key": msg.task_key,
+        "title": msg.task_title.clone().unwrap_or_else(|| "Owner direction".into()),
+        "delivery_id": msg.delivery_id,
+        "message_id": msg.message_id,
+        "excerpt": msg.excerpt,
+        "responsible_role": msg.recipient_role.as_deref().unwrap_or("implementer"),
+        "reason": "Unread owner direction requires review and acknowledgment.",
+        "read_route": {"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}},
+        "next_action": next
+    })
+}
+
+fn expected_reply_item(msg: &UnreadMessage) -> Value {
+    let mut reply_args = json!({"project_id": msg.project_id, "reply_to": msg.message_id});
+    if let Some(ref tid) = msg.task_id {
+        reply_args["task_id"] = json!(tid);
+    } else if let Some(ref tr) = msg.triage_id {
+        reply_args["triage_id"] = json!(tr);
+    }
+    json!({
+        "kind": "expected_reply",
+        "priority_rank": 5,
+        "project_id": msg.project_id,
+        "delivery_id": msg.delivery_id,
+        "message_id": msg.message_id,
+        "task_id": msg.task_id,
+        "key": msg.task_key,
+        "title": msg.task_title.clone().unwrap_or_else(|| "Expected reply".into()),
+        "triage_id": msg.triage_id,
+        "purpose": msg.purpose,
+        "action_requested": msg.action_requested,
+        "excerpt": msg.excerpt,
+        "responsible_role": msg.recipient_role.as_deref().unwrap_or("recipient"),
+        "reason": "Unread message expects a linked reply.",
+        "read_route": {"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}},
+        "next_action": {"tool": "message_send", "kind": "command", "arguments": reply_args}
+    })
 }
 
 fn pick_recommended(attention: &[Value], input: &AssembleInput<'_>) -> Value {
@@ -202,6 +264,9 @@ mod tests {
             kind: kind.into(),
             requires_action,
             recipient_role: Some("implementer".into()),
+            purpose: None,
+            action_requested: None,
+            expects_reply: false,
             created_at: "2026-12-17T00:00:00Z".into(),
             excerpt: "body".into(),
         }
@@ -230,6 +295,8 @@ mod tests {
                 msg("1", "agent", "note", false),
                 msg("2", "human_ui", "direction", true),
             ],
+            outstanding_replies: vec![],
+            pending_replies_owed: vec![],
             answered_requests: vec![
                 json!({"kind": "answered_request", "priority_rank": 2, "project_id": "p1", "task_id": "t3", "key": "CL-3", "title": "Answered", "responsible_role": "implementer", "reason": "answered", "next_action": {"tool": "task_context"}}),
             ],
@@ -277,6 +344,8 @@ mod tests {
             eligible_reviews: vec![],
             coordination: vec![],
             messages: vec![],
+            outstanding_replies: vec![],
+            pending_replies_owed: vec![],
             answered_requests: vec![],
             blocked_coworkers: vec![],
             returned_reviews: vec![],

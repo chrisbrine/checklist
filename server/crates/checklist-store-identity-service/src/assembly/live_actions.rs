@@ -54,7 +54,7 @@ pub async fn live_agent_actions_all(
     Ok(fetch_actions_with_primary(db, issuer).await?.1)
 }
 
-async fn authorize_project_read(
+pub async fn authorize_project_read(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
     project: &str,
@@ -85,14 +85,8 @@ pub async fn authorize_session_list(
     subject: &CredentialIdentity,
     project: &str,
 ) -> Result<(), Error> {
-    authorize_project_read(
-        db,
-        subject,
-        project,
-        "session_list",
-        &["worker", "reviewer", "orchestrator"],
-    )
-    .await
+    let roles = &["worker", "reviewer", "orchestrator"];
+    authorize_project_read(db, subject, project, "session_list", roles).await
 }
 
 pub async fn authorize_my_work(

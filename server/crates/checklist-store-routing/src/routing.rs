@@ -138,8 +138,12 @@ struct Orchestrator {
     state: String,
 }
 
+mod capabilities;
 mod handlers;
+mod preview_format;
+pub use capabilities::{RecipientCapability, session_capabilities};
 pub use handlers::{handlers, transfer_orchestrator};
+pub use preview_format::{PreviewTrace, project_preview_recipients, role_reason};
 
 pub async fn recipient(
     db: &mut PgConnection,

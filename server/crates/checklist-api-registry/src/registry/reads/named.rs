@@ -1,3 +1,4 @@
+mod human_request;
 mod work_activity;
 
 use super::super::Registry;
@@ -76,6 +77,9 @@ impl Registry {
     ) -> Result<Option<Value>, ReadError> {
         let project = args["project_id"].as_str();
         let identity = &self.0.config.identity;
+        if method == "human_request_get" {
+            return self.read_human_request(access, args).await.map(Some);
+        }
         if method == "storage_status" {
             return Ok(Some(self.0.backups.storage_status(access).await?));
         }

@@ -228,3 +228,209 @@ async fn a_pooled_channel_lists_the_newest_discovery_and_guides_each_older_list(
     );
     assert!(guidance(&replies[5]).is_null() && !marked(&replies[5]));
 }
+
+/// CL-701: restarting the relay broker under a connected shim whose conversation
+/// listed an older catalog guides the next `service_info` call without a new
+/// `tools/list`, marks the enrolling reply, and clears once the client lists again.
+#[tokio::test]
+async fn a_broker_restart_with_catalog_drift_guides_without_a_new_list_and_clears_after_relist() {
+    let dir = Dir::new();
+    let key = crate::channel_key("c1", (41, 100), (40, 99));
+    let (before, after) = before_and_after();
+
+    // Before restart: conversation A lists `before` on broker #1.
+    let mut first = Fake {
+        stored: before.clone(),
+        discovered: vec![before],
+        catalogs: Some(Catalogs::open(&dir.0, dir.uid())),
+        declared: Some((DeclaredCatalogs::open(&dir.0, dir.uid()), key.clone())),
+        ..Fake::default()
+    };
+    let initial = drive(
+        &mut first,
+        vec![
+            request(1, "tools/list", None),
+            request(2, "tools/call", Some(A)),
+        ],
+    )
+    .await;
+    assert_eq!(capture_fields(&initial[0]), ["capture_id"]);
+    assert!(guidance(&initial[1]).is_null());
+
+    // Host restarts with updated server catalog `after`; shim reconnects without tools/list.
+    let mut restarted = restarted_host(&dir, key, after.clone(), true);
+    let replies = drive(
+        &mut restarted,
+        vec![
+            request(3, "tools/call", Some(A)),
+            request(4, "tools/call", Some(A)),
+            request(5, "tools/list", None),
+            request(6, "tools/call", Some(A)),
+        ],
+    )
+    .await;
+
+    let changed = json!(["agent_message_send", "task_get", "work_submit"]);
+    assert!(
+        marked(&replies[0]),
+        "first post-restart enrollment marks reply"
+    );
+    for stale in [&replies[0], &replies[1]] {
+        let info = guidance(stale);
+        assert_eq!(info["current"], false, "{stale}");
+        assert_eq!(info["changed_tools"], changed);
+        assert_eq!(
+            info["next_step"],
+            checklist_client::commands::mcp::listing::STALE_GUIDANCE
+        );
+    }
+    assert_eq!(capture_fields(&replies[2]), ["capture_id", "sha256"]);
+    assert_eq!(listed(&replies[2], "work_submit"), &after[2]);
+    assert!(
+        guidance(&replies[3]).is_null(),
+        "re-listing clears guidance"
+    );
+}
+
+/// CL-701: a conversation whose declarations are still current after a host restart
+/// receives no `tool_catalog` guidance.
+#[tokio::test]
+async fn a_broker_restart_without_catalog_drift_gives_no_guidance() {
+    let dir = Dir::new();
+    let key = crate::channel_key("c1", (41, 100), (40, 99));
+    let (_, after) = before_and_after();
+
+    let mut first = initial_host(&dir, key.clone(), after.clone(), vec![after.clone()]);
+    let _ = drive(
+        &mut first,
+        vec![
+            request(1, "tools/list", None),
+            request(2, "tools/call", Some(A)),
+        ],
+    )
+    .await;
+
+    let mut restarted = restarted_host(&dir, key, after, false);
+    let replies = drive(&mut restarted, vec![request(3, "tools/call", Some(A))]).await;
+    assert!(
+        guidance(&replies[0]).is_null(),
+        "current declarations get no guidance after restart: {}",
+        replies[0]
+    );
+}
+
+fn initial_host(dir: &Dir, key: String, stored: Vec<Value>, discovered: Vec<Vec<Value>>) -> Fake {
+    Fake {
+        stored,
+        discovered,
+        declared: Some((DeclaredCatalogs::open(&dir.0, dir.uid()), key)),
+        ..Fake::default()
+    }
+}
+
+fn restarted_host(dir: &Dir, key: String, discovered: Vec<Value>, with_catalogs: bool) -> Fake {
+    Fake {
+        discovered: vec![discovered],
+        catalogs: with_catalogs.then(|| Catalogs::open(&dir.0, dir.uid())),
+        declared: Some((DeclaredCatalogs::open(&dir.0, dir.uid()), key)),
+        reconnected: true,
+        ..Fake::default()
+    }
+}
+
+/// CL-701: even if another channel refreshed `catalog.json` on disk before this
+/// channel's conversation calls after a restart, this channel's own recorded list
+/// still drives drift detection.
+#[tokio::test]
+async fn a_broker_restart_guides_even_when_stored_workspace_catalog_already_updated() {
+    let dir = Dir::new();
+    let key = crate::channel_key("c1", (41, 100), (40, 99));
+    let (before, after) = before_and_after();
+
+    let mut first = initial_host(&dir, key.clone(), before, Vec::new());
+    let _ = drive(&mut first, vec![request(1, "tools/list", None)]).await;
+
+    // Another channel updates the issuer's stored workspace catalog to `after`.
+    Catalogs::open(&dir.0, dir.uid()).remember(WORKSPACE, after.clone());
+
+    let mut restarted = restarted_host(&dir, key, after.clone(), false);
+    restarted.stored = after;
+    let replies = drive(&mut restarted, vec![request(2, "tools/call", Some(A))]).await;
+    assert_eq!(
+        guidance(&replies[0])["changed_tools"],
+        json!(["agent_message_send", "task_get", "work_submit"])
+    );
+}
+
+/// CL-701: on a pooled channel restart, enrolling a current conversation first must
+/// not erase another conversation's older persisted declaration.
+#[tokio::test]
+async fn a_pooled_channel_restart_preserves_stale_and_current_conversations_separately() {
+    let dir = Dir::new();
+    let key = crate::channel_key("c1", (41, 100), (40, 99));
+    let (before, after) = before_and_after();
+
+    let mut first = Fake {
+        discovered: vec![before, after.clone()],
+        declared: Some((DeclaredCatalogs::open(&dir.0, dir.uid()), key.clone())),
+        ..Fake::default()
+    };
+    let _ = drive(
+        &mut first,
+        vec![
+            request(1, "tools/call", Some(A)),
+            request(2, "tools/list", None),
+            request(3, "tools/call", Some(B)),
+            request(4, "tools/list", None),
+            request(5, "tools/call", Some(C)),
+        ],
+    )
+    .await;
+
+    let mut restarted = restarted_host(&dir, key, after, false);
+    // C (current) calls first after restart; A (stale) calls second without tools/list.
+    let replies = drive(
+        &mut restarted,
+        vec![
+            request(6, "tools/call", Some(C)),
+            request(7, "tools/call", Some(A)),
+        ],
+    )
+    .await;
+    assert!(guidance(&replies[0]).is_null(), "C is current");
+    assert_eq!(
+        guidance(&replies[1])["changed_tools"],
+        json!(["agent_message_send", "task_get", "work_submit"]),
+        "A retains its stale pre-restart list"
+    );
+}
+
+/// CL-701: when a reconnected shim has no recorded tool list (missing/corrupt state or
+/// upgrade from a pre-CL-701 host), `service_info` fails closed with reconnect guidance
+/// until the conversation lists tools again.
+#[tokio::test]
+async fn an_unrecorded_reconnect_fails_closed_with_reconnect_guidance_until_relist() {
+    let (_, after) = before_and_after();
+    let mut restarted = Fake {
+        discovered: vec![after],
+        reconnected: true,
+        ..Fake::default()
+    };
+    let replies = drive(
+        &mut restarted,
+        vec![
+            request(1, "tools/call", Some(A)),
+            request(2, "tools/list", None),
+            request(3, "tools/call", Some(A)),
+        ],
+    )
+    .await;
+    let info = guidance(&replies[0]);
+    assert_eq!(info["current"], false);
+    assert_eq!(info["changed_tools"], json!([]));
+    assert_eq!(
+        info["next_step"],
+        checklist_client::commands::mcp::listing::RECONNECT_GUIDANCE
+    );
+    assert!(guidance(&replies[2]).is_null());
+}

@@ -25,9 +25,10 @@ fn recipe(name: &str) -> Option<Recipe> {
         "work_checkpoint" | "work_scope_adjust" | "work_release" | "work_delegate"
         | "work_handoff_offer" | "work_submit" | "policy_acknowledge" => Recipe::Claim,
         "work_recover" | "work_takeover" => Recipe::ClaimedTicket,
-        "human_request_cancel" | "human_request_revise" | "human_request_snooze" => {
-            Recipe::HumanRequest
-        }
+        "human_request_cancel"
+        | "human_request_get"
+        | "human_request_revise"
+        | "human_request_snooze" => Recipe::HumanRequest,
         "policy_apply"
         | "policy_preview"
         | "policy_propose"

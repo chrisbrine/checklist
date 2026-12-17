@@ -16,17 +16,20 @@ use std::{
 
 const FDS: usize = 2;
 
-/// Send `stdin` and `stdout` over `socket`.
-pub fn send_stdio(
-    socket: &UnixStream,
-    stdin: BorrowedFd<'_>,
-    stdout: BorrowedFd<'_>,
-) -> io::Result<()> {
-    send_fds(socket, &[stdin.as_raw_fd(), stdout.as_raw_fd()])
+/// Send `stdin` and `stdout` over `socket` for a fresh connection.
+pub fn send_stdio(socket: &UnixStream, stdin: BorrowedFd<'_>, stdout: BorrowedFd<'_>) -> io::Result<()> {
+    send_stdio_flag(socket, (stdin, stdout), false)
 }
 
-fn send_fds(socket: &UnixStream, fds: &[RawFd]) -> io::Result<()> {
-    let mut byte = [0_u8; 1];
+/// Send `stdin` and `stdout` over `socket`, marking whether the shim reconnected (CL-701).
+pub(crate) fn send_stdio_flag(
+    socket: &UnixStream, (stdin, stdout): (BorrowedFd<'_>, BorrowedFd<'_>), reconnected: bool,
+) -> io::Result<()> {
+    send_fds(socket, &[stdin.as_raw_fd(), stdout.as_raw_fd()], u8::from(reconnected))
+}
+
+fn send_fds(socket: &UnixStream, fds: &[RawFd], flag: u8) -> io::Result<()> {
+    let mut byte = [flag];
     let mut iov = data(&mut byte);
     let mut space = control_buffer(fds.len());
     let message = message(&mut iov, &mut space);
@@ -45,10 +48,9 @@ fn send_fds(socket: &UnixStream, fds: &[RawFd]) -> io::Result<()> {
     Ok(())
 }
 
-/// Receive the two descriptors that `send_stdio` sent: requests, then replies. Each is
-/// a pipe end with that direction or an `AF_UNIX` stream socket. Anything else
-/// refuses, and every descriptor that the kernel installed closes.
-pub fn receive_stdio(socket: &UnixStream) -> io::Result<(Stdio, Stdio)> {
+/// Receive the two descriptors that `send_stdio` sent: requests, replies, and whether
+/// the shim marked this handoff as a reconnect after a host loss.
+pub fn receive_stdio(socket: &UnixStream) -> io::Result<(Stdio, Stdio, bool)> {
     let mut byte = [0_u8; 1];
     let mut iov = data(&mut byte);
     let mut space = control_buffer(FDS);
@@ -64,9 +66,14 @@ pub fn receive_stdio(socket: &UnixStream) -> io::Result<(Stdio, Stdio)> {
     if received != 1 || message.msg_flags & libc::MSG_CTRUNC != 0 {
         return Err(refused());
     }
+    let reconnected = match byte[0] {
+        0 => false,
+        1 => true,
+        _ => return Err(refused()),
+    };
     let [requests, replies]: [OwnedFd; FDS] = fds.try_into().map_err(|_| refused())?;
     let requests = Stdio::new(requests, libc::O_RDONLY)?;
-    Ok((requests, Stdio::new(replies, libc::O_WRONLY)?))
+    Ok((requests, Stdio::new(replies, libc::O_WRONLY)?, reconnected))
 }
 
 /// Own every descriptor in the received control data before any check.
@@ -168,7 +175,8 @@ mod tests {
         let (shim, host) = UnixStream::pair().unwrap();
         let (read, mut write) = std::io::pipe().unwrap();
         send_stdio(&shim, read.as_fd(), write.as_fd()).unwrap();
-        let (stdin, stdout) = receive_stdio(&host).unwrap();
+        let (stdin, stdout, reconnected) = receive_stdio(&host).unwrap();
+        assert!(!reconnected);
         assert_eq!((stdin.kind, stdout.kind), (Kind::Pipe, Kind::Pipe));
         write.write_all(b"x").unwrap();
         let mut got = [0_u8; 1];
@@ -176,6 +184,11 @@ mod tests {
         assert_eq!(&got, b"x");
         File::from(stdout.fd).write_all(b"y").unwrap();
         (&shim).write_all(b"z").unwrap();
+        assert!(receive_stdio(&host).is_err());
+        let (read2, write2) = std::io::pipe().unwrap();
+        send_stdio_flag(&shim, (read2.as_fd(), write2.as_fd()), true).unwrap();
+        assert!(receive_stdio(&host).unwrap().2);
+        send_fds(&shim, &[read2.as_raw_fd(), write2.as_raw_fd()], 2).unwrap();
         assert!(receive_stdio(&host).is_err());
     }
 
@@ -197,7 +210,7 @@ mod tests {
         for count in counts {
             let (shim, host) = UnixStream::pair().unwrap();
             let (read, write) = std::io::pipe().unwrap();
-            send_fds(&shim, &vec![write.as_raw_fd(); *count]).unwrap();
+            send_fds(&shim, &vec![write.as_raw_fd(); *count], 0).unwrap();
             drop(write);
             assert!(receive_stdio(&host).is_err(), "{count}");
             assert!(writer_closed(&read), "{count} descriptors leaked");

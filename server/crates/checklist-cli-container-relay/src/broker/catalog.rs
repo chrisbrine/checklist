@@ -15,10 +15,15 @@ type Enrollments<S> = BTreeMap<ConversationTarget, Enrolled<S>>;
 /// conversation's list, and on a pooled channel it is a joining conversation's (Codex
 /// lists once per conversation), so each enrolled conversation keeps the channel's list
 /// of its enrollment (CL-568).
-#[derive(Default)]
 pub(super) struct Announced(listing::Announced);
 
 impl Announced {
+    /// Restore any declared listings recorded before a container host restart (CL-701).
+    pub(super) fn restored<H: Host>(host: &H) -> Self {
+        let (snapshot, reconnected) = host.declared_catalog();
+        Self(listing::Announced::from_declared(snapshot, reconnected))
+    }
+
     /// The enrolled conversations' tools, or the host's stored catalog before the
     /// first enrollment. The channel remembers what it listed.
     pub(super) fn list<H: Host>(
@@ -34,6 +39,7 @@ impl Announced {
             .next()
             .filter(|only| conversations.all(|other| other == *only));
         self.0.listed(&id, &[None, only], &listing::listing(&tools));
+        host.remember_declared(self.0.declared_snapshot());
         let mut list = vec![json!({
             "name":"service_info",
             "description":"Read Checklist status for this container conversation.",
@@ -46,16 +52,36 @@ impl Announced {
 
     /// The shim dropped the reply to `id`, a list or a marked call among them, so the
     /// client may lack the tools that it gave: mark the next reply that it receives.
-    pub(super) fn reply_dropped(&mut self, id: &Value) {
+    pub(super) fn reply_dropped<H: Host>(&mut self, host: &H, id: &Value) {
         self.0.reply_dropped(id);
+        host.remember_declared(self.0.declared_snapshot());
     }
 
-    /// `conversation` enrolled. The channel forgets the conversations that it no longer
-    /// carries, after an eviction among them.
-    pub(super) fn enrolled<S>(&mut self, conversation: Uuid, enrolled: &Enrollments<S>) {
+    /// `conversation` enrolled: keep the channel's last list unless it already has its own.
+    pub(super) fn enrolled<H: Host>(&mut self, host: &H, conversation: Uuid) {
         self.0.enrolled(conversation);
-        self.0
-            .retain(|kept| enrolled.keys().any(|target| target.conversation == *kept));
+        host.remember_declared(self.0.declared_snapshot());
+    }
+
+    /// Forget `conversation` once it is no longer enrolled (eviction or revocation).
+    pub(super) fn forget_if_absent<H: Host>(
+        &mut self,
+        host: &H,
+        conversation: Uuid,
+        enrolled: &Enrollments<H::Session>,
+    ) {
+        if !enrolled
+            .keys()
+            .any(|target| target.conversation == conversation)
+        {
+            self.0.forget(conversation);
+            host.remember_declared(self.0.declared_snapshot());
+        }
+    }
+
+    /// Whether a catalog change notice is pending delivery on the next reply.
+    pub(super) fn has_pending(&self) -> bool {
+        self.0.has_pending()
     }
 
     /// Mark the reply of a call that `changed` the enrollments when `tools/list` would

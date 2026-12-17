@@ -1,13 +1,16 @@
+mod actionable;
+mod actionable_sql;
 mod inbox_cursor;
 mod inbox_page;
 mod inbox_projects;
 mod native_recovery;
 mod pending_notes;
 mod phases;
+mod pointer;
 mod received;
 use super::{routing, *};
 use checklist_domain::{
-    communication::{explicitly_received, preview},
+    communication::{delivery_timeline::zero_copy_timeline, explicitly_received, preview},
     identity::{Audience, Digest},
 };
 use checklist_store_communication::records::{
@@ -75,17 +78,32 @@ pub async fn delivery_list(
         return Err(Error::NotFound.into());
     }
     let deliveries = phases::deliveries(db, project, id).await?;
-    let mut data = json!({"message_id":id,"deliveries":deliveries});
+    Ok(delivery_list_body(
+        id,
+        (subject, selected),
+        deliveries,
+        (pickup_pending, created_at),
+    ))
+}
+
+fn delivery_list_body(
+    id: &str,
+    (subject, selected): (&str, &str),
+    deliveries: Vec<Value>,
+    (pickup_pending, created_at): (bool, Value),
+) -> Value {
+    let mut data = json!({"message_id": id, "deliveries": deliveries});
     data[subject] = json!(selected);
-    if deliveries.is_empty() {
+    if data["deliveries"].as_array().is_some_and(Vec::is_empty) {
         data["delivery_status"] = json!(if pickup_pending {
             "saved_for_pickup"
         } else {
             "history_only"
         });
+        data["timeline"] = json!(zero_copy_timeline(pickup_pending, &created_at));
         data["created_at"] = created_at;
     }
-    Ok(data)
+    data
 }
 
 async fn exact_participant(
@@ -210,28 +228,79 @@ pub async fn bounded_inbox(
     .await?;
     projects.dedup();
 
-    let mut inbox = inbox_page::Inbox::new(budget, native_recovery, carry_deferred)?;
     let scope = inbox_page::Scope::new(caller, &projects, eligible_projects, designation);
     if let Some(input) = page {
-        let page = inbox_cursor::Page::open(db, caller, &projects, designation, input).await?;
-        inbox.paginate(db, &scope, page).await?;
-    } else {
-        inbox.scan(db, &scope).await?;
+        return dispatch_page(
+            db,
+            &scope,
+            explicit_project,
+            input,
+            (native_recovery, carry_deferred, budget),
+        )
+        .await;
     }
+    let mut inbox = inbox_page::Inbox::new(budget, native_recovery, carry_deferred)?;
+    inbox.scan(db, &scope).await?;
     inbox.finish()
 }
 
-/// Request details are an owner surface. The registry checks the exact project grant.
+async fn dispatch_page(
+    db: &mut PgConnection,
+    scope: &inbox_page::Scope<'_>,
+    explicit_project: Option<&str>,
+    input: InboxPageInput<'_>,
+    (native_recovery, carry_deferred, budget): (Vec<Value>, bool, InboxBudget),
+) -> Result<Box<RawValue>, ReadError> {
+    if input.query.is_exact_pointer() {
+        return pointer::read_exact(
+            db,
+            scope,
+            explicit_project,
+            pointer::PointerRequest {
+                delivery_id: input.query.delivery_id,
+                message_id: input.query.message_id,
+                notification_ref: input.query.notification_ref,
+                key: input.key,
+            },
+            (native_recovery, carry_deferred, budget),
+        )
+        .await;
+    }
+    if input.query.uses_actionable_view() {
+        return actionable::read_actionable(
+            db,
+            scope,
+            actionable::ActionableInput {
+                query: &input.query,
+                explicit_project,
+                key: input.key,
+                native_recovery,
+                carry_deferred,
+                budget,
+            },
+        )
+        .await;
+    }
+    let mut inbox = inbox_page::Inbox::new(budget, native_recovery, carry_deferred)?;
+    let page = inbox_cursor::Page::open(db, scope.caller, scope.projects, scope.designation, input)
+        .await?;
+    inbox.paginate(db, scope, page).await?;
+    inbox.finish()
+}
+
+/// Read one Human Request under the caller's exact project grant.
+/// Owners see the full owner record; agents see ticket-bound requests on non-trashed tickets.
 pub async fn request_get(
     db: &mut PgConnection,
     caller: &Subject,
     project: &str,
     request: &str,
 ) -> Result<Value, ReadError> {
-    if caller.audience != Audience::Owner {
-        return Err(Error::Unauthorized.into());
+    match caller.audience {
+        Audience::Owner => Ok(super::requests::view(db, project, request).await?),
+        Audience::Agent => Ok(super::requests::agent_view(db, project, request).await?),
+        _ => Err(Error::Unauthorized.into()),
     }
-    Ok(super::requests::view(db, project, request).await?)
 }
 
 pub struct InboxSelection<'a> {

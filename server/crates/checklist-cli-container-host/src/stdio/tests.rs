@@ -14,7 +14,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 fn handoff(requests: BorrowedFd<'_>, replies: BorrowedFd<'_>) -> io::Result<(Stdio, Stdio)> {
     let (shim, host) = StdStream::pair()?;
     send_stdio(&shim, requests, replies)?;
-    receive_stdio(&host)
+    let (requests, replies, reconnected) = receive_stdio(&host)?;
+    assert!(!reconnected);
+    Ok((requests, replies))
 }
 
 /// One request line in, one reply line out, then the provider half-closes its

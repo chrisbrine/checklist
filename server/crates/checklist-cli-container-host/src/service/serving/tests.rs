@@ -121,7 +121,7 @@ impl Fixture {
             workspace: &serving.1,
             store: &serving.2,
             issuers: &issuers,
-            registry: &registry,
+            registry: &registry, supervisor: Supervisor::new(|| Ok(()), RECHECK_BOUND, true),
             pinned_claude: Cell::new(None),
             host_can_capture,
             read_cwd: fixture_cwd,
@@ -201,7 +201,7 @@ fn fake_channel(
         proc,
         entry,
         dynamic: Default::default(),
-        conflict: None,
+        conflict: None, reconnected: false,
     })
 }
 
@@ -318,3 +318,5 @@ async fn a_bindable_folder_whose_cwd_moved_after_admission_lists_no_work_source_
     let tools = fixture.initial_tools(&serving, || true).await;
     assert!(!lists(&tools, "work_source_capture"));
 }
+
+mod relay_tests;

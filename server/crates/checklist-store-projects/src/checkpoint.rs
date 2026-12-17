@@ -1,8 +1,10 @@
 //! Shared structured checkpoint parsing, credential redaction, open-direction lookup,
 //! and required dependency reads used by `work_checkpoint` (CL-644) and `work_resume` (CL-645).
 
+mod messages;
 mod parse;
 mod queries;
+pub use messages::hydrate_recent_messages;
 pub use queries::{
     attach_checkpoint_summary, load_latest_checkpoint_record, load_open_directions,
     load_required_dependencies,

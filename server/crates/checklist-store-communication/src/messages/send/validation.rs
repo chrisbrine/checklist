@@ -79,8 +79,12 @@ pub(super) fn attach_reply<'a>(
     note: &mut Note<'a>,
     reply: Option<&'a Original>,
     bounded_reply: bool,
+    reply_action: bool,
 ) -> Result<(), Fault> {
     if let Some(original) = reply {
+        if reply_action && note.task.is_none() {
+            note.task = original.task.as_deref();
+        }
         if original.task.as_deref() != note.task
             || matches!((original.triage.as_deref(), note.triage), (Some(old), Some(new)) if old != new)
         {
@@ -105,28 +109,29 @@ pub(super) async fn scope(
     explicit: Option<&str>,
     flags: Flags,
 ) -> Result<(), Fault> {
-    let project = work.project;
-    let Flags {
-        protected,
-        bounded_reply,
-    } = flags;
+    check_mention_policy(input, note, explicit, flags)?;
     let composer = work.actor.proof.is_some()
         && explicit.is_some()
         && input.expected_recipient_generation.is_some();
-    let ordinary = !protected && !bounded_reply && explicit.is_none() && note.task.is_some();
-    if input.mention_target.is_some()
-        && (!ordinary
-            || note.audience.is_some()
-            || input.triage_id.is_some()
-            || input.epic_id.is_some())
-    {
+    check_task(db, work, input, note, composer).await?;
+    check_groups(db, work.project, note).await
+}
+
+fn check_mention_policy(
+    input: &Send,
+    note: &Note<'_>,
+    explicit: Option<&str>,
+    flags: Flags,
+) -> Result<(), Fault> {
+    let plain_send = !flags.protected && !flags.bounded_reply && !flags.tracked_reply;
+    if input.mention_target.is_some() && !(plain_send && input.epic_id.is_none()) {
         return Err(Fault::code("INVALID_INPUT"));
     }
+    let ordinary = plain_send && explicit.is_none() && note.task.is_some();
     if ordinary && input.mention_target.is_none() {
         mentions::require_unmentioned(note.body)?;
     }
-    check_task(db, work, input, note, composer).await?;
-    check_groups(db, project, note).await
+    Ok(())
 }
 async fn check_task(
     db: &mut PgConnection,

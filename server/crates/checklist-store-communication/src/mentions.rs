@@ -1,29 +1,40 @@
 use crate::{messages, write::Write};
 
 mod preparation;
+mod preview;
+mod route;
+use route::{Candidate, candidates, recipients, route};
 use checklist_domain::{
     communication::{
-        Audience,
+        Audience, Recipient,
         mentions::{self, MAX_MENTIONS, PARSER_VERSION, Selection, Target},
     },
     identity::{Digest, identifier_valid},
 };
-use checklist_store_projects::Fault;
+use checklist_store_projects::{Fault, id};
 use checklist_store_routing::routing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Prepare {
-    task_id: String,
+    task_id: Option<String>,
+    triage_id: Option<String>,
+    audience: Option<Audience>,
+    #[serde(default, deserialize_with = "recipient_field")]
+    recipient: Option<Recipient>,
     body: String,
     reply_to: Option<String>,
     #[serde(default)]
     selections: Vec<Selection>,
+}
+
+fn recipient_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Recipient>, D::Error> {
+    Recipient::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -32,10 +43,27 @@ struct Plan {
     sender: Value,
     body_sha256: Digest,
     parser: String,
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    triage_id: Option<String>,
+    #[serde(default)]
+    audience: Option<String>,
+    #[serde(default)]
+    explicit: Option<String>,
     reply_to: Option<String>,
     message_id: String,
     targets: Vec<Target>,
     recipients_sha256: Digest,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RouteScope<'a> {
+    pub(super) task: Option<&'a str>,
+    pub(super) triage: Option<&'a str>,
+    pub(super) audience: Option<Audience>,
+    pub(super) explicit: Option<&'a str>,
+    pub(super) reply_to: Option<&'a str>,
 }
 
 pub async fn prepare(
@@ -45,12 +73,12 @@ pub async fn prepare(
 ) -> Result<Value, Fault> {
     let mut input: Prepare =
         serde_json::from_value(args.clone()).map_err(|_| Fault::code("INVALID_INPUT"))?;
-    preparation::validate(&input)?;
-    if messages::ticket(db, work.project, &input.task_id).await?["trashed"] == true {
-        return Err(Fault::code("NOT_FOUND"));
-    }
-    messages::ordinary_reply_scope(db, work.project, &input.task_id, input.reply_to.as_deref())
-        .await?;
+    let explicit = match &input.recipient {
+        Some(Recipient::Session { session_id }) => Some(id(&json!(session_id))?.to_owned()),
+        None => None,
+    };
+    preparation::validate(&input, explicit.as_deref())?;
+    verify_prepare_subjects(db, work.project, &input).await?;
     let tokens = parse(&input.body)?;
     let selected = preparation::selections(&tokens, std::mem::take(&mut input.selections))?;
     let queries: Vec<_> = tokens.iter().map(|token| token.query).collect();
@@ -58,42 +86,106 @@ pub async fn prepare(
     let (results, targets, unresolved) = preparation::resolve(tokens, &choices, selected)?;
     let body_sha256 = Digest::hash(input.body.as_bytes());
     let mut result = json!({
-        "body_sha256":body_sha256,"parser":PARSER_VERSION,"tokens":results,
-        "delivery_capability":"pickup_only","push_available":false,
-        "state":if unresolved { "needs_selection" } else if targets.is_empty() { "untagged" } else { "prepared" },
+        "body_sha256": body_sha256,
+        "parser": PARSER_VERSION,
+        "tokens": results,
+        "delivery_capability": "pickup_only",
+        "push_available": false,
+        "state": if unresolved { "needs_selection" } else if targets.is_empty() { "untagged" } else { "prepared" },
     });
-    if unresolved || targets.is_empty() {
+    if unresolved {
         return Ok(result);
     }
-    let route = route(
+    let summary = preview::build(db, work, &input, explicit.as_deref(), &targets).await?;
+    attach_preview_fields(&mut result, &summary);
+    save_plan(
         db,
         work,
-        &input.task_id,
-        input.reply_to.as_deref(),
-        &targets,
+        &input,
+        explicit,
+        (body_sha256, targets, &summary.route),
+        &mut result,
     )
     .await?;
+    Ok(result)
+}
+
+async fn verify_prepare_subjects(
+    db: &mut PgConnection,
+    project: &str,
+    input: &Prepare,
+) -> Result<(), Fault> {
+    if let Some(task_id) = input.task_id.as_deref() {
+        if messages::ticket(db, project, task_id).await?["trashed"] == true {
+            return Err(Fault::code("NOT_FOUND"));
+        }
+        messages::ordinary_reply_scope(db, project, task_id, input.reply_to.as_deref()).await?;
+    }
+    if let Some(triage_id) = input.triage_id.as_deref() {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM checklist.triages WHERE project_id=$1 AND id=$2)",
+        )
+        .bind(project)
+        .bind(triage_id)
+        .fetch_one(db)
+        .await?;
+        if !exists {
+            return Err(Fault::code("NOT_FOUND"));
+        }
+    }
+    Ok(())
+}
+
+fn attach_preview_fields(result: &mut Value, summary: &preview::PreviewSummary) {
+    result["recipients"] = json!(summary.recipients);
+    result["exclusions"] = json!(summary.exclusions);
+    result["no_current_recipient"] = json!(summary.no_current_recipient);
+    result["expected_delivery_status"] = json!(summary.expected_delivery_status);
+    result["delivery_capability"] = json!(summary.delivery_capability);
+    result["push_available"] = json!(false);
+}
+
+async fn save_plan(
+    db: &mut PgConnection,
+    work: &Write<'_>,
+    input: &Prepare,
+    explicit: Option<String>,
+    (body_sha256, targets, resolved): (Digest, Vec<Target>, &routing::Route),
+    result: &mut Value,
+) -> Result<(), Fault> {
     let plan = Plan {
         incarnation: incarnation(db).await?,
         sender: sender(db, work).await?,
         body_sha256,
         parser: PARSER_VERSION.into(),
-        reply_to: input.reply_to,
+        task_id: input.task_id.clone(),
+        triage_id: input.triage_id.clone(),
+        audience: input.audience.map(|a| a.wire().to_owned()),
+        explicit,
+        reply_to: input.reply_to.clone(),
         message_id: Uuid::new_v4().to_string(),
         targets,
-        recipients_sha256: recipients(&route)?,
+        recipients_sha256: recipients(resolved)?,
     };
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let expires: f64 = sqlx::query_scalar(
         "INSERT INTO checklist.workflow_records(id,project_id,task_id,family,revision,state,actor,created_at,details)
          VALUES($1,$2,$3,'ordinary_mention_plan',1,'prepared',$4,clock_timestamp(),$5)
          RETURNING extract(epoch FROM created_at+interval '5 minutes')::double precision",
-    ).bind(&token).bind(work.project).bind(&input.task_id).bind(&work.actor.principal)
-        .bind(json!(plan)).fetch_one(db).await?;
+    )
+    .bind(&token)
+    .bind(work.project)
+    .bind(&input.task_id)
+    .bind(&work.actor.principal)
+    .bind(json!(plan))
+    .fetch_one(db)
+    .await?;
     result["mention_target"] = json!(token);
     result["expires_at"] = json!(expires);
-    result["references"] = json!(plan.targets);
-    Ok(result)
+    if !plan.targets.is_empty() {
+        result["references"] = json!(plan.targets);
+    }
+    Ok(())
 }
 
 pub(crate) fn require_unmentioned(body: &str) -> Result<(), Fault> {
@@ -113,48 +205,58 @@ pub(crate) struct PreparedRoute {
     pub references: Value,
 }
 
+pub(crate) struct ConsumeInput<'a> {
+    pub task: Option<&'a str>,
+    pub triage: Option<&'a str>,
+    pub audience: Option<Audience>,
+    pub explicit: Option<&'a str>,
+    pub reply_to: Option<&'a str>,
+    pub body: &'a str,
+    pub token: &'a str,
+}
+
 pub(crate) async fn consume(
     db: &mut PgConnection,
     work: &Write<'_>,
-    task: &str,
-    reply_to: Option<&str>,
-    body: &str,
-    token: &str,
+    input: ConsumeInput<'_>,
 ) -> Result<PreparedRoute, Fault> {
     let stored: Value = sqlx::query_scalar(
         "SELECT details FROM checklist.workflow_records
-         WHERE project_id=$1 AND task_id=$2 AND id=$3 AND family='ordinary_mention_plan' AND actor=$4
+         WHERE project_id=$1 AND id=$2 AND family='ordinary_mention_plan'
+           AND task_id IS NOT DISTINCT FROM $3 AND actor=$4
            AND state='prepared' AND created_at+interval '5 minutes'>clock_timestamp() FOR UPDATE",
-    ).bind(work.project).bind(task).bind(token).bind(&work.actor.principal)
-        .fetch_optional(&mut *db).await?.ok_or_else(|| Fault::code("RECIPIENT_CHANGED"))?;
+    )
+    .bind(work.project)
+    .bind(input.token)
+    .bind(input.task)
+    .bind(&work.actor.principal)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or_else(|| Fault::code("RECIPIENT_CHANGED"))?;
     let plan: Plan =
         serde_json::from_value(stored).map_err(|_| Fault::code("RECIPIENT_CHANGED"))?;
-    if plan.body_sha256 != Digest::hash(body.as_bytes())
-        || plan.parser != PARSER_VERSION
-        || plan.reply_to.as_deref() != reply_to
-        || plan.incarnation != incarnation(db).await?
-        || plan.sender != sender(db, work).await?
-        || plan.targets.is_empty()
-        || plan.targets.len() > MAX_MENTIONS
+    let current_inc = incarnation(db).await?;
+    let current_sender = sender(db, work).await?;
+    preparation::verify_plan(&plan, &input, current_inc, &current_sender)?;
+    let mut route = route(
+        db,
+        work,
+        RouteScope {
+            task: input.task,
+            triage: input.triage,
+            audience: input.audience,
+            explicit: input.explicit,
+            reply_to: input.reply_to,
+        },
+        &plan.targets,
+    )
+    .await?;
+    if (input.explicit.is_some() && route.targets.is_empty())
+        || recipients(&route)? != plan.recipients_sha256
     {
         return Err(Fault::code("RECIPIENT_CHANGED"));
     }
-    let mut route = route(db, work, task, reply_to, &plan.targets).await?;
-    if recipients(&route)? != plan.recipients_sha256 {
-        return Err(Fault::code("RECIPIENT_CHANGED"));
-    }
-    let changed = sqlx::query(
-        "UPDATE checklist.workflow_records SET state='used',revision=revision+1
-         WHERE project_id=$1 AND id=$2 AND family='ordinary_mention_plan' AND state='prepared'",
-    )
-    .bind(work.project)
-    .bind(token)
-    .execute(db)
-    .await?
-    .rows_affected();
-    if changed != 1 {
-        return Err(Fault::code("RECIPIENT_CHANGED"));
-    }
+    mark_plan_used(db, work.project, input.token).await?;
     route.message_id = Some(plan.message_id);
     let references: Vec<_> = plan
         .targets
@@ -169,6 +271,22 @@ pub(crate) async fn consume(
         route,
         references: json!(references),
     })
+}
+
+async fn mark_plan_used(db: &mut PgConnection, project: &str, token: &str) -> Result<(), Fault> {
+    let changed = sqlx::query(
+        "UPDATE checklist.workflow_records SET state='used',revision=revision+1
+         WHERE project_id=$1 AND id=$2 AND family='ordinary_mention_plan' AND state='prepared'",
+    )
+    .bind(project)
+    .bind(token)
+    .execute(db)
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        return Err(Fault::code("RECIPIENT_CHANGED"));
+    }
+    Ok(())
 }
 
 async fn incarnation(db: &mut PgConnection) -> Result<Uuid, Fault> {
@@ -197,137 +315,4 @@ async fn sender(db: &mut PgConnection, work: &Write<'_>) -> Result<Value, Fault>
             work.actor.grant
         ]))
     }
-}
-
-struct Candidate {
-    target: Target,
-    queries: BTreeSet<String>,
-    description: Value,
-}
-
-async fn candidates(
-    db: &mut PgConnection,
-    project: &str,
-    queries: &[&str],
-) -> Result<Vec<Candidate>, Fault> {
-    if queries.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut matches = Vec::new();
-    let tickets: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT id::text,key,title FROM checklist.tickets
-         WHERE project_id=$1 AND key=ANY($2::text[]) AND NOT purged AND NOT trashed ORDER BY id",
-    )
-    .bind(project)
-    .bind(queries)
-    .fetch_all(&mut *db)
-    .await?;
-    for (task_id, key, title) in tickets {
-        let target = Target::Ticket { task_id };
-        let description = json!({"target":target,"project_id":project,"key":key,"title":title});
-        matches.push(Candidate {
-            target,
-            queries: [key].into(),
-            description,
-        });
-    }
-    let sessions: Vec<(String, String, String)> =
-        sqlx::query_as(include_str!("mentions_candidates.sql"))
-            .bind(project)
-            .bind(queries)
-            .fetch_all(&mut *db)
-            .await?;
-    for (session_id, provider, label) in sessions {
-        let Some(current) =
-            routing::live_session(db, project, &session_id, Some("session_inbox")).await?
-        else {
-            continue;
-        };
-        let target = Target::Session {
-            session_id: session_id.clone(),
-            authorization_generation: current.generation.to_string(),
-        };
-        let description =
-            json!({"target":target,"project_id":project,"provider":provider,"label":label});
-        matches.push(Candidate {
-            target,
-            queries: [session_id, label].into(),
-            description,
-        });
-    }
-    matches.sort_by_cached_key(|choice| json!(choice.target).to_string());
-    Ok(matches)
-}
-
-async fn route(
-    db: &mut PgConnection,
-    work: &Write<'_>,
-    task: &str,
-    reply_to: Option<&str>,
-    targets: &[Target],
-) -> Result<routing::Route, Fault> {
-    let sender = work.actor.session.as_deref();
-    let mut route =
-        routing::handlers(db, work.project, Some(task), None, Audience::All, sender).await?;
-    if reply_to.is_some() {
-        route.targets.clear();
-        route.stale = None;
-    }
-    for target in targets {
-        match target {
-            Target::Ticket { task_id } => {
-                let visible: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM checklist.tickets WHERE project_id=$1 AND id=$2 AND NOT purged AND NOT trashed)",
-                ).bind(work.project).bind(task_id).fetch_one(&mut *db).await?;
-                if !visible {
-                    return Err(Fault::code("RECIPIENT_CHANGED"));
-                }
-                let tagged = routing::handlers(
-                    db,
-                    work.project,
-                    Some(task_id),
-                    None,
-                    Audience::Holder,
-                    sender,
-                )
-                .await?;
-                for recipient in tagged.targets.into_values() {
-                    route.add(recipient);
-                }
-            }
-            Target::Session {
-                session_id,
-                authorization_generation,
-            } => {
-                let live =
-                    routing::live_session(db, work.project, session_id, Some("session_inbox"))
-                        .await?
-                        .filter(|session| {
-                            session.generation.to_string() == *authorization_generation
-                        })
-                        .ok_or_else(|| Fault::code("RECIPIENT_CHANGED"))?;
-                route.add(live.target("mention", None));
-            }
-        }
-    }
-    route.pickup &= route.targets.is_empty();
-    Ok(route)
-}
-
-fn recipients(route: &routing::Route) -> Result<Digest, Fault> {
-    let current: Vec<_> = route
-        .targets
-        .values()
-        .map(|target| {
-            json!([
-                target.session,
-                target.generation,
-                target.role,
-                target.attempt,
-                target.grant,
-                target.triage
-            ])
-        })
-        .collect();
-    Ok(Digest::canonical(&(current, route.pickup, &route.stale))?)
 }

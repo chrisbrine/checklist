@@ -3,7 +3,7 @@ use checklist_domain::communication::container_relay::{self, Outcome, Reason};
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use serde::Serialize;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, value::RawValue};
 use sqlx::PgConnection;
 
 pub fn closed_status(status: &str) -> bool {
@@ -113,42 +113,9 @@ pub fn route_receipt(receipt: &Value) -> Option<Value> {
         };
         return Some(outcome.receipt());
     }
-    if receipt["route"] != "codex_app_queue" {
-        return None;
-    }
-    let mut public = json!({"route":"codex_app_queue"});
-    for (field, allowed) in [
-        ("result", "provider_accepted refused failed uncertain"),
-        ("observer", "codex_state_5_threads_source"),
-        ("source", "vscode exec mcp subagent unknown"),
-        ("reason_code", "source_vscode source_exec source_mcp source_subagent source_unknown thread_missing
-            database_missing database_version_unsupported database_locked schema_unrecognized database_read_error
-            database_unsafe recipient_invalid route_disabled registration_unproven queue_command_failed queue_outcome_unknown queue_occupied"),
-        ("queue_poll_result", "not_started item_unconfirmed removed removed_exec_holder pending_after_20s database_missing
-            database_version_unsupported database_locked schema_unrecognized database_read_error database_unsafe
-            authorization_changed acknowledged service_restarted queue_occupied"),
-        ("open_result", "not_started not_needed loaded_pending state_unknown exec_holder disabled refused
-            authorization_changed exited_zero failed outcome_unknown cooldown fence_not_recorded multiple_items"),
-    ] {
-        if let Some(value) = receipt[field].as_str().filter(|value| allowed.split_whitespace().any(|v| v == *value)) {
-            public[field] = json!(value);
-        }
-    }
-    if let Some(item) = receipt["queued_item_id"].as_str().filter(|item| {
-        (1..=160).contains(&item.len())
-            && item
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    }) {
-        public["queued_item_id"] = json!(item);
-    }
-    if let Some(status) = receipt["open_exit_status"]
-        .as_i64()
-        .filter(|status| (-1..=255).contains(status))
-    {
-        public["open_exit_status"] = json!(status);
-    }
-    Some(public)
+    (receipt["route"] == "codex_app_queue")
+        .then(|| checklist_domain::communication::delivery_timeline::sanitize_codex_receipt(receipt))
+        .flatten()
 }
 
 pub async fn delivery(

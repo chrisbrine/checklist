@@ -37,6 +37,7 @@ pub(super) fn catalog_membership(
         return None;
     }
     match (swift, rust) {
+        (None, Some(_)) if tool == "human_request_get" => Some("docs/mcp-contract.md#human-request-answers-and-reads-cl-709"),
         (None, Some(_)) if matches!(tool, "work_handoff" | "changes_list" | "my_work" | "work_resume") => Some("docs/mcp-contract.md#task-and-work-tools"),
         (Some(_), None) => ALWAYS_OMITTED
             .iter()

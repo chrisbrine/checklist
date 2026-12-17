@@ -321,3 +321,56 @@ pub(crate) use note_and_reply_inputs::{
 
 #[path = "contract_598.rs"]
 mod contract_598;
+
+#[path = "human_request_answers.rs"]
+mod human_request_answers;
+
+async fn start_mcp_server(c: &Case, include_ordinary: bool) -> (String, tokio::task::JoinHandle<()>) {
+    let registry = c
+        .fixture
+        .registry(checklist_domain::identity::Origin::parse("https://checklist.test").unwrap());
+    let routes = registry.routers();
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(
+        checklist_api::base::limits::TRANSIENT_BYTES,
+    ));
+    let mcp = registry.protect_mcp(routes.mcp);
+    let router = if include_ordinary {
+        routes.ordinary.merge(mcp)
+    } else {
+        mcp
+    }
+    .layer(axum::Extension(permits));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (base, handle)
+}
+
+async fn workflow(c: &Case, access: &str, method: &'static str, args: Value) -> Value {
+    let admission = c
+        .fixture
+        .service
+        .mint(access, Audience::Agent)
+        .await
+        .unwrap();
+    let receipt = c
+        .fixture
+        .service
+        .write_workflow(
+            access,
+            PROJECT,
+            method,
+            &args,
+            (
+                Mutation {
+                    command_id: &admission.command_id.to_string(),
+                    admission: Some(admission.proof()),
+                    signature: None,
+                },
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    unpack(&c.fixture.pool, Ok(receipt)).await.unwrap()
+}

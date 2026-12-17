@@ -7,7 +7,7 @@
 
 mod reconnect;
 
-use crate::{Refusal, passing::send_stdio};
+use crate::{Refusal, passing::send_stdio_flag};
 use checklist_cli_host::shim::container::control;
 pub use control::{Reply, wait};
 use reconnect::{BACKOFF, Stdio};
@@ -50,9 +50,8 @@ fn connect(socket: &Path) -> io::Result<UnixStream> {
 }
 
 /// Pass `stdio` on one connection and wait for its reply.
-fn exchange(stream: &UnixStream, (stdin, stdout): Stdio<'_>) -> io::Result<Reply> {
-    let sent = send_stdio(stream, stdin, stdout);
-    after_send(stream, sent)
+fn exchange(stream: &UnixStream, stdio: Stdio<'_>, reconnected: bool) -> io::Result<Reply> {
+    after_send(stream, send_stdio_flag(stream, stdio, reconnected))
 }
 
 /// A host that refuses at once (`HOST_BUSY`) can close before the stdio message

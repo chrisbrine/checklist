@@ -40,6 +40,7 @@ struct DetailHistoryRecord: Identifiable {
 struct DetailDeliverySnapshot {
     let rows: [WatchValue]
     let savedForPickup: Bool
+    let timeline: [WatchValue]
 
     init(_ value: WatchValue, subject: NoteSubject, message: OpaqueID) throws {
         guard value["message_id"].string.opaqueID == message,
@@ -51,6 +52,7 @@ struct DetailDeliverySnapshot {
             throw ClientError.invalidResponse
         }
         savedForPickup = rows.isEmpty && value["delivery_status"].string == "saved_for_pickup"
+        timeline = value["timeline"].array
     }
 
     static func read(_ client: ChecklistClient, subject: NoteSubject, message: OpaqueID) async throws -> Self {

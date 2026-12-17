@@ -9,10 +9,11 @@ pub mod events;
 pub mod mcp;
 
 pub use checklist_domain::communication::container_relay::WakeContext;
+pub use checklist_domain::communication::message_semantics::MessagePurpose;
 pub use checklist_domain::identity::{
-    CODEX_HANDOFF_REPORT_CAPABILITY, ContainerFolder, ContainerWorkspace, ConversationProofTarget,
-    ConflictRoute, Digest, Envelope, FolderBind, FolderPeer, MachineHost, MachinePlatform,
-    RouteConflictReport, Signature, encode_secret,
+    CODEX_HANDOFF_REPORT_CAPABILITY, ConflictRoute, ContainerFolder, ContainerWorkspace,
+    ConversationProofTarget, Digest, Envelope, FolderBind, FolderPeer, MachineHost,
+    MachinePlatform, RouteConflictReport, Signature, encode_secret,
 };
 pub use identity::{
     Attestor, BrokerBinding, Enrollment, Installation, Machine, PendingConversationProof,

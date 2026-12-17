@@ -58,7 +58,7 @@ fn descriptions_leave_shared_route_text_to_the_session() {
 #[test]
 fn routine_work_set_is_small_and_covers_the_worker_loop() {
     let work = ToolSet::Work.tools();
-    assert!(work.len() <= 40, "{} Work tools", work.len());
+    assert!(work.len() <= 45, "{} Work tools", work.len());
     for name in [
         "task_context",
         "work_claim",

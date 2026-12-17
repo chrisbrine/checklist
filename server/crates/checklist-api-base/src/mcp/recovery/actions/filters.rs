@@ -7,7 +7,7 @@ pub(super) fn copy_cursor_filters(source: &Value, args: &mut Map<String, Value>)
     if let Some(text) = safe_text(&source["text"]) {
         args.insert("text".into(), json!(text));
     }
-    for key in ["keys", "status_ids", "fields"] {
+    for key in ["keys", "status_ids", "fields", "action_types"] {
         if let Some(values) = safe_filter_list(&source[key], key == "keys") {
             args.insert(key.into(), json!(values));
         }

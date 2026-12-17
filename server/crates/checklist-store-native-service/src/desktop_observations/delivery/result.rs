@@ -1,4 +1,5 @@
 use super::*;
+use checklist_domain::communication::delivery_timeline::append_route_receipt;
 
 struct ResultFields<'a> {
     push: &'static str,
@@ -32,17 +33,27 @@ fn classify_result<'a>(
     })
 }
 
-pub(super) async fn record_result(
+type LockedDelivery = (
+    Option<Value>,
+    Value,
+    Option<Value>,
+    Option<Value>,
+    Option<Value>,
+    String,
+);
+
+async fn lock_delivery_state(
     db: &mut PgConnection,
     target: &Target,
     delivery: &str,
     job: &JobFence,
-    input: &DeliveryResult,
-) -> Result<(Value, Vec<EventDraft>), Error> {
-    let fields = classify_result(&input.result, target.provider)?;
-    let (saved, current, failures): (Option<Value>, Value, Option<Value>) = sqlx::query_as(
+    intent: Uuid,
+) -> Result<LockedDelivery, Error> {
+    sqlx::query_as(
         "SELECT d.details->'desktop_relay_result',d.details->'recipient_grant',
-           d.details->'claude_observation_failures'
+           d.details->'claude_observation_failures',d.details->'transport_receipt',
+           d.details->'route_receipts',
+           to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
          FROM checklist.deliveries d JOIN checklist.delivery_effect_attempts a
            ON a.project_id=d.project_id AND a.delivery_id=d.id
          WHERE d.project_id=$1 AND d.id=$2 AND a.job_id=$3 AND a.lease_epoch=$4 AND a.intent_id=$5
@@ -52,10 +63,22 @@ pub(super) async fn record_result(
     .bind(delivery)
     .bind(job.id)
     .bind(job.epoch)
-    .bind(input.intent)
-    .fetch_optional(&mut *db)
+    .bind(intent)
+    .fetch_optional(db)
     .await?
-    .ok_or(Error::LeaseLost)?;
+    .ok_or(Error::LeaseLost)
+}
+
+pub(super) async fn record_result(
+    db: &mut PgConnection,
+    target: &Target,
+    delivery: &str,
+    job: &JobFence,
+    input: &DeliveryResult,
+) -> Result<(Value, Vec<EventDraft>), Error> {
+    let fields = classify_result(&input.result, target.provider)?;
+    let (saved, current, failures, prev_receipt, prev_history, now) =
+        lock_delivery_state(db, target, delivery, job, input.intent).await?;
     let response = json!({"recorded":true, "push_state":fields.push});
     let observation_failure = match replay_result(target, input, saved.as_ref(), failures.as_ref())?
     {
@@ -74,12 +97,24 @@ pub(super) async fn record_result(
     {
         return Err(Error::LeaseLost);
     }
+    let history = HistoryState {
+        existing: prev_history,
+        legacy: prev_receipt,
+        recorded_at: now,
+    };
     if let Some((observation, receipt)) = observation_failure {
-        let revision = save_observation_failure(db, target, delivery, observation, receipt).await?;
+        let revision =
+            save_observation_failure(db, target, delivery, observation, receipt, &history).await?;
         return Ok((response, vec![delivery_event(target, delivery, revision)]));
     }
-    let events = finalize_result(db, target, delivery, job, input, fields).await?;
+    let events = finalize_result(db, target, delivery, job, (input, fields, &history)).await?;
     Ok((response, events))
+}
+
+struct HistoryState {
+    existing: Option<Value>,
+    legacy: Option<Value>,
+    recorded_at: String,
 }
 
 async fn finalize_result(
@@ -87,8 +122,7 @@ async fn finalize_result(
     target: &Target,
     delivery: &str,
     job: &JobFence,
-    input: &DeliveryResult,
-    mut fields: ResultFields<'_>,
+    (input, mut fields, history): (&DeliveryResult, ResultFields<'_>, &HistoryState),
 ) -> Result<Vec<EventDraft>, Error> {
     let mut events = Vec::new();
     if matches!(input.result, RelayResult::Refused) {
@@ -96,7 +130,7 @@ async fn finalize_result(
         events = notice.events;
         fields.notice = Some(notice.outcome);
     }
-    let revision = save_result(db, target, delivery, job, input, fields).await?;
+    let revision = save_result(db, target, delivery, job, (input, fields, history)).await?;
     events.push(delivery_event(target, delivery, revision));
     Ok(events)
 }
@@ -169,29 +203,74 @@ async fn save_observation_failure(
     delivery: &str,
     observation: &str,
     receipt: Value,
+    history: &HistoryState,
 ) -> Result<i64, Error> {
+    let timeline_entry = json!({
+        "route": "claude_desktop",
+        "result": "uncertain",
+        "observation": observation,
+        "reason": receipt["reason_code"].as_str().unwrap_or("observation_failed"),
+    });
+    let (route_receipts, _) = append_route_receipt(
+        history.existing.as_ref(),
+        history.legacy.as_ref(),
+        &timeline_entry,
+        &history.recorded_at,
+    );
     let revision = sqlx::query_scalar(
-            "UPDATE checklist.deliveries SET revision=revision+1,updated_at=clock_timestamp(),
-               details=details || jsonb_build_object('transport_receipt',$4::jsonb,
-                 'claude_observation_failures', COALESCE(details->'claude_observation_failures','{}'::jsonb)
-                    || jsonb_build_object($3::text,$4::jsonb))
-             WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
-        )
-        .bind(&target.project_id)
-        .bind(delivery)
-        .bind(observation)
-        .bind(receipt)
-        .fetch_one(db)
-        .await?;
+        "UPDATE checklist.deliveries SET revision=revision+1,updated_at=clock_timestamp(),
+           details=details || jsonb_build_object('transport_receipt',$4::jsonb,
+             'route_receipts',$5::jsonb,
+             'claude_observation_failures', COALESCE(details->'claude_observation_failures','{}'::jsonb)
+                || jsonb_build_object($3::text,$4::jsonb))
+         WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
+    )
+    .bind(&target.project_id)
+    .bind(delivery)
+    .bind(observation)
+    .bind(receipt)
+    .bind(route_receipts)
+    .fetch_one(db)
+    .await?;
     Ok(revision)
 }
+fn build_route_update(
+    provider: DesktopProvider,
+    push: &str,
+    item: Option<&str>,
+    history: &HistoryState,
+) -> (Value, Value) {
+    let result_name = if push == "unavailable" {
+        "refused"
+    } else {
+        push
+    };
+    let transport = if provider == DesktopProvider::Codex {
+        json!({"route":"codex_app_queue","result":result_name,"observer":"codex_state_5_threads_source",
+            "source":"vscode","queued_item_id":item,"queue_poll_result":"not_started","open_result":"not_started"})
+    } else {
+        Value::Null
+    };
+    let entry = if transport.is_null() {
+        json!({"route": "claude_desktop", "result": result_name})
+    } else {
+        transport.clone()
+    };
+    let (route_receipts, _) = append_route_receipt(
+        history.existing.as_ref(),
+        history.legacy.as_ref(),
+        &entry,
+        &history.recorded_at,
+    );
+    (transport, route_receipts)
+}
+
 async fn save_result(
     db: &mut PgConnection,
     target: &Target,
     delivery: &str,
     job: &JobFence,
-    input: &DeliveryResult,
-    fields: ResultFields<'_>,
+    (input, fields, history): (&DeliveryResult, ResultFields<'_>, &HistoryState),
 ) -> Result<i64, Error> {
     let ResultFields {
         push,
@@ -205,40 +284,22 @@ async fn save_result(
     sqlx::query(
         "UPDATE checklist.delivery_effect_attempts SET outcome=$2,provider_effect_id=$3 WHERE intent_id=$1 AND project_id=$4 AND delivery_id=$5 AND job_id=$6 AND lease_epoch=$7",
     )
-    .bind(input.intent)
-    .bind(outcome)
-    .bind(item)
-    .bind(&target.project_id)
-    .bind(delivery)
-    .bind(job.id)
-    .bind(job.epoch)
-    .execute(&mut *db)
-    .await?;
-    let transport = if target.provider == DesktopProvider::Codex {
-        json!({"route":"codex_app_queue","result":if push == "unavailable" {"refused"} else {push},"observer":"codex_state_5_threads_source",
-            "source":"vscode","queued_item_id":item,"queue_poll_result":"not_started","open_result":"not_started"})
-    } else {
-        Value::Null
-    };
+    .bind(input.intent).bind(outcome).bind(item).bind(&target.project_id)
+    .bind(delivery).bind(job.id).bind(job.epoch).execute(&mut *db).await?;
+    let (transport, route_receipts) = build_route_update(target.provider, push, item, history);
     let revision: i64 = sqlx::query_scalar(
         "UPDATE checklist.deliveries SET revision=revision+1,external_outcome=$3,push_state=$4,
            provider_effect_id=$5,updated_at=clock_timestamp(),
-           details=details || jsonb_build_object('desktop_relay_result',$6::jsonb, 'desktop_relay_recorded_at',clock_timestamp())
+           details=details || jsonb_build_object('desktop_relay_result',$6::jsonb,
+               'desktop_relay_recorded_at',clock_timestamp(),'route_receipts',$9::jsonb)
              || CASE WHEN $7::jsonb='null' THEN '{}'::jsonb ELSE jsonb_build_object('transport_receipt',$7::jsonb) END
              || CASE WHEN $8::jsonb IS NULL OR details->>'native_sender_notice'='queued'
                      THEN '{}'::jsonb ELSE jsonb_build_object('native_sender_notice',$8::jsonb) END
          WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
     )
-    .bind(&target.project_id)
-    .bind(delivery)
-    .bind(outcome)
-    .bind(push)
-    .bind(item)
-    .bind(encoded)
-    .bind(transport)
-    .bind(notice.map(sqlx::types::Json))
-    .fetch_one(&mut *db)
-    .await?;
+    .bind(&target.project_id).bind(delivery).bind(outcome).bind(push).bind(item)
+    .bind(encoded).bind(transport).bind(notice.map(sqlx::types::Json)).bind(route_receipts)
+    .fetch_one(&mut *db).await?;
     sqlx::query("UPDATE checklist.worker_jobs SET state='complete' WHERE id=$1")
         .bind(job.id)
         .execute(db)

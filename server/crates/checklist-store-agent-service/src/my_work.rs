@@ -4,6 +4,7 @@ mod attention_queries;
 mod queries;
 mod queue_queries;
 mod rank;
+mod replies_queries;
 
 use crate::agents::page::Page;
 use attention_queries::QueueScope;
@@ -67,7 +68,14 @@ pub async fn read_my_work(
     let scope_binding = build_scope_binding(caller, query, &scoped, limit);
     let page = Page::new(cursor_key, &scope_binding, limit, query.cursor)?;
     let offset = page.offset()?;
-    let input = load_my_work_input(db, caller, query, &project_ids, (&page, offset, i64::from(limit))).await?;
+    let input = load_my_work_input(
+        db,
+        caller,
+        query,
+        &project_ids,
+        (&page, offset, i64::from(limit)),
+    )
+    .await?;
     Ok(rank::assemble_reply(input))
 }
 
@@ -80,21 +88,76 @@ async fn load_my_work_input<'a>(
 ) -> Result<rank::AssembleInput<'a>, ReadError> {
     let projects = queries::load_projects(db, project_ids).await?;
     let active_ids: Vec<String> = projects.keys().cloned().collect();
-    let q = QueueScope { session_id: caller.session_id, project_ids: &active_ids, limit: cap };
-    let (active_claims, active_reviews) = queries::load_active_attempts(db, caller.session_id, caller.generation, &active_ids).await?;
-    let coordination = queries::load_orchestrated_triages(db, caller.session_id, caller.generation, &active_ids).await?;
-    let messages = queries::load_unread_messages(db, caller.session_id, caller.generation, &active_ids, cap).await?;
-    let (answered_requests, blocked_coworkers, returned_reviews) = load_attention_rows(db, q).await?;
-    let waits = queue_queries::load_waits(db, caller.session_id, &active_ids, &active_claims).await?;
+    let q = QueueScope {
+        session_id: caller.session_id,
+        project_ids: &active_ids,
+        limit: cap,
+    };
+    let (active_claims, active_reviews) =
+        queries::load_active_attempts(db, caller.session_id, caller.generation, &active_ids)
+            .await?;
+    let coordination =
+        queries::load_orchestrated_triages(db, caller.session_id, caller.generation, &active_ids)
+            .await?;
+    let (messages, outstanding_replies, pending_replies_owed) =
+        load_message_inputs(db, caller, &active_ids, cap).await?;
+    let (answered_requests, blocked_coworkers, returned_reviews) =
+        load_attention_rows(db, q).await?;
+    let waits =
+        queue_queries::load_waits(db, caller.session_id, &active_ids, &active_claims).await?;
     let planned_assignments = queue_queries::load_planned_assignments(db, q, &projects).await?;
     let eligible_reviews = queue_queries::load_eligible_reviews(db, q, &projects).await?;
-    let (suggestions, has_more) = load_suggestions(db, query.include_suggestions, q, &projects, offset).await?;
-    let next_cursor = has_more.then(|| page.seal_offset(offset + suggestions.len() as i64)).transpose()?;
+    let (suggestions, has_more) =
+        load_suggestions(db, query.include_suggestions, q, &projects, offset).await?;
+    let next_cursor = has_more
+        .then(|| page.seal_offset(offset + suggestions.len() as i64))
+        .transpose()?;
     Ok(rank::AssembleInput {
-        explicit_project: query.project_id, projects, active_claims, active_reviews,
-        eligible_reviews, coordination, messages, answered_requests, blocked_coworkers,
-        returned_reviews, waits, planned_assignments, suggestions, has_more, next_cursor,
+        explicit_project: query.project_id,
+        projects,
+        active_claims,
+        active_reviews,
+        eligible_reviews,
+        coordination,
+        messages,
+        outstanding_replies,
+        pending_replies_owed,
+        answered_requests,
+        blocked_coworkers,
+        returned_reviews,
+        waits,
+        planned_assignments,
+        suggestions,
+        has_more,
+        next_cursor,
     })
+}
+
+async fn load_message_inputs(
+    db: &mut PgConnection,
+    caller: MyWorkCaller<'_>,
+    active_ids: &[String],
+    cap: i64,
+) -> Result<(Vec<queries::UnreadMessage>, Vec<Value>, Vec<Value>), ReadError> {
+    let messages = replies_queries::load_unread_messages(
+        db,
+        caller.session_id,
+        caller.generation,
+        active_ids,
+        cap,
+    )
+    .await?;
+    let outstanding =
+        replies_queries::load_outstanding_replies(db, caller.session_id, active_ids, cap).await?;
+    let owed = replies_queries::load_acknowledged_replies_owed(
+        db,
+        caller.session_id,
+        caller.generation,
+        active_ids,
+        cap,
+    )
+    .await?;
+    Ok((messages, outstanding, owed))
 }
 
 async fn load_attention_rows(

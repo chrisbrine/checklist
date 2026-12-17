@@ -1,5 +1,5 @@
 import {badge, button, disclosure, el, heading, note} from "./dom.js";
-import {record, when} from "./detail-view.js";
+import {purposeLabel, record, when} from "./detail-view.js";
 import {scopedKey} from "./routes.js";
 
 function sessionKey(agent) {
@@ -52,8 +52,18 @@ function receivedItem(row, ctx) {
   const ack = row.acknowledged_at ? `Acknowledged ${when(row.acknowledged_at)}` : "Not acknowledged";
   return record({
     title: `${row.kind} from ${row.sender}`,
-    badges: [badge(`Delivery: ${row.delivery_state}`, "neutral"), badge(ack, "neutral")],
-    pairs: [["Origin", row.origin], ["Ticket", row.task_id], ["When", when(row.created_at)]],
+    badges: [
+      row.purpose && badge(purposeLabel(row.purpose), row.purpose === "blocker" ? "warning" : "neutral"),
+      row.expected_response_state && badge(`Reply: ${row.expected_response_state.replaceAll("_", " ")}`, "neutral"),
+      badge(`Delivery: ${row.delivery_state}`, "neutral"),
+      badge(ack, "neutral"),
+    ],
+    pairs: [
+      ["Origin", row.origin],
+      ["Action requested", row.action_requested],
+      ["Ticket", row.task_id],
+      ["When", when(row.created_at)],
+    ],
     text: row.text_preview,
     truncated: row.truncated,
     children: [button("Read full message", event => ctx.onMessage(row, event.currentTarget),

@@ -32,7 +32,6 @@ pub use credential_routes::Subject;
 pub use owner::{
     AgentAction, AgentCommand, CommandFuture, Mutation, OwnerCommand, OwnerHeaders, VerifiedOwner,
 };
-pub use projections::bound_grants;
 
 pub struct IdentityService {
     primary: Arc<Primary>,

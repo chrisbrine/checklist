@@ -200,3 +200,71 @@ fn an_attachment_keeps_a_non_json_text_and_skips_an_error() {
             .is_none()
     );
 }
+
+#[test]
+fn restored_declared_snapshot_guides_drift_and_stays_silent_when_current() {
+    let conv = Uuid::from_u128(10);
+    let mut original = Announced::default();
+    original.listed(&json!(1), &[None], &listed(&before()));
+    original.enrolled(conv);
+    let snapshot = original.declared_snapshot();
+
+    let restored = Announced::from_declared(snapshot.clone(), true);
+    assert_eq!(restored.declared_snapshot(), snapshot);
+
+    let mut drifted = result();
+    restored.guide(&mut drifted, conv, |_| listed(&after()));
+    let catalog = &drifted["result"]["structuredContent"]["tool_catalog"];
+    assert_eq!(catalog["current"], false);
+    assert_eq!(
+        catalog["changed_tools"],
+        json!(["agent_message_send", "task_get", "work_submit"])
+    );
+    assert_eq!(catalog["next_step"], STALE_GUIDANCE);
+
+    let mut current = result();
+    restored.guide(&mut current, conv, |_| listed(&before()));
+    assert_eq!(current, result(), "no guidance when declarations match");
+}
+
+#[test]
+fn unrecorded_reconnect_guides_fail_closed_until_a_list_succeeds() {
+    let conv = Uuid::from_u128(11);
+    let mut announced = Announced::from_declared(DeclaredSnapshot::default(), true);
+    let mut reply = result();
+    announced.guide(&mut reply, conv, |_| listed(&after()));
+    let catalog = &reply["result"]["structuredContent"]["tool_catalog"];
+    assert_eq!(catalog["current"], false);
+    assert_eq!(catalog["changed_tools"], json!([]));
+    assert_eq!(catalog["next_step"], RECONNECT_GUIDANCE);
+
+    // Listing clears the guidance, and a dropped list reply restores fail-closed guidance.
+    announced.listed(&json!(2), &[None, Some(conv)], &listed(&after()));
+    let mut after_list = result();
+    announced.guide(&mut after_list, conv, |_| listed(&after()));
+    assert_eq!(after_list, result());
+
+    announced.reply_dropped(&json!(2));
+    let mut after_drop = result();
+    announced.guide(&mut after_drop, conv, |_| listed(&after()));
+    assert_eq!(
+        after_drop["result"]["structuredContent"]["tool_catalog"]["next_step"],
+        RECONNECT_GUIDANCE
+    );
+}
+
+#[test]
+fn forget_removes_only_the_named_conversation_and_fingerprint_is_deterministic() {
+    let (first, second) = (Uuid::from_u128(21), Uuid::from_u128(22));
+    let mut announced = Announced::default();
+    announced.listed(&json!(1), &[None], &listed(&before()));
+    announced.enrolled(first);
+    announced.listed(&json!(2), &[None], &listed(&after()));
+    announced.enrolled(second);
+    announced.forget(first);
+    let snapshot = announced.declared_snapshot();
+    assert!(!snapshot.conversations.contains_key(&first));
+    assert_eq!(snapshot.conversations.get(&second), Some(&listed(&after())));
+    assert_eq!(listed(&before()), listed(&before()));
+    assert_ne!(listed(&before()), listed(&after()));
+}

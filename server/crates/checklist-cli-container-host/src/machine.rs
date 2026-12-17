@@ -7,7 +7,10 @@
 
 use crate::config::MAX_WORKSPACES;
 use checklist_cli_capture::{MachineProof, SourceSigner};
-use checklist_cli_container_relay::{Catalogs, SessionCache, workspace_bind, write_private};
+use checklist_cli_container_relay::{
+    Catalogs, DeclaredCatalogs, HintMachine, SessionCache, hint_renewal_window, workspace_bind,
+    write_private,
+};
 use checklist_client::{
     commands::{
         Attestor, BrokerBinding, ContainerWorkspace, FolderPeer, Installation, Machine,
@@ -29,6 +32,8 @@ use uuid::Uuid;
 
 const FILE: &str = "machine.json";
 const ROTATE_AFTER: Duration = Duration::from_secs(240);
+const HINT_RENEW_LEAD: Duration = Duration::from_secs(30);
+const HINT_ROTATE_MARGIN: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -101,8 +106,12 @@ pub(crate) struct MachineStore {
     /// The file as opened, without `machine_credentials`: a save refuses when it changed.
     pairing: Value,
     rotation: tokio::sync::Mutex<Rotation>,
+    /// Signaled before refreshing the issuer's machine credential so hint streams renew cleanly.
+    rotating: tokio::sync::watch::Sender<u64>,
     /// The last tool catalog of each workspace, listed before a conversation enrolls.
     pub(crate) catalogs: Catalogs,
+    /// Declared tool listings persisted per channel across container host restarts.
+    pub(crate) declared: DeclaredCatalogs,
     /// Verified conversation enrollments retained across channel reconnects.
     pub(crate) sessions: Arc<SessionCache>,
 }
@@ -124,13 +133,16 @@ impl MachineStore {
             at: None,
             saved: true,
         };
+        // SAFETY: geteuid takes no arguments and has no error case.
+        let owner = unsafe { libc::geteuid() };
         Ok(Self {
             dir: dir.to_owned(),
             record,
             pairing,
             rotation: tokio::sync::Mutex::new(rotation),
-            // SAFETY: geteuid takes no arguments and has no error case.
-            catalogs: Catalogs::open(dir, unsafe { libc::geteuid() }),
+            rotating: tokio::sync::watch::channel(0).0,
+            catalogs: Catalogs::open(dir, owner),
+            declared: DeclaredCatalogs::open(dir, owner),
             sessions: Arc::new(SessionCache::default()),
         })
     }
@@ -180,22 +192,31 @@ impl MachineStore {
     }
 
     /// A machine with the current credential. Rotate first when the last rotation is old.
-    pub(crate) async fn machine(&self) -> io::Result<Machine> {
+    pub(crate) async fn machine(&self) -> io::Result<Machine> { Ok(self.load_machine(Duration::ZERO).await?.0) }
+
+    /// A machine for the hint stream with its renewal window and rotation watch.
+    pub(crate) async fn hint_machine(&self) -> io::Result<HintMachine> {
+        let (machine, renew_after, rotated) = self.load_machine(HINT_RENEW_LEAD).await?;
+        Ok(HintMachine { machine, renew_after, rotated })
+    }
+
+    async fn load_machine(
+        &self, hint_lead: Duration,
+    ) -> io::Result<(Machine, Duration, tokio::sync::watch::Receiver<u64>)> {
         let mut rotation = self.rotation.lock().await;
-        if rotation.at.is_some_and(|at| at.elapsed() < ROTATE_AFTER) {
+        let window = |c: &Value| hint_renewal_window(c["expires_in"].as_u64(), ROTATE_AFTER, hint_lead, HINT_ROTATE_MARGIN);
+        let (renew_at, rotate_at) = window(&rotation.credentials);
+        if let Some(at) = rotation.at && at.elapsed() < rotate_at {
             self.write_back(&mut rotation);
-            return self.resume(rotation.credentials.clone());
+            let machine = self.resume(rotation.credentials.clone())?;
+            return Ok((machine, renew_at.saturating_sub(at.elapsed()), self.rotating.subscribe()));
         }
+        self.rotating.send_modify(|n| *n = n.wrapping_add(1));
         let mut machine = self.resume(rotation.credentials.clone())?;
         machine.refresh().await.map_err(io::Error::other)?;
-        // The server spent the old credential: keep the new one in memory first.
-        *rotation = Rotation {
-            credentials: machine.machine_enrollment().map_err(io::Error::other)?,
-            at: Some(Instant::now()),
-            saved: false,
-        };
+        *rotation = Rotation { credentials: machine.machine_enrollment().map_err(io::Error::other)?, at: Some(Instant::now()), saved: false };
         self.write_back(&mut rotation);
-        Ok(machine)
+        Ok((machine, window(&rotation.credentials).0, self.rotating.subscribe()))
     }
 
     /// Write a rotated credential that the file does not hold yet. A failed write keeps

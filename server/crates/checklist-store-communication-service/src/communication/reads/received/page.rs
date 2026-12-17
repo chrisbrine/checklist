@@ -16,6 +16,8 @@ fn load_sql() -> &'static str {
          'message_id',m.id,'sender',jsonb_build_object('id',m.author,'session_id',m.author_session_id,
           'display_name',CASE WHEN m.author_kind='owner' THEN 'You' ELSE COALESCE(sender.details->>'label',m.author) END),
          'origin',m.origin,'kind',m.kind,'created_at',m.created_at,'delivery_id',d.id,
+         'purpose',m.details->'purpose','action_requested',m.details->'action_requested',
+         'expected_response',m.details->'expected_response',
          'recipient_generation',d.recipient_generation::text,'state',d.state,'external_outcome',d.external_outcome,
          'delivery_created_at',d.created_at,'delivery_updated_at',d.updated_at,'acknowledged_at',d.acknowledged_at),
          left(m.body,8193), octet_length(m.body)

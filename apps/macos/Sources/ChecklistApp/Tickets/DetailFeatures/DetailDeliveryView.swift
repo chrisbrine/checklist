@@ -65,14 +65,38 @@ package struct DetailDeliveryView: View {
         let rows = snapshot.rows.filter { exact?.matches($0, project: subject.id.project.opaqueID) != false }
         if exact == nil && snapshot.savedForPickup { Text("Saved for pickup") }
         if rows.isEmpty && (exact != nil || !snapshot.savedForPickup) { Text("No delivery receipts") }
+        if rows.isEmpty && !snapshot.timeline.isEmpty {
+            timelineRows(snapshot.timeline)
+        }
         ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 let name = row.text("recipient_display", "label", "recipient_session_id") ?? "Recipient"
                 LabeledContent(name, value: Self.deliveryState(row))
-                facts(row, fields: ["recipient_role", "push_state", "created_at", "queued_at", "acknowledged_at",
-                                    "owner_waived_at", "native_closure_ref", "recipient_authorization_generation"])
+                facts(row, fields: ["recipient_role", "push_state", "external_outcome", "created_at",
+                                    "queued_at", "acknowledged_at", "addressed_at", "owner_waived_at",
+                                    "native_closure_ref", "recipient_authorization_generation"])
+                timelineRows(row["timeline"].array)
             }
         }
+    }
+
+    @ViewBuilder private func timelineRows(_ events: [WatchValue]) -> some View {
+        if !events.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Delivery timeline").checklistFont(.captionStrong).foregroundStyle(.secondary)
+                ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                    Text(Self.timelineLine(event)).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private static func timelineLine(_ event: WatchValue) -> String {
+        let summary = event.text("summary", "status", "stage") ?? "Update"
+        if let stamp = event["occurred_at"].string, !stamp.isEmpty {
+            return "• \(summary) (\(stamp))"
+        }
+        return "• \(summary)"
     }
 
     static func deliveryState(_ row: WatchValue) -> String {

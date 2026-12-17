@@ -161,3 +161,32 @@ fn deserialization_tolerates_missing_and_future_fields() {
     assert!(ctx.body_excerpt.is_none());
     assert!(!ctx.body_truncated);
 }
+
+#[test]
+fn sanitizes_pointer_and_semantics_fields_and_drops_malformed_notification_refs() {
+    let ctx = WakeContext {
+        project_id: Some("proj-1\n".into()),
+        delivery_id: Some("del-1\x1b[31m".into()),
+        message_id: Some("msg-1".into()),
+        purpose: Some("blocker".into()),
+        action_requested: Some("Unblock\t\nnow".into()),
+        expects_reply: true,
+        notification_ref: Some("valid_Token-123".into()),
+        ..WakeContext::default()
+    }
+    .sanitized();
+    assert_eq!(ctx.project_id.as_deref(), Some("proj-1"));
+    assert_eq!(ctx.delivery_id.as_deref(), Some("del-1"));
+    assert_eq!(ctx.message_id.as_deref(), Some("msg-1"));
+    assert_eq!(ctx.purpose.as_deref(), Some("blocker"));
+    assert_eq!(ctx.action_requested.as_deref(), Some("Unblock now"));
+    assert!(ctx.expects_reply);
+    assert_eq!(ctx.notification_ref.as_deref(), Some("valid_Token-123"));
+
+    let bad = WakeContext {
+        notification_ref: Some("bad token with spaces\n".into()),
+        ..WakeContext::default()
+    }
+    .sanitized();
+    assert!(bad.notification_ref.is_none());
+}

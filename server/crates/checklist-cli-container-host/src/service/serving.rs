@@ -23,15 +23,20 @@ use crate::{
     relay,
     staging::Stager,
 };
-use checklist_cli_container_relay::{ActiveSession, ConversationTarget, Registry, Tools};
+use checklist_cli_container_relay::{
+    ActiveSession, ConversationTarget, RECHECK_BOUND, Registry, Supervisor, Tools,
+};
 use checklist_cli_host::shim::{
     self,
     container::{run_diagnostics_on, run_on},
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
-use checklist_client::commands::mcp::channel::{BeforeDispatch, BrokerIo, BrokerReply};
+use checklist_client::commands::mcp::{
+    channel::{BeforeDispatch, BrokerIo, BrokerReply},
+    listing::DeclaredSnapshot,
+};
 use serde_json::Value;
-use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc};
+use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader},
     net::UnixStream,
@@ -88,9 +93,11 @@ impl Stores {
                 return Err(Refusal::Unavailable);
             }
         };
-        runtime
+        let outcome = runtime
             .block_on(serve(channel, workspace, &store, self))
-            .map_err(Refusal::from)
+            .map_err(Refusal::from);
+        runtime.shutdown_timeout(Duration::from_millis(100));
+        outcome
     }
 }
 
@@ -100,20 +107,25 @@ async fn serve(
     store: &Arc<MachineStore>,
     stores: &Stores,
 ) -> io::Result<()> {
-    let input = channel.requests.reader()?;
-    let output = channel.replies.writer()?;
+    let (input, output) = (channel.requests.reader()?, channel.replies.writer()?);
+    let probe = Arc::clone(channel);
     let mut host = Sessions {
         channel,
         workspace,
         store,
         issuers: &stores.0,
         registry: &stores.1,
+        supervisor: Supervisor::new(move || probe.recheck(), RECHECK_BOUND, true),
         pinned_claude: Cell::new(None),
         host_can_capture: Stager::host_can_capture,
         read_cwd: Cwd::read,
     };
     let shared = workspace.shared.is_some();
-    serve_io(&mut host, (store.origin(), shared), input, output).await
+    let result = serve_io(&mut host, (store.origin(), shared), input, output).await;
+    if let Some(key) = channel.channel_key() {
+        store.declared.remove(&key);
+    }
+    result
 }
 
 /// Run the shim front end on the provider's stdio and the broker on `host`.
@@ -141,6 +153,7 @@ struct Sessions<'a> {
     store: &'a Arc<MachineStore>,
     issuers: &'a Issuers,
     registry: &'a Registry,
+    supervisor: Supervisor,
     pinned_claude: Cell<Option<Uuid>>,
     /// `Stager::host_can_capture`: the host can run Git capture.
     host_can_capture: fn() -> bool,
@@ -172,29 +185,34 @@ impl Host for Sessions<'_> {
         }
     }
 
-    fn recheck(&self) -> Result<(), Refusal> {
-        self.channel.recheck()
+    async fn recheck(&self) -> Result<(), Refusal> { self.supervisor.check().await }
+
+    async fn prepare_discovery(&self) {
+        if self.workspace.shared.is_some() { let _ = self.supervisor.check().await; }
     }
 
     fn discovery_current(&self) -> bool {
-        let Some(shared) = &self.workspace.shared else {
+        let Some(shared) = &self.workspace.shared else { return true };
+        let Err(refusal) = self.supervisor.is_verified_nonblocking().and_then(|()| shared.current()) else {
             return true;
         };
-        let Err(refusal) = self.recheck().and_then(|()| shared.current()) else {
-            return true;
-        };
-        let code = refusal.code();
-        eprintln!("checklist-container-host: discovery_current failed: {code}");
+        eprintln!("checklist-container-host: discovery_current failed: {}", refusal.code());
         false
+    }
+
+    fn declared_catalog(&self) -> (DeclaredSnapshot, bool) {
+        let snapshot = self.channel.channel_key().map_or_else(DeclaredSnapshot::default, |k| self.store.declared.get(&k));
+        (snapshot, self.channel.reconnected)
+    }
+
+    fn remember_declared(&self, snapshot: DeclaredSnapshot) {
+        if let Some(key) = self.channel.channel_key() { self.store.declared.remember(&key, snapshot); }
     }
 
     /// A bindable folder lists its own stored catalog, else the approved workspace's.
     fn stored_catalog(&self) -> Tools {
-        let folder = self.dynamic_folder_path();
-        let own = folder.map(|path| self.store.catalogs.get(&path));
-        let schemas = own
-            .filter(|schemas| !schemas.is_empty())
-            .unwrap_or_else(|| self.store.catalogs.get(&self.workspace.path));
+        let own = self.dynamic_folder_path().map(|path| self.store.catalogs.get(&path));
+        let schemas = own.filter(|s| !s.is_empty()).unwrap_or_else(|| self.store.catalogs.get(&self.workspace.path));
         self.with_folder_tool(schemas)
     }
 
@@ -205,102 +223,64 @@ impl Host for Sessions<'_> {
             && (self.host_can_capture)()
     }
 
-    fn read_only(&self) -> bool {
-        self.channel.read_only
-    }
+    fn read_only(&self) -> bool { self.channel.read_only }
 
     fn held_conversations(&self, deadline: Instant) -> Option<BTreeSet<Uuid>> {
-        self.workspace
-            .shared
-            .as_ref()?
-            .held_threads(deadline.into_std())
+        self.workspace.shared.as_ref()?.held_threads(deadline.into_std())
     }
 
     fn can_release_checkout(&self, session: &mut Self::Session) -> bool {
-        session
-            .parts()
-            .is_some_and(|(_, _, session)| session.can_release_checkout())
+        session.parts().is_some_and(|(_, _, session)| session.can_release_checkout())
     }
 
     async fn enroll(
-        &mut self,
-        conversation: &ConversationTarget,
+        &mut self, conversation: &ConversationTarget,
         io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
         (id, deadline): (&Value, Instant),
     ) -> io::Result<Enrollment<Self::Session>> {
-        // Finish issuer credential rotation before observing call cancellation.
         let machine = self.store.machine().await?;
         let pending = self.enroll_target(machine, conversation);
-        if self.workspace.shared.is_some() {
-            io.before_dispatch(id, deadline, pending).await
-        } else {
-            Ok(BeforeDispatch::Finished(pending.await))
-        }
+        if self.workspace.shared.is_some() { io.before_dispatch(id, deadline, pending).await } else { Ok(BeforeDispatch::Finished(pending.await)) }
     }
 
     async fn exchange(
-        &mut self,
-        active: &mut Self::Session,
+        &mut self, active: &mut Self::Session,
         io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-        request: Value,
-        deadline: Instant,
+        request: Value, deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
-        let Some((thread, machine, session)) = active.parts() else {
-            return Ok(None);
-        };
+        let Some((thread, machine, session)) = active.parts() else { return Ok(None) };
         if request["params"]["name"] == checklist_cli_container_relay::workspace_bind::TOOL {
-            return self
-                .bind_folder(thread, &session.enrolled, io, request, deadline)
-                .await;
+            return self.bind_folder(thread, &session.enrolled, io, request, deadline).await;
         }
-        let verify = async |reenroll| self.current(thread, reenroll);
-        let name = request["params"]["name"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let reply = session
-            .exchange(machine, io, verify, request, deadline)
-            .await?;
-        if let (Some(recipient), Some((value, _))) =
-            (NativeRecipient::enrolled(&session.enrolled), &reply)
-        {
-            self.registry
-                .observe_pickup(recipient.session, recipient.generation, &name, value);
+        let verify = async |reenroll| self.current(thread, reenroll).await;
+        let name = request["params"]["name"].as_str().unwrap_or_default().to_owned();
+        let reply = session.exchange(machine, io, verify, request, deadline).await?;
+        if let (Some(recipient), Some((value, _))) = (NativeRecipient::enrolled(&session.enrolled), &reply) {
+            self.registry.observe_pickup(recipient.session, recipient.generation, &name, value);
         }
         Ok(reply)
     }
 
-    fn revoke(&mut self, session: &mut Self::Session) {
-        session.revoke();
-    }
+    fn revoke(&mut self, session: &mut Self::Session) { session.revoke(); }
 }
 
 impl Sessions<'_> {
-    fn prove_claude(
-        &self,
-        process: &Process,
-        request: &Value,
-    ) -> Result<ConversationTarget, Refusal> {
+    fn prove_claude(&self, process: &Process, request: &Value) -> Result<ConversationTarget, Refusal> {
         let target = claude(process, request, self.pinned_claude.get())?;
-        if target.subagent.is_none() {
-            self.pinned_claude.set(Some(target.conversation));
-        }
+        if target.subagent.is_none() { self.pinned_claude.set(Some(target.conversation)); }
         Ok(target)
     }
 
     /// Recheck the same thread and root before each server request and dispatch.
-    fn current(&self, thread: Uuid, reenroll: bool) -> io::Result<Option<Value>> {
-        if reenroll {
-            return Err(io::Error::other("container conversation must enroll again"));
-        }
-        let shared = self.workspace.shared.as_ref();
-        let check_thread = |()| shared.map_or(Ok(()), |s| s.check(thread));
-        let check = self.recheck().and_then(check_thread);
+    async fn current(&self, thread: Uuid, reenroll: bool) -> io::Result<Option<Value>> {
+        if reenroll { return Err(io::Error::other("container conversation must enroll again")); }
+        let check = match (self.supervisor.check().await, self.workspace.shared.clone()) {
+            (Ok(()), Some(shared)) => tokio::task::spawn_blocking(move || shared.check(thread)).await.unwrap_or(Err(Refusal::Unavailable)),
+            (outcome, _) => outcome,
+        };
         check.map(|()| None).map_err(|refusal| {
             let code = refusal.code();
-            eprintln!(
-                "checklist-container-host: native proof failed thread={thread} reason={code}"
-            );
+            eprintln!("checklist-container-host: native proof failed thread={thread} reason={code}");
             io::Error::other(code)
         })
     }

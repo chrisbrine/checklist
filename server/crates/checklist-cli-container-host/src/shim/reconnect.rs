@@ -57,10 +57,11 @@ pub(super) fn run(
 ) -> io::Result<Reply> {
     let mut stream = connect(socket)?;
     let mut window: Option<Window> = None;
+    let mut reconnected = false;
     loop {
         let start = Instant::now();
-        let reply = exchange(&stream, stdio);
-        if !again(&reply, window.is_some()) {
+        let reply = exchange(&stream, stdio, reconnected);
+        if !again(&reply, reconnected) {
             return reply;
         }
         if start.elapsed() >= backoff.stable {
@@ -68,6 +69,7 @@ pub(super) fn run(
         }
         let current = window.get_or_insert_with(|| Window::new(backoff));
         stream = reconnect(socket, current, provider)?;
+        reconnected = true;
     }
 }
 

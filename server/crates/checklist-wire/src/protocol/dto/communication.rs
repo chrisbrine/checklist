@@ -1,10 +1,31 @@
 use super::*;
 
-record!(History {
-    id: String, project_id: String, task_id: String, kind: HistoryKind, event: String,
-    actor: String, origin: String, occurred_at: String, text_preview: String, truncated: bool,
-    delivery_state: Option<String>,
-});
+#[derive(Default, Deserialize, Serialize)]
+struct MessageMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action_requested: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_response_state: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct History {
+    pub id: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub kind: HistoryKind,
+    pub event: String,
+    pub actor: String,
+    pub origin: String,
+    pub occurred_at: String,
+    pub text_preview: String,
+    pub truncated: bool,
+    pub delivery_state: Option<String>,
+    #[serde(flatten)]
+    meta: MessageMeta,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,8 +106,21 @@ record!(Agent {
     id: String, project_id: String, machine_id: Option<String>, label: String, provider: String,
     lifecycle: String, role: String, observation: String,
 });
-record!(Received {
-    id: String, project_id: String, session_id: String, task_id: Option<String>,
-    message_id: String, sender: String, origin: String, kind: String, created_at: String,
-    text_preview: String, truncated: bool, delivery_state: String, acknowledged_at: Option<String>,
-});
+#[derive(Deserialize, Serialize)]
+pub struct Received {
+    pub id: String,
+    pub project_id: String,
+    pub session_id: String,
+    pub task_id: Option<String>,
+    pub message_id: String,
+    pub sender: String,
+    pub origin: String,
+    pub kind: String,
+    pub created_at: String,
+    pub text_preview: String,
+    pub truncated: bool,
+    pub delivery_state: String,
+    acknowledged_at: Option<String>,
+    #[serde(flatten)]
+    meta: MessageMeta,
+}

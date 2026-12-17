@@ -60,7 +60,7 @@ impl Sessions<'_> {
             Err(Refusal::NoWorkspace | Refusal::WorkspaceAlreadyApproved) => return Ok(None),
             Err(error) => return Err(io::Error::other(error.code())),
         };
-        self.current(thread, false)?;
+        self.current(thread, false).await?;
         let mut request = self.folder_request(folder, fallback.clone(), None);
         let mut reply = machine
             .container_workspace(&request)
@@ -149,7 +149,7 @@ impl Sessions<'_> {
 
     async fn send_bind(&self, thread: Uuid, request: &ContainerWorkspace) -> io::Result<Value> {
         let machine = self.store.machine().await?;
-        self.current(thread, false)?;
+        self.current(thread, false).await?;
         self.observed_folder()
             .map_err(|error| io::Error::other(error.code()))?;
         machine

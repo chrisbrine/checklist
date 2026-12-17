@@ -1,5 +1,9 @@
+mod agent_read;
+mod answer_content;
 mod forms;
 mod revision;
+pub(super) use agent_read::agent_view;
+pub use answer_content::prepare_agent_request_view;
 use forms::{build_form, covered_answers, form_identity};
 mod answers;
 use super::{messages, *};
@@ -149,29 +153,18 @@ async fn request_row(
         .ok_or_else(|| Fault::code("NOT_FOUND"))
 }
 
-pub(super) async fn view(
-    db: &mut PgConnection,
-    project: &str,
-    request: &str,
-) -> Result<Value, Fault> {
-    let query = "SELECT r.form || r.details || jsonb_build_object('id',r.id,'project_id',r.project_id,
-        'task_id',r.task_id,'revision',r.revision,'form_revision',r.form_revision,'state',r.state,'blocking',r.blocking,
-        'owner_snoozed',r.owner_snoozed,'requester',r.requester_label,
-        'requester_session_id',r.requester_session_id,'requester_authorization_generation',r.requester_generation::text,
-        'target_sha256',CASE WHEN r.target_digest IS NULL THEN NULL ELSE encode(r.target_digest,'hex') END,
-        'created_at',r.created_at,'responses',COALESCE((
-           SELECT jsonb_agg(rr.payload || jsonb_build_object('id',rr.id,'form_revision',rr.form_revision,
-                'origin',CASE WHEN rr.origin IN ('owner_verified','legacy_human') THEN 'human_ui' ELSE 'historical' END,
-                'created_at',rr.created_at)
-             ORDER BY rr.created_at,rr.id) FROM checklist.request_responses rr
-              WHERE rr.project_id=r.project_id AND rr.request_id=r.id),'[]'::jsonb))
-        FROM checklist.human_requests r WHERE r.project_id=$1 AND r.id=$2";
-    sqlx::query_scalar(query)
-        .bind(project)
-        .bind(request)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(|| Fault::code("NOT_FOUND"))
+static OWNER_VIEW_SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(super) async fn view(db: &mut PgConnection, project: &str, request: &str) -> Result<Value, Fault> {
+    let query = OWNER_VIEW_SQL.get_or_init(|| {
+        let common = agent_read::REQUEST_VIEW_COMMON;
+        format!(
+            "SELECT r.form || r.details || jsonb_build_object('id',r.id,'project_id',r.project_id,
+                'task_id',r.task_id,'owner_snoozed',r.owner_snoozed,{common})
+             FROM checklist.human_requests r WHERE r.project_id=$1 AND r.id=$2"
+        )
+    });
+    sqlx::query_scalar(query.as_str()).bind(project).bind(request).fetch_optional(db).await?.ok_or_else(|| Fault::code("NOT_FOUND"))
 }
 
 pub(super) async fn apply(

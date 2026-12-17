@@ -152,7 +152,7 @@ impl Sessions<'_> {
         binding.subagent = key.2.subagent.clone();
         binding.parent_session = parent.map(|id| id.to_string());
         binding.validate().map_err(EnrollError::other)?;
-        let verify = async |reenroll| self.current(conversation, reenroll);
+        let verify = async |reenroll| self.current(conversation, reenroll).await;
         let make_source = || stager(self.channel, location.workspace, self.store, conversation);
         let target = ReuseTarget {
             sessions: Arc::clone(&self.store.sessions),

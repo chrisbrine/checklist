@@ -14,7 +14,6 @@ use crate::{
     projects::{ReadError, ResourceView},
 };
 use checklist_domain::identity::Audience;
-pub(super) use checklist_store_identity_access::bound_grants as grants;
 use checklist_store_identity_service::assembly::live_actions;
 use serde_json::{Value, json};
 use sqlx::PgConnection;

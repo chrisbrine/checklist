@@ -6,6 +6,9 @@ pub mod mentions;
 pub mod rich_content;
 mod transfer;
 
+pub use checklist_wire::{
+    delivery_timeline, expected_response, inbox_projection, message_semantics,
+};
 pub use transfer::{TRANSFER_NOTICE_KEY, TransferKind, TransferNotice, TransferRecipient};
 
 use serde::Deserialize;

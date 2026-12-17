@@ -1,3 +1,4 @@
+use super::super::answer_content::{ContinuationInput, continuation_payload};
 use super::*;
 pub(super) async fn verified_target(
     db: &mut PgConnection,
@@ -56,7 +57,6 @@ pub(super) async fn save_response(
     work: &Write<'_>,
     context: &AnswerContext<'_, '_>,
     proof: Uuid,
-    files: &[Value],
     verified: Option<&VerifiedTarget>,
 ) -> Result<String, Fault> {
     let request = context.request;
@@ -65,6 +65,7 @@ pub(super) async fn save_response(
     let complete = input.complete;
     let explanation = input.explanation;
     let answers = &input.answers;
+    let files = context.files;
     let current_identity = &input.current_identity;
     let response = Uuid::new_v4().to_string();
     let images = super::inspection::marks(context, verified)?;
@@ -95,16 +96,31 @@ pub(super) async fn continuation_note(
 ) -> Result<Value, Fault> {
     let request = context.request;
     let task = context.task;
-    let action = context.input.action;
-    let explanation = context.input.explanation;
-    let body = format!(
-        "Ticket metadata: {}. Human response saved for form {}: {}. {}",
-        ticket["key"].as_str().unwrap_or_default(),
-        request.form_revision,
-        action,
-        explanation
-    );
-    let note = messages::protected_note(db,work,messages::ProtectedNote { task,body:&body,kind:ProtectedNotice::HumanAnswer,details:json!({"human_request_id":request.id,"human_response_id":response,"form_revision":request.form_revision}),requester:request.session.as_deref().zip(request.generation) }).await?;
+    let (body, details) = continuation_payload(&ContinuationInput {
+        ticket_key: ticket["key"].as_str().unwrap_or_default(),
+        request_id: &request.id,
+        form_revision: request.form_revision,
+        form: &request.form,
+        response_id: response,
+        action: context.input.action,
+        complete: context.input.complete,
+        partial: context.input.partial,
+        explanation: context.input.explanation,
+        answers: &context.input.answers,
+        files: context.files,
+    });
+    let note = messages::protected_note(
+        db,
+        work,
+        messages::ProtectedNote {
+            task,
+            body: &body,
+            kind: ProtectedNotice::HumanAnswer,
+            details,
+            requester: request.session.as_deref().zip(request.generation),
+        },
+    )
+    .await?;
     Ok(note)
 }
 pub(super) async fn gate(

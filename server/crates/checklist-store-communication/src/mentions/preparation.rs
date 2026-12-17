@@ -1,7 +1,17 @@
 use super::*;
 
-pub(super) fn validate(input: &Prepare) -> Result<(), Fault> {
-    if !identifier_valid(&input.task_id)
+pub(super) fn validate(input: &Prepare, explicit: Option<&str>) -> Result<(), Fault> {
+    let has_subject = input.task_id.is_some() || input.triage_id.is_some() || explicit.is_some();
+    if !has_subject
+        || (explicit.is_some() && input.audience.is_some())
+        || input
+            .task_id
+            .as_deref()
+            .is_some_and(|value| !identifier_valid(value))
+        || input
+            .triage_id
+            .as_deref()
+            .is_some_and(|value| !identifier_valid(value))
         || input
             .reply_to
             .as_deref()
@@ -69,4 +79,27 @@ pub(super) fn resolve(
         results.push(result);
     }
     Ok((results, targets, unresolved))
+}
+
+pub(super) fn verify_plan(
+    plan: &Plan,
+    input: &ConsumeInput<'_>,
+    incarnation: Uuid,
+    sender: &Value,
+) -> Result<(), Fault> {
+    let expected_audience = input.audience.map(Audience::wire);
+    if plan.body_sha256 != Digest::hash(input.body.as_bytes())
+        || plan.parser != PARSER_VERSION
+        || plan.task_id.as_deref() != input.task
+        || plan.triage_id.as_deref() != input.triage
+        || plan.audience.as_deref() != expected_audience
+        || plan.explicit.as_deref() != input.explicit
+        || plan.reply_to.as_deref() != input.reply_to
+        || plan.incarnation != incarnation
+        || &plan.sender != sender
+        || plan.targets.len() > MAX_MENTIONS
+    {
+        return Err(Fault::code("RECIPIENT_CHANGED"));
+    }
+    Ok(())
 }

@@ -1,4 +1,6 @@
+use super::renewal::MIN_RENEW_AGE;
 use super::*;
+use tokio::sync::watch;
 use crate::{hint::Wake, registry::Provider};
 use std::{cell::RefCell, collections::VecDeque};
 use tokio::runtime::Builder;
@@ -6,38 +8,79 @@ use uuid::Uuid;
 
 type Frames = VecDeque<Result<HintFrame, Error>>;
 
+struct FakeConn {
+    frames: Frames,
+    hang_after_frames: bool,
+    renew_after: Option<Duration>,
+    rotated: Option<watch::Receiver<u64>>,
+}
+
+impl FakeConn {
+    fn from_frames(frames: Frames) -> Self {
+        Self {
+            frames,
+            hang_after_frames: false,
+            renew_after: None,
+            rotated: None,
+        }
+    }
+}
+
 /// A fake server: each connection takes the next list of frames.
 #[derive(Default)]
 struct Fake {
-    connections: RefCell<VecDeque<Result<Option<Frames>, Error>>>,
+    connections: RefCell<VecDeque<Result<Option<FakeConn>, Error>>>,
     checkpoints: RefCell<Vec<Option<String>>>,
     inactive: RefCell<Vec<DeliveryHint>>,
     inactive_reply: RefCell<Option<Error>>,
+    inactive_delay: RefCell<Option<Duration>>,
     results: RefCell<Vec<(Uuid, Value)>>,
     result_reply: RefCell<Option<Error>>,
 }
 
-struct FakeStream(Frames);
+struct FakeStream {
+    frames: Frames,
+    hang_after_frames: bool,
+}
 
 impl HintStream for FakeStream {
     async fn next(&mut self) -> Result<Option<HintFrame>, Error> {
-        self.0.pop_front().transpose()
+        if let Some(next) = self.frames.pop_front() {
+            return next.map(Some);
+        }
+        if self.hang_after_frames {
+            std::future::pending::<()>().await;
+        }
+        Ok(None)
     }
 }
 
 impl Server for Fake {
     type Stream = FakeStream;
 
-    async fn connect(&self, checkpoint: Option<&str>) -> Result<Option<FakeStream>, Error> {
+    async fn connect(&self, checkpoint: Option<&str>) -> Result<Option<Opened<FakeStream>>, Error> {
         self.checkpoints
             .borrow_mut()
             .push(checkpoint.map(str::to_owned));
         let next = self.connections.borrow_mut().pop_front();
-        next.unwrap_or(Ok(Some(Frames::new())))
-            .map(|frames| frames.map(FakeStream))
+        next.unwrap_or_else(|| Ok(Some(FakeConn::from_frames(Frames::new()))))
+            .map(|conn| {
+                conn.map(|c| Opened {
+                    stream: FakeStream {
+                        frames: c.frames,
+                        hang_after_frames: c.hang_after_frames,
+                    },
+                    renew_after: c.renew_after,
+                    rotated: c.rotated,
+                })
+            })
     }
 
     async fn inactive(&self, hint: &DeliveryHint) -> Result<(), Error> {
+        let delay = *self.inactive_delay.borrow();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         self.inactive.borrow_mut().push(hint.clone());
         self.inactive_reply.borrow_mut().take().map_or(Ok(()), Err)
     }
@@ -168,12 +211,14 @@ fn a_connection_routes_hints_and_resumes_after_its_last_checkpoint() {
         frame(Some(hint(Uuid::new_v4())), 'c'),
     ]
     .into();
-    fake.connections.borrow_mut().push_back(Ok(Some(first)));
+    fake.connections
+        .borrow_mut()
+        .push_back(Ok(Some(FakeConn::from_frames(first))));
     let mut consumer = Consumer::new("agent-claude-1-claude", fake, registry, NoProbe);
-    assert_eq!(block_on(consumer.connection()), Ok(true));
+    assert_eq!(block_on(consumer.connection()), Ok(Connected::Ended));
     assert_eq!(consumer.server.inactive.borrow().len(), 1);
     assert!(consumer.server.results.borrow().is_empty());
-    assert_eq!(block_on(consumer.connection()), Ok(true));
+    assert_eq!(block_on(consumer.connection()), Ok(Connected::Ended));
     let checkpoints = consumer.server.checkpoints.borrow();
     assert_eq!(checkpoints[0], None);
     assert_eq!(checkpoints[1].as_deref(), Some("c".repeat(59).as_str()));
@@ -192,10 +237,12 @@ fn the_consumer_posts_a_refusal_and_keeps_the_checkpoint_if_recording_fails() {
     let delivery = hint.wake.as_ref().unwrap().delivery_id;
     let fake = Fake::default();
     let frames = [frame(Some(hint), 'b')].into();
-    fake.connections.borrow_mut().push_back(Ok(Some(frames)));
+    fake.connections
+        .borrow_mut()
+        .push_back(Ok(Some(FakeConn::from_frames(frames))));
     *fake.result_reply.borrow_mut() = Some(Error::Network);
     let mut consumer = Consumer::new("t3code-codex", fake, registry, NoProbe);
-    assert_eq!(block_on(consumer.connection()), Ok(true));
+    assert_eq!(block_on(consumer.connection()), Ok(Connected::Ended));
     assert_eq!(consumer.checkpoint, Some("b".repeat(59)));
     assert_eq!(
         consumer.server.results.borrow().as_slice(),
@@ -237,7 +284,9 @@ fn the_consumer_posts_t3_acceptance_as_relayed() {
 fn a_failed_frame_keeps_the_last_good_checkpoint() {
     let fake = Fake::default();
     let frames: Frames = [frame(None, 'a'), Err(Error::Protocol("bad frame"))].into();
-    fake.connections.borrow_mut().push_back(Ok(Some(frames)));
+    fake.connections
+        .borrow_mut()
+        .push_back(Ok(Some(FakeConn::from_frames(frames))));
     let mut consumer = Consumer::new("t3code-claude", fake, Registry::default(), NoProbe);
     assert!(block_on(consumer.connection()).is_err());
     assert_eq!(consumer.checkpoint, Some("a".repeat(59)));
@@ -249,12 +298,18 @@ fn an_unpaired_issuer_waits_and_a_stale_checkpoint_restarts_at_the_head() {
     fake.connections.borrow_mut().push_back(Ok(None));
     let mut consumer = Consumer::new("agent-codex-1-codex", fake, Registry::default(), NoProbe);
     let outcome = block_on(consumer.connection());
-    assert_eq!(outcome, Ok(false));
+    assert_eq!(outcome, Ok(Connected::Unpaired));
     let short = Duration::from_secs(1);
-    assert_eq!(consumer.next_pause(outcome, short, PAUSE), UNPAIRED_PAUSE);
+    assert_eq!(
+        consumer.next_pause(outcome, short, PAUSE),
+        (UNPAIRED_PAUSE, PAUSE)
+    );
     consumer.checkpoint = Some("a".repeat(59));
     let stale = Err(Error::Http(reqwest_status(409)));
-    assert_eq!(consumer.next_pause(stale, short, PAUSE), PAUSE * 2);
+    assert_eq!(
+        consumer.next_pause(stale, short, PAUSE),
+        (PAUSE * 2, PAUSE * 2)
+    );
     assert_eq!(consumer.checkpoint, None);
 }
 
@@ -269,10 +324,94 @@ fn failures_grow_the_pause_to_a_limit_and_a_steady_connection_resets_it() {
     let short = Duration::from_secs(1);
     let mut pause = PAUSE;
     for _ in 0..10 {
-        pause = consumer.next_pause(Err(Error::Network), short, pause);
+        let (sleep, next) = consumer.next_pause(Err(Error::Network), short, pause);
+        assert_eq!(sleep, next);
+        pause = next;
     }
     assert_eq!(pause, LONGEST_PAUSE);
-    assert_eq!(consumer.next_pause(Ok(true), STEADY, pause), PAUSE);
+    assert_eq!(
+        consumer.next_pause(Ok(Connected::Ended), STEADY, pause),
+        (PAUSE, PAUSE)
+    );
+    assert_eq!(
+        consumer.next_pause(Ok(Connected::Renewed), MIN_RENEW_AGE, pause),
+        (Duration::ZERO, PAUSE)
+    );
+    assert_eq!(
+        consumer.next_pause(Ok(Connected::Renewed), Duration::from_millis(10), pause),
+        (PAUSE, PAUSE)
+    );
+}
+
+#[test]
+fn proactive_renewal_ends_before_deadline_keeps_checkpoint_and_finishes_in_flight_report() {
+    let fake = Fake::default();
+    *fake.inactive_delay.borrow_mut() = Some(Duration::from_millis(40));
+    fake.connections.borrow_mut().push_back(Ok(Some(FakeConn {
+        frames: [frame(None, 'a'), frame(Some(hint(Uuid::new_v4())), 'b')].into(),
+        hang_after_frames: true,
+        renew_after: Some(Duration::from_millis(20)),
+        rotated: None,
+    })));
+    let mut consumer = Consumer::new("t3code-gemini", fake, Registry::default(), NoProbe);
+    assert_eq!(block_on(consumer.connection()), Ok(Connected::Renewed));
+    assert_eq!(consumer.server.inactive.borrow().len(), 1);
+    assert_eq!(consumer.checkpoint, Some("b".repeat(59)));
+    assert_eq!(block_on(consumer.connection()), Ok(Connected::Ended));
+    assert_eq!(
+        consumer.server.checkpoints.borrow()[1].as_deref(),
+        Some("b".repeat(59).as_str())
+    );
+}
+
+#[test]
+fn rotation_watch_triggers_clean_renewal_while_genuine_network_errors_still_surface() {
+    let (tx, rx) = watch::channel(0u64);
+    let fake = Fake::default();
+    fake.connections.borrow_mut().push_back(Ok(Some(FakeConn {
+        frames: [frame(None, 'a')].into(),
+        hang_after_frames: true,
+        renew_after: Some(Duration::from_secs(60)),
+        rotated: Some(rx),
+    })));
+    fake.connections.borrow_mut().push_back(Ok(Some(FakeConn {
+        frames: [Err(Error::Network)].into(),
+        hang_after_frames: false,
+        renew_after: Some(Duration::from_secs(60)),
+        rotated: None,
+    })));
+    let mut consumer = Consumer::new("t3code-claude", fake, Registry::default(), NoProbe);
+    let outcome = block_on(async {
+        let notifier = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = tx.send(1);
+        });
+        let first = consumer.connection().await;
+        notifier.await.unwrap();
+        first
+    });
+    assert_eq!(outcome, Ok(Connected::Renewed));
+    assert_eq!(consumer.checkpoint, Some("a".repeat(59)));
+    assert_eq!(block_on(consumer.connection()), Err(Error::Network));
+}
+
+#[test]
+fn hint_renewal_window_ends_before_machine_rotation_and_short_expiry() {
+    let rot = Duration::from_secs(240);
+    let lead = Duration::from_secs(30);
+    let margin = Duration::from_secs(10);
+    assert_eq!(
+        hint_renewal_window(Some(600), rot, lead, margin),
+        (Duration::from_secs(210), Duration::from_secs(200))
+    );
+    assert_eq!(
+        hint_renewal_window(Some(120), rot, lead, margin),
+        (Duration::from_secs(30), Duration::from_secs(20))
+    );
+    assert_eq!(
+        hint_renewal_window(Some(20), rot, lead, margin),
+        (Duration::from_secs(5), Duration::ZERO)
+    );
 }
 
 #[test]

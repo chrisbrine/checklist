@@ -4,11 +4,9 @@
 
 use super::asset::WORKSPACE_ADAPTED;
 use crate::frames::CATALOG_CHANGED;
+use checklist_domain::identity::Digest;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    hash::{DefaultHasher, Hash, Hasher},
-};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// The JSON-RPC code of the reply to a call that the shim cancelled. The shim drops
@@ -19,9 +17,22 @@ pub const REQUEST_CANCELLED: i64 = -32800;
 /// tools that its channel offers now.
 pub const STALE_GUIDANCE: &str = "This conversation listed tool declarations that differ from the Checklist catalog it now uses. A client that ignores notifications/tools/list_changed (Codex lists tools once per session) keeps the older declarations: start a new conversation to load the current ones. Calls still reach the service, which checks every argument against the current schema.";
 
+/// The `service_info` guidance when a container channel reconnected after a host
+/// restart without a recorded tool list, so Checklist cannot confirm that its
+/// declarations match the current catalog (CL-701).
+pub const RECONNECT_GUIDANCE: &str = "This channel reconnected after a container host restart without a recorded tool list, so Checklist cannot confirm that this conversation's declared tool schemas match the current catalog. A client that ignores notifications/tools/list_changed (Codex lists tools once per session) keeps its earlier declarations: start a new conversation to load the current ones. Calls still reach the service, which checks every argument against the current schema.";
+
 /// A fingerprint of each listed tool's definition by name: a schema-only change keeps
 /// the names but changes a fingerprint.
 pub type Listing = BTreeMap<String, u64>;
+
+/// The tool listings declared on a channel and its enrolled conversations, retained
+/// across a container host restart so reconnect guidance stays accurate (CL-701).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredSnapshot {
+    pub channel: Option<Listing>,
+    pub conversations: BTreeMap<Uuid, Listing>,
+}
 
 /// The tools of the catalogs that conversations discovered, given newest first: each
 /// name once, from the newest catalog that lists it. A catalog that defines a tool
@@ -78,9 +89,11 @@ pub fn listing(tools: &BTreeMap<&str, &Value>) -> Listing {
 }
 
 fn fingerprint(tool: &Value) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    tool.to_string().hash(&mut hasher);
-    hasher.finish()
+    let digest = Digest::hash(tool.to_string().as_bytes());
+    let bytes: [u8; 8] = digest.as_bytes()[..8]
+        .try_into()
+        .expect("SHA-256 digest has at least 8 bytes");
+    u64::from_be_bytes(bytes)
 }
 
 /// The list of a conversation, or the channel's list for a request that names none.
@@ -103,9 +116,53 @@ pub struct Announced {
     /// A change waits for a reply that the client receives: the shim drops the reply
     /// of a call that the client cancelled.
     pending: bool,
+    /// True when this channel reconnected after a container host restart (CL-701).
+    reconnected: bool,
 }
 
 impl Announced {
+    /// Restore a channel's previously declared tool listings after a host restart.
+    pub fn from_declared(snapshot: DeclaredSnapshot, reconnected: bool) -> Self {
+        let mut declared = BTreeMap::new();
+        if let Some(channel) = snapshot.channel {
+            declared.insert(None, channel);
+        }
+        for (conversation, listing) in snapshot.conversations {
+            declared.insert(Some(conversation), listing);
+        }
+        Self {
+            declared,
+            reconnected,
+            ..Self::default()
+        }
+    }
+
+    /// Whether a previously detected catalog change is still waiting for a delivered reply.
+    pub fn has_pending(&self) -> bool {
+        self.pending
+    }
+
+    /// Snapshot the channel's and conversations' declared tool listings for persistence.
+    pub fn declared_snapshot(&self) -> DeclaredSnapshot {
+        let channel = self.declared.get(&None).cloned();
+        let conversations = self
+            .declared
+            .iter()
+            .filter_map(|(scope, listing)| Some(((*scope)?, listing.clone())))
+            .collect();
+        DeclaredSnapshot {
+            channel,
+            conversations,
+        }
+    }
+
+    /// Forget one conversation's listings after an explicit eviction or revocation.
+    pub fn forget(&mut self, conversation: Uuid) {
+        let scope = Some(conversation);
+        self.declared.remove(&scope);
+        self.announced.remove(&scope);
+    }
+
     /// The channel answered `tools/list` request `id` with `listing`, the list of each
     /// of `scopes`.
     pub fn listed(&mut self, id: &Value, scopes: &[Scope], listing: &Listing) {
@@ -193,6 +250,7 @@ impl Announced {
     ) {
         let scope = scope_of(&self.declared, Some(conversation));
         let Some(declared) = self.declared.get(&scope) else {
+            self.attach_reconnect_guidance(reply);
             return;
         };
         let current = current(scope);
@@ -202,6 +260,18 @@ impl Announced {
                 json!({"current":false,"changed_tools":changed,"next_step":STALE_GUIDANCE});
             attach_to_result(reply, "tool_catalog", guidance);
         }
+    }
+
+    fn attach_reconnect_guidance(&self, reply: &mut Value) {
+        if !self.reconnected {
+            return;
+        }
+        let guidance = json!({
+            "current": false,
+            "changed_tools": [],
+            "next_step": RECONNECT_GUIDANCE,
+        });
+        attach_to_result(reply, "tool_catalog", guidance);
     }
 }
 

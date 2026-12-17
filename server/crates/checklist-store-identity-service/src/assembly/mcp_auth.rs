@@ -141,6 +141,7 @@ pub async fn observe_pending_notes(
     db: &mut PgConnection,
     caller: &CredentialIdentity,
     project: Option<&str>,
+    cursor_key: Option<&[u8]>,
 ) -> Result<Option<Value>, ReadError> {
     let pickup = PICKUP_ROLES.map(|role| AgentAction {
         method: "session_inbox",
@@ -164,6 +165,7 @@ pub async fn observe_pending_notes(
         explicit_project: project,
         eligible_projects: &eligible,
         designated,
+        cursor_key,
     };
     pending_notes(db, caller, selection).await
 }

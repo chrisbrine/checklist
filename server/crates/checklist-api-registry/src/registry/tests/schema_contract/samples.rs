@@ -30,7 +30,7 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
         &[("progress", "Fixture progress")],
     ),
     (&["project_icon_import"], &[("staged_upload", "")]),
-    (&["message_send", "task_get"], &[("task_id", TICKET)]),
+    (&["message_mentions_prepare", "message_send", "task_get"], &[("task_id", TICKET)]),
     (&["media_follow_up_record"], &[("reason", "Fixture")]),
     // Not published as required: a ticket without an active attempt needs
     // neither. The live claimed ticket does, so the minimal call sends them.
@@ -136,9 +136,18 @@ pub(super) fn add_optional(name: &str, field: &str, schema: &Value, args: &mut V
         ("storage_missing_settle", "authority_record_id") => {
             args["family"] = json!("source_capture")
         }
-        _ => {}
+        _ => add_communication_optional(name, field, args),
     }
     args[field] = example(name, field, schema);
+}
+
+fn add_communication_optional(name: &str, field: &str, args: &mut Value) {
+    match (name, field) {
+        ("message_send", "expected_reply_from") => args["expects_reply"] = json!(true),
+        ("message_send", "expected_reply_action") => args["reply_to"] = json!("fixture-reply"),
+        ("session_inbox", "delivery_id" | "message_id") => args["project_id"] = json!(PROJECT),
+        _ => {}
+    }
 }
 
 const REPLACED: &[(&str, &[&str], &str)] = &[
@@ -186,7 +195,15 @@ const SAMPLE_JSON: &str = r#"{
     "attachment_add":{"mode":"managed"},
     "attachment_update":{"action":"describe"},
     "storage_missing_settle":{"family":"attachment_original","relative_path":"attachments/fixture"},
-    "message_send":{"kind":"note"},
+    "message_mentions_prepare":{"triage_id":"schema-triage"},
+    "message_send":{
+        "kind":"note",
+        "expected_reply_from":{"kind":"role","role":"handler"},
+        "expected_reply_from.session":{"kind":"session","session_id":"core-a-reviewer"},
+        "expected_reply_from.role":{"kind":"role","role":"handler"},
+        "evidence_refs":[{"kind":"attachment","id":"fixture"}],
+        "related_task_ids":["schema-ticket"]
+    },
     "message_ack":{"reaction":"thumbs_up"},
     "session_update":{"state":"active"},
     "task_create":{"kind":"work"},

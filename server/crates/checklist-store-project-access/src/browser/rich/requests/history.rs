@@ -32,6 +32,57 @@ pub(in crate::browser::rich) async fn history(
         owner_visible_message(),
         include_str!("../../../../../checklist-store-core/src/browser_history_message.sql")
     );
-    let rows = pages::ticket_rows(db, scope, window, sqlx::AssertSqlSafe(query)).await?;
+    let mut rows = pages::ticket_rows(db, scope, window, sqlx::AssertSqlSafe(query)).await?;
+    hydrate_message_semantics(db, scope.project()?, &mut rows).await?;
     rows.into_iter().map(|row| typed!(History, row)).collect()
+}
+
+async fn hydrate_message_semantics(
+    db: &mut PgConnection,
+    project: &str,
+    rows: &mut [Value],
+) -> Result<(), Error> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|row| row["kind"] == "message")
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    type MessageMetaRow = (String, Option<String>, Option<String>, Option<String>);
+    let meta: Vec<MessageMetaRow> = sqlx::query_as(
+        "SELECT id::text, details->>'purpose', details->>'action_requested',
+                details->'expected_response'->>'state'
+         FROM checklist.messages WHERE project_id=$1 AND id=ANY($2::text[])",
+    )
+    .bind(project)
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+    let by_id: std::collections::BTreeMap<_, _> = meta
+        .into_iter()
+        .map(|(id, purpose, action, resp)| (id, (purpose, action, resp)))
+        .collect();
+    for row in rows.iter_mut() {
+        if row["kind"] != "message" {
+            continue;
+        }
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        let Some((purpose, action, resp)) = by_id.get(id) else {
+            continue;
+        };
+        if let Some(p) = purpose {
+            row["purpose"] = serde_json::json!(p);
+        }
+        if let Some(a) = action {
+            row["action_requested"] = serde_json::json!(a);
+        }
+        if let Some(r) = resp {
+            row["expected_response_state"] = serde_json::json!(r);
+        }
+    }
+    Ok(())
 }

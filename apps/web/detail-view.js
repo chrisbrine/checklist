@@ -50,10 +50,36 @@ function attachmentRows(rows, ctx) {
   return rows.map((row, index) => attachment(row, cards[index]));
 }
 
+const PURPOSE_LABELS = {
+  status_update: "Status update",
+  question: "Question",
+  blocker: "Blocker",
+  handoff: "Handoff",
+  dependency_ready: "Dependency ready",
+  review_ready: "Review ready",
+  decision: "Decision",
+  action_required: "Action required",
+};
+
+export function purposeLabel(purpose) {
+  return PURPOSE_LABELS[purpose] ?? purpose;
+}
+
 const history = row => record({
   title: `${row.kind === "message" ? "Message" : "Event"} · ${row.event}`,
-  badges: [row.delivery_state && badge(`Delivery: ${row.delivery_state}`, "neutral")],
-  pairs: [["Actor", row.actor], ["Origin", row.origin], ["When", when(row.occurred_at)]],
+  badges: [
+    row.purpose && badge(purposeLabel(row.purpose), row.purpose === "blocker" ? "warning" : "neutral"),
+    row.expected_response_state && badge(`Reply: ${row.expected_response_state.replaceAll("_", " ")}`, "neutral"),
+    row.delivery_state && badge(`Delivery: ${row.delivery_state}`, "neutral"),
+  ],
+  pairs: [
+    ["Actor", row.actor],
+    ["Origin", row.origin],
+    ["Action requested", row.action_requested],
+    ["Provenance", row.origin === "agent" && ["decision", "action_required", "handoff"].includes(row.purpose)
+      ? "Agent note (non-authoritative)" : null],
+    ["When", when(row.occurred_at)],
+  ],
   text: row.text_preview,
   truncated: row.truncated,
 });

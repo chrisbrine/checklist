@@ -168,12 +168,3 @@ pub async fn received_body<P>(
     )
     .await
 }
-
-pub async fn request_get(
-    db: &mut PgConnection,
-    caller: &Subject,
-    project: &str,
-    request: &str,
-) -> Result<Value, ReadError> {
-    service::request_get(db, &credential_identity(caller), project, request).await
-}

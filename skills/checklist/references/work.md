@@ -7,6 +7,7 @@ Read the scope and claim rules before starting. Use the other procedures as need
 - [Human requests and answers](requests.md)
 - [Submission, rework and recovery](submission.md)
 - [Messages and queued writes](messages.md)
+- [Actionable inbox, semantics, preview and replies](messages-workflow.md)
 
 ### Ticket output and evidence (required in every project)
 

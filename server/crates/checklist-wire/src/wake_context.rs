@@ -18,6 +18,9 @@ const MAX_ROLE_BYTES: usize = 40;
 const MAX_LABEL_BYTES: usize = 180;
 const MAX_BODY_EXCERPT_BYTES: usize = 400;
 const MAX_BODY_EXCERPT_LINES: usize = 4;
+const MAX_ID_BYTES: usize = 64;
+const MAX_ACTION_REQUESTED_BYTES: usize = 240;
+const MAX_NOTIFICATION_REF_BYTES: usize = 256;
 
 /// Structured, bounded, sanitized note context carried inside `wake.context`
 /// when a container host opts in via `WAKE_CONTEXT_HEADER`.
@@ -45,6 +48,20 @@ pub struct WakeContext {
     pub body_excerpt: Option<String>,
     #[serde(default)]
     pub body_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_requested: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expects_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_ref: Option<String>,
 }
 
 /// Raw database row fields projected by `hints.sql` for a container wake.
@@ -98,6 +115,7 @@ impl WakeContextRaw {
             recipient_label: self.recipient_label,
             body_excerpt: self.body_prefix,
             body_truncated: self.body_longer,
+            ..WakeContext::default()
         }
         .sanitized()
     }
@@ -128,6 +146,26 @@ impl WakeContext {
             recipient_label: clean_opt(self.recipient_label.as_deref(), MAX_LABEL_BYTES),
             body_excerpt,
             body_truncated,
+            project_id: clean_opt(self.project_id.as_deref(), MAX_ID_BYTES),
+            delivery_id: clean_opt(self.delivery_id.as_deref(), MAX_ID_BYTES),
+            message_id: clean_opt(self.message_id.as_deref(), MAX_ID_BYTES),
+            purpose: clean_opt(self.purpose.as_deref(), 32),
+            action_requested: clean_opt(
+                self.action_requested.as_deref(),
+                MAX_ACTION_REQUESTED_BYTES,
+            ),
+            expects_reply: self.expects_reply,
+            notification_ref: self
+                .notification_ref
+                .as_deref()
+                .filter(|token| {
+                    !token.is_empty()
+                        && token.len() <= MAX_NOTIFICATION_REF_BYTES
+                        && token
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+                .map(str::to_owned),
         }
     }
 }

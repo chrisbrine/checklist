@@ -46,7 +46,9 @@ impl IdentityService {
         let notes = if s.carry_deferred {
             Some(pending_notes_unavailable())
         } else {
-            observe_pending_notes(&mut s.tx, &credential_identity(&s.caller), project).await?
+            let key = self.credentials().received_cursor_key();
+            let caller = credential_identity(&s.caller);
+            observe_pending_notes(&mut s.tx, &caller, project, Some(key.as_ref())).await?
         };
         s.tx.commit().await.map_err(Error::from)?;
         Ok(notes)

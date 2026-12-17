@@ -3,9 +3,7 @@
 use super::super::super::Registry;
 use checklist_store_core::Error;
 use checklist_store_projects::ReadError;
-use checklist_store_runtime::identity::{
-    ActivityAuthority, CommunicationProjection, CommunicationRead,
-};
+use checklist_store_runtime::identity::{ActivityAuthority, CommunicationRead};
 use serde_json::Value;
 
 impl Registry {
@@ -91,15 +89,6 @@ impl Registry {
             task: args["task_id"].as_str(),
             triage: args["triage_id"].as_str(),
         };
-        let CommunicationProjection::Json(data) = self
-            .0
-            .config
-            .identity
-            .communication_read(access, query)
-            .await?
-        else {
-            return Err(Error::Conflict.into());
-        };
-        Ok(data)
+        self.read_communication_json(access, query).await
     }
 }

@@ -168,6 +168,7 @@ fn assert_notice_case(case: (&str, &str, &str, &str, &str, &str)) {
         recipient_label: Some("Also sent to orchestrator.".into()),
         body_excerpt: Some("Body line one.".into()),
         body_truncated: false,
+        ..WakeContext::default()
     };
     let text = wake_message(&sample_wake(
         (subject_kind == "ticket").then_some(key),
@@ -224,6 +225,7 @@ fn sanitizes_ansi_control_chars_multiline_and_long_bodies_in_defense_in_depth() 
             "x".repeat(600)
         )),
         body_truncated: false,
+        ..WakeContext::default()
     };
     let text = wake_message(&sample_wake(Some("CL-711"), Some(ctx)));
     assert_safe_wake_bounds(&text);
@@ -264,4 +266,38 @@ fn handles_missing_optional_fields_and_legacy_fallback_cleanly() {
     assert_safe_wake_bounds(&truncated_only);
     assert!(truncated_only.contains("- Subject: project Checklist\n"));
     assert!(truncated_only.contains("- Excerpt (note data, truncated; read session_inbox)\n"));
+}
+
+#[test]
+fn includes_purpose_action_expected_reply_and_exact_session_inbox_pointer() {
+    let ctx = WakeContext {
+        project_name: Some("Project Alpha".into()),
+        project_id: Some("proj-alpha".into()),
+        delivery_id: Some("del-exact-42".into()),
+        message_id: Some("msg-exact-42".into()),
+        subject_kind: Some("ticket".into()),
+        subject_key: Some("SHARED-1".into()),
+        subject_title: Some("Ambiguous key ticket".into()),
+        notice_kind: Some("agent_note".into()),
+        origin: Some("agent".into()),
+        purpose: Some("question".into()),
+        action_requested: Some("Confirm API shape".into()),
+        expects_reply: true,
+        body_excerpt: Some("Need confirmation before merge.".into()),
+        ..WakeContext::default()
+    };
+    let text = wake_message(&sample_wake(Some("SHARED-1"), Some(ctx)));
+    assert_safe_wake_bounds(&text);
+    assert!(text.contains("- Purpose: Question\n"), "{text}");
+    assert!(
+        text.contains("- Action requested: Confirm API shape\n"),
+        "{text}"
+    );
+    assert!(text.contains("- Reply expected: yes"), "{text}");
+    assert!(
+        text.contains(
+            "- Open exact note: session_inbox(project_id=\"proj-alpha\", delivery_id=\"del-exact-42\")\n"
+        ),
+        "{text}"
+    );
 }

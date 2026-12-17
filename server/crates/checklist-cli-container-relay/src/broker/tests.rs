@@ -1,5 +1,5 @@
 use super::*;
-use crate::Catalogs;
+use crate::{Catalogs, DeclaredCatalogs, Supervisor};
 use checklist_client::commands::mcp::channel::{stamp_deadline, write_frame};
 use std::{cell::RefCell, collections::VecDeque, sync::Arc, time::Duration};
 use tokio::io::{BufReader, DuplexStream, duplex};
@@ -41,6 +41,14 @@ struct Fake {
     host_tools: Vec<Value>,
     /// The shared catalog that each enrollment handed to the broker.
     handed: Vec<Arc<[Value]>>,
+    /// Persisted declared listings across simulated broker restarts (CL-701).
+    declared: Option<(DeclaredCatalogs, String)>,
+    /// Whether this channel reconnected after a simulated host restart (CL-701).
+    reconnected: bool,
+    /// Optional off-thread recheck supervisor for CL-710 tests.
+    supervisor: Option<Supervisor>,
+    /// Optional delay inside `exchange` to exercise calls longer than the recheck bound.
+    exchange_delay: Option<Duration>,
 }
 
 impl Host for Fake {
@@ -59,7 +67,10 @@ impl Host for Fake {
         })
     }
 
-    fn recheck(&self) -> Result<(), Refusal> {
+    async fn recheck(&self) -> Result<(), Refusal> {
+        if let Some(supervisor) = &self.supervisor {
+            return supervisor.check().await;
+        }
         if self.refuse {
             Err(Refusal::ExtraHolder)
         } else {
@@ -67,8 +78,32 @@ impl Host for Fake {
         }
     }
 
+    async fn prepare_discovery(&self) {
+        if let Some(supervisor) = &self.supervisor {
+            let _ = supervisor.check().await;
+        }
+    }
+
     fn discovery_current(&self) -> bool {
         !self.hide_catalog
+            && self
+                .supervisor
+                .as_ref()
+                .is_none_or(|sup| sup.is_verified_nonblocking().is_ok())
+    }
+
+    fn declared_catalog(&self) -> (DeclaredSnapshot, bool) {
+        let snapshot = self
+            .declared
+            .as_ref()
+            .map_or_else(DeclaredSnapshot::default, |(store, key)| store.get(key));
+        (snapshot, self.reconnected)
+    }
+
+    fn remember_declared(&self, snapshot: DeclaredSnapshot) {
+        if let Some((store, key)) = &self.declared {
+            store.remember(key, snapshot);
+        }
     }
 
     fn stored_catalog(&self) -> Tools {
@@ -145,6 +180,9 @@ impl Host for Fake {
         _deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         self.exchanges += 1;
+        if let Some(delay) = self.exchange_delay {
+            tokio::time::sleep(delay).await;
+        }
         self.forwarded.push(request["params"]["arguments"].clone());
         if self.cancel_at == Some(self.exchanges) {
             let cancelled = rpc_error(request["id"].clone(), REQUEST_CANCELLED, "cancelled");
@@ -308,14 +346,9 @@ fn assert_enrollment_diagnostic(reply: &Value) {
     assert_eq!(error["details"].as_object().unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn a_failed_recheck_closes_the_channel_before_any_dispatch() {
-    let mut host = Fake {
-        refuse: true,
-        ..Fake::default()
-    };
+async fn assert_recheck_closed_before_dispatch(host: &mut Fake, expected_code: &str) {
     let replies = drive(
-        &mut host,
+        host,
         vec![
             request(1, "tools/call", Some(A)),
             request(2, "tools/call", Some(A)),
@@ -323,9 +356,18 @@ async fn a_failed_recheck_closes_the_channel_before_any_dispatch() {
     )
     .await;
     assert_eq!(replies.len(), 1);
-    assert!(replies[0].to_string().contains("EXTRA_HOLDER"));
+    assert!(replies[0].to_string().contains(expected_code));
     assert!(host.enrolls.is_empty());
     assert_eq!(host.exchanges, 0);
+}
+
+#[tokio::test]
+async fn a_failed_recheck_closes_the_channel_before_any_dispatch() {
+    let mut host = Fake {
+        refuse: true,
+        ..Fake::default()
+    };
+    assert_recheck_closed_before_dispatch(&mut host, "EXTRA_HOLDER").await;
 }
 
 #[tokio::test]
@@ -392,4 +434,5 @@ async fn read_only_channel_filters_catalog_and_refuses_mutations() {
 
 mod list_changes;
 mod schema_refresh;
+mod supervisor;
 mod targets;

@@ -1,7 +1,9 @@
 //! Delivery hints for this host's container sessions (`checklist-cli-container-relay`).
 
 use crate::{container::docker_id, machine::Issuers, procfs::Process};
-use checklist_cli_container_relay::{MachineSource, ProcessProbe, Registry, Serving, spawn};
+use checklist_cli_container_relay::{
+    HintMachine, MachineSource, ProcessProbe, Registry, Serving, spawn,
+};
 use checklist_client::commands::Machine;
 use std::{io, path::Path, sync::Arc};
 
@@ -15,6 +17,13 @@ impl MachineSource for IssuerMachine {
     async fn machine(&self) -> io::Result<Option<Machine>> {
         match self.issuers.get(&self.issuer)? {
             Some(store) => store.machine().await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    async fn hint_machine(&self) -> io::Result<Option<HintMachine>> {
+        match self.issuers.get(&self.issuer)? {
+            Some(store) => store.hint_machine().await.map(Some),
             None => Ok(None),
         }
     }

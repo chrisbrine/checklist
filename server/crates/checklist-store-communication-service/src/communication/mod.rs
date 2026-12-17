@@ -25,8 +25,7 @@ pub use reads::{
     ReceivedQuery, attach_pending_notes, bounded_inbox, delivery_list, inbox, pending_notes,
     pending_notes_unavailable, received, received_body, request_get,
 };
-pub use requests::ApprovalContext;
-pub use requests::InspectedAttachment;
+pub use requests::{ApprovalContext, InspectedAttachment, prepare_agent_request_view};
 pub use rich_content::canonical_content;
 pub use routing::{PICKUP_ROLES, ReplyGrant, check_delivery_recipient};
 

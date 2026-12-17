@@ -1,6 +1,12 @@
 //! CL-410 pending-note observation for every native pickup session (worker,
 //! reviewer, orchestrator; Claude and Codex). No note body or acknowledgment.
-use super::*;
+use super::{
+    pointer::{NotificationRefPayload, seal_notification_ref},
+    *,
+};
+use checklist_domain::communication::{
+    expected_response::session_owes_reply, inbox_projection::read_route,
+};
 use checklist_store_core::AuthError;
 use std::sync::OnceLock;
 use time::OffsetDateTime;
@@ -25,6 +31,8 @@ const ROWS: &str = "SELECT d.created_at,
       'message_id',d.message_id,'delivery_id',d.id,'delivery_state',d.state,'created_at',d.created_at,
       'human_request_id',m.details->'human_request_id','human_response_id',m.details->'human_response_id',
       'task_id',m.task_id,'task_key',t.key,'task_title',t.title,'kind',m.kind,
+      'purpose',m.details->'purpose','action_requested',m.details->'action_requested',
+      '_expected_response',m.details->'expected_response','_recipient_role',d.recipient_role,
       'origin',CASE WHEN m.origin='owner_verified' THEN 'human_ui' ELSE m.origin END,
       'author_display',CASE WHEN m.author_kind='owner' THEN 'You' WHEN m.author_kind='system' THEN 'Checklist'
                             ELSE COALESCE(s.details->>'label','Worker') END)) ||
@@ -63,6 +71,7 @@ pub struct PendingSelection<'a> {
     pub explicit_project: Option<&'a str>,
     pub eligible_projects: &'a [String],
     pub designated: bool,
+    pub cursor_key: Option<&'a [u8]>,
 }
 
 /// Observes queued deliveries for this exact session and current generation.
@@ -99,7 +108,18 @@ pub async fn pending_notes(
         let rows = scan(db, caller, project, (direct, designation)).await?;
         seen.add(rows);
     }
-    Ok(seen.finish())
+    let seal = if let Some(key) = selection.cursor_key {
+        let (incarnation, now): (Uuid, i64) = sqlx::query_as(
+            "SELECT incarnation, EXTRACT(EPOCH FROM statement_timestamp())::bigint
+             FROM checklist.installation",
+        )
+        .fetch_one(&mut *db)
+        .await?;
+        Some((incarnation, now, key))
+    } else {
+        None
+    };
+    Ok(seen.finish(caller, seal))
 }
 
 async fn scan(
@@ -135,14 +155,17 @@ impl Observation {
         self.past_bound |= notes.next().is_some();
     }
 
-    fn finish(mut self) -> Option<Value> {
+    fn finish(mut self, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>) -> Option<Value> {
         self.notes.sort_by_key(|note| std::cmp::Reverse(note.0));
         let has_more = self.past_bound || self.notes.len() > MAX_ITEMS;
         let items: Vec<Value> = self
             .notes
             .into_iter()
             .take(MAX_ITEMS)
-            .map(|(_, item)| item)
+            .map(|(_, mut item)| {
+                attach_pointer(&mut item, caller, seal);
+                item
+            })
             .collect();
         if items.is_empty() && !has_more && self.skipped_malformed == 0 && self.count_system == 0 {
             return None;
@@ -154,6 +177,31 @@ impl Observation {
             "skipped_malformed":self.skipped_malformed,"count_system":self.count_system,
         }))
     }
+}
+
+fn attach_pointer(item: &mut Value, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>) {
+    if let Some(obj) = item.as_object_mut() {
+        let (exp, role) = (obj.remove("_expected_response"), obj.remove("_recipient_role"));
+        let roles: Vec<&str> = role.as_ref().and_then(Value::as_str).into_iter().collect();
+        if exp.as_ref().is_some_and(|e| session_owes_reply(e, caller.id.as_str(), &roles)) {
+            obj.insert("expects_reply".into(), json!(true));
+        }
+    }
+    let (Some(p), Some(d), Some(m)) = (
+        item["project_id"].as_str().map(str::to_owned),
+        item["delivery_id"].as_str().map(str::to_owned),
+        item["message_id"].as_str().map(str::to_owned),
+    ) else {
+        return;
+    };
+    let payload = NotificationRefPayload { p: p.clone(), d: d.clone(), m, g: caller.generation };
+    let token = seal.and_then(|(inc, now, key)| {
+        seal_notification_ref(inc, caller.id.as_str(), now, key, &payload).ok()
+    });
+    if let Some(ref token) = token {
+        item["notification_ref"] = json!(token);
+    }
+    item["read_route"] = read_route(&p, &d, token.as_deref());
 }
 
 /// A lookup error keeps the successful command and reports only this.

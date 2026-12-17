@@ -16,10 +16,10 @@ struct DetailNoteCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            if let author = note.value.text("actor_display", "author") {
-                Label(author, systemImage: "bubble.left").checklistFont(.captionStrong)
-            }
+            header
+            semanticsBanner
             text(note.value)
+            relatedMetadata
             facts(note.value, fields: ["origin", "created_at", "corrects_message_id", "retracts_message_id",
                                        "correction_of", "retraction_of"])
                 .checklistFont(.caption)
@@ -42,6 +42,60 @@ struct DetailNoteCard: View {
         .onChange(of: connected) { _, live in
             if !live { evidence = nil; request = nil }
         }
+    }
+
+    @ViewBuilder private var header: some View {
+        HStack(spacing: Spacing.small) {
+            if let author = note.value.text("actor_display", "author") {
+                Label(author, systemImage: "bubble.left").checklistFont(.captionStrong)
+            }
+            if let purpose = note.value.text("purpose_label", "purpose") {
+                Text(label(purpose))
+                    .checklistFont(.captionStrong)
+                    .foregroundStyle(note.value["purpose"].string == "blocker" ? Color.orange : Color.secondary)
+            }
+            if let respState = note.value["expected_response"]["state"].string {
+                Text("Reply: \(label(respState))")
+                    .checklistFont(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var semanticsBanner: some View {
+        if let action = note.value["action_requested"].string, !action.isEmpty {
+            LabeledContent("Action requested", value: action).checklistFont(.caption)
+        }
+        if isNonAuthoritativeAgentNote {
+            Text("Agent note · informational only (grants no approval or assignment)")
+                .checklistFont(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var relatedMetadata: some View {
+        let related = note.value["related_tickets"].array
+        if !related.isEmpty {
+            let keys = related.compactMap { $0.text("key", "task_id") }.joined(separator: ", ")
+            if !keys.isEmpty {
+                LabeledContent("Related tickets", value: keys).checklistFont(.caption)
+            }
+        }
+        let evidenceRefs = note.value["evidence_refs"].array
+        if !evidenceRefs.isEmpty {
+            let summary = evidenceRefs.compactMap { ref in
+                [ref["kind"].string, ref.text("name", "id")].compactMap { $0 }.joined(separator: ": ")
+            }.filter { !$0.isEmpty }.joined(separator: ", ")
+            if !summary.isEmpty {
+                LabeledContent("Evidence refs", value: summary).checklistFont(.caption)
+            }
+        }
+    }
+
+    private var isNonAuthoritativeAgentNote: Bool {
+        guard note.value["origin"].string == "agent",
+              let purpose = note.value["purpose"].string else { return false }
+        return purpose == "decision" || purpose == "action_required" || purpose == "handoff"
     }
 
     @ViewBuilder private var actions: some View {

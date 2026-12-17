@@ -71,9 +71,19 @@ pub struct Channel {
     entry: Issuer,
     dynamic: std::sync::atomic::AtomicBool,
     conflict: Option<workspace::RouteConflict>,
+    pub(crate) reconnected: bool,
 }
 
 impl Channel {
+    pub(crate) fn channel_key(&self) -> Option<String> {
+        (!self.read_only).then(|| {
+            checklist_cli_container_relay::channel_key(
+                &self.container.id,
+                (self.shim.0, self.shim.1.start),
+                (self.parent.0, self.parent.1.start),
+            )
+        })
+    }
     pub(crate) fn is_dynamic(&self) -> bool { self.dynamic.load(std::sync::atomic::Ordering::Relaxed) }
     pub(crate) fn mark_dynamic(&self, on: bool) { self.dynamic.fetch_or(on, std::sync::atomic::Ordering::Relaxed); }
     /// Shim and provider keep their start times and alone with the host hold both stdio objects (`peer::verify_ends`, `container::members`).
@@ -240,7 +250,7 @@ impl Host {
     }
 
     fn channel(&self, stream: &UnixStream, admission: &Admission<'_>, issuer: &Issuer, preset: Option<workspace::Workspace>, read_only: bool) -> Result<Channel, Refusal> {
-        let (requests, replies) = receive_stdio(stream)?;
+        let (requests, replies, reconnected) = receive_stdio(stream)?;
         let net = peer::network(&self.proc, (admission.shim.0, admission.parent.0), admission.container)?;
         let ends = [peer::End::of(&requests, net.as_fd())?, peer::End::of(&replies, net.as_fd())?];
         let mut channel = Channel {
@@ -250,7 +260,7 @@ impl Host {
             requests, replies,
             shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
             ends, net, proc: self.proc.clone(), entry: issuer.clone(), dynamic: Default::default(),
-            conflict: None,
+            conflict: None, reconnected: reconnected && !read_only,
         };
         channel.recheck()?;
         if !read_only {

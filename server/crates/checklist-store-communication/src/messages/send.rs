@@ -2,7 +2,9 @@ mod finalization;
 mod pickup_notice;
 mod routing_phase;
 mod validation;
+use super::expected_reply::{self, ExpectedReplyFrom};
 use super::reply::Original;
+use super::semantics::{self, EvidenceRef, SemanticsInput};
 use super::{
     disposition::save_disposition,
     persist::{Note, append},
@@ -34,6 +36,14 @@ struct Send {
     requires_action: bool,
     #[serde(default)]
     expects_reply: bool,
+    expected_reply_from: Option<ExpectedReplyFrom>,
+    expected_reply_action: Option<String>,
+    purpose: Option<String>,
+    action_requested: Option<String>,
+    #[serde(default)]
+    related_task_ids: Vec<String>,
+    #[serde(default)]
+    evidence_refs: Vec<EvidenceRef>,
     // Keep absent distinct from explicit null for the closed recipient field.
     #[serde(default, deserialize_with = "recipient_field")]
     recipient: Option<Recipient>,
@@ -65,18 +75,32 @@ pub async fn send(
     };
     let protected = validation::flags(&input, work, explicit.as_deref())?;
     let owner_request_ref = input.owner_request_ref.take();
-    let mut note = validation::note(&input, body)?;
-    if let Some(reference) = owner_request_ref {
-        note.details["owner_request_ref"] = reference;
-    }
-    validation::destination(db, work, &input, explicit.as_deref()).await?;
+    let mut note = prepare_note(
+        db,
+        work,
+        &input,
+        (body, owner_request_ref, explicit.as_deref()),
+    )
+    .await?;
     let reply = if let Some(original) = note.reply_to {
         Some(lock_original(db, work.project, original).await?)
     } else {
         None
     };
-    let bounded_reply = is_bounded_reply(reply.as_ref());
-    validation::attach_reply(&mut note, reply.as_ref(), bounded_reply)?;
+    expected_reply::guard_reply_loop(input.expects_reply, reply.as_ref())?;
+    let tracked_reply = expected_reply::is_tracked_reply(
+        reply.as_ref(),
+        work.actor.session.as_deref(),
+        explicit.as_deref(),
+        input.expected_reply_action.as_deref(),
+    );
+    let bounded_reply = !tracked_reply && is_bounded_reply(reply.as_ref());
+    validation::attach_reply(
+        &mut note,
+        reply.as_ref(),
+        bounded_reply,
+        input.expected_reply_action.is_some(),
+    )?;
     deliver(
         db,
         work,
@@ -86,10 +110,43 @@ pub async fn send(
         Routing {
             protected,
             bounded_reply,
+            tracked_reply,
             reply: reply.as_ref(),
         },
     )
     .await
+}
+
+async fn prepare_note<'a>(
+    db: &mut PgConnection,
+    work: &Write<'_>,
+    input: &'a Send,
+    (body, owner_request_ref, explicit): (&'a str, Option<Value>, Option<&str>),
+) -> Result<Note<'a>, Fault> {
+    expected_reply::validate_inputs(
+        input.expects_reply,
+        input.expected_reply_from.as_ref(),
+        input.expected_reply_action.as_deref(),
+        input.reply_to.as_deref(),
+    )?;
+    let mut note = validation::note(input, body)?;
+    if let Some(reference) = owner_request_ref {
+        note.details["owner_request_ref"] = reference;
+    }
+    semantics::attach(
+        db,
+        work,
+        SemanticsInput {
+            purpose: input.purpose.as_deref(),
+            action_requested: input.action_requested.as_deref(),
+            related_task_ids: &input.related_task_ids,
+            evidence_refs: &input.evidence_refs,
+        },
+        &mut note,
+    )
+    .await?;
+    validation::destination(db, work, input, explicit).await?;
+    Ok(note)
 }
 
 fn is_bounded_reply(reply: Option<&Original>) -> bool {
@@ -146,10 +203,12 @@ async fn validate_note_content(
 struct Flags {
     protected: bool,
     bounded_reply: bool,
+    tracked_reply: bool,
 }
 struct Routing<'a> {
     protected: bool,
     bounded_reply: bool,
+    tracked_reply: bool,
     reply: Option<&'a Original>,
 }
 
@@ -164,6 +223,7 @@ async fn deliver(
     let Routing {
         protected,
         bounded_reply,
+        tracked_reply,
         reply,
     } = state;
     validation::scope(
@@ -175,6 +235,7 @@ async fn deliver(
         Flags {
             protected,
             bounded_reply,
+            tracked_reply,
         },
     )
     .await?;
@@ -190,19 +251,24 @@ async fn deliver(
         Routing {
             protected,
             bounded_reply,
+            tracked_reply,
             reply,
         },
     )
     .await?;
     finalization::correction(db, work, input, &mut note).await?;
-    finalization::permit_reply(work, input, explicit, &route, &mut note, bounded_reply);
+    finalization::permit_reply(work, input, explicit, &route, &mut note, bounded_reply)?;
     finalization::finish(
         db,
         work,
         note,
         route,
-        reply.filter(|_| bounded_reply),
-        explicit,
+        finalization::FinishContext {
+            bounded_reply: reply.filter(|_| bounded_reply),
+            reply,
+            explicit,
+            reply_action: input.expected_reply_action.as_deref(),
+        },
     )
     .await
 }

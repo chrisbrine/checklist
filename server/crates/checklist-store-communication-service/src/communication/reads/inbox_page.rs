@@ -18,6 +18,14 @@ const MAX_CONTINUATION: &str = concat!(
     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     r#"","has_more":false"#
 );
+pub(super) const INBOX_SELECTED_HEAD: &str = "WITH selected AS MATERIALIZED (
+    SELECT candidate.* FROM unnest($1::text[]) AS scope(project)
+    CROSS JOIN LATERAL (";
+pub(super) const INBOX_BASE_TABLES: &str = "FROM checklist.deliveries d
+    JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
+    LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id";
+pub(super) const INBOX_MALFORMED_EXPR: &str = "COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
+    OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed";
 static INBOX_SQL: OnceLock<String> = OnceLock::new();
 
 fn inbox_sql() -> &'static str {
@@ -25,22 +33,15 @@ fn inbox_sql() -> &'static str {
         let recipient = INBOX_RECIPIENT.replace("{DIRECT}", "scope.project=ANY($4)");
         let joins = MESSAGE_JOINS.replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
         format!(
-            "WITH selected AS MATERIALIZED (
-                SELECT candidate.* FROM unnest($1::text[]) AS scope(project)
-                CROSS JOIN LATERAL (
-                    SELECT d.storage_order, d.id, d.project_id,
-                        COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
-                         OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed,
-                        octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
-                    FROM checklist.deliveries d
-                    JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
-                    LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
-                    WHERE d.project_id=scope.project AND d.recipient_session_id=$2 AND d.recipient_generation=$3
-                      AND d.storage_order>$7 AND d.state IN ('queued','acknowledged','addressed')
-                      AND ($10::text IS NULL OR d.recipient_attempt_id=$10) AND ({recipient})
-                    ORDER BY d.storage_order LIMIT $8
-                ) AS candidate ORDER BY candidate.storage_order LIMIT $8
-            )
+            "{INBOX_SELECTED_HEAD}
+                SELECT d.storage_order, d.id, d.project_id, {INBOX_MALFORMED_EXPR},
+                    octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
+                {INBOX_BASE_TABLES}
+                WHERE d.project_id=scope.project AND d.recipient_session_id=$2 AND d.recipient_generation=$3
+                  AND d.storage_order>$7 AND d.state IN ('queued','acknowledged','addressed')
+                  AND ($10::text IS NULL OR d.recipient_attempt_id=$10) AND ({recipient})
+                ORDER BY d.storage_order LIMIT $8
+            ) AS candidate ORDER BY candidate.storage_order LIMIT $8 )
             SELECT selected.storage_order,
                 CASE WHEN NOT selected.malformed AND NOT selected.oversized
                      THEN {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} END AS delivery,
@@ -67,10 +68,10 @@ pub(super) struct Inbox {
 }
 
 pub(super) struct Scope<'a> {
-    caller: &'a Subject,
-    projects: &'a [String],
-    eligible: &'a [String],
-    designation: Option<(Uuid, i64)>,
+    pub(super) caller: &'a Subject,
+    pub(super) projects: &'a [String],
+    pub(super) eligible: &'a [String],
+    pub(super) designation: Option<(Uuid, i64)>,
 }
 
 impl<'a> Scope<'a> {

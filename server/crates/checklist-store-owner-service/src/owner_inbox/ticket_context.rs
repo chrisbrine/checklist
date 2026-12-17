@@ -142,14 +142,10 @@ async fn extend_worker_context(
         .bind(ticket["current_manifest_id"].as_str())
         .fetch_one(&mut *db)
         .await?;
-    checklist_store_projects::checkpoint::attach_checkpoint_summary(db, project, &mut summary)
-        .await?;
-    let open = result["open_review_requests"]
-        .as_array()
-        .ok_or(Error::Conflict)?;
-    let has_applicable_pins = context["pinned_decisions"]
-        .as_array()
-        .is_some_and(|pins| !pins.is_empty());
+    checklist_store_projects::checkpoint::attach_checkpoint_summary(db, project, &mut summary).await?;
+    checklist_store_projects::checkpoint::hydrate_recent_messages(db, project, &mut summary).await?;
+    let open = result["open_review_requests"].as_array().ok_or(Error::Conflict)?;
+    let has_applicable_pins = context["pinned_decisions"].as_array().is_some_and(|pins| !pins.is_empty());
     let evaluated = eligibility::evaluate_worker(
         db,
         &eligibility::ContextSnapshot {

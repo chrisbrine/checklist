@@ -79,6 +79,8 @@ async fn received(
           'origin',CASE m.origin WHEN 'owner_verified' THEN 'human_ui' ELSE m.origin END,
           'kind',m.kind,'created_at',m.created_at,'delivery_state',r.receipt->>'state',
           'acknowledged_at',r.receipt->>'acknowledged_at',
+          'purpose',m.details->>'purpose','action_requested',m.details->>'action_requested',
+          'expected_response_state',m.details->'expected_response'->>'state',
           'text_preview',left(m.body,2048),'truncated',length(m.body)>2048)
          FROM checklist.agents_received_rows r JOIN checklist.messages m ON (m.project_id,m.id)=(r.project_id,r.message_id)
          LEFT JOIN checklist.sessions sender ON sender.id=m.author_session_id

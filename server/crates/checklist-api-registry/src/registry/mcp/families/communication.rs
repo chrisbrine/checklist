@@ -8,18 +8,19 @@ pub(super) fn extend(tools: &mut Vec<Tool>) {
     sessions(tools);
     policy(tools);
     requests(tools);
+    directions(tools);
     receipts(tools);
 }
 
 fn messages(tools: &mut Vec<Tool>) {
     tools.extend([
-        Tool::write("message_send", &["command_id", "project_id", "task_id", "triage_id", "epic_id", "body", "recipient", "kind", "reply_to", "mention_target", "owner_request_ref", "audience", "correction_of", "content"], &["command_id", "project_id", "body"])
+        Tool::write("message_send", &["command_id", "project_id", "task_id", "triage_id", "epic_id", "body", "recipient", "kind", "reply_to", "mention_target", "owner_request_ref", "audience", "correction_of", "content", "purpose", "action_requested", "related_task_ids", "evidence_refs", "expects_reply", "expected_reply_from", "expected_reply_action"], &["command_id", "project_id", "body"])
             .roles(&["worker", "reviewer"])
             .property("recipient", json!({"type":"object","properties":{"kind":{"const":"session"},"session_id":{"type":"string"}},
                 "required":["kind","session_id"],"additionalProperties":false}))
             .described("Save a note in the scoped project. Supply a ticket, Triage, Epic or exact recipient session when relevant."),
-        Tool::write("message_mentions_prepare", &["command_id", "project_id", "task_id", "body", "reply_to", "selections"], &["command_id", "project_id", "task_id", "body"]).roles(&["worker", "reviewer"])
-            .described("Resolve ordinary ticket-note tags in the current project and prepare the exact draft for pickup routing.")
+        Tool::write("message_mentions_prepare", &["command_id", "project_id", "task_id", "triage_id", "audience", "recipient", "body", "reply_to", "selections"], &["command_id", "project_id", "body"]).roles(&["worker", "reviewer"])
+            .described("Preview recipients and delivery capabilities and resolve ordinary ticket-note tags without sending.")
             .property("selections", mention_selections()),
         Tool::write("message_ack", &["command_id", "project_id", "delivery_id", "stage", "reaction"], &["command_id", "project_id", "delivery_id"]).with_actions(pickup_actions("message_ack")),
         Tool::read("message_delivery_list", &["project_id", "message_id", "task_id", "triage_id"], &["project_id", "message_id"])
@@ -33,7 +34,7 @@ fn messages(tools: &mut Vec<Tool>) {
 
 fn sessions(tools: &mut Vec<Tool>) {
     tools.extend([
-        Tool::read("session_inbox", &["project_id"], &[])
+        Tool::read("session_inbox", &["project_id", "attempt_id", "cursor", "limit", "view", "task_id", "triage_id", "action_types", "since_cursor", "delivery_id", "message_id", "notification_ref"], &[])
             .with_actions(pickup_actions("session_inbox")),
         Tool::read("session_list", &["project_id", "task_id"], &["project_id"])
             .described("List project sessions, optionally scoped to one ticket.")
@@ -79,6 +80,12 @@ fn policy(tools: &mut Vec<Tool>) {
 
 fn requests(tools: &mut Vec<Tool>) {
     tools.extend([
+        Tool::read(
+            "human_request_get",
+            &["project_id", "request_id"],
+            &["project_id", "request_id"],
+        )
+        .with_actions(read_roles(worker_read("human_request_get"), PICKUP_ROLES)),
         Tool::command(
             "human_request_create",
             &["title"],
@@ -122,6 +129,11 @@ fn requests(tools: &mut Vec<Tool>) {
             &["reason"],
         )
         .roles(&["worker", "reviewer"]),
+    ]);
+}
+
+fn directions(tools: &mut Vec<Tool>) {
+    tools.extend([
         Tool::command(
             "direction_waive",
             &["message_id", "reason"],
@@ -301,6 +313,7 @@ mod capability_tests {
             "policy_acknowledge",
             [true, true, false],
         ),
+        ("human_request_get", "human_request_get", [true, true, true]),
         (
             "human_request_create",
             "human_request_create",
