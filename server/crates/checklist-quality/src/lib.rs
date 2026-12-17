@@ -6,6 +6,7 @@ mod lexical;
 mod manifests;
 mod registry;
 mod rust;
+mod sql_catalog;
 mod swift;
 mod tree;
 
@@ -63,9 +64,8 @@ pub fn run(
     }
     let args = Arguments::parse(args)?;
     let root = &Path::new(&args.root).canonicalize()?;
-    if args.legacy_digest {
-        writeln!(output, "{}", legacy_swift::fingerprint(root)?)?;
-        return Ok(true);
+    if args.legacy_digest || args.update_sql_catalog {
+        return run_special_mode(root, &args, output);
     }
     legacy_swift::check(root)?;
     let mut tree = Tree::read(root)?;
@@ -97,6 +97,27 @@ pub fn run(
     Ok(assessment.issues.is_empty())
 }
 
+fn run_special_mode(
+    root: &Path,
+    args: &Arguments,
+    output: &mut impl std::io::Write,
+) -> Result<bool> {
+    if args.legacy_digest {
+        writeln!(output, "{}", legacy_swift::fingerprint(root)?)?;
+        return Ok(true);
+    }
+    legacy_swift::check(root)?;
+    let mut tree = Tree::read(root)?;
+    let metadata = manifests::metadata(&root.join("server"), None)?;
+    let _ = manifests::findings(root, &mut tree, &metadata)?;
+    let (count, unresolved) = sql_catalog::write_catalog(root, &tree)?;
+    writeln!(
+        output,
+        "wrote {count} SQL statements ({unresolved} unresolved)"
+    )?;
+    Ok(unresolved == 0)
+}
+
 fn collect(
     tree: &mut Tree,
     root: &Path,
@@ -117,15 +138,7 @@ fn collect(
     let rust_findings = rust::findings(tree);
     findings.extend(copies::findings(tree));
     let mut diagnostics = clippy::Diagnostics::default();
-    for input in &args.clippy {
-        let (config, path) = input.split_once('=').unwrap_or((UNLABELLED, input));
-        if config != UNLABELLED && !valid_label(config) {
-            return Err(format!("invalid Clippy configuration: {config}").into());
-        }
-        let stream = BufReader::new(fs::File::open(path)?);
-        diagnostics.record(stream, clippy::Input::Recorded, config)?;
-        coverage.add(config);
-    }
+    record_clippy_inputs(&args.clippy, &mut diagnostics, coverage)?;
     if let Some(toolchain) = &toolchain {
         let audit = compiler::Audit::open(
             &workspace,
@@ -147,7 +160,25 @@ fn collect(
     }
     findings.extend(unique(diagnostics.findings(tree, root)?, true));
     findings.extend(rust_findings);
+    findings.extend(sql_catalog::findings(root, tree)?);
     Ok(unique(findings, false))
+}
+
+fn record_clippy_inputs(
+    inputs: &[String],
+    diagnostics: &mut clippy::Diagnostics,
+    coverage: &mut Coverage,
+) -> Result<()> {
+    for input in inputs {
+        let (config, path) = input.split_once('=').unwrap_or((UNLABELLED, input));
+        if config != UNLABELLED && !valid_label(config) {
+            return Err(format!("invalid Clippy configuration: {config}").into());
+        }
+        let stream = BufReader::new(fs::File::open(path)?);
+        diagnostics.record(stream, clippy::Input::Recorded, config)?;
+        coverage.add(config);
+    }
+    Ok(())
 }
 
 fn compiler_jobs(args: &Arguments) -> impl Iterator<Item = (Option<&str>, bool)> {
@@ -205,6 +236,7 @@ struct Arguments {
     previous_exceptions: Option<String>,
     emit: bool,
     legacy_digest: bool,
+    update_sql_catalog: bool,
 }
 
 impl Arguments {
@@ -215,30 +247,46 @@ impl Arguments {
         };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "--root" => parsed.root = args.next().ok_or("--root needs a path")?,
-                "--clippy-json" => parsed
-                    .clippy
-                    .push(args.next().ok_or("--clippy-json needs a path")?),
-                "--collect-clippy" => parsed.collect_clippy = true,
-                "--clippy-assembled" => parsed.clippy_assembled = true,
-                "--strict-clippy" => parsed.strict_clippy = true,
-                "--clippy-target" => parsed
-                    .clippy_targets
-                    .push(args.next().ok_or("--clippy-target needs a triple")?),
-                "--previous-baseline" => {
-                    parsed.previous = Some(args.next().ok_or("--previous-baseline needs a path")?)
-                }
-                "--previous-exceptions" => {
-                    parsed.previous_exceptions =
-                        Some(args.next().ok_or("--previous-exceptions needs a path")?)
-                }
-                "--emit-baseline" => parsed.emit = true,
-                "--legacy-swift-digest" => parsed.legacy_digest = true,
-                _ => return Err(format!("unknown argument {arg}").into()),
-            }
+            parsed.apply_arg(&arg, &mut args)?;
         }
         Ok(parsed)
+    }
+
+    fn apply_arg(&mut self, arg: &str, rest: &mut impl Iterator<Item = String>) -> Result<()> {
+        if self.set_flag(arg) {
+            return Ok(());
+        }
+        match arg {
+            "--root" => self.root = rest.next().ok_or("--root needs a path")?,
+            "--clippy-json" => self
+                .clippy
+                .push(rest.next().ok_or("--clippy-json needs a path")?),
+            "--clippy-target" => self
+                .clippy_targets
+                .push(rest.next().ok_or("--clippy-target needs a triple")?),
+            "--previous-baseline" => {
+                self.previous = Some(rest.next().ok_or("--previous-baseline needs a path")?)
+            }
+            "--previous-exceptions" => {
+                self.previous_exceptions =
+                    Some(rest.next().ok_or("--previous-exceptions needs a path")?)
+            }
+            _ => return Err(format!("unknown argument {arg}").into()),
+        }
+        Ok(())
+    }
+
+    fn set_flag(&mut self, arg: &str) -> bool {
+        match arg {
+            "--collect-clippy" => self.collect_clippy = true,
+            "--clippy-assembled" => self.clippy_assembled = true,
+            "--strict-clippy" => self.strict_clippy = true,
+            "--emit-baseline" => self.emit = true,
+            "--legacy-swift-digest" => self.legacy_digest = true,
+            "--update-sql-catalog" => self.update_sql_catalog = true,
+            _ => return false,
+        }
+        true
     }
 }
 

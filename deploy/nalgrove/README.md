@@ -173,6 +173,14 @@ verification query below. It leaves installation identity and admission state
 to the approved initialization or move procedure. A new database still needs
 its pinned installation identity before runtime startup.
 
+Before upgrading an existing production store through migration `070230` (CL-691
+Batch B4), run `deploy/nalgrove/pre-070230-concurrent-indexes.sql` online as the
+migration role (outside a transaction block, e.g. `psql -X -v ON_ERROR_STOP=1 -f
+deploy/nalgrove/pre-070230-concurrent-indexes.sql`). Every statement is idempotent
+(`CREATE INDEX CONCURRENTLY IF NOT EXISTS`) so the large FK indexes build online
+before the deploy fence and `070230_schema_hygiene_fk_indexes.sql` finishes in
+under 1 s during `--migrate-only` (well inside the CL-697 20 s migration ceiling).
+
 The embedded migrations create schema objects without deployment role grants.
 After every successful migration, apply the following in the target database
 as its PostgreSQL administrator. Supply psql variables `api`, `recovery`,

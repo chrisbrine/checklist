@@ -11,6 +11,7 @@ pub(crate) struct Tree {
 }
 
 pub(crate) struct Source {
+    pub(crate) text: String,
     pub(crate) code: Lexed,
     pub(crate) rust: Option<RustFile>,
     pub(crate) test_only: bool,
@@ -75,6 +76,7 @@ impl Source {
             .any(|part| matches!(part, "Tests" | "tests"))
             || path.ends_with("/tests.rs");
         Ok(Self {
+            text: text.to_owned(),
             code: lexical::scan(text, language),
             rust,
             test_only,

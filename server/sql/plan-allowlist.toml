@@ -1,0 +1,780 @@
+# SQL plan guard allowlist (CL-691).
+# Each entry requires: id, rule, reason, ticket, max_worst_cost.
+# Stale entries (no longer triggered) and cost regressions fail `sql_plans`.
+
+[[allow]]
+id = "00d9e8ef9ff6"
+rule = "index_filter_heavy"
+reason = "Pre-B5 project transfer query (index_filter_heavy) at state.rs"
+ticket = "CL-691"
+max_worst_cost = 20682.0
+
+[[allow]]
+id = "00d9e8ef9ff6"
+rule = "large_sort"
+reason = "Pre-B5 project transfer query (large_sort) at state.rs"
+ticket = "CL-691"
+max_worst_cost = 20682.0
+
+[[allow]]
+id = "00d9e8ef9ff6"
+rule = "unpruned_partitions"
+reason = "Pre-B5 project transfer query (unpruned_partitions) at state.rs"
+ticket = "CL-691"
+max_worst_cost = 20682.0
+
+[[allow]]
+id = "04c297637055"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop installation (uuid_text_cast) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 14.0
+
+[[allow]]
+id = "063575006151"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop uploads (uuid_text_cast) at upload_quota.rs"
+ticket = "CL-691"
+max_worst_cost = 489.0
+
+[[allow]]
+id = "08bec623fcc1"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 baseline plan (unpruned_partitions) at projections.rs"
+ticket = "CL-691"
+max_worst_cost = 112.0
+
+[[allow]]
+id = "0b0f2e3bc811"
+rule = "correlated_subplan_seq"
+reason = "Pre-B5 media deletion query (correlated_subplan_seq) at inventory.rs"
+ticket = "CL-691"
+max_worst_cost = 15790.0
+
+[[allow]]
+id = "0b17717a99dc"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at settlement.rs"
+ticket = "CL-691"
+max_worst_cost = 665.0
+
+[[allow]]
+id = "0b2f8d700793"
+rule = "index_filter_heavy"
+reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy) at inventory.rs"
+ticket = "CL-691"
+max_worst_cost = 3520.0
+
+[[allow]]
+id = "0d00dac59de9"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at operation.rs"
+ticket = "CL-691"
+max_worst_cost = 38.0
+
+[[allow]]
+id = "1c93f8119ddd"
+rule = "limit_hope"
+reason = "Pre-CL-695 ticket/cache read (limit_hope) at query.rs"
+ticket = "CL-695"
+max_worst_cost = 9850.0
+
+[[allow]]
+id = "1c93f8119ddd"
+rule = "unpruned_partitions"
+reason = "Pre-CL-695 ticket/cache read (unpruned_partitions) at query.rs"
+ticket = "CL-695"
+max_worst_cost = 9850.0
+
+[[allow]]
+id = "1cdbf8e59633"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at fence.rs"
+ticket = "CL-691"
+max_worst_cost = 28.0
+
+[[allow]]
+id = "1eb5f74f6bd7"
+rule = "index_filter_heavy"
+reason = "Post-B1/B5 backup capture staging cursor scan (index_filter_heavy) at staging.rs"
+ticket = "CL-691"
+max_worst_cost = 10963.0
+
+[[allow]]
+id = "1eb5f74f6bd7"
+rule = "limit_hope"
+reason = "Post-B1/B5 backup capture staging cursor scan (limit_hope) at staging.rs"
+ticket = "CL-691"
+max_worst_cost = 10963.0
+
+[[allow]]
+id = "21db4d03514d"
+rule = "limit_hope"
+reason = "Post-B1/B5 backup capture staging cursor scan (limit_hope) at staging.rs"
+ticket = "CL-691"
+max_worst_cost = 10288.0
+
+[[allow]]
+id = "21db4d03514d"
+rule = "ordered_index_walk_filter"
+reason = "Post-B1/B5 backup capture staging cursor scan (ordered_index_walk_filter) at staging.rs"
+ticket = "CL-691"
+max_worst_cost = 10288.0
+
+[[allow]]
+id = "2a547d0a51a9"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
+ticket = "CL-691"
+max_worst_cost = 1531.0
+
+[[allow]]
+id = "2af215080f83"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at retained_inspection.rs"
+ticket = "CL-691"
+max_worst_cost = 6396.0
+
+[[allow]]
+id = "2be4148b6794"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at snapshot.rs"
+ticket = "CL-691"
+max_worst_cost = 6952.0
+
+[[allow]]
+id = "2c6da3f7b232"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
+ticket = "CL-691"
+max_worst_cost = 36.0
+
+[[allow]]
+id = "3155a22380e9"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop objects (uuid_text_cast) at evidence_attachment.rs"
+ticket = "CL-691"
+max_worst_cost = 41.0
+
+[[allow]]
+id = "32a0962fe432"
+rule = "unpruned_partitions"
+reason = "Pre-CL-695 ticket/browser event read (unpruned_partitions) at queries.rs"
+ticket = "CL-695"
+max_worst_cost = 173.0
+
+[[allow]]
+id = "32edee0ae024"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop installation (uuid_text_cast) at consent.rs"
+ticket = "CL-691"
+max_worst_cost = 5.0
+
+[[allow]]
+id = "33e0cf8bc15d"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at evidence_attachment.rs"
+ticket = "CL-691"
+max_worst_cost = 46.0
+
+[[allow]]
+id = "468a8302fc7c"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
+ticket = "CL-691"
+max_worst_cost = 100.0
+
+[[allow]]
+id = "48f889a93801"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at evidence_attachment.rs"
+ticket = "CL-691"
+max_worst_cost = 46.0
+
+[[allow]]
+id = "504a0f085171"
+rule = "large_sort"
+reason = "Post-B1/B5 media deletion inventory (large_sort) at inventory.rs"
+ticket = "CL-691"
+max_worst_cost = 2380249.0
+
+[[allow]]
+id = "504a0f085171"
+rule = "uuid_text_cast"
+reason = "Post-B1/B5 media deletion inventory (uuid_text_cast) at inventory.rs"
+ticket = "CL-691"
+max_worst_cost = 2380249.0
+
+[[allow]]
+id = "5247f1ebd9e3"
+rule = "limit_hope"
+reason = "Pre-B1 retention query (limit_hope) at receipts.rs"
+ticket = "CL-691"
+max_worst_cost = 6980.0
+
+[[allow]]
+id = "5247f1ebd9e3"
+rule = "ordered_index_walk_filter"
+reason = "Pre-B1 retention query (ordered_index_walk_filter) at receipts.rs"
+ticket = "CL-691"
+max_worst_cost = 6980.0
+
+[[allow]]
+id = "528b3e3e1627"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop clear_schedules (uuid_text_cast) at worker.rs"
+ticket = "CL-691"
+max_worst_cost = 29.0
+
+[[allow]]
+id = "578c88acb9a5"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at mod.rs"
+ticket = "CL-691"
+max_worst_cost = 58.0
+
+[[allow]]
+id = "5891546ab5a7"
+rule = "unpruned_partitions"
+reason = "One-shot import/migration query (unpruned_partitions) at operations.rs"
+ticket = "CL-691"
+max_worst_cost = 38.0
+
+[[allow]]
+id = "5914e531105c"
+rule = "unpruned_partitions"
+reason = "Pre-CL-695 ticket/browser event read (unpruned_partitions) at pages.rs"
+ticket = "CL-695"
+max_worst_cost = 55.0
+
+[[allow]]
+id = "5aef4113f636"
+rule = "unpruned_partitions"
+reason = "One-shot import/migration query (unpruned_partitions) at deletion.rs"
+ticket = "CL-691"
+max_worst_cost = 79.0
+
+[[allow]]
+id = "5d752c0e2335.3"
+rule = "seq_scan_large"
+reason = "One-shot import/migration query (seq_scan_large) at project.rs"
+ticket = "CL-691"
+max_worst_cost = 26668.0
+
+[[allow]]
+id = "5d752c0e2335.3"
+rule = "unpruned_partitions"
+reason = "One-shot import/migration query (unpruned_partitions) at project.rs"
+ticket = "CL-691"
+max_worst_cost = 26668.0
+
+[[allow]]
+id = "5e9282fa1770"
+rule = "limit_hope"
+reason = "Post-B1/B5 operations_intent_idx retention receipt scan (limit_hope) at receipts.rs"
+ticket = "CL-691"
+max_worst_cost = 1676.0
+
+[[allow]]
+id = "5e9282fa1770"
+rule = "ordered_index_walk_filter"
+reason = "Post-B1/B5 operations_intent_idx retention receipt scan (ordered_index_walk_filter) at receipts.rs"
+ticket = "CL-691"
+max_worst_cost = 1676.0
+
+[[allow]]
+id = "6132f412253d"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop uploads (uuid_text_cast) at interrupted.rs"
+ticket = "CL-691"
+max_worst_cost = 573.0
+
+[[allow]]
+id = "6216354c6f71"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 project transfer events scan without occurred_at bound (unpruned_partitions) at state.rs"
+ticket = "CL-691"
+max_worst_cost = 93.0
+
+[[allow]]
+id = "6f3556cbbf9d"
+rule = "index_filter_heavy"
+reason = "One-shot import/migration query (index_filter_heavy) at metadata.rs"
+ticket = "CL-691"
+max_worst_cost = 2995.0
+
+[[allow]]
+id = "6f3556cbbf9d"
+rule = "unpruned_partitions"
+reason = "One-shot import/migration query (unpruned_partitions) at metadata.rs"
+ticket = "CL-691"
+max_worst_cost = 2995.0
+
+[[allow]]
+id = "7647e4adac4b"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop uploads (uuid_text_cast) at evidence_attachment.rs"
+ticket = "CL-691"
+max_worst_cost = 53.0
+
+[[allow]]
+id = "7ae7e9b462a0"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
+ticket = "CL-691"
+max_worst_cost = 94.0
+
+[[allow]]
+id = "7afdb5a7196c"
+rule = "uuid_text_cast"
+reason = "Pre-B7 owner_proofs uuid-as-text lookup (uuid_text_cast) at completion.rs"
+ticket = "CL-691"
+max_worst_cost = 42.0
+
+[[allow]]
+id = "7d73dae5a7cd.12"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
+ticket = "CL-691"
+max_worst_cost = 1147.0
+
+[[allow]]
+id = "7d73dae5a7cd.2"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
+ticket = "CL-691"
+max_worst_cost = 719.0
+
+[[allow]]
+id = "7d9b26d7620d"
+rule = "index_filter_heavy"
+reason = "Pre-B7/B8 admission/reconciliation query (index_filter_heavy)"
+ticket = "CL-691"
+max_worst_cost = 5695.0
+
+[[allow]]
+id = "7d9b26d7620d"
+rule = "limit_hope"
+reason = "Pre-B7/B8 admission/reconciliation query (limit_hope)"
+ticket = "CL-691"
+max_worst_cost = 5695.0
+
+[[allow]]
+id = "7d9b26d7620d"
+rule = "seq_scan_large"
+reason = "Pre-B7/B8 admission/reconciliation query (seq_scan_large)"
+ticket = "CL-691"
+max_worst_cost = 5695.0
+
+[[allow]]
+id = "8438450d41da"
+rule = "large_sort"
+reason = "One-shot import/migration query (large_sort) at storage.rs"
+ticket = "CL-691"
+max_worst_cost = 3032424.0
+
+[[allow]]
+id = "8438450d41da"
+rule = "seq_scan_large"
+reason = "One-shot import/migration query (seq_scan_large) at storage.rs"
+ticket = "CL-691"
+max_worst_cost = 3032424.0
+
+[[allow]]
+id = "85e919c0de69"
+rule = "limit_hope"
+reason = "Pre-B7/CL-695 owner inbox read (limit_hope) at eligibility.rs"
+ticket = "CL-691"
+max_worst_cost = 13370.0
+
+[[allow]]
+id = "85e919c0de69"
+rule = "uuid_text_cast"
+reason = "Pre-B7/CL-695 owner inbox read (uuid_text_cast) at eligibility.rs"
+ticket = "CL-691"
+max_worst_cost = 13370.0
+
+[[allow]]
+id = "866653e8a701"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 native recovery events scan without occurred_at bound (unpruned_partitions) at native_recovery.rs"
+ticket = "CL-691"
+max_worst_cost = 197.0
+
+[[allow]]
+id = "88253a727c1b"
+rule = "unpruned_partitions"
+reason = "One-shot import/migration query (unpruned_partitions) at cold.rs"
+ticket = "CL-691"
+max_worst_cost = 115.0
+
+[[allow]]
+id = "8a4b62d705ad"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 epic deletion events scan without occurred_at bound (unpruned_partitions) at delete.rs"
+ticket = "CL-691"
+max_worst_cost = 65.0
+
+[[allow]]
+id = "8b6ced3d91c7"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop owner_proofs (uuid_text_cast) at portable.rs"
+ticket = "CL-691"
+max_worst_cost = 22.0
+
+[[allow]]
+id = "8fddf03942d2"
+rule = "index_filter_heavy"
+reason = "Pre-B1/B6 epic incoming ref lookup (index_filter_heavy) at epics/delete.rs"
+ticket = "CL-691"
+max_worst_cost = 3708.0
+
+[[allow]]
+id = "8fddf03942d2"
+rule = "limit_hope"
+reason = "Pre-B1/B6 epic incoming ref lookup (limit_hope) at epics/delete.rs"
+ticket = "CL-691"
+max_worst_cost = 3708.0
+
+[[allow]]
+id = "91ad7cc849e7"
+rule = "limit_hope"
+reason = "Pre-B7/B8 baseline plan (limit_hope) at session_views.rs"
+ticket = "CL-691"
+max_worst_cost = 9114.0
+
+[[allow]]
+id = "948379505e85"
+rule = "uuid_text_cast"
+reason = "Pre-B7/CL-695 owner inbox read (uuid_text_cast) at eligibility.rs"
+ticket = "CL-691"
+max_worst_cost = 13370.0
+
+[[allow]]
+id = "955ea57fa737"
+rule = "unpruned_partitions"
+reason = "Pre-CL-695 ticket/cache read (unpruned_partitions) at cache.rs"
+ticket = "CL-695"
+max_worst_cost = 234.0
+
+[[allow]]
+id = "FN.operation_semantic_commits_for.join"
+rule = "seq_scan_large"
+reason = "Pre-B7/B8 admission/reconciliation query (seq_scan_large)"
+ticket = "CL-691"
+max_worst_cost = 5376.0
+
+[[allow]]
+id = "FN.protect_queued_restore_source.hold"
+rule = "uuid_text_cast"
+reason = "Pre-B5 backup/restore query (uuid_text_cast) at function_statements.sql"
+ticket = "CL-691"
+max_worst_cost = 21.0
+
+[[allow]]
+id = "a00685dcb1b0"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 backup consent events scan without occurred_at bound (unpruned_partitions) at consent.rs"
+ticket = "CL-691"
+max_worst_cost = 18.0
+
+[[allow]]
+id = "a0838fb25a7e"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
+ticket = "CL-691"
+max_worst_cost = 99.0
+
+[[allow]]
+id = "a2a4d4e380db"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at publish.rs"
+ticket = "CL-691"
+max_worst_cost = 38.0
+
+[[allow]]
+id = "a49bc2384abc"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
+ticket = "CL-691"
+max_worst_cost = 5461.0
+
+[[allow]]
+id = "a7057f62212c"
+rule = "index_filter_heavy"
+reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy) at inventory.rs"
+ticket = "CL-691"
+max_worst_cost = 3520.0
+
+[[allow]]
+id = "a71a92ee214c"
+rule = "unpruned_partitions"
+reason = "Pre-B7/CL-695 owner inbox read (unpruned_partitions) at ticket_history.rs"
+ticket = "CL-691"
+max_worst_cost = 642.0
+
+[[allow]]
+id = "a71a92ee214c"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop objects (uuid_text_cast) at ticket_history.rs"
+ticket = "CL-691"
+max_worst_cost = 582.0
+
+[[allow]]
+id = "a786a581ac27"
+rule = "seq_scan_large"
+reason = "One-shot import/migration query (seq_scan_large) at proof.rs"
+ticket = "CL-691"
+max_worst_cost = 2607.0
+
+[[allow]]
+id = "a9270096298f"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
+ticket = "CL-691"
+max_worst_cost = 100.0
+
+[[allow]]
+id = "b29654d1c6a4"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop objects (uuid_text_cast) at evidence_attachment.rs"
+ticket = "CL-691"
+max_worst_cost = 41.0
+
+[[allow]]
+id = "b5d96874103e"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at restore.rs"
+ticket = "CL-691"
+max_worst_cost = 5460.0
+
+[[allow]]
+id = "b6a180b573cc"
+rule = "unpruned_partitions"
+reason = "Pre-CL-695 ticket/cache read (unpruned_partitions) at browser.rs"
+ticket = "CL-695"
+max_worst_cost = 1099.0
+
+[[allow]]
+id = "b856f7bcf9e1"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 40.0
+
+[[allow]]
+id = "b9792707bb8e"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at private_operations.rs"
+ticket = "CL-691"
+max_worst_cost = 60.0
+
+[[allow]]
+id = "ba2e23cb32b1"
+rule = "ordered_index_walk_filter"
+reason = "Pre-B1 retention query (ordered_index_walk_filter) at receipts.rs"
+ticket = "CL-691"
+max_worst_cost = 21190.0
+
+[[allow]]
+id = "bcfdfd2f683e"
+rule = "unpruned_partitions"
+reason = "Pre-CL-695 ticket/browser event read (unpruned_partitions) at browser.rs"
+ticket = "CL-695"
+max_worst_cost = 901.0
+
+[[allow]]
+id = "bf48b3665d7f"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at access.rs"
+ticket = "CL-691"
+max_worst_cost = 22.0
+
+[[allow]]
+id = "c424ddd44ff0"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 ticket lifecycle events scan without occurred_at bound (unpruned_partitions) at lifecycle.rs"
+ticket = "CL-691"
+max_worst_cost = 142.0
+
+[[allow]]
+id = "c6ae5c7e0ec4"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop owner_proofs (uuid_text_cast) at restore.rs"
+ticket = "CL-691"
+max_worst_cost = 30.0
+
+[[allow]]
+id = "cbefbd916a4f"
+rule = "unpruned_partitions"
+reason = "Pre-B7/CL-695 owner inbox read (unpruned_partitions) at ticket_context.rs"
+ticket = "CL-691"
+max_worst_cost = 443.0
+
+[[allow]]
+id = "cc25337cfb48"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 project transfer events scan without occurred_at bound (unpruned_partitions) at export.rs"
+ticket = "CL-691"
+max_worst_cost = 5960.0
+
+[[allow]]
+id = "d4a9e2d5e632"
+rule = "seq_scan_large"
+reason = "One-shot import/migration query (seq_scan_large) at proof.rs"
+ticket = "CL-691"
+max_worst_cost = 1807.0
+
+[[allow]]
+id = "e1ea19c054e1"
+rule = "index_filter_heavy"
+reason = "Pre-B5 backup/restore query (index_filter_heavy) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 18965.0
+
+[[allow]]
+id = "e1ea19c054e1"
+rule = "ordered_index_walk_filter"
+reason = "Pre-B5 backup/restore query (ordered_index_walk_filter) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 18965.0
+
+[[allow]]
+id = "e1ea19c054e1"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 18965.0
+
+[[allow]]
+id = "e3b13b43a6ab"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 activity history events scan without occurred_at bound (unpruned_partitions) at history.rs"
+ticket = "CL-691"
+max_worst_cost = 99.0
+
+[[allow]]
+id = "e45a1fc10717"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 baseline plan (unpruned_partitions) at hints.rs"
+ticket = "CL-691"
+max_worst_cost = 127.0
+
+[[allow]]
+id = "e7faa7d9828c"
+rule = "uuid_text_cast"
+reason = "Pre-B7 owner_proofs uuid-as-text lookup (uuid_text_cast) at outcomes.rs"
+ticket = "CL-691"
+max_worst_cost = 7218.0
+
+[[allow]]
+id = "e95fa9411df7"
+rule = "limit_hope"
+reason = "One-shot import/migration query (limit_hope) at stage.rs"
+ticket = "CL-691"
+max_worst_cost = 7367.0
+
+[[allow]]
+id = "e95fa9411df7"
+rule = "seq_scan_large"
+reason = "One-shot import/migration query (seq_scan_large) at stage.rs"
+ticket = "CL-691"
+max_worst_cost = 7367.0
+
+[[allow]]
+id = "ecbd233fac83"
+rule = "ordered_index_walk_filter"
+reason = "Post-B1/B5 media deletion history selection (ordered_index_walk_filter) at selection.rs"
+ticket = "CL-691"
+max_worst_cost = 380251.0
+
+[[allow]]
+id = "ecbd233fac83"
+rule = "unpruned_partitions"
+reason = "Post-B1/B5 media deletion history selection (unpruned_partitions) at selection.rs"
+ticket = "CL-691"
+max_worst_cost = 380251.0
+
+[[allow]]
+id = "f5290f5b1f36"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at inventory.rs"
+ticket = "CL-691"
+max_worst_cost = 7554.0
+
+[[allow]]
+id = "f5f9741012cc"
+rule = "seq_scan_large"
+reason = "One-time event fence backfill scan (seq_scan_large) at fences.rs"
+ticket = "CL-691"
+max_worst_cost = 17628.0
+
+[[allow]]
+id = "f5f9741012cc"
+rule = "unpruned_partitions"
+reason = "One-time event fence backfill scan (unpruned_partitions) at fences.rs"
+ticket = "CL-691"
+max_worst_cost = 17628.0
+
+[[allow]]
+id = "f73605dd6ccd"
+rule = "limit_hope"
+reason = "Pre-B5 backup/restore query (limit_hope) at snapshot.rs"
+ticket = "CL-691"
+max_worst_cost = 5460.0
+
+[[allow]]
+id = "f73605dd6ccd"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at snapshot.rs"
+ticket = "CL-691"
+max_worst_cost = 5460.0
+
+[[allow]]
+id = "f757aed0e57d"
+rule = "index_filter_heavy"
+reason = "Pre-B7/CL-695 owner inbox read (index_filter_heavy) at activity.rs"
+ticket = "CL-691"
+max_worst_cost = 32625.0
+
+[[allow]]
+id = "f757aed0e57d"
+rule = "unpruned_partitions"
+reason = "Pre-B7/CL-695 owner inbox events scan without occurred_at bound (unpruned_partitions) at activity.rs"
+ticket = "CL-691"
+max_worst_cost = 30006.0
+
+[[allow]]
+id = "f8f0a2751fbd"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at lib.rs"
+ticket = "CL-691"
+max_worst_cost = 126.0
+
+[[allow]]
+id = "fa5575338ffb"
+rule = "limit_hope"
+reason = "Pre-B1 retention query (limit_hope) at mod.rs"
+ticket = "CL-691"
+max_worst_cost = 3887.0
+
+[[allow]]
+id = "fc748d4cea61"
+rule = "unpruned_partitions"
+reason = "Pre-B7/B8 baseline plan (unpruned_partitions) at phases.rs"
+ticket = "CL-691"
+max_worst_cost = 112.0
+
+[[allow]]
+id = "fd0b2feea371"
+rule = "seq_scan_large"
+reason = "Pre-B5 backup/restore query (seq_scan_large) at attention.rs"
+ticket = "CL-691"
+max_worst_cost = 6321.0
+
+[[allow]]
+id = "fd0b2feea371"
+rule = "uuid_text_cast"
+reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop installation (uuid_text_cast) at attention.rs"
+ticket = "CL-691"
+max_worst_cost = 5807.0

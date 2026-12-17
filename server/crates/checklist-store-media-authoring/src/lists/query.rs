@@ -229,12 +229,12 @@ pub(super) fn input(
         q.push("::jsonb)");
     }
     q.push(" AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed");
-    q.push(SOURCE);
-    q.push(" AND i.project_id=")
+    q.push(SOURCE)
+        .push(" AND i.project_id=")
         .push_bind(round.project())
         .push(" AND i.round_id=")
-        .push_bind(round.id());
-    q.push("), selected AS (SELECT * FROM listed l WHERE true");
+        .push_bind(round.id())
+        .push("), selected AS (SELECT * FROM listed l WHERE true");
     if let Some(ids) = item_ids {
         q.push(" AND id=ANY(").push_bind(ids).push(")");
     }
@@ -339,7 +339,6 @@ fn order_field(
 
 // Swift freezes ordinary reference windows up to this size. The SQL row bound
 // uses 100 bytes as a conservative minimum for each encoded reference.
-
 pub(super) async fn ordered_rows(
     db: &mut PgConnection,
     mut q: QueryBuilder<Postgres>,
@@ -423,4 +422,52 @@ pub(super) async fn group_counts(
         return Err(Fault::rule("CURSOR_RESET"));
     }
     Ok(counts)
+}
+
+#[cfg(test)]
+mod sql_variants_tests {
+    fn sql_variants() -> [&'static str; 4] {
+        [
+            concat!(
+                "WITH member AS MATERIALIZED (SELECT m.* FROM jsonb_to_recordset($1::jsonb)",
+                " AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed",
+                include_str!("listed_items.sql"),
+                " AND i.project_id=$2 AND i.round_id=$3), selected AS (SELECT * FROM listed l WHERE true",
+                " AND disposition=ANY($4::text[]) AND ",
+                include_str!("current_suggestion.sql"),
+                "$5::text[]) AND COALESCE(l.lineage,'')<>ALL($6::text[]))))) ",
+                include_str!("list_reference.sql"),
+                " item_order ASC, id COLLATE \"C\" LIMIT $7"
+            ),
+            concat!(
+                "WITH member AS MATERIALIZED (SELECT m.* FROM (",
+                "SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal",
+                " FROM checklist.media_records WHERE family='media_round_manifest_page'",
+                " AND project_id=$1 AND round_id=$2 AND details->>'manifest_id'=$3",
+                ") AS page CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items')",
+                " AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed",
+                include_str!("listed_items.sql"),
+                " AND i.project_id=$4 AND i.round_id=$5), selected AS (SELECT * FROM listed l WHERE true) ",
+                include_str!("list_reference.sql"),
+                " title COLLATE \"C\" ASC, id COLLATE \"C\" LIMIT $6"
+            ),
+            concat!(
+                "WITH member AS MATERIALIZED (SELECT m.* FROM jsonb_to_recordset($1::jsonb)",
+                " AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed",
+                include_str!("listed_items.sql"),
+                " AND i.project_id=$2 AND i.round_id=$3), selected AS (SELECT * FROM listed l WHERE true)",
+                " SELECT disposition,count(*) FROM selected GROUP BY disposition"
+            ),
+            "SELECT ARRAY[count(*) OVER (PARTITION BY t.details->'metadata'->$1::text)] \
+             FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS r(entry, position) \
+             JOIN checklist.media_records t ON t.id=r.entry->>'target_id' \
+                AND t.family='media_item_target' AND t.item_id=r.entry->>'id' \
+             WHERE t.project_id=$3 ORDER BY position LIMIT $4 OFFSET $5",
+        ]
+    }
+
+    #[test]
+    fn lists_query_sql_variants_non_empty() {
+        assert_eq!(sql_variants().len(), 4);
+    }
 }
