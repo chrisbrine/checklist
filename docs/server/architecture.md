@@ -81,8 +81,9 @@ store or routes the action to a different server.
 | checklist-wire | Portable JSON admission and browser read, media and write wire types. |  |
 | checklist-web-core | Portable WebAssembly decoding for scoped browser projections | checklist-domain |
 | checklist-web-gateway | CL-552 private browser sessions, route mapping and bounded gateway proxy | checklist-domain |
-| checklist-quality | Source analysis, quality policy and the baseline ratchet | checklist-quality-compiler |
+| checklist-quality | Source analysis, quality policy and the baseline ratchet | checklist-quality-compiler, checklist-quality-sql |
 | checklist-quality-compiler | Clippy execution and compiler receipt validation |  |
+| checklist-quality-sql | SQL query extraction and catalog completeness analysis |  |
 <!-- /quality-crate-map -->
 
 The compiler audit refuses any resolved path package outside workspace membership before compiling and audits every workspace member unit.

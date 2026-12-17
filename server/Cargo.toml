@@ -30,6 +30,7 @@ checklist-cli-native-claude = { path = "crates/checklist-cli-native-claude" }
 checklist-cli-native-codex = { path = "crates/checklist-cli-native-codex" }
 checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }
 checklist-quality-compiler = { path = "crates/checklist-quality-compiler" }
+checklist-quality-sql = { path = "crates/checklist-quality-sql" }
 checklist-store-identity-access = { path = "crates/checklist-store-identity-access" }
 checklist-store-project-access = { path = "crates/checklist-store-project-access" }
 crc32fast = "=1.5.6"

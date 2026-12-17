@@ -25,9 +25,12 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # Batch 2 raised communication (69 -> 70), backup-records (26 -> 28) and records-service
 # (24 -> 25, CL-674 guard) by the CL-698 retention_job_scope and CL-682 retention_measure
 # targets, which compile the identity fixture and the retention SQL these crates feed.
+# CL-691 raised tickets (63 -> 64), media-authoring (68 -> 69) and backup-records
+# (28 -> 29) because their src/lib.rs files contain sqlx query sites and now select
+# the sql_plans build guard.
 STORE_AREA_CASES = (
-    ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
+    ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 64),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
@@ -35,13 +38,14 @@ STORE_AREA_CASES = (
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-tickets", 63),
     ("checklist-store-media-authoring",
-     {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 68),
+     {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
+     _COMM_EXCLUDED, "checklist-store-tickets", 69),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
-      "store_admission", "parity_storage", "identity", "mcp_error_recovery", "browser_owner_writes", "catalog"},
+      "store_admission", "parity_storage", "identity", "mcp_error_recovery", "browser_owner_writes",
+      "catalog", "sql_plans"},
      {"projects", "triages", "review", "media_authoring", "communication", "owner_inbox"},
-     "checklist-store-tickets", 28),
+     "checklist-store-tickets", 29),
     ("checklist-store-media-intake",
      {"media_intake", "media_decisions", "media_example_read_parity", "media_schema_contract",
       "upload_reissue_parity", "parity_media", "scenarios", "owner_inbox", "catalog"},
@@ -120,8 +124,23 @@ class AffectedStoreTests(unittest.TestCase):
             with self.subTest(crate=crate):
                 for mode in ("build", "test"):
                     focused = plan(self.real_root, {existing}, mode, routes=self.routes)[1]
-                    self.assertEqual(plan(self.real_root, {untracked}, mode, routes=self.routes)[1], focused)
-                    self.assertEqual(plan(self.real_root, {existing, untracked}, mode, routes=self.routes)[1], focused)
+                    mixed = plan(self.real_root, {existing, untracked}, mode, routes=self.routes)[1]
+                    self.assertEqual(mixed, focused)
+                    untracked_cmds = plan(self.real_root, {untracked}, mode, routes=self.routes)[1]
+                    sqlx_lib_crates = {
+                        "checklist-store-backup-records",
+                        "checklist-store-tickets",
+                        "checklist-store-media-authoring",
+                    }
+                    if crate in sqlx_lib_crates and mode == "test":
+                        # src/lib.rs has a sqlx site so it selects sql_plans; an untracked
+                        # non-SQL file keeps the exact same Cargo closure without sql_plans.
+                        stripped = [[x for i, x in enumerate(cmd)
+                                     if not (x == "--test" and i + 1 < len(cmd) and cmd[i + 1] == "sql_plans")
+                                     and x != "sql_plans"] for cmd in focused]
+                        self.assertEqual(untracked_cmds, stripped)
+                    else:
+                        self.assertEqual(untracked_cmds, focused)
 
     def test_every_difftest_target_is_mapped_and_all_71_crates_are_sound(self):
         self.assertEqual(set(self.routes.targets) - set(GATE_PACKAGES), set())

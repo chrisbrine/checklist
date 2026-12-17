@@ -171,13 +171,38 @@ pub async fn manifest_member_page(
     }
     let mut query = QueryBuilder::new("SELECT details FROM (");
     push_pages(&mut query, manifest);
-    query
-        .push(") AS page WHERE ordinal=")
-        .push_bind(ordinal as i64);
+    query.push(") AS page WHERE ordinal=");
+    query.push_bind(ordinal as i64);
     let body: Value = query
         .build_query_scalar()
         .fetch_optional(db)
         .await?
         .ok_or_else(invalid)?;
     Ok(Some(check_page(&body, total, ordinal)?.to_vec()))
+}
+
+#[cfg(test)]
+mod sql_variants_tests {
+    fn sql_variants() -> [&'static str; 3] {
+        [
+            "SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal \
+             FROM checklist.media_records WHERE family='media_round_manifest_page' \
+             AND project_id=$1 AND round_id=$2 AND details->>'manifest_id'=$3 \
+             AND (details->>'ordinal')::bigint >= $4 ORDER BY ordinal NULLS FIRST LIMIT 16",
+            "SELECT entry FROM (SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal \
+             FROM checklist.media_records WHERE family='media_round_manifest_page' \
+             AND project_id=$1 AND round_id=$2 AND details->>'manifest_id'=$3) AS page \
+             CROSS JOIN LATERAL jsonb_array_elements(page.details->'items') AS entry \
+             WHERE entry->>'item_id'=$4",
+            "SELECT details FROM (SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal \
+             FROM checklist.media_records WHERE family='media_round_manifest_page' \
+             AND project_id=$1 AND round_id=$2 AND details->>'manifest_id'=$3) AS page \
+             WHERE ordinal=$4",
+        ]
+    }
+
+    #[test]
+    fn manifest_sql_variants_non_empty() {
+        assert_eq!(sql_variants().len(), 3);
+    }
 }

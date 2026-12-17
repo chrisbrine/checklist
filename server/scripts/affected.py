@@ -13,6 +13,7 @@ from affected_store import (
     FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_RUNTIME,
     gate_dependents, is_store_area, register_store_gates, reverse_dependents,
 )
+from affected_sql import register_sql_gates, sql_plan_gates
 from affected_web import WEB_APP_ROOT, add_web_paths, cargo_command, register_web_gates, web_commands
 
 
@@ -26,16 +27,12 @@ DIFFTEST_FIXTURES = "crates/checklist-difftest/fixtures"
 DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", DIFFTEST_FIXTURES)
 MOVE_FIXTURE_ROOTS = tuple(f"{DIFFTEST_FIXTURES}/{group}" for group in ("7Aa", "7Ab", "7Ac"))
 STORE_LEDGER = f"crates/{STORE_CORE}/migrations"
-STORE_BASELINE_PREFIX = tuple(
-    f"{STORE_LEDGER}/{migration}" for migration in (
-        "020000_baseline.sql", "020001_baseline_reservations.sql", "020002_baseline_transfers.sql",
-    )
-)
+STORE_BASELINE_PREFIX = tuple(f"{STORE_LEDGER}/{m}" for m in (
+    "020000_baseline.sql", "020001_baseline_reservations.sql", "020002_baseline_transfers.sql"))
 IDENTITY_SQL = f"{STORE_LEDGER}/020100_identity.sql"
 OBJECT_LIFECYCLE_SQL = f"{STORE_LEDGER}/040100_object_lifecycle.sql"
 EDGE_QUALIFICATION_SQL = (*STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL,
-                          f"{STORE_LEDGER}/030100_projects.sql",
-                          f"{STORE_LEDGER}/040200_object_retention.sql")
+                          f"{STORE_LEDGER}/030100_projects.sql", f"{STORE_LEDGER}/040200_object_retention.sql")
 PARITY_GATES = {
     "parity_communication", "parity_media", "parity_projects", "parity_storage",
     "parity_storage_access", "parity_streams", "parity_workflow",
@@ -202,6 +199,7 @@ SERVICE_GATES = {
     "triages": (DATABASE_URL,),
 }
 register_web_gates(ASSEMBLED_PACKAGES, DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)
+register_sql_gates(STORE_CORE, DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)
 register_store_gates(GATE_PACKAGES, {
     "identity": IDENTITY_PACKAGES,
     "api": API_FIXTURE_PACKAGES,
@@ -274,6 +272,7 @@ class WorkspaceRoutes:
             gates.update(self.targets)
         if not build_only:
             gates.update(self.gates_for_package(changed, packages))
+            gates.update(sql_plan_gates(self, path))
         # Linux transfer qualification includes this raw SQL without a Cargo edge.
         if EDGE_PACKAGE in self.dependencies and path in EDGE_QUALIFICATION_SQL:
             packages.add(EDGE_PACKAGE)

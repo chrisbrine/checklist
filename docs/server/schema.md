@@ -578,3 +578,13 @@ key uniqueness, active-claim/membership conflicts and positive increments in a f
 disposable DB. The store packages add focused race tests and `EXPLAIN (ANALYZE, BUFFERS)`
 for hot projections, queue claims and scoped cleanup. Preserve SQL result order and
 decode byte limits at the service boundary.
+
+Migration `070230_schema_hygiene_fk_indexes.sql` (CL-691 Batch B4) adds idempotent FK/lookup
+indexes across large child tables (`backup_capture_locators`, `storage_job_items`,
+`commands`, `operations`, `storage_jobs`, `auth_tokens`, `messages`,
+`auth_challenges`, `reservation_path_prefixes`, `objects`/`attachments` children, and all
+`payloads` FK children for `discard_unowned`) and refines `fence_retention_reference()` to
+take an indexed direct path for `object_references`/`object_id` holds. All cataloged SQL
+statements and schema functions are validated on production-shaped PostgreSQL 19 statistics
+by `checklist-difftest --test sql_plans` (see
+[SQL plan build guard](../agents/code-quality-limits.md#sql-plan-build-guard-cl-691)).

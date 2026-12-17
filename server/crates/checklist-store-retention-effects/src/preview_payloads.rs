@@ -64,3 +64,28 @@ pub async fn retire_exclusive_previews(
     let payloads = remove_previews(db, project, ids).await?;
     discard_unowned(db, &payloads).await
 }
+
+#[cfg(test)]
+mod sql_variants_tests {
+    fn sql_variants() -> [&'static str; 1] {
+        [
+            "DELETE FROM checklist.payloads p WHERE p.id=ANY($1::uuid[]) \
+             AND NOT EXISTS (SELECT FROM checklist.cleanup_previews r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.commands r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.import_records r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.internal_receipts r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.manifests r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.media_records r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.operations r WHERE r.intent_payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.project_revisions r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.query_snapshots r WHERE r.payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.storage_jobs r WHERE r.legacy_payload_id=p.id) \
+             AND NOT EXISTS (SELECT FROM checklist.workflow_records r WHERE r.payload_id=p.id)",
+        ]
+    }
+
+    #[test]
+    fn preview_payloads_sql_variants_non_empty() {
+        assert_eq!(sql_variants().len(), 1);
+    }
+}

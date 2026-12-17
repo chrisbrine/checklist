@@ -1308,6 +1308,7 @@ name = "checklist-quality"
 version = "0.1.0"
 dependencies = [
  "checklist-quality-compiler",
+ "checklist-quality-sql",
  "proc-macro2",
  "serde",
  "serde_json",
@@ -1323,6 +1324,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "checklist-quality-sql"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syn 2.0.119",
 ]
 
 [[package]]

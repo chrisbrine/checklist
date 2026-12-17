@@ -68,7 +68,7 @@ Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse co
 for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".
 These limits apply to all code in `server/` and `apps/macos/`. The build fails on a violation; a run never hands in a violation.
 
-The limits table and crate, dead-code, reuse, suppression, exception, baseline and check rules are in [code quality limits](docs/agents/code-quality-limits.md). Never skip `quality` or `fleet-quality`, and never edit limits, baseline or exceptions to make a change pass.
+The limits table and crate, dead-code, reuse, suppression, exception, baseline and check rules are in [code quality limits](docs/agents/code-quality-limits.md). Production SQL queries and schema functions are also gated by the [SQL plan build guard](docs/agents/code-quality-limits.md#sql-plan-build-guard-cl-691). Never skip `quality` or `fleet-quality`, and never edit limits, baseline or exceptions to make a change pass.
 
 ## Authoritative documents
 
