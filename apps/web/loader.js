@@ -1,13 +1,14 @@
-import {cachedRead} from "./cache.js";
+import {cachePageFacets, cachedRead, mergeFacets} from "./cache.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
 import {describe, paths, scopedKey, scopedParts} from "./routes.js";
+
+export {cachePageFacets, mergeFacets};
 
 export const deadlineMilliseconds = 15000;
 const capabilityNames = {
   projects_read: "Project reading", tickets_read: "Ticket reading", epics_read: "Epic reading",
   ticket_detail_read: "Ticket detail reading", needs_you_read: "Needs You reading", agents_read: "Agent reading",
 };
-const facetKeys = ["statuses", "tags", "epics", "triages"];
 const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
 const closedCategories = new Set(["done", "canceled"]);
 
@@ -94,12 +95,6 @@ export function failureText(error) {
   return "Checklist could not load this view. Try Refresh.";
 }
 
-/** Preserve populated facets when a continuation or facets=none page omits them. */
-export function mergeFacets(base, addition) {
-  if (!base || !addition) return addition ?? base;
-  return Object.fromEntries(facetKeys.map(key => [key, addition[key]?.length ? addition[key] : (base[key] ?? [])]));
-}
-
 /** Merge two pages of a ticket window without duplicating Triages or tickets. */
 export function mergeTickets(base, addition) {
   const units = [];
@@ -156,14 +151,6 @@ export async function fetchProjectFacets(reader, project, signal) {
     epics: (epics.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.title})),
     triages: (triages.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.name})),
   };
-}
-
-/** Preserve and cache populated facets on a tickets page. */
-export function cachePageFacets(cache, key, page) {
-  if (page?.kind !== "tickets") return page;
-  const merged = mergeFacets(cache.get(key), page.data.tickets_page.facets);
-  if (facetKeys.some(name => merged[name]?.length)) cache.set(key, merged);
-  return {...page, data: {...page.data, tickets_page: {...page.data.tickets_page, facets: merged}}};
 }
 
 const bucketSize = (kind, data) => kind === "tickets" ? data.tickets_page.units.length : data.rows.length;
@@ -223,9 +210,20 @@ function advanceViewportBoundary(freshNext, idx, nextIndex, nextCursors) {
   return idx + 1;
 }
 
-function finalizeViewportPage(kind, buckets, cursors, pathsList, counts) {
+const viewportTargets = (current, indices) =>
+  current.refreshFacets && current.kind === "tickets" && !indices.includes(0) ? [0, ...indices] : indices;
+
+function recordViewportBucket(current, idx, data, updates) {
+  if (current.kind !== "tickets") return;
+  updates.counts = data.tickets_page.counts;
+  if (current.refreshFacets && idx === 0) updates.facets = data.tickets_page.facets;
+}
+
+function finalizeViewportPage(kind, buckets, cursors, pathsList, updates = null) {
   let merged = mergeBuckets(kind, buckets);
-  if (kind === "tickets" && counts) merged = {...merged, tickets_page: {...merged.tickets_page, counts}};
+  if (kind === "tickets" && (updates?.counts || updates?.facets)) {
+    merged = {...merged, tickets_page: {...merged.tickets_page, ...(updates.counts ? {counts: updates.counts} : {}), ...(updates.facets ? {facets: updates.facets} : {})}};
+  }
   return makePage(kind, merged, buckets.length, pathsList, {pageCursors: cursors, pageBuckets: buckets});
 }
 
@@ -234,20 +232,21 @@ const canRefreshViewport = (existing, indices) =>
 
 /** Re-read only the loaded pages intersecting the viewport, splicing them into accumulated state. */
 export async function fetchViewportPages(reader, current, existing, indices, signal) {
-  if (!canRefreshViewport(existing, indices)) return fetchPages(reader, current, Math.max(1, existing?.pagesLoaded ?? 1), signal);
+  const targets = viewportTargets(current, indices);
+  if (!canRefreshViewport(existing, targets)) return fetchPages(reader, current, Math.max(1, existing?.pagesLoaded ?? 1), signal);
   const nextBuckets = [...existing.pageBuckets], nextCursors = [...existing.pageCursors], nextPaths = [...(existing.loadedPaths ?? [])];
-  let latestCounts = null, truncateAt = null;
-  for (let i = 0; i < indices.length && truncateAt === null; i += 1) {
-    const idx = indices[i], cursor = nextCursors[idx] ?? null;
+  const updates = {counts: null, facets: null};
+  let truncateAt = null;
+  for (let i = 0; i < targets.length && truncateAt === null; i += 1) {
+    const idx = targets[i], cursor = nextCursors[idx] ?? null;
     const result = await reader.page(current.build, cursor, current.decoder, current.scope, signal);
     if (result.reset) return fetchPages(reader, current, Math.min(nextBuckets.length, 2), signal);
-    nextBuckets[idx] = result.data;
-    nextPaths[idx] = current.build(cursor);
-    if (current.kind === "tickets") latestCounts = result.data.tickets_page.counts;
-    truncateAt = advanceViewportBoundary(nextCursor(current.kind, result.data), idx, indices[i + 1], nextCursors);
+    nextBuckets[idx] = result.data; nextPaths[idx] = current.build(cursor);
+    recordViewportBucket(current, idx, result.data, updates);
+    truncateAt = advanceViewportBoundary(nextCursor(current.kind, result.data), idx, targets[i + 1], nextCursors);
   }
   if (truncateAt !== null) { nextBuckets.length = truncateAt; nextCursors.length = truncateAt; nextPaths.length = truncateAt; }
-  return finalizeViewportPage(current.kind, nextBuckets, nextCursors, nextPaths, latestCounts);
+  return finalizeViewportPage(current.kind, nextBuckets, nextCursors, nextPaths, updates);
 }
 
 /** Load either viewport-intersecting pages on passive refresh or page 1 on initial navigation. */

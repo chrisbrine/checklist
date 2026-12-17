@@ -1,4 +1,4 @@
-import {affects, cachedAuxRead, extractTicketDeltas, mergeBatch, rowDeltaPayload} from "./cache.js";
+import {affects, cachedAuxRead, extractTicketDeltas, facetChanged, invalidateBatchFacets, mergeBatch, rowDeltaPayload} from "./cache.js";
 import {readEvents} from "./events.js";
 import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, TemporaryReadFailure, readAllProjects} from "./read.js";
@@ -27,14 +27,7 @@ export function changeClasses(change) {
 }
 
 function emptyBatch(generation) {
-  return {
-    cursor: null,
-    generation,
-    all: false,
-    changes: new Map(),
-    tickets: new Map(),
-    ticketScopeComplete: new Map(),
-  };
+  return {cursor: null, generation, all: false, changes: new Map(), facets: new Set(), tickets: new Map(), ticketScopeComplete: new Map()};
 }
 
 /** One applied and one pending SSE frontier with coalesced invalidations. */
@@ -58,16 +51,10 @@ export class LiveFrontier {
       const selector = projectSelector(change.project_id);
       const classes = changeClasses(change);
       batch.changes.set(selector, classes);
-      const touchesTickets = classes.has("tickets") || classes.has("history");
-      if (touchesTickets) {
-        const deltas = extractTicketDeltas(change, data);
-        if (deltas.size > 0) {
-          batch.tickets.set(selector, deltas);
-          batch.ticketScopeComplete.set(selector, true);
-        } else {
-          batch.ticketScopeComplete.set(selector, false);
-        }
-      }
+      const deltas = classes.has("tickets") || classes.has("history") ? extractTicketDeltas(change, data) : null;
+      if (deltas?.size) batch.tickets.set(selector, deltas);
+      if (deltas) batch.ticketScopeComplete.set(selector, deltas.size > 0);
+      if (facetChanged(change, deltas)) batch.facets.add(selector);
     } catch {
       batch.all = true;
     }
@@ -176,6 +163,7 @@ export class Workspace {
     this.app.abort();
     this.stop();
     this.app.cache.clear();
+    this.app.main.invalidateFacets?.(null);
     if (!preserve) this.app.detail.clear();
     this.app.status("Loading Checklist…");
     const epoch = this.#epoch;
@@ -253,15 +241,17 @@ export class Workspace {
 
   /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */
   async #refreshVisible(batch) {
-    const listed = this.app.main.paths();
-    const detailed = this.app.detail.paths();
+    const facets = invalidateBatchFacets(this.app.main, batch);
+    const listed = this.app.main.paths(), detailed = this.app.detail.paths();
     const keep = new Set([...listed, ...detailed].map(normalize));
     if (projectsChanged(batch)) keep.add("/v1/projects");
     this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
-    const work = [];
+    const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
+    const mainHit = hit(listed), detailHit = hit(detailed), work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
-    if (listed.some(path => affects(batch, describe(path), path))) work.push(this.#refreshMain(batch, listed, detailed));
-    if (detailed.some(path => affects(batch, describe(path), path))) work.push(this.app.detail.load("passive"));
+    if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));
+    if (facets && mainHit && detailHit) { await allCurrent(work); return allCurrent([this.app.detail.load("passive")]); }
+    if (detailHit) work.push(this.app.detail.load("passive"));
     await allCurrent(work);
   }
 
