@@ -17,6 +17,18 @@ pub(super) async fn populate(pool: &PgPool, root: &Path) {
     let started = Instant::now();
     let stats = load_production_stats(root);
     let mut conn = pool.acquire().await.expect("acquire seed connection");
+    seed_rows(&mut conn).await;
+    analyze_seeded(&mut conn).await;
+    restore_relation_stats(&mut conn, &stats).await;
+    restore_attribute_stats(&mut conn, &stats).await;
+    restore_enum_mcvs(&mut conn).await;
+    eprintln!(
+        "sql_plans: seeded production-shaped PG 19 fixture in {:.1}s",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+async fn seed_rows(conn: &mut PgConnection) {
     for stmt in [
         "SET session_replication_role = replica",
         "SET synchronous_commit = off",
@@ -31,35 +43,49 @@ pub(super) async fn populate(pool: &PgPool, root: &Path) {
             .await
             .expect("create event partition");
     }
+    disable_autovacuum(conn).await;
     for (label, sql) in SEED_STATEMENTS {
         sqlx::raw_sql(AssertSqlSafe(*sql))
             .execute(&mut *conn)
             .await
             .unwrap_or_else(|e| panic!("seed {label} failed: {e}"));
     }
-    sqlx::query("SET session_replication_role = origin")
-        .execute(&mut *conn)
-        .await
-        .expect("restore replication role");
-    sqlx::query("SET default_statistics_target = 300")
-        .execute(&mut *conn)
-        .await
-        .expect("raise analyze target for deterministic full-table sample");
-    sqlx::query("ANALYZE")
-        .execute(&mut *conn)
-        .await
-        .expect("ANALYZE seeded database");
-    sqlx::query("SET default_statistics_target = 100")
-        .execute(&mut *conn)
-        .await
-        .expect("restore default_statistics_target");
-    restore_relation_stats(&mut conn, &stats).await;
-    restore_attribute_stats(&mut conn, &stats).await;
-    restore_enum_mcvs(&mut conn).await;
-    eprintln!(
-        "sql_plans: seeded production-shaped PG 19 fixture in {:.1}s",
-        started.elapsed().as_secs_f64()
-    );
+}
+
+async fn analyze_seeded(conn: &mut PgConnection) {
+    for (sql, msg) in [
+        (
+            "SET session_replication_role = origin",
+            "restore replication role",
+        ),
+        (
+            "SET default_statistics_target = 300",
+            "raise analyze target for deterministic full-table sample",
+        ),
+        ("ANALYZE", "ANALYZE seeded database"),
+        (
+            "SET default_statistics_target = 100",
+            "restore default_statistics_target",
+        ),
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await.expect(msg);
+    }
+}
+
+async fn disable_autovacuum(conn: &mut PgConnection) {
+    sqlx::raw_sql(
+        "DO $$ DECLARE r record; BEGIN
+            FOR r IN SELECT c.oid::regclass AS rel
+                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'checklist' AND c.relkind = 'r'
+            LOOP
+                EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', r.rel);
+            END LOOP;
+        END $$",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect("disable autovacuum on seeded fixture tables");
 }
 
 async fn restore_relation_stats(conn: &mut PgConnection, stats: &Value) {

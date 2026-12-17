@@ -102,9 +102,9 @@ STORE_GATE_SPECS = {
     )),
     "event_fences": ("registry", (), (
         "events", "project-access", "communication-service", "project-service",
-        "activity-service", "owner-service", "agent-service", "communication",
-        "tickets", "projects",
+        "activity-service", "owner-service", "agent-service", "communication", "tickets", "projects",
     )),
+    "large_board": ("registry", ("checklist-server",), ("activity-service", "project-access")),
     "ticket_context_parity": ("registry", ("object_operations",), (
         "tickets", "project-service", "project-access", "owner-service", "agent-service",
         "review", "review-mutations", "communication", "communication-service", "activity",
@@ -248,17 +248,12 @@ STORE_GATE_SPECS = {
 }
 WEB_GATE_STORE_AREAS = {
     "browser_reader": ((), ("activity-service", "project-access", "owner-service")),
-    "browser_reader_m2": ((), (
-        "activity-service", "project-access", "project-service", "tickets",
-        "agent-service", "owner-service",
-    )),
-    "browser_reader_m3": (("object_operations",), (
-        "activity-service", "media-service", "project-access", "owner-service",
-    )),
+    "browser_reader_m2": ((), ("activity-service", "project-access", "project-service", "tickets",
+                               "agent-service", "owner-service", "operations")),
+    "browser_reader_m3": (("object_operations",), ("activity-service", "media-service", "project-access", "owner-service")),
     "browser_owner_writes": ((), (
-        "activity-service", "owner-service", "project-access", "agent-service",
-        "media-service", "records-service", "tickets", "communication",
-        "media-decisions", "backup-records",
+        "activity-service", "owner-service", "project-access", "agent-service", "media-service",
+        "records-service", "tickets", "communication", "media-decisions", "backup-records",
     )),
 }
 

@@ -91,12 +91,20 @@ fn strings(value: &Value) -> Vec<&str> {
         .collect()
 }
 
+const STATUSES_SQL: &str = "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name,
+  'revision',revision::text,'category',category,'color',color,'sort_order',sort_order::text,'retired',retired)
+  FROM checklist.statuses WHERE project_id=ANY($1::text[]) ORDER BY sort_order,project_id,id LIMIT $2";
+
+const TAGS_SQL: &str = "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name,
+  'revision',revision::text,'category',NULL::text,'color',color,'sort_order',sort_order::text,'retired',retired)
+  FROM checklist.tags WHERE project_id=ANY($1::text[]) ORDER BY sort_order,project_id,id LIMIT $2";
+
 pub(super) async fn taxonomy(
     db: &mut PgConnection,
     ids: &[&str],
 ) -> Result<(Vec<Value>, Vec<Value>), Error> {
-    let statuses = taxa(db, ids, "statuses", "category", 10_000).await?;
-    let tags = taxa(db, ids, "tags", "NULL::text", 10_000).await?;
+    let statuses = taxa(db, ids, STATUSES_SQL, 10_000).await?;
+    let tags = taxa(db, ids, TAGS_SQL, 10_000).await?;
     Ok((statuses, tags))
 }
 
@@ -105,22 +113,17 @@ pub(super) async fn inline_taxonomy(
     ids: &[&str],
     limit: usize,
 ) -> Result<(Vec<Value>, Vec<Value>), Error> {
-    let statuses = taxa_bounded(db, ids, "statuses", "category", limit).await?;
-    let tags = taxa_bounded(db, ids, "tags", "NULL::text", limit).await?;
+    let statuses = taxa_bounded(db, ids, STATUSES_SQL, limit).await?;
+    let tags = taxa_bounded(db, ids, TAGS_SQL, limit).await?;
     Ok((statuses, tags))
 }
 
 async fn taxa(
     db: &mut PgConnection,
     ids: &[&str],
-    table: &str,
-    category: &str,
+    query: &'static str,
     max_rows: usize,
 ) -> Result<Vec<Value>, Error> {
-    let fetch = max_rows + 1;
-    let query = format!("SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name,
-      'revision',revision::text,'category',{category},'color',color,'sort_order',sort_order::text,'retired',retired)
-      FROM checklist.{table} WHERE project_id=ANY($1::text[]) ORDER BY sort_order,project_id,id LIMIT {fetch}");
     facet_rows(db, ids, query, max_rows)
         .await?
         .into_iter()
@@ -131,15 +134,12 @@ async fn taxa(
 async fn taxa_bounded(
     db: &mut PgConnection,
     ids: &[&str],
-    table: &str,
-    category: &str,
+    query: &'static str,
     limit: usize,
 ) -> Result<Vec<Value>, Error> {
-    let query = format!("SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name,
-      'revision',revision::text,'category',{category},'color',color,'sort_order',sort_order::text,'retired',retired)
-      FROM checklist.{table} WHERE project_id=ANY($1::text[]) ORDER BY sort_order,project_id,id LIMIT {limit}");
-    let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+    let rows: Vec<Value> = sqlx::query_scalar(query)
         .bind(ids)
+        .bind(limit as i64)
         .fetch_all(db)
         .await?;
     rows.into_iter().map(|row| typed!(Taxon, row)).collect()

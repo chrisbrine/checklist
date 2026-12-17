@@ -143,10 +143,11 @@ async fn bounded_facets(
     let query = format!(
         "SELECT jsonb_build_object('id',id,'project_id',project_id,'name',name)
         FROM checklist.{table} WHERE project_id=ANY($1::text[])
-        ORDER BY storage_order LIMIT {MAX_INLINE_FACETS}"
+        ORDER BY storage_order LIMIT $2"
     );
     let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(ids)
+        .bind(MAX_INLINE_FACETS as i64)
         .fetch_all(db)
         .await?;
     rows.into_iter().map(|row| typed!(Facet, row)).collect()
@@ -242,12 +243,12 @@ async fn summary_by_ids(
          {SUMMARY_JOINS}
          WHERE NOT t.trashed AND NOT t.purged
          ORDER BY req.ord,t.project_id
-         LIMIT {}",
-        browser_protocol::MAX_ROWS
+         LIMIT $3"
     );
     let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(projects)
         .bind(ids)
+        .bind(browser_protocol::MAX_ROWS as i64)
         .fetch_all(db)
         .await?;
     rows.into_iter()

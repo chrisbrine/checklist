@@ -19,6 +19,8 @@
   "agents_scope_revision": [
     "checklist-store-agent-service/src/agents/scope_revision.sql",
     "checklist-store-project-access/src/browser/rich/fence.sql",
+    "checklist-store-project-access/src/browser/rich/validator.rs",
+    "checklist-store-project-service/src/projects/ticket_page/capture_fence.sql",
     "checklist-store-records/src/importer/project/indexes.sql"
   ],
   "agents_ticket_recipients": [],
@@ -49,7 +51,9 @@
     "checklist-store-identity-service/src/assembly/diagnostics_install_counts.sql",
     "checklist-store-identity-service/src/assembly/diagnostics_project_counts.sql",
     "checklist-store-project-access/src/browser/rich/fence.sql",
+    "checklist-store-project-access/src/browser/rich/validator.rs",
     "checklist-store-project-access/src/browser/ticket_head.sql",
+    "checklist-store-project-access/src/reads/conditional.rs",
     "checklist-store-project-service/src/projects/ticket_page/capture_fence.sql",
     "checklist-store-records/src/importer/project/indexes.sql"
   ],

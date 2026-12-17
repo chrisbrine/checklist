@@ -28,18 +28,21 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # CL-691 raised tickets (63 -> 64), media-authoring (68 -> 69) and backup-records
 # (28 -> 29) because their src/lib.rs files contain sqlx query sites and now select
 # the sql_plans build guard.
+# CL-695 raised tickets (64 -> 65), triage (63 -> 64), communication (70 -> 71),
+# review (63 -> 64), media-authoring (69 -> 70) and project-service (50 -> 51) by
+# one gate for the large_board difftest target via project-access/activity-service.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 64),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 65),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 63),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 64),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 70),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 71),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 63),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 64),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 69),
+     _COMM_EXCLUDED, "checklist-store-tickets", 70),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "store_admission", "parity_storage", "identity", "mcp_error_recovery", "browser_owner_writes",
@@ -89,7 +92,7 @@ STORE_AREA_CASES = (
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 50),
+     "checklist-store-backup-records", 51),
 )
 
 

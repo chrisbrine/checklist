@@ -73,18 +73,11 @@ ticket = "CL-691"
 max_worst_cost = 38.0
 
 [[allow]]
-id = "1c93f8119ddd"
-rule = "limit_hope"
-reason = "Pre-CL-695 ticket/cache read (limit_hope) at query.rs"
-ticket = "CL-695"
-max_worst_cost = 9850.0
-
-[[allow]]
-id = "1c93f8119ddd"
+id = "0d5e5312da9b"
 rule = "unpruned_partitions"
-reason = "Pre-CL-695 ticket/cache read (unpruned_partitions) at query.rs"
-ticket = "CL-695"
-max_worst_cost = 9850.0
+reason = "Pre-existing inner history message_saved visibility subquery on events (outer scan pruned by occurred_at; re-hashed from bcfdfd2f683e) at browser.rs"
+ticket = "CL-691"
+max_worst_cost = 901.0
 
 [[allow]]
 id = "1cdbf8e59633"
@@ -255,20 +248,6 @@ ticket = "CL-691"
 max_worst_cost = 79.0
 
 [[allow]]
-id = "5d752c0e2335.3"
-rule = "seq_scan_large"
-reason = "One-shot import/migration query (seq_scan_large) at project.rs"
-ticket = "CL-691"
-max_worst_cost = 26668.0
-
-[[allow]]
-id = "5d752c0e2335.3"
-rule = "unpruned_partitions"
-reason = "One-shot import/migration query (unpruned_partitions) at project.rs"
-ticket = "CL-691"
-max_worst_cost = 26668.0
-
-[[allow]]
 id = "5e9282fa1770"
 rule = "limit_hope"
 reason = "Post-B1/B5 operations_intent_idx retention receipt scan (limit_hope) at receipts.rs"
@@ -311,11 +290,32 @@ ticket = "CL-691"
 max_worst_cost = 2995.0
 
 [[allow]]
+id = "75ab99b5f3bb.3"
+rule = "seq_scan_large"
+reason = "One-shot import/migration event_fence_counters backfill (seq_scan_large; re-hashed from 5d752c0e2335.3) at project.rs"
+ticket = "CL-691"
+max_worst_cost = 26668.0
+
+[[allow]]
+id = "75ab99b5f3bb.3"
+rule = "unpruned_partitions"
+reason = "One-shot import/migration event_fence_counters backfill (unpruned_partitions; re-hashed from 5d752c0e2335.3) at project.rs"
+ticket = "CL-691"
+max_worst_cost = 26668.0
+
+[[allow]]
 id = "7647e4adac4b"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop uploads (uuid_text_cast) at evidence_attachment.rs"
 ticket = "CL-691"
 max_worst_cost = 53.0
+
+[[allow]]
+id = "78a13165f1ce"
+rule = "unpruned_partitions"
+reason = "Filtered/search ticket_window.sql fallback inner message_saved visibility subquery on events (fast_board.sql has 0 findings; re-hashed from b6a180b573cc) at browser.rs"
+ticket = "CL-691"
+max_worst_cost = 1085.0
 
 [[allow]]
 id = "7ae7e9b462a0"
@@ -549,13 +549,6 @@ ticket = "CL-691"
 max_worst_cost = 5460.0
 
 [[allow]]
-id = "b6a180b573cc"
-rule = "unpruned_partitions"
-reason = "Pre-CL-695 ticket/cache read (unpruned_partitions) at browser.rs"
-ticket = "CL-695"
-max_worst_cost = 1099.0
-
-[[allow]]
 id = "b856f7bcf9e1"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan operations (uuid_text_cast) at lib.rs"
@@ -575,13 +568,6 @@ rule = "ordered_index_walk_filter"
 reason = "Pre-B1 retention query (ordered_index_walk_filter) at receipts.rs"
 ticket = "CL-691"
 max_worst_cost = 21190.0
-
-[[allow]]
-id = "bcfdfd2f683e"
-rule = "unpruned_partitions"
-reason = "Pre-CL-695 ticket/browser event read (unpruned_partitions) at browser.rs"
-ticket = "CL-695"
-max_worst_cost = 901.0
 
 [[allow]]
 id = "bf48b3665d7f"

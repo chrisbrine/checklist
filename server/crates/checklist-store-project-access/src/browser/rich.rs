@@ -292,11 +292,12 @@ use pages::keyed_batch;
 async fn facet_rows(
     db: &mut PgConnection,
     ids: &[&str],
-    query: String,
+    query: &'static str,
     max_rows: usize,
 ) -> Result<Vec<Value>, Error> {
-    let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+    let rows: Vec<Value> = sqlx::query_scalar(query)
         .bind(ids)
+        .bind((max_rows + 1) as i64)
         .fetch_all(db)
         .await?;
     if rows.len() > max_rows {

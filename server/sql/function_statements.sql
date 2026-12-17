@@ -281,9 +281,41 @@ SELECT FROM checklist.storage_jobs WHERE id=$1::text AND kind IN ('ticket_object
 -- @prosrc_hash: 5e8e79f48ed655d5
 -- @stmt: storage_job_kind_reference_match.update
 UPDATE checklist.storage_job_items SET reference_match=reference_match WHERE job_id=$1::text;
+-- @function: ticket_category_counters_status_changed/0
+-- @migration_hash: 839574bfd4922b80
+-- @prosrc_hash: 8811db081a1627fd
+-- @stmt: ticket_category_counters_status_changed.exists
+SELECT 1 FROM checklist.tickets t WHERE t.project_id=$1::text AND t.status_id=$2::text AND NOT t.purged LIMIT 1;
+-- @function: ticket_category_counters_ticket_changed/0
+-- @migration_hash: 6216b200330b1b7b
+-- @prosrc_hash: 1050b829c65b224b
+-- @stmt: ticket_category_counters_ticket_changed.status
+SELECT s.category FROM checklist.statuses s WHERE s.project_id=$1::text AND s.id=$2::text;
 -- @function: ticket_contains/3
 -- @migration_hash: 82b33f487dd4ca05
 -- @prosrc_hash: 811c917ba9420b1f
+-- @function: ticket_counter_adjust/4
+-- @migration_hash: 3b168e32f8da186e
+-- @prosrc_hash: c0df7622f43aa6b2
+-- @stmt: ticket_counter_adjust.upsert
+INSERT INTO checklist.ticket_category_counters(project_id,bucket,status_category,ticket_count) VALUES($1::text,$2::text,$3::text,$4::bigint) ON CONFLICT (project_id,bucket,status_category) DO UPDATE SET ticket_count=checklist.ticket_category_counters.ticket_count+EXCLUDED.ticket_count;
+-- @stmt: ticket_counter_adjust.decrement
+UPDATE checklist.ticket_category_counters SET ticket_count=ticket_count+$4::bigint WHERE project_id=$1::text AND bucket=$2::text AND status_category=$3::text;
+-- @stmt: ticket_counter_adjust.prune_zero
+DELETE FROM checklist.ticket_category_counters WHERE project_id=$1::text AND bucket=$2::text AND status_category=$3::text AND ticket_count=0;
+-- @function: ticket_counter_bucket/3
+-- @migration_hash: 51c930420c46e2dd
+-- @prosrc_hash: 0b077bf615eb23d1
+-- @function: ticket_counter_category/2
+-- @migration_hash: 7ec80bb128d6a996
+-- @prosrc_hash: 54a10e95619966d4
+-- @function: ticket_counter_recompute_project/1
+-- @migration_hash: 28fa71e68caacf26
+-- @prosrc_hash: 7bc5257c7f9c99ea
+-- @stmt: ticket_counter_recompute_project.delete
+DELETE FROM checklist.ticket_category_counters WHERE project_id=$1::text;
+-- @stmt: ticket_counter_recompute_project.recompute
+INSERT INTO checklist.ticket_category_counters(project_id,bucket,status_category,ticket_count) SELECT t.project_id,checklist.ticket_counter_bucket(t.trashed,t.archived,checklist.ticket_counter_category(t.readiness,s.category)),checklist.ticket_counter_category(t.readiness,s.category),count(*) FROM checklist.tickets t LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) WHERE t.project_id=$1::text AND NOT t.purged GROUP BY 1,2,3;
 -- @function: ticket_matches/7
 -- @migration_hash: 749ab9b5a40848b5
 -- @prosrc_hash: 1d171707b6079e48
