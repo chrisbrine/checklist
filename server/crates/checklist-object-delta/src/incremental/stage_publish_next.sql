@@ -3,7 +3,7 @@ WITH page AS (
     FROM checklist.backup_generation_deltas d
     WHERE d.backup_id = $1::checklist.entity_id
       AND d.change = 'added'
-      AND ($2::uuid IS NULL OR d.object_id > $2)
+      AND d.object_id > $2
     ORDER BY d.object_id
     LIMIT $3
 ),

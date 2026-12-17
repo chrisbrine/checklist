@@ -704,6 +704,18 @@
       ]
     },
     {
+      "id": "08f6e05fc7fb",
+      "sql": "WITH committed AS ( SELECT COALESCE(max(bg.cleanup_proof_order), 0) AS floor_order FROM checklist.backup_generations bg ), staged AS ( SELECT (SELECT s.first_proof_order FROM checklist.backup_sealed_objects s CROSS JOIN committed c WHERE s.first_proof_order > c.floor_order ORDER BY s.first_proof_order ASC LIMIT 1) AS min_ord, (SELECT s.first_proof_order FROM checklist.backup_sealed_objects s CROSS JOIN committed c WHERE s.first_proof_order > c.floor_order ORDER BY s.first_proof_order DESC LIMIT 1) AS max_ord, EXISTS ( SELECT 1 FROM checklist.backup_sealed_objects s CROSS JOIN committed c JOIN checklist.backup_generation_deltas d ON d.backup_id = $1::uuid::text AND d.change = 'added' AND d.object_id = s.object_id AND d.sha256 = s.sha256 WHERE s.first_proof_order > c.floor_order ) AS owned_by_gen ) UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1, completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3, applied_event_head=b.source_head, cleanup_proof_order=CASE WHEN staged.min_ord IS NOT NULL AND staged.min_ord = staged.max_ord THEN staged.min_ord ELSE nextval('checklist.cleanup_backup_proof_order') END, object_count=$4,logical_bytes=$5, object_manifest_digest=COALESCE($6, g.object_manifest_digest), receipt_principal=o.principal,receipt_command_id=o.command_id, details=g.details || jsonb_strip_nulls(jsonb_build_object( 'qualification_name',o.intent#>'{args,qualification_name}', 'telemetry',$7::jsonb)) FROM staged, checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation JOIN checklist.backup_capture_barriers b ON b.backup_id=$1::uuid::text AND b.state='capturing' JOIN checklist.internal_receipts r ON r.id='operation-authority:' || $1::uuid::text AND r.family='operation_authority' JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery' AND m.state='available' AND m.sha256=$3 WHERE o.id=$1::uuid AND o.method='backup_create' AND o.state='running' AND g.id=$1::uuid::text AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL AND (staged.min_ord IS NULL OR (staged.min_ord = staged.max_ord AND staged.owned_by_gen)) RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text, o.intent,r.details#>>'{identity,issuer}' AS issuer, CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent' WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin, g.storage_format,g.cleanup_proof_order,g.parent_backup_id::text, g.end_lsn,g.base_backup_name",
+      "sites": [
+        {
+          "crate": "checklist-store-backup-records",
+          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
+          "function": "publish_generation",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "08febf8bd01d",
       "sql": "INSERT INTO checklist.statuses(project_id,id,revision,name,category,color,sort_order,updated_at) VALUES($1,$2,1,$3,$4,$5,$6,statement_timestamp())",
       "sites": [
@@ -1931,18 +1943,6 @@
       ]
     },
     {
-      "id": "1476a8817f30",
-      "sql": "WITH page AS ( SELECT s.object_id, s.sha256 FROM checklist.backup_sealed_objects s WHERE s.first_proof_order = $1 ORDER BY s.object_id LIMIT $2 ), cleared AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = NULL, first_backup_id = CASE WHEN s.first_backup_id = $3::checklist.entity_id THEN NULL ELSE s.first_backup_id END FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order = $1 RETURNING s.object_id ) SELECT count(*)::bigint FROM cleared",
-      "sites": [
-        {
-          "crate": "checklist-object-delta",
-          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
-          "function": "clear_staged_batch",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "1477979f2a00",
       "sql": "UPDATE checklist.attachments SET keep_original=$3,unlinked=$4,details=$5,revision=revision+1 WHERE project_id=$1 AND id=$2 RETURNING jsonb_strip_nulls(jsonb_build_object( 'id',id,'project_id',project_id,'task_id',task_id,'artifact_id',artifact_id, 'revision',revision,'name',name,'mode',mode,'availability',availability, 'sha256',encode(sha256,'hex'),'size',size,'keep_original',keep_original,'unlinked',unlinked, 'description',details->>'description','author',details->>'author','origin',details->>'origin', 'hold_released_by',details->>'hold_released_by','hold_release_origin',details->>'hold_release_origin'))",
       "sites": [
@@ -2036,6 +2036,18 @@
           "file": "server/crates/checklist-store-project-transfer/src/workflow.rs",
           "function": "commit",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "163132208952",
+      "sql": "SELECT EXISTS( SELECT 1 FROM checklist.backup_generations WHERE id = $1::checklist.entity_id AND state = 'capturing' AND storage_format = 'incremental_v2' )",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "resolve_or_allocate_order",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -2377,6 +2389,18 @@
           "crate": "checklist-store-communication-service",
           "file": "server/crates/checklist-store-communication-service/src/communication/requests.rs",
           "function": "request_row",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "19573f9a79c8",
+      "sql": "SELECT (SELECT s.first_proof_order FROM checklist.backup_sealed_objects s WHERE s.first_proof_order > COALESCE( (SELECT max(g.cleanup_proof_order) FROM checklist.backup_generations g), 0) ORDER BY s.first_proof_order ASC LIMIT 1), (SELECT s.first_proof_order FROM checklist.backup_sealed_objects s WHERE s.first_proof_order > COALESCE( (SELECT max(g.cleanup_proof_order) FROM checklist.backup_generations g), 0) ORDER BY s.first_proof_order DESC LIMIT 1)",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "existing_or_next_order",
           "kind": "query_as"
         }
       ]
@@ -5806,18 +5830,6 @@
       ]
     },
     {
-      "id": "40a1701f2633",
-      "sql": "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1,details=details-'staged_proof_order' WHERE id=$1 AND state='capturing'",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
-          "function": "abort",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "40b4e00cf9d5",
       "sql": "SELECT server_id FROM checklist.installation WHERE singleton",
       "sites": [
@@ -6858,18 +6870,6 @@
           "file": "server/crates/checklist-object-delta/src/incremental/retire.rs",
           "function": "has_retiring_incremental",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "4e566927cbe0",
-      "sql": "WITH page AS ( SELECT d.object_id, d.sha256, d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND ($2::uuid IS NULL OR d.object_id > $2) ORDER BY d.object_id LIMIT $3 ), stamped AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = $4, first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id), source_locator = p.source_locator FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL RETURNING s.object_id ) SELECT (SELECT object_id FROM page ORDER BY object_id DESC LIMIT 1) AS last_id, (SELECT count(*)::bigint FROM page) AS scanned, (SELECT count(*)::bigint FROM stamped) AS updated",
-      "sites": [
-        {
-          "crate": "checklist-object-delta",
-          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
-          "function": "stamp_publish_batch",
-          "kind": "query_as"
         }
       ]
     },
@@ -8189,18 +8189,6 @@
       ]
     },
     {
-      "id": "5d6abf15140f",
-      "sql": "UPDATE checklist.backup_generations SET details = details || jsonb_build_object( 'staged_proof_order', CASE WHEN jsonb_typeof(details->'staged_proof_order') = 'number' THEN (details->>'staged_proof_order')::bigint ELSE nextval('checklist.cleanup_backup_proof_order') END ) WHERE id = $1::checklist.entity_id AND state = 'capturing' AND storage_format = 'incremental_v2' RETURNING (details->>'staged_proof_order')::bigint",
-      "sites": [
-        {
-          "crate": "checklist-object-delta",
-          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
-          "function": "allocate_staged_proof_order",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "5d6fb8adb797",
       "sql": "INSERT INTO checklist.media_records (project_id,id,revision,family,type_id,round_id,item_id,task_id,state,origin,owner_proof_id,authored_at,details,payload_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::timestamptz,$13,$14)",
       "sites": [
@@ -8695,6 +8683,18 @@
           "file": "server/crates/checklist-store-project-service/src/projects/ticket_page/fast.rs",
           "function": "read_board",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "61fd94b36ba5",
+      "sql": "WITH floor AS ( SELECT COALESCE(max(g.cleanup_proof_order), 0) AS committed FROM checklist.backup_generations g ), page AS ( SELECT s.object_id, s.sha256 FROM checklist.backup_sealed_objects s CROSS JOIN floor f WHERE s.first_proof_order = $1 AND s.first_proof_order > f.committed ORDER BY s.object_id LIMIT $2 ), cleared AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = NULL, first_backup_id = CASE WHEN s.first_backup_id = $3::checklist.entity_id THEN NULL ELSE s.first_backup_id END FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order = $1 AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations g WHERE g.cleanup_proof_order = $1 ) AND EXISTS ( SELECT 1 FROM checklist.backup_generations g WHERE g.id = $3::checklist.entity_id AND g.state = 'capturing' ) RETURNING s.object_id ) SELECT count(*)::bigint FROM cleared",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "clear_staged_batch",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -9269,6 +9269,18 @@
       ]
     },
     {
+      "id": "68cc74696060",
+      "sql": "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1 WHERE id=$1 AND state='capturing'",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/backups/capture.rs",
+          "function": "abort",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "696d933dbb47",
       "sql": "DELETE FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id=$1::checklist.entity_id",
       "sites": [
@@ -9674,18 +9686,6 @@
           "file": "server/crates/checklist-store-records/src/importer/project.rs",
           "function": "project_event_row",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "6e0be6a05a95",
-      "sql": "UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1, completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3, applied_event_head=b.source_head, cleanup_proof_order=COALESCE( CASE WHEN jsonb_typeof(g.details->'staged_proof_order')='number' THEN (g.details->>'staged_proof_order')::bigint END, nextval('checklist.cleanup_backup_proof_order') ), object_count=$4,logical_bytes=$5, object_manifest_digest=COALESCE($6, g.object_manifest_digest), receipt_principal=o.principal,receipt_command_id=o.command_id, details=(g.details - 'staged_proof_order') || jsonb_strip_nulls(jsonb_build_object( 'qualification_name',o.intent#>'{args,qualification_name}', 'telemetry',$7::jsonb)) FROM checklist.operations o JOIN checklist.installation i ON i.incarnation=o.incarnation JOIN checklist.backup_capture_barriers b ON b.backup_id=$1::uuid::text AND b.state='capturing' JOIN checklist.internal_receipts r ON r.id='operation-authority:' || $1::uuid::text AND r.family='operation_authority' JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery' AND m.state='available' AND m.sha256=$3 WHERE o.id=$1::uuid AND o.method='backup_create' AND o.state='running' AND g.id=$1::uuid::text AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text, o.intent,r.details#>>'{identity,issuer}' AS issuer, CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent' WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin, g.storage_format,g.cleanup_proof_order,g.parent_backup_id::text, g.end_lsn,g.base_backup_name",
-      "sites": [
-        {
-          "crate": "checklist-store-backup-records",
-          "file": "server/crates/checklist-store-backup-records/src/publish.rs",
-          "function": "publish_generation",
-          "kind": "query_as"
         }
       ]
     },
@@ -13114,6 +13114,18 @@
       ]
     },
     {
+      "id": "94c585f4f65f",
+      "sql": "WITH page AS ( SELECT d.object_id, d.sha256, d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' ORDER BY d.object_id LIMIT $2 ), stamped AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = $3, first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id), source_locator = p.source_locator FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL RETURNING s.object_id ) SELECT (SELECT object_id FROM page ORDER BY object_id DESC LIMIT 1) AS last_id, (SELECT count(*)::bigint FROM page) AS scanned, (SELECT count(*)::bigint FROM stamped) AS updated",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "stamp_publish_batch",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "94e5ca8e01ed",
       "sql": "WITH counts_src AS MATERIALIZED ( SELECT project_id, status_category, sum(ticket_count)::bigint AS cnt FROM checklist.ticket_category_counters WHERE project_id = ANY($1::text[]) AND bucket = ANY(CASE WHEN $2::boolean THEN ARRAY['closed','archived'] ELSE ARRAY['open'] END) GROUP BY project_id, status_category HAVING sum(ticket_count) > 0 ), cat_totals AS ( SELECT status_category, sum(cnt)::bigint AS cnt FROM counts_src GROUP BY status_category ), active_triages AS MATERIALIZED ( SELECT g.project_id, g.id, g.name FROM checklist.triages g WHERE $3::boolean AND ($4::jsonb IS NULL OR $5::boolean OR ($4::jsonb->>'kind_rank')::smallint = 0) AND g.project_id = ANY($1::text[]) AND ($2::boolean OR NOT g.archived) ), triage_members AS MATERIALIZED ( SELECT g.project_id, g.id AS group_id, g.name AS triage_label, t.id, t.key, t.archived, t.sort_order, t.created_at, s.name AS status_name, s.category, checklist.ticket_counter_category(t.readiness, s.category) AS display_category FROM active_triages g JOIN checklist.triage_memberships m ON m.project_id = g.project_id AND m.triage_id = g.id AND m.exited_at IS NULL JOIN checklist.tickets t ON t.project_id = m.project_id AND t.id = m.task_id AND NOT t.purged AND NOT t.trashed LEFT JOIN checklist.statuses s ON s.project_id = t.project_id AND s.id = t.status_id WHERE (t.archived OR COALESCE(s.category IN ('done','completed','canceled','cancelled'), false)) = $2::boolean ), triage_counts AS MATERIALIZED ( SELECT project_id, group_id, triage_label, count(*)::bigint AS matched FROM triage_members GROUP BY project_id, group_id, triage_label ), triage_raw AS ( SELECT c.project_id::text, NULL::text AS id, c.group_id::text, c.matched AS group_matched, 0::smallint AS kind_rank, c.triage_label AS k_triage_label, c.group_id::text AS k_group_id, 0::smallint AS row_rank, false AS k_archived, 0::smallint AS k_category_rank, ''::text AS k_group_label, 0::bigint AS k_sort_order, NULL::timestamptz AS k_created_at, ''::text AS k_key, ''::text AS k_id FROM triage_counts c UNION ALL SELECT m.project_id::text, m.id::text, m.group_id::text, c.matched, 0::smallint, m.triage_label, m.group_id::text, 1::smallint, m.archived, (CASE m.display_category WHEN 'active' THEN 0 WHEN 'review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3 WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6 WHEN 'done' THEN 7 WHEN 'canceled' THEN 8 ELSE 99 END)::smallint, CASE WHEN m.display_category = 'draft' AND NOT m.archived THEN 'Drafts' WHEN m.display_category = 'active' AND NOT m.archived THEN 'Active' ELSE CASE WHEN m.archived THEN 'Archived · ' ELSE '' END || CASE WHEN m.display_category = 'draft' THEN 'Draft' WHEN m.display_category = 'done' THEN CASE WHEN lower(COALESCE(m.status_name,'')) IN ('','done','completed') THEN 'Done' ELSE 'Done · ' || m.status_name END WHEN m.display_category = 'canceled' THEN CASE WHEN lower(COALESCE(m.status_name,'')) IN ('','canceled','cancelled') THEN 'Canceled' ELSE 'Canceled · ' || m.status_name END ELSE COALESCE(m.status_name, m.category, '') END END, COALESCE(m.sort_order, 1), m.created_at, m.key, m.id::text FROM triage_members m JOIN triage_counts c USING (project_id, group_id) ), triage_units AS ( SELECT r.* FROM triage_raw r WHERE $4::jsonb IS NULL OR ($5::boolean AND (($4::jsonb->>'kind_rank')::smallint > 0 OR (r.k_triage_label COLLATE checklist.ticket_label_order, r.k_group_id COLLATE \"C\", r.row_rank, r.k_archived, r.k_category_rank, r.k_group_label COLLATE \"C\", r.k_sort_order, COALESCE(r.k_created_at, '-infinity'::timestamptz), r.k_key COLLATE checklist.ticket_label_order, r.k_id COLLATE \"C\", r.project_id COLLATE \"C\") < (($4::jsonb->>'triage_label') COLLATE checklist.ticket_label_order, ($4::jsonb->>'group_id') COLLATE \"C\", ($4::jsonb->>'row_rank')::smallint, ($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\", ($4::jsonb->>'sort_order')::bigint, COALESCE(($4::jsonb->>'created_at')::timestamptz, '-infinity'::timestamptz), ($4::jsonb->>'ticket_key') COLLATE checklist.ticket_label_order, ($4::jsonb->>'id') COLLATE \"C\", ($4::jsonb->>'project_id') COLLATE \"C\"))) OR (NOT $5::boolean AND ($4::jsonb->>'kind_rank')::smallint = 0 AND (r.k_triage_label COLLATE checklist.ticket_label_order, r.k_group_id COLLATE \"C\", r.row_rank, r.k_archived, r.k_category_rank, r.k_group_label COLLATE \"C\", r.k_sort_order, COALESCE(r.k_created_at, '-infinity'::timestamptz), r.k_key COLLATE checklist.ticket_label_order, r.k_id COLLATE \"C\", r.project_id COLLATE \"C\") > (($4::jsonb->>'triage_label') COLLATE checklist.ticket_label_order, ($4::jsonb->>'group_id') COLLATE \"C\", ($4::jsonb->>'row_rank')::smallint, ($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\", ($4::jsonb->>'sort_order')::bigint, COALESCE(($4::jsonb->>'created_at')::timestamptz, '-infinity'::timestamptz), ($4::jsonb->>'ticket_key') COLLATE checklist.ticket_label_order, ($4::jsonb->>'id') COLLATE \"C\", ($4::jsonb->>'project_id') COLLATE \"C\")) ORDER BY r.k_triage_label COLLATE checklist.ticket_label_order DESC, r.k_group_id COLLATE \"C\" DESC, r.row_rank DESC, r.k_archived DESC, r.k_category_rank DESC, r.k_group_label COLLATE \"C\" DESC, r.k_sort_order DESC, r.k_created_at DESC NULLS FIRST, r.k_key COLLATE checklist.ticket_label_order DESC, r.k_id COLLATE \"C\" DESC, r.project_id COLLATE \"C\" DESC LIMIT $6 ), buckets_raw AS ( SELECT s.project_id, s.id AS status_id, d.is_draft, a.archived, (CASE dc.cat WHEN 'active' THEN 0 WHEN 'review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3 WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6 WHEN 'done' THEN 7 WHEN 'canceled' THEN 8 ELSE 99 END)::smallint AS category_rank, CASE WHEN dc.cat = 'draft' AND NOT a.archived THEN 'Drafts' WHEN dc.cat = 'active' AND NOT a.archived THEN 'Active' ELSE CASE WHEN a.archived THEN 'Archived · ' ELSE '' END || CASE WHEN dc.cat = 'draft' THEN 'Draft' WHEN dc.cat = 'done' THEN CASE WHEN lower(COALESCE(s.name,'')) IN ('','done','completed') THEN 'Done' ELSE 'Done · ' || s.name END WHEN dc.cat = 'canceled' THEN CASE WHEN lower(COALESCE(s.name,'')) IN ('','canceled','cancelled') THEN 'Canceled' ELSE 'Canceled · ' || s.name END ELSE COALESCE(s.name, s.category, '') END END AS display_label FROM checklist.statuses s CROSS JOIN (VALUES (false), (true)) AS d(is_draft) CROSS JOIN (VALUES (false), (true)) AS a(archived) CROSS JOIN LATERAL (SELECT checklist.ticket_counter_category(CASE WHEN d.is_draft THEN 'draft' ELSE 'ready' END, s.category) AS cat) dc WHERE ($4::jsonb IS NULL OR NOT $5::boolean OR ($4::jsonb->>'kind_rank')::smallint = 1) AND s.project_id = ANY($1::text[]) AND (a.archived OR COALESCE(s.category IN ('done','completed','canceled','cancelled'), false)) = $2::boolean AND EXISTS (SELECT 1 FROM counts_src cs WHERE cs.project_id = s.project_id AND cs.status_category = dc.cat) ), buckets AS MATERIALIZED ( SELECT b.*, ($4::jsonb IS NOT NULL AND ($4::jsonb->>'kind_rank')::smallint = 1 AND b.archived = ($4::jsonb->>'archived')::boolean AND b.category_rank = ($4::jsonb->>'category_rank')::smallint AND b.display_label COLLATE \"C\" = ($4::jsonb->>'group_label') COLLATE \"C\") AS is_edge FROM buckets_raw b WHERE $4::jsonb IS NULL OR ($4::jsonb->>'kind_rank')::smallint <> 1 OR (NOT $5::boolean AND (b.archived, b.category_rank, b.display_label COLLATE \"C\") >= (($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\")) OR ($5::boolean AND (b.archived, b.category_rank, b.display_label COLLATE \"C\") <= (($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\")) ), ordinary_units AS ( SELECT t.project_id::text, t.id::text, NULL::text AS group_id, 0::bigint AS group_matched, 1::smallint AS kind_rank, ''::text AS k_triage_label, ''::text AS k_group_id, 1::smallint AS row_rank, b.archived AS k_archived, b.category_rank AS k_category_rank, b.display_label AS k_group_label, COALESCE(t.sort_order, 1) AS k_sort_order, t.created_at AS k_created_at, t.key::text AS k_key, t.id::text AS k_id FROM buckets b CROSS JOIN LATERAL ( SELECT t.project_id, t.id, t.key, t.sort_order, t.created_at FROM checklist.tickets t WHERE t.project_id = b.project_id AND t.archived = b.archived AND t.status_id = b.status_id AND (t.readiness = 'draft') = b.is_draft AND NOT t.purged AND NOT t.trashed AND (NOT b.is_edge OR ( COALESCE(t.sort_order, 1) <= ($4::jsonb->>'sort_order')::bigint AND (COALESCE(t.sort_order, 1), COALESCE(t.created_at, '-infinity'::timestamptz), t.key COLLATE checklist.ticket_label_order, t.id COLLATE \"C\", t.project_id COLLATE \"C\") < (($4::jsonb->>'sort_order')::bigint, COALESCE(($4::jsonb->>'created_at')::timestamptz, '-infinity'::timestamptz), ($4::jsonb->>'ticket_key') COLLATE checklist.ticket_label_order, ($4::jsonb->>'id') COLLATE \"C\", ($4::jsonb->>'project_id') COLLATE \"C\") )) AND (NOT $3::boolean OR NOT EXISTS ( SELECT 1 FROM checklist.triage_memberships m JOIN checklist.triages g ON g.project_id = m.project_id AND g.id = m.triage_id WHERE m.project_id = t.project_id AND m.task_id = t.id AND m.exited_at IS NULL AND ($2::boolean OR NOT g.archived) )) ORDER BY COALESCE(t.sort_order, 1) DESC, t.created_at DESC NULLS FIRST, t.key COLLATE checklist.ticket_label_order DESC, t.id COLLATE \"C\" DESC LIMIT $6 ) t ORDER BY b.archived DESC, b.category_rank DESC, b.display_label COLLATE \"C\" DESC, COALESCE(t.sort_order, 1) DESC, t.created_at DESC NULLS FIRST, t.key COLLATE checklist.ticket_label_order DESC, t.id COLLATE \"C\" DESC, t.project_id COLLATE \"C\" DESC LIMIT $6 ), combined AS ( SELECT * FROM triage_units UNION ALL SELECT * FROM ordinary_units ), chosen AS ( SELECT c.*, row_number() OVER () AS ord FROM ( SELECT * FROM combined ORDER BY kind_rank DESC, k_triage_label COLLATE checklist.ticket_label_order DESC, k_group_id COLLATE \"C\" DESC, row_rank DESC, k_archived DESC, k_category_rank DESC, k_group_label COLLATE \"C\" DESC, k_sort_order DESC, k_created_at DESC NULLS FIRST, k_key COLLATE checklist.ticket_label_order DESC, k_id COLLATE \"C\" DESC, project_id COLLATE \"C\" DESC LIMIT $6 ) c ) SELECT COALESCE((SELECT sum(cnt)::bigint FROM cat_totals), 0) AS total, COALESCE((SELECT jsonb_agg(jsonb_build_object('category', status_category, 'count', cnt::text) ORDER BY status_category) FROM cat_totals), '[]'::jsonb) AS categories, COALESCE((SELECT jsonb_agg(jsonb_build_object( 'project_id', ch.project_id, 'id', ch.id, 'group_id', ch.group_id, 'group_matched', ch.group_matched, 'cursor', jsonb_build_object( 'kind_rank', ch.kind_rank, 'triage_label', ch.k_triage_label, 'group_id', ch.k_group_id, 'row_rank', ch.row_rank, 'archived', ch.k_archived, 'category_rank', ch.k_category_rank, 'group_label', ch.k_group_label, 'storage_order', 0, 'updated_at', NULL, 'priority_rank', 0, 'sort_order', ch.k_sort_order, 'created_at', to_jsonb(ch.k_created_at) #>> '{}', 'ticket_key', ch.k_key, 'id', ch.k_id, 'project_id', ch.project_id ) ) ORDER BY ch.ord) FROM chosen ch), '[]'::jsonb) AS window",
       "sites": [
@@ -14280,7 +14292,7 @@
         {
           "crate": "checklist-object-delta",
           "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
-          "function": "allocate_staged_proof_order",
+          "function": "resolve_or_allocate_order",
           "kind": "query"
         },
         {
@@ -16059,6 +16071,18 @@
           "crate": "checklist-store-media-service",
           "file": "server/crates/checklist-store-media-service/src/media_intake/access/examples.rs",
           "function": "example_fence",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "b79aa1666352",
+      "sql": "WITH page AS ( SELECT d.object_id, d.sha256, d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' AND d.object_id > $2 ORDER BY d.object_id LIMIT $3 ), stamped AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = $4, first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id), source_locator = p.source_locator FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL RETURNING s.object_id ) SELECT (SELECT object_id FROM page ORDER BY object_id DESC LIMIT 1) AS last_id, (SELECT count(*)::bigint FROM page) AS scanned, (SELECT count(*)::bigint FROM stamped) AS updated",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "stamp_publish_batch",
           "kind": "query_as"
         }
       ]
@@ -17980,18 +18004,6 @@
       ]
     },
     {
-      "id": "ce835d9b3b93",
-      "sql": "SELECT (details->>'staged_proof_order')::bigint FROM checklist.backup_generations WHERE id = $1::checklist.entity_id AND state = 'capturing' AND jsonb_typeof(details->'staged_proof_order') = 'number'",
-      "sites": [
-        {
-          "crate": "checklist-object-delta",
-          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
-          "function": "read_staged_proof_order",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "cea7c1917b6b",
       "sql": "SELECT agent_rule_changes='allowed' FROM checklist.projects WHERE id=$1",
       "sites": [
@@ -18528,6 +18540,18 @@
           "file": "server/crates/checklist-store-records/src/importer/proof.rs",
           "function": "start_cutover_replay",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "d4cdc729a987",
+      "sql": "SELECT EXISTS( SELECT 1 FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' LIMIT 1 )",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "resolve_or_allocate_order",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -19218,6 +19242,18 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/designation.rs",
           "function": "set_owner_inner",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "dd4b4a7344b3",
+      "sql": "SELECT nextval('checklist.cleanup_backup_proof_order')",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "existing_or_next_order",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -20846,6 +20882,18 @@
           "file": "server/crates/checklist-object-delta/src/lib.rs",
           "function": "uncovered",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "f1b0549b741b",
+      "sql": "SELECT s.first_proof_order FROM checklist.backup_sealed_objects s WHERE s.first_proof_order > COALESCE( (SELECT max(g.cleanup_proof_order) FROM checklist.backup_generations g), 0) ORDER BY s.first_proof_order ASC LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-object-delta",
+          "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
+          "function": "read_uncommitted_order",
+          "kind": "query_scalar"
         }
       ]
     },
