@@ -1,14 +1,10 @@
 import {rosterView, machineKey} from "./agents-view.js";
-import {resolveDeltaUpdates} from "./cache.js";
+import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
 import {inboxToolbar, ticketToolbar} from "./filters-view.js";
 import {requestRows} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
-import {
-  Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows,
-  fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts,
-  patchPageBuckets, settledFailure,
-} from "./loader.js";
+import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {infoView} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
@@ -22,12 +18,13 @@ function spec(app, ticketOptions = null) {
   const all = {allowed_projects: state.projects.map(project => project.id)};
   const local = {project_id: state.project};
   const name = app.projectName(state.project);
-  if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all};
+  const refreshFacets = ticketOptions?.facets !== "none";
+  if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope: state.inbox.project ? {project_id: state.inbox.project} : all};
   if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
   if (state.tab === "epics") return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
   if (state.tab === "info") return {kind: "info", title: `${name} · Info`};
-  return {kind: "tickets", title: `${name} · Tickets`, build: c => paths.tickets(state.project, state.filters, c, ticketOptions), decoder: "decodeRichTickets", scope: local};
+  return {kind: "tickets", title: `${name} · Tickets`, build: c => paths.tickets(state.project, state.filters, c, ticketOptions), decoder: "decodeRichTickets", scope: local, refreshFacets};
 }
 
 const views = {
@@ -69,10 +66,7 @@ export class MainPane {
   }
 
   /** Forget cached project facets when taxonomy, epics or triages change (hook for live.js). */
-  invalidateFacets(projectId = null) {
-    if (projectId === null) this.#facetCache.clear();
-    else { this.#facetCache.delete(projectId); this.#facetCache.delete("__all__"); }
-  }
+  invalidateFacets(projectId = null) { deleteFacetEntries(this.#facetCache, projectId); }
 
   /** Fetch project facets from separate cacheable reads (hook for CL-694 / cold facet hydration). */
   async loadProjectFacets(project, signal) {
@@ -127,6 +121,7 @@ export class MainPane {
 
   /** Load the current surface. Passive refreshes throw on temporary failures and keep earlier data marked stale. */
   async load(mode) {
+    if (mode === "enter" || mode === "initial") this.invalidateFacets(this.app.state.surface === "project" ? this.app.state.project : null);
     const current = this.#currentSpec();
     ui.mainHeading.textContent = current.title;
     renderTabs(this.app.state, nav => this.app.go(nav));
@@ -170,9 +165,13 @@ export class MainPane {
     setStatus("Loading…");
   }
 
+  #facetsStale(current) { return current.kind === "tickets" && !current.refreshFacets && !this.#facetCache.has(this.#facetKey()); }
+
   async #page(current, signal, mode) {
     try {
-      this.page = this.#applyCachedFacets(await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal));
+      let next = await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal);
+      if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
+      this.page = this.#applyCachedFacets(next);
       this.next = this.page.next; this.loadMoreError = null;
       if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
@@ -205,10 +204,13 @@ export class MainPane {
     const result = await this.app.reader.page(current.build, cursor, current.decoder, current.scope, signal);
     if (!this.page || this.page.kind !== kind) return false;
     if (result.reset) {
-      this.page = this.#applyCachedFacets(makePage(kind, result.data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [result.data]}));
+      const fresh = this.#facetsStale(current) ? this.#currentSpec() : null;
+      const data = fresh ? (await this.app.reader.page(fresh.build, null, fresh.decoder, fresh.scope, signal)).data : result.data;
+      this.page = this.#applyCachedFacets(makePage(kind, data, 1, [(fresh ?? current).build(null)], {pageCursors: [null], pageBuckets: [data]}));
       announce("This list changed. Reloaded from the top.");
     } else {
-      this.page = this.#applyCachedFacets(appendPageBucket(this.page, kind, current.build(cursor), cursor, result.data));
+      const appended = appendPageBucket(this.page, kind, current.build(cursor), cursor, result.data);
+      this.page = this.#facetCache.has(this.#facetKey()) ? this.#applyCachedFacets(appended) : appended;
     }
     this.next = this.page.next; this.loadingMore = false; this.loadMoreError = null;
     this.render("passive");

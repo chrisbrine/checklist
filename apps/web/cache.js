@@ -6,6 +6,7 @@ export const maxBytes = 24 * 1024 * 1024;
 const auxLimits = {maxEntries: 4, maxBytes: 8 * 1024 * 1024};
 const strongTag = /^"[\x21\x23-\x7e]*"$/;
 const deltaOnlyClasses = new Set(["tickets", "triages", "epics", "history"]);
+const facetKeys = ["statuses", "tags", "epics", "triages"];
 
 function emptyStats() {
   return {requests: 0, revalidated: 0, fullReads: 0, bytesReceived: 0, bytesSaved: 0, evictions: 0};
@@ -200,10 +201,50 @@ function mergeNested(targetMap, sourceMap, makeEmpty, addEntry) {
   }
 }
 
+/** True when a decoded SSE change modifies project statuses, tags, epics, triages or project list. */
+export function facetChanged(change, deltas = null) {
+  const raw = [change.projection, ...(change.projections ?? [])];
+  if (raw.includes("taxonomy") || raw.includes("projects")) return true;
+  return !(deltas?.size) && (raw.includes("epics") || raw.includes("triages"));
+}
+
+/** Invalidate cached facets for every project affected by a batch; returns true if anything cleared. */
+export function invalidateBatchFacets(main, batch) {
+  if (batch.all) { main.invalidateFacets?.(null); return true; }
+  if (!batch.facets?.size) return false;
+  for (const selector of batch.facets) main.invalidateFacets?.(selector);
+  return true;
+}
+
+/** Preserve populated facets when a continuation or facets=none page omits them. */
+export function mergeFacets(base, addition) {
+  if (!base || !addition) return addition ?? base;
+  return Object.fromEntries(facetKeys.map(key => [key, addition[key]?.length ? addition[key] : (base[key] ?? [])]));
+}
+
+/** Preserve and cache populated facets on a tickets page. */
+export function cachePageFacets(cache, key, page) {
+  if (page?.kind !== "tickets") return page;
+  const merged = mergeFacets(cache.get(key), page.data.tickets_page.facets);
+  if (facetKeys.some(name => merged[name]?.length)) cache.set(key, merged);
+  return {...page, data: {...page.data, tickets_page: {...page.data.tickets_page, facets: merged}}};
+}
+
+/** Delete cached facet entries matching a raw project ID or canonical `p1_` selector (or all if null). */
+export function deleteFacetEntries(cache, projectId = null) {
+  if (projectId === null) return cache.clear();
+  cache.delete(projectId);
+  cache.delete("__all__");
+  for (const key of [...cache.keys()]) {
+    if (key !== "__all__" && projectSelector(key) === projectId) cache.delete(key);
+  }
+}
+
 /** Merge two coalesced SSE invalidation batches without dropping scope completeness guarantees. */
 export function mergeBatch(target, source) {
   target.all ||= source.all;
   mergeNested(target.changes, source.changes, () => new Set(), (set, value) => set.add(value));
+  if (source.facets?.size) { target.facets ??= new Set(); for (const s of source.facets) target.facets.add(s); }
   if (source.tickets) {
     target.tickets ??= new Map();
     mergeNested(target.tickets, source.tickets, () => new Map(), (map, [id, rev]) => map.set(id, rev));
@@ -253,6 +294,7 @@ function collectDeltaProjects(batch, info, affected) {
     if (info.project !== null && info.project !== project) continue;
     if (!info.classes.some(value => classes.has(value))) continue;
     if (batch.ticketScopeComplete?.get(project) !== true) return false;
+    if (batch.facets?.has(project)) return false;
     if ([...classes].some(value => !deltaOnlyClasses.has(value))) return false;
     const deltas = batch.tickets.get(project);
     if (!deltas?.size) return false;
