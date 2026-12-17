@@ -7,7 +7,7 @@ use crate::{Res, unproved};
 use checklist_object_operations::{
     StorageError as Error,
     backend::Locator,
-    backups::{ExactStorage, FileProof, StoredObject},
+    backups::{CloneOutcome, ExactStorage, FileProof, StoredObject},
 };
 use sqlx::{Connection, PgConnection, types::Json};
 use std::{
@@ -258,10 +258,18 @@ pub(super) async fn seal_copies(
     effect: Arc<dyn Send + Sync>,
 ) -> Res<SealCounts> {
     let mut counts = SealCounts::default();
+    let batch: Vec<(StoredObject, Option<Locator>)> = copies
+        .iter()
+        .map(|(_, dst, prior)| (dst.clone(), prior.clone()))
+        .collect();
+    let outcomes = recovery.clone_backup_batch(&batch, effect.clone()).await?;
     let mut to_encrypt = Vec::new();
-    for (src, dst, prior) in copies {
-        if !try_reuse_or_clone(recovery, dst, prior.as_ref(), &mut counts).await? {
-            to_encrypt.push((src.clone(), dst.clone()));
+    for ((src, dst, _), outcome) in copies.iter().zip(outcomes) {
+        match outcome {
+            CloneOutcome::Reused => counts.reused += 1,
+            CloneOutcome::Reflinked => counts.reflinked += 1,
+            CloneOutcome::Copied => counts.copied += 1,
+            CloneOutcome::NeedsEncrypt => to_encrypt.push((src.clone(), dst.clone())),
         }
     }
     if !to_encrypt.is_empty() {
@@ -272,32 +280,4 @@ pub(super) async fn seal_copies(
         counts.encrypted += to_encrypt.len() as u64;
     }
     Ok(counts)
-}
-
-async fn try_reuse_or_clone(
-    recovery: &ExactStorage,
-    dst: &StoredObject,
-    prior: Option<&Locator>,
-    counts: &mut SealCounts,
-) -> Res<bool> {
-    if !recovery.absent(&dst.locator).await? {
-        recovery.verify(dst).await?;
-        counts.reused += 1;
-        return Ok(true);
-    }
-    let Some(prior_loc) = prior else {
-        return Ok(false);
-    };
-    let Some(reflinked) = recovery
-        .clone_backup_file(prior_loc, &dst.locator, dst.proof)
-        .await?
-    else {
-        return Ok(false);
-    };
-    if reflinked {
-        counts.reflinked += 1;
-    } else {
-        counts.copied += 1;
-    }
-    Ok(true)
 }

@@ -16,6 +16,7 @@ mod crypto;
 mod disk;
 mod write;
 
+pub use batch::CloneOutcome;
 use crypto::{async_decrypt_reader, async_encrypt_writer, verify_age_file};
 pub use disk::evict_page_cache;
 use disk::*;

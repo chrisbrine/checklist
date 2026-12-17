@@ -6,6 +6,6 @@ use crate::StorageError as Error;
 
 pub use bytes::{ExactStorage, FileProof, StoredObject};
 pub use root::{
-    DEFAULT_BACKUP_AGE_IDENTITY_FILE, DEFAULT_BACKUP_ROOT, evict_page_cache,
+    CloneOutcome, DEFAULT_BACKUP_AGE_IDENTITY_FILE, DEFAULT_BACKUP_ROOT, evict_page_cache,
     publish_recovery_ready, take_recovery_root,
 };

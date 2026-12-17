@@ -136,13 +136,19 @@ pub(super) fn clone_or_copy_file(src: &StdFile, mut dst: &StdFile) -> Res<bool> 
 pub(super) fn sync(file: &StdFile) -> Res<()> {
     file.sync_all().map_err(unproved)
 }
+pub(super) fn sync_fs(directory: &StdFile) -> Res<()> {
+    #[cfg(target_os = "linux")]
+    return check_zero(unsafe { libc::syncfs(directory.as_raw_fd()) });
+    #[cfg(not(target_os = "linux"))]
+    sync(directory)
+}
 pub(super) fn sync_batch(directory: &StdFile, files: &[StdFile]) -> Res<()> {
     if files.is_empty() {
         return Ok(());
     }
     #[cfg(target_os = "linux")]
     {
-        check_zero(unsafe { libc::syncfs(directory.as_raw_fd()) })?;
+        sync_fs(directory)?;
         files.iter().for_each(evict_page_cache);
     }
     #[cfg(not(target_os = "linux"))]

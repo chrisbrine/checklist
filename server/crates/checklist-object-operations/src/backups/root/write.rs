@@ -53,36 +53,23 @@ impl BackupRoot {
             stage_stream(self.clone(), s, r).await
         }
     }
-    pub(in crate::backups) async fn clone_file(
-        &self,
-        src: &Locator,
-        dst: &Locator,
-        exp: FileProof,
-    ) -> Res<Option<bool>> {
-        let (src_key, dst_key, root) = (BackupKey::new(src)?, BackupKey::new(dst)?, self.clone());
-        disk(move || clone_file_sync(&root, src_key, dst_key, exp)).await
-    }
 }
-fn clone_file_sync(
+pub(super) fn stage_clone_sync(
     root: &BackupRoot,
-    src_key: BackupKey,
+    src_key: &BackupKey,
     dst_key: BackupKey,
     exp: FileProof,
-) -> Res<Option<bool>> {
-    let Some(src_parents) = root.parents(&src_key, false)? else {
-        return Ok(None);
-    };
-    let Some(src_file) = file_at(last_parent(&src_parents), &src_key.name)? else {
-        return Ok(None);
-    };
-    let parents = Arc::new(root.parents(&dst_key, true)?.ok_or(Error::Unproved)?);
+    ctx: Publication,
+) -> Res<Option<(PendingFile, bool)>> {
+    let Some(sp) = root.parents(src_key, false)? else { return Ok(None); };
+    let Some(sf) = file_at(last_parent(&sp), &src_key.name)? else { return Ok(None); };
+    let p = Arc::new(root.parents(&dst_key, true)?.ok_or(Error::Unproved)?);
     let mut reflinked = false;
-    let pending = write_pending(root, (parents.clone(), dst_key, exp, None), |d| {
-        reflinked = clone_or_copy_file(&src_file, &d)?;
+    let pending = write_pending(root, (p, dst_key, exp, Some(ctx)), |d| {
+        reflinked = clone_or_copy_file(&sf, &d)?;
         Ok(())
     })?;
-    publish_single(&root.directory, &parents, pending)?;
-    Ok(Some(reflinked))
+    Ok(Some((pending, reflinked)))
 }
 fn publish_spool_sync(root: &BackupRoot, key: BackupKey, spool: &Path, exp: FileProof) -> Res<()> {
     let parents = Arc::new(root.parents(&key, true)?.ok_or(Error::Unproved)?);
@@ -208,6 +195,7 @@ impl PendingFile {
             file,
         ))
     }
+    #[cfg(not(target_os = "linux"))]
     pub(super) fn parents(&self) -> &Arc<Vec<StdFile>> {
         &self.parents
     }
