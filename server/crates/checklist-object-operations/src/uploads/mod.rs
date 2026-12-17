@@ -125,21 +125,12 @@ impl Objects {
             &format!("staging/{upload}/{}", args.name),
         )
         .map_err(|_| Error::InvalidInput)?;
-        sqlx::query(
-            "INSERT INTO checklist.objects
-             (id,object_series_id,project_id,ticket_id,kind,revision,object_version,bucket,object_key,
-              display_name,size,sha256,state,created_at,updated_at)
-             VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,'reserved',clock_timestamp(),clock_timestamp())",
-        ).bind(object).bind(series).bind(project).bind(ticket).bind(args.kind.as_str()).bind(version)
+        sqlx::query(include_str!("reserve_object.sql"))
+            .bind(object).bind(series).bind(project).bind(ticket).bind(args.kind.as_str()).bind(version)
         .bind(final_key.bucket()).bind(final_key.key()).bind(&args.name).bind(args.size as i64)
         .bind(digest.as_slice()).execute(&mut *db).await?;
-        let expiry: OffsetDateTime = sqlx::query_scalar(
-            "INSERT INTO checklist.uploads
-             (id,object_id,principal,grant_generation,staging_key,expires_at,state,revision,
-              issuer_id,issuer_generation,authority_epoch,incarnation,capability,previous_object_id,ticket_revision)
-             VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '24 hours','reserved',1,$6,$7,$8,$9,$10,$11,$12)
-             RETURNING expires_at",
-        ).bind(upload).bind(object).bind(&authority.principal).bind(authority.grant_generation)
+        let expiry: OffsetDateTime = sqlx::query_scalar(include_str!("reserve_upload.sql"))
+            .bind(upload).bind(object).bind(&authority.principal).bind(authority.grant_generation)
         .bind(staging.key()).bind(issuer.id).bind(authority.issuer_generation).bind(authority.epoch)
         .bind(authority.incarnation).bind(issuer.capability).bind(args.expected_object_id)
         .bind(ticket_revision).fetch_one(db).await?;
@@ -379,18 +370,8 @@ async fn load(
     upload: Uuid,
     current: &Authority,
 ) -> Result<Option<Pending>, Error> {
-    let row = sqlx::query(
-        "SELECT u.object_id,u.principal::text,o.object_series_id,o.object_version::bigint AS version,
-                o.ticket_id::text AS ticket,u.ticket_revision::bigint AS ticket_revision,
-                u.previous_object_id,u.commit_command_id,u.staging_key,o.bucket,o.object_key,
-                o.size::bigint AS size,o.sha256::bytea AS sha256,u.expires_at,o.kind,o.display_name,
-                u.expires_at <= clock_timestamp() AS expired,u.state
-         FROM checklist.uploads u JOIN checklist.objects o ON o.id=u.object_id
-         WHERE u.id=$1 AND o.project_id=$2 AND u.issuer_id=$3 AND u.principal=$4
-          AND u.issuer_generation=$5 AND u.grant_generation=$6 AND u.authority_epoch=$7 AND u.incarnation=$8
-          AND u.capability=$9 AND u.staging_version IS NULL AND o.provider_version IS NULL
-          AND o.bucket_role='managed'",
-    ).bind(upload).bind(project).bind(issuer.id).bind(&current.principal).bind(current.issuer_generation)
+    let row = sqlx::query(include_str!("load_pending.sql"))
+        .bind(upload).bind(project).bind(issuer.id).bind(&current.principal).bind(current.issuer_generation)
     .bind(current.grant_generation).bind(current.epoch).bind(current.incarnation).bind(issuer.capability)
     .fetch_optional(db).await?;
     row.map(Pending::from_row).transpose()

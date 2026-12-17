@@ -52,7 +52,9 @@ pub(super) async fn start_retirement(
         .execute(&mut *db).await?;
     sqlx::query_as(
         "SELECT r.state='complete',(r.details->>'next')::bigint,
-                COALESCE((r.details->>'object_count')::bigint,g.object_count)
+                CASE WHEN g.storage_format='incremental_v2'
+                     THEN (r.details->>'object_count')::bigint
+                     ELSE COALESCE((r.details->>'object_count')::bigint,g.object_count) END
          FROM checklist.internal_receipts r
          JOIN checklist.backup_generations g ON g.id=r.subject_id AND g.state='retiring' AND g.retirement=$3
          WHERE r.id=$1 AND r.subject_id=$2 AND r.family='backup_trash'",

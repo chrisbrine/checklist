@@ -7,6 +7,7 @@
 //! writes sealed copies to `system/backups/<delta>/managed/<object>` and a sealed
 //! manifest to `system/backups/<delta>/manifest/<delta>`. It reads the store and
 //! never writes to it, so it needs no schema change and no capture barrier.
+pub mod incremental;
 mod manifest;
 mod operator;
 
@@ -140,12 +141,21 @@ async fn uncovered(
                      AND (o.trash_key IS NULL OR o.trash_provider_version IS NOT NULL)))
                   AS unsupported
          FROM checklist.objects o
+         JOIN checklist.backup_generations g ON g.id = $1
          LEFT JOIN checklist.backup_objects b
            ON b.backup_id = $1 AND b.object_id = o.id
           AND b.sha256 = o.sha256 AND b.size = o.size
           AND b.provider_version IS NULL
+         LEFT JOIN checklist.backup_sealed_objects s
+           ON g.storage_format = 'incremental_v2'
+          AND s.object_id = o.id AND s.sha256 = o.sha256 AND s.size = o.size
+          AND s.retiring_by_backup_id IS NULL
+          AND s.first_proof_order IS NOT NULL
+          AND s.first_proof_order <= g.cleanup_proof_order
+          AND (s.removed_before_proof_order IS NULL
+               OR s.removed_before_proof_order > g.cleanup_proof_order)
          WHERE o.bucket_role = 'managed' AND o.state IN ('available', 'trashed')
-           AND (b.object_id IS NULL
+           AND ((b.object_id IS NULL AND s.object_id IS NULL)
                 OR o.bucket <> $2
                 OR o.provider_version IS NOT NULL
                 OR (o.state = 'trashed'

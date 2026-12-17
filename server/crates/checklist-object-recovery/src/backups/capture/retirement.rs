@@ -2,7 +2,7 @@ use super::super::FileProof;
 use super::{
     CAPTURE_TIMEOUT, Captures, Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, Res,
     StoredObject, exclusive_effect, lock,
-    manifest::{ManifestHeader, ManifestObject, expect_line, read_line},
+    manifest::{ManifestHeader, expect_line},
     primary, unproved,
 };
 use serde::Deserialize;
@@ -11,16 +11,19 @@ use sqlx::{Connection, PgConnection};
 use tokio::io::BufReader;
 use uuid::Uuid;
 
+mod payload;
 mod receipt;
 use receipt::{dispatch_token, fetch_dispatch, start_retirement};
 
 const RETIRE_BATCH: usize = 128;
+
 /// The private worker constructs this only after all exact moves have been
 /// reconciled. The terminal callback passes it to the 3Hb tombstone writer.
 pub struct VerifiedRetirement {
     generation: Uuid,
     intent: Value,
 }
+
 impl VerifiedRetirement {
     fn new(generation: Uuid, intent: &Value) -> Self {
         Self {
@@ -32,12 +35,14 @@ impl VerifiedRetirement {
         (self.generation, self.intent)
     }
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RetirementBinding {
     intent_id: Uuid,
     manifest: ManifestLocator,
 }
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManifestLocator {
@@ -49,6 +54,7 @@ struct ManifestLocator {
     size: i64,
     sha256: String,
 }
+
 impl ManifestLocator {
     fn source(&self, generation: Uuid, bucket: &str) -> Res<StoredObject> {
         let key = format!("system/backups/{generation}/manifest/{}", self.object_id);
@@ -69,17 +75,20 @@ impl ManifestLocator {
         })
     }
 }
+
 struct RetirementRun<'a> {
     generation: Uuid,
     receipt: String,
     intent: &'a Value,
 }
+
 struct RetireWindow {
     next: i64,
     start: i64,
     objects: i64,
     items: Vec<Locator>,
 }
+
 impl Captures {
     /// Reconcile the already-admitted intent. Keep the manifest until the
     /// managed bytes and dump are gone. An uncertain effect stays retiring.
@@ -88,6 +97,7 @@ impl Captures {
             .await
             .map_err(unproved)?
     }
+
     async fn retire_inner(&self, generation: Uuid, intent: &Value) -> Res<VerifiedRetirement> {
         let binding: RetirementBinding =
             serde_json::from_value(intent.clone()).map_err(unproved)?;
@@ -136,6 +146,7 @@ impl Captures {
             .then(|| VerifiedRetirement::new(generation, intent))
             .ok_or(Error::Unproved)
     }
+
     async fn retire_payload(
         &self,
         db: &mut PgConnection,
@@ -151,39 +162,24 @@ impl Captures {
             Vec::with_capacity(512),
         );
         expect_line(&mut input, &mut line).await?;
-        let header = ManifestHeader::parse(&line, run.generation)?;
+        let header = ManifestHeader::parse(&line, run.generation, MAX_CAPTURE_OBJECTS)?;
+        if header.database.locator.bucket() != self.recovery.bucket() {
+            return Err(Error::Unproved);
+        }
+        if header.version == 2 {
+            return self
+                .retire_incremental_payload(db, run, &header.database.locator, next, expected)
+                .await;
+        }
         if !(0..=header.objects).contains(&next)
             || expected.is_some_and(|n| header.objects != n)
-            || header.database.locator.bucket() != self.recovery.bucket()
         {
             return Err(Error::Unproved);
         }
-        let mut prior = None;
-        let mut win = RetireWindow {
-            next,
-            start: next,
-            objects: header.objects,
-            items: Vec::with_capacity(RETIRE_BATCH),
-        };
-        for ordinal in 0..header.objects {
-            expect_line(&mut input, &mut line).await?;
-            let item =
-                ManifestObject::parse(&line, run.generation, self.recovery.bucket(), &mut prior)?;
-            self.push_retire_item(db, run, &mut win, (ordinal, item.backup.locator))
-                .await?;
-        }
-        if read_line(&mut input, &mut line).await? {
-            return Err(Error::Unproved);
-        }
-        if !win.items.is_empty() {
-            self.retire_batch(db, run, win.start, &win.items, win.objects)
-                .await?;
-        }
-        let dump = std::slice::from_ref(&header.database.locator);
-        self.retire_batch(db, run, header.objects, dump, header.objects)
-            .await?;
-        Ok(header.objects)
+        self.retire_v1_payload(db, run, &header, &mut input, next)
+            .await
     }
+
     async fn push_retire_item(
         &self,
         db: &mut PgConnection,
@@ -205,6 +201,7 @@ impl Captures {
         }
         Ok(())
     }
+
     async fn retire_batch(
         &self,
         db: &mut PgConnection,
@@ -234,6 +231,7 @@ impl Captures {
         }
         Ok(())
     }
+
     async fn claim_retire_batch(
         &self,
         db: &mut PgConnection,

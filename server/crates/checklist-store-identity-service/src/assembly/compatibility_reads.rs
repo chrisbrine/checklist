@@ -114,6 +114,9 @@ fn project_execution(mut record: Value) -> Value {
 
 const PROJECT_COUNTS: &str = include_str!("diagnostics_project_counts.sql");
 const INSTALL_COUNTS: &str = include_str!("diagnostics_install_counts.sql");
+const PROJECT_FAMILIES: &str = include_str!("diagnostics_project_families.sql");
+const INSTALL_FAMILIES: &str = include_str!("diagnostics_install_families.sql");
+const BACKUP_TELEMETRY: &str = include_str!("diagnostics_backup_telemetry.sql");
 
 async fn table_counts(
     db: &mut PgConnection,
@@ -142,47 +145,35 @@ async fn diagnostics(db: &mut PgConnection, project: Option<&str>) -> Result<Val
                 .bind(project)
                 .fetch_one(&mut *db)
                 .await?,
-            sqlx::query_as(
-                "SELECT family,count(*)::bigint FROM (\
-                 SELECT family FROM checklist.workflow_records WHERE project_id=$1 \
-                 UNION ALL SELECT family FROM checklist.media_records WHERE project_id=$1\
-                 ) records GROUP BY family",
-            )
-            .bind(project)
-            .fetch_all(&mut *db)
-            .await?,
+            sqlx::query_as(PROJECT_FAMILIES).bind(project).fetch_all(&mut *db).await?,
         ),
         None => (
             sqlx::query_scalar("SELECT count(*)::bigint FROM checklist.projects")
                 .fetch_one(&mut *db)
                 .await?,
-            sqlx::query_as(
-                "SELECT family,count(*)::bigint FROM (\
-                 SELECT family FROM checklist.workflow_records \
-                 UNION ALL SELECT family FROM checklist.media_records\
-                 ) records GROUP BY family",
-            )
-            .fetch_all(&mut *db)
-            .await?,
+            sqlx::query_as(INSTALL_FAMILIES).fetch_all(&mut *db).await?,
         ),
     };
     counts.insert("project".into(), json!(project_count));
     add_family_counts(&mut counts, families);
-    if project.is_none() {
+    let backup: Option<Value> = if project.is_none() {
         let count: i64 = sqlx::query_scalar(
             "SELECT GREATEST(pg_stat_get_live_tuples(c.oid),COALESCE(NULLIF(c.reltuples,-1)::bigint,0)) \
              FROM pg_catalog.pg_class c WHERE c.oid='checklist.commands'::regclass",
-        )
-        .fetch_one(&mut *db)
-        .await?;
+        ).fetch_one(&mut *db).await?;
         counts.insert("command_receipt".into(), json!(count));
-    }
+        Some(sqlx::query_scalar(BACKUP_TELEMETRY).fetch_one(&mut *db).await?)
+    } else {
+        None
+    };
     let observed_at: String = sqlx::query_scalar("SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
         .fetch_one(db).await?;
-    Ok(
-        json!({"schema_version":1,"observed_at":observed_at,"record_counts":counts,
-        "service":{"version":env!("CARGO_PKG_VERSION"),"build_id":"development","build_number":0,"state":"responsive"}}),
-    )
+    let mut body = json!({"schema_version":1,"observed_at":observed_at,"record_counts":counts,
+        "service":{"version":env!("CARGO_PKG_VERSION"),"build_id":"development","build_number":0,"state":"responsive"}});
+    if let Some(backup) = backup {
+        body["backup"] = backup;
+    }
+    Ok(body)
 }
 
 fn add_family_counts(counts: &mut serde_json::Map<String, Value>, families: Vec<(String, i64)>) {

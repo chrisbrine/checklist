@@ -1,8 +1,12 @@
 UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1,
    completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3,
    applied_event_head=b.source_head,cleanup_proof_order=nextval('checklist.cleanup_backup_proof_order'),
-   object_count=$4,logical_bytes=$5,receipt_principal=o.principal,receipt_command_id=o.command_id,
-   details=g.details || jsonb_strip_nulls(jsonb_build_object('qualification_name',o.intent#>'{args,qualification_name}'))
+   object_count=$4,logical_bytes=$5,
+   object_manifest_digest=COALESCE($6, g.object_manifest_digest),
+   receipt_principal=o.principal,receipt_command_id=o.command_id,
+   details=g.details || jsonb_strip_nulls(jsonb_build_object(
+       'qualification_name',o.intent#>'{args,qualification_name}',
+       'telemetry',$7::jsonb))
 FROM checklist.operations o
 JOIN checklist.installation i ON i.incarnation=o.incarnation
 JOIN checklist.backup_capture_barriers b ON b.backup_id=o.id::text AND b.state='capturing'
@@ -15,4 +19,6 @@ WHERE o.id=$1 AND o.method='backup_create' AND o.state='running'
 RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text,
           o.intent,r.details#>>'{identity,issuer}' AS issuer,
           CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent'
-              WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin
+              WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin,
+          g.storage_format,g.cleanup_proof_order,g.parent_backup_id::text,
+          g.end_lsn,g.base_backup_name

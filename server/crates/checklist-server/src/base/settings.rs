@@ -73,6 +73,7 @@ pub(super) struct Settings {
     pub backup_age_identity_file: Option<PathBuf>,
     pub backup_pg_dump: Option<PathBuf>,
     pub backup_pg_service_file: Option<PathBuf>,
+    pub backup_wal_state_dir: Option<PathBuf>,
     backup_interval_hours: Option<u16>,
 }
 
@@ -154,11 +155,7 @@ impl Settings {
         {
             return Err("incomplete application identity settings");
         }
-        if self
-            .work_dir
-            .as_ref()
-            .is_some_and(|path| !path.is_absolute())
-        {
+        if self.work_dir.as_ref().is_some_and(|p| !p.is_absolute()) {
             return Err("application work directory must be absolute");
         }
         Ok(())

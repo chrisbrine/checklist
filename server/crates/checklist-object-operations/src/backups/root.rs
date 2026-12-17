@@ -57,11 +57,7 @@ impl BackupRoot {
             return Err(Error::Unproved);
         }
         let recipient: Arc<dyn age::Recipient + Send + Sync> = Arc::new(identity.to_public());
-        Ok(Self {
-            directory: Arc::new(directory),
-            identity: Arc::new(identity),
-            recipient,
-        })
+        Ok(Self { directory: Arc::new(directory), identity: Arc::new(identity), recipient })
     }
     fn parents(&self, key: &BackupKey, create: bool) -> Res<Option<Vec<StdFile>>> {
         let mut parents = Vec::with_capacity(key.parents.len());
@@ -119,29 +115,22 @@ impl BackupRoot {
             return Ok(());
         }
         let keys: Vec<BackupKey> = locators.iter().map(BackupKey::new).collect::<Res<_>>()?;
+        let root = self.clone();
+        if keys[0].is_sealed_object() {
+            if !keys.iter().all(BackupKey::is_sealed_object) {
+                return Err(Error::Forbidden);
+            }
+            return disk(move || remove_sealed_keys(&root, &keys)).await;
+        }
         if keys.iter().any(|k| k.parents != keys[0].parents) {
             return Err(Error::Forbidden);
         }
-        let root = self.clone();
-        disk(move || {
-            let Some(parents) = root.parents(&keys[0], false)? else {
-                return Ok(());
-            };
-            let parent = last_parent(&parents);
-            for key in &keys {
-                remove_file(parent, &key.pending)?;
-                remove_file(parent, &key.name)?;
-                if file_at(parent, &key.name)?.is_some() {
-                    return Err(Error::Unproved);
-                }
-            }
-            sync(parent)
-        })
-        .await
+        disk(move || remove_same_parent(&root, &keys)).await
     }
     pub(super) async fn finish_retirement(&self, generation: Uuid, manifest: &Locator) -> Res<()> {
         let key = BackupKey::new(manifest)?;
-        if key.parents[2].to_bytes() != generation.to_string().as_bytes()
+        if key.parents.len() != 4
+            || key.parents[2].to_bytes() != generation.to_string().as_bytes()
             || key.parents[3].as_c_str() != c"manifest"
         {
             return Err(Error::Forbidden);
@@ -205,39 +194,83 @@ fn load_identity(path: &Path) -> Res<x25519::Identity> {
         .then(|| id.parse().map_err(|_| Error::Forbidden))
         .ok_or(Error::Forbidden)?
 }
+fn remove_entry(parent: &StdFile, key: &BackupKey) -> Res<()> {
+    remove_file(parent, &key.pending)?;
+    remove_file(parent, &key.name)?;
+    file_at(parent, &key.name)?.is_none().then_some(()).ok_or(Error::Unproved)
+}
+fn remove_same_parent(root: &BackupRoot, keys: &[BackupKey]) -> Res<()> {
+    let Some(parents) = root.parents(&keys[0], false)? else { return Ok(()) };
+    let parent = last_parent(&parents);
+    for key in keys {
+        remove_entry(parent, key)?;
+    }
+    sync(parent)
+}
+fn remove_sealed_keys(root: &BackupRoot, keys: &[BackupKey]) -> Res<()> {
+    let mut objects_dir = None;
+    for key in keys {
+        let Some(parents) = root.parents(key, false)? else { continue };
+        let parent = last_parent(&parents);
+        remove_entry(parent, key)?;
+        sync(parent)?;
+        let _ = unlink_at(&parents[1], &key.parents[2], libc::AT_REMOVEDIR);
+        objects_dir.get_or_insert_with(|| parents.into_iter().nth(1).unwrap());
+    }
+    objects_dir.as_ref().map_or(Ok(()), sync)
+}
 struct BackupKey {
-    parents: [CString; 4],
+    parents: Vec<CString>,
     name: CString,
     pending: CString,
 }
 impl BackupKey {
     fn new(locator: &Locator) -> Res<Self> {
-        let path = locator
-            .key()
-            .strip_prefix("system/backups/")
-            .ok_or(Error::Forbidden)?;
-        let (gen_id, path) = path.split_once('/').ok_or(Error::Forbidden)?;
-        let (kind, name) = path.split_once('/').ok_or(Error::Forbidden)?;
-        let valid_kind = matches!(kind, "database" | "managed" | "manifest");
-        if !uuid_segment(gen_id) || !uuid_segment(name) || !valid_kind {
-            return Err(Error::Forbidden);
+        let key = locator.key();
+        if let Some(path) = key.strip_prefix("system/backups/") {
+            return Self::parse_backup_path(path);
         }
-        let part = |s: &str| CString::new(s).map_err(|_| Error::Forbidden);
-        let parents = [
-            c"system".into(),
-            c"backups".into(),
-            part(gen_id)?,
-            part(kind)?,
-        ];
-        Ok(Self {
-            parents,
-            name: part(name)?,
-            pending: part(&format!("{name}.pending"))?,
-        })
+        let path = key.strip_prefix("system/objects/").ok_or(Error::Forbidden)?;
+        Self::parse_object_path(path)
     }
+    fn parse_backup_path(path: &str) -> Res<Self> {
+        let (gen_id, rest) = path.split_once('/').ok_or(Error::Forbidden)?;
+        let (kind, name) = rest.split_once('/').ok_or(Error::Forbidden)?;
+        let ok = uuid_segment(gen_id) && uuid_segment(name)
+            && matches!(kind, "database" | "managed" | "manifest");
+        if !ok { return Err(Error::Forbidden); }
+        let parents = vec![c"system".into(), c"backups".into(), cstr_part(gen_id)?, cstr_part(kind)?];
+        Ok(Self { parents, name: cstr_part(name)?, pending: cstr_part(&format!("{name}.pending"))? })
+    }
+    fn parse_object_path(path: &str) -> Res<Self> {
+        let (object_id, digest) = path.split_once('/').ok_or(Error::Forbidden)?;
+        if !uuid_segment(object_id) || !sha256_segment(digest) { return Err(Error::Forbidden); }
+        let parents = vec![c"system".into(), c"objects".into(), cstr_part(object_id)?];
+        Ok(Self { parents, name: cstr_part(digest)?, pending: cstr_part(&format!("{digest}.pending"))? })
+    }
+    pub(super) fn is_sealed_object(&self) -> bool {
+        self.parents.len() == 3 && self.parents[1].as_c_str() == c"objects"
+    }
+    pub(super) fn is_managed_backup(&self) -> bool {
+        self.parents.len() == 4 && self.parents[3].as_c_str() == c"managed"
+    }
+    pub(super) fn object_id(&self) -> Option<Uuid> {
+        let raw = if self.is_sealed_object() {
+            self.parents[2].as_bytes()
+        } else {
+            self.name.as_bytes()
+        };
+        Uuid::try_parse_ascii(raw).ok()
+    }
+}
+fn cstr_part(part: &str) -> Res<CString> {
+    CString::new(part).map_err(|_| Error::Forbidden)
 }
 fn uuid_segment(part: &str) -> bool {
     Uuid::parse_str(part).is_ok_and(|id| id.to_string() == part)
+}
+fn sha256_segment(part: &str) -> bool {
+    part.len() == 64 && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 #[cfg(test)]
 mod tests;

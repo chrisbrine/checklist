@@ -241,8 +241,9 @@ GRANT EXECUTE ON FUNCTION checklist.maintain_event_partition(date, boolean, uuid
 -- The private worker updates its queues, recovery state and storage journals.
 GRANT INSERT, UPDATE ON checklist.commands, checklist.worker_jobs,
     checklist.internal_receipts, checklist.backup_capture_barriers,
-    checklist.backup_capture_locators, checklist.backup_generations,
-    checklist.backup_object_pins, checklist.backup_objects, checklist.clear_schedules,
+    checklist.backup_capture_locators, checklist.backup_generation_deltas,
+    checklist.backup_generations, checklist.backup_object_pins, checklist.backup_objects,
+    checklist.backup_sealed_objects, checklist.clear_schedules,
     checklist.event_fence_counters, checklist.object_removal_intents, checklist.objects, checklist.storage_holds,
     checklist.storage_jobs, checklist.storage_job_items TO :"recovery";
 GRANT INSERT ON checklist.event_ids, checklist.events, checklist.portable_exports,
@@ -264,7 +265,8 @@ GRANT UPDATE (issuer_id) ON checklist.identity_machines TO :"recovery";
 GRANT UPDATE (id) ON checklist.workspace_grants, checklist.sessions TO :"recovery";
 GRANT UPDATE (workspace_id) ON checklist.identity_workspace_capabilities TO :"recovery";
 GRANT UPDATE (session_id) ON checklist.identity_broker_sessions TO :"recovery";
-GRANT DELETE ON checklist.backup_object_pins, checklist.backup_objects,
+GRANT DELETE ON checklist.backup_generation_deltas, checklist.backup_object_pins,
+    checklist.backup_objects, checklist.backup_sealed_objects,
     checklist.clear_schedules TO :"recovery";
 
 \if :{?edge}
@@ -273,6 +275,7 @@ REVOKE TEMPORARY, CREATE ON DATABASE :"target_db" FROM :"edge";
 REVOKE CREATE ON SCHEMA public, checklist FROM :"edge";
 REVOKE EXECUTE ON FUNCTION checklist.guard_recovery_object_writes() FROM :"edge";
 REVOKE TRUNCATE ON checklist.objects, checklist.backup_generations,
+    checklist.backup_sealed_objects, checklist.backup_generation_deltas,
     checklist.event_partition_retirement_approvals FROM :"edge";
 GRANT USAGE ON SCHEMA checklist TO :"edge";
 -- Admission, authority checks and retained object lookups.

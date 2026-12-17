@@ -1,3 +1,4 @@
+mod admit;
 mod drive;
 mod journal;
 mod reconcile;
@@ -147,11 +148,16 @@ struct Backup {
 }
 
 impl Backup {
-    fn bytes(&self, proof: FileProof) -> Result<StoredObject, Error> {
-        if !self
+    fn bytes(&self, object_id: Uuid, proof: FileProof) -> Result<StoredObject, Error> {
+        let legacy = self
             .locator
-            .starts_with(&format!("system/backups/{}/managed/", self.backup_id))
-        {
+            .starts_with(&format!("system/backups/{}/managed/", self.backup_id));
+        let sealed = checklist_object_delta::incremental::is_sealed_object_key(
+            &self.locator,
+            object_id,
+            &proof.sha256,
+        );
+        if !legacy && !sealed {
             return Err(Error::Unproved);
         }
         Ok(StoredObject {

@@ -71,11 +71,15 @@ SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o
              WHERE g.object_id=o.id AND g.method='GET' AND (g.expires_at>statement_timestamp() OR EXISTS (SELECT FROM checklist.transfer_admissions d WHERE d.grant_id=g.id AND d.finished_at IS NULL AND d.deadline>statement_timestamp())))
              THEN 'active_reader'
          WHEN EXISTS (SELECT FROM checklist.backup_capture_barriers b
-             WHERE b.state IN ('draining','capturing')) THEN 'backup_capture'
+             JOIN checklist.backup_generations bg ON bg.id=b.backup_id
+             WHERE b.state IN ('draining','capturing') AND bg.storage_format='full_v1')
+           OR EXISTS (SELECT FROM checklist.backup_capture_locators c
+             WHERE c.object_id=o.id AND c.released_at IS NULL) THEN 'backup_capture'
          WHEN EXISTS (SELECT FROM checklist.object_removal_intents r
              WHERE r.object_id=o.id AND r.state IN ('copying','verified','admitted') AND (r.id IS DISTINCT FROM $6 OR r.state='admitted')) THEN 'removal_in_flight'
          WHEN NOT $3 AND NOT EXISTS (SELECT FROM checklist.backup_objects b
              JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id
-             WHERE b.object_id=o.id AND (b.size,b.sha256)=(o.size,o.sha256)) THEN 'backup_required'
+             WHERE b.object_id=o.id AND (b.size,b.sha256)=(o.size,o.sha256))
+           AND NOT checklist.object_sealed_backup_exists(o.id,o.size,o.sha256) THEN 'backup_required'
        END AS reason
   FROM candidates o ORDER BY o.id LIMIT $5

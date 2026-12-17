@@ -6,10 +6,12 @@ rust-version.workspace = true
 
 [dependencies]
 checklist-object-operations = { path = "../checklist-object-operations" }
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlx = { workspace = true, features = ["macros", "uuid"] }
-tokio = { workspace = true, features = ["io-util"] }
+sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
+tokio = { workspace = true, features = ["fs", "io-util", "time"] }
 uuid = { workspace = true, features = ["serde"] }
 
 [lints]

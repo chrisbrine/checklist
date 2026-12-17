@@ -191,6 +191,8 @@ async fn stage_backup(f: &Fixture, service: &BackupRecords, age: i64) -> Capture
             object_count: 0,
             logical_bytes: 0,
             captured_project_ids: vec![PROJECT.into()],
+            object_manifest_digest: None,
+            telemetry: None,
         },
     }
 }

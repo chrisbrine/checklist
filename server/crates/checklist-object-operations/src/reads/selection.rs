@@ -51,14 +51,7 @@ async fn selected(
     representation: Representation,
     version: Option<i64>,
 ) -> Result<Option<Object>, Error> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT r.object_id FROM checklist.object_references r
-         JOIN checklist.objects o ON o.id=r.object_id
-         WHERE r.project_id=$1 AND r.ticket_id=$2 AND r.ref_kind='attachment' AND r.ref_id=$3
-           AND r.representation=$4
-           AND (CASE WHEN $5::bigint IS NULL THEN r.active ELSE o.object_version=$5 END)
-         LIMIT 2",
-    )
+    let ids: Vec<Uuid> = sqlx::query_scalar(include_str!("select_object.sql"))
     .bind(&attachment.project_id)
     .bind(&attachment.task_id)
     .bind(&attachment.id)
@@ -124,14 +117,8 @@ async fn visible_link(
     representation: Representation,
     historical: bool,
 ) -> Result<Option<bool>, Error> {
-    let active = sqlx::query_scalar(
-        "SELECT r.active FROM checklist.object_references r
-         JOIN checklist.attachments a ON a.project_id=r.project_id AND a.id=r.ref_id AND a.task_id=r.ticket_id
-         WHERE r.project_id=$1 AND r.ticket_id=$2 AND r.ref_kind='attachment' AND r.ref_id=$3
-           AND r.object_id=$4 AND NOT a.unlinked AND a.mode='managed' AND r.representation=$5
-           AND (CASE WHEN r.active THEN r.representation='preview' OR a.availability='available' ELSE $6 END)
-         FOR SHARE OF a,r",
-    ).bind(project).bind(&attachment.task_id).bind(&attachment.id).bind(object).bind(representation.name())
+    let active = sqlx::query_scalar(include_str!("visible_link.sql"))
+        .bind(project).bind(&attachment.task_id).bind(&attachment.id).bind(object).bind(representation.name())
         .bind(historical).fetch_optional(db).await?;
     Ok(active)
 }

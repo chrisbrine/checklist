@@ -9,6 +9,7 @@ difftest-fixture = []
 
 [dependencies]
 base64.workspace = true
+checklist-object-delta = { path = "../checklist-object-delta" }
 checklist-object-operations = { path = "../checklist-object-operations" }
 futures-util.workspace = true
 libc = "0.2"

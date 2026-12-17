@@ -21,6 +21,11 @@ struct Published {
     intent: Value,
     issuer: Option<String>,
     origin: Option<String>,
+    storage_format: String,
+    cleanup_proof_order: i64,
+    parent_backup_id: Option<String>,
+    end_lsn: Option<String>,
+    base_backup_name: Option<String>,
 }
 
 pub struct VerifiedBackup {
@@ -29,6 +34,8 @@ pub struct VerifiedBackup {
     pub object_count: i64,
     pub logical_bytes: i64,
     pub captured_project_ids: Vec<String>,
+    pub object_manifest_digest: Option<Digest>,
+    pub telemetry: Option<Value>,
 }
 
 /// Called in Store::finish_operation after independent verification and durable
@@ -58,12 +65,7 @@ pub async fn publish_verified_backup(
     }
     let published = publish_generation(db, operation_id, &verified).await?;
     let qualification = &published.intent["args"]["qualification_name"];
-    let body = receipt(
-        &published,
-        operation_id,
-        verified.manifest_sha256,
-        qualification,
-    )?;
+    let body = receipt(&published, operation_id, &verified, qualification)?;
     let (origin, session) = match published.origin.as_deref() {
         Some("agent") => ("agent", published.issuer.as_deref().ok_or(Error::Conflict)?),
         Some(origin @ ("human_ui" | "service")) => (origin, ""),
@@ -93,17 +95,33 @@ pub async fn publish_verified_backup(
 fn receipt(
     published: &Published,
     operation_id: Uuid,
-    manifest_sha256: Digest,
+    verified: &VerifiedBackup,
     qualification: &Value,
 ) -> Result<Value, Error> {
     let mut body = json!({
         "status":"complete","format":"checklist-store-snapshot","operation_id":operation_id,
-        "backup_id":operation_id,"manifest_sha256":manifest_sha256,"restore_supported":true,
+        "backup_id":operation_id,"manifest_sha256":verified.manifest_sha256,"restore_supported":true,
+        "storage_format":published.storage_format,
         "captured_at": published.created_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
         "verified_at": published.verified_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
     });
     if qualification.is_string() {
         body["qualification_name"] = qualification.clone();
+    }
+    if let Some(parent) = &published.parent_backup_id {
+        body["parent_backup_id"] = json!(parent);
+    }
+    if let Some(lsn) = &published.end_lsn {
+        body["end_lsn"] = json!(lsn);
+    }
+    if let Some(base) = &published.base_backup_name {
+        body["base_backup_name"] = json!(base);
+    }
+    if let Some(digest) = verified.object_manifest_digest {
+        body["object_manifest_digest"] = json!(digest);
+    }
+    if let Some(telemetry) = &verified.telemetry {
+        body["telemetry"] = telemetry.clone();
     }
     Ok(body)
 }
@@ -130,26 +148,83 @@ async fn publish_generation(
     operation_id: Uuid,
     verified: &VerifiedBackup,
 ) -> Result<Published, Error> {
+    let manifest_digest = verified
+        .object_manifest_digest
+        .as_ref()
+        .map(Digest::as_bytes);
     let published: Option<Published> = sqlx::query_as(include_str!("publish_generation.sql"))
         .bind(operation_id)
         .bind(verified.manifest_object)
         .bind(verified.manifest_sha256.as_bytes())
         .bind(verified.object_count)
         .bind(verified.logical_bytes)
+        .bind(manifest_digest)
+        .bind(&verified.telemetry)
         .fetch_optional(&mut *db)
         .await?;
     let published = published.ok_or(Error::Conflict)?;
+    let id = operation_id.to_string();
+    if published.storage_format == "incremental_v2" {
+        publish_incremental_sealed(db, &id, published.cleanup_proof_order).await?;
+    }
     sqlx::query(
         "UPDATE checklist.backup_capture_barriers SET state='published' WHERE backup_id=$1",
     )
-    .bind(operation_id.to_string())
+    .bind(&id)
     .execute(&mut *db)
     .await?;
     sqlx::query(include_str!("release_capture_locators.sql"))
-        .bind(operation_id.to_string())
+        .bind(&id)
         .execute(&mut *db)
         .await?;
     Ok(published)
+}
+
+async fn publish_incremental_sealed(
+    db: &mut PgConnection,
+    id: &str,
+    proof_order: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE checklist.backup_sealed_objects s
+         SET first_proof_order = $2,
+             first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id),
+             source_locator = d.source_locator
+         FROM checklist.backup_generation_deltas d
+         WHERE d.backup_id = $1::checklist.entity_id
+           AND d.change = 'added'
+           AND s.object_id = d.object_id AND s.sha256 = d.sha256
+           AND s.first_proof_order IS NULL",
+    )
+    .bind(id)
+    .bind(proof_order)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE checklist.backup_sealed_objects s
+         SET removed_before_proof_order = $2
+         FROM checklist.backup_generation_deltas d
+         WHERE d.backup_id = $1::checklist.entity_id
+           AND d.change = 'removed'
+           AND s.object_id = d.object_id AND s.sha256 = d.sha256
+           AND s.removed_before_proof_order IS NULL",
+    )
+    .bind(id)
+    .bind(proof_order)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE checklist.backup_sealed_objects s
+         SET source_locator = d.source_locator
+         FROM checklist.backup_generation_deltas d
+         WHERE d.backup_id = $1::checklist.entity_id
+           AND d.change = 'relocated'
+           AND s.object_id = d.object_id AND s.sha256 = d.sha256",
+    )
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
 }
 
 pub fn retention_completed_event(mut payload: Value, operation: String) -> EventDraft {

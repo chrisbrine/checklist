@@ -142,7 +142,7 @@ impl Captures {
         self.stage_file(&manifest, &path).await?;
         let (mut input, mut line) = (file_reader(&path).await?, Vec::with_capacity(512));
         expect_line(&mut input, &mut line).await?;
-        let header = ManifestHeader::parse(&line, generation)?;
+        let header = ManifestHeader::parse(&line, generation, super::MAX_CAPTURE_OBJECTS)?;
         self.stage_file(&header.database, &output.join("database.pg"))
             .await?;
         self.stage_managed_files(&mut input, &header, output)
@@ -202,6 +202,7 @@ impl Captures {
             expect_line(input, &mut line).await?;
             let item = ManifestObject::parse(
                 &line,
+                header.version,
                 header.generation,
                 self.recovery.bucket(),
                 &mut previous,

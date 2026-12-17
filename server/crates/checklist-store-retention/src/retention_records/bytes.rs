@@ -172,7 +172,8 @@ async fn require_archive_backup(
 ) -> Result<(), Error> {
     let has_backup: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g
-           ON g.id=b.backup_id WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=decode($3,'hex'))",
+           ON g.id=b.backup_id WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=decode($3,'hex'))
+           OR checklist.object_sealed_backup_exists($1,$2,decode($3,'hex'))",
     ).bind(object).bind(target.size).bind(&target.sha256).fetch_one(db).await?;
     if !has_backup {
         return Err(Error::CleanupBackupRequired);

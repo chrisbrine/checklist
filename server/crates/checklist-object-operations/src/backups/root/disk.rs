@@ -116,7 +116,22 @@ fn check_zero(code: libc::c_int) -> Res<()> {
     (code == 0).then_some(()).ok_or(Error::Unproved)
 }
 pub(super) fn last_parent(parents: &[StdFile]) -> &StdFile {
-    parents.last().expect("backup locator has four parents")
+    parents
+        .last()
+        .expect("backup locator has parent directories")
+}
+pub(super) fn clone_or_copy_file(src: &StdFile, mut dst: &StdFile) -> Res<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        const FICLONE: libc::Ioctl = 0x4004_9409 as libc::Ioctl;
+        if unsafe { libc::ioctl(dst.as_raw_fd(), FICLONE, src.as_raw_fd()) } == 0 {
+            return Ok(true);
+        }
+    }
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, src);
+    std::io::copy(&mut reader, &mut dst).map_err(unproved)?;
+    evict_page_cache(src);
+    Ok(false)
 }
 pub(super) fn sync(file: &StdFile) -> Res<()> {
     file.sync_all().map_err(unproved)

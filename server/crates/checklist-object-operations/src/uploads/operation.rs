@@ -123,29 +123,9 @@ async fn pending(
 ) -> Result<Option<PendingOperation>, Error> {
     lock_commit_scope(db, project).await?;
     let current = issuer.lock(db, project).await?;
-    let pending = sqlx::query_as::<_, (String, bool, bool, Option<String>)>(
-        "SELECT o.intent->>'proof_digest',o.state='running',c.method='attachment_add',o.intent->>'description'
-         FROM checklist.commands c
-         JOIN checklist.operations o USING(principal,command_id)
-         JOIN checklist.internal_receipts a ON a.id='operation-authority:' || o.id::text
-         JOIN checklist.project_removal_fences f ON f.project_id=o.project_id
-         JOIN checklist.worker_jobs j ON j.kind='operation' AND j.target_id=o.id::text
-             AND j.dedupe_key=j.target_id AND j.project_id=o.project_id
-         WHERE o.id=$1 AND c.command_id=$2 AND c.principal=$3
-           AND (c.method='upload_commit' OR (c.method='attachment_add' AND $12='attachment_add'))
-           AND o.method=c.method
-           AND c.project_id=$4 AND o.project_id=c.project_id
-           AND c.receipt_kind='command' AND c.state='accepted'
-           AND o.state IN ('queued','running') AND o.incarnation=$5 AND c.incarnation=o.incarnation
-           AND o.intent_digest=c.digest AND o.intent->>'upload_id'=$6
-           AND o.intent ? 'proof_digest' AND j.state IN ('ready','suspended')
-           AND o.grant_generation=$7 AND o.captured_removal_epoch=f.epoch AND o.removal_scope='project'
-           AND a.family='operation_authority' AND a.subject_id=o.id::text AND a.project_id=o.project_id
-           AND a.details->'removes_content'='false'::jsonb
-           AND a.details->'identity'=jsonb_build_object('issuer',$8::text,'generation',$9::bigint,
-               'authority_epoch',$10::bigint,'kind',$11::text)
-         FOR UPDATE OF c,o,j",
-    )
+    let pending = sqlx::query_as::<_, (String, bool, bool, Option<String>)>(include_str!(
+        "pending_commit.sql"
+    ))
     .bind(operation.id)
     .bind(operation.command.to_string())
     .bind(&current.principal)
@@ -208,17 +188,7 @@ async fn published_result(
     if !pending.attachment_add {
         return Ok(json!(upload));
     }
-    let attachment = sqlx::query_scalar(
-        "UPDATE checklist.attachments SET details=details||
-            jsonb_build_object('description',COALESCE($3::text,''))
-         WHERE project_id=$1 AND id=$2 AND mode='managed' AND availability='available'
-         RETURNING jsonb_build_object(
-             'id',id,'project_id',project_id,'task_id',task_id,'artifact_id',artifact_id,
-             'name',name,'description',details->>'description','mode',mode,'availability',availability,
-             'size',size,'sha256',encode(sha256,'hex'),'revision',revision,'keep_original',keep_original,
-             'unlinked',unlinked,'author',details->>'author','origin',details->>'origin',
-             'created_at',created_at,'object_version',$4::bigint,'object_id',$5::uuid)",
-    )
+    let attachment = sqlx::query_scalar(include_str!("published_attachment.sql"))
     .bind(project)
     .bind(upload.object_series_id.to_string())
     .bind(pending.description.as_deref())
@@ -258,14 +228,7 @@ async fn complete_receipt(
         }
         Err(error) => {
             let slot = Uuid::new_v4().to_string();
-            sqlx::query(
-                "INSERT INTO checklist.commands
-                    (principal,command_id,project_id,method,digest,incarnation,state,receipt_kind,
-                     admitted_at,terminal_at,replay_until,outcome_code)
-                 SELECT principal,$3,project_id,method,digest,incarnation,'failed','operation_error',
-                        statement_timestamp(),statement_timestamp(),statement_timestamp()+interval '30 days',$4
-                 FROM checklist.commands WHERE principal=$1 AND command_id=$2",
-            )
+            sqlx::query(include_str!("complete_command_error.sql"))
             .bind(principal)
             .bind(command.to_string())
             .bind(&slot)

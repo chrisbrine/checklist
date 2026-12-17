@@ -22,6 +22,7 @@ pub(crate) async fn count_prune() {
         newest.to_string().as_str()
     );
     assert!(remaining.next_entry().await.unwrap().is_none());
+    assert_sealed_object_store(&g.backup_root, 1);
 }
 
 pub(crate) async fn incomplete_prune() {
@@ -48,25 +49,37 @@ pub(crate) async fn incomplete_prune() {
     assert_manifest_replays_after_obstacle(&g, generation, &intent).await;
 }
 
-async fn assert_encrypted_generation(backups: &std::path::Path, operation: Uuid) {
-    let generation = backups.join(operation.to_string());
-    for kind in ["database", "managed", "manifest"] {
-        let mut entries = tokio::fs::read_dir(generation.join(kind)).await.unwrap();
-        let file = entries.next_entry().await.unwrap().unwrap();
-        let metadata = file.metadata().await.unwrap();
-        assert!(metadata.is_file() && metadata.len() > 0);
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-        use tokio::io::AsyncReadExt;
-        let mut header = [0; 22];
-        tokio::fs::File::open(file.path())
-            .await
-            .unwrap()
-            .read_exact(&mut header)
-            .await
-            .unwrap();
-        assert_eq!(&header, b"age-encryption.org/v1\n");
-        assert!(entries.next_entry().await.unwrap().is_none());
+fn assert_age_file(path: &std::path::Path) {
+    let metadata = std::fs::metadata(path).unwrap();
+    assert!(metadata.is_file() && metadata.len() > 0);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let data = std::fs::read(path).unwrap();
+    assert!(data.starts_with(b"age-encryption.org/v1\n"));
+}
+
+fn assert_sealed_object_store(backup_root: &std::path::Path, expected_count: usize) {
+    let mut found = 0usize;
+    for obj_dir in std::fs::read_dir(backup_root.join("system/objects")).unwrap() {
+        for file in std::fs::read_dir(obj_dir.unwrap().path()).unwrap() {
+            assert_age_file(&file.unwrap().path());
+            found += 1;
+        }
     }
+    assert_eq!(found, expected_count);
+}
+
+fn assert_encrypted_generation(
+    backup_root: &std::path::Path,
+    backups: &std::path::Path,
+    operation: Uuid,
+) {
+    let generation = backups.join(operation.to_string());
+    for kind in ["database", "manifest"] {
+        let mut entries = std::fs::read_dir(generation.join(kind)).unwrap();
+        assert_age_file(&entries.next().unwrap().unwrap().path());
+        assert!(entries.next().is_none());
+    }
+    assert_sealed_object_store(backup_root, 1);
 }
 
 async fn prune_generation(g: &Gear, backups: &std::path::Path, trigger: Uuid, expected: Uuid) {
@@ -173,7 +186,7 @@ async fn seed_encrypted_generations(
         let (operation, lease, run) = backup_start(g, service).await;
         g.capture.begin(operation).await.unwrap();
         backup_finish(g, operation, &lease, &run, 1).await;
-        assert_encrypted_generation(backups, operation).await;
+        assert_encrypted_generation(&g.backup_root, backups, operation);
         ids.push(operation);
     }
     ids

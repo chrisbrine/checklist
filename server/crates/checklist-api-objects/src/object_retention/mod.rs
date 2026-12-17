@@ -294,16 +294,13 @@ pub async fn finish_capture(
         .await?;
     }
     checklist_store_backup_records::lock(db).await?;
-    let exact:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers c
-           JOIN checklist.objects m ON m.id=c.manifest_part JOIN checklist.objects d ON d.id=c.database_part
-           WHERE c.backup_id=$1 AND c.state='capturing' AND c.manifest_part=$2 AND m.sha256=$3
-             AND m.state='available' AND d.state='available' AND d.sha256=c.source_snapshot_digest
-             AND (SELECT count(*) FROM checklist.backup_objects b WHERE b.backup_id=c.backup_id)=$4
-             AND (SELECT count(*) FROM checklist.backup_capture_locators l WHERE l.backup_id=c.backup_id
-                       AND l.released_at IS NULL)=$4)",
-    ).bind(operation.to_string()).bind(verified.manifest_object).bind(verified.manifest_sha256.as_slice())
-        .bind(verified.object_count).fetch_one(&mut *db).await?;
+    let exact: bool = sqlx::query_scalar(include_str!("verify_capture.sql"))
+        .bind(operation.to_string())
+        .bind(verified.manifest_object)
+        .bind(verified.manifest_sha256.as_slice())
+        .bind(verified.object_count)
+        .fetch_one(&mut *db)
+        .await?;
     if !exact {
         return Err(Error::RetentionUnproved);
     }
@@ -316,6 +313,8 @@ pub async fn finish_capture(
             object_count: verified.object_count,
             logical_bytes: verified.logical_bytes,
             captured_project_ids: verified.captured_project_ids,
+            object_manifest_digest: Some(Digest::from_slice(&verified.object_manifest_digest)?),
+            telemetry: serde_json::to_value(&verified.telemetry).ok(),
         },
     )
     .await?;

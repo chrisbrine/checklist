@@ -336,12 +336,8 @@ async fn read_basis(
     lease: &Lease,
     authority: &Authority,
 ) -> Result<Option<(Basis, OffsetDateTime)>, Error> {
-    let row = sqlx::query(
-            "SELECT expires_at,details::jsonb FROM checklist.storage_holds
-             WHERE project_id=$1 AND id=$2 AND kind='reader' AND state='active'
-               AND object_id=$3 AND owner_reference_id=$4 AND attachment_id=$5 AND expires_at>clock_timestamp()
-             FOR SHARE",
-        ).bind(project).bind(&lease.read_hold_id).bind(lease.object_id).bind(&authority.principal)
+    let row = sqlx::query(include_str!("read_basis.sql"))
+        .bind(project).bind(&lease.read_hold_id).bind(lease.object_id).bind(&authority.principal)
         .bind(&lease.attachment.id).fetch_optional(&mut *db).await?;
     let Some(row) = row else {
         return Ok(None);

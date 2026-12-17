@@ -65,6 +65,15 @@ digest. Report bytes stay in object storage and the upload capability is transie
   typed summary counters and ordered item, object and cache sections. Ordinary list
   queries never load the job's complete descriptor list. A fenced live removal pins
   its exact backup-object proof in `backup_object_pins` until reconciliation.
+  Migration `070232` (CL-704) adds `parent_backup_id`, `storage_format`
+  (`full_v1` | `incremental_v2`), `end_lsn`, `base_backup_name`, and
+  `object_manifest_digest` to `backup_generations`, plus content-addressed
+  `backup_sealed_objects` (`system/objects/<object_id>/<sha256>`, with
+  `first_proof_order`, `removed_before_proof_order`, `retiring_by_backup_id`),
+  delta-only `backup_generation_deltas` (`added` | `removed` | `relocated`),
+  `object_sealed_backup_exists(...)`, and `clear_object_reason_v2(...)` so
+  incremental backups never duplicate unchanged object rows and only hold removals
+  for unsealed objects in `backup_capture_locators` until their batch seals.
 - Bound indexed identifiers to source validators and enforce payload-specific field widths
   in the dispatcher. Use deferred foreign keys only for known transaction cycles.
   Do not synthesize parents to get imports through. Present out-of-scope or unresolved
