@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use syn::{Block, Expr, ExprCall, ExprMethodCall, Member};
+use syn::{Block, Expr, ExprCall, ExprMethodCall, Member, Stmt};
 
 use crate::eval_pat::{collect_strings, eval_lit, is_diverging, pick_scoped};
 use crate::format::{MAX_VARIANTS, Val, product};
@@ -43,7 +44,7 @@ const WRAPPERS: &[&str] = &[
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) file: usize,
-    pub(crate) fn_def: Option<FnDef>,
+    pub(crate) fn_def: Option<Rc<FnDef>>,
     pub(crate) scopes: Vec<ScopeFrame>,
     pub(crate) param_env: BTreeMap<String, Vec<Val>>,
 }
@@ -131,13 +132,17 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    pub(crate) fn ev_block(&mut self, block: &Block, ctx: &Ctx, depth: usize) -> Vec<Val> {
-        let Some((syn::Stmt::Expr(expr, None), prefix)) = block.stmts.split_last() else {
+    fn ev_block(&mut self, block: &Block, ctx: &Ctx, depth: usize) -> Vec<Val> {
+        self.ev_statements(&block.stmts.as_slice().into(), ctx, depth)
+    }
+
+    fn ev_statements(&mut self, stmts: &Rc<[Stmt]>, ctx: &Ctx, depth: usize) -> Vec<Val> {
+        let Some((Stmt::Expr(expr, None), prefix)) = stmts.split_last() else {
             return vec![Val::Unresolved("block".into())];
         };
         let mut next = ctx.clone();
         next.scopes
-            .push(ScopeFrame::Block(block.stmts.clone(), prefix.len()));
+            .push(ScopeFrame::Block(Rc::clone(stmts), prefix.len()));
         self.ev(expr, &next, depth + 1)
     }
 
@@ -288,11 +293,11 @@ impl<'a> Evaluator<'a> {
         for (def_file, def) in chosen.into_iter().take(3) {
             let fn_ctx = Ctx {
                 file: def_file,
-                fn_def: Some(def.clone()),
+                fn_def: Some(Rc::clone(def)),
                 scopes: Vec::new(),
                 param_env: BTreeMap::new(),
             };
-            out.extend(self.ev_block(&def.body, &fn_ctx, depth + 1));
+            out.extend(self.ev_statements(&def.body, &fn_ctx, depth + 1));
         }
         out.truncate(MAX_VARIANTS);
         out

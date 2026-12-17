@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use syn::{Expr, Stmt};
 
@@ -38,7 +39,7 @@ impl Evaluator<'_> {
     fn find_let(
         &mut self,
         name: &str,
-        block: (&[Stmt], usize),
+        block: (&Rc<[Stmt]>, usize),
         ctx: &Ctx,
         frame: (usize, usize),
     ) -> Option<Vec<Val>> {
@@ -55,7 +56,9 @@ impl Evaluator<'_> {
             return Some(vec![Val::Unresolved("decl-only".into())]);
         };
         let mut init_ctx = parent_ctx(ctx, fi);
-        init_ctx.scopes.push(ScopeFrame::Block(stmts.to_vec(), idx));
+        init_ctx
+            .scopes
+            .push(ScopeFrame::Block(Rc::clone(stmts), idx));
         let vals = destructure_pat(&local.pat, name, self.ev(&init.expr, &init_ctx, depth + 1));
         Some(self.accumulate(name, &stmts[idx + 1..pos], ctx, vals, depth))
     }
@@ -74,13 +77,7 @@ impl Evaluator<'_> {
         if !self.active.insert(key) || depth > 10 {
             return vec![Val::Unresolved("param-cycle".into())];
         }
-        let all = self
-            .program
-            .calls
-            .get(&def.name)
-            .cloned()
-            .unwrap_or_default();
-        let calls = pick_scoped_calls(self.program, file, &all, def.params.len());
+        let calls = pick_scoped_calls(self.program, file, def);
         let mut out = self.eval_call_args(calls, idx, depth);
         self.active.remove(&key);
         out.truncate(MAX_VARIANTS * 2);
@@ -91,7 +88,7 @@ impl Evaluator<'_> {
         out
     }
 
-    fn eval_call_args(&mut self, calls: Vec<CallSite>, idx: usize, depth: usize) -> Vec<Val> {
+    fn eval_call_args(&mut self, calls: Vec<&CallSite>, idx: usize, depth: usize) -> Vec<Val> {
         let mut out = Vec::new();
         for call in calls {
             out.extend(self.eval_single_arg(call, idx, depth));
@@ -99,17 +96,17 @@ impl Evaluator<'_> {
         out
     }
 
-    fn eval_single_arg(&mut self, call: CallSite, idx: usize, depth: usize) -> Vec<Val> {
+    fn eval_single_arg(&mut self, call: &CallSite, idx: usize, depth: usize) -> Vec<Val> {
         let Some(arg) = call.args.get(idx) else {
             return Vec::new();
         };
-        if let Some(paired) = self.try_paired_caller(arg, &call, depth) {
+        if let Some(paired) = self.try_paired_caller(arg, call, depth) {
             return paired;
         }
         let caller = Ctx {
             file: call.file,
-            fn_def: call.fn_def,
-            scopes: call.scopes,
+            fn_def: call.fn_def.clone(),
+            scopes: call.scopes.clone(),
             param_env: BTreeMap::new(),
         };
         self.ev(arg, &caller, depth + 1)
@@ -120,13 +117,7 @@ impl Evaluator<'_> {
         if def.params.len() <= 1 || depth >= 8 {
             return None;
         }
-        let outer = self
-            .program
-            .calls
-            .get(&def.name)
-            .cloned()
-            .unwrap_or_default();
-        let scoped = pick_scoped_calls(self.program, call.file, &outer, def.params.len());
+        let scoped = pick_scoped_calls(self.program, call.file, def);
         (scoped.len() > 1).then(|| self.eval_paired_caller(arg, call, def, scoped, depth))
     }
 
@@ -135,12 +126,12 @@ impl Evaluator<'_> {
         arg: &Expr,
         call: &CallSite,
         def: &FnDef,
-        outer_calls: Vec<CallSite>,
+        outer_calls: Vec<&CallSite>,
         depth: usize,
     ) -> Vec<Val> {
         let mut out = Vec::new();
         for outer in outer_calls {
-            let param_env = bind_outer_params(self, def, &outer, depth);
+            let param_env = bind_outer_params(self, def, outer, depth);
             let caller = Ctx {
                 file: call.file,
                 fn_def: call.fn_def.clone(),

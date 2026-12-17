@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -62,7 +63,7 @@ pub(crate) struct FileCollector<'a> {
     file: usize,
     pub(crate) imports: SqlxImports,
     in_test: bool,
-    current_fn: Option<FnDef>,
+    current_fn: Option<Rc<FnDef>>,
     scopes: Vec<ScopeFrame>,
 }
 
@@ -97,18 +98,26 @@ impl<'a> FileCollector<'a> {
             self.in_test = was_test;
             return;
         }
-        let def = fn_def(sig, body);
+        let def = Rc::new(fn_def(sig, body));
         self.program
             .fns
             .entry(name)
             .or_default()
-            .push((self.file, def.clone()));
-        let prev_fn = self.current_fn.replace(def);
+            .push((self.file, Rc::clone(&def)));
+        let prev_fn = self.current_fn.replace(Rc::clone(&def));
         let prev_scopes = std::mem::take(&mut self.scopes);
-        self.visit_block(body);
+        self.visit_statements(&def.body);
         self.current_fn = prev_fn;
         self.scopes = prev_scopes;
         self.in_test = was_test;
+    }
+
+    fn visit_statements(&mut self, stmts: &Rc<[Stmt]>) {
+        for (idx, stmt) in stmts.iter().enumerate() {
+            self.scopes.push(ScopeFrame::Block(Rc::clone(stmts), idx));
+            self.visit_stmt(stmt);
+            self.scopes.pop();
+        }
     }
 
     fn record_test_fn(&mut self, name: &str, body: &Block) {
@@ -221,16 +230,9 @@ impl<'ast> Visit<'ast> for FileCollector<'_> {
     }
 
     fn visit_block(&mut self, node: &'ast Block) {
-        if self.in_test {
-            return;
+        if !self.in_test {
+            self.visit_statements(&node.stmts.as_slice().into());
         }
-        let frame_idx = self.scopes.len();
-        self.scopes.push(ScopeFrame::Block(node.stmts.clone(), 0));
-        for (idx, stmt) in node.stmts.iter().enumerate() {
-            set_frame_pos(&mut self.scopes[frame_idx], idx);
-            self.visit_stmt(stmt);
-        }
-        self.scopes.pop();
     }
 
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
@@ -239,7 +241,7 @@ impl<'ast> Visit<'ast> for FileCollector<'_> {
         }
         self.visit_expr(&node.cond);
         if let Expr::Let(let_expr) = node.cond.as_ref() {
-            self.scopes.push(ScopeFrame::IfLet(Box::new((
+            self.scopes.push(ScopeFrame::IfLet(Rc::new((
                 (*let_expr.pat).clone(),
                 (*let_expr.expr).clone(),
             ))));
@@ -258,7 +260,7 @@ impl<'ast> Visit<'ast> for FileCollector<'_> {
             return;
         }
         self.visit_expr(&node.expr);
-        self.scopes.push(ScopeFrame::ForLoop(Box::new((
+        self.scopes.push(ScopeFrame::ForLoop(Rc::new((
             (*node.pat).clone(),
             (*node.expr).clone(),
         ))));
@@ -299,11 +301,5 @@ impl<'ast> Visit<'ast> for FileCollector<'_> {
     fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
         self.visit_macro(&node.mac);
         visit::visit_stmt_macro(self, node);
-    }
-}
-
-fn set_frame_pos(frame: &mut ScopeFrame, idx: usize) {
-    if let ScopeFrame::Block(_, pos) = frame {
-        *pos = idx;
     }
 }

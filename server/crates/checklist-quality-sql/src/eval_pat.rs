@@ -1,7 +1,7 @@
 use syn::{Expr, Lit, Pat};
 
 use crate::format::{MAX_VARIANTS, Val};
-use crate::index::{CallSite, Program};
+use crate::index::{CallSite, FnDef, Program};
 use crate::index_helpers::pat_name;
 
 pub(crate) fn apply_append_step(vals: &[Val], optional: bool, chunks: &[Val]) -> Vec<Val> {
@@ -96,12 +96,15 @@ pub(crate) fn pick_scoped<'a, T>(
         .collect()
 }
 
-pub(crate) fn pick_scoped_calls(
-    program: &Program,
+pub(crate) fn pick_scoped_calls<'a>(
+    program: &'a Program,
     file: usize,
-    all: &[CallSite],
-    arity: usize,
-) -> Vec<CallSite> {
+    def: &FnDef,
+) -> Vec<&'a CallSite> {
+    let Some(all) = program.calls.get(&def.name) else {
+        return Vec::new();
+    };
+    let arity = def.params.len();
     let matching: Vec<&CallSite> = all.iter().filter(|c| c.args.len() == arity).collect();
     let pool: Vec<&CallSite> = if matching.is_empty() {
         all.iter().collect()
@@ -109,9 +112,6 @@ pub(crate) fn pick_scoped_calls(
         matching
     };
     pick_by_scope(program, file, &pool, |c| c.file)
-        .into_iter()
-        .cloned()
-        .collect()
 }
 
 pub(crate) fn pat_binds(pat: &Pat, name: &str) -> bool {

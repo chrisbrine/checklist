@@ -76,7 +76,7 @@ pub(crate) fn fn_def(sig: &syn::Signature, body: &Block) -> FnDef {
         line: sig.ident.span().start().line,
         params,
         has_self,
-        body: body.clone(),
+        body: body.stmts.as_slice().into(),
     }
 }
 

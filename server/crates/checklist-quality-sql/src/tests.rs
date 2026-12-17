@@ -1,6 +1,8 @@
 use std::fs;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::index::{Program, ScopeFrame};
 use crate::{Catalog, SourceFile, audit, extract, write_catalog};
 
 fn sources<'a>(entries: &'a [(&'a str, &'a str)]) -> Vec<SourceFile<'a>> {
@@ -16,6 +18,62 @@ fn sources<'a>(entries: &'a [(&'a str, &'a str)]) -> Vec<SourceFile<'a>> {
 
 fn sqls(catalog: &Catalog) -> Vec<&str> {
     catalog.statements.iter().map(|s| s.sql.as_str()).collect()
+}
+
+#[test]
+fn call_sites_share_syntax_and_keep_individual_positions() {
+    let calls = "sqlx::query(q);".repeat(64);
+    let source = format!("fn run() {{ let q = \"SELECT 1\"; {calls} }}");
+    let entries = [("server/crates/demo/src/lib.rs", source.as_str())];
+    let program = Program::build(&sources(&entries));
+    let def = &program.fns["run"][0].1;
+    let calls = &program.calls["query"];
+    assert_eq!(calls.len(), 64);
+    assert_eq!(program.sites.len(), calls.len());
+    for (index, (call, site)) in calls.iter().zip(&program.sites).enumerate() {
+        assert!(Rc::ptr_eq(call.fn_def.as_ref().unwrap(), def));
+        assert!(Rc::ptr_eq(site.fn_def.as_ref().unwrap(), def));
+        for scopes in [&call.scopes, &site.scopes] {
+            assert!(matches!(scopes.as_slice(), [ScopeFrame::Block(stmts, pos)]
+                if Rc::ptr_eq(stmts, &def.body) && *pos == index + 1));
+        }
+    }
+}
+
+#[test]
+fn caller_arguments_stay_paired_across_shadowed_and_nested_bindings() {
+    let files = sources(&[(
+        "server/crates/demo/src/lib.rs",
+        r#"
+fn execute(query: &str) { sqlx::query(query); }
+fn relay(column: &str, table: &str) {
+    let query = format!("SELECT {column} FROM {table}");
+    execute(&query);
+}
+fn run() {
+    let name = "projects";
+    relay("id", name);
+    let name = "tickets";
+    relay("title", name);
+    for name in ["events", "messages"] {
+        if let Some(column) = Some("body") { relay(column, name); }
+    }
+}
+"#,
+    )]);
+    let result = extract(&files);
+    assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+    let mut found = sqls(&result.catalog);
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            "SELECT body FROM events",
+            "SELECT body FROM messages",
+            "SELECT id FROM projects",
+            "SELECT title FROM tickets",
+        ]
+    );
 }
 
 #[test]
