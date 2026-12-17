@@ -275,8 +275,8 @@ GRANT UPDATE (issuer_id) ON checklist.identity_machines TO :"recovery";
 GRANT UPDATE (id) ON checklist.workspace_grants, checklist.sessions TO :"recovery";
 GRANT UPDATE (workspace_id) ON checklist.identity_workspace_capabilities TO :"recovery";
 GRANT UPDATE (session_id) ON checklist.identity_broker_sessions TO :"recovery";
-GRANT DELETE ON checklist.backup_generation_deltas, checklist.backup_object_pins,
-    checklist.backup_objects, checklist.backup_sealed_objects,
+GRANT DELETE ON checklist.backup_capture_locators, checklist.backup_generation_deltas,
+    checklist.backup_object_pins, checklist.backup_objects, checklist.backup_sealed_objects,
     checklist.clear_schedules TO :"recovery";
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_create_restore_point(text),
     pg_catalog.pg_switch_wal() TO :"recovery";
