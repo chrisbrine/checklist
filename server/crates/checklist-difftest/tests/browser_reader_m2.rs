@@ -8,6 +8,14 @@ mod caching_fixture;
 mod caching;
 #[path = "browser_reader_m2/caching_invalidation.rs"]
 mod caching_invalidation;
+#[path = "browser_reader_m2/caching_part2.rs"]
+mod caching_part2;
+#[path = "browser_reader_m2/caching_part2_invalidation.rs"]
+mod caching_part2_invalidation;
+#[path = "browser_reader_m2/caching_part2_regressions.rs"]
+mod caching_part2_regressions;
+#[path = "browser_reader_m2/caching_part2_regressions_io.rs"]
+mod caching_part2_regressions_io;
 #[path = "browser_reader_m2/events.rs"]
 mod m2_events;
 #[path = "browser_reader_m2/seed.rs"]
@@ -31,14 +39,19 @@ use reader::{LOGIN, ORIGIN, Reader, approve_projects, pair};
 use reqwest::{Method, RequestBuilder};
 use serde_json::json;
 
-#[tokio::test]
-async fn m2_projections_through_the_private_tls_ingress() {
+pub(crate) async fn start_m2_http() -> (Fixture, Reader, Http, net::Running) {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     seed::seed_tickets(&f).await;
     m2_seed::seed(&f).await;
     let reader = enroll(&f).await;
-    let (http, _running) = Http::start(&f).await;
+    let (http, running) = Http::start(&f).await;
+    (f, reader, http, running)
+}
+
+#[tokio::test]
+async fn m2_projections_through_the_private_tls_ingress() {
+    let (f, reader, http, _running) = start_m2_http().await;
     let target = Target {
         http: &http,
         reader: &reader,

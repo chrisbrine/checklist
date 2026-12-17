@@ -11,7 +11,7 @@ use axum::{
 use checklist_store_core::{AuthError, DraftReadiness, Error};
 use checklist_store_runtime::{
     activity::CursorKey,
-    identity::{BrowserBody, BrowserReadSpec, BrowserResponse, IdentityService},
+    identity::{BrowserReadSpec, BrowserResponse, IdentityService},
 };
 use std::sync::Arc;
 
@@ -81,12 +81,14 @@ async fn project(api: &BrowserApi, parts: &Parts) -> Result<BrowserResponse, Aut
                 .await;
         }
     };
-    let data = access.owner_web_read(token, &api.key, projection).await?;
-    Ok(BrowserResponse {
-        body: BrowserBody::Json(data),
-        etag: None,
-        not_modified: false,
-    })
+    access
+        .owner_web_read(
+            token,
+            &api.key,
+            projection,
+            reads::validator(&parts.headers),
+        )
+        .await
 }
 
 fn escaped_selector(query: &str) -> bool {

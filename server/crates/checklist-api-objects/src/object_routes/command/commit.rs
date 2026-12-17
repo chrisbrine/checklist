@@ -1,9 +1,15 @@
 use super::{Caller, Failure, Intent, Issuer, ObjectCommands};
 use axum::http::{Extensions, StatusCode};
-use checklist_object_operations::uploads::{CommitOperation, lock_commit_scope};
+use checklist_object_operations::uploads::{CommitOperation, Upload, lock_commit_scope};
 use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
 use checklist_store_core::Error;
-use checklist_store_runtime::identity::AgentAction;
+use checklist_store_runtime::{
+    events::{EventDraft, finish_transaction},
+    identity::AgentAction,
+};
+use serde_json::json;
+use sqlx::PgConnection;
+use uuid::Uuid;
 
 pub(super) type DecodeBudget<'a> = (checklist_api_base::ReserveOutput, &'a Extensions);
 
@@ -85,6 +91,37 @@ pub(super) async fn settle_commit(
     Ok(updated)
 }
 
+async fn begin_commit_tx(
+    routes: &ObjectCommands,
+    caller: &Caller<'_>,
+    issuer: &Issuer<'_>,
+    project: &str,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Failure> {
+    let mut db = routes.transaction().await?;
+    lock_commit_scope(&mut db, project).await?;
+    routes.authorize(&mut db, caller, issuer, project).await?;
+    Ok(db)
+}
+
+async fn finish_upload_commit(
+    routes: &ObjectCommands,
+    caller: &Caller<'_>,
+    issuer: &Issuer<'_>,
+    project: &str,
+    operation: CommitOperation,
+    copied: checklist_object_operations::uploads::CopyResult<'_>,
+) -> Result<(), Failure> {
+    let mut db = begin_commit_tx(routes, caller, issuer, project).await?;
+    let published = routes
+        .objects
+        .finish_commit_operation(&mut db, project, issuer, operation, copied)
+        .await?;
+    let events =
+        published_commit_events(&mut db, project, caller.subject.principal(), published).await?;
+    finish_transaction(db, events, false).await?;
+    Ok(())
+}
+
 async fn drive_upload_commit(
     routes: &ObjectCommands,
     caller: &Caller<'_>,
@@ -93,13 +130,7 @@ async fn drive_upload_commit(
     operation: CommitOperation,
     (proof_digest, budget): (&str, Option<DecodeBudget<'_>>),
 ) -> Result<(), Failure> {
-    let begin = async || {
-        let mut db = routes.transaction().await?;
-        lock_commit_scope(&mut db, project).await?;
-        routes.authorize(&mut db, caller, issuer, project).await?;
-        Ok::<_, Failure>(db)
-    };
-    let mut db = begin().await?;
+    let mut db = begin_commit_tx(routes, caller, issuer, project).await?;
     let plan = routes
         .objects
         .start_commit_operation(&mut db, project, issuer, operation, proof_digest)
@@ -112,14 +143,54 @@ async fn drive_upload_commit(
                 budget.and_then(|(reserve, ext)| reserve(ext, bytes))
             })
             .await?;
-        let mut db = begin().await?;
-        routes
-            .objects
-            .finish_commit_operation(&mut db, project, issuer, operation, result)
-            .await?;
-        db.commit().await.map_err(Error::from)?;
+        finish_upload_commit(routes, caller, issuer, project, operation, result).await?;
     }
     Ok(())
+}
+
+async fn published_commit_events(
+    db: &mut PgConnection,
+    project: &str,
+    principal: &str,
+    published: Option<Upload>,
+) -> Result<Vec<EventDraft>, Error> {
+    let Some(upload) = published else {
+        return Ok(Vec::new());
+    };
+    let (kind, ticket): (String, Option<String>) =
+        sqlx::query_as("SELECT kind, ticket_id::text FROM checklist.objects WHERE id=$1")
+            .bind(upload.object_id)
+            .fetch_one(db)
+            .await?;
+    let is_attachment = kind == "attachment";
+    let entity_id = if is_attachment {
+        upload.object_series_id.to_string()
+    } else {
+        upload.object_id.to_string()
+    };
+    Ok(vec![EventDraft {
+        id: Uuid::new_v4(),
+        project_id: Some(project.into()),
+        entity_id: Some(entity_id),
+        actor: principal.into(),
+        kind: if is_attachment {
+            "attachment_added"
+        } else {
+            "object_published"
+        }
+        .into(),
+        entity_kind: Some(if is_attachment { "attachment" } else { "object" }.into()),
+        entity_revision: Some(upload.object_version),
+        visibility: "project".into(),
+        visibility_key: None,
+        owner_proof_id: None,
+        payload: json!({
+            "upload_id": upload.upload_id,
+            "object_id": upload.object_id,
+            "object_version": upload.object_version,
+            "task_id": ticket,
+        }),
+    }])
 }
 
 #[cfg(test)]

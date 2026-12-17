@@ -1,4 +1,6 @@
+use super::page_fence::{PageTags, fence, prepare_tags};
 use super::*;
+use checklist_store_identity_service::activity::Cursor;
 
 pub(super) struct Window {
     pub offset: i64,
@@ -43,72 +45,47 @@ impl From<Vec<Value>> for Rows {
     }
 }
 
-async fn cursor<'a>(
+async fn read_ticket_ids(
     db: &mut PgConnection,
     scope: &Scope<'_>,
-    key: &'a CursorKey,
-    binding: &Value,
-) -> Result<(Cursor<'a>, i64), Error> {
-    let (fence, epoch, now, read_revision): (i64, i64, i64, String) =
-        sqlx::query_as(include_str!("fence.sql"))
-            .bind(&scope.ids)
-            .bind(event_families(scope.kind))
-            .bind(matches!(scope.kind, ReadKind::History | ReadKind::NeedsYou))
-            .bind(agent_families(scope.kind))
-            .bind(scope.query.get("machine_id").or_else(|| {
-                (scope.kind == ReadKind::Received)
-                    .then_some(scope.object.as_deref())
-                    .flatten()
-            }))
-            .fetch_one(db)
-            .await?;
-    let normalized = json!([
-        scope.kind,
-        scope.project,
-        scope.object,
-        scope.query.without_cursor(),
-        fence,
-        epoch,
-        read_revision
-    ]);
-    Ok((
-        Cursor::new(key, now, "browser-rich-v1", binding, &normalized)?,
-        now / 3600,
-    ))
+    ids: &[&str],
+) -> Result<BrowserResponse, Error> {
+    let window = Window {
+        offset: 0,
+        cursor_bytes: None,
+        limit: ids.len().max(1),
+    };
+    let rows = tickets::page(db, scope, &window).await?;
+    let wrapped = json!({"data": envelope(scope, &rows, rows.rows.len(), None)});
+    if json_bytes(&wrapped)? > scope.kind.byte_limit(scope.query) {
+        return Err(Error::ResultTooLarge);
+    }
+    Ok(BrowserResponse {
+        body: BrowserBody::Json(wrapped),
+        etag: None,
+        not_modified: false,
+    })
 }
 
-fn event_families(kind: ReadKind) -> &'static [&'static str] {
-    use ReadKind::*;
-    match kind {
-        Tickets => &[
-            "task", "ticket", "project", "tag", "status", "epic", "triage", "group", "message",
-        ],
-        Triages => &["task", "ticket", "triage", "group", "status"],
-        Epics => &["task", "ticket", "epic", "group"],
-        History => &["task", "ticket", "message", "delivery"],
-        NeedsYou => &[
-            "task",
-            "ticket",
-            "request",
-            "human_request",
-            "media_item",
-            "media_round",
-        ],
-        Attachments => &["task", "ticket", "attachment", "object"],
-        Attempts => &["task", "ticket", "attempt"],
-        Review => &["task", "ticket", "review", "finding", "manifest"],
-        Relations => &["task", "ticket", "relation"],
-        _ => &[],
+fn open_page_cursor(
+    scope: &Scope<'_>,
+    cursor: &Cursor<'_>,
+) -> Result<(i64, Option<Vec<u8>>), Error> {
+    if scope.kind == ReadKind::Tickets {
+        let bytes = scope
+            .query
+            .get("cursor")
+            .map(|value| cursor.open_payload(value))
+            .transpose()?;
+        return Ok((0, bytes));
     }
-}
-
-fn agent_families(kind: ReadKind) -> &'static [&'static str] {
-    match kind {
-        ReadKind::Roster => &["computers", "current", "sessions"],
-        ReadKind::Agents => &["current", "sessions"],
-        ReadKind::Received => &["received"],
-        _ => &[],
-    }
+    let off = scope
+        .query
+        .get("cursor")
+        .map(|value| cursor.open(value))
+        .transpose()?
+        .unwrap_or(0);
+    Ok((off, None))
 }
 
 pub(super) async fn read(
@@ -116,38 +93,24 @@ pub(super) async fn read(
     scope: &Scope<'_>,
     key: &CursorKey,
     binding: &Value,
-) -> Result<(Value, i64), Error> {
+    validator: Option<&str>,
+) -> Result<BrowserResponse, Error> {
     if scope.kind == ReadKind::Tickets
         && let Some(ids) = scope.query.ticket_ids()
     {
-        let window = Window {
-            offset: 0,
-            cursor_bytes: None,
-            limit: ids.len().max(1),
-        };
-        let rows = tickets::page(db, scope, &window).await?;
-        let reply = envelope(scope, &rows, rows.rows.len(), None);
-        if json_bytes(&json!({"data":reply}))? > scope.kind.byte_limit(scope.query) {
-            return Err(Error::ResultTooLarge);
-        }
-        return Ok((reply, 0));
+        return read_ticket_ids(db, scope, &ids).await;
     }
-    let (cursor, bucket) = cursor(db, scope, key, binding).await?;
-    let (offset, cursor_bytes) = if scope.kind == ReadKind::Tickets {
-        let bytes = scope
-            .query
-            .get("cursor")
-            .map(|value| cursor.open_payload(value))
-            .transpose()?;
-        (0, bytes)
-    } else {
-        let off = scope
-            .query
-            .get("cursor")
-            .map(|value| cursor.open(value))
-            .transpose()?
-            .unwrap_or(0);
-        (off, None)
+    let fence = fence(db, scope, key, binding).await?;
+    let (offset, cursor_bytes) = open_page_cursor(scope, &fence.cursor)?;
+    let tags = match prepare_tags(scope, key, binding, &fence, validator)? {
+        PageTags::Hit(etag) => {
+            return Ok(BrowserResponse {
+                body: BrowserBody::Json(Value::Null),
+                etag: Some(etag),
+                not_modified: true,
+            });
+        }
+        PageTags::Miss(tags) => tags,
     };
     let window = Window {
         offset,
@@ -155,7 +118,17 @@ pub(super) async fn read(
         limit: scope.query.limit(25),
     };
     let rows = select(db, scope, &window).await?;
-    Ok((page(scope, &window, &cursor, &rows)?, bucket))
+    let (value, has_more) = page(scope, &window, &fence.cursor, &rows)?;
+    let wrapped = json!({"data":value});
+    if json_bytes(&wrapped)? > scope.kind.byte_limit(scope.query) {
+        return Err(Error::ResultTooLarge);
+    }
+    let etag = tags.map(|(plain, bucketed)| if has_more { bucketed } else { plain });
+    Ok(BrowserResponse {
+        body: BrowserBody::Json(wrapped),
+        etag,
+        not_modified: false,
+    })
 }
 
 async fn select(db: &mut PgConnection, scope: &Scope<'_>, window: &Window) -> Result<Rows, Error> {
@@ -178,7 +151,7 @@ fn page(
     window: &Window,
     cursor: &Cursor<'_>,
     rows: &Rows,
-) -> Result<Value, Error> {
+) -> Result<(Value, bool), Error> {
     let count = fitting_rows(scope, window, cursor, rows)?;
     let next = if count < rows.rows.len() {
         match &rows.keys {
@@ -191,7 +164,8 @@ fn page(
     } else {
         None
     };
-    Ok(envelope(scope, rows, count, next))
+    let has_more = next.is_some();
+    Ok((envelope(scope, rows, count, next), has_more))
 }
 
 fn sample_cursor(

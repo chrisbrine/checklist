@@ -399,8 +399,7 @@ extension ChecklistClient {
     ) async throws {
         try checkStamp(stamp)
         try generation.check()
-        let scopes = Set(changes.lazy.filter { $0.entityID == nil || $0.entityKind == nil }.map { $0.projectID.opaqueID })
-        for project in scopes { invalidateProjections(project: project?.rawValue) }
+        invalidateProjections(for: changes)
         for change in changes where change.kind == "grant_revoked" || change.kind == "scope_revoked" {
             if let project = change.projectID { deny(project) }
         }

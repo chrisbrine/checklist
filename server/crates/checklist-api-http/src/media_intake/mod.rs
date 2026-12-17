@@ -253,11 +253,8 @@ async fn intake_read(
         .await?;
     let use_etag = method == Method::Get && !is_page && view.data["has_more"] == false;
     let unchanged = use_etag
-        && singleton(&parts.headers, "if-none-match")?.is_some_and(|tags| {
-            tags.split(',')
-                .map(str::trim)
-                .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
-        });
+        && singleton(&parts.headers, "if-none-match")?
+            .is_some_and(|tags| checklist_api_base::tags_match(tags, &view.etag));
     let mut response = if unchanged {
         StatusCode::NOT_MODIFIED.into_response()
     } else {

@@ -31,12 +31,14 @@ struct Row {
 pub struct Bootstrap<'key> {
     tx: Transaction<'static, Postgres>,
     cursor: Cursor<'key>,
+    epoch: i64,
     head: i64,
+    now: i64,
 }
 impl Bootstrap<'_> {
-    pub fn connection(&mut self) -> &mut PgConnection {
-        &mut self.tx
-    }
+    pub fn connection(&mut self) -> &mut PgConnection { &mut self.tx }
+    pub fn validator_state(&self) -> (i64, i64, i64) { (self.epoch, self.head, self.now) }
+    pub async fn commit(self) -> Result<(), Error> { self.tx.commit().await?; Ok(()) }
     pub async fn finish(self) -> Result<String, Error> {
         let token = self.cursor.seal(self.head)?;
         self.tx.commit().await?;
@@ -63,11 +65,7 @@ pub async fn prepare_covered_bootstrap<'key>(
     let window = Window::read(&mut tx).await?;
     let authority = coverage.binding(primary.identity());
     let cursor = Cursor::new(key, window.now, "stream", &authority, &json!(window.epoch))?;
-    Ok(Bootstrap {
-        tx,
-        cursor,
-        head: window.head,
-    })
+    Ok(Bootstrap { tx, cursor, epoch: window.epoch, head: window.head, now: window.now })
 }
 
 pub async fn activity_events(

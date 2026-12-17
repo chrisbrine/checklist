@@ -13,12 +13,10 @@ pub(super) fn respond(
             .then_some(Value::String(etag))
     };
     let tag = tag.as_ref().and_then(Value::as_str);
-    let unchanged = tag.is_some()
-        && field(&parts.headers, "if-none-match")?.is_some_and(|tags| {
-            tags.split(',')
-                .map(str::trim)
-                .any(|value| Some(value.strip_prefix("W/").unwrap_or(value)) == tag)
-        });
+    let if_none_match = field(&parts.headers, "if-none-match")?;
+    let unchanged = tag.is_some_and(|expected| {
+        if_none_match.is_some_and(|tags| checklist_api_base::tags_match(tags, expected))
+    });
     let mut response = if unchanged {
         StatusCode::NOT_MODIFIED.into_response()
     } else {

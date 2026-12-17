@@ -37,6 +37,18 @@ impl IdentityService {
             .await
     }
 
+    pub async fn read_project_resource_conditional(
+        &self,
+        access: &str,
+        read: Read<'_>,
+        args: &Value,
+        if_none_match: Option<&str>,
+    ) -> Result<ResourceView, ReadError> {
+        self.project_access()
+            .read_project_resource_conditional(access, read, args, if_none_match)
+            .await
+    }
+
     pub fn write_project_resource<'a>(
         &'a self,
         access: &'a str,

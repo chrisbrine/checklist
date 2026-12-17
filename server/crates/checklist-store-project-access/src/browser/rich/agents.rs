@@ -54,7 +54,7 @@ const SESSIONS: &str =
      WHERE s.project_id=ANY($1::text[]) AND ($2::text IS NULL OR s.machine_id=$2) AND ($3 OR s.is_current)
      ORDER BY s.project_id,s.machine_id,s.session_id LIMIT $4 OFFSET $5";
 
-async fn require_session(db: &mut PgConnection, scope: &Scope<'_>) -> Result<(), Error> {
+pub(super) async fn require_session(db: &mut PgConnection, scope: &Scope<'_>) -> Result<(), Error> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM checklist.agents_roster_sessions
         WHERE project_id=$1 AND session_id=$2)",
@@ -71,7 +71,6 @@ async fn received(
     scope: &Scope<'_>,
     window: &Window,
 ) -> Result<Vec<Value>, Error> {
-    require_session(db, scope).await?;
     let rows = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',r.sort_id,'project_id',r.project_id,'session_id',r.recipient,
           'task_id',m.task_id,'message_id',r.message_id,'sender',CASE m.author_kind

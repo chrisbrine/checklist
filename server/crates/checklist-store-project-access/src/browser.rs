@@ -1,3 +1,4 @@
+mod compact;
 mod list;
 mod rich;
 pub use checklist_store_project_service::browser_protocol;
@@ -8,136 +9,27 @@ use checklist_domain::identity::BrowserCapability;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_identity_access::browser::{BrowserRead, BrowserRequest, coverage};
 pub use checklist_store_identity_service::activity::CursorKey;
-use checklist_store_identity_service::activity::{Cursor, prepare_covered_bootstrap};
+use checklist_store_identity_service::activity::prepare_covered_bootstrap;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
-
-async fn ticket_content(
-    db: &mut PgConnection,
-    reader: &BrowserRead,
-    project: &str,
-) -> Result<(i64, i64, i64), Error> {
-    reader.require(project, BrowserCapability::TicketsRead)?;
-    Ok(sqlx::query_as(include_str!("browser/ticket_head.sql"))
-        .bind(project)
-        .fetch_one(db)
-        .await?)
-}
-
-struct CompactCursor {
-    backward: bool,
-    order: i64,
-}
-
-impl CompactCursor {
-    fn encode(backward: bool, order: i64) -> [u8; 9] {
-        let mut bytes = [0u8; 9];
-        bytes[0] = u8::from(backward);
-        bytes[1..].copy_from_slice(&order.to_be_bytes());
-        bytes
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let [dir, rest @ ..] = bytes else {
-            return Err(Error::CursorReset);
-        };
-        let backward = match dir {
-            0 => false,
-            1 => true,
-            _ => return Err(Error::CursorReset),
-        };
-        let order = i64::from_be_bytes(rest.try_into().map_err(|_| Error::CursorReset)?);
-        Ok(Self { backward, order })
-    }
-}
-
-async fn tickets(
-    db: &mut PgConnection,
-    reader: &BrowserRead,
-    project: &str,
-    after: Option<&CompactCursor>,
-    limit: i64,
-) -> Result<Vec<(i64, Value)>, Error> {
-    reader.require(project, BrowserCapability::TicketsRead)?;
-    let (clause, dir, bound) = match after {
-        None => ("", "", 0_i64),
-        Some(cursor) if !cursor.backward => ("AND t.storage_order>$2", "", cursor.order),
-        Some(cursor) => ("AND t.storage_order<$2", "DESC", cursor.order),
-    };
-    let sql = format!(
-        "SELECT t.storage_order,jsonb_build_object('id',t.id,'project_id',t.project_id,
-                 'key',left(t.key,128),'title',left(t.title,512),'status_name',left(s.name,128))
-         FROM checklist.tickets t
-         LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-         WHERE t.project_id=$1 AND NOT t.archived AND NOT t.trashed AND NOT t.purged {clause}
-         ORDER BY t.storage_order {dir} LIMIT $3"
-    );
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(project)
-        .bind(bound)
-        .bind(limit)
-        .fetch_all(db)
-        .await?)
-}
-
-fn seal_compact(cursor: &Cursor<'_>, backward: bool, order: i64) -> Result<String, Error> {
-    let bytes = CompactCursor::encode(backward, order);
-    cursor.seal_stable_payload(&bytes)
-}
-
-struct CompactPage {
-    tasks: Vec<Value>,
-    more: bool,
-    next: Option<String>,
-    previous: Option<String>,
-}
-
-fn compact_window(
-    mut rows: Vec<(i64, Value)>,
-    limit: usize,
-    page_cursor: Option<&CompactCursor>,
-    cursor: &Cursor<'_>,
-) -> Result<CompactPage, Error> {
-    let backward = page_cursor.is_some_and(|c| c.backward);
-    let extra = rows.len() > limit;
-    rows.truncate(limit);
-    if backward {
-        rows.reverse();
-    }
-    let more = if backward { !rows.is_empty() } else { extra };
-    let has_prev = if backward {
-        extra && !rows.is_empty()
-    } else {
-        page_cursor.is_some() && !rows.is_empty()
-    };
-    let next = more
-        .then(|| {
-            rows.last()
-                .map(|(order, _)| seal_compact(cursor, false, *order))
-        })
-        .flatten()
-        .transpose()?;
-    let previous = has_prev
-        .then(|| {
-            rows.first()
-                .map(|(order, _)| seal_compact(cursor, true, *order))
-        })
-        .flatten()
-        .transpose()?;
-    let tasks = rows.into_iter().map(|(_, row)| row).collect();
-    Ok(CompactPage {
-        tasks,
-        more,
-        next,
-        previous,
-    })
-}
 
 /// The project list (with an optional continuation cursor) or the bootstrap
 /// snapshot, whose first project page shares the covered event cursor.
 pub enum BrowserProjection {
     Projects(Option<String>),
     Bootstrap,
+}
+
+fn not_modified_response(etag: String) -> BrowserResponse {
+    BrowserResponse { body: BrowserBody::Json(Value::Null), etag: Some(etag), not_modified: true }
+}
+
+struct ReadListOptions<'a> {
+    key: &'a CursorKey,
+    projection: BrowserProjection,
+    owner_writes: bool,
+    session: &'a str,
+    validator: Option<&'a str>,
 }
 
 impl ProjectAccess<'_> {
@@ -147,13 +39,16 @@ impl ProjectAccess<'_> {
         key: &CursorKey,
         projection: BrowserProjection,
         owner_writes: bool,
-    ) -> Result<Value, AuthError> {
+        validator: Option<&str>,
+    ) -> Result<BrowserResponse, AuthError> {
         let (tx, reader) = self
             .identity
             .browser_snapshot(&request.access, request.peer())
             .await?;
-        self.read_snapshot(tx, &reader, key, projection, owner_writes)
-            .await
+        let options = ReadListOptions {
+            key, projection, owner_writes, session: &request.session, validator,
+        };
+        self.read_snapshot(tx, &reader, options).await
     }
 
     pub async fn owner_web_read(
@@ -161,49 +56,106 @@ impl ProjectAccess<'_> {
         access: &str,
         key: &CursorKey,
         projection: BrowserProjection,
-    ) -> Result<Value, AuthError> {
+        validator: Option<&str>,
+    ) -> Result<BrowserResponse, AuthError> {
         let (tx, reader) = self.identity.owner_web_snapshot(access).await?;
-        self.read_snapshot(tx, &reader, key, projection, true).await
+        let options = ReadListOptions {
+            key, projection, owner_writes: true, session: "owner_web", validator,
+        };
+        self.read_snapshot(tx, &reader, options).await
     }
 
     async fn read_snapshot(
         &self,
-        mut tx: Transaction<'static, Postgres>,
+        tx: Transaction<'static, Postgres>,
         reader: &BrowserRead,
-        key: &CursorKey,
-        projection: BrowserProjection,
-        owner_writes: bool,
-    ) -> Result<Value, AuthError> {
-        let bootstrap = matches!(projection, BrowserProjection::Bootstrap);
-        let cursor = match &projection {
-            BrowserProjection::Projects(cursor) => cursor.as_deref(),
-            BrowserProjection::Bootstrap => None,
-        };
-        let page = list::ListPage {
-            key,
-            binding: reader.binding(self.primary.identity()),
-            cursor,
-        };
+        options: ReadListOptions<'_>,
+    ) -> Result<BrowserResponse, AuthError> {
+        let bootstrap = matches!(options.projection, BrowserProjection::Bootstrap);
         let events_covered = bootstrap
             && reader
                 .grants()
                 .iter()
                 .any(|grant| grant.capabilities.contains(&BrowserCapability::EventsRead));
         if events_covered {
-            let coverage = coverage(reader, None, true)?;
-            let mut snapshot = prepare_covered_bootstrap(self.primary, tx, &coverage, key).await?;
-            let data = list::projects(snapshot.connection(), reader, owner_writes, &page).await?;
-            let cursor = snapshot.finish().await?;
-            return Ok(json!({"data":data,"events_covered":true,"event_cursor":cursor}));
+            return self.read_covered_bootstrap(tx, reader, options).await;
         }
-        let data = list::projects(&mut tx, reader, owner_writes, &page).await?;
-        tx.commit().await?;
-        let body = if bootstrap {
-            json!({"data":data,"events_covered":false,"event_cursor":null})
-        } else {
-            json!({"data":data})
+        self.read_projects_page(tx, reader, options, bootstrap)
+            .await
+    }
+
+    async fn read_covered_bootstrap(
+        &self,
+        tx: Transaction<'static, Postgres>,
+        reader: &BrowserRead,
+        options: ReadListOptions<'_>,
+    ) -> Result<BrowserResponse, AuthError> {
+        let identity_binding = reader.binding(self.primary.identity());
+        let scoped = json!([&identity_binding, options.session]);
+        let projects_state = reader.projects_state();
+        let coverage = coverage(reader, None, true)?;
+        let mut snapshot =
+            prepare_covered_bootstrap(self.primary, tx, &coverage, options.key).await?;
+        let (epoch, head, now) = snapshot.validator_state();
+        let key_fp = options.key.fingerprint()?;
+        let etag = rich::validator_tag(
+            &scoped,
+            &json!(["bootstrap", options.owner_writes]),
+            &json!([&projects_state, true, epoch, head]),
+            Some((now.div_euclid(3600), &key_fp)),
+        )?;
+        if options.validator == Some(etag.as_str()) {
+            snapshot.commit().await?;
+            return Ok(not_modified_response(etag));
+        }
+        let page = list::ListPage {
+            key: options.key,
+            binding: identity_binding,
+            cursor: None,
         };
-        Ok(body)
+        let data =
+            list::projects(snapshot.connection(), reader, options.owner_writes, &page).await?;
+        let cursor = snapshot.finish().await?;
+        Ok(BrowserResponse {
+            body: BrowserBody::Json(
+                json!({"data":data,"events_covered":true,"event_cursor":cursor}),
+            ),
+            etag: Some(etag),
+            not_modified: false,
+        })
+    }
+
+    async fn read_projects_page(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        reader: &BrowserRead,
+        options: ReadListOptions<'_>,
+        bootstrap: bool,
+    ) -> Result<BrowserResponse, AuthError> {
+        let cursor = match &options.projection {
+            BrowserProjection::Projects(cursor) => cursor.as_deref(),
+            BrowserProjection::Bootstrap => None,
+        };
+        let identity_binding = reader.binding(self.primary.identity());
+        let scoped = json!([&identity_binding, options.session]);
+        let selector = projects_selector(bootstrap, options.owner_writes, cursor);
+        let state = json!([reader.projects_state(), false]);
+        let tag_plain = rich::validator_tag(&scoped, &selector, &state, None)?;
+        if cursor.is_none() && options.validator == Some(tag_plain.as_str()) {
+            tx.commit().await?;
+            return Ok(not_modified_response(tag_plain));
+        }
+        let page = list::ListPage { key: options.key, binding: identity_binding, cursor };
+        let data = list::projects(&mut tx, reader, options.owner_writes, &page).await?;
+        let etag =
+            projects_etag(&mut tx, options.key, (&scoped, &selector, &state), &data, tag_plain)
+                .await?;
+        let not_modified = options.validator == Some(etag.as_str());
+        tx.commit().await?;
+        if not_modified {
+            return Ok(not_modified_response(etag));
+        }
+        Ok(projects_response(bootstrap, data, etag))
     }
 
     pub async fn browser_compact(
@@ -220,37 +172,46 @@ impl ProjectAccess<'_> {
             .await?;
         let project =
             checklist_domain::browser_selector::decode(selector).ok_or(Error::InvalidInput)?;
-        let (fence, window, now) = ticket_content(&mut tx, &reader, &project).await?;
-        let limit = query.limit(50) as i64;
+        let options = compact::CompactReadOptions {
+            session: &request.session,
+            key,
+            project: &project,
+            query,
+            validator,
+        };
         let binding = reader.binding(self.primary.identity());
-        let selector = json!([&project, limit, fence, window]);
-        let bucket = now.div_euclid(3600);
-        let cursor = Cursor::new(key, now, "browser-tickets-v1", &binding, &selector)?;
-        let page_cursor = query
-            .get("cursor")
-            .map(|value| CompactCursor::decode(&cursor.open_payload(value)?))
-            .transpose()?;
-        let rows = tickets(&mut tx, &reader, &project, page_cursor.as_ref(), limit + 1).await?;
-        let CompactPage {
-            tasks,
-            more,
-            next,
-            previous,
-        } = compact_window(rows, limit as usize, page_cursor.as_ref(), &cursor)?;
-        let body = json!({"data":{"tasks":tasks,"has_more":more,"next_cursor":next,"previous_cursor":previous}});
-        let scoped = json!([binding, request.session]);
-        let etag = rich::tag(
-            &scoped,
-            &json!(["compact_tickets", selector, query]),
-            &body,
-            bucket,
-        )?;
-        let not_modified = validator == Some(etag.as_str());
+        let response = compact::read(&mut tx, &reader, binding, options).await?;
         tx.commit().await?;
-        Ok(BrowserResponse {
-            body: BrowserBody::Json(body),
-            etag: Some(etag),
-            not_modified,
-        })
+        Ok(response)
     }
+}
+
+fn projects_selector(bootstrap: bool, owner_writes: bool, cursor: Option<&str>) -> Value {
+    if bootstrap { json!(["bootstrap", owner_writes]) } else { json!(["projects", owner_writes, cursor]) }
+}
+
+async fn projects_etag(
+    tx: &mut PgConnection,
+    key: &CursorKey,
+    (scoped, selector, state): (&Value, &Value, &Value),
+    data: &Value,
+    tag_plain: String,
+) -> Result<String, Error> {
+    if data["has_more"] != true {
+        return Ok(tag_plain);
+    }
+    let now: i64 = sqlx::query_scalar("SELECT extract(epoch from statement_timestamp())::bigint")
+        .fetch_one(tx)
+        .await?;
+    let key_fp = key.fingerprint()?;
+    rich::validator_tag(scoped, selector, state, Some((now.div_euclid(3600), &key_fp)))
+}
+
+fn projects_response(bootstrap: bool, data: Value, etag: String) -> BrowserResponse {
+    let body = if bootstrap {
+        json!({"data":data,"events_covered":false,"event_cursor":null})
+    } else {
+        json!({"data":data})
+    };
+    BrowserResponse { body: BrowserBody::Json(body), etag: Some(etag), not_modified: false }
 }

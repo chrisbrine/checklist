@@ -1,0 +1,104 @@
+import Foundation
+
+enum ProjectionClass: Hashable, CaseIterable {
+    case projects, workspace, ticketsList, ticketDetail, history, epics, triages, policy, taxonomy
+    case projectDetail, agents, media, messages, orchestrator, backups, other
+}
+struct ClassifiedProjection { let kind: ProjectionClass; let taskID: String? }
+
+private enum ProjectionInvalidationRules {
+    static let rootClasses: [String: ProjectionClass] = ["projects": .projects, "workspace": .workspace, "tickets": .ticketsList, "agents": .agents, "orchestrator": .orchestrator, "backups": .backups]
+    static let sectionClasses: [String: ProjectionClass] = [
+        "epics": .epics, "triages": .triages, "batches": .triages, "policy": .policy, "taxonomy": .taxonomy, "settings": .projectDetail,
+        "icon": .projectDetail, "media": .media, "messages": .messages, "requests": .messages, "review-requests": .ticketDetail,
+    ]
+    static let allClasses = Set(ProjectionClass.allCases)
+    static let workSet: Set<ProjectionClass> = [.ticketsList, .ticketDetail, .history, .triages, .workspace, .media]
+    static let taskSet: Set<ProjectionClass> = workSet.union([.projects, .epics, .agents, .messages]).subtracting([.media])
+    static let taxSet: Set<ProjectionClass> = [.taxonomy, .ticketsList, .ticketDetail, .epics, .triages, .projectDetail, .projects, .workspace]
+    static let msgSet: Set<ProjectionClass> = [.messages, .history, .ticketDetail, .ticketsList, .workspace, .agents]
+    static let mediaSet: Set<ProjectionClass> = [.media, .workspace, .ticketsList, .ticketDetail, .messages]
+    static let agentSet: Set<ProjectionClass> = [.agents, .orchestrator, .projects, .workspace, .ticketsList, .ticketDetail, .history]
+    static let triageSet: Set<ProjectionClass> = [.projects, .triages, .ticketsList, .epics, .ticketDetail, .workspace]
+    static let backupSet: Set<ProjectionClass> = [.backups, .workspace, .projects, .projectDetail]
+    static let entityClasses: [String: Set<ProjectionClass>] = [
+        "task": taskSet, "ticket": taskSet, "relation": [.projects, .ticketsList, .ticketDetail, .history, .epics, .triages, .workspace],
+        "attachment": workSet.union([.backups]), "object": workSet.union([.projects, .projectDetail, .backups]),
+        "attempt": workSet.union([.agents]), "review": workSet, "finding": workSet, "batch": workSet,
+        "epic": [.projects, .epics, .ticketsList, .ticketDetail, .projectDetail, .workspace], "triage": triageSet, "group": triageSet,
+        "status": taxSet, "tag": taxSet, "taxonomy": taxSet,
+        "policy": [.policy, .projectDetail, .projects, .ticketsList, .ticketDetail, .workspace, .backups],
+        "project": allClasses, "project_settings": allClasses, "import_receipt": allClasses,
+        "workspace": [.projects, .projectDetail, .workspace, .ticketsList, .agents],
+        "message": msgSet, "delivery": msgSet, "request": msgSet, "human_request": msgSet, "direction": msgSet,
+        "session": agentSet, "machine": agentSet, "agent": agentSet,
+        "orchestrator": [.orchestrator, .agents, .workspace, .projects, .projectDetail],
+        "backup": backupSet, "backup_generation": backupSet, "restore": backupSet,
+    ]
+    static let prefixOverrides: [(String, String)] = [
+        ("work_", "task"), ("import_", "import_receipt"), ("storage_", "object"), ("cleanup_", "object"),
+        ("human_request_", "human_request"), ("checklist_orchestrator_", "orchestrator"), ("media_", "media_round"),
+    ]
+    static let singleTaskCommands: Set<String> = ["task_edit", "task_transition", "task_complete", "task_archive"]
+
+    static func classify(_ url: URL) -> ClassifiedProjection {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count >= 2, parts[0] == "v1" else { return .init(kind: .other, taskID: nil) }
+        if parts[1] == "projects", parts.count >= 3 { return classifyProject(parts, url: url) }
+        if parts[1] == "queries", parts.count >= 3 {
+            return .init(kind: parts[2].hasPrefix("media_") ? .media : (parts[2].hasPrefix("backup_") || parts[2].hasPrefix("restore_") ? .backups : .other), taskID: nil)
+        }
+        return .init(kind: rootClasses[parts[1]] ?? .other, taskID: nil)
+    }
+    private static func classifyProject(_ parts: [String], url: URL) -> ClassifiedProjection {
+        guard parts.count >= 4 else { return .init(kind: .projectDetail, taskID: nil) }
+        if parts[3] == "tickets" {
+            guard parts.count >= 5 else { return .init(kind: .ticketsList, taskID: nil) }
+            let narrow = parts[4] != "by-key" && parts.count >= 6 && (parts[5] == "attachments" || parts[5] == "health")
+            return .init(kind: .ticketDetail, taskID: narrow ? parts[4] : nil)
+        }
+        if parts[3] == "history" { return .init(kind: .history, taskID: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "task_id" }?.value) }
+        return .init(kind: sectionClasses[parts[3]] ?? .other, taskID: nil)
+    }
+    static func sameProject(_ key: ProjectionKey, _ project: String?) -> Bool {
+        project == nil || key.query.projectID == nil || key.query.projectID.opaqueID == project.opaqueID
+    }
+    private static func matchesTask(_ kind: String, _ id: String, _ routeTask: String?) -> Bool {
+        guard (kind == "task" || kind == "ticket"), id != "*", let routeTask else { return true }
+        return routeTask.opaqueID == id.opaqueID
+    }
+    static func matches(_ key: ProjectionKey, project: String?, entityKind: String?, entityID: String?) -> Bool {
+        guard sameProject(key, project) else { return false }
+        guard let entityKind, let entityID, let affected = entityKind.hasPrefix("media_") ? mediaSet : entityClasses[entityKind] else { return key.query.projectID == nil || key.query.projectID.opaqueID == project.opaqueID }
+        let route = classify(key.query.url)
+        return route.kind == .other || (affected.contains(route.kind) && matchesTask(entityKind, entityID, route.taskID))
+    }
+    static func commandTarget(_ intent: OwnerIntent) -> (String?, String?) {
+        let kind = prefixOverrides.first(where: { intent.method.hasPrefix($0.0) })?.1 ?? intent.method.firstIndex(of: "_").flatMap { let s = String(intent.method[..<$0]); return entityClasses[s] != nil ? s : nil }
+        guard let kind else { return (nil, nil) }
+        guard singleTaskCommands.contains(intent.method), let object = try? JSONSerialization.jsonObject(with: intent.arguments) as? [String: Any],
+              let taskID = object["task_id"] as? String, !taskID.isEmpty else { return (kind, "*") }
+        return (kind, taskID)
+    }
+}
+
+extension ChecklistClient {
+    func invalidateProjections(matching predicate: (ProjectionKey) -> Bool) {
+        cache.purge(where: predicate); for (key, read) in reads where predicate(key) { read.task.cancel(); reads[key] = nil }
+    }
+    func invalidateProjections(for changes: [ResourceInvalidation]) {
+        guard !changes.isEmpty else { return }
+        invalidateProjections { key in
+            changes.contains { c in
+                (c.kind == "grant_revoked" || c.kind == "scope_revoked")
+                    ? ProjectionInvalidationRules.sameProject(key, c.projectID)
+                    : ProjectionInvalidationRules.matches(key, project: c.projectID, entityKind: c.entityKind, entityID: c.entityID)
+            }
+        }
+    }
+    func invalidateProjections(forCommitted intent: OwnerIntent) {
+        let (kind, id) = ProjectionInvalidationRules.commandTarget(intent)
+        guard let kind else { invalidateProjections(project: intent.target.projectID); return }
+        invalidateProjections { ProjectionInvalidationRules.matches($0, project: intent.target.projectID, entityKind: kind, entityID: id) }
+    }
+}

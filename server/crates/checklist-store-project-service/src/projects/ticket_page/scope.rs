@@ -52,7 +52,7 @@ fn invalid_ids(ids: &[String]) -> bool {
 pub(super) fn ids<'a>(
     p: Option<&'a str>,
     owner_view: bool,
-    projects: &'a [Value],
+    projects: &'a [ProjectRevision],
     state: &'a ReadState<'_>,
 ) -> Result<Vec<&'a str>, Fault> {
     if let Some(p) = p {
@@ -65,8 +65,8 @@ pub(super) fn ids<'a>(
     } else {
         Ok(projects
             .iter()
-            .filter(|row| row["archived"] != true)
-            .filter_map(|row| row["id"].as_str())
+            .filter(|row| !row.archived)
+            .map(|row| row.id.as_str())
             .collect())
     }
 }

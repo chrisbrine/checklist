@@ -4,30 +4,35 @@ use super::{
 };
 use std::collections::HashMap;
 
+pub(super) const ICON_SQL: &str =
+    "SELECT jsonb_build_object('object_id',o.id,'version',o.object_version::text,'sha256',encode(o.sha256,'hex'))
+     FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
+     WHERE r.project_id=p.id AND r.ref_kind='project' AND r.ref_id=p.id AND r.representation='icon' AND r.active
+       AND o.project_id=p.id AND o.state='available' ORDER BY o.object_version DESC,o.id LIMIT 1";
+
+pub(super) async fn taxonomy_detail(
+    db: &mut PgConnection,
+    project: &str,
+    revision: &str,
+) -> Result<Value, Error> {
+    let (statuses, tags) = taxonomy(db, &[project]).await?;
+    detail!(
+        Taxonomy,
+        json!({"project_id":project,"revision":revision,"statuses":statuses,"tags":tags})
+    )
+}
+
 pub(super) async fn detail(db: &mut PgConnection, scope: &Scope<'_>) -> Result<Value, Error> {
     let project = scope.project()?;
     match scope.kind {
         ReadKind::Project => detail!(Project, project_detail(db, project).await?),
         ReadKind::Policy => detail!(Policy, policy(db, project).await?),
-        ReadKind::Taxonomy => {
-            let revision: String = sqlx::query_scalar(
-                "SELECT taxonomy_revision::text FROM checklist.projects WHERE id=$1",
-            )
-            .bind(project)
-            .fetch_one(&mut *db)
-            .await?;
-            let (statuses, tags) = taxonomy(db, &[project]).await?;
-            detail!(
-                Taxonomy,
-                json!({"project_id":project,"revision":revision,"statuses":statuses,"tags":tags})
-            )
-        }
         _ => Err(Error::InvalidInput),
     }
 }
 
 async fn project_detail(db: &mut PgConnection, p: &str) -> Result<Value, Error> {
-    sqlx::query_scalar(
+    let sql = format!(
         "SELECT jsonb_build_object('id',p.id,'selector','p1_' || encode(convert_to(p.id,'UTF8'),'hex'),
            'revision',p.revision::text,'name',p.name,'archived',p.archived,
            'brief',COALESCE(p.details->>'brief',''),
@@ -35,12 +40,14 @@ async fn project_detail(db: &mut PgConnection, p: &str) -> Result<Value, Error> 
              FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.details->'pinned_decisions')='array'
                 THEN p.details->'pinned_decisions' ELSE '[]'::jsonb END) pin
              WHERE pin->>'id' IS NOT NULL AND pin->>'body' IS NOT NULL),'[]'::jsonb),
-           'icon',(SELECT jsonb_build_object('object_id',o.id,'version',o.object_version::text,'sha256',encode(o.sha256,'hex'))
-              FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
-              WHERE r.project_id=p.id AND r.ref_kind='project' AND r.ref_id=p.id AND r.representation='icon' AND r.active
-                AND o.project_id=p.id AND o.state='available' ORDER BY o.object_version DESC,o.id LIMIT 1))
-         FROM checklist.projects p WHERE p.id=$1")
-        .bind(p).fetch_optional(db).await?.ok_or(Error::NotFound)
+           'icon',({ICON_SQL}))
+         FROM checklist.projects p WHERE p.id=$1"
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(p)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::NotFound)
 }
 
 async fn policy(db: &mut PgConnection, p: &str) -> Result<Value, Error> {

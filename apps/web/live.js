@@ -1,10 +1,14 @@
+import {affects, cachedAuxRead, extractTicketDeltas, mergeBatch, rowDeltaPayload} from "./cache.js";
 import {readEvents} from "./events.js";
 import {Lane, failureText, interrupted} from "./loader.js";
-import {AccessRequired, TemporaryReadFailure, readAllProjects, readPage} from "./read.js";
+import {AccessRequired, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize, projectSelector} from "./routes.js";
+
+export {affects, extractTicketDeltas};
 
 const minimumDelay = 1000;
 const maximumDelay = 10000;
+const projectsInfo = {project: null, classes: ["projects"], capability: "projects_read"};
 
 const expansions = {
   tickets: ["tickets", "triages", "epics"],
@@ -23,27 +27,14 @@ export function changeClasses(change) {
 }
 
 function emptyBatch(generation) {
-  return {cursor: null, generation, all: false, changes: new Map()};
-}
-
-function merge(target, source) {
-  target.all ||= source.all;
-  for (const [project, classes] of source.changes) {
-    const known = target.changes.get(project) ?? new Set();
-    for (const value of classes) known.add(value);
-    target.changes.set(project, known);
-  }
-}
-
-/** True when a route description ({project, classes}) is covered by the batch. */
-export function affects(batch, info) {
-  if (!info) return batch.all;
-  if (batch.all) return true;
-  for (const [project, classes] of batch.changes) {
-    if (info.project !== null && info.project !== project) continue;
-    if (info.classes.some(value => classes.has(value))) return true;
-  }
-  return false;
+  return {
+    cursor: null,
+    generation,
+    all: false,
+    changes: new Map(),
+    tickets: new Map(),
+    ticketScopeComplete: new Map(),
+  };
 }
 
 /** One applied and one pending SSE frontier with coalesced invalidations. */
@@ -56,7 +47,7 @@ export class LiveFrontier {
   receive(frame, data, decode) {
     const batch = this.pending ?? emptyBatch(this.generation);
     batch.cursor = frame.cursor;
-    if (frame.type === "change") merge(batch, this.#change(data, decode));
+    if (frame.type === "change") mergeBatch(batch, this.#change(data, decode));
     this.pending = batch;
   }
 
@@ -64,7 +55,19 @@ export class LiveFrontier {
     const batch = emptyBatch(this.generation);
     try {
       const change = decode(data);
-      batch.changes.set(projectSelector(change.project_id), changeClasses(change));
+      const selector = projectSelector(change.project_id);
+      const classes = changeClasses(change);
+      batch.changes.set(selector, classes);
+      const touchesTickets = classes.has("tickets") || classes.has("history");
+      if (touchesTickets) {
+        const deltas = extractTicketDeltas(change, data);
+        if (deltas.size > 0) {
+          batch.tickets.set(selector, deltas);
+          batch.ticketScopeComplete.set(selector, true);
+        } else {
+          batch.ticketScopeComplete.set(selector, false);
+        }
+      }
     } catch {
       batch.all = true;
     }
@@ -84,7 +87,7 @@ export class LiveFrontier {
       this.pending = batch;
       return;
     }
-    merge(this.pending, batch);
+    mergeBatch(this.pending, batch);
   }
 
   complete(batch) {
@@ -137,6 +140,7 @@ export class Workspace {
   #retry = null;
   #pause = null;
   #running = false;
+  #disconnected = false;
   #epoch = 0;
   #backoff = new Backoff();
 
@@ -160,6 +164,7 @@ export class Workspace {
     clearTimeout(this.#pause);
     this.#retry = null;
     this.#pause = null;
+    this.#disconnected = false;
     this.#epoch += 1;
     this.#backoff.reset();
     this.frontier.reset(null);
@@ -227,19 +232,36 @@ export class Workspace {
   async #refreshProjects() {
     const decode = this.app.core.decodeProjects;
     const {projects} = await this.app.run(this.rail, signal => readAllProjects(
-      async () => JSON.parse(decode(await readPage("/v1/projects", signal))), signal, decode));
+      async () => JSON.parse(decode((await cachedAuxRead(this.app.cache, "/v1/projects", signal, projectsInfo)).text)),
+      signal, decode));
     return this.app.applyProjects(projects);
+  }
+
+  async #refreshMain(batch, listed, detailed) {
+    const deltas = typeof this.app.main.applyDeltas === "function" ? rowDeltaPayload(batch, listed) : null;
+    if (deltas) {
+      const handled = await this.app.main.applyDeltas(deltas);
+      if (handled === true) {
+        const keep = new Set(detailed.map(normalize));
+        if (projectsChanged(batch)) keep.add("/v1/projects");
+        this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
+        return true;
+      }
+    }
+    return this.app.main.load("passive");
   }
 
   /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */
   async #refreshVisible(batch) {
     const listed = this.app.main.paths();
     const detailed = this.app.detail.paths();
-    this.app.cache.invalidate(info => affects(batch, info), new Set([...listed, ...detailed].map(normalize)));
+    const keep = new Set([...listed, ...detailed].map(normalize));
+    if (projectsChanged(batch)) keep.add("/v1/projects");
+    this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
     const work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
-    if (listed.some(path => affects(batch, describe(path)))) work.push(this.app.main.load("passive"));
-    if (detailed.some(path => affects(batch, describe(path)))) work.push(this.app.detail.load("passive"));
+    if (listed.some(path => affects(batch, describe(path), path))) work.push(this.#refreshMain(batch, listed, detailed));
+    if (detailed.some(path => affects(batch, describe(path), path))) work.push(this.app.detail.load("passive"));
     await allCurrent(work);
   }
 
@@ -252,6 +274,10 @@ export class Workspace {
       await this.#refreshVisible(batch);
       this.frontier.complete(batch);
       this.#backoff.reset();
+      if (this.#disconnected) {
+        this.#disconnected = false;
+        this.app.status("Connected", false);
+      }
       this.app.markStale(false);
     } catch (error) {
       if (error instanceof AccessRequired || epoch !== this.#epoch) return;
@@ -293,9 +319,11 @@ export class Workspace {
         }));
       } catch (error) {
         if (signal.aborted || error instanceof AccessRequired) return;
+        this.#disconnected = true;
         if (error instanceof TemporaryReadFailure) this.app.status("Live updates are temporarily unavailable. Retrying…", true);
       }
       if (signal.aborted) return;
+      this.#disconnected = true;
       await new Promise(resolve => setTimeout(resolve, backoff.next()));
     }
   }

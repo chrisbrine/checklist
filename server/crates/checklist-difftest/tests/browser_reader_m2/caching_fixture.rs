@@ -179,6 +179,10 @@ pub(super) struct MeasuredFixture {
 
 impl MeasuredFixture {
     pub(super) async fn new() -> Self {
+        Self::with_connections(1).await
+    }
+
+    pub(super) async fn with_connections(max_connections: u32) -> Self {
         let endpoint = disposable_endpoint();
         let db = create_disposable_database(&endpoint).await;
         let setup_pool = PgPoolOptions::new()
@@ -193,7 +197,7 @@ impl MeasuredFixture {
 
         let proxy = WireProxy::start(&endpoint).await;
         let pool = PgPoolOptions::new()
-            .max_connections(1)
+            .max_connections(max_connections)
             .connect_with(proxy.connect_options(&endpoint, &db))
             .await
             .unwrap();

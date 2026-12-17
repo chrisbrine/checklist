@@ -68,7 +68,11 @@ fn conditional_admission_is_singleton_strong_and_cacheable() {
     let mut headers = headers();
     for (path, tag, expected) in [
         ("/v1/tickets", "\"exact\"", Some("\"exact\"")),
+        ("/v1/projects", "\"proj-tag\"", Some("\"proj-tag\"")),
+        ("/v1/workspace/bootstrap", "\"boot-tag\"", Some("\"boot-tag\"")),
         ("/v1/tickets", "W/\"weak\"", None),
+        ("/v1/projects", "W/\"weak\"", None),
+        ("/v1/workspace/bootstrap", "*", None),
         ("/v1/tickets", "*", None),
         ("/v1/web/session", "\"exact\"", None),
         ("/v1/events", "\"exact\"", None),

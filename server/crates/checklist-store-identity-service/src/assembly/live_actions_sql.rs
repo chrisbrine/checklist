@@ -27,62 +27,27 @@ struct GrantsWithPrimary {
 
 fn to_actions(r: Grants) -> LiveAgentActions {
     let caps = [r.attested, r.agent, r.workspace, r.machine];
-    LiveAgentActions::from_row(
-        r.project,
-        r.generation,
-        r.permission,
-        r.roles,
-        caps,
-        r.owner_capabilities,
-    )
+    LiveAgentActions::from_row(r.project, r.generation, r.permission, r.roles, caps, r.owner_capabilities)
 }
 
 pub(super) async fn fetch_locked_project_actions(db: &mut PgConnection, issuer: &str, project: &str) -> Result<Option<LiveAgentActions>, Error> {
-    let row: Option<Grants> = sqlx::query_as(include_str!("project_actions_lock.sql"))
-        .bind(issuer).bind(project).fetch_optional(db).await?;
+    let row: Option<Grants> = sqlx::query_as(include_str!("project_actions_lock.sql")).bind(issuer).bind(project).fetch_optional(db).await?;
     Ok(row.map(to_actions))
 }
 
-pub(super) async fn fetch_actions(
-    db: &mut PgConnection,
-    issuer: &str,
-    project: Option<&str>,
-) -> Result<Option<LiveAgentActions>, Error> {
+pub(super) async fn fetch_actions(db: &mut PgConnection, issuer: &str, project: Option<&str>) -> Result<Option<LiveAgentActions>, Error> {
     let row: Option<Grants> = match project {
-        Some(project) => {
-            sqlx::query_as(include_str!("live_actions_project.sql"))
-                .bind(issuer)
-                .bind(project)
-                .fetch_optional(db)
-                .await?
-        }
-        None => {
-            sqlx::query_as(include_str!("live_actions_primary.sql"))
-                .bind(issuer)
-                .fetch_optional(db)
-                .await?
-        }
+        Some(project) => sqlx::query_as(include_str!("live_actions_project.sql")).bind(issuer).bind(project).fetch_optional(db).await?,
+        None => sqlx::query_as(include_str!("live_actions_primary.sql")).bind(issuer).fetch_optional(db).await?,
     };
     Ok(row.map(to_actions))
 }
 
-pub(super) async fn fetch_actions_with_primary(
-    db: &mut PgConnection,
-    issuer: &str,
-) -> Result<(Option<String>, Vec<LiveAgentActions>), Error> {
-    let rows: Vec<GrantsWithPrimary> = sqlx::query_as(include_str!("live_actions_all.sql"))
-        .bind(issuer)
-        .bind(MAX_PROJECTS + 1)
-        .fetch_all(db)
-        .await?;
-    if rows.len() > MAX_PROJECTS as usize {
-        return Err(Error::Conflict);
-    }
+pub(super) async fn fetch_actions_with_primary(db: &mut PgConnection, issuer: &str) -> Result<(Option<String>, Vec<LiveAgentActions>), Error> {
+    let rows: Vec<GrantsWithPrimary> = sqlx::query_as(include_str!("live_actions_all.sql")).bind(issuer).bind(MAX_PROJECTS + 1).fetch_all(db).await?;
+    if rows.len() > MAX_PROJECTS as usize { return Err(Error::Conflict); }
     let primary = rows.first().map(|r| r.primary_project.clone());
-    Ok((
-        primary,
-        rows.into_iter().map(|r| to_actions(r.grants)).collect(),
-    ))
+    Ok((primary, rows.into_iter().map(|r| to_actions(r.grants)).collect()))
 }
 
 pub async fn describe_session_proof(

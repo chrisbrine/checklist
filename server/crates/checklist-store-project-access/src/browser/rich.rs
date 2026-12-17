@@ -5,10 +5,14 @@ use checklist_store_core::DraftReadiness;
 use checklist_store_projects::keys::{KeyKind, resolve_id};
 
 mod agents;
+mod page_fence;
 mod pages;
 mod projects;
 mod requests;
 mod tickets;
+mod validator;
+
+pub(super) use validator::{match_paged_tag, validator_tag};
 
 pub enum BrowserBody {
     Json(Value),
@@ -30,6 +34,7 @@ pub struct BrowserReadSpec<'a> {
 }
 
 struct Scope<'a> {
+    reader: &'a BrowserRead,
     kind: ReadKind,
     draft_readiness: DraftReadiness,
     project: Option<String>,
@@ -75,32 +80,10 @@ impl ProjectAccess<'_> {
     ) -> Result<BrowserResponse, AuthError> {
         let mut scope = Scope::new(reader, &spec)?;
         let binding = json!([reader.binding(self.primary.identity()), session]);
-        let (body, bucket) = scope.read(&mut tx, key, &binding).await?;
-        let etag = scope.validator(&binding, &body, bucket)?;
-        let not_modified = etag.is_some() && etag.as_deref() == spec.validator;
+        let response = scope.read(&mut tx, key, &binding, spec.validator).await?;
         tx.commit().await?;
-        Ok(BrowserResponse {
-            body,
-            etag,
-            not_modified,
-        })
+        Ok(response)
     }
-}
-
-pub(super) fn tag(
-    binding: &Value,
-    selector: &Value,
-    value: &Value,
-    bucket: i64,
-) -> Result<String, Error> {
-    let hash = Digest::canonical(&(
-        "checklist-browser-read-v1",
-        binding,
-        selector,
-        bucket,
-        value,
-    ))?;
-    Ok(format!("\"{hash}\""))
 }
 
 impl<'a> Scope<'a> {
@@ -143,6 +126,7 @@ impl<'a> Scope<'a> {
                 .map(str::to_owned)
         });
         Ok(Self {
+            reader,
             kind: path.kind,
             draft_readiness,
             project,
@@ -153,6 +137,15 @@ impl<'a> Scope<'a> {
         })
     }
 
+    fn project_grant(&self) -> Result<&checklist_store_identity_access::browser::BrowserProjectGrant, Error> {
+        let project = self.project()?;
+        self.reader
+            .grants()
+            .iter()
+            .find(|grant| grant.project_id == project)
+            .ok_or(Error::NotFound)
+    }
+
     fn project(&self) -> Result<&str, Error> {
         self.project.as_deref().ok_or(Error::InvalidInput)
     }
@@ -161,26 +154,11 @@ impl<'a> Scope<'a> {
         self.object.as_deref().ok_or(Error::InvalidInput)
     }
 
-    fn validator(
-        &self,
-        binding: &Value,
-        body: &BrowserBody,
-        bucket: i64,
-    ) -> Result<Option<String>, Error> {
-        if !self.kind.cacheable(self.query) {
-            return Ok(None);
-        }
-        let BrowserBody::Json(value) = body else {
-            return Err(Error::Conflict);
-        };
-        tag(binding, &self.selector(), value, bucket).map(Some)
-    }
-
     fn selector(&self) -> Value {
         json!([self.kind, self.project, self.object, self.query])
     }
 
-    async fn resolve_ticket(&mut self, db: &mut PgConnection, exact: bool) -> Result<(), Error> {
+    async fn resolve_ticket_id(&mut self, db: &mut PgConnection, exact: bool) -> Result<String, Error> {
         let project = self.project()?;
         let selector = self.object()?;
         let id = if exact {
@@ -190,11 +168,16 @@ impl<'a> Scope<'a> {
                 .await
                 .map_err(store_error)?
         };
+        Ok(id)
+    }
+
+    async fn resolve_ticket(&mut self, db: &mut PgConnection, exact: bool) -> Result<(), Error> {
+        let id = self.resolve_ticket_id(db, exact).await?;
         let visible: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM checklist.tickets
             WHERE project_id=$1 AND id=$2 AND NOT trashed AND NOT purged)",
         )
-        .bind(project)
+        .bind(self.project()?)
         .bind(&id)
         .fetch_one(db)
         .await?;
@@ -210,40 +193,55 @@ impl<'a> Scope<'a> {
         db: &mut PgConnection,
         key: &CursorKey,
         binding: &Value,
-    ) -> Result<(BrowserBody, i64), Error> {
+        validator: Option<&str>,
+    ) -> Result<BrowserResponse, Error> {
         use ReadKind::*;
-        if matches!(
-            self.kind,
-            Ticket | Attempts | Review | Relations | Attachments | History
-        ) {
+        if matches!(self.kind, Attempts | Review | Relations | Attachments | History) {
             self.resolve_ticket(db, self.kind == History).await?;
         }
-        if self.kind == Received
-            && let Some(message) = self.query.get("message_id")
-        {
-            return agents::message(db, self, message)
-                .await
-                .map(|text| (BrowserBody::Text(text), 0));
+        if let Some(response) = self.prepare_received(db).await? {
+            return Ok(response);
         }
-        let (value, bucket) = if self.kind.paged() {
-            pages::read(db, self, key, binding).await?
-        } else {
-            (self.detail(db).await?, 0)
-        };
-        if json_bytes(&json!({"data":value}))? > self.kind.byte_limit(self.query) {
-            return Err(Error::ResultTooLarge);
+        let triage = (self.kind == Triages && validator.is_some())
+            .then_some(self.object.as_deref())
+            .flatten();
+        if let Some(triage) = triage {
+            validator::require_triage(db, self.project()?, triage).await?;
         }
-        Ok((BrowserBody::Json(json!({"data":value})), bucket))
+        if self.kind.paged() {
+            return pages::read(db, self, key, binding, validator).await;
+        }
+        validator::read_detail(db, self, binding, validator).await
     }
 
-    async fn detail(&self, db: &mut PgConnection) -> Result<Value, Error> {
-        use ReadKind::*;
-        match self.kind {
-            Project | Policy | Taxonomy => projects::detail(db, self).await,
-            Ticket => tickets::detail(db, self.project()?, self.object()?).await,
-            Request => requests::detail(db, self).await,
-            _ => Err(Error::InvalidInput),
+    async fn prepare_received(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<Option<BrowserResponse>, Error> {
+        if self.kind != ReadKind::Received {
+            return Ok(None);
         }
+        if let Some(message) = self.query.get("message_id") {
+            return Ok(Some(BrowserResponse {
+                body: BrowserBody::Text(agents::message(db, self, message).await?),
+                etag: None,
+                not_modified: false,
+            }));
+        }
+        agents::require_session(db, self).await?;
+        Ok(None)
+    }
+
+    fn wrap_detail(&self, value: Value, etag: Option<String>) -> Result<BrowserResponse, Error> {
+        let wrapped = json!({"data":value});
+        if json_bytes(&wrapped)? > self.kind.byte_limit(self.query) {
+            return Err(Error::ResultTooLarge);
+        }
+        Ok(BrowserResponse {
+            body: BrowserBody::Json(wrapped),
+            etag,
+            not_modified: false,
+        })
     }
 }
 

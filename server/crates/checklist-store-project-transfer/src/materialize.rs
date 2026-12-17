@@ -4,7 +4,8 @@ mod task;
 mod taxonomy;
 
 pub use removal::{blockers, remove};
-use taxonomy::{Keys, StatusInput, Taxonomy, copy_text, id, label};
+use taxonomy::{Keys, StatusInput, Taxonomy, copy_text, finish_project_commit, id, label};
+pub(crate) use taxonomy::restore_project_rollback;
 
 use checklist_domain::{
     project_transfer::{Bundle, Entry, string, strings},
@@ -123,13 +124,7 @@ impl<'a> Mapper<'a> {
             .await?;
         }
         self.links(db, bundle).await?;
-        sqlx::query(
-            "UPDATE checklist.projects SET revision=revision+1,next_ticket_number=$2,next_epic_number=$3,
-                next_triage_number=$4,updated_at=statement_timestamp()
-             WHERE id=$1",
-        )
-        .bind(self.project).bind(keys.ticket).bind(keys.epic).bind(keys.triage)
-        .execute(db).await?;
+        finish_project_commit(db, self.project, &keys, &self.created).await?;
         Ok(json!(self.created))
     }
 

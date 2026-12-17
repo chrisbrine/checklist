@@ -167,10 +167,10 @@ public actor ChecklistClient {
         fields["signature"] = try await sign(proof.data, installation: installation(service))
         if useRefresh { self.binding = try owner.forgetRefresh(binding, installation: installation(service)) }
         let result = try await finishRenew(path: path + [finish], fields: fields, token: token, useRefresh: useRefresh)
-        try install(result, issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration, service: service)
+        try install(result, issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration, service: service, resetCache: !useRefresh)
     }
 
-    private func install(_ credentials: OwnerCredentials, issuer: String, generation: String, service: ServiceIdentity) throws {
+    private func install(_ credentials: OwnerCredentials, issuer: String, generation: String, service: ServiceIdentity, resetCache: Bool = false) throws {
         try ensureOpen()
         let selected = installation(service)
         guard self.service.map(installation) == selected else { throw ClientError.identityChanged }
@@ -184,7 +184,7 @@ public actor ChecklistClient {
         try owner.pin(selected)
         try owner.update(selected) { try $0.authenticate(updated) }
         binding = updated
-        if !sameScope { savedCoverage = nil; resetProjections() }
+        if !sameScope { savedCoverage = nil }; if !sameScope || resetCache { resetProjections() }
         nextProactiveRefresh = nil; access = credentials.access
         accessExpiry = .now + .seconds(credentials.seconds)
     }

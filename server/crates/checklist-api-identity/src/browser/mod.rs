@@ -234,9 +234,18 @@ async fn simple_read(State(api): State<BrowserApi>, request: Request) -> Respons
         };
         api.identity
             .project_access()
-            .browser_read(auth, &api.key, projection, api.owner_writes)
+            .browser_read(
+                auth,
+                &api.key,
+                projection,
+                api.owner_writes,
+                reads::validator(&parts.headers),
+            )
             .await
     }
     .await;
-    api.reply(&parts.extensions, result)
+    match result {
+        Ok(reply) => reads::respond(api.respond, &parts.extensions, reply),
+        Err(error) => reject(error),
+    }
 }

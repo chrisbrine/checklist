@@ -1,96 +1,274 @@
 import {readResponse} from "./read.js";
 import {cacheable, describe, normalize} from "./routes.js";
 
-export const maxEntries = 8;
-export const maxBytes = 16 * 1024 * 1024;
+export const maxEntries = 64;
+export const maxBytes = 24 * 1024 * 1024;
+const auxLimits = {maxEntries: 4, maxBytes: 8 * 1024 * 1024};
 const strongTag = /^"[\x21\x23-\x7e]*"$/;
+const deltaOnlyClasses = new Set(["tickets", "triages", "epics", "history"]);
+
+function emptyStats() {
+  return {requests: 0, revalidated: 0, fullReads: 0, bytesReceived: 0, bytesSaved: 0, evictions: 0};
+}
 
 /** In-page memory of the last permitted representations, keyed by URL, session and decoder. */
 export class ProjectionCache {
-  #entries = new Map();
-  #bytes = 0;
+  #primary = {map: new Map(), bytes: 0, maxEntries, maxBytes};
+  #aux = {map: new Map(), bytes: 0, ...auxLimits};
+  #stats = emptyStats();
 
-  constructor(decoderVersion) {
+  constructor(decoderVersion, limits = {}) {
     this.decoderVersion = decoderVersion;
     this.sessionGeneration = 0;
+    this.#primary.maxEntries = limits.maxEntries ?? maxEntries;
+    this.#primary.maxBytes = limits.maxBytes ?? maxBytes;
   }
 
-  get size() { return this.#entries.size; }
-  get bytes() { return this.#bytes; }
+  get size() { return this.#primary.map.size; }
+  get bytes() { return this.#primary.bytes; }
 
-  key(path) {
-    return `${normalize(path)}\n${this.sessionGeneration}\n${this.decoderVersion}`;
+  get stats() {
+    const s = this.#stats;
+    return {
+      ...s,
+      hitRate: s.requests > 0 ? s.revalidated / s.requests : 0,
+      entries: this.#primary.map.size,
+      bytes: this.#primary.bytes,
+    };
   }
 
-  get(path) {
-    const key = this.key(path);
-    const entry = this.#entries.get(key);
-    if (!entry) return null;
-    this.#entries.delete(key);
-    this.#entries.set(key, entry);
-    return entry;
-  }
+  resetStats() { this.#stats = emptyStats(); }
+  recordHit(bytes) { this.#stats.requests += 1; this.#stats.revalidated += 1; this.#stats.bytesSaved += bytes; }
+  recordMiss(bytes) { this.#stats.requests += 1; this.#stats.fullReads += 1; this.#stats.bytesReceived += bytes; }
+  key(path) { return `${normalize(path)}\n${this.sessionGeneration}\n${this.decoderVersion}`; }
 
-  /**
-   * Remember one permitted representation. `generation` is the session generation captured when the
-   * read started; a write from an older session (after an auth wipe or session reset) is dropped.
-   */
+  get(path) { return this.#touch(this.#primary, this.key(path)); }
+  getAux(path) { return this.#touch(this.#aux, this.key(path)); }
+
+  /** Remember one permitted representation for the current session generation. */
   put(path, etag, text, bytes, generation = this.sessionGeneration) {
     if (generation !== this.sessionGeneration) return;
     const key = this.key(path);
-    this.#remove(key);
-    if (!cacheable(path) || !strongTag.test(etag ?? "") || bytes > maxBytes) return;
-    this.#entries.set(key, {path, etag, text, bytes, info: describe(path)});
-    this.#bytes += bytes;
-    for (const [key] of this.#entries) {
-      if (this.#entries.size <= maxEntries && this.#bytes <= maxBytes) break;
-      this.#remove(key);
+    this.#remove(this.#primary, key);
+    if (!cacheable(path)) return;
+    this.#store(this.#primary, key, {path, etag, text, bytes, info: describe(path)});
+  }
+
+  /** Auxiliary strong-ETag entry for routes excluded from `routes.cacheable` (e.g. `/v1/projects`). */
+  putAux(path, etag, text, bytes, info, generation = this.sessionGeneration) {
+    if (generation !== this.sessionGeneration) return;
+    const key = this.key(path);
+    this.#remove(this.#aux, key);
+    this.#store(this.#aux, key, {path, etag, text, bytes, info});
+  }
+
+  #touch(bucket, key) {
+    const entry = bucket.map.get(key);
+    if (!entry) return null;
+    bucket.map.delete(key);
+    bucket.map.set(key, entry);
+    return entry;
+  }
+
+  #store(bucket, key, entry) {
+    if (!strongTag.test(entry.etag ?? "") || entry.bytes > bucket.maxBytes) return;
+    bucket.map.set(key, entry);
+    bucket.bytes += entry.bytes;
+    for (const [evictKey] of bucket.map) {
+      if (bucket.map.size <= bucket.maxEntries && bucket.bytes <= bucket.maxBytes) break;
+      this.#remove(bucket, evictKey);
+      this.#stats.evictions += 1;
     }
   }
 
-  #remove(key) {
-    const entry = this.#entries.get(key);
+  #remove(bucket, key) {
+    const entry = bucket.map.get(key);
     if (!entry) return;
-    this.#bytes -= entry.bytes;
-    this.#entries.delete(key);
+    bucket.bytes -= entry.bytes;
+    bucket.map.delete(key);
   }
 
   /** Forget entries whose route matches `predicate(info, path)`, except the kept normalized paths. */
   invalidate(predicate, keep = new Set()) {
-    for (const [key, entry] of [...this.#entries]) {
-      if (!keep.has(normalize(entry.path)) && predicate(entry.info, entry.path)) this.#remove(key);
+    for (const bucket of [this.#primary, this.#aux]) {
+      for (const [key, entry] of [...bucket.map]) {
+        if (!keep.has(normalize(entry.path)) && predicate(entry.info, entry.path)) this.#remove(bucket, key);
+      }
     }
   }
 
   /** Drop everything and start a new session generation. */
   clear() {
-    this.#entries.clear();
-    this.#bytes = 0;
+    this.#primary.map.clear();
+    this.#primary.bytes = 0;
+    this.#aux.map.clear();
+    this.#aux.bytes = 0;
+    this.#stats = emptyStats();
     this.sessionGeneration += 1;
   }
 }
 
-/**
- * Read `path`, revalidating a cached representation with its exact strong tag.
- * Returns {text, revalidated}. A 304 without a matching entry retries once without a validator.
- */
-export async function cachedRead(cache, path, signal, options = {}) {
+async function revalidate(cache, path, signal, options, access) {
   const generation = cache.sessionGeneration;
-  const entry = cacheable(path) ? cache.get(path) : null;
+  const entry = access.allow ? access.get() : null;
   const headers = entry ? {"If-None-Match": entry.etag} : {};
   let reply = await readResponse(path, signal, {...options, headers});
   current(cache, generation);
   if (reply.status === 304) {
-    if (entry && reply.etag === entry.etag) return {text: entry.text, revalidated: true};
+    if (entry && reply.etag === entry.etag) {
+      cache.recordHit(entry.bytes);
+      return {text: entry.text, revalidated: true};
+    }
     reply = await readResponse(path, signal, options);
     current(cache, generation);
     if (reply.status === 304) throw new Error("Checklist returned an unrequested 304");
   }
-  cache.put(path, reply.etag, reply.text, reply.bytes, generation);
+  if (access.allow) cache.recordMiss(reply.bytes);
+  access.put(reply, generation);
   return {text: reply.text, revalidated: false};
+}
+
+/** Read `path`, revalidating a cached representation with its exact strong tag. */
+export function cachedRead(cache, path, signal, options = {}) {
+  return revalidate(cache, path, signal, options, {
+    allow: cacheable(path),
+    get: () => cache.get(path),
+    put: (reply, gen) => cache.put(path, reply.etag, reply.text, reply.bytes, gen),
+  });
+}
+
+/** Revalidate an auxiliary JSON route such as `/v1/projects` whenever the server emits a strong ETag. */
+export function cachedAuxRead(cache, path, signal, info, options = {}) {
+  return revalidate(cache, path, signal, options, {
+    allow: true,
+    get: () => cache.getAux(path),
+    put: (reply, gen) => cache.putAux(path, reply.etag, reply.text, reply.bytes, info, gen),
+  });
 }
 
 /** A read that started before an auth wipe or session reset never returns or stores its result. */
 function current(cache, generation) {
   if (cache.sessionGeneration !== generation) throw new DOMException("The browser session changed", "AbortError");
+}
+
+function parseRawObject(data) {
+  if (typeof data !== "string") return null;
+  try {
+    const parsed = JSON.parse(data);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function addTicketDelta(target, id, revision) {
+  if (typeof id !== "string" || !id || id.length > 512) return;
+  const rev = typeof revision === "number" || typeof revision === "string" ? revision : null;
+  target.set(id, rev);
+}
+
+function collectTicketEntry(deltas, item) {
+  if (typeof item === "string") addTicketDelta(deltas, item, null);
+  else if (item && typeof item === "object") addTicketDelta(deltas, item.id ?? item.ticket_id, item.revision);
+}
+
+function collectSourceDeltas(deltas, source) {
+  if (Array.isArray(source.tickets)) source.tickets.forEach(item => collectTicketEntry(deltas, item));
+  if (Array.isArray(source.ticket_ids)) source.ticket_ids.forEach(id => addTicketDelta(deltas, id, null));
+  if (typeof source.ticket_id === "string") addTicketDelta(deltas, source.ticket_id, source.revision);
+  const isTicket = source.entity_kind === "task" || source.entity_kind === "ticket";
+  if (isTicket && typeof source.entity_id === "string") {
+    addTicketDelta(deltas, source.entity_id, source.revision ?? source.entity_revision);
+  }
+}
+
+/** Extract optional row-level ticket IDs/revisions from a validated SSE change frame. */
+export function extractTicketDeltas(change, rawData = null) {
+  const deltas = new Map();
+  collectSourceDeltas(deltas, change);
+  const raw = parseRawObject(rawData);
+  if (raw) collectSourceDeltas(deltas, raw);
+  return deltas;
+}
+
+function mergeNested(targetMap, sourceMap, makeEmpty, addEntry) {
+  if (!sourceMap) return;
+  for (const [project, entries] of sourceMap) {
+    const known = targetMap.get(project) ?? makeEmpty();
+    for (const item of entries) addEntry(known, item);
+    targetMap.set(project, known);
+  }
+}
+
+/** Merge two coalesced SSE invalidation batches without dropping scope completeness guarantees. */
+export function mergeBatch(target, source) {
+  target.all ||= source.all;
+  mergeNested(target.changes, source.changes, () => new Set(), (set, value) => set.add(value));
+  if (source.tickets) {
+    target.tickets ??= new Map();
+    mergeNested(target.tickets, source.tickets, () => new Map(), (map, [id, rev]) => map.set(id, rev));
+  }
+  if (!source.ticketScopeComplete) return;
+  target.ticketScopeComplete ??= new Map();
+  for (const [project, complete] of source.ticketScopeComplete) {
+    const prev = target.ticketScopeComplete.get(project);
+    target.ticketScopeComplete.set(project, prev === undefined ? complete : prev && complete);
+  }
+}
+
+function ticketPathTarget(path) {
+  if (typeof path !== "string") return null;
+  const url = new URL(path, "https://checklist.invalid");
+  const detail = url.pathname.match(/^\/v1\/projects\/([^/]+)\/tickets\/([^/]+)(?:\/([a-z]+))?$/);
+  if (detail) {
+    if (detail[3] === "relations") return null;
+    try { return {project: detail[1], ticketId: decodeURIComponent(detail[2])}; } catch { return null; }
+  }
+  const history = url.pathname.match(/^\/v1\/projects\/([^/]+)\/history$/);
+  const taskId = history ? url.searchParams.get("task_id") : null;
+  return history && taskId ? {project: history[1], ticketId: taskId} : null;
+}
+
+function matchesProjectChange(batch, info, target, project, classes) {
+  if (info.project !== null && info.project !== project) return false;
+  if (!info.classes.some(value => classes.has(value))) return false;
+  if (!target || target.project !== project || batch.ticketScopeComplete?.get(project) !== true) return true;
+  if (info.classes.some(value => value !== "tickets" && value !== "history" && classes.has(value))) return true;
+  return batch.tickets?.get(project)?.has(target.ticketId) === true;
+}
+
+/** True when a route description ({project, classes}) — and optional path — is covered by the batch. */
+export function affects(batch, info, path = null) {
+  if (!info) return batch.all;
+  if (batch.all) return true;
+  const target = path ? ticketPathTarget(path) : null;
+  for (const [project, classes] of batch.changes) {
+    if (matchesProjectChange(batch, info, target, project, classes)) return true;
+  }
+  return false;
+}
+
+function collectDeltaProjects(batch, info, affected) {
+  for (const [project, classes] of batch.changes) {
+    if (info.project !== null && info.project !== project) continue;
+    if (!info.classes.some(value => classes.has(value))) continue;
+    if (batch.ticketScopeComplete?.get(project) !== true) return false;
+    if ([...classes].some(value => !deltaOnlyClasses.has(value))) return false;
+    const deltas = batch.tickets.get(project);
+    if (!deltas?.size) return false;
+    affected.set(project, deltas);
+  }
+  return true;
+}
+
+/** Build a row-level delta payload when every affected list project has complete ticket IDs. */
+export function rowDeltaPayload(batch, listed) {
+  if (batch.all || !batch.tickets?.size) return null;
+  const affected = new Map();
+  for (const path of listed) {
+    const info = describe(path);
+    if (!info || !affects(batch, info, path)) continue;
+    if (!collectDeltaProjects(batch, info, affected)) return null;
+  }
+  return affected.size > 0 ? affected : null;
 }

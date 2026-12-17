@@ -24,6 +24,14 @@ pub struct BrowserProjectGrant {
     pub project_id: String,
     pub generation: i64,
     pub capabilities: Vec<BrowserCapability>,
+    #[serde(skip_serializing)]
+    pub project_revision: i64,
+    #[serde(skip_serializing)]
+    pub policy_revision: i64,
+    #[serde(skip_serializing)]
+    pub taxonomy_revision: i64,
+    #[serde(skip_serializing)]
+    pub project_archived: bool,
 }
 
 /// Scope for browser DTO projections, verified against the request audience.
@@ -69,6 +77,10 @@ impl BrowserRead {
         } else {
             Err(Error::Unauthorized)
         }
+    }
+
+    pub fn projects_state(&self) -> Vec<(&str, i64, bool)> {
+        self.grants.iter().map(|g| (g.project_id.as_str(), g.project_revision, g.project_archived)).collect()
     }
 
     pub fn binding(&self, identity: Identity) -> Value {

@@ -50,11 +50,9 @@ fn view_response(
     conditional: Option<&str>,
     view: View,
 ) -> Response {
-    let mut response = if conditional.is_some_and(|tags| {
-        tags.split(',')
-            .map(str::trim)
-            .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
-    }) {
+    let mut response = if conditional
+        .is_some_and(|tags| checklist_api_base::tags_match(tags, &view.etag))
+    {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let data = if routes.extended {

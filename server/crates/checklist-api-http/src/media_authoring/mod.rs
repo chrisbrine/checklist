@@ -93,12 +93,7 @@ async fn read(routes: Routes, method: Method, request: Request) -> Response {
             .await?;
         let no_reuse = request_has_cursor || view.data["next_cursor"].is_string();
         let unchanged = !no_reuse
-            && conditional.is_some_and(|header| {
-                header
-                    .split(',')
-                    .map(str::trim)
-                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
-            });
+            && conditional.is_some_and(|header| checklist_api_base::tags_match(header, &view.etag));
         let mut response = if unchanged {
             StatusCode::NOT_MODIFIED.into_response()
         } else {

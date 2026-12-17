@@ -1,50 +1,88 @@
 use super::*;
-use checklist_store_projects::resource_etag;
-use uuid::Uuid;
 
-pub(super) fn tag_response(
-    data: &mut Value,
+pub(super) struct PrecomputedTags {
+    pub(super) plain: String,
+    pub(super) bucketed: String,
+}
+
+/// Deterministic, unsalted strong ETag computed strictly from `(state, scope, query, fence)`
+/// before running page queries. Satisfies Mac `isStrongChecklistETag` (`"1-<64 hex>"`).
+pub(super) fn deterministic_tag(
+    state: &ReadState<'_>,
+    project: Option<&str>,
+    cursor: Option<&str>,
+    validator: &str,
+    bucket: Option<i64>,
+) -> Result<String, Error> {
+    let digest = Digest::canonical(&(
+        "checklist-ticket-page-v2",
+        state.key,
+        &state.binding,
+        project,
+        cursor,
+        validator,
+        bucket,
+    ))?;
+    Ok(format!("\"1-{digest}\""))
+}
+
+pub(super) fn precompute(
     input: &Input,
     state: &ReadState<'_>,
     project: Option<&str>,
-    validator: &str,
-) -> Result<(), Error> {
-    let Some(previous) = input.http_summary.as_deref() else {
-        return Ok(());
-    };
-    if input.ids.is_some() || data.pointer("/tickets_page/overview_requests/0").is_some() {
-        return Ok(());
+    validator_base: &str,
+    now: i64,
+) -> Result<Option<PrecomputedTags>, Error> {
+    if input.http_summary.is_none() || input.ids.is_some() {
+        return Ok(None);
     }
-    let base = resource_etag(
-        &state.binding,
-        "task_list",
+    let cursor = input.cursor.as_deref();
+    let plain = deterministic_tag(state, project, cursor, validator_base, None)?;
+    let bucketed = deterministic_tag(
+        state,
         project,
-        &json!(input.cursor),
-        data,
-        Some(validator),
+        cursor,
+        validator_base,
+        Some(now.div_euclid(3600)),
     )?;
-    data["_http_ticket_etag"] = match matching_tag(previous, &base) {
-        Some(tag) => json!(tag),
-        None => json!(page_tag(&base, &Uuid::new_v4().simple().to_string())?),
-    };
-    Ok(())
+    Ok(Some(PrecomputedTags { plain, bucketed }))
 }
 
-fn matching_tag<'a>(tags: &'a str, base: &str) -> Option<&'a str> {
+pub(super) fn match_previous<'a>(
+    input: &Input,
+    tags: &'a PrecomputedTags,
+) -> Option<&'a str> {
+    let previous = input.http_summary.as_deref().filter(|s| !s.is_empty())?;
+    let allow_plain = !input.owner_view() && input.cursor.is_none();
+    if allow_plain && tag_in_header(previous, &tags.plain) {
+        return Some(tags.plain.as_str());
+    }
+    tag_in_header(previous, &tags.bucketed).then_some(tags.bucketed.as_str())
+}
+
+pub(super) fn attach_tag(
+    data: &mut Value,
+    tags: Option<PrecomputedTags>,
+    cursor_bearing: bool,
+) {
+    let Some(tags) = tags else {
+        return;
+    };
+    if data.pointer("/tickets_page/overview_requests/0").is_some() {
+        return;
+    }
+    let etag = if cursor_bearing {
+        tags.bucketed
+    } else {
+        tags.plain
+    };
+    data["_http_ticket_etag"] = json!(etag);
+}
+
+fn tag_in_header(tags: &str, expected: &str) -> bool {
     tags.split(',')
         .map(str::trim)
-        .map(|tag| tag.strip_prefix("W/").unwrap_or(tag))
-        .find(|tag| {
-            let salt = tag.split_once('-').and_then(|(_, rest)| rest.get(..32));
-            salt.is_some_and(|salt| page_tag(base, salt).is_ok_and(|expected| expected == *tag))
-        })
-}
-
-// Give every emitted page its own tag and check previous tags against current content.
-fn page_tag(base: &str, salt: &str) -> Result<String, Error> {
-    let (revision, _) = base.split_once('-').ok_or(Error::Conflict)?;
-    let digest = Digest::canonical(&(base, salt))?.to_string();
-    Ok(format!("{revision}-{salt}{}\"", &digest[..32]))
+        .any(|tag| tag != "*" && tag.strip_prefix("W/").unwrap_or(tag) == expected)
 }
 
 #[cfg(test)]

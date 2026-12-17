@@ -21,6 +21,15 @@ impl CursorKey {
     pub fn new(version: u32, bytes: [u8; 32]) -> Self {
         Self { version, bytes }
     }
+
+    /// One-way fingerprint binding cursor-bearing validators to this key without exposing bytes.
+    pub fn fingerprint(&self) -> Result<Digest, Error> {
+        Ok(Digest::canonical(&(
+            "checklist:cursor-key:v1",
+            self.version,
+            self.bytes,
+        ))?)
+    }
 }
 
 pub struct Cursor<'a> {
