@@ -22,7 +22,7 @@ pub async fn hold_source_selection(
     use checklist_store_native::source_capture::hold_record;
     use checklist_store_projects::ReadError;
 
-    if method != "batch_complete_passing" {
+    if !matches!(method, "batch_complete_passing" | "work_submit_prepare" | "work_validate") {
         return hold_record(db, project, task, attempt, capture).await;
     }
     let mut member = db.begin().await?;
@@ -65,6 +65,7 @@ pub fn source_workflow(method: &str) -> bool {
             | "batch_review_record"
             | "batch_complete_passing"
             | "review_batch_inputs"
+            | "work_submit_prepare" | "review_prepare_assessment" | "work_validate"
             | "triage_transition"
     )
 }
@@ -75,8 +76,14 @@ pub async fn source_selections(
     method: &str,
     args: &Value,
 ) -> Result<Vec<Selection>> {
+    let (method, args) = if method == "work_validate" {
+        match args["operation"].as_str() { Some(op @ ("work_submit" | "batch_submit" | "review_record" | "batch_review_record")) => (op, &args["payload"]), _ => return Ok(Vec::new()) }
+    } else { (method, args) };
     if matches!(method, "work_submit" | "batch_submit") {
         return submitted(db, project, method, args).await;
+    }
+    if method == "work_submit_prepare" {
+        return checklist_store_review::submit_prepare::source_selections(db, project, args).await;
     }
     if !source_workflow(method) {
         return Ok(Vec::new());
@@ -186,7 +193,7 @@ async fn requests(
         if let Some(request) = attempts::load(db, project, attempt).await?.request {
             requests.insert(request);
         }
-    } else if method == "work_takeover" {
+    } else if matches!(method, "work_takeover" | "review_prepare_assessment") {
         let reference = args["task_id"].as_str().or(args["key"].as_str());
         if let Some(reference) = reference {
             let ticket = checklist_store_tickets::task_ref(db, project, reference).await?;
@@ -295,4 +302,9 @@ async fn selected(
         ));
     }
     Ok(selected)
+}
+
+pub async fn capture_verified(db: &mut PgConnection, (project, task, attempt, capture): (&str, &str, &str, &str), archives: &Archives) -> bool {
+    let target = checklist_store_native::source_capture::CaptureTarget { project, task, attempt, capture };
+    checklist_store_native::source_capture::load_record(db, target, archives, false).await.is_ok()
 }

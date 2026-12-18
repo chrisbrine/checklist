@@ -39,24 +39,26 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # for the pass31 difftest target covering CL-705, CL-572, CL-563, and CL-641..CL-645.
 # Pass 32 (CL-T158) and Pass 33 (CL-T159) map pass32 and pass33 (+2 on tickets/triage/
 # communication/review/media-authoring/agent-service/project-service; +1 on native-service).
+# Pass 34 (CL-T160) maps pass34 (+1 on tickets/triage/communication/review/media-authoring/
+# backup-records/agent-service/project-service/project-access/operations and records-service).
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 68),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 69),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 67),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 68),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 75),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 76),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 67),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 68),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 73),
+     _COMM_EXCLUDED, "checklist-store-tickets", 74),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "incremental_backups", "store_admission", "parity_storage", "identity", "mcp_error_recovery",
       "browser_owner_writes", "catalog", "sql_plans"},
      {"projects", "triages", "review", "media_authoring", "communication", "owner_inbox"},
-     "checklist-store-tickets", 30),
+     "checklist-store-tickets", 31),
     ("checklist-store-media-intake",
      {"media_intake", "media_decisions", "media_example_read_parity", "media_schema_contract",
       "upload_reissue_parity", "parity_media", "scenarios", "owner_inbox", "catalog"},
@@ -72,7 +74,7 @@ STORE_AREA_CASES = (
       "parity_projects", "parity_storage", "parity_workflow", "parity_media", "projects",
       "scenarios", "ticket_context_parity", "review_prepare_parity", "triages", "catalog"},
      {"backup_records", "media_authoring", "media_intake", "project_transfer", "owner_inbox"},
-     "checklist-store-tickets", 30),
+     "checklist-store-tickets", 31),
     ("checklist-store-native-service",
      {"automatic_machine_host", "native_capture", "native_cli", "native_desktop",
       "native_handoff", "native_container", "owner_agents", "owner_agent_roster",
@@ -93,14 +95,14 @@ STORE_AREA_CASES = (
       "scenarios", "ticket_context_parity", "parity_workflow", "review", "projects", "project_transfer", "catalog"},
      {"backup_records", "media_intake", "media_decisions", "owner_inbox", "owner_slice",
       "automatic_machine_host", "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 38),
+     "checklist-store-backup-records", 39),
     ("checklist-store-project-service",
      {"native_container", "owner_workspace_binding", "existing_machine_grants", "native_capture",
       "native_handoff", "retention_records", "browser_owner_writes", "projects", "triages",
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 54),
+     "checklist-store-backup-records", 55),
 )
 
 
@@ -174,14 +176,32 @@ class AffectedStoreTests(unittest.TestCase):
         self.assertLessEqual(registry_required, gates)
         for crate, expected, max_gates in (
             ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 18),
-            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 20),
-            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 26),
+            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 21),
+            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 27),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
             ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 20),
         ):
             _, _, crate_gates = self.routes.for_path(f"{self.crate_dirs[crate]}/src/lib.rs", build_only=False)
             self.assertLessEqual(expected, crate_gates, crate)
             self.assertLessEqual(len(crate_gates), max_gates, crate)
+
+    def test_pass34_gate_registers_evidence_and_review_store_areas(self):
+        self.assertIn("pass34", GATE_PACKAGES)
+        expected = {
+            "checklist-client",
+            "checklist-object-operations",
+            "checklist-store-tickets",
+            "checklist-store-authority",
+            "checklist-store-review",
+            "checklist-store-review-mutations",
+            "checklist-store-records-service",
+            "checklist-store-retention",
+            "checklist-store-retention-effects",
+            "checklist-store-owner-service",
+            "checklist-store-agent-service",
+            "checklist-store-project-service",
+        }
+        self.assertLessEqual(expected, GATE_PACKAGES["pass34"])
 
     def test_unmapped_store_crate_and_unmapped_target_fail_safe(self):
         packages = [

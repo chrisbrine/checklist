@@ -1571,3 +1571,53 @@ The MCP stdio shim (`checklist-cli-host`) and pre-enrollment setup diagnostics (
 
 - `triage_outcome` returns one consistent read-only outcome summary for a Triage (`triage_id`), separating `done`, `passed_but_held`, `returned_for_implementation`, `not_run`, `blocked` (including reviewer-side `blocked` verdicts), and `waiting_for_review` tickets with each ticket's exact reviewed target (`manifest_id`, `source_capture_id`, `source_sha256`, `manifest_digest`, preserved across returned/`not_run` clears), target-scoped `authoritative_verdicts` (never manufactured or leaked from older manifests), `evidence_refs`, `carried_checks` preserving `{producer, target, sha256}`, `limitations`, `accepted_closed`, and narrow `recheck_scope`.
 - Also reports `newly_eligible_work` (unblocked dependents and released waits), `outstanding_notices` (unacknowledged deliveries, session-visible open expected replies, and unnotified released waits matched by `event_kind`), `unresolved_handoffs` (with live staleness flags), and scoped AEAD `snapshot_cursor` / `since_cursor` + `changed_only` delta tracking including tickets that left the Triage (`left_group`, `CURSOR_RESET` on scope mismatch).
+
+## Prepare evidence and review decisions (CL-T160)
+
+### Required proof declarations (`CL-439`)
+
+- `task_create` and `task_edit` `acceptance` items accept either bare strings (backward compatible) or `{"text", "required_proof": ["test"|"installed"|"native"|"owner"]}`. Any change to `acceptance` or `required_proof` bumps `acceptance_revision`.
+- `work_submit` and `batch_submit` refuse limitation-only entries for required proofs with `ACCEPTANCE_EVIDENCE_MISSING` (naming `item`, `item_index`, and `missing_proof`), require verified non-contributor `check_runner_report` or carried evidence for `installed` and `native`, and require trusted owner-channel proof for `owner`.
+- `task_context` and `review_context` (`review_contract`) expose each acceptance item's `required_proof` declarations alongside `acceptance_revision`.
+
+### Attempt evidence workspace (`CL-325`)
+
+- `work_claim` and `work_resume` advertise a host-local `evidence_workspace` (`evidence_dir` and `scratch_dir` outside tracked project sources, `report_text` up to 65,536 bytes, `managed` up to 500 MiB, or an explicit `capability_limit`).
+- `attachment_add` stages files from `evidence_dir` with `source.kind="attempt_evidence"` and refuses files from `scratch_dir` with `SCRATCH_EVIDENCE_REFUSED`.
+- `work_source_capture` emits non-blocking `ACCIDENTAL_TICKET_OUTPUT` warnings when ticket output appears in tracked workspace paths. Local retirement uses Trash only, and session end never deletes evidence.
+
+### Managed evidence reads (`CL-562`)
+
+- Full and successive ranged `attachment_read` calls through EOF verify exact bytes, SHA-256 digest, and attachment revision without substituting preview bytes.
+- Stale leases, changed targets, expired access, cleaned originals, and 0-byte `transfer_unavailable` replies return `affected_selector` and a valid `next_step` (`attachment_read` metadata or `attachment_list`) so callers can refresh exact selectors instead of guessing.
+
+### Large workspace external references (`CL-607`)
+
+- `attachment_add` supports `mode: "external_reference"` for authorized workspace files without the 500 MiB copy limit (zero `/tmp` copy, host-verified workspace grant and SHA-256 digest); `mode: "managed"` remains the default.
+- `attachment_read` re-verifies workspace scope and exact on-disk SHA-256 and byte size on inspection, refusing drift or scope violations with `EXTERNAL_REFERENCE_CHANGED`, `EXTERNAL_REFERENCE_UNAVAILABLE`, `FILE_ACCESS_REQUIRED`, or `SOURCE_PATH_OUTSIDE_SCOPE`.
+- Retention and purge never delete external originals, and `attachment_update` refuses `keep_original` and `release_own_hold` on external references.
+
+### Check-runner report citation disambiguation (`CL-707`)
+
+- `review_record` and `review_context` resolve manifest-cited `acceptance_evidence` `check_runner_report` and `attachment` entries unambiguously and never count a check-runner's report as the current reviewer's `reviewer_report`.
+- Genuinely ambiguous multi-target references refuse with `REVIEW_EVIDENCE_MISSING`, candidate lists, and `disambiguation_guide`.
+
+### Submission preparation (`work_submit_prepare` — `CL-658`)
+
+- `work_submit_prepare` returns a read-only editable `draft_submission` (`claim_token_omitted: true`, `submission_effect: false`) populating exact unambiguous IDs, digests, and checks while leaving uncertain matches unselected.
+- Separates `newly_run_checks` (never inferred passed), `carried_passes`, and `limitations`, and reports `stale_evidence`, `missing_proof`, and `blockers` (`unresolved_directions`, `blocking_requests`, `writable_descendants`, `active_source_executions`, `policy_blockers`).
+
+### Review assessment template (`review_prepare_assessment` — `CL-659`)
+
+- `review_prepare_assessment` returns a read-only typed 8-key `review_assessment` template bound to the active review claim, manifest, and pinned `contract_sha256`, leaving all verdicts, results, rationales, findings, coverage confirmation, and inspected images unset.
+- Refuses contributors (`REVIEW_INDEPENDENCE`) and stale claims or targets, and exposes `eligible_evidence` and `prior_target_status` (`prior_approval_invalidated` plus individually justifiable `carried_check_candidates`).
+
+### Preflight validation (`work_validate` — `CL-660`)
+
+- `work_validate` runs read-only (`mutates_state: false`) multi-error preflight for `work_submit`, `batch_submit`, `review_record`, and `batch_review_record` by reusing the authoritative validators.
+- Returns bounded `issues` (path, severity, code, `current_revision`, `missing_evidence`, `next_step`) and distinguishes `failed` from `unavailable` checks while preserving distinct `review_draft_save` and `review_draft_submit` behavior.
+
+### Ticket closeout obligations (`CL-326`)
+
+- Terminal `done` and `canceled` replies from `task_context`, `task_complete`, `task_transition`, and completing `review_record` attach a compact `closeout` summary (`outstanding_evidence_receipts`, `remaining_notices`, `ticket_specific_sessions`, `uncertain_sessions`, `excluded_sessions`, `closeout_step_results`, `supported_actions`, `automatic_host_deletion: false`).
+- Excludes owner conversations, active orchestrators, and sessions holding other live claims; detailed host cleanup procedures live in `skills/checklist/references/closeout.md`.

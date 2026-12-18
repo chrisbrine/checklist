@@ -258,6 +258,7 @@ const SAMPLE_JSON: &str = r#"{
         "responsible_party.session":{"kind":"session","session_id":"core-a-reviewer"}
     },
     "work_recover":{"action":"mark_uncertain"},
+    "work_validate":{"operation":"work_submit","payload":{"task_id":"schema-ticket"}},
     "policy_propose":{"mode":"future_attempts"},
     "policy_preview":{"mode":"future_attempts"}
 }"#;

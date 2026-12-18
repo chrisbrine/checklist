@@ -182,6 +182,7 @@ fn assemble_ticket_reply(
             "previous": previous.map(|a| holder_view(a, caller.session_id))
         },
         "claim_state": build_claim_state(active, caller, f.open_findings),
+        "evidence_workspace": build_evidence_workspace(&f.ticket.id, active.or(requested), caller.session_id),
         "scope": f.scope, "last_checkpoint": f.last_checkpoint,
         "relevant_decisions": f.relevant_decisions, "new_directions": f.new_directions,
         "missed_notes": f.missed_notes, "pending_requests": f.pending_requests,
@@ -190,6 +191,17 @@ fn assemble_ticket_reply(
         "changed_inputs": changed_inputs, "next_permitted_action": class.next_permitted_action,
         "recovery_actions": class.recovery_actions
     })
+}
+
+fn build_evidence_workspace(
+    task_id: &str,
+    candidate: Option<&AttemptSnapshot>,
+    caller_session: &str,
+) -> Value {
+    let attempt_id = candidate
+        .filter(|a| a.session_id.as_deref() == Some(caller_session))
+        .map(|a| a.id.as_str());
+    checklist_domain::evidence_workspace_baseline(task_id, attempt_id)
 }
 
 fn ticket_target_view(t: &TicketRow, policy_rev: i64) -> Value {

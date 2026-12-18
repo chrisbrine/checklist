@@ -16,7 +16,7 @@ use std::{
 mod instructions;
 mod scan;
 use instructions::instructions;
-use scan::scan;
+use scan::{scan, scan_with_untracked};
 
 // Owner limits for the source capture (8 Dec 2026). The client upload limit
 // and the server `source_capture` object limit must accept MAX_BYTES too.
@@ -74,6 +74,8 @@ pub struct CapturedSource {
     git_path: String,
     git_version: String,
     instruction_refs: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<Value>,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -121,52 +123,38 @@ fn capture(
     let git = select_git()?;
     let root = &workspace.descriptor;
     let version = git.run(root, &["--version"])?;
-    let git_version = std::str::from_utf8(&version)
-        .ok()
-        .map(str::trim_end)
-        .filter(|version| version.starts_with("git version ") && version.len() <= 120)
-        .ok_or_else(|| refused("SOURCE_GIT_FAILED"))?
-        .to_owned();
-
-    let mut archive = ArchiveWriter {
-        destination,
-        hash: Some(Context::new(&SHA256)),
-        bytes: 0,
-        limit: MAX_BYTES,
-    };
+    let git_version = std::str::from_utf8(&version).ok().map(str::trim_end)
+        .filter(|v| v.starts_with("git version ") && v.len() <= 120)
+        .ok_or_else(|| refused("SOURCE_GIT_FAILED"))?.to_owned();
+    let mut archive = ArchiveWriter { destination, hash: Some(Context::new(&SHA256)), bytes: 0, limit: MAX_BYTES };
     archive.write_all(MAGIC)?;
-    let catalog = scan(root, &git, additional_paths, &mut archive)?;
+    let (catalog, untracked) = scan_with_untracked(root, &git, additional_paths, &mut archive)?;
     let instruction_refs = instructions(&catalog.files)?;
     let encoded = serde_jcs::to_vec(&catalog).map_err(io::Error::other)?;
     archive.write_all(&encoded)?;
     archive.write_all(&(encoded.len() as u64).to_be_bytes())?;
     archive.flush()?;
-
-    let mut replay = replay_writer(MAX_BYTES);
-    if scan(root, &git, additional_paths, &mut replay)? != catalog {
+    if scan(root, &git, additional_paths, &mut replay_writer(MAX_BYTES))? != catalog {
         return Err(refused("SOURCE_CHANGED"));
     }
     workspace.verify()?;
     verify_conversation()?;
-
     Ok(CapturedSource {
         bytes: archive.bytes,
-        archive_sha256: hex(archive
-            .hash
-            .expect("archive has a digest")
-            .finish()
-            .as_ref()),
+        archive_sha256: hex(archive.hash.expect("archive has a digest").finish().as_ref()),
         sha256: sha(&encoded),
         base_revision: catalog.base_revision,
         index_sha256: catalog.index_sha256,
-        git_path: git
-            .path()
-            .to_str()
-            .ok_or_else(|| refused("SOURCE_GIT_UNTRUSTED"))?
-            .to_owned(),
+        git_path: git.path().to_str().ok_or_else(|| refused("SOURCE_GIT_UNTRUSTED"))?.to_owned(),
         git_version,
         instruction_refs,
+        warnings: capture_warnings(&untracked),
     })
+}
+
+fn capture_warnings(untracked: &[String]) -> Vec<Value> {
+    let paths: Vec<&str> = untracked.iter().map(String::as_str).collect();
+    crate::evidence_workspace::detect_accidental_ticket_outputs(&paths)
 }
 
 fn git_boundary(root: &File, git: &Git) -> io::Result<String> {

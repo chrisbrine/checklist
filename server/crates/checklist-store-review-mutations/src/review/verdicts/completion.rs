@@ -68,32 +68,41 @@ pub(in crate::review) async fn complete(
         return Err(Fault::code(code));
     }
     if args.get("accepted_verdict_ids").is_some() {
-        let required: BTreeSet<_> = accepted_verdicts(
-            db,
-            work.project,
-            work.task,
-            &manifest.id,
-            manifest.acceptance_revision,
-        )
-        .await?
-        .into_iter()
-        .collect();
-        let ids = input(validation::array(args, "accepted_verdict_ids", 100))?;
-        let supplied: BTreeSet<_> = ids
-            .iter()
-            .map(|value| Ok(id(value)?.to_owned()))
-            .collect::<Result<_>>()?;
-        if required != supplied || supplied.len() != ids.len() {
-            return Err(Fault::stale_evidence(
-                "verdict_ids_changed",
-                json!({"manifest_id":manifest.id,"accepted_verdict_ids":required}),
-                json!({"accepted_verdict_ids":ids}),
-                "Read the current review verdicts and supply their IDs once each.",
-            ));
-        }
+        verify_accepted_verdicts(db, work, &manifest, args).await?;
     }
     finish_ticket(db, work, &manifest, &args["target_status_id"]).await?;
-    Ok(work.ticket.clone())
+    let mut ticket = work.ticket.clone();
+    let viewer = work.actor.proof.is_none().then_some(work.actor.issuer.as_str());
+    ticket["closeout"] = checklist_store_projects::closeout::load(db, work.project, work.task, "done", viewer).await?;
+    Ok(ticket)
+}
+
+async fn verify_accepted_verdicts(
+    db: &mut PgConnection,
+    work: &Review<'_>,
+    manifest: &targets::Manifest,
+    args: &Value,
+) -> Result<()> {
+    let required: BTreeSet<_> = accepted_verdicts(
+        db, work.project, work.task, &manifest.id, manifest.acceptance_revision,
+    )
+    .await?
+    .into_iter()
+    .collect();
+    let ids = input(validation::array(args, "accepted_verdict_ids", 100))?;
+    let supplied: BTreeSet<_> = ids
+        .iter()
+        .map(|value| Ok(id(value)?.to_owned()))
+        .collect::<Result<_>>()?;
+    if required != supplied || supplied.len() != ids.len() {
+        return Err(Fault::stale_evidence(
+            "verdict_ids_changed",
+            json!({"manifest_id":manifest.id,"accepted_verdict_ids":required}),
+            json!({"accepted_verdict_ids":ids}),
+            "Read the current review verdicts and supply their IDs once each.",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn finish_ticket(

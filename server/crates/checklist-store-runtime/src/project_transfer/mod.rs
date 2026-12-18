@@ -8,7 +8,6 @@ use std::sync::Arc;
 pub use checklist_store_project_access::transfer::{Input, StageReader, action};
 pub use checklist_store_project_transfer::history::retire_for_purged_ticket;
 pub use staging::ObjectStageReader;
-pub(crate) use staging::StagedIcon;
 
 #[derive(Clone)]
 pub struct ProjectTransfer(checklist_store_project_access::transfer::ProjectTransfer);

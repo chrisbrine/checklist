@@ -1,14 +1,16 @@
 use super::*;
 use serde_json::json;
 
-const METHODS: [&str; 7] = [
+const METHODS: [&str; 9] = [
     "task_context",
     "batch_get",
     "batch_list",
     "review_request_get",
     "review_context",
     "review_prepare",
+    "review_prepare_assessment",
     "review_batch_inputs",
+    "work_validate",
 ];
 
 #[test]
@@ -23,6 +25,8 @@ fn each_workflow_read_keeps_its_exact_capability_and_explicit_roles() {
             assert!(matches!(action.permission, Permission::Read));
         }
     }
+    assert_eq!(workflow_actions("work_submit_prepare").len(), 1);
+    assert_eq!(workflow_actions("work_submit_prepare")[0].role, "worker");
     assert_eq!(workflow_actions("unregistered")[0].role, "worker");
 }
 

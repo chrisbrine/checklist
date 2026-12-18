@@ -225,7 +225,7 @@ fn source_helper_reports_an_allocation_abort_and_the_host_can_capture_again() {
     let mut probe = Command::new("/proc/self/exe");
     probe.arg(std::ffi::OsStr::from_bytes(MEMORY_TEST));
     // SAFETY: prepare confines only this child and uses only system calls.
-    unsafe { probe.pre_exec(|| prepare(None, true)) };
+    unsafe { probe.pre_exec(|| prepare_linux_child(None, WORKSPACE_FD, true, memory::limit)) };
     let probe = probe.output().unwrap();
     let refused = read_report(&Job::Source(request), probe.status, &probe.stderr)
         .err()
@@ -254,7 +254,7 @@ fn the_source_helper_runs_in_an_empty_network_namespace() {
         let mut command = Command::new("/bin/bash");
         command.args(["-c", &script]).process_group(0);
         // SAFETY: the same pre-exec step as the helper's spawn.
-        unsafe { command.pre_exec(move || prepare(None, isolate)) };
+        unsafe { command.pre_exec(move || prepare_linux_child(None, WORKSPACE_FD, isolate, memory::limit)) };
         String::from_utf8(command.output().unwrap().stdout).unwrap()
     };
     let outside = probe(false);

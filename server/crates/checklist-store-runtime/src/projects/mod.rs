@@ -11,9 +11,7 @@ use checklist_store_project_service::projects as service;
 pub(crate) use checklist_store_projects::{Actor, CommandResult, Fault};
 pub use checklist_store_projects::{Read, ReadError, ResourceView};
 use serde_json::Value;
-pub(crate) use service::{
-    ProjectIcon, finish_icon, icon_upload, operation_method, read_receipt_payload,
-};
+pub(crate) use service::operation_method;
 use sqlx::PgConnection;
 
 pub(crate) struct Hooks;

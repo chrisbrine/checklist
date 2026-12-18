@@ -7,7 +7,13 @@ use super::{
     },
 };
 use crate::{command::canonical_id, http::send, object::signed_url};
-use checklist_domain::identity::Digest;
+use checklist_domain::{
+    evidence_wire::{
+        self, LeaseSelector, check_lease_bounds, enrich_transfer_unavailable,
+        transfer_header_mismatch,
+    },
+    identity::Digest,
+};
 use reqwest::{Response, header};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -97,34 +103,31 @@ impl Lease {
     }
 
     fn check_bounds(&self, whole_stream: bool) -> Result<()> {
-        let range_limit = if whole_stream { self.size } else { RANGE_BYTES };
-        let limits = [
-            ("size", OBJECT_LIMIT, self.size),
-            ("offset", self.size, self.offset),
-            ("length", range_limit, self.length),
-            ("length", self.size.saturating_sub(self.offset), self.length),
-        ];
-        if let Some((field, max, got)) = limits.iter().find(|(_, max, got)| got > max) {
-            return Err(Refusal::mismatch(
-                "bounds",
-                field,
-                json!({"max":max}),
-                json!(got),
-            ));
-        }
-        if self.length == 0 && self.size != 0 {
-            return Err(Refusal::mismatch(
-                "bounds",
-                "length",
-                json!({"min":1}),
-                json!(0),
-            ));
-        }
-        Ok(())
+        check_lease_bounds((self.size, self.offset, self.length), whole_stream, OBJECT_LIMIT, RANGE_BYTES)
+            .map_err(|(field, expected, got)| Refusal::mismatch("bounds", field, expected, got))
     }
 
     pub(super) fn end(&self) -> u64 {
         self.offset + self.length
+    }
+
+    fn selector(&self) -> LeaseSelector<'_> {
+        LeaseSelector {
+            project_id: &self.project_id,
+            attachment_id: &self.id,
+            representation: &self.representation,
+            object_version: self.object_version,
+        }
+    }
+
+    /// Refuse an unsigned lease with its affected selector and valid next step,
+    /// including for 0-byte objects where `length == 0` would otherwise return `Ok(0)`.
+    pub(super) fn check_transfer_available(&self, data: &Value) -> Result<()> {
+        let Err(mut refusal) = unsigned_reason(data) else {
+            return Ok(());
+        };
+        enrich_transfer_unavailable(&mut refusal.details, &self.selector(), (self.offset, self.length), data);
+        Err(refusal)
     }
 
     /// Every later lease of one read must name the bytes of the first lease.
@@ -179,10 +182,10 @@ impl Lease {
         data: &Value,
         output: &mut Output,
     ) -> Result<u64> {
+        self.check_transfer_available(data)?;
         if self.length == 0 {
             return Ok(0);
         }
-        unsigned_reason(data)?;
         broker.verify().await.map_err(binding_error)?;
         let mut reply = self.get(broker, &data["transfer"]).await?;
         let status = Some(reply.status().as_u16());
@@ -249,20 +252,9 @@ impl Lease {
             return Ok(());
         }
         // Header names and the range are not secret; the grant value is never echoed.
-        let names: Vec<&String> = fields.keys().collect();
-        let expected = if ranged {
-            json!({"names":["range","x-checklist-grant"],"range":range})
-        } else {
-            json!({"names":["x-checklist-grant"],"offset":0,"length":self.size})
-        };
-        let got = json!({"names":names,"range":fields.get("range"),
-            "offset":self.offset,"length":self.length});
-        Err(Refusal::mismatch(
-            "transfer",
-            "transfer.headers",
-            expected,
-            got,
-        ))
+        let (expected, got) =
+            transfer_header_mismatch(fields, ranged, range, (self.offset, self.length, self.size));
+        Err(Refusal::mismatch("transfer", "transfer.headers", expected, got))
     }
 }
 
@@ -301,12 +293,15 @@ impl Download {
         if reply["command_outcome"] != "succeeded" || reply.get("error").is_some() {
             return Err(Refusal {
                 code: LEASE_REFUSED,
-                details: json!({"server_error":reply["error"]["code"],
-                    "command_id":reply["command_id"]}),
+                details: lease_refusal_details(&reply, exact, offset, length),
             });
         }
         Ok(std::mem::take(&mut reply["data"]))
     }
+}
+
+fn lease_refusal_details(reply: &Value, exact: &Lease, offset: u64, length: u64) -> Value {
+    evidence_wire::lease_refusal_details(reply, &exact.selector(), offset, length)
 }
 
 #[path = "range_lease.rs"]
@@ -315,3 +310,7 @@ mod range_lease;
 #[cfg(test)]
 #[path = "lease_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "lease_cl562_tests.rs"]
+mod cl562_tests;

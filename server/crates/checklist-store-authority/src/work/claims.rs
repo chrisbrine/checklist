@@ -170,12 +170,8 @@ pub(super) async fn claim(
     {
         return Err(Fault::code("INVALID_TRANSITION"));
     }
-    let mut attempt = attempts::fresh(
-        work,
-        phase,
-        None,
-        json!({"policy_snapshot":work.settings["policy"]}),
-    );
+    let mut attempt =
+        attempts::fresh(work, phase, None, json!({"policy_snapshot":work.settings["policy"]}));
     if phase == "review" {
         acquire::review_attempt(db, work, args, &mut attempt, proofs.directions.as_ref()).await?;
     }
@@ -192,6 +188,7 @@ pub(super) fn claim_view(work: &Work<'_>, a: &Attempt, scopes: &Scopes, token: S
     let mut reply = a.view(work.project, scopes);
     reply["claim_token"] = json!(token);
     reply["task"] = work.ticket.clone();
+    reply["evidence_workspace"] = checklist_domain::evidence_workspace_baseline(work.task, Some(&a.id));
     reply
 }
 
@@ -245,11 +242,7 @@ pub(super) async fn end(
     finish_for_pickup(db, work, &attempt, state, category, &details).await?;
     let revision = work.ticket["revision"].as_i64().ok_or(Error::Conflict)?;
     work.event(
-        if recover {
-            "claim_revoked"
-        } else {
-            "work_released"
-        },
+        if recover { "claim_revoked" } else { "work_released" },
         revision,
         json!({"attempt_id":attempt.id,"reason":reason,"continuation":details["continuation"]}),
     );

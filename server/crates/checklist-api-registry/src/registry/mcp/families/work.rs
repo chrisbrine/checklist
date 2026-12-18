@@ -108,6 +108,9 @@ fn transfers(tools: &mut Vec<Tool>) {
 
 fn submission(tools: &mut Vec<Tool>) {
     tools.extend([
+        Tool::read("work_submit_prepare", &["project_id", "task_id", "attempt_id"], &["project_id", "task_id"]),
+        Tool::read("work_validate", &["project_id", "operation", "payload"], &["project_id", "operation", "payload"]).property("payload", json!({"type":"object"}))
+            .with_actions(read_roles(worker_read("work_validate"), ["worker", "reviewer"])),
         Tool::workflow("work_submit", &["task_id", "manifest_id", "summary"]),
         Tool::workflow("task_complete", &[]),
     ]);
@@ -131,6 +134,8 @@ fn reviews(tools: &mut Vec<Tool>) {
             worker_read("review_prepare"),
             ["worker", "reviewer"],
         )),
+        Tool::read("review_prepare_assessment", &["project_id", "task_id", "attempt_id", "review_request_id", "target_manifest_id", "gate"], &["project_id", "task_id"])
+            .with_actions(read_roles(worker_read("review_prepare_assessment"), ["worker", "reviewer"])),
         Tool::read(
             "review_batch_inputs",
             &["project_id", "triage_id"],

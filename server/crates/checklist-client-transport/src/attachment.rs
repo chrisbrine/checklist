@@ -4,12 +4,14 @@
 mod bytes;
 mod hold;
 mod lease;
+mod read_helpers;
 mod refusal;
 
 use crate::{Error, command::Admission, frames::attachment_byte_call};
 use bytes::Output;
 use hold::Hold;
 use lease::Lease;
+use read_helpers::{direct_chunk, is_lease_reply, project_content, replay_range, size_matched_deadline};
 use refusal::Refusal;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
@@ -20,8 +22,6 @@ use tokio::{
 };
 
 const RELEASE_BUDGET: Duration = Duration::from_secs(5);
-const BASE_DOWNLOAD_BUDGET: Duration = Duration::from_secs(60);
-const BYTES_PER_EXTRA_SECOND: u64 = 1024 * 1024;
 const OBJECT_LIMIT: u64 = 1024 * 1024 * 1024;
 pub const WORKSPACE_ATTACHMENT_PREFIX: &str = ".checklist-attachment-";
 type Result<T> = std::result::Result<T, Refusal>;
@@ -144,17 +144,9 @@ impl Download {
                 return Err(refusal);
             }
         };
-        let selection = if self.whole {
-            0..lease.size
-        } else {
-            lease.offset..lease.end()
-        };
+        let selection = if self.whole { 0..lease.size } else { lease.offset..lease.end() };
         let length = selection.end - selection.start;
-        let transfer_bytes = if !self.whole && lease.chunk_sha256.is_some() {
-            length
-        } else {
-            lease.size
-        };
+        let transfer_bytes = if !self.whole && lease.chunk_sha256.is_some() { length } else { lease.size };
         let effective = size_matched_deadline(transfer_bytes, deadline);
         let content = self
             .verified_content(broker, (&data, &lease, hold), selection, effective)
@@ -175,7 +167,12 @@ impl Download {
         // the GET times out. Workspace publication gets the rest of the request.
         let transfer_by = deadline - 2 * RELEASE_BUDGET - Duration::from_secs(1);
         let replay;
-        let anchor = if lease.size != 0 && !data["transfer"].is_object() {
+        let empty_check = (lease.size == 0).then(|| lease.check_transfer_available(data));
+        if let Some(Err(refusal)) = empty_check {
+            hold.close(broker).await?;
+            return Err(refusal);
+        }
+        let anchor = if lease.size > 0 && !data["transfer"].is_object() {
             hold.close(broker).await?;
             let (replay_offset, replay_length) = replay_range(lease, self.whole);
             replay = self
@@ -204,6 +201,7 @@ impl Download {
         let mut output = Output::new(broker, selection, deadline)?;
         let anchor_lease = Lease::parse(anchor, self)?;
         first.check_same_object(&anchor_lease)?;
+        anchor_lease.check_transfer_available(anchor)?;
         if let Some(expected_chunk) = direct_chunk(self.whole, first, &anchor_lease) {
             copy_before(broker, (anchor, &anchor_lease), &mut output, transfer_by).await?;
             return output.verify_chunk(expected_chunk);
@@ -277,60 +275,9 @@ async fn copy_before(
         .unwrap_or(Err("ATTACHMENT_DOWNLOAD_TIMEOUT".into()))
 }
 
-fn replay_range(lease: &Lease, whole: bool) -> (u64, u64) {
-    if whole {
-        (0, lease::RANGE_BYTES)
-    } else {
-        (lease.offset, lease.length)
-    }
-}
-
-fn project_content(data: &mut Value, whole: bool, lease: &Lease, length: u64, content: Value) {
-    let fields = data.as_object_mut().expect("validated lease object");
-    for key in [
-        "transfer",
-        "read_hold_id",
-        "read_hold_expires_at",
-        "chunk_sha256",
-    ] {
-        fields.remove(key);
-    }
-    let offset = if whole { 0 } else { lease.offset };
-    data["offset"] = json!(offset);
-    data["length"] = json!(length);
-    data["next_offset"] = json!(offset + length);
-    data["eof"] = json!(offset + length == lease.size);
-    data["content"] = content;
-}
-
-fn direct_chunk(
-    whole: bool,
-    first: &Lease,
-    anchor: &Lease,
-) -> Option<checklist_domain::identity::Digest> {
-    if whole || anchor.offset != first.offset || anchor.length != first.length {
-        return None;
-    }
-    anchor.chunk_sha256
-}
-
-fn size_matched_deadline(length: u64, outer: Instant) -> Instant {
-    let extra = Duration::from_secs(length / BYTES_PER_EXTRA_SECOND);
-    let scaled = Instant::now() + BASE_DOWNLOAD_BUDGET + extra;
-    outer.min(scaled)
-}
-
 fn binding_error(_: Error) -> Refusal {
     "NOT_AUTHORIZED".into()
 }
 
-/// Only a successful reply that carries no error holds a lease. The server can
-/// report an unavailable receipt projection with a succeeded command outcome;
-/// that refusal reaches the caller unchanged, with its command ID and details.
-fn is_lease_reply(reply: &Value) -> bool {
-    let result = &reply["result"];
-    let envelope = &result["structuredContent"];
-    envelope["command_outcome"] == "succeeded"
-        && envelope.get("error").is_none()
-        && result["isError"] != true
-}
+#[cfg(test)]
+mod delivery_tests;

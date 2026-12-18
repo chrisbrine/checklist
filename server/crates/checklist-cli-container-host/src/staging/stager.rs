@@ -8,7 +8,14 @@ use crate::{
     procfs::{Process, Stat},
     service::Channel,
 };
-use checklist_cli_capture::file_scopes;
+use checklist_cli_capture::{
+    evidence_ops::{
+        linux_evidence_init_op, linux_hash_op, linux_inspect_workspace_file,
+        linux_stage_evidence_file,
+    },
+    evidence_workspace::evidence_workspace_reply,
+    file_scopes,
+};
 use checklist_client::commands::mcp::channel::{
     FileScopeCommand, FileScopeReport, RequestedFile, SignedFileScopes, SourceCapture, StagedFile,
 };
@@ -276,6 +283,58 @@ impl SourceCapture for Stager {
         self.check_user()?;
         self.check_thread()?;
         Ok(staged)
+    }
+
+    fn evidence_workspace_info(&self, task_id: &str, attempt_id: Option<&str>) -> Option<Value> {
+        Some(evidence_workspace_reply(task_id, attempt_id, "/tmp", &self.workspace, |t, a| {
+            let _g = self.begin()?;
+            let tmp = self.open_tmp()?;
+            let req = helper::OpRequest { user: self.user, budget_ms: 10_000, op: linux_evidence_init_op(t, a) };
+            helper::invoke_op(&req, &tmp).map(|_| ())
+        }))
+    }
+
+    fn stage_evidence_file(
+        &self,
+        attempt: (&str, &str),
+        path: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> io::Result<(StagedFile, u64, String)> {
+        let cap = limit.min(helper::FILE_LIMIT);
+        let staged = linux_stage_evidence_file(attempt, path, cap, |op| {
+            let _staging = self.begin()?;
+            let tmp = self.open_tmp()?;
+            helper::invoke_op(&helper::OpRequest { user: self.user, budget_ms: budget_ms(deadline), op }, &tmp)
+        })?;
+        self.check_user()?;
+        self.check_thread()?;
+        Ok(staged)
+    }
+
+    fn hash_workspace_file(&self, path: &str, deadline: Instant) -> io::Result<Value> {
+        let _staging = self.begin()?;
+        let workspace = self.open_workspace()?;
+        let op = linux_hash_op(selector(&self.workspace, path)?);
+        let (_, val) = helper::invoke_op(&helper::OpRequest { user: self.user, budget_ms: budget_ms(deadline), op }, &workspace)?;
+        self.check_user()?;
+        self.check_thread()?;
+        Ok(val)
+    }
+
+    fn inspect_workspace_file(
+        &self,
+        request: &Value,
+        deadline: Instant,
+    ) -> io::Result<(Option<StagedFile>, Value)> {
+        let _staging = self.begin()?;
+        let workspace = self.open_workspace()?;
+        let res = linux_inspect_workspace_file(request, |rel| selector(&self.workspace, rel), |op| {
+            helper::invoke_op(&helper::OpRequest { user: self.user, budget_ms: budget_ms(deadline), op }, &workspace)
+        })?;
+        self.check_user()?;
+        self.check_thread()?;
+        Ok(res)
     }
 }
 

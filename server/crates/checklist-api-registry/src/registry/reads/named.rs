@@ -92,8 +92,9 @@ impl Registry {
         if let Some(method) = [
             "task_context", "work_resume", "work_wait_list", "triage_overview",
             "triage_parallel_suggest", "triage_outcome", "work_reservations_preview",
-            "work_handoff_prepare", "review_context", "review_prepare",
-            "review_request_get", "batch_list", "batch_get", "review_batch_inputs",
+            "work_handoff_prepare", "work_submit_prepare", "work_validate", "review_context", "review_prepare",
+            "review_prepare_assessment", "review_request_get", "batch_list", "batch_get",
+            "review_batch_inputs",
         ]
         .into_iter()
         .find(|name| *name == method)

@@ -1,3 +1,7 @@
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod evidence_ops;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod evidence_workspace;
 #[cfg(target_os = "linux")]
 pub mod file_scopes;
 mod source_capture;

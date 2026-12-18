@@ -90,12 +90,24 @@ impl TicketHistory<'_> {
         args: &Value,
         result: &mut Value,
     ) -> Result<(), ReadError> {
-        if let Some(worker) = worker {
-            extend_worker_context(db, project, &worker, args, result).await?;
+        if let Some(ref worker) = worker {
+            extend_worker_context(db, project, worker, args, result).await?;
         }
         if let Some(selector) = args.get("context_revision_id") {
             result["historical_project_context"] =
                 historical_project_context(db, project, selector).await?;
+        }
+        if result["task"]["trashed"] != true
+            && result["task"]["purged"] != true
+            && let Some(task) = result["task"]["id"].as_str().map(str::to_owned)
+            && let Some(cat) = result["task"]["status_category"]
+                .as_str()
+                .filter(|c| checklist_domain::tickets::closing(c))
+                .map(str::to_owned)
+        {
+            let viewer = worker.as_ref().map(|w| w.session);
+            result["closeout"] =
+                checklist_store_projects::closeout::load(db, project, &task, &cat, viewer).await?;
         }
         Ok(())
     }

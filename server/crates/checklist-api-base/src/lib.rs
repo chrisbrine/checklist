@@ -2,6 +2,7 @@
 
 pub mod limits;
 pub mod mcp;
+pub mod read_errors;
 pub mod receipt;
 pub mod stream;
 pub mod target;

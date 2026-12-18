@@ -4,10 +4,8 @@ use crate::{
     admission::{Caller, Scope},
 };
 use checklist_domain::project_transfer::Stage;
-pub(crate) use checklist_store_project_transfer::staging::StagedIcon;
 use object_store::ObjectStore;
 use std::sync::Arc;
-use uuid::Uuid;
 pub struct ObjectStageReader {
     inner: checklist_store_project_transfer::staging::ObjectStageReader,
 }
@@ -27,12 +25,8 @@ impl ObjectStageReader {
         .map(|inner| Self { inner })
     }
 
-    pub(crate) async fn load_icon(
-        &self,
-        authority: (Caller<'_>, Scope<'_>),
-        upload: Uuid,
-    ) -> Result<(StagedIcon, Vec<u8>), Error> {
-        self.inner.load_icon(authority, upload).await
+    pub(crate) fn inner(&self) -> &checklist_store_project_transfer::staging::ObjectStageReader {
+        &self.inner
     }
 }
 impl StageReader for ObjectStageReader {

@@ -254,6 +254,9 @@ const CLIENT_GET_PATHS: &[&str] = &[
     checklist_api::review::BATCH_LIST,
     checklist_api::review::BATCH_GET,
     "/v1/queries/review_batch_inputs",
+    "/v1/queries/work_submit_prepare",
+    "/v1/queries/review_prepare_assessment",
+    "/v1/queries/work_validate",
 ];
 
 const POST_PATHS: &[&str] = &[

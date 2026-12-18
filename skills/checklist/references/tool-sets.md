@@ -2,9 +2,9 @@
 
 Each Checklist tool description starts with its set (CL-638). Search by set name to find the tools for your job.
 
-- **Work**: routine ticket work. Read, claim, checkpoint, capture, submit, notes, attachments, owner requests and operations. Most turns need only these.
+- **Work**: routine ticket work. Read, claim, checkpoint, capture, submit (`work_submit_prepare`, `work_validate`), notes, attachments, owner requests and operations. Most turns need only these.
 - **Coordination**: Triages, batches, assignment, transitions, completion, delegation and handoffs.
-- **Review**: independent reviews, verdicts and findings.
+- **Review**: independent reviews, assessment templates (`review_prepare_assessment`), verdicts and findings.
 - **Admin**: project settings, rules, taxonomy, storage, cleanup, backups, imports and media rounds.
 
 The list is still the complete authorized catalog. A tool you lack a grant for is not listed, and calling it by name is refused.

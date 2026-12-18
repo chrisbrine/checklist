@@ -63,23 +63,12 @@ pub(super) async fn selected_refs(
         if row.get("decision_sha256").is_some() {
             check_decision_ref(&manifest.details["evidence"], &manifest.id, row)?;
         } else if row.get("source_capture_id").is_some() {
-            check_source_ref(manifest, row)?;
+            checklist_store_review::rubric::check_source_ref(&manifest.details["evidence"], row)?;
         } else {
             owned |= refs(db, work, std::slice::from_ref(row)).await?;
         }
     }
     Ok(owned)
-}
-
-pub(super) fn check_source_ref(manifest: &targets::Manifest, row: &Value) -> Result<()> {
-    let id = text(row, "source_capture_id", 512)?;
-    let hash = exact_sha(&row["sha256"])
-        .map_err(|_| bad("evidence_refs[].sha256", "64-character lowercase hex sha256"))?;
-    let target = &manifest.details["evidence"]["source_capture"];
-    if target["capture_id"] != id || target["sha256"] != hash || row.get("artifact_id").is_some() {
-        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
-    }
-    Ok(())
 }
 
 pub(super) async fn submission(
@@ -150,11 +139,17 @@ async fn verify_coverage(
     contributors: &[Value],
 ) -> Result<()> {
     for row in map {
+        let index = usize::try_from(row["item"].as_u64().unwrap_or(0)).unwrap_or(0);
         for reference in input(array(row, "evidence_refs", 100))? {
-            verify_reference(db, work, evidence, reference, contributors).await?;
+            verify_reference(db, work, evidence, reference, contributors)
+                .await
+                .map_err(|err| checklist_store_review::rubric::annotate_item_fault(err, index))?;
         }
     }
-    Ok(())
+    checklist_store_review::rubric::verify_owner_proofs(
+        db, work.project, work.task, work.actor.proof.is_some(), map,
+    )
+    .await
 }
 
 async fn capture_record(

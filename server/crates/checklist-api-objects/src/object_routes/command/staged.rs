@@ -73,6 +73,17 @@ impl Add {
             .await
     }
 
+    pub(super) fn placeholder(task_id: String) -> Self {
+        Self {
+            staged_upload: Uuid::nil(),
+            task_id,
+            name: String::new(),
+            expected_sha256: Digest::hash(b""),
+            expected_revision: None,
+            description: None,
+        }
+    }
+
     pub(super) fn intent(&self, proof_digest: String) -> Value {
         json!({ "upload_id": self.staged_upload, "proof_digest": proof_digest,
                 "description": self.description })

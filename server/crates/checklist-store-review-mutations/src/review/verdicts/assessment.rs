@@ -30,13 +30,13 @@ pub(in crate::review) async fn assessment(
     manifest: &targets::Manifest,
     assessment_input: AssessmentInput<'_>,
 ) -> Result<Value> {
-    let AssessmentInput {
+    let &AssessmentInput {
         attempt,
         args,
         verdict,
-        checks,
         publishing_saved_draft,
-    } = assessment_input;
+        ..
+    } = &assessment_input;
     let playtest = checklist_store_review::playtest::requires_judgments(&manifest.details["evidence"], verdict);
     let required = verdict == Verdict::Pass || playtest;
     if !required && args.get("review_assessment").is_none() {
@@ -48,9 +48,9 @@ pub(in crate::review) async fn assessment(
     checklist_store_review::playtest::validate_judgments(
         playtest, assessment, publishing_saved_draft,
     )?;
-    let refs = references(db, work, manifest, assessment, checks, required).await?;
+    let refs = resolve_references(db, work, manifest, &contract, required, &assessment_input).await?;
     let rubric_state = assess_rubric(db, work, manifest, attempt, &contract, refs).await?;
-    if verdict == Verdict::Pass && has_rubric_gaps(&rubric_state) {
+    if verdict == Verdict::Pass && checklist_store_review::rubric::has_gaps(&rubric_state) {
         return Err(Fault::Rule("REVIEW_EVIDENCE_MISSING", rubric_state));
     }
     assess_sections(db, work, manifest, assessment, &contract, verdict).await?;
@@ -60,9 +60,33 @@ pub(in crate::review) async fn assessment(
     Ok(result)
 }
 
-fn has_rubric_gaps(state: &Value) -> bool {
-    !state["missing_evidence_types"].as_array().is_some_and(Vec::is_empty)
-        || state["ambiguous_reference_count"] != 0
+async fn resolve_references<'a>(
+    db: &mut PgConnection,
+    work: &Review<'_>,
+    manifest: &targets::Manifest,
+    contract: &Value,
+    required: bool,
+    input_data: &AssessmentInput<'a>,
+) -> Result<&'a [Value]> {
+    let assessment = &input_data.args["review_assessment"];
+    match references(db, work, manifest, assessment, input_data.checks, required).await {
+        Ok(refs) => Ok(refs),
+        Err(Fault::Rule(code @ ("EVIDENCE_STALE" | "REVIEW_ASSESSMENT_INCOMPLETE"), details))
+            if input_data.verdict == Verdict::Pass =>
+        {
+            let raw_refs = input(validation::array(assessment, "evidence_refs", 100))?;
+            if let Ok(state) =
+                assess_rubric(db, work, manifest, input_data.attempt, contract, raw_refs).await
+                && ((code == "EVIDENCE_STALE" && state["ambiguous_reference_count"] != 0)
+                    || (code == "REVIEW_ASSESSMENT_INCOMPLETE"
+                        && checklist_store_review::rubric::has_gaps(&state)))
+            {
+                return Err(Fault::Rule("REVIEW_EVIDENCE_MISSING", state));
+            }
+            Err(Fault::Rule(code, details))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 async fn assess_row(
@@ -97,72 +121,12 @@ pub(in crate::review) async fn assess_rubric(
     contract: &Value,
     refs: &[Value],
 ) -> Result<Value> {
-    let mut coverage = BTreeSet::new();
-    let mut ambiguous = 0;
-    for reference in refs {
-        if assess_target_reference(manifest, reference, &mut coverage)? {
-            continue;
-        }
-        let row = evidence::attachment(
-            db,
-            work,
-            text(reference, "artifact_id", 512)?,
-            &reference["sha256"],
-        )
-        .await?;
-        match row.details["evidence_class"].as_str() {
-            Some("reviewer_report")
-                if row.details["review_attempt_id"] == attempt.id
-                    && row.details["target_manifest_id"] == manifest.id
-                    && row.details["author_session_id"] == work.actor.issuer =>
-            {
-                coverage.insert(String::from("reviewer_report"));
-                coverage.insert(String::from("text_record"));
-            }
-            Some("image" | "text_record")
-                if row.details["target_manifest_id"] == manifest.id
-                    || manifest.details["evidence"]["artifact_refs"]
-                        .as_array()
-                        .is_some_and(|rows| rows.iter().any(|r| r == reference)) =>
-            {
-                if let Some(class) = row.details["evidence_class"].as_str() {
-                    coverage.insert(class.to_owned());
-                }
-            }
-            _ => {
-                ambiguous += 1;
-            }
-        }
-    }
-    let rubric = &contract["review_requirements"]["requirement"];
-    let missing: Vec<_> = rubric["required_evidence_types"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|class| !coverage.contains(*class))
-        .collect();
-    Ok(
-        json!({"state":"evaluated","availability_evaluated":true,"missing_evidence_types":missing,
-        "ambiguous_reference_count":ambiguous,"covered_evidence_types":coverage}),
-    )
-}
-
-fn assess_target_reference(
-    manifest: &targets::Manifest,
-    reference: &Value,
-    coverage: &mut BTreeSet<String>,
-) -> Result<bool> {
-    if reference.get("decision_sha256").is_some() {
-        checklist_store_review::evidence_target::check_decision_ref(&manifest.details["evidence"], &manifest.id, reference)?;
-        return Ok(true);
-    }
-    if reference.get("source_capture_id").is_some() {
-        evidence::check_source_ref(manifest, reference)?;
-        coverage.insert(String::from("source_capture"));
-        return Ok(true);
-    }
-    Ok(false)
+    let scope = checklist_store_review::rubric::RubricScope {
+        project: work.project, task: work.task, write: work.write,
+        attempt_id: &attempt.id, actor_issuer: &work.actor.issuer,
+        manifest_id: &manifest.id, manifest_details: &manifest.details, contract,
+    };
+    checklist_store_review::rubric::assess(db, &scope, refs).await
 }
 
 pub(in crate::review) async fn inspect_images(

@@ -1,8 +1,12 @@
 //! Object command refusals and their wire details.
 
 use super::{Error, Failure, MAX_PENDING_BYTES};
-use crate::base::receipt::{ReceiptFault, ReceiptKind, explain_details, receipt_details};
+use crate::base::{
+    read_errors::{self, ReadSelector as BaseReadSelector},
+    receipt::{ReceiptFault, ReceiptKind, receipt_details},
+};
 use axum::{http::StatusCode, response::Response};
+use checklist_object_operations::reads::{Lease, Read, Representation};
 use checklist_store_core::AuthError;
 use serde_json::{Value, json};
 
@@ -33,19 +37,9 @@ impl Failure {
         self
     }
 
-    /// Explain a `RECEIPT_UNAVAILABLE` refusal that has no reason yet. Its
-    /// other details, such as attachment_read's `replayable`, `receipt_stored`,
-    /// `cause` and `read_hold_id`, stay. A failed live projection (a fresh
-    /// transfer signature) is temporary exactly when its status is 503, 429,
-    /// 408 or 504, so `retryable` equals attachment_read's `replayable`.
+    /// Explain a `RECEIPT_UNAVAILABLE` refusal that has no reason yet.
     pub fn explained(mut self) -> Self {
-        if self.code == "RECEIPT_UNAVAILABLE" && self.details.get("reason").is_none() {
-            let fault = match ReceiptFault::from_status(self.status) {
-                ReceiptFault::Busy => ReceiptFault::ReadFailed,
-                fault => fault,
-            };
-            explain_details(&mut self.details, fault, ReceiptKind::Attachment);
-        }
+        read_errors::explain_attachment_receipt(&self.code, self.status, &mut self.details);
         self
     }
 
@@ -60,6 +54,67 @@ impl Failure {
             _ => Err(fault),
         }
     }
+
+    /// Enrich an `attachment_read` refusal with the affected selector and a
+    /// valid next step, without altering stored-receipt projection refusals or
+    /// substituting preview bytes.
+    pub(super) fn with_read_context(mut self, project: &str, selector: &ReadSelector<'_>) -> Self {
+        read_errors::enrich_read_failure(&self.code, &mut self.details, project, &selector.base());
+        self
+    }
+}
+
+pub(super) struct ReadSelector<'a> {
+    pub(super) attachment_id: &'a str,
+    pub(super) representation: Representation,
+    pub(super) object_version: Option<i64>,
+    pub(super) expected_revision: Option<i64>,
+    pub(super) offset: Option<u64>,
+    pub(super) length: Option<u64>,
+}
+
+impl<'a> ReadSelector<'a> {
+    pub(super) fn from_read(read: &'a Read) -> Self {
+        Self {
+            attachment_id: &read.attachment_id,
+            representation: read.representation,
+            object_version: read.object_version,
+            expected_revision: read.expected_revision,
+            offset: read.offset,
+            length: read.length,
+        }
+    }
+
+    fn base(&self) -> BaseReadSelector<'a> {
+        BaseReadSelector {
+            attachment_id: self.attachment_id,
+            representation: representation_name(self.representation),
+            object_version: self.object_version,
+            expected_revision: self.expected_revision,
+            offset: self.offset,
+            length: self.length,
+        }
+    }
+}
+
+fn representation_name(representation: Representation) -> &'static str {
+    match representation {
+        Representation::Metadata => "metadata",
+        Representation::Original => "original",
+        Representation::Preview => "preview",
+    }
+}
+
+pub(super) fn transfer_unavailable_details(project: &str, lease: &Lease, reason: &str) -> Value {
+    let selector = BaseReadSelector {
+        attachment_id: &lease.attachment.id,
+        representation: representation_name(lease.representation),
+        object_version: Some(lease.object_version),
+        expected_revision: None,
+        offset: Some(lease.offset),
+        length: Some(lease.length),
+    };
+    read_errors::transfer_unavailable_details(project, &selector, reason)
 }
 
 impl From<Error> for Failure {
@@ -134,3 +189,6 @@ impl From<AuthError> for Failure {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod read_enrichment_tests;

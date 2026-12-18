@@ -59,7 +59,7 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
             ));
         }
     }
-    let check_id = matches!(method, "review_context" | "review_prepare");
+    let check_id = matches!(method, "review_context" | "review_prepare" | "work_submit_prepare" | "review_prepare_assessment");
     for field in schema["required"]
         .as_array()
         .into_iter()
@@ -72,6 +72,9 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
         if check_id && !identifier_valid(value.as_str().unwrap_or_default()) {
             return Err(invalid_input(field, "non-empty valid identifier"));
         }
+    }
+    if method == "work_validate" && !matches!(fields.get("operation").and_then(Value::as_str), Some("work_submit" | "batch_submit" | "review_record" | "batch_review_record")) {
+        return Err(invalid_input("operation", "one of work_submit, batch_submit, review_record, batch_review_record"));
     }
     Ok(())
 }

@@ -3,78 +3,53 @@
 //! Descriptors: 0 is the unnamed request file, 1 is the unnamed output file,
 //! 2 is the unnamed report file, and 3 (file jobs only) is the workspace directory inside the
 //! container root. The helper drops to the requested user before it touches descriptor 3
-//! or a workspace path. The credential change makes the process non-dumpable, so no
-//! other process of that user can trace it or take its descriptors; `PR_SET_DUMPABLE`
-//! keeps that state explicit. The helper leads its own process group, and a source job
-//! runs in a new, empty network namespace that root made before the exec.
+//! or a workspace path.
 
 use super::{SUBCOMMAND, credentials_match, dropped_cleanly, refused, selector};
-use crate::contained::open_at;
-use checklist_cli_capture::CapturedSource;
+pub(crate) use checklist_cli_capture::evidence_ops::{FileStageRequest as Request, OpRequest};
+pub(super) use checklist_cli_capture::evidence_ops::linux_error_code as code;
+use checklist_cli_capture::{
+    CapturedSource,
+    evidence_ops::{
+        LINUX_FILE_LIMIT as FILE_LIMIT_BYTES, LINUX_FRAME_LIMIT as FRAME_LIMIT, arm_linux_alarm,
+        capture_budget as budget, drop_privileges_linux, known_linux_error as known,
+        linux_credential_ids as credential_ids, prepare_linux_child, read_bounded_frame,
+        unnamed_tmpfile as unnamed_output, verify_staged_output,
+    },
+    evidence_workspace::{run_dir_op, stage_file_from_dir},
+};
 use checklist_client::commands::mcp::channel::StagedFile;
+#[cfg(test)]
 use ring::digest;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+#[cfg(test)]
+use std::io::Read;
+#[cfg(test)]
+use std::os::unix::fs::MetadataExt;
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, Read, Seek, Write},
+    fs::File,
+    io::{self, Seek, Write},
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-        unix::{
-            fs::MetadataExt,
-            fs::OpenOptionsExt,
-            process::{CommandExt, ExitStatusExt},
-        },
+        unix::process::{CommandExt, ExitStatusExt},
     },
     process::{Child, Command, ExitStatus, Stdio},
     sync::{Arc, LazyLock},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 mod receive;
 pub(crate) use receive::open_attachment;
 
-/// The request and report limit. A source report holds instruction refs of up to 32 KiB.
-const FRAME_LIMIT: u64 = 64 * 1024;
 const WORKSPACE_FD: i32 = 3;
 const FILE_BUDGET_MS: u64 = 46_000;
 const SOURCE_BUDGET_MS: u64 = 240_000;
-/// The helper's own alarm ends it this long after its budget.
 const ALARM_MARGIN_MS: u64 = 1_000;
-/// The root host waits this long after the budget, then kills and reaps the helper.
 const WAIT_MARGIN_MS: u64 = 5_000;
-const CHUNK: usize = 64 * 1024;
-pub(super) const FILE_LIMIT: u64 = 500 * 1024 * 1024;
-/// File jobs can hold at most 1 GiB in /tmp at once, including uploads.
+pub(super) const FILE_LIMIT: u64 = FILE_LIMIT_BYTES;
 static FILE_STAGES: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
-/// The codes that the helper may report. Any other failure is `FILE_ACCESS_REQUIRED`.
-const CODES: [&str; 16] = [
-    "FILE_ACCESS_REQUIRED",
-    "FILE_TOO_LARGE",
-    "SOURCE_CHANGED",
-    "SOURCE_PATH_OUTSIDE_SCOPE",
-    "SOURCE_CAPTURE_TIMEOUT",
-    "SOURCE_CAPTURE_HELPER_ABORTED",
-    "ROOT_MISMATCH",
-    "SOURCE_GIT_CONFIGURATION_OUTSIDE_SCOPE",
-    "SOURCE_GIT_CONFINED",
-    "SOURCE_GIT_CONFINEMENT_UNAVAILABLE",
-    "SOURCE_GIT_FAILED",
-    "SOURCE_GIT_UNAVAILABLE",
-    "SOURCE_GIT_UNTRUSTED",
-    "SOURCE_LIMIT_EXCEEDED",
-    "SOURCE_UNSUPPORTED_ENTRY",
-    "SOURCE_ADDITIONAL_FILE_REQUIRED",
-];
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Request {
-    pub(crate) user: (u32, u32),
-    pub(crate) path: String,
-    pub(crate) limit: u64,
-    pub(crate) budget_ms: u64,
-}
 
 /// The one frame on the helper's standard input.
 #[derive(Deserialize, Serialize)]
@@ -86,6 +61,8 @@ enum Job {
     Source(SourceRequest),
     /// Receive verified attachment bytes, then publish them inside descriptor 3.
     Receive(receive::Request),
+    /// Run a directory operation (evidence init/stage, zero-copy hash, or verified inspect).
+    Op(OpRequest),
 }
 
 impl Job {
@@ -94,6 +71,7 @@ impl Job {
             Self::File(request) => (request.user, request.budget_ms.min(FILE_BUDGET_MS)),
             Self::Source(request) => (request.user, request.budget_ms.min(SOURCE_BUDGET_MS)),
             Self::Receive(request) => (request.user, request.budget_ms.min(900_000)),
+            Self::Op(request) => (request.user, request.budget_ms.min(SOURCE_BUDGET_MS)),
         }
     }
 }
@@ -104,6 +82,7 @@ enum Report {
     Staged { size: u64, sha256: String },
     Captured(Box<CapturedSource>),
     Received,
+    Json(Value),
     Refused(String),
 }
 
@@ -119,11 +98,20 @@ pub(crate) fn invoke(
     let Report::Staged { size, sha256 } = report else {
         return Err(access());
     };
-    if size > request.limit || output.metadata()?.len() != size {
-        return Err(access());
-    }
-    output.rewind()?;
+    verify_staged_output(&mut output, size, request.limit)?;
     Ok((output, size, sha256))
+}
+
+pub(crate) fn invoke_op(request: &OpRequest, dir: &OwnedFd) -> io::Result<(StagedFile, Value)> {
+    let reservation = Arc::clone(&FILE_STAGES)
+        .try_acquire_owned()
+        .map_err(|_| refused("SOURCE_CAPTURE_IN_PROGRESS"))?;
+    let (report, mut output) = exchange(&Job::Op(request.clone()), Some(dir), reservation)?;
+    let Report::Json(value) = report else {
+        return Err(access());
+    };
+    output.rewind()?;
+    Ok((output, value))
 }
 
 /// Start the helper with `job`, give it `workspace` as descriptor 3, wait for it, and
@@ -162,11 +150,7 @@ fn exchange(
         }
     };
     report_file.rewind()?;
-    let mut report = Vec::new();
-    report_file.take(FRAME_LIMIT + 1).read_to_end(&mut report)?;
-    if report.len() as u64 > FRAME_LIMIT {
-        return Err(access());
-    }
+    let report = read_bounded_frame(&mut report_file, FRAME_LIMIT)?;
     Ok((
         read_report(job, status, &report)?,
         StagedFile::new(output, reservation),
@@ -207,45 +191,8 @@ fn spawn(
         .stdout(output.try_clone()?)
         .stderr(Stdio::from(report));
     // SAFETY: the forked child uses only system calls on its own state.
-    unsafe { command.pre_exec(move || prepare(raw, isolate)) };
+    unsafe { command.pre_exec(move || prepare_linux_child(raw, WORKSPACE_FD, isolate, memory::limit)) };
     command.spawn()
-}
-
-fn prepare(raw: Option<i32>, isolate: bool) -> io::Result<()> {
-    if isolate {
-        memory::limit()?;
-        // SAFETY: unshare is async-signal-safe and changes only this child's namespace.
-        if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    raw.map_or(Ok(()), inherit)
-}
-
-/// Make the workspace descriptor descriptor 3 of the child, without close-on-exec.
-fn inherit(raw: i32) -> io::Result<()> {
-    // SAFETY: both calls are async-signal-safe and change only the child's descriptors.
-    let result = unsafe {
-        if raw == WORKSPACE_FD {
-            libc::fcntl(raw, libc::F_SETFD, 0)
-        } else {
-            libc::dup2(raw, WORKSPACE_FD)
-        }
-    };
-    if result < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// A root-owned, mode 0600 file with no name. The helper writes it through descriptor 1.
-fn unnamed_output() -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_TMPFILE | libc::O_EXCL | libc::O_CLOEXEC)
-        .open("/tmp")
 }
 
 /// The helper entry point. It always writes one report and returns `Ok` when it could.
@@ -255,67 +202,39 @@ pub fn run() -> io::Result<()> {
 }
 
 fn stage() -> io::Result<Report> {
-    let mut bytes = Vec::new();
-    io::stdin().take(FRAME_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FRAME_LIMIT {
-        return Err(access());
-    }
+    let bytes = read_bounded_frame(io::stdin(), FRAME_LIMIT)?;
     let job: Job = serde_json::from_slice(&bytes).map_err(|_| access())?;
     let (user, budget_ms) = job.limits();
-    let alarm = budget_ms + ALARM_MARGIN_MS;
-    // SAFETY: alarm only arms this process's timer. Its SIGALRM ends the helper, and the
-    // timer stays across the credential change, so no capability is needed for it.
-    unsafe { libc::alarm(u32::try_from(alarm.div_ceil(1000)).unwrap_or(u32::MAX)) };
-    drop_privileges(user)?;
+    arm_linux_alarm(budget_ms, ALARM_MARGIN_MS);
+    drop_privileges_linux(user, dropped_cleanly)?;
     let mut destination = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     match job {
         Job::File(request) => {
-            // SAFETY: descriptor 3 is the workspace directory that the root host placed
-            // for this process alone; `capture` checks that it is a directory.
+            // SAFETY: descriptor 3 is the workspace directory placed for this process alone.
             let workspace = unsafe { File::from_raw_fd(WORKSPACE_FD) };
             let (size, sha256) = capture(&request, credential_ids(), &workspace, &mut destination)?;
             Ok(Report::Staged { size, sha256 })
         }
-        Job::Source(request) => {
-            let captured = source::capture(&request, credential_ids(), &mut destination)?;
-            Ok(Report::Captured(Box::new(captured)))
-        }
+        Job::Source(request) => Ok(Report::Captured(Box::new(source::capture(
+            &request,
+            credential_ids(),
+            &mut destination,
+        )?))),
         Job::Receive(request) => receive::run(&request, destination),
+        Job::Op(request) => {
+            credentials_match(request.user, credential_ids())?;
+            // SAFETY: descriptor 3 is the root-opened directory supplied exclusively to this helper.
+            let dir = unsafe { File::from_raw_fd(WORKSPACE_FD) };
+            let live = budget(request.budget_ms.min(SOURCE_BUDGET_MS));
+            Ok(Report::Json(run_dir_op(
+                &dir,
+                request.user,
+                &request.op,
+                &mut destination,
+                live,
+            )?))
+        }
     }
-}
-
-fn drop_privileges((uid, gid): (u32, u32)) -> io::Result<()> {
-    if uid == 0 || gid == 0 {
-        return Err(access());
-    }
-    // SAFETY: the group storage is live; these calls change only this process.
-    let changed = unsafe {
-        libc::setgroups(1, &gid) == 0
-            && libc::setgid(gid) == 0
-            && libc::setuid(uid) == 0
-            && libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) == 0
-    };
-    if !changed {
-        return Err(access());
-    }
-    let status = std::fs::read_to_string("/proc/self/status").map_err(|_| access())?;
-    let mut groups: [libc::gid_t; 2] = [0; 2];
-    // SAFETY: the buffer holds two group IDs, the count that the call is given.
-    let count = unsafe { libc::getgroups(2, groups.as_mut_ptr()) };
-    let count = usize::try_from(count).map_err(|_| access())?;
-    dropped_cleanly(&status, &groups[..count], gid)
-}
-
-fn credential_ids() -> [(u32, u32); 3] {
-    let (mut user, mut group) = ([0_u32; 3], [0_u32; 3]);
-    let ([real, effective, saved], [real_group, effective_group, saved_group]) =
-        (&mut user, &mut group);
-    // SAFETY: each pointer names live storage for one ID.
-    unsafe {
-        libc::getresuid(real, effective, saved);
-        libc::getresgid(real_group, effective_group, saved_group);
-    }
-    [0, 1, 2].map(|index| (user[index], group[index]))
 }
 
 /// Copy the regular file `request.path` beneath `workspace` into `destination`.
@@ -326,119 +245,19 @@ fn capture(
     destination: &mut File,
 ) -> io::Result<(u64, String)> {
     credentials_match(request.user, ids)?;
-    if !workspace.metadata()?.is_dir() {
-        return Err(access());
-    }
     let relative = selector("", &request.path)?;
     let live = budget(request.budget_ms.min(FILE_BUDGET_MS));
-    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let pinned =
-        File::from(open_at(workspace.as_fd(), &relative, flags, resolve).map_err(outside)?);
-    let expected = pinned.metadata()?;
-    // O_PATH | O_NOFOLLOW pins a final symlink itself; a link never leaves scope.
-    if expected.file_type().is_symlink() {
-        return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE"));
-    }
-    if !expected.file_type().is_file() || expected.nlink() != 1 {
-        return Err(access());
-    }
-    if expected.len() > request.limit {
-        return Err(refused("FILE_TOO_LARGE"));
-    }
-    // Open the pinned inode itself: a regular file, so no device driver runs.
-    let source = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
-        .open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))?;
-    copy(&source, &expected, destination, live)
+    stage_file_from_dir(workspace, &relative, request.limit, destination, live)
 }
 
+#[cfg(test)]
 fn copy(
-    mut source: &File,
+    source: &File,
     expected: &std::fs::Metadata,
     destination: &mut File,
     live: impl Fn() -> io::Result<()>,
 ) -> io::Result<(u64, String)> {
-    let same = |seen: &std::fs::Metadata| fingerprint(seen) == fingerprint(expected);
-    if !same(&source.metadata()?) {
-        return Err(refused("SOURCE_CHANGED"));
-    }
-    let mut context = digest::Context::new(&digest::SHA256);
-    let mut chunk = vec![0_u8; CHUNK];
-    let mut copied = 0_u64;
-    while let read @ 1.. = {
-        live()?;
-        source.read(&mut chunk)?
-    } {
-        copied += read as u64;
-        if copied > expected.len() {
-            return Err(refused("SOURCE_CHANGED"));
-        }
-        destination.write_all(&chunk[..read])?;
-        context.update(&chunk[..read]);
-    }
-    if copied != expected.len() || !same(&source.metadata()?) {
-        return Err(refused("SOURCE_CHANGED"));
-    }
-    let sha256 = context
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok((copied, sha256))
-}
-
-/// The fields that change when a file is written, replaced, linked or has its mode
-/// changed: device, inode, size, link count, mode, and modification and change times.
-fn fingerprint(seen: &std::fs::Metadata) -> [i128; 9] {
-    [
-        seen.dev().into(),
-        seen.ino().into(),
-        seen.len().into(),
-        seen.nlink().into(),
-        seen.mode().into(),
-        seen.mtime().into(),
-        seen.mtime_nsec().into(),
-        seen.ctime().into(),
-        seen.ctime_nsec().into(),
-    ]
-}
-
-/// A check that fails with `SOURCE_CAPTURE_TIMEOUT` once the job budget has passed.
-fn budget(budget_ms: u64) -> impl Fn() -> io::Result<()> {
-    let start = Instant::now();
-    let budget = Duration::from_millis(budget_ms);
-    move || {
-        if start.elapsed() < budget {
-            Ok(())
-        } else {
-            Err(refused("SOURCE_CAPTURE_TIMEOUT"))
-        }
-    }
-}
-
-fn outside(error: io::Error) -> io::Error {
-    match error.raw_os_error() {
-        Some(libc::ELOOP | libc::EXDEV) => refused("SOURCE_PATH_OUTSIDE_SCOPE"),
-        _ => error,
-    }
-}
-
-pub(super) fn code(error: &io::Error) -> &'static str {
-    allowed_code(&error.to_string())
-}
-
-fn known(code: &str) -> io::Error {
-    refused(allowed_code(code))
-}
-
-fn allowed_code(value: &str) -> &'static str {
-    CODES
-        .into_iter()
-        .find(|code| *code == value)
-        .unwrap_or(CODES[0])
+    checklist_cli_capture::evidence_workspace::copy_verified(source, expected, destination, live)
 }
 
 fn access() -> io::Error {

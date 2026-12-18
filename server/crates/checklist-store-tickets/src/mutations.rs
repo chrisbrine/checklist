@@ -1,5 +1,6 @@
 //! Tickets, prerequisites, and scoped read projections.
 
+mod acceptance;
 mod bulk;
 mod create;
 mod edit;
@@ -66,33 +67,17 @@ async fn command_task(db: &mut PgConnection, p: &str, args: &Value) -> CommandRe
 }
 
 fn assignment_kind(value: &Value) -> &str {
-    value
-        .as_str()
-        .or(value["kind"].as_str())
-        .unwrap_or("unassigned")
+    value.as_str().or(value["kind"].as_str()).unwrap_or("unassigned")
 }
 
+const PATCH_KEYS: &[&str] = &[
+    "title", "brief", "kind", "priority", "order", "planned_assignee",
+    "assignment_reason", "epic_id", "tag_ids", "acceptance", "readiness", "starter_fields",
+];
+
 fn validated_patch(args: &Value) -> Result<&serde_json::Map<String, Value>, Fault> {
-    let patch = args["patch"]
-        .as_object()
-        .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-    if patch.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "title"
-                | "brief"
-                | "kind"
-                | "priority"
-                | "order"
-                | "planned_assignee"
-                | "assignment_reason"
-                | "epic_id"
-                | "tag_ids"
-                | "acceptance"
-                | "readiness"
-                | "starter_fields"
-        )
-    }) {
+    let patch = args["patch"].as_object().ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    if patch.keys().any(|key| !PATCH_KEYS.contains(&key.as_str())) {
         return Err(Fault::code("INVALID_INPUT"));
     }
     Ok(patch)
@@ -267,6 +252,10 @@ async fn materialize_write(
         {
             result["status_reason"] = json!({"text":reason,"actor":effects.actor.principal,
                         "actor_display":event.payload["actor_display"],"at":result["updated_at"]});
+        }
+        if result["trashed"] != true && result["purged"] != true && let Some(cat) = result["status_category"].as_str().filter(|c| closing(c)).map(str::to_owned) {
+            let viewer = effects.actor.proof.is_none().then_some(effects.actor.issuer.as_str());
+            result["closeout"] = checklist_store_projects::closeout::load(db, p, id, &cat, viewer).await?;
         }
     } else if method == "task_archive"
         && matches!(

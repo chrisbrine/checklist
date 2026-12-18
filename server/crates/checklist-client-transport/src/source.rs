@@ -93,9 +93,55 @@ pub trait SourceCapture: Send + Sync + 'static {
     ) -> io::Result<(StagedFile, u64, String)> {
         Err(io::Error::other("FILE_ACCESS_REQUIRED"))
     }
+    /// Prepare and describe this attempt's host-local evidence and scratch directories.
+    fn evidence_workspace_info(&self, _task_id: &str, _attempt_id: Option<&str>) -> Option<Value> {
+        None
+    }
+    /// Stage one regular file inside this attempt's `evidence_dir` (never `scratch_dir`).
+    fn stage_evidence_file(
+        &self,
+        _attempt: (&str, &str),
+        _path: &str,
+        _limit: u64,
+        _deadline: Instant,
+    ) -> io::Result<(StagedFile, u64, String)> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+    /// Stream-hash one authorized workspace file without copying it or applying the 500 MiB upload cap.
+    fn hash_workspace_file(&self, _path: &str, _deadline: Instant) -> io::Result<Value> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+    /// Verify full-file exact digest and return the requested range of an external workspace reference.
+    fn inspect_workspace_file(
+        &self,
+        _request: &Value,
+        _deadline: Instant,
+    ) -> io::Result<(Option<StagedFile>, Value)> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
 }
 
 pub struct ChannelOptions<'a> {
     pub verified_workspace: Option<&'a str>,
     pub source: Option<Arc<dyn SourceCapture>>,
+}
+
+pub async fn decorate_evidence_workspace(
+    reply: &mut Value,
+    source: Option<&Arc<dyn SourceCapture>>,
+) {
+    use checklist_domain::evidence_wire::client::{
+        apply_evidence_workspace_updates, extract_evidence_workspace_target,
+    };
+    let Some(source) = source.cloned() else { return; };
+    let Some((task_id, attempt_id)) = extract_evidence_workspace_target(reply) else { return; };
+    let info = tokio::task::spawn_blocking(move || {
+        source.evidence_workspace_info(&task_id, attempt_id.as_deref())
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(Value::Object(updates)) = info {
+        apply_evidence_workspace_updates(reply, updates);
+    }
 }

@@ -30,7 +30,7 @@ pub(super) fn receipt_resource_read(hint: &CallHint<'_>, data: &Value) -> Value 
             hint,
             "Read current ticket state directly to confirm the committed change.",
         ),
-        ReceiptKind::Attachment => attachment_read(project, hint.args, None),
+        ReceiptKind::Attachment => attachment_read(project, hint.args, "", None),
         ReceiptKind::Settings => scoped_list(
             "project_settings_get",
             project,
@@ -82,7 +82,7 @@ pub(super) fn resource_read(
             group_read("epic_list", "epic_id", project, hint.args, bad)
         }
         "triage" | "group" => group_read("triage_list", "triage_id", project, hint.args, bad),
-        "attachment" | "storage" => attachment_read(project, hint.args, bad),
+        "attachment" | "storage" => attachment_read(project, hint.args, code, bad),
         "media" => media_read(project, hint.args, bad),
         _ => scoped_list(
             "task_list",
@@ -236,7 +236,22 @@ fn group_read(tool: &str, key: &str, project: &str, args: &Value, bad: Option<&s
     )
 }
 
-fn attachment_read(project: &str, args: &Value, bad: Option<&str>) -> Value {
+fn attachment_read(project: &str, args: &Value, code: &str, bad: Option<&str>) -> Value {
+    if code != "NOT_FOUND"
+        && bad != Some("attachment_id")
+        && let Some(attachment_id) = safe_id(&args["attachment_id"])
+    {
+        let mut query = Map::new();
+        query.insert("project_id".into(), json!(project));
+        query.insert("attachment_id".into(), json!(attachment_id));
+        query.insert("representation".into(), json!("metadata"));
+        return action(
+            "attachment_read",
+            "read",
+            query,
+            "Read current attachment metadata, availability, and revision before retrying as a new intent.",
+        );
+    }
     if bad != Some("task_id")
         && let Some(task) = safe_id(&args["task_id"])
     {
@@ -295,4 +310,111 @@ pub(super) fn task_or_batch_read(hint: &CallHint<'_>, description: &str) -> Valu
         return action("batch_get", "read", args, description);
     }
     scoped_list("task_list", project, description)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{OutcomeSpec, decorate_tool_reply};
+    use super::*;
+
+    fn next_for(args: Value, code: &str, details: Value, outcome: &str, retryable: bool) -> Value {
+        let data = json!({"error": {"code": code, "details": details}});
+        let mut reply = json!({
+            "isError": true,
+            "content": [{"type": "text", "text": data.to_string()}],
+            "structuredContent": data,
+        });
+        decorate_tool_reply(
+            &mut reply,
+            &CallHint {
+                tool: "attachment_read",
+                read_only: false,
+                args: &args,
+            },
+            OutcomeSpec {
+                code: code.into(),
+                write_outcome: json!(outcome),
+                retryable,
+                intent_policy: json!("new_intent_after_change"),
+            },
+        );
+        reply["structuredContent"]["recovery"]["next_action"].clone()
+    }
+
+    #[test]
+    fn attachment_read_recovery_targets_metadata_for_cleaned_conflict_and_lease_mismatch() {
+        let args = json!({
+            "project_id": "proj-1",
+            "attachment_id": "att-42",
+            "representation": "original",
+            "object_version": 2
+        });
+        let expected = json!({
+            "project_id": "proj-1",
+            "attachment_id": "att-42",
+            "representation": "metadata"
+        });
+        for code in [
+            "ORIGINAL_CLEANED",
+            "REVISION_CONFLICT",
+            "ATTACHMENT_LEASE_MISMATCH",
+        ] {
+            let next = next_for(args.clone(), code, json!({}), "stale_inputs", true);
+            assert_eq!(next["tool"], "attachment_read", "{code}");
+            assert_eq!(next["arguments"], expected, "{code}");
+        }
+    }
+
+    #[test]
+    fn attachment_read_recovery_handles_forbidden_not_found_and_invalid_attachment_id() {
+        let args = json!({
+            "project_id": "proj-1",
+            "attachment_id": "att-missing",
+            "representation": "original"
+        });
+        let forbidden = next_for(
+            args.clone(),
+            "FORBIDDEN",
+            json!({}),
+            "rejected_before_execution",
+            false,
+        );
+        assert_eq!(forbidden["tool"], "project_list");
+        assert_eq!(forbidden["arguments"], json!({}));
+        assert!(!forbidden.to_string().contains("att-missing"));
+
+        let missing = next_for(
+            args.clone(),
+            "NOT_FOUND",
+            json!({}),
+            "rejected_before_execution",
+            true,
+        );
+        assert_eq!(missing["tool"], "task_list");
+        assert_eq!(missing["arguments"], json!({"project_id": "proj-1"}));
+        assert!(!missing.to_string().contains("att-missing"));
+
+        let bad_id = next_for(
+            args,
+            "INVALID_INPUT",
+            json!({"field": "attachment_id"}),
+            "rejected_before_execution",
+            true,
+        );
+        assert_eq!(bad_id["tool"], "task_list");
+        assert_eq!(bad_id["arguments"], json!({"project_id": "proj-1"}));
+
+        let with_task = json!({"project_id": "proj-1", "attachment_id": "att-missing", "task_id": "CL-562"});
+        let hint = CallHint {
+            tool: "attachment_read",
+            read_only: false,
+            args: &with_task,
+        };
+        let fallback = resource_read(&hint, "NOT_FOUND", &json!({}), &Value::Null);
+        assert_eq!(fallback["tool"], "attachment_list");
+        assert_eq!(
+            fallback["arguments"],
+            json!({"project_id": "proj-1", "task_id": "CL-562"})
+        );
+    }
 }

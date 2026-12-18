@@ -1,6 +1,6 @@
 //! Checklist domain rules and types.
 
-pub use checklist_wire::{browser_media, browser_selector, browser_write, json_input, protocol};
+pub use checklist_wire::{acceptance, browser_media, browser_selector, browser_write, evidence_wire, json_input, protocol};
 
 #[cfg(feature = "native")]
 pub mod catalog_rules;
@@ -55,3 +55,27 @@ pub mod review;
 pub mod source_instructions;
 #[cfg(feature = "native")]
 pub mod triages;
+
+/// True when `path` is a clean workspace-relative external-reference path.
+pub fn clean_external_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 4096
+        && !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && !path
+            .split('/')
+            .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
+}
+
+/// Baseline server-side `evidence_workspace` summary before local host decoration (CL-325).
+pub fn evidence_workspace_baseline(task_id: &str, attempt_id: Option<&str>) -> serde_json::Value {
+    serde_json::json!({
+        "status": "host_required", "task_id": task_id, "attempt_id": attempt_id,
+        "evidence_dir": null, "scratch_dir": null, "outside_tracked_sources": true,
+        "managed_text_route": {"tool": "attachment_add", "source_kind": "report_text", "max_bytes": 65536},
+        "managed_upload_limit_bytes": 524_288_000_u64, "external_reference_supported": false,
+        "retirement_policy": "trash_only_after_verified_upload", "auto_delete_on_session_end": false,
+        "capability_limit": "No local host evidence directory is attached on this channel; use attachment_add with source.kind=\"report_text\" for UTF-8 reports up to 65,536 bytes."
+    })
+}

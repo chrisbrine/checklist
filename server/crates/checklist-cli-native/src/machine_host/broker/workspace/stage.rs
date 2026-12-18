@@ -1,250 +1,101 @@
+#[cfg(test)]
 use checklist_cli_capture::BoundWorkspace;
+use checklist_cli_capture::{evidence_ops::*, evidence_workspace::InspectOutcome};
 use checklist_cli_host::shim::supervised::CLI_PATH;
 use checklist_client::commands::{BrokerBinding, Digest};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs::File,
-    io::{self, Read, Seek, Write},
-    os::{fd::AsFd, unix::process::CommandExt},
-    path::PathBuf,
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use serde_json::{Value, json};
+#[cfg(test)]
+use std::io::Read;
+use std::{fs::File, io::{self, Seek}, path::PathBuf};
 
-const FRAME_LIMIT: u64 = 64 * 1024;
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Op {
+    #[default]
+    Stage,
+    EvidenceInit { base: PathBuf, task_id: String, attempt_id: String },
+    EvidenceStage { base: PathBuf, task_id: String, attempt_id: String },
+    Hash,
+    Inspect { expected_size: u64, expected_sha256: String, offset: u64, length: u64 },
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
-    pub user: (u32, u32),
-    pub workspace: PathBuf,
-    pub binding: BrokerBinding,
-    pub path: String,
-    pub limit: u64,
-    pub budget_ms: u64,
+    pub user: (u32, u32), pub workspace: PathBuf, pub binding: BrokerBinding,
+    pub path: String, pub limit: u64, pub budget_ms: u64,
+    #[serde(default)]
+    pub op: Op,
 }
 
 pub(super) fn invoke(request: &Request) -> io::Result<(File, u64, String)> {
-    let encoded = serde_json::to_vec(request).map_err(|_| refused())?;
-    if encoded.len() as u64 > FRAME_LIMIT || request.budget_ms == 0 {
-        return Err(refused());
-    }
-    let mut file = BoundWorkspace::staging_output()?;
-    let mut command = Command::new(CLI_PATH);
-    command
-        .arg("mac-workspace-stage")
-        .env_clear()
-        .stdin(Stdio::piped())
-        .stdout(file.try_clone()?)
-        .stderr(Stdio::piped());
-    let (uid, gid) = request.user;
-    // SAFETY: this child calls only credential syscalls with copied IDs before exec.
-    unsafe { command.pre_exec(move || drop_privileges(uid, gid)) };
-    let mut child = command.spawn()?;
-    if let Err(error) = child.stdin.take().ok_or_else(refused)?.write_all(&encoded) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-    let result = child.wait_with_output()?;
-    if !result.status.success() {
-        return Err(refused());
-    }
-    let (size, hash): (u64, Digest) =
-        serde_json::from_slice(&result.stderr).map_err(|_| refused())?;
-    if size > request.limit || file.metadata()?.len() != size {
-        return Err(refused());
-    }
-    file.rewind()?;
+    let (mut file, stderr) = invoke_raw(request)?;
+    let (size, hash): (u64, Digest) = serde_json::from_slice(&stderr).map_err(|_| mac_refused())?;
+    verify_mac_stage(&mut file, size, request.limit)?;
     Ok((file, size, hash.to_string()))
 }
 
-fn drop_privileges(uid: u32, gid: u32) -> io::Result<()> {
-    if uid == 0 || gid == 0 {
-        return Err(refused());
-    }
-    // SAFETY: group storage is live. This changes only the dedicated child.
-    if unsafe { libc::setgroups(1, &gid) } != 0
-        || unsafe { libc::setgid(gid) } != 0
-        || unsafe { libc::setuid(uid) } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+pub(super) fn invoke_op(request: &Request) -> io::Result<(File, Value)> {
+    let (mut file, stderr) = invoke_raw(request)?;
+    let value: Value = serde_json::from_slice(&stderr).map_err(|_| mac_refused())?;
+    if let Some(code) = value["refused"].as_str() { return Err(mac_known_code(code)); }
+    file.rewind()?;
+    Ok((file, value))
 }
 
-pub(crate) fn run() -> io::Result<()> {
-    let mut bytes = Vec::new();
-    io::stdin().take(FRAME_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FRAME_LIMIT {
-        return Err(refused());
-    }
-    let request: Request = serde_json::from_slice(&bytes).map_err(|_| refused())?;
-    let mut destination = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    let report = capture(request, credential_ids(), &mut destination)?;
-    serde_json::to_writer(io::stderr().lock(), &report).map_err(io::Error::other)
-}
-
-fn credential_ids() -> [(u32, u32); 2] {
-    // SAFETY: these calls read current process credentials.
-    unsafe {
-        [
-            (libc::getuid(), libc::getgid()),
-            (libc::geteuid(), libc::getegid()),
-        ]
-    }
-}
-
-fn capture(
-    request: Request,
-    ids: [(u32, u32); 2],
-    destination: &mut File,
-) -> io::Result<(u64, String)> {
-    if request.user.0 == 0 || request.user.1 == 0 || ids != [request.user; 2] {
-        return Err(refused());
-    }
-    let start = Instant::now();
-    let budget = Duration::from_millis(request.budget_ms.min(46_000));
-    let root = BoundWorkspace::from_observed_root(&request.workspace, &request.binding)?;
-    root.write_stage(&request.path, request.limit, destination, || {
-        if start.elapsed() >= budget {
-            Err(io::Error::other("SOURCE_CAPTURE_TIMEOUT"))
-        } else {
-            Ok(())
-        }
+fn invoke_raw(request: &Request) -> io::Result<(File, Vec<u8>)> {
+    let encoded = serde_json::to_vec(request).map_err(|_| mac_refused())?;
+    spawn_mac_stage(CLI_PATH, request.user, &encoded, request.budget_ms, |err| {
+        serde_json::from_slice::<Value>(err).ok().and_then(|v| v["refused"].as_str().map(str::to_owned))
     })
 }
 
-fn refused() -> io::Error {
-    io::Error::other("FILE_ACCESS_REQUIRED")
+pub(crate) fn run() -> io::Result<()> {
+    let request: Request = serde_json::from_slice(&read_mac_frame()?).map_err(|_| mac_refused())?;
+    let mut dest = mac_stdout_file()?;
+    if matches!(request.op, Op::Stage) {
+        let report = capture(request, mac_credential_ids(), &mut dest)?;
+        return serde_json::to_writer(io::stderr().lock(), &report).map_err(io::Error::other);
+    }
+    let report = match run_mac_op(&request.to_mac(), mac_credential_ids(), &mut dest) {
+        Ok(out) => mac_op_json(out),
+        Err(error) => json!({"refused": mac_allowed_code(&error.to_string())}),
+    };
+    serde_json::to_writer(io::stderr().lock(), &report).map_err(io::Error::other)
+}
+
+impl Request {
+    fn to_mac(&self) -> MacStageInput<'_> {
+        let op = match &self.op {
+            Op::Stage => MacOp::Stage,
+            Op::EvidenceInit { base, task_id, attempt_id } => MacOp::EvidenceInit { base, task_id, attempt_id },
+            Op::EvidenceStage { base, task_id, attempt_id } => MacOp::EvidenceStage { base, task_id, attempt_id },
+            Op::Hash => MacOp::Hash,
+            Op::Inspect { expected_size, expected_sha256, offset, length } =>
+                MacOp::Inspect { expected_size: *expected_size, expected_sha256, offset: *offset, length: *length },
+        };
+        MacStageInput { user: self.user, workspace: &self.workspace, binding: &self.binding, path: &self.path, limit: self.limit, budget_ms: self.budget_ms, op }
+    }
+}
+
+fn mac_op_json(out: MacOpOutput) -> Value {
+    match out {
+        MacOpOutput::EvidenceInit { evidence_dir, scratch_dir } => json!({"status": "ready", "evidence_dir": evidence_dir, "scratch_dir": scratch_dir}),
+        MacOpOutput::EvidenceStage { size, sha256 } => json!({"size": size, "sha256": sha256}),
+        MacOpOutput::Hash(h) => json!({"relative_path": h.relative_path, "size": h.size, "sha256": h.sha256, "evidence_class": h.evidence_class}),
+        MacOpOutput::Inspect(InspectOutcome::Verified { relative_path, size, sha256, offset, length, range_sha256 }) =>
+            json!({"status": "verified", "relative_path": relative_path, "size": size, "sha256": sha256, "offset": offset, "length": length, "range_sha256": range_sha256}),
+        MacOpOutput::Inspect(InspectOutcome::Missing { relative_path }) => json!({"status": "missing", "relative_path": relative_path}),
+        MacOpOutput::Inspect(InspectOutcome::Changed { relative_path, expected_size, actual_size, expected_sha256, actual_sha256 }) =>
+            json!({"status": "changed", "relative_path": relative_path, "expected_size": expected_size, "actual_size": actual_size, "expected_sha256": expected_sha256, "actual_sha256": actual_sha256}),
+    }
+}
+
+fn capture(request: Request, ids: [(u32, u32); 2], dest: &mut File) -> io::Result<(u64, String)> {
+    mac_capture(request.user, &request.workspace, &request.binding, (&request.path, request.limit, request.budget_ms), ids, dest)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture() -> Request {
-        Request {
-            user: (501, 20),
-            workspace: "/fixture/unopened".into(),
-            binding: BrokerBinding {
-                provider: "codex".into(),
-                native_installation: "fixture-installation".into(),
-                conversation: "fixture-conversation".into(),
-                subagent: None,
-                parent_session: None,
-                workspace_id: "fixture-workspace".into(),
-                root_ref: "fixture-root".into(),
-                root_fingerprint: Digest::hash(b"fixture"),
-                binding_scope: "codex_desktop".into(),
-                roles: ["worker".into()].into(),
-                capabilities: Default::default(),
-            },
-            path: "fixture".into(),
-            limit: 1024,
-            budget_ms: 500,
-        }
-    }
-
-    #[test]
-    fn mac_supervisor_staging_requires_exact_nonroot_real_and_effective_credentials() {
-        let mut file = BoundWorkspace::staging_output().unwrap();
-        for ids in [
-            [(0, 20), (0, 20)],
-            [(501, 0), (501, 0)],
-            [(502, 20), (502, 20)],
-            [(501, 20), (501, 21)],
-            [(501, 21), (501, 20)],
-        ] {
-            assert_eq!(
-                capture(fixture(), ids, &mut file).unwrap_err().to_string(),
-                "FILE_ACCESS_REQUIRED"
-            );
-        }
-        assert_ne!(
-            capture(fixture(), [(501, 20); 2], &mut file)
-                .unwrap_err()
-                .to_string(),
-            "FILE_ACCESS_REQUIRED"
-        );
-        assert_eq!(file.metadata().unwrap().len(), 0);
-    }
-    struct Fixture(PathBuf);
-
-    impl Fixture {
-        fn new() -> Self {
-            let path = PathBuf::from("/private/tmp")
-                .join(format!("checklist-mac-stage-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-
-        fn request(&self, path: &str) -> Request {
-            use std::os::unix::fs::MetadataExt;
-            let mut request = fixture();
-            request.workspace = self.0.join("workspace");
-            request.path = path.into();
-            let metadata = request.workspace.metadata().unwrap();
-            request.binding.root_fingerprint = Digest::canonical(&(
-                "checklist-cli-workspace-v1",
-                &request.binding.root_ref,
-                metadata.dev().to_string(),
-                metadata.ino().to_string(),
-            ))
-            .unwrap();
-            request
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn mac_supervisor_staging_writes_exact_attachment_and_icon_bytes() {
-        use std::fs;
-        let fixture = Fixture::new();
-        let workspace = fixture.0.join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let icon = b"\x89PNG\r\n\x1a\n\0\x01\xff";
-        let attachment = b"attachment\0\x01\xff\n";
-        for (path, expected) in [
-            ("icon.png", icon.as_slice()),
-            ("note.txt", attachment.as_slice()),
-        ] {
-            fs::write(workspace.join(path), expected).unwrap();
-            let mut output = BoundWorkspace::staging_output().unwrap();
-            let result = capture(fixture.request(path), [(501, 20); 2], &mut output).unwrap();
-            assert_eq!(
-                result,
-                (expected.len() as u64, Digest::hash(expected).to_string())
-            );
-            output.rewind().unwrap();
-            let mut bytes = Vec::new();
-            output.read_to_end(&mut bytes).unwrap();
-            assert_eq!(bytes, expected);
-        }
-    }
-
-    #[test]
-    fn mac_supervisor_staging_refuses_symlink_and_replaced_workspace_root() {
-        use std::{fs, os::unix::fs::symlink};
-        let fixture = Fixture::new();
-        let workspace = fixture.0.join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let request = fixture.request("file");
-        let mut through_link = fixture.request("file");
-        let alias = fixture.0.join("alias");
-        symlink(&workspace, &alias).unwrap();
-        through_link.workspace = alias;
-        let mut output = BoundWorkspace::staging_output().unwrap();
-        assert!(capture(through_link, [(501, 20); 2], &mut output).is_err());
-        fs::rename(&workspace, fixture.0.join("former")).unwrap();
-        fs::create_dir(&workspace).unwrap();
-        fs::write(workspace.join("file"), "different root").unwrap();
-        assert!(capture(request, [(501, 20); 2], &mut output).is_err());
-        assert_eq!(output.metadata().unwrap().len(), 0);
-    }
-}
+#[path = "stage_tests.rs"]
+mod tests;

@@ -96,7 +96,9 @@ const WORK: &[&str] = &[
     "work_scope_adjust",
     "work_source_capture",
     "work_submit",
+    "work_submit_prepare",
     "work_takeover",
+    "work_validate",
 ];
 
 const COORDINATION: &[&str] = &[
@@ -161,6 +163,7 @@ const REVIEW: &[&str] = &[
     "review_draft_submit",
     "review_evidence_add",
     "review_prepare",
+    "review_prepare_assessment",
     "review_record",
     "source_execution_get",
 ];

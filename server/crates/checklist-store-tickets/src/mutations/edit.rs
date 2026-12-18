@@ -178,17 +178,14 @@ fn change_details(
     tags: Option<Vec<String>>,
     kind: &str,
 ) -> Result<Change, Fault> {
-    let acceptance_changes =
-        i64::from(patch.contains_key("brief")) + i64::from(patch.contains_key("acceptance"));
     let order = update
         .get("order")
         .map(|v| v.as_i64().ok_or(Error::InvalidInput))
         .transpose()?;
     let mut details = json!({});
-    for field in ["acceptance", "planned_assignee"] {
-        if let Some(value) = patch.get(field) {
-            details[field] = value.clone();
-        }
+    let acceptance_changes = acceptance::apply_patch(before, patch, &mut details)?;
+    if let Some(value) = patch.get("planned_assignee") {
+        details["planned_assignee"] = value.clone();
     }
     if !assigned.patched
         && let Some(reason) = patch.get("assignment_reason")
@@ -206,10 +203,6 @@ fn change_details(
     if let Some((reason, value)) = &assigned.provenance {
         details["assignment_reason"] = json!(reason);
         details["assignment_provenance"] = value.clone();
-    }
-    if acceptance_changes != 0 {
-        details["acceptance_revision"] =
-            json!(before["acceptance_revision"].as_i64().unwrap_or(1) + acceptance_changes);
     }
     Ok(Change {
         value: details,

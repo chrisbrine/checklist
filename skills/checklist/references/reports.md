@@ -37,32 +37,15 @@ UTF-8 without newline conversion. `SOURCE_CHANGED` means check the bytes and
 digest before proceeding. The original description must include the full build
 ID for independent installed evidence. An edit later cannot add that proof.
 
-## Older brokers, larger reports and binary output
+## Older brokers, attempt evidence and large files
 
-A private temporary path is outside the workspace grant. If the project permits
-a transfer copy, create a fresh private directory in its approved, ignored
-output area and a ticket subfolder. Copy only your own regular file there,
-verify its original hash and use that copy's workspace-relative `path` with
-the same name, description, managed mode and expected digest. Omit `source`.
-Never use a symlink, hard link, another project's folder or a shared filename.
-Keep the copy out of commits and source captures. If no route is authorized,
-keep the original and report the refusal.
+`work_claim`/`work_resume` advertise a host-local `evidence_workspace` (`evidence_dir` vs `scratch_dir` outside tracked sources). Stage files from `evidence_dir` via `attachment_add` with `source: {"kind": "attempt_evidence", ...}`; `scratch_dir` is refused (`SCRATCH_EVIDENCE_REFUSED`).
+
+For authorized workspace files over 500 MiB, `attachment_add` supports `mode: "external_reference"` with zero `/tmp` copy and host-verified scope and SHA-256 (`managed` remains default). `attachment_read` re-verifies scope and on-disk hash/size, and retention never deletes external originals. On older brokers without `attempt_evidence` or `external_reference`, use a fresh private ticket subfolder in an approved ignored output area, verify the hash, and pass its workspace-relative `path` (no symlinks, hard links, or shared names; keep out of commits/captures).
 
 ## Verify before cleanup
 
-- For `accepted`, call `operation_wait` with the same project and operation ID
-  until terminal. For uncertainty check the receipt and operation first.
-  Replay only the original command ID and identical input. Never start a
-  second upload on an uncertain outcome.
-- Verify the final attachment ID, project, ticket, author, length and SHA-256.
-  Retain the original object version from the upload receipt. Some lists omit
-  it. For a small report use `attachment_read` with `representation: "original"`,
-  that `object_version`, `offset: 0` and the exact byte count as `length`.
-  Verify the bytes, digest and EOF. Release direct leases with
-  `attachment_read_release`. Container brokers close their own holds.
-- On a refusal such as `ATTACHMENT_LEASE_MISMATCH`, preserve the report and
-  report the code. Check the version and range before another read. A read
-  failure does not justify another upload.
-- Cite the ID and SHA-256. Only after confirmation move your scratch and
-  temporary transfer copies to Trash (`/workspaces/.trash/` in containers,
-  `~/.Trash` on macOS). Leave managed storage to Checklist.
+- For `accepted`, call `operation_wait` until terminal. On uncertainty check the receipt/operation first; replay only the original command ID and identical input. Never start a second upload on an uncertain outcome.
+- Verify the final attachment ID, project, ticket, author, length and SHA-256, keeping the receipt's `object_version`. For small reports call `attachment_read` (`representation: "original"`, `object_version`, `offset: 0`, exact `length`) and verify bytes, digest and EOF; release direct leases with `attachment_read_release` (container brokers close their own holds).
+- On stale leases, changed targets, cleaned originals, 0-byte `transfer_unavailable`, or `ATTACHMENT_LEASE_MISMATCH`, preserve the report and follow `affected_selector` and `next_step` (`attachment_read` metadata or `attachment_list`); Checklist never substitutes preview bytes, and a read failure never justifies a second upload.
+- Cite the ID and SHA-256. Only after confirmation move scratch and temporary copies to Trash (`/workspaces/.trash/` in containers, `~/.Trash` on macOS). Leave managed storage to Checklist.

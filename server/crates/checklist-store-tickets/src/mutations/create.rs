@@ -72,8 +72,19 @@ async fn details(
     kind: &str,
     tags: &[String],
 ) -> CommandResult {
+    let acceptance = match args.get("acceptance") {
+        Some(value) => checklist_domain::acceptance::normalize_items(value).map_err(
+            |(field, expected)| {
+                Fault::Rule(
+                    "INVALID_INPUT",
+                    json!({"field": field, "expected": expected}),
+                )
+            },
+        )?,
+        None => Vec::new(),
+    };
     let mut details = json!({"created_by":actor.principal,"origin":actor.origin(),"tag_ids":tags,
-        "acceptance_revision":1,"acceptance":args.get("acceptance").cloned().unwrap_or_else(||json!([]))});
+        "acceptance_revision":1,"acceptance":acceptance});
     let provenance = assignment_provenance(
         db,
         p,

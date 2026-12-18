@@ -259,9 +259,11 @@ async fn a_stored_lease_without_a_transfer_states_the_reason() {
     assert_eq!(reply["command_outcome"], "succeeded");
     assert!(reply["data"].get("transfer").is_none(), "{reply}");
     assert_eq!(
-        reply["data"]["transfer_unavailable"],
-        json!({"reason":"read_hold_closed"})
+        reply["data"]["transfer_unavailable"]["reason"],
+        "read_hold_closed"
     );
+    assert!(reply["data"]["transfer_unavailable"]["affected_selector"].is_object());
+    assert!(reply["data"]["transfer_unavailable"]["next_step"].is_object());
     assert_eq!(harness.grants().await, 0);
 }
 

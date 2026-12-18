@@ -134,7 +134,10 @@ pub fn workflow_actions(method: &'static str) -> Vec<AgentAction> {
         | "review_request_get"
         | "review_context"
         | "review_prepare"
-        | "review_batch_inputs" => &["worker", "reviewer"],
+        | "review_prepare_assessment"
+        | "review_batch_inputs"
+        | "work_validate" => &["worker", "reviewer"],
+        // work_submit_prepare and other worker-only reads:
         _ => &["worker"],
     };
     roles

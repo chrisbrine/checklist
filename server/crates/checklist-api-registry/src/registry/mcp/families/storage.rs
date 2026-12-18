@@ -15,7 +15,7 @@ fn attachments(tools: &mut Vec<Tool>) {
         Tool::workflow("attachment_update", &["attachment_id", "action", "description", "expected_revision"]),
         Tool::read("attachment_list", &["project_id", "task_id", "cursor", "limit"], &["project_id", "task_id"])
             .roles(&["worker", "reviewer"]),
-        Tool::command("attachment_read", &["attachment_id"], &["representation", "object_version", "offset", "length"]).with_actions(super::read_roles(super::worker_read("attachment_read"), ["worker", "reviewer"]))
+        Tool::command("attachment_read", &["attachment_id"], &["expected_revision", "representation", "object_version", "offset", "length"]).with_actions(super::read_roles(super::worker_read("attachment_read"), ["worker", "reviewer"]))
             .property("representation", json!({"type":"string","enum":["metadata","preview","original"],"default":"metadata"}))
             .property("length", json!({"type":"integer","minimum":1,"maximum":checklist_object_operations::versions::MAX_RANGE_BYTES})),
         Tool::command("attachment_read_release", &["read_hold_id"], &[]).with_actions(
@@ -191,7 +191,7 @@ mod capability_tests {
     #[test]
     fn storage_attachment_facade_keeps_exact_versions_and_exclusive_input() {
         use checklist_api::object_routes::AttachmentCommand;
-        let valid = json!({"attachment_id":"storage-fixture", "representation":"original", "object_version":2, "offset":3,"length":4});
+        let valid = json!({"attachment_id":"storage-fixture", "expected_revision":1, "representation":"original", "object_version":2, "offset":3,"length":4});
         assert!(AttachmentCommand::read(valid.clone()).is_ok());
         for version in [json!(null), json!(0), json!(-1), json!("2"), json!(1.5)] {
             let mut invalid = valid.clone();

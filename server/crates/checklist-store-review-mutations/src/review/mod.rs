@@ -11,8 +11,7 @@ mod findings;
 mod human;
 mod report;
 mod requirements;
-pub use report::attach_uploaded_report;
-pub use report::report_target;
+pub use report::{attach_uploaded_report, report_target};
 mod source;
 mod targets;
 use checklist_store_review::validation;
@@ -31,20 +30,19 @@ use sqlx::{Acquire, PgConnection};
 use std::collections::BTreeSet;
 
 pub use checklist_store_review::preparation::{open_requests, prepare_review_reply, required_field, task_context_extras};
+pub use checklist_store_review::{prepare_assessment, submit_prepare};
 pub use directions::{mint_direction_cursor, owner_direction_cursor};
 pub use checklist_store_review::report_body::{Report, report_input};
 pub use human::{
-    HumanAnswerContext, apply_human_answer_with_context, bind_human_gate_with_archives,
+    HumanAnswerContext, apply_human_answer, apply_human_answer_with_context, bind_human_gate,
+    bind_human_gate_with_archives, cancel_human_gate,
 };
-pub use human::{apply_human_answer, bind_human_gate, cancel_human_gate};
 pub use requirements::pin_review_requirements;
-pub use source::hold_source_selection;
-pub use source::{Archives, source_selections, source_workflow};
-pub use targets::validate_takeover_target;
-pub use targets::{context, prepare_review, request_view, validate_claim_target};
+pub use source::{Archives, capture_verified, hold_source_selection, source_selections, source_workflow};
 pub use targets::{
-    context_with_archives, owner_context_with_archives, prepare_review_with_archives,
-    validate_claim_target_with_archives,
+    context, context_with_archives, owner_context_with_archives, prepare_review,
+    prepare_review_with_archives, request_view, validate_claim_target,
+    validate_claim_target_with_archives, validate_takeover_target,
 };
 
 pub use checklist_store_authority::directions::DirectionProof;
@@ -114,9 +112,7 @@ impl Review<'_> {
     }
 
     fn revision(&self) -> Result<i64> {
-        self.ticket["revision"]
-            .as_i64()
-            .ok_or(Error::Conflict.into())
+        self.ticket["revision"].as_i64().ok_or(Error::Conflict.into())
     }
 
     fn event(&mut self, kind: &str, data: Value) -> Result<()> {
@@ -256,11 +252,7 @@ fn actor(subject: &Subject<'_>) -> Actor {
     }
 }
 
-pub(super) async fn authorize(
-    db: &mut PgConnection,
-    project: &str,
-    subject: &Subject<'_>,
-) -> Result<()> {
+pub(super) async fn authorize(db: &mut PgConnection, project: &str, subject: &Subject<'_>) -> Result<()> {
     attempts::authorized(db, project, &actor(subject)).await?;
     Ok(())
 }
@@ -446,25 +438,11 @@ pub async fn complete_under_fence_with_archives(
 }
 
 pub(super) async fn complete_member_with_store(
-    db: &mut PgConnection,
-    p: &str,
-    args: &Value,
-    subject: &Subject<'_>,
-    store: Option<&DirectionProof<'_>>,
-    archives: &Archives,
+    db: &mut PgConnection, p: &str, args: &Value, subject: &Subject<'_>,
+    store: Option<&DirectionProof<'_>>, archives: &Archives,
 ) -> Result<TransactionWork<Value>> {
-    apply_member_with_store(
-        db,
-        p,
-        "task_complete",
-        args,
-        crate::review::MemberContext {
-            subject,
-            store,
-            archives,
-        },
-    )
-    .await
+    let ctx = crate::review::MemberContext { subject, store, archives };
+    apply_member_with_store(db, p, "task_complete", args, ctx).await
 }
 
 fn policy_for(ticket: &Value, policy: &Value) -> Value {

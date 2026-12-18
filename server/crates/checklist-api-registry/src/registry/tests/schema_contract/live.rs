@@ -25,7 +25,7 @@ fn recipe(name: &str) -> Option<Recipe> {
     Some(match name {
         "work_checkpoint" | "work_scope_adjust" | "work_release" | "work_delegate"
         | "work_handoff_offer" | "work_submit" | "policy_acknowledge" => Recipe::Claim,
-        "work_recover" | "work_takeover" => Recipe::ClaimedTicket,
+        "work_recover" | "work_takeover" | "work_submit_prepare" => Recipe::ClaimedTicket,
         "work_wait_record" => Recipe::WaitTicket,
         "human_request_cancel"
         | "human_request_get"
@@ -87,7 +87,7 @@ async fn create(mcp: &Mcp<'_>, recipe: Recipe) -> Value {
         Recipe::ClaimedTicket => {
             let claimed = claim(mcp).await;
             let task = claimed["task_id"].as_str().unwrap();
-            json!({"task_id":task,"expected_revision":ticket_revision(mcp, task).await})
+            json!({"task_id":task,"attempt_id":claimed["attempt_id"],"expected_revision":ticket_revision(mcp, task).await})
         }
         Recipe::Ticket => json!({"task_id":fresh_ticket(mcp).await,"expected_revision":1}),
         Recipe::WaitTicket => json!({"waiting_task_id":fresh_ticket(mcp).await}),

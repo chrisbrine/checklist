@@ -273,6 +273,7 @@ fn needs_control(reply: &Value) -> bool {
                 | "POLICY_CHANGED"
                 | "RECIPIENT_CHANGED"
                 | "RECOVERY_REQUIRED"
+                | "REVIEW_INDEPENDENCE"
                 | "REVIEW_TARGET_MISMATCH"
                 | "REVISION_CONFLICT"
                 | "STALE_CLAIM"

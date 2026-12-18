@@ -60,6 +60,7 @@ STORE_GATE_SPECS = {
     "pass31": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "authority", "activity", "activity-service", "agent-service", "project-service", "owner-service", "communication-service")),
     "pass32": ("registry", ("checklist-client",), ("routing", "communication", "communication-service", "activity", "activity-service", "agent-service", "native-service", "owner-service", "project-service")),
     "pass33": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "routing", "communication", "communication-service", "activity-service", "agent-service", "authority", "owner-service", "project-service", "review-mutations")),
+    "pass34": ("registry", ("checklist-client", "object_operations", "edge"), ("projects", "tickets", "triage", "authority", "review", "review-mutations", "communication", "communication-service", "activity-service", "agent-service", "owner-service", "project-service", "project-access", "records-service", "retention", "retention-effects", "operations", "production-service", "media-intake", "media-service")),
     "scenarios": ("assembled", ("checklist-cli", "object_operations", "edge"), (
         "tickets", "triage", "authority", "review", "review-mutations", "communication",
         "communication-service", "media-authoring", "media-decisions", "media-intake",

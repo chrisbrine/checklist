@@ -1,5 +1,7 @@
 mod availability;
 use super::super::{Mcp, rpc_error, tool_error};
+#[cfg(unix)]
+use super::local_asset::{inspect_external_reference, is_external_ref_read};
 use super::{
     local_asset::{Asset, exchange as exchange_asset},
     requested_write_id,
@@ -8,8 +10,21 @@ use super::{
 };
 use crate::commands::{Admission, BrokerBinding, CommandRequest, Error, Session, known_outcome};
 pub(super) use availability::source_enabled;
-use checklist_client_transport::mcp::setup_result;
+use checklist_client_transport::{
+    mcp::{SOURCE_TOOL, setup_result},
+    source::decorate_evidence_workspace,
+};
+pub(super) use checklist_client_transport::mcp::source_tool;
+pub(super) use checklist_client_transport::source::failure::{
+    CaptureFailure, RESTART_REQUIRED, failure_reply, receipt_failure, refusal, sign_refusal,
+    stage_failure,
+};
 pub(super) use checklist_client_transport::source::selection::SourceSelection;
+pub use checklist_client_transport::source::{ChannelOptions, FileScopeCommand, SourceCapture};
+use checklist_domain::evidence_wire::client::{
+    attach_source_warnings, build_source_registration_report, is_evidence_workspace_tool,
+    is_remote_denial, validate_source_rpc,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{io, sync::Arc, time::Duration};
@@ -17,14 +32,6 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) mod execution;
-pub(super) use checklist_client_transport::source::failure::{
-    CaptureFailure, RESTART_REQUIRED, failure_reply, receipt_failure, refusal, sign_refusal,
-    stage_failure,
-};
-pub use checklist_client_transport::source::{ChannelOptions, FileScopeCommand, SourceCapture};
-
-use checklist_client_transport::mcp::SOURCE_TOOL;
-pub(super) use checklist_client_transport::mcp::source_tool;
 pub(super) const REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 pub(super) fn source_refresh_needed(request: &Value, refresh_at: Instant) -> bool {
@@ -46,90 +53,69 @@ pub(super) async fn broker_exchange(
     let params = &request["params"];
     if let Some(asset) = Asset::local_call(&request) {
         let replay = source.and(requested_write_id(&request));
-        let reply =
-            exchange_asset(asset, (mcp, binding), check, request, (deadline, dispatch)).await;
+        let reply = exchange_asset(asset, (mcp, binding), check, request, (deadline, dispatch)).await;
         return super::super::asset_replay_reply(reply, replay);
     }
     if request["method"] == "tools/call"
         && let Some(source) = source.filter(|source| source_enabled(binding, source.as_ref()))
     {
         if params["name"] == SOURCE_TOOL {
-            return source_exchange(mcp, binding, source, &request, deadline, (dispatch, check))
-                .await;
+            return source_exchange(mcp, binding, source, &request, deadline, (dispatch, check)).await;
         }
         if let Some(reply) = source_operation::read(mcp, &request, deadline, check).await {
             return reply;
         }
     }
     let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
+    let tool_name = (request["method"] == "tools/call").then(|| params["name"].as_str().map(str::to_owned)).flatten();
     #[cfg(unix)]
     let download = super::attachment::call(binding, check, &mut request);
-    let mut reply = mcp
-        .exchange_with_dispatch(request, Some(deadline), dispatch, check)
-        .await;
+    let mut reply = mcp.exchange_with_dispatch(request, Some(deadline), dispatch, check).await;
     check.lost |= remote_denial(&reply);
     #[cfg(unix)]
-    if let Some(call) = download {
-        return call
-            .deliver(
-                &mut super::attachment::BoundObjects(&mcp.session, check),
-                reply,
-                deadline,
-            )
-            .await;
+    if is_external_ref_read(&reply) {
+        return inspect_external_reference(binding, check, reply, deadline).await;
     }
+    #[cfg(unix)]
+    if let Some(call) = download {
+        return call.deliver(&mut super::attachment::BoundObjects(&mcp.session, check), reply, deadline).await;
+    }
+    finish_broker_reply(&mut reply, binding, source, first_tool_page, tool_name.as_deref()).await;
+    reply
+}
+
+async fn finish_broker_reply(
+    reply: &mut Value, binding: &BrokerBinding, source: Option<&Arc<dyn SourceCapture>>,
+    first_tool_page: bool, tool_name: Option<&str>,
+) {
+    if tool_name.is_some_and(is_evidence_workspace_tool) { decorate_evidence_workspace(reply, source).await; }
     if first_tool_page
         && let Some(tools) = reply["result"]["tools"].as_array_mut()
         && source.is_some_and(|source| source_enabled(binding, source.as_ref()))
     {
         tools.push(source_tool());
     }
-    reply
 }
 
 fn remote_denial(reply: &Value) -> bool {
-    reply["result"]["structuredContent"]["error"]["code"] == "NOT_AUTHORIZED"
-        || (reply["error"]["code"] == -32000
-            && [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN]
-                .iter()
-                .any(|status| reply["error"]["message"] == Error::Http(*status).to_string()))
+    is_remote_denial(reply, &Error::Http(StatusCode::UNAUTHORIZED).to_string(), &Error::Http(StatusCode::FORBIDDEN).to_string())
 }
 
 async fn source_exchange(
-    mcp: &mut Mcp,
-    binding: &BrokerBinding,
-    source: &Arc<dyn SourceCapture>,
-    request: &Value,
-    deadline: Instant,
+    mcp: &mut Mcp, binding: &BrokerBinding, source: &Arc<dyn SourceCapture>, request: &Value, deadline: Instant,
     (dispatch, verify): (
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
 ) -> Value {
     let id = request["id"].clone();
-    let capture = match parse_selection(request, &id) {
+    let (selection, replay) = match parse_selection(request, &id) {
         Ok(capture) => capture,
         Err(error) => return error,
     };
-    let (selection, replay) = capture;
-    let result = if let Some(command) = replay {
-        replay_source(
-            mcp,
-            binding,
-            selection,
-            (command, deadline),
-            (dispatch, verify),
-        )
-        .await
-    } else {
-        begin_source(
-            mcp,
-            binding,
-            selection,
-            (deadline, source),
-            (dispatch, verify),
-        )
-        .await
+    let result = match replay {
+        Some(command) => replay_source(mcp, binding, selection, (command, deadline), (dispatch, verify)).await,
+        None => begin_source(mcp, binding, selection, (deadline, source), (dispatch, verify)).await,
     };
     match result {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -138,30 +124,21 @@ async fn source_exchange(
 }
 
 fn parse_selection(request: &Value, id: &Value) -> Result<(SourceSelection, Option<Uuid>), Value> {
-    let params = &request["params"];
-    let invalid_input = |message| tool_error(id.clone(), "INVALID_INPUT", message, None);
-    if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
-        return Err(rpc_error(id.clone(), -32600, "Invalid Request"));
-    }
-    let meta = &params["_meta"];
-    if params.get("_meta").is_some_and(|meta| !meta.is_object()) {
-        return Err(rpc_error(id.clone(), -32602, "Invalid params"));
-    }
-    if meta.get(super::super::COMMAND_ADMISSION).is_some() {
-        return Err(invalid_input("The broker supplies admission."));
+    if let Err((code, msg)) = validate_source_rpc(request, id, super::super::COMMAND_ADMISSION) {
+        return Err(match code {
+            Some(c) => rpc_error(id.clone(), c, msg),
+            None => tool_error(id.clone(), "INVALID_INPUT", msg, None),
+        });
     }
     let replay = requested_write_id(request);
-    if replay.is_none() && meta.get(super::super::COMMAND_ID).is_some() {
-        return Err(invalid_input("Invalid command ID."));
+    if replay.is_none() && request["params"]["_meta"].get(super::super::COMMAND_ID).is_some() {
+        return Err(tool_error(id.clone(), "INVALID_INPUT", "Invalid command ID.", None));
     }
-    SourceSelection::parse(&params["arguments"], id).map(|selection| (selection, replay))
+    SourceSelection::parse(&request["params"]["arguments"], id).map(|s| (s, replay))
 }
 
 async fn replay_source(
-    mcp: &mut Mcp,
-    binding: &BrokerBinding,
-    selection: SourceSelection,
-    (command, deadline): (Uuid, Instant),
+    mcp: &mut Mcp, binding: &BrokerBinding, selection: SourceSelection, (command, deadline): (Uuid, Instant),
     (dispatch, check): (
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
@@ -175,26 +152,13 @@ async fn replay_source(
         }
         let selection = operation.selection.clone();
         dispatch(Some(command)).await?;
-        let result = mcp
-            .source_operations
-            .wait(command, deadline, &mut mcp.source_stages)
-            .await;
+        let result = mcp.source_operations.wait(command, deadline, &mut mcp.source_stages).await;
         if !mcp.source_stages.contains_key(&command) {
-            return source_operation::authorize_result(
-                &mcp.session,
-                command,
-                &selection,
-                result,
-                check,
-            )
-            .await;
+            return source_operation::authorize_result(&mcp.session, command, &selection, result, check).await;
         }
         return resume_source(mcp, binding, command, deadline, check).await;
     }
-    let pending = mcp
-        .source_stages
-        .get(&command)
-        .ok_or(Error::Unknown(command))?;
+    let pending = mcp.source_stages.get(&command).ok_or(Error::Unknown(command))?;
     if !pending.selection.matches_request(selection) {
         return Err(refusal("INVALID_INPUT"));
     }
@@ -203,26 +167,12 @@ async fn replay_source(
 }
 
 async fn resume_source(
-    mcp: &mut Mcp,
-    binding: &BrokerBinding,
-    command: Uuid,
-    deadline: Instant,
+    mcp: &mut Mcp, binding: &BrokerBinding, command: Uuid, deadline: Instant,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, CaptureFailure> {
     let source = check.source.expect("source replay host");
-    let pending = mcp
-        .source_stages
-        .get_mut(&command)
-        .expect("pending source capture");
-    let result = register_source(
-        &mcp.session,
-        binding,
-        source.as_ref(),
-        pending,
-        deadline,
-        check,
-    )
-    .await;
+    let pending = mcp.source_stages.get_mut(&command).expect("pending source capture");
+    let result = register_source(&mcp.session, binding, source.as_ref(), pending, deadline, check).await;
     let result = settled_result(result, command);
     if !retryable(&result) {
         mcp.source_stages.remove(&command);
@@ -232,16 +182,11 @@ async fn resume_source(
     Ok(result)
 }
 
-fn settled_result(
-    result: Result<Value, CaptureFailure>,
-    command: Uuid,
-) -> Result<Value, CaptureFailure> {
+fn settled_result(result: Result<Value, CaptureFailure>, command: Uuid) -> Result<Value, CaptureFailure> {
     match result {
         Err(CaptureFailure::InFlight(_)) => Err(CaptureFailure::InFlight(command)),
         Err(CaptureFailure::Upstream(Error::Unknown(_))) => Err(Error::Unknown(command).into()),
-        Ok(reply) if known_outcome(&reply, command) == Some("accepted") => {
-            Err(Error::Unknown(command).into())
-        }
+        Ok(reply) if known_outcome(&reply, command) == Some("accepted") => Err(Error::Unknown(command).into()),
         settled => settled.and_then(|reply| execution::registration_receipt(reply, command)),
     }
 }
@@ -254,10 +199,7 @@ pub(super) fn result_content(result: Result<Value, CaptureFailure>) -> Value {
 }
 
 fn retryable(result: &Result<Value, CaptureFailure>) -> bool {
-    matches!(
-        result,
-        Err(CaptureFailure::InFlight(_) | CaptureFailure::Upstream(Error::Unknown(_)))
-    )
+    matches!(result, Err(CaptureFailure::InFlight(_) | CaptureFailure::Upstream(Error::Unknown(_))))
 }
 
 pub(in crate::commands::mcp) struct PendingCapture {
@@ -269,9 +211,7 @@ pub(in crate::commands::mcp) struct PendingCapture {
 }
 
 async fn begin_source(
-    mcp: &mut Mcp,
-    binding: &BrokerBinding,
-    mut selection: SourceSelection,
+    mcp: &mut Mcp, binding: &BrokerBinding, mut selection: SourceSelection,
     (deadline, source): (Instant, &Arc<dyn SourceCapture>),
     (dispatch, check): (
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
@@ -284,81 +224,54 @@ async fn begin_source(
     if mcp.source_operations.busy() {
         return Err(refusal("SOURCE_CAPTURE_IN_PROGRESS"));
     }
-    if !mcp
-        .source_operations
-        .make_room(&mut mcp.source_stages)
-        .await
-    {
+    if !mcp.source_operations.make_room(&mut mcp.source_stages).await {
         return Err(refusal("SOURCE_CAPTURE_REPLAY_REQUIRED"));
     }
     let registration = check.send(mcp.session.admit()).await?;
     let command = registration.command_id;
     dispatch(Some(command)).await?;
-    let operation = Operation::start(
-        &mcp.session,
-        binding,
-        source,
-        selection.clone(),
-        registration,
-    );
+    let operation = Operation::start(&mcp.session, binding, source, selection.clone(), registration);
     mcp.source_operations.insert(command, operation);
-    let result = mcp
-        .source_operations
-        .wait(command, deadline, &mut mcp.source_stages)
-        .await;
+    let result = mcp.source_operations.wait(command, deadline, &mut mcp.source_stages).await;
     source_operation::authorize_result(&mcp.session, command, &selection, result, check).await
 }
 
 async fn register_source(
-    session: &Session,
-    binding: &BrokerBinding,
-    source: &dyn SourceCapture,
-    pending: &mut PendingCapture,
-    deadline: Instant,
+    session: &Session, binding: &BrokerBinding, source: &dyn SourceCapture,
+    pending: &mut PendingCapture, deadline: Instant,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, CaptureFailure> {
     if pending.signed.is_none() {
         // Commit checks the edge admission and stored object before publication.
         // A replay keeps the original reservation and cannot send another PUT.
-        let object = pending
-            .upload
-            .publish(session, &pending.selection.project_id, deadline, check)
-            .await?;
+        let object = pending.upload.publish(session, &pending.selection.project_id, deadline, check).await?;
         check.verify().await?;
         // The server uses the signed body to identify the original intent.
         pending.signed = Some(sign_registration(binding, source, pending, object)?);
     }
     let request = pending.signed.as_ref().expect("signed source registration");
-    check
+    let mut reply = check
         .send(session.send_command("source_capture_register", request, &pending.registration))
-        .await
-        .map_err(Into::into)
+        .await?;
+    attach_source_warnings(&mut reply, &pending.upload.details);
+    Ok(reply)
 }
 
 fn sign_registration(
-    binding: &BrokerBinding,
-    source: &dyn SourceCapture,
-    pending: &PendingCapture,
-    object: SourceObject,
+    binding: &BrokerBinding, source: &dyn SourceCapture, pending: &PendingCapture, object: SourceObject,
 ) -> Result<CommandRequest, CaptureFailure> {
-    let selection = &pending.selection;
-    let project = &selection.project_id;
-    let registration = &pending.registration;
-    let report = json!({
-        "task_id":selection.ticket_id(),"attempt_id":selection.attempt_id,
-        "ticket_revision":selection.ticket_revision,"attempt_revision":selection.attempt_revision,
-        "workspace_id":binding.workspace_id,"root_fingerprint":binding.root_fingerprint,
-        "object_id":object.id,"object_version":object.version,"capture":pending.upload.details
-    });
+    let (sel, reg) = (&pending.selection, &pending.registration);
+    let (root_fp, obj_id) = (binding.root_fingerprint.to_string(), object.id.to_string());
+    let report = build_source_registration_report(
+        (sel.ticket_id(), &sel.attempt_id, sel.ticket_revision, sel.attempt_revision),
+        (&binding.workspace_id, &root_fp),
+        (&obj_id, object.version),
+        &pending.upload.details,
+    );
     let mut args = source
-        .sign(
-            project,
-            registration.command_id,
-            registration.proof(),
-            report,
-        )
+        .sign(&sel.project_id, reg.command_id, reg.proof(), report)
         .map_err(sign_refusal)?;
-    args["project_id"] = json!(project);
+    args["project_id"] = json!(&sel.project_id);
     Ok(CommandRequest::new(args, false))
 }
 

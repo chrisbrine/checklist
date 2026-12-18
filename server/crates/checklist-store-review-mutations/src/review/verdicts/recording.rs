@@ -182,12 +182,7 @@ async fn return_implementation(
     input: Transition<'_>,
     details: &mut Value,
 ) -> Result<Value> {
-    let Transition {
-        manifest,
-        review,
-        verdict,
-        ..
-    } = input;
+    let Transition { manifest, review, verdict, .. } = input;
     let mut ticket_details = json!({});
 
     let previous = if let Some(id) = manifest.attempt.as_deref() {
@@ -208,11 +203,7 @@ async fn return_implementation(
     } else {
         None
     };
-    let category = if next_attempt.is_some() {
-        "active"
-    } else {
-        "queued"
-    };
+    let category = if next_attempt.is_some() { "active" } else { "queued" };
     work.update(
         db,
         crate::review::TicketTransition {
@@ -234,12 +225,7 @@ async fn return_notice(
     input: Transition<'_>,
     details: &mut Value,
 ) -> Result<()> {
-    let Transition {
-        args,
-        review,
-        verdict,
-        ..
-    } = input;
+    let Transition { args, review, verdict, .. } = input;
     if verdict == Verdict::Reject {
         let body = format!(
             "Review {review} rejected this target and returned the ticket to Queued. \
@@ -267,14 +253,7 @@ async fn review_status(
     work: &mut Review<'_>,
     input: Transition<'_>,
 ) -> Result<Value> {
-    let Transition {
-        args,
-        manifest,
-        verdict,
-        policy,
-        release_hold,
-        ..
-    } = input;
+    let Transition { args, manifest, verdict, policy, release_hold, .. } = input;
     let mut ticket_details = json!({});
 
     let completion = if verdict == Verdict::Pass {
@@ -293,11 +272,7 @@ async fn review_status(
     } else {
         json!({"completed":false})
     };
-    let category = if completion["completed"] == true {
-        "done"
-    } else {
-        "review"
-    };
+    let category = if completion["completed"] == true { "done" } else { "review" };
     work.update(
         db,
         crate::review::TicketTransition {
@@ -320,12 +295,7 @@ async fn publish(
     prepared: PreparedReview<'_>,
     completion: Value,
 ) -> Result<Value> {
-    let PreparedReview {
-        verdict,
-        review,
-        mut details,
-        ..
-    } = prepared;
+    let PreparedReview { verdict, review, mut details, .. } = prepared;
     let (request, manifest) = (&target.request, &target.manifest);
     details["completion"] = completion;
     save_result(db, work, &review, &details).await?;
@@ -336,6 +306,8 @@ async fn publish(
             "task_completed",
             json!({"origin":"review_pass","review_id":review}),
         )?;
+        let viewer = work.actor.proof.is_none().then_some(work.actor.issuer.as_str());
+        details["closeout"] = checklist_store_projects::closeout::load(db, work.project, work.task, "done", viewer).await?;
     }
     details["id"] = json!(review);
     details["revision"] = 1.into();

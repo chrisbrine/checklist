@@ -1,3 +1,5 @@
+mod pass34;
+
 use super::*;
 use crate::identity::owner::credential_identity;
 use checklist_store_identity_service::assembly::{
@@ -11,48 +13,23 @@ use checklist_store_owner_service::owner_inbox::{
 use checklist_store_review_mutations::review::{required_field, task_context_extras};
 
 impl IdentityService {
-    pub async fn workflow_read(
-        &self,
-        access: &str,
-        project: Option<&str>,
-        method: &'static str,
-        args: &Value,
-    ) -> Result<Value, ReadError> {
-        let archives = if let Some(project) = project
-            && crate::review::source_workflow(method)
-        {
+    pub async fn workflow_read(&self, access: &str, project: Option<&str>, method: &'static str, args: &Value) -> Result<Value, ReadError> {
+        let archives = if let Some(project) = project && crate::review::source_workflow(method) {
             let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
-            let (_, action) =
-                workflow_grant(&mut tx, &credential_identity(&subject), project, method).await?;
-            let resolved =
-                checklist_store_projects::keys::resolve_args(&mut tx, project, args).await?;
+            let (_, action) = workflow_grant(&mut tx, &credential_identity(&subject), project, method).await?;
+            let resolved = checklist_store_projects::keys::resolve_args(&mut tx, project, args).await?;
             tx.commit().await?;
-            self.prepare_source_archives(SourceArchiveInput {
-                access,
-                project,
-                method,
-                args: &resolved,
-                action,
-                command: None,
-            })
-            .await
+            self.prepare_source_archives(SourceArchiveInput { access, project, method, args: &resolved, action, command: None }).await
         } else {
             crate::identity::source_archives::SourceArchives::default()
         };
-        let result = self
-            .workflow_read_with_archives(access, project, method, args, &archives.verified)
-            .await;
+        let result = self.workflow_read_with_archives(access, project, method, args, &archives.verified).await;
         self.release_source_archives(archives).await;
         result
     }
 
     async fn workflow_read_with_archives(
-        &self,
-        access: &str,
-        project: Option<&str>,
-        method: &'static str,
-        args: &Value,
-        archives: &crate::review::Archives,
+        &self, access: &str, project: Option<&str>, method: &'static str, args: &Value, archives: &crate::review::Archives,
     ) -> Result<Value, ReadError> {
         let audience = audience(access)?;
         let owner = audience == Audience::Owner;
@@ -62,28 +39,13 @@ impl IdentityService {
         let project = match project {
             Some(project) => project,
             None if owner && method == "task_context" => {
-                resolved = checklist_store_projects::owner_task_project(
-                    &mut tx,
-                    &credential.id,
-                    required_field(args, "task_id")?,
-                )
-                .await?;
+                resolved = checklist_store_projects::owner_task_project(&mut tx, &credential.id, required_field(args, "task_id")?).await?;
                 &resolved
             }
             None => return Err(Error::InvalidInput.into()),
         };
-        let (grant, resolved_args) =
-            authorize_and_resolve_workflow_read(&mut tx, &credential, project, method, args)
-                .await?;
-        let input = WorkflowRead {
-            owner,
-            subject: &subject,
-            project,
-            grant,
-            method,
-            args: &resolved_args,
-            archives,
-        };
+        let (grant, resolved_args) = authorize_and_resolve_workflow_read(&mut tx, &credential, project, method, args).await?;
+        let input = WorkflowRead { owner, subject: &subject, project, grant, method, args: &resolved_args, archives };
         let data = self.workflow_projection(&mut tx, &input).await?;
         tx.commit().await?;
         Ok(data)
@@ -101,6 +63,9 @@ impl IdentityService {
                 self.coordination_projection(db, input).await
             }
             "work_handoff_prepare" => checklist_store_agent_service::handoff_prepare::read_handoff_prepare(db, (input.owner, input.subject.issuer_id()), input.project, input.args).await,
+            "work_submit_prepare" => self.submit_prepare_projection(db, input).await,
+            "work_validate" => self.work_validate_projection(db, input).await,
+            "review_prepare_assessment" => self.prepare_assessment_projection(db, input).await,
             "review_context" | "review_prepare" => self.review_context_projection(db, input).await,
             "review_request_get" => crate::review::request_view(db, input.project, required_field(input.args, "review_request_id")?).await,
             "batch_list" | "batch_get" | "review_batch_inputs" => self.batch_projection(db, input).await,
@@ -182,72 +147,29 @@ impl IdentityService {
         )
         .await
     }
-    async fn review_context_projection(
-        &self,
-        db: &mut PgConnection,
-        input: &WorkflowRead<'_>,
-    ) -> Result<Value, ReadError> {
+    async fn review_context_projection(&self, db: &mut PgConnection, input: &WorkflowRead<'_>) -> Result<Value, ReadError> {
         let request = required_field(input.args, "review_request_id")?;
         if input.owner {
-            return review_projection(
-                &crate::review::direction_proof(&self.store),
-                db,
-                OwnerReviewRead {
-                    project: input.project,
-                    request,
-                    principal: input.subject.principal(),
-                    args: input.args,
-                    method: input.method,
-                    archives: input.archives,
-                },
-            )
-            .await;
+            let read = OwnerReviewRead {
+                project: input.project, request, principal: input.subject.principal(),
+                args: input.args, method: input.method, archives: input.archives,
+            };
+            return review_projection(&crate::review::direction_proof(&self.store), db, read).await;
         }
         if input.method == "review_prepare" {
-            return crate::review::prepare_review_with_archives(
-                db,
-                input.project,
-                input.args,
-                &input.agent(),
-                input.archives,
-            )
-            .await;
+            return crate::review::prepare_review_with_archives(db, input.project, input.args, &input.agent(), input.archives).await;
         }
         let agent = input.agent();
-        let mut result = crate::review::context_with_archives(
-            db,
-            input.project,
-            request,
-            input.args,
-            &agent,
-            input.archives,
-        )
-        .await?;
+        let mut result = crate::review::context_with_archives(db, input.project, request, input.args, &agent, input.archives).await?;
         let task = result["task"]["id"].as_str().ok_or(Error::Conflict)?;
-        let cursor =
-            crate::review::mint_direction_cursor(&self.store, db, input.project, task, &agent)
-                .await?;
-        result["direction_cursor"] = json!(cursor);
+        result["direction_cursor"] = json!(crate::review::mint_direction_cursor(&self.store, db, input.project, task, &agent).await?);
         Ok(result)
     }
-    async fn batch_projection(
-        &self,
-        db: &mut PgConnection,
-        input: &WorkflowRead<'_>,
-    ) -> Result<Value, ReadError> {
-        if input.owner {
-            crate::review::batches::owner_projection(db, input.project, input.method, input.args)
-                .await
+    async fn batch_projection(&self, db: &mut PgConnection, i: &WorkflowRead<'_>) -> Result<Value, ReadError> {
+        if i.owner {
+            crate::review::batches::owner_projection(db, i.project, i.method, i.args).await
         } else {
-            crate::review::batches::read_with_archives(
-                db,
-                input.project,
-                input.method,
-                input.args,
-                input.agent(),
-                input.archives,
-            )
-            .await
+            crate::review::batches::read_with_archives(db, i.project, i.method, i.args, i.agent(), i.archives).await
         }
     }
 }

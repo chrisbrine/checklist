@@ -21,6 +21,10 @@ impl AdmissionStore {
         }
     }
 
+    pub fn identity(&self) -> Identity {
+        self.identity
+    }
+
     pub fn mint_browser_command(
         &self,
         caller: Caller<'_>,
@@ -58,7 +62,7 @@ impl AdmissionStore {
             .verify(self.identity, command.caller.principal(), id, proof)
     }
 
-    pub(crate) async fn begin(
+    pub async fn begin(
         &self,
         lane: Lane,
     ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {

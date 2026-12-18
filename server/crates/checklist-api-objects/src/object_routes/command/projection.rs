@@ -1,3 +1,4 @@
+use super::super::failure::{ReadSelector, transfer_unavailable_details};
 use super::{Caller, Failure, Intent, Issuer, ObjectCommands, append_transfer};
 use axum::http::StatusCode;
 use checklist_domain::identity::identifier_valid;
@@ -45,18 +46,69 @@ impl ObjectCommands {
         project: &str,
         args: Value,
     ) -> Result<Value, Failure> {
-        let caller = Caller::from_access(&self.identity, access).await?;
+        let caller = Caller::from_access(&self.identity, access)
+            .await
+            .map_err(|failure| enrich_metadata_args_failure(failure, project, &args))?;
         let request = MetadataRead::parse(project, args)?;
+        let selector = ReadSelector {
+            attachment_id: &request.attachment_id,
+            representation: request.representation,
+            object_version: None,
+            expected_revision: request.expected_revision,
+            offset: None,
+            length: None,
+        };
+        self.read_metadata(&caller, project, &request)
+            .await
+            .map_err(|failure| failure.with_read_context(project, &selector))
+    }
+
+    async fn read_metadata(
+        &self,
+        caller: &Caller<'_>,
+        project: &str,
+        request: &MetadataRead,
+    ) -> Result<Value, Failure> {
         let issuer = caller.issuer("attachment_read", false);
-        let mut db = self.begin(&caller, &issuer, project).await?;
+        let mut db = self.begin(caller, &issuer, project).await?;
         let (attachment, _) = self
             .objects
             .attachment(&mut db, project, &issuer, &request.attachment_id)
             .await?;
         attachment.verify_revision(request.expected_revision)?;
+        let mut data = serde_json::to_value(&attachment).map_err(|_| Error::Conflict)?;
+        let mut wref: Option<Value> = None;
+        if attachment.mode == "external_reference" {
+            wref = sqlx::query_scalar(
+                "SELECT details->'workspace_reference' FROM checklist.attachments WHERE project_id = $1 AND id = $2",
+            )
+            .bind(project).bind(&request.attachment_id)
+            .fetch_optional(&mut *db).await.map_err(Error::from)?.flatten();
+        }
+        if let (Some(obj), Some(wref)) = (data.as_object_mut(), wref) {
+            obj.insert("workspace_reference".into(), wref);
+        }
         db.commit().await.map_err(Error::from)?;
-        Ok(json!({"data": attachment}))
+        Ok(json!({"data": data}))
     }
+}
+
+fn enrich_metadata_args_failure(failure: Failure, project: &str, args: &Value) -> Failure {
+    let Some(attachment_id) = args["attachment_id"]
+        .as_str()
+        .filter(|id| identifier_valid(id))
+    else {
+        return failure;
+    };
+    let selector = ReadSelector {
+        attachment_id,
+        representation: Representation::Metadata,
+        object_version: None,
+        expected_revision: args["expected_revision"].as_i64(),
+        offset: None,
+        length: None,
+    };
+    failure.with_read_context(project, &selector)
 }
 
 pub(super) async fn project_result(
@@ -224,10 +276,15 @@ async fn project_lease(
         Err(reason) => Err(reason),
     };
     db.commit().await.map_err(Error::from)?;
+    let unavailable = transfer
+        .as_ref()
+        .err()
+        .map(|reason| transfer_unavailable_details(project, &lease, reason));
     let mut out = lease_data(lease)?;
-    match transfer {
-        Ok(signed) => append_transfer(&mut out, Some(signed)),
-        Err(reason) => out["transfer_unavailable"] = json!({ "reason": reason }),
+    if let Ok(signed) = transfer {
+        append_transfer(&mut out, Some(signed));
+    } else if let Some(details) = unavailable {
+        out["transfer_unavailable"] = details;
     }
     Ok(out)
 }

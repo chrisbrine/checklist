@@ -12,17 +12,7 @@ pub(in crate::review) fn contract(
     fn row(id: String, text: &str, kind: &str) -> Value {
         json!({"id":id,"text":text,"kind":kind,"sha256":Digest::hash(text.as_bytes())})
     }
-    let acceptance: Vec<_> = input(array(&work.ticket, "acceptance", 1_000))?
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            Ok(row(
-                format!("acceptance:{i}"),
-                input(super::super::validation::text(v, 16_000))?,
-                "acceptance",
-            ))
-        })
-        .collect::<Result<_>>()?;
+    let acceptance = super::super::validation::contract_acceptance(&work.ticket)?;
     let mut requirements = Vec::new();
     if let Some(brief) = work.settings["brief"]
         .as_str()
@@ -181,10 +171,38 @@ async fn context_for_actor(
         None
     };
     let contract = contract(&work, &manifest, active.as_ref())?;
-    let mut requirement_state = json!({"state":if active.is_some() {"selection_required"} else {"claim_required"},
+    let requirement_state =
+        context_requirement_state(db, &work, &request, &manifest, active.as_ref(), (&contract, args))
+            .await?;
+    let acceptance_requirements = checklist_domain::acceptance::summarize_requirements(input(
+        array(&work.ticket, "acceptance", 1_000),
+    )?);
+    let source_relevance = manifest.details["evidence"]["source_capture"]
+        .get("relevance")
+        .cloned()
+        .unwrap_or_else(|| json!({"mode":"whole"}));
+    Ok(
+        json!({"task":work.ticket,"review_request":request.view(p),"target_manifest":manifest.view(p,&request.task)?,
+        "acceptance_evidence":manifest.details["evidence"]["acceptance_evidence"],
+        "acceptance_requirements":acceptance_requirements,"review_contract":contract,
+        "review_evidence_requirements":requirement_state,"source_relevance":source_relevance,
+        "findings":super::super::findings::list(db,&work).await?}),
+    )
+}
+
+async fn context_requirement_state(
+    db: &mut PgConnection,
+    work: &Review<'_>,
+    request: &Request,
+    manifest: &Manifest,
+    active: Option<&attempts::Attempt>,
+    inputs: (&Value, &Value),
+) -> Result<Value> {
+    let (contract, args) = inputs;
+    let mut state = json!({"state":if active.is_some() {"selection_required"} else {"claim_required"},
         "availability_evaluated":false});
     if args.get("evidence_refs").is_some() {
-        let attempt = active.as_ref().ok_or_else(|| Fault::code("STALE_CLAIM"))?;
+        let attempt = active.ok_or_else(|| Fault::code("STALE_CLAIM"))?;
         attempt.live_top(&work.claim(), "review")?;
         if attempt.request.as_deref() != Some(&request.id)
             || attempt.session.as_deref() != Some(&work.actor.issuer)
@@ -193,18 +211,15 @@ async fn context_for_actor(
             return Err(Fault::code("STALE_CLAIM"));
         }
         let refs = super::super::array_field(args, "evidence_refs", 100)?;
-        requirement_state =
-            super::super::verdicts::assess_rubric(db, &work, &manifest, attempt, &contract, refs)
+        state =
+            super::super::verdicts::assess_rubric(db, work, manifest, attempt, contract, refs)
                 .await?;
     }
-    let source_relevance = manifest.details["evidence"]["source_capture"]
-        .get("relevance")
-        .cloned()
-        .unwrap_or_else(|| json!({"mode":"whole"}));
-    Ok(
-        json!({"task":work.ticket,"review_request":request.view(p),"target_manifest":manifest.view(p,&request.task)?,
-        "acceptance_evidence":manifest.details["evidence"]["acceptance_evidence"],"review_contract":contract,
-        "review_evidence_requirements":requirement_state,"source_relevance":source_relevance,
-        "findings":super::super::findings::list(db,&work).await?}),
-    )
+    let scope = checklist_store_review::rubric::EligibleScope {
+        project: work.project, task: work.task, manifest_id: &manifest.id,
+        manifest_details: &manifest.details, attempt_id: active.map(|a| a.id.as_str()),
+        actor_issuer: &work.actor.issuer,
+    };
+    checklist_store_review::rubric::attach_eligible(db, &scope, &mut state).await?;
+    Ok(state)
 }

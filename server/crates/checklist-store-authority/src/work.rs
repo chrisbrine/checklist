@@ -11,6 +11,7 @@ mod reservations;
 use reservations::scope_input;
 mod session_release;
 mod transfers;
+pub mod validate;
 
 pub use apply::{FrozenClaim, WorkProofs, apply, apply_frozen_claim};
 pub use attempts::{attempt_history, implementation_contributors, rotate_replayed_claim};
@@ -210,16 +211,9 @@ async fn prepare_inner(
     let task = task_for_command(db, method, project, args).await?;
     let mut storage = namespaces(db, project, &task).await?;
     add_proof_storage(&mut storage, proof);
-    let fences = FenceSet {
-        projects: BTreeSet::from([project.into()]),
-        storage,
-    };
+    let fences = FenceSet { projects: BTreeSet::from([project.into()]), storage };
     fences.lock(db).await?;
-    Ok(Prepared {
-        project: project.into(),
-        task,
-        fences,
-    })
+    Ok(Prepared { project: project.into(), task, fences })
 }
 
 /// Prepare all original frozen claims before acquiring any project or issuer
@@ -249,18 +243,11 @@ async fn prepare_batch(
         add_proof_storage(&mut storage, *proof);
         order.push(task);
     }
-    let fences = FenceSet {
-        projects: BTreeSet::from([project.into()]),
-        storage,
-    };
+    let fences = FenceSet { projects: BTreeSet::from([project.into()]), storage };
     fences.lock(db).await?;
     Ok(order
         .into_iter()
-        .map(|task| Prepared {
-            project: project.into(),
-            task,
-            fences: fences.clone(),
-        })
+        .map(|task| Prepared { project: project.into(), task, fences: fences.clone() })
         .collect())
 }
 
@@ -307,9 +294,7 @@ impl Work<'_> {
     }
 
     fn worker(&self) -> Result<&Binding> {
-        self.binding
-            .as_ref()
-            .ok_or_else(|| Fault::code("FORBIDDEN"))
+        self.binding.as_ref().ok_or_else(|| Fault::code("FORBIDDEN"))
     }
 
     fn attribution(&self) -> triages::WorkAttribution<'_> {
@@ -376,7 +361,5 @@ fn arg_revision(args: &Value, ticket: &Value) -> Result<()> {
 }
 
 fn details_map(value: &Value) -> Value {
-    value
-        .as_object()
-        .map_or_else(|| json!({}), |map| json!(map))
+    value.as_object().map_or_else(|| json!({}), |map| json!(map))
 }

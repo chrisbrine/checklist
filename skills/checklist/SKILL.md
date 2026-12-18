@@ -13,7 +13,7 @@ description: Coordinate tickets via Checklist MCP for Claude, Codex, and Gemini.
 ## Start here
 
 - [Quick start](references/quick-start.md) — discover, read, claim, checkpoint, note, submit, recover
-- [Worker](references/worker-guide.md) ([work](references/work.md)) | [Coordinator](references/coordinator-guide.md) ([coordinate](references/coordinate.md), [orchestrate](references/orchestration.md)) | [Reviewer](references/reviewer-guide.md) ([review](references/review.md))
+- [Worker](references/worker-guide.md) ([work](references/work.md), [closeout](references/closeout.md)) | [Coordinator](references/coordinator-guide.md) ([coordinate](references/coordinate.md), [orchestrate](references/orchestration.md)) | [Reviewer](references/reviewer-guide.md) ([review](references/review.md))
 
 ## Reference
 
