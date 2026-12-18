@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 pub const PICKUP_ROLES: [&str; 3] = ["worker", "reviewer", "orchestrator"];
@@ -55,17 +56,38 @@ pub(crate) async fn live_session_holding(
     lock: &str,
 ) -> Result<Option<LiveSession>, Fault> {
     // Capability is either inbox pickup or the admitted designated worker action.
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        include_str!("routing/live_session.sql"),
-        binding = BROKER_PROJECT_BINDING,
-        lock = lock
-    )))
-    .bind(project)
-    .bind(session)
-    .bind(capability)
-    .bind(&PICKUP_ROLES[..])
-    .fetch_optional(db)
-    .await?)
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(live_session_sql(lock)))
+        .bind(project)
+        .bind(session)
+        .bind(capability)
+        .bind(&PICKUP_ROLES[..])
+        .fetch_optional(db)
+        .await?)
+}
+
+static LOCKED_LIVE_SESSION_SQL: OnceLock<String> = OnceLock::new();
+static READ_LIVE_SESSION_SQL: OnceLock<String> = OnceLock::new();
+
+/// Both lock modes are expanded once (CL-684); `lock` is only ever one of the two.
+fn live_session_sql(lock: &str) -> &'static str {
+    debug_assert!(lock.is_empty() || lock == LIVE_SESSION_LOCK);
+    if lock.is_empty() {
+        READ_LIVE_SESSION_SQL.get_or_init(|| {
+            format!(
+                include_str!("routing/live_session.sql"),
+                binding = BROKER_PROJECT_BINDING,
+                lock = ""
+            )
+        })
+    } else {
+        LOCKED_LIVE_SESSION_SQL.get_or_init(|| {
+            format!(
+                include_str!("routing/live_session.sql"),
+                binding = BROKER_PROJECT_BINDING,
+                lock = LIVE_SESSION_LOCK
+            )
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -185,4 +207,21 @@ pub async fn check_delivery_recipient(
         Err(Fault::Rule(..)) => return Ok(false),
     };
     Ok(live.is_some_and(|live| live.generation == generation && live.grant() == grant))
+}
+
+#[cfg(test)]
+mod live_session_sql_tests {
+    use super::*;
+
+    #[test]
+    fn live_session_sql_is_built_once_per_lock_with_every_fragment_expanded() {
+        for lock in ["", LIVE_SESSION_LOCK] {
+            let sql = live_session_sql(lock);
+            assert!(std::ptr::eq(sql, live_session_sql(lock)));
+            assert!(!sql.contains("{binding}") && !sql.contains("{lock}"));
+            assert!(sql.contains(BROKER_PROJECT_BINDING));
+        }
+        assert!(live_session_sql(LIVE_SESSION_LOCK).contains(LIVE_SESSION_LOCK));
+        assert!(!live_session_sql("").contains("FOR SHARE OF s,i,b"));
+    }
 }

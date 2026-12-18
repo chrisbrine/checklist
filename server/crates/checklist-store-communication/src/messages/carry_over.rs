@@ -6,11 +6,14 @@ use super::persist::queue;
 use super::*;
 use checklist_store_events::EventDraft;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 /// Receipts carried in one enrollment or one authenticated read.
 const CARRY_LIMIT: i64 = 200;
 const FIELDS: &str = include_str!("carry_over.sql");
 const SOURCES: &str = include_str!("carry_sources.sql");
+static PENDING_SQL: OnceLock<String> = OnceLock::new();
+static CARRY_SQL: OnceLock<String> = OnceLock::new();
 
 #[derive(sqlx::FromRow)]
 struct Source {
@@ -25,6 +28,24 @@ struct Source {
     relay_skip_for: Option<String>,
 }
 
+fn pending_sql() -> &'static str {
+    PENDING_SQL.get_or_init(|| {
+        format!(
+            "SELECT d.project_id::text {SOURCES} AND ($3::text IS NULL OR d.project_id=$3)
+         ORDER BY d.created_at,d.storage_order LIMIT 1"
+        )
+    })
+}
+
+fn carry_sql() -> &'static str {
+    CARRY_SQL.get_or_init(|| {
+        format!(
+            "{FIELDS} {SOURCES} AND ($4::text IS NULL OR d.project_id=$4)
+         ORDER BY d.created_at,d.storage_order LIMIT $3 FOR UPDATE OF d"
+        )
+    })
+}
+
 /// Finds an older receipt in the caller's broker grant lineage.
 pub async fn carry_pending(
     db: &mut PgConnection,
@@ -35,11 +56,7 @@ pub async fn carry_pending(
     if generation <= 1 {
         return Ok(None);
     }
-    let query = format!(
-        "SELECT d.project_id::text {SOURCES} AND ($3::text IS NULL OR d.project_id=$3)
-         ORDER BY d.created_at,d.storage_order LIMIT 1"
-    );
-    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(pending_sql()))
         .bind(session)
         .bind(generation)
         .bind(project)
@@ -70,11 +87,7 @@ async fn carry(
     generation: i64,
     project: Option<&str>,
 ) -> Result<Vec<EventDraft>, Fault> {
-    let query = format!(
-        "{FIELDS} {SOURCES} AND ($4::text IS NULL OR d.project_id=$4)
-         ORDER BY d.created_at,d.storage_order LIMIT $3 FOR UPDATE OF d"
-    );
-    let sources: Vec<Source> = sqlx::query_as(sqlx::AssertSqlSafe(query))
+    let sources: Vec<Source> = sqlx::query_as(sqlx::AssertSqlSafe(carry_sql()))
         .bind(session)
         .bind(generation)
         .bind(CARRY_LIMIT)
@@ -210,4 +223,21 @@ async fn live_copy(
     .fetch_optional(&mut *db)
     .await?
     .ok_or(Fault::Store(Error::Conflict))
+}
+
+#[cfg(test)]
+mod sql_tests {
+    use super::*;
+
+    #[test]
+    fn carry_sql_is_built_once_with_every_fragment_expanded() {
+        for build in [pending_sql, carry_sql] {
+            let sql = build();
+            assert!(std::ptr::eq(sql, build()));
+            assert!(!sql.contains("{SOURCES}") && !sql.contains("{FIELDS}"));
+            assert!(sql.contains(SOURCES));
+        }
+        assert!(carry_sql().starts_with(FIELDS) && carry_sql().ends_with("FOR UPDATE OF d"));
+        assert!(pending_sql().ends_with("LIMIT 1"));
+    }
 }

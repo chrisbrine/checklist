@@ -6,10 +6,10 @@
         "max_deprecated_fields": 0,
         "max_tools": 175,
         "max_wire_bytes": 195000,
-        "measured_client_tools_bytes": 191047,
+        "measured_client_tools_bytes": 193604,
         "measured_deprecated_fields": 0,
         "measured_tools": 167,
-        "measured_wire_bytes": 182217,
+        "measured_wire_bytes": 184774,
         "role": "worker"
       },
       {
@@ -17,10 +17,10 @@
         "max_deprecated_fields": 0,
         "max_tools": 176,
         "max_wire_bytes": 197000,
-        "measured_client_tools_bytes": 192987,
+        "measured_client_tools_bytes": 195544,
         "measured_deprecated_fields": 0,
         "measured_tools": 168,
-        "measured_wire_bytes": 184077,
+        "measured_wire_bytes": 186634,
         "role": "coordinator"
       },
       {
@@ -28,10 +28,10 @@
         "max_deprecated_fields": 0,
         "max_tools": 75,
         "max_wire_bytes": 112000,
-        "measured_client_tools_bytes": 102577,
+        "measured_client_tools_bytes": 104263,
         "measured_deprecated_fields": 0,
         "measured_tools": 69,
-        "measured_wire_bytes": 100300,
+        "measured_wire_bytes": 101986,
         "role": "reviewer"
       }
     ],
@@ -41,11 +41,11 @@
         "max_mcp_calls": 2,
         "max_retries": 0,
         "max_service_p50_ms": 450.0,
-        "max_wire_bytes": 120000,
+        "max_wire_bytes": 112000,
         "measured_mcp_calls": 2,
         "measured_retries": 0,
-        "measured_service_p50_ms": 142.75,
-        "measured_wire_bytes": 102043,
+        "measured_service_p50_ms": 133.51,
+        "measured_wire_bytes": 93919,
         "workflow": "pickup_clean_v2"
       },
       {
@@ -53,11 +53,11 @@
         "max_mcp_calls": 3,
         "max_retries": 1,
         "max_service_p50_ms": 400.0,
-        "max_wire_bytes": 78000,
+        "max_wire_bytes": 70000,
         "measured_mcp_calls": 3,
         "measured_retries": 1,
-        "measured_service_p50_ms": 107.31,
-        "measured_wire_bytes": 64609,
+        "measured_service_p50_ms": 98.02,
+        "measured_wire_bytes": 56493,
         "workflow": "pickup_conflict_retry_v2"
       },
       {
@@ -65,11 +65,11 @@
         "max_mcp_calls": 4,
         "max_retries": 0,
         "max_service_p50_ms": 1100.0,
-        "max_wire_bytes": 165000,
+        "max_wire_bytes": 149000,
         "measured_mcp_calls": 4,
         "measured_retries": 0,
-        "measured_service_p50_ms": 526.54,
-        "measured_wire_bytes": 151479,
+        "measured_service_p50_ms": 509.23,
+        "measured_wire_bytes": 135239,
         "workflow": "resume_worker_v2"
       },
       {
@@ -80,7 +80,7 @@
         "max_wire_bytes": 28000,
         "measured_mcp_calls": 2,
         "measured_retries": 0,
-        "measured_service_p50_ms": 83.4,
+        "measured_service_p50_ms": 76.12,
         "measured_wire_bytes": 24828,
         "workflow": "resume_coordinator_v2"
       },
@@ -92,7 +92,7 @@
         "max_wire_bytes": 10000,
         "measured_mcp_calls": 1,
         "measured_retries": 0,
-        "measured_service_p50_ms": 50.29,
+        "measured_service_p50_ms": 42.16,
         "measured_wire_bytes": 6700,
         "workflow": "ticket_creation_v2"
       },
@@ -101,11 +101,11 @@
         "max_mcp_calls": 7,
         "max_retries": 0,
         "max_service_p50_ms": 700.0,
-        "max_wire_bytes": 120000,
+        "max_wire_bytes": 112000,
         "measured_mcp_calls": 7,
         "measured_retries": 0,
-        "measured_service_p50_ms": 226.84,
-        "measured_wire_bytes": 101903,
+        "measured_service_p50_ms": 206.35,
+        "measured_wire_bytes": 93771,
         "workflow": "message_and_reply_v2"
       },
       {
@@ -116,8 +116,8 @@
         "max_wire_bytes": 130000,
         "measured_mcp_calls": 9,
         "measured_retries": 0,
-        "measured_service_p50_ms": 375.11,
-        "measured_wire_bytes": 112409,
+        "measured_service_p50_ms": 354.87,
+        "measured_wire_bytes": 112413,
         "workflow": "triage_planning_v2"
       },
       {
@@ -125,11 +125,11 @@
         "max_mcp_calls": 5,
         "max_retries": 0,
         "max_service_p50_ms": 1800.0,
-        "max_wire_bytes": 155000,
+        "max_wire_bytes": 135000,
         "measured_mcp_calls": 5,
         "measured_retries": 0,
-        "measured_service_p50_ms": 803.14,
-        "measured_wire_bytes": 133533,
+        "measured_service_p50_ms": 763.3,
+        "measured_wire_bytes": 113205,
         "workflow": "submission_v2"
       },
       {
@@ -140,7 +140,7 @@
         "max_wire_bytes": 95000,
         "measured_mcp_calls": 6,
         "measured_retries": 0,
-        "measured_service_p50_ms": 734.28,
+        "measured_service_p50_ms": 680.37,
         "measured_wire_bytes": 78818,
         "workflow": "review_v2"
       }
@@ -185,26 +185,26 @@
       "baseline_id": "worker",
       "current_id": "worker",
       "delta_pct": {
-        "client_p50_ms": -43.0,
+        "client_p50_ms": -36.7,
         "deprecated_fields": -100.0,
-        "response_wire_bytes": -0.3,
-        "service_p50_ms": -46.8,
+        "response_wire_bytes": 1.1,
+        "service_p50_ms": -43.2,
         "tool_count": 9.2,
-        "tools_array_bytes": -3.5
+        "tools_array_bytes": -2.3
       },
       "post_overhaul": {
         "deprecated_field_tools": 0,
         "deprecated_fields": 0,
-        "description_prose_bytes": 68041,
+        "description_prose_bytes": 68797,
         "granted_roles": [
           "worker"
         ],
         "http_requests": 1,
-        "input_schema_bytes": 118962,
+        "input_schema_bytes": 121519,
         "mcp_calls": 1,
         "pages": 1,
         "request_bytes": 246,
-        "response_wire_bytes": 182217,
+        "response_wire_bytes": 184774,
         "role": "worker",
         "set_counts": [
           42,
@@ -214,16 +214,16 @@
           0
         ],
         "timing": {
-          "client_p50_ms": 53.43,
-          "client_p95_ms": 65.57,
-          "driver_p50_ms": 8.65,
-          "driver_p95_ms": 9.35,
+          "client_p50_ms": 59.35,
+          "client_p95_ms": 139.85,
+          "driver_p50_ms": 11.24,
+          "driver_p95_ms": 13.41,
           "model_ms": 0.0,
-          "service_p50_ms": 44.93,
-          "service_p95_ms": 57.57
+          "service_p50_ms": 47.94,
+          "service_p95_ms": 128.49
         },
         "tool_count": 167,
-        "tools_array_bytes": 191047
+        "tools_array_bytes": 193604
       },
       "role": "worker"
     },
@@ -258,27 +258,27 @@
       "baseline_id": "coordinator",
       "current_id": "coordinator",
       "delta_pct": {
-        "client_p50_ms": -39.1,
+        "client_p50_ms": -40.3,
         "deprecated_fields": -100.0,
-        "response_wire_bytes": -0.3,
-        "service_p50_ms": -43.3,
+        "response_wire_bytes": 1.0,
+        "service_p50_ms": -45.3,
         "tool_count": 9.1,
-        "tools_array_bytes": -3.5
+        "tools_array_bytes": -2.3
       },
       "post_overhaul": {
         "deprecated_field_tools": 0,
         "deprecated_fields": 0,
-        "description_prose_bytes": 69196,
+        "description_prose_bytes": 69952,
         "granted_roles": [
           "worker",
           "orchestrator"
         ],
         "http_requests": 1,
-        "input_schema_bytes": 120130,
+        "input_schema_bytes": 122687,
         "mcp_calls": 1,
         "pages": 1,
         "request_bytes": 246,
-        "response_wire_bytes": 184077,
+        "response_wire_bytes": 186634,
         "role": "coordinator",
         "set_counts": [
           42,
@@ -288,16 +288,16 @@
           0
         ],
         "timing": {
-          "client_p50_ms": 41.46,
-          "client_p95_ms": 58.42,
-          "driver_p50_ms": 6.77,
-          "driver_p95_ms": 8.75,
+          "client_p50_ms": 40.66,
+          "client_p95_ms": 57.41,
+          "driver_p50_ms": 8.17,
+          "driver_p95_ms": 12.87,
           "model_ms": 0.0,
-          "service_p50_ms": 34.68,
-          "service_p95_ms": 50.54
+          "service_p50_ms": 33.47,
+          "service_p95_ms": 44.55
         },
         "tool_count": 168,
-        "tools_array_bytes": 192987
+        "tools_array_bytes": 195544
       },
       "role": "coordinator"
     },
@@ -331,26 +331,26 @@
       "baseline_id": "reviewer",
       "current_id": "reviewer",
       "delta_pct": {
-        "client_p50_ms": -20.0,
+        "client_p50_ms": -25.4,
         "deprecated_fields": -100.0,
-        "response_wire_bytes": 11.3,
-        "service_p50_ms": -39.9,
+        "response_wire_bytes": 13.2,
+        "service_p50_ms": -46.0,
         "tool_count": 25.5,
-        "tools_array_bytes": 9.2
+        "tools_array_bytes": 11.0
       },
       "post_overhaul": {
         "deprecated_field_tools": 0,
         "deprecated_fields": 0,
-        "description_prose_bytes": 36016,
+        "description_prose_bytes": 36488,
         "granted_roles": [
           "reviewer"
         ],
         "http_requests": 1,
-        "input_schema_bytes": 69425,
+        "input_schema_bytes": 71111,
         "mcp_calls": 1,
         "pages": 1,
         "request_bytes": 246,
-        "response_wire_bytes": 100300,
+        "response_wire_bytes": 101986,
         "role": "reviewer",
         "set_counts": [
           36,
@@ -360,16 +360,16 @@
           0
         ],
         "timing": {
-          "client_p50_ms": 79.29,
-          "client_p95_ms": 84.5,
-          "driver_p50_ms": 45.38,
-          "driver_p95_ms": 46.74,
+          "client_p50_ms": 73.96,
+          "client_p95_ms": 86.54,
+          "driver_p50_ms": 45.62,
+          "driver_p95_ms": 48.76,
           "model_ms": 0.0,
-          "service_p50_ms": 33.22,
-          "service_p95_ms": 38.44
+          "service_p50_ms": 29.82,
+          "service_p95_ms": 42.22
         },
         "tool_count": 69,
-        "tools_array_bytes": 102577
+        "tools_array_bytes": 104263
       },
       "role": "reviewer"
     }
@@ -577,12 +577,12 @@
       "baseline_id": "pickup_clean",
       "current_id": "pickup_clean",
       "delta_pct": {
-        "client_p50_ms": 19.2,
+        "client_p50_ms": 14.2,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
-        "response_wire_bytes": -28.8,
-        "service_p50_ms": -1.4,
-        "structured_content_bytes": -29.2
+        "response_wire_bytes": -34.9,
+        "service_p50_ms": -11.6,
+        "structured_content_bytes": -35.5
       },
       "post_overhaul": {
         "group": "pickup",
@@ -599,7 +599,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 2282,
-        "response_wire_bytes": 238208,
+        "response_wire_bytes": 217856,
         "retries": 0,
         "steps": [
           {
@@ -614,19 +614,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 283,
-            "response_wire_bytes": 23878,
+            "response_wire_bytes": 19814,
             "retries": 0,
             "role": "worker",
             "step": "service_info",
-            "structured_content_bytes": 11362,
+            "structured_content_bytes": 9346,
             "timing": {
-              "client_p50_ms": 57.86,
-              "client_p95_ms": 60.61,
-              "driver_p50_ms": 43.49,
-              "driver_p95_ms": 44.01,
+              "client_p50_ms": 57.47,
+              "client_p95_ms": 60.38,
+              "driver_p50_ms": 43.19,
+              "driver_p95_ms": 44.07,
               "model_ms": 0.0,
-              "service_p50_ms": 14.29,
-              "service_p95_ms": 17.53
+              "service_p50_ms": 14.08,
+              "service_p95_ms": 17.01
             },
             "tool": "service_info"
           },
@@ -642,19 +642,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 283,
-            "response_wire_bytes": 21710,
+            "response_wire_bytes": 17646,
             "retries": 0,
             "role": "worker",
             "step": "project_list",
-            "structured_content_bytes": 10328,
+            "structured_content_bytes": 8312,
             "timing": {
-              "client_p50_ms": 57.82,
-              "client_p95_ms": 60.36,
-              "driver_p50_ms": 43.83,
-              "driver_p95_ms": 44.68,
+              "client_p50_ms": 55.83,
+              "client_p95_ms": 57.78,
+              "driver_p50_ms": 43.56,
+              "driver_p95_ms": 44.82,
               "model_ms": 0.0,
-              "service_p50_ms": 13.91,
-              "service_p95_ms": 17.23
+              "service_p50_ms": 12.11,
+              "service_p95_ms": 13.16
             },
             "tool": "project_list"
           },
@@ -670,19 +670,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 335,
-            "response_wire_bytes": 81178,
+            "response_wire_bytes": 81160,
             "retries": 0,
             "role": "worker",
             "step": "session_inbox",
-            "structured_content_bytes": 38658,
+            "structured_content_bytes": 38649,
             "timing": {
-              "client_p50_ms": 64.1,
-              "client_p95_ms": 67.23,
-              "driver_p50_ms": 45.19,
-              "driver_p95_ms": 46.53,
+              "client_p50_ms": 60.85,
+              "client_p95_ms": 65.49,
+              "driver_p50_ms": 45.73,
+              "driver_p95_ms": 46.36,
               "model_ms": 0.0,
-              "service_p50_ms": 18.6,
-              "service_p95_ms": 21.64
+              "service_p50_ms": 15.99,
+              "service_p95_ms": 19.76
             },
             "tool": "session_inbox"
           },
@@ -698,19 +698,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 332,
-            "response_wire_bytes": 39481,
+            "response_wire_bytes": 35417,
             "retries": 0,
             "role": "worker",
             "step": "task_list",
-            "structured_content_bytes": 18682,
+            "structured_content_bytes": 16666,
             "timing": {
-              "client_p50_ms": 92.82,
-              "client_p95_ms": 96.11,
-              "driver_p50_ms": 44.54,
-              "driver_p95_ms": 45.39,
+              "client_p50_ms": 84.88,
+              "client_p95_ms": 88.95,
+              "driver_p50_ms": 44.39,
+              "driver_p95_ms": 45.18,
               "model_ms": 0.0,
-              "service_p50_ms": 48.04,
-              "service_p95_ms": 51.3
+              "service_p50_ms": 40.24,
+              "service_p95_ms": 44.74
             },
             "tool": "task_list"
           },
@@ -726,19 +726,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 409,
-            "response_wire_bytes": 42109,
+            "response_wire_bytes": 38031,
             "retries": 0,
             "role": "worker",
             "step": "task_context_summary",
-            "structured_content_bytes": 20164,
+            "structured_content_bytes": 18141,
             "timing": {
-              "client_p50_ms": 113.36,
-              "client_p95_ms": 117.37,
-              "driver_p50_ms": 44.59,
-              "driver_p95_ms": 46.13,
+              "client_p50_ms": 106.57,
+              "client_p95_ms": 110.46,
+              "driver_p50_ms": 44.15,
+              "driver_p95_ms": 45.25,
               "model_ms": 0.0,
-              "service_p50_ms": 68.45,
-              "service_p95_ms": 73.03
+              "service_p50_ms": 61.32,
+              "service_p95_ms": 67.27
             },
             "tool": "task_context"
           },
@@ -754,32 +754,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 640,
-            "response_wire_bytes": 29852,
+            "response_wire_bytes": 25788,
             "retries": 0,
             "role": "worker",
             "step": "work_claim",
-            "structured_content_bytes": 14178,
+            "structured_content_bytes": 12162,
             "timing": {
-              "client_p50_ms": 101.22,
-              "client_p95_ms": 107.81,
-              "driver_p50_ms": 44.75,
-              "driver_p95_ms": 46.28,
+              "client_p50_ms": 98.5,
+              "client_p95_ms": 105.78,
+              "driver_p50_ms": 45.63,
+              "driver_p95_ms": 45.9,
               "model_ms": 0.0,
-              "service_p50_ms": 56.23,
-              "service_p95_ms": 62.26
+              "service_p50_ms": 52.96,
+              "service_p95_ms": 59.96
             },
             "tool": "work_claim"
           }
         ],
-        "structured_content_bytes": 113372,
+        "structured_content_bytes": 103276,
         "timing": {
-          "client_p50_ms": 484.34,
-          "client_p95_ms": 497.51,
-          "driver_p50_ms": 267.02,
-          "driver_p95_ms": 269.55,
+          "client_p50_ms": 464.07,
+          "client_p95_ms": 477.11,
+          "driver_p50_ms": 266.47,
+          "driver_p95_ms": 267.67,
           "model_ms": 0.0,
-          "service_p50_ms": 219.6,
-          "service_p95_ms": 227.97
+          "service_p50_ms": 196.96,
+          "service_p95_ms": 210.02
         }
       },
       "role": "worker"
@@ -902,12 +902,12 @@
       "baseline_id": "pickup_conflict_retry",
       "current_id": "pickup_conflict_retry",
       "delta_pct": {
-        "client_p50_ms": -8.1,
+        "client_p50_ms": -14.7,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
-        "response_wire_bytes": 68.4,
-        "service_p50_ms": -33.4,
-        "structured_content_bytes": 70.9
+        "response_wire_bytes": 50.3,
+        "service_p50_ms": -42.8,
+        "structured_content_bytes": 51.8
       },
       "post_overhaul": {
         "group": "pickup",
@@ -924,7 +924,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 1584,
-        "response_wire_bytes": 75634,
+        "response_wire_bytes": 67496,
         "retries": 1,
         "steps": [
           {
@@ -945,13 +945,13 @@
             "step": "work_claim_stale_conflict",
             "structured_content_bytes": 1654,
             "timing": {
-              "client_p50_ms": 30.3,
-              "client_p95_ms": 35.28,
-              "driver_p50_ms": 2.74,
-              "driver_p95_ms": 4.13,
+              "client_p50_ms": 28.56,
+              "client_p95_ms": 33.68,
+              "driver_p50_ms": 3.3,
+              "driver_p95_ms": 4.63,
               "model_ms": 0.0,
-              "service_p50_ms": 27.14,
-              "service_p95_ms": 31.15
+              "service_p50_ms": 24.62,
+              "service_p95_ms": 29.05
             },
             "tool": "work_claim"
           },
@@ -967,19 +967,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 409,
-            "response_wire_bytes": 42110,
+            "response_wire_bytes": 38036,
             "retries": 0,
             "role": "worker",
             "step": "task_context_refresh",
-            "structured_content_bytes": 20165,
+            "structured_content_bytes": 18144,
             "timing": {
-              "client_p50_ms": 87.77,
-              "client_p95_ms": 102.68,
-              "driver_p50_ms": 43.67,
-              "driver_p95_ms": 45.55,
+              "client_p50_ms": 79.96,
+              "client_p95_ms": 93.46,
+              "driver_p50_ms": 43.58,
+              "driver_p95_ms": 45.42,
               "model_ms": 0.0,
-              "service_p50_ms": 43.43,
-              "service_p95_ms": 57.75
+              "service_p50_ms": 37.19,
+              "service_p95_ms": 48.04
             },
             "tool": "task_context"
           },
@@ -995,32 +995,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 640,
-            "response_wire_bytes": 29834,
+            "response_wire_bytes": 25770,
             "retries": 0,
             "role": "worker",
             "step": "work_claim_retry",
-            "structured_content_bytes": 14169,
+            "structured_content_bytes": 12153,
             "timing": {
-              "client_p50_ms": 98.81,
-              "client_p95_ms": 101.1,
-              "driver_p50_ms": 45.17,
-              "driver_p95_ms": 46.41,
+              "client_p50_ms": 91.69,
+              "client_p95_ms": 105.68,
+              "driver_p50_ms": 45.27,
+              "driver_p95_ms": 46.58,
               "model_ms": 0.0,
-              "service_p50_ms": 53.65,
-              "service_p95_ms": 56.03
+              "service_p50_ms": 46.29,
+              "service_p95_ms": 59.37
             },
             "tool": "work_claim"
           }
         ],
-        "structured_content_bytes": 35988,
+        "structured_content_bytes": 31951,
         "timing": {
-          "client_p50_ms": 215.53,
-          "client_p95_ms": 226.25,
-          "driver_p50_ms": 91.73,
-          "driver_p95_ms": 95.57,
+          "client_p50_ms": 199.93,
+          "client_p95_ms": 226.46,
+          "driver_p50_ms": 92.26,
+          "driver_p95_ms": 96.51,
           "model_ms": 0.0,
-          "service_p50_ms": 124.41,
-          "service_p95_ms": 133.75
+          "service_p50_ms": 106.83,
+          "service_p95_ms": 129.95
         }
       },
       "role": "worker"
@@ -1199,12 +1199,12 @@
       "baseline_id": "resume_worker",
       "current_id": "resume_worker",
       "delta_pct": {
-        "client_p50_ms": 55.3,
+        "client_p50_ms": 45.1,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
-        "response_wire_bytes": 40.0,
-        "service_p50_ms": 71.2,
-        "structured_content_bytes": 41.0
+        "response_wire_bytes": 30.1,
+        "service_p50_ms": 55.6,
+        "structured_content_bytes": 30.7
       },
       "post_overhaul": {
         "group": "resume",
@@ -1221,7 +1221,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 2309,
-        "response_wire_bytes": 231844,
+        "response_wire_bytes": 215548,
         "retries": 0,
         "steps": [
           {
@@ -1236,19 +1236,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 283,
-            "response_wire_bytes": 23878,
+            "response_wire_bytes": 19814,
             "retries": 0,
             "role": "worker",
             "step": "service_info",
-            "structured_content_bytes": 11362,
+            "structured_content_bytes": 9346,
             "timing": {
-              "client_p50_ms": 167.58,
-              "client_p95_ms": 187.59,
-              "driver_p50_ms": 44.09,
-              "driver_p95_ms": 45.23,
+              "client_p50_ms": 149.78,
+              "client_p95_ms": 175.48,
+              "driver_p50_ms": 43.65,
+              "driver_p95_ms": 44.2,
               "model_ms": 0.0,
-              "service_p50_ms": 123.47,
-              "service_p95_ms": 144.18
+              "service_p50_ms": 107.15,
+              "service_p95_ms": 132.39
             },
             "tool": "service_info"
           },
@@ -1264,19 +1264,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 335,
-            "response_wire_bytes": 81178,
+            "response_wire_bytes": 81160,
             "retries": 0,
             "role": "worker",
             "step": "session_inbox",
-            "structured_content_bytes": 38658,
+            "structured_content_bytes": 38649,
             "timing": {
-              "client_p50_ms": 141.25,
-              "client_p95_ms": 149.09,
-              "driver_p50_ms": 45.01,
-              "driver_p95_ms": 47.43,
+              "client_p50_ms": 133.17,
+              "client_p95_ms": 144.37,
+              "driver_p50_ms": 45.36,
+              "driver_p95_ms": 47.04,
               "model_ms": 0.0,
-              "service_p50_ms": 96.03,
-              "service_p95_ms": 104.08
+              "service_p50_ms": 87.81,
+              "service_p95_ms": 97.57
             },
             "tool": "session_inbox"
           },
@@ -1292,19 +1292,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 405,
-            "response_wire_bytes": 51354,
+            "response_wire_bytes": 47268,
             "retries": 0,
             "role": "worker",
             "step": "task_context_full",
-            "structured_content_bytes": 24574,
+            "structured_content_bytes": 22547,
             "timing": {
-              "client_p50_ms": 174.39,
-              "client_p95_ms": 200.34,
-              "driver_p50_ms": 44.32,
-              "driver_p95_ms": 46.38,
+              "client_p50_ms": 152.25,
+              "client_p95_ms": 172.05,
+              "driver_p50_ms": 44.85,
+              "driver_p95_ms": 45.73,
               "model_ms": 0.0,
-              "service_p50_ms": 130.17,
-              "service_p95_ms": 157.51
+              "service_p50_ms": 107.77,
+              "service_p95_ms": 127.07
             },
             "tool": "task_context"
           },
@@ -1320,19 +1320,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 609,
-            "response_wire_bytes": 30612,
+            "response_wire_bytes": 26548,
             "retries": 0,
             "role": "worker",
             "step": "work_takeover",
-            "structured_content_bytes": 14544,
+            "structured_content_bytes": 12528,
             "timing": {
-              "client_p50_ms": 210.5,
-              "client_p95_ms": 228.49,
+              "client_p50_ms": 207.7,
+              "client_p95_ms": 221.41,
               "driver_p50_ms": 45.26,
-              "driver_p95_ms": 46.21,
+              "driver_p95_ms": 46.32,
               "model_ms": 0.0,
-              "service_p50_ms": 166.29,
-              "service_p95_ms": 182.81
+              "service_p50_ms": 161.6,
+              "service_p95_ms": 176.15
             },
             "tool": "work_takeover"
           },
@@ -1348,32 +1348,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 677,
-            "response_wire_bytes": 44822,
+            "response_wire_bytes": 40758,
             "retries": 0,
             "role": "worker",
             "step": "work_checkpoint",
-            "structured_content_bytes": 21350,
+            "structured_content_bytes": 19334,
             "timing": {
-              "client_p50_ms": 147.25,
-              "client_p95_ms": 157.94,
-              "driver_p50_ms": 45.56,
-              "driver_p95_ms": 47.08,
+              "client_p50_ms": 141.26,
+              "client_p95_ms": 163.37,
+              "driver_p50_ms": 45.48,
+              "driver_p95_ms": 46.39,
               "model_ms": 0.0,
-              "service_p50_ms": 102.21,
-              "service_p95_ms": 112.47
+              "service_p50_ms": 97.23,
+              "service_p95_ms": 116.97
             },
             "tool": "work_checkpoint"
           }
         ],
-        "structured_content_bytes": 110488,
+        "structured_content_bytes": 102404,
         "timing": {
-          "client_p50_ms": 838.69,
-          "client_p95_ms": 888.65,
-          "driver_p50_ms": 224.56,
-          "driver_p95_ms": 229.42,
+          "client_p50_ms": 783.9,
+          "client_p95_ms": 858.91,
+          "driver_p50_ms": 224.57,
+          "driver_p95_ms": 228.57,
           "model_ms": 0.0,
-          "service_p50_ms": 615.14,
-          "service_p95_ms": 663.49
+          "service_p50_ms": 559.25,
+          "service_p95_ms": 630.34
         }
       },
       "role": "worker"
@@ -1524,11 +1524,11 @@
       "baseline_id": "resume_coordinator",
       "current_id": "resume_coordinator",
       "delta_pct": {
-        "client_p50_ms": 11.9,
+        "client_p50_ms": 7.2,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
         "response_wire_bytes": -41.8,
-        "service_p50_ms": 13.4,
+        "service_p50_ms": 7.2,
         "structured_content_bytes": -42.9
       },
       "post_overhaul": {
@@ -1567,13 +1567,13 @@
             "step": "service_info",
             "structured_content_bytes": 1516,
             "timing": {
-              "client_p50_ms": 17.98,
-              "client_p95_ms": 20.65,
-              "driver_p50_ms": 1.71,
-              "driver_p95_ms": 2.64,
+              "client_p50_ms": 16.31,
+              "client_p95_ms": 20.11,
+              "driver_p50_ms": 2.17,
+              "driver_p95_ms": 2.6,
               "model_ms": 0.0,
-              "service_p50_ms": 15.91,
-              "service_p95_ms": 18.58
+              "service_p50_ms": 14.07,
+              "service_p95_ms": 18.01
             },
             "tool": "service_info"
           },
@@ -1595,13 +1595,13 @@
             "step": "triage_list",
             "structured_content_bytes": 830,
             "timing": {
-              "client_p50_ms": 35.13,
-              "client_p95_ms": 36.42,
-              "driver_p50_ms": 1.42,
-              "driver_p95_ms": 1.76,
+              "client_p50_ms": 33.73,
+              "client_p95_ms": 37.94,
+              "driver_p50_ms": 1.78,
+              "driver_p95_ms": 2.35,
               "model_ms": 0.0,
-              "service_p50_ms": 33.75,
-              "service_p95_ms": 35.0
+              "service_p50_ms": 31.43,
+              "service_p95_ms": 36.14
             },
             "tool": "triage_list"
           },
@@ -1623,13 +1623,13 @@
             "step": "triage_orchestrate_checkpoint",
             "structured_content_bytes": 4738,
             "timing": {
-              "client_p50_ms": 81.89,
-              "client_p95_ms": 93.34,
-              "driver_p50_ms": 2.45,
-              "driver_p95_ms": 3.06,
+              "client_p50_ms": 79.44,
+              "client_p95_ms": 97.64,
+              "driver_p50_ms": 2.83,
+              "driver_p95_ms": 4.02,
               "model_ms": 0.0,
-              "service_p50_ms": 79.55,
-              "service_p95_ms": 90.84
+              "service_p50_ms": 76.31,
+              "service_p95_ms": 93.62
             },
             "tool": "triage_orchestrate"
           },
@@ -1651,26 +1651,26 @@
             "step": "session_inbox",
             "structured_content_bytes": 74,
             "timing": {
-              "client_p50_ms": 9.71,
-              "client_p95_ms": 10.96,
-              "driver_p50_ms": 1.23,
-              "driver_p95_ms": 1.62,
+              "client_p50_ms": 9.47,
+              "client_p95_ms": 12.19,
+              "driver_p50_ms": 1.53,
+              "driver_p95_ms": 2.05,
               "model_ms": 0.0,
-              "service_p50_ms": 8.47,
-              "service_p95_ms": 9.65
+              "service_p50_ms": 8.11,
+              "service_p95_ms": 10.53
             },
             "tool": "session_inbox"
           }
         ],
         "structured_content_bytes": 7158,
         "timing": {
-          "client_p50_ms": 145.46,
-          "client_p95_ms": 154.83,
-          "driver_p50_ms": 6.88,
-          "driver_p95_ms": 9.02,
+          "client_p50_ms": 139.34,
+          "client_p95_ms": 159.93,
+          "driver_p50_ms": 8.41,
+          "driver_p95_ms": 10.19,
           "model_ms": 0.0,
-          "service_p50_ms": 138.6,
-          "service_p95_ms": 148.1
+          "service_p50_ms": 131.01,
+          "service_p95_ms": 149.74
         }
       },
       "role": "coordinator"
@@ -1821,11 +1821,11 @@
       "baseline_id": "ticket_creation",
       "current_id": "ticket_creation",
       "delta_pct": {
-        "client_p50_ms": 23.3,
+        "client_p50_ms": 15.0,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
         "response_wire_bytes": 14.4,
-        "service_p50_ms": 23.4,
+        "service_p50_ms": 13.0,
         "structured_content_bytes": 14.8
       },
       "post_overhaul": {
@@ -1843,7 +1843,7 @@
         "operation_waits": 0,
         "primary_role": "coordinator",
         "request_bytes": 2439,
-        "response_wire_bytes": 26338,
+        "response_wire_bytes": 26342,
         "retries": 0,
         "steps": [
           {
@@ -1858,19 +1858,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 331,
-            "response_wire_bytes": 10802,
+            "response_wire_bytes": 10806,
             "retries": 0,
             "role": "coordinator",
             "step": "epic_list",
-            "structured_content_bytes": 5126,
+            "structured_content_bytes": 5128,
             "timing": {
-              "client_p50_ms": 36.04,
-              "client_p95_ms": 39.58,
-              "driver_p50_ms": 2.34,
-              "driver_p95_ms": 2.87,
+              "client_p50_ms": 32.41,
+              "client_p95_ms": 39.16,
+              "driver_p50_ms": 2.42,
+              "driver_p95_ms": 2.78,
               "model_ms": 0.0,
-              "service_p50_ms": 33.46,
-              "service_p95_ms": 37.04
+              "service_p50_ms": 29.67,
+              "service_p95_ms": 36.73
             },
             "tool": "epic_list"
           },
@@ -1892,13 +1892,13 @@
             "step": "taxonomy_get",
             "structured_content_bytes": 2212,
             "timing": {
-              "client_p50_ms": 7.47,
-              "client_p95_ms": 11.45,
-              "driver_p50_ms": 1.06,
-              "driver_p95_ms": 1.85,
+              "client_p50_ms": 8.3,
+              "client_p95_ms": 12.43,
+              "driver_p50_ms": 1.56,
+              "driver_p95_ms": 2.2,
               "model_ms": 0.0,
-              "service_p50_ms": 6.35,
-              "service_p95_ms": 9.61
+              "service_p50_ms": 6.66,
+              "service_p95_ms": 10.43
             },
             "tool": "taxonomy_get"
           },
@@ -1920,13 +1920,13 @@
             "step": "task_create_draft",
             "structured_content_bytes": 2015,
             "timing": {
-              "client_p50_ms": 52.72,
-              "client_p95_ms": 57.35,
-              "driver_p50_ms": 1.97,
-              "driver_p95_ms": 2.67,
+              "client_p50_ms": 47.22,
+              "client_p95_ms": 55.09,
+              "driver_p50_ms": 2.64,
+              "driver_p95_ms": 3.18,
               "model_ms": 0.0,
-              "service_p50_ms": 50.46,
-              "service_p95_ms": 54.68
+              "service_p50_ms": 44.59,
+              "service_p95_ms": 52.01
             },
             "tool": "task_create"
           },
@@ -1948,26 +1948,26 @@
             "step": "task_edit_ready",
             "structured_content_bytes": 2898,
             "timing": {
-              "client_p50_ms": 15.84,
-              "client_p95_ms": 17.8,
-              "driver_p50_ms": 2.0,
-              "driver_p95_ms": 2.78,
+              "client_p50_ms": 16.92,
+              "client_p95_ms": 23.33,
+              "driver_p50_ms": 2.59,
+              "driver_p95_ms": 3.76,
               "model_ms": 0.0,
-              "service_p50_ms": 13.65,
-              "service_p95_ms": 15.95
+              "service_p50_ms": 14.49,
+              "service_p95_ms": 19.68
             },
             "tool": "task_edit"
           }
         ],
-        "structured_content_bytes": 12251,
+        "structured_content_bytes": 12253,
         "timing": {
-          "client_p50_ms": 112.74,
-          "client_p95_ms": 120.0,
-          "driver_p50_ms": 7.73,
-          "driver_p95_ms": 9.45,
+          "client_p50_ms": 105.15,
+          "client_p95_ms": 122.42,
+          "driver_p50_ms": 9.13,
+          "driver_p95_ms": 11.58,
           "model_ms": 0.0,
-          "service_p50_ms": 104.88,
-          "service_p95_ms": 110.54
+          "service_p50_ms": 96.05,
+          "service_p95_ms": 112.48
         }
       },
       "role": "coordinator"
@@ -2230,12 +2230,12 @@
       "baseline_id": "message_and_reply",
       "current_id": "message_and_reply",
       "delta_pct": {
-        "client_p50_ms": 20.3,
+        "client_p50_ms": 28.0,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
-        "response_wire_bytes": 19.3,
-        "service_p50_ms": 5.8,
-        "structured_content_bytes": 19.9
+        "response_wire_bytes": 14.1,
+        "service_p50_ms": 0.1,
+        "structured_content_bytes": 14.5
       },
       "post_overhaul": {
         "group": "message_and_reply",
@@ -2252,7 +2252,7 @@
         "operation_waits": 0,
         "primary_role": "coordinator+worker",
         "request_bytes": 4229,
-        "response_wire_bytes": 199034,
+        "response_wire_bytes": 190370,
         "retries": 0,
         "steps": [
           {
@@ -2273,13 +2273,13 @@
             "step": "message_mentions_prepare",
             "structured_content_bytes": 2116,
             "timing": {
-              "client_p50_ms": 126.47,
-              "client_p95_ms": 144.02,
-              "driver_p50_ms": 2.21,
-              "driver_p95_ms": 2.93,
+              "client_p50_ms": 121.99,
+              "client_p95_ms": 142.48,
+              "driver_p50_ms": 2.56,
+              "driver_p95_ms": 3.44,
               "model_ms": 0.0,
-              "service_p50_ms": 124.29,
-              "service_p95_ms": 141.63
+              "service_p50_ms": 119.79,
+              "service_p95_ms": 139.92
             },
             "tool": "message_mentions_prepare"
           },
@@ -2301,13 +2301,13 @@
             "step": "message_send_note",
             "structured_content_bytes": 2351,
             "timing": {
-              "client_p50_ms": 21.01,
-              "client_p95_ms": 24.27,
-              "driver_p50_ms": 1.98,
-              "driver_p95_ms": 2.42,
+              "client_p50_ms": 21.84,
+              "client_p95_ms": 29.56,
+              "driver_p50_ms": 2.41,
+              "driver_p95_ms": 3.46,
               "model_ms": 0.0,
-              "service_p50_ms": 18.99,
-              "service_p95_ms": 21.99
+              "service_p50_ms": 19.04,
+              "service_p95_ms": 26.1
             },
             "tool": "message_send"
           },
@@ -2323,19 +2323,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 336,
-            "response_wire_bytes": 124911,
+            "response_wire_bytes": 124883,
             "retries": 0,
             "role": "worker",
             "step": "worker_session_inbox",
-            "structured_content_bytes": 59483,
+            "structured_content_bytes": 59469,
             "timing": {
-              "client_p50_ms": 19.13,
-              "client_p95_ms": 64.04,
-              "driver_p50_ms": 3.61,
-              "driver_p95_ms": 47.0,
+              "client_p50_ms": 60.28,
+              "client_p95_ms": 64.73,
+              "driver_p50_ms": 45.9,
+              "driver_p95_ms": 47.51,
               "model_ms": 0.0,
-              "service_p50_ms": 15.14,
-              "service_p95_ms": 17.05
+              "service_p50_ms": 14.73,
+              "service_p95_ms": 17.54
             },
             "tool": "session_inbox"
           },
@@ -2351,19 +2351,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 539,
-            "response_wire_bytes": 24120,
+            "response_wire_bytes": 20056,
             "retries": 0,
             "role": "worker",
             "step": "worker_message_ack",
-            "structured_content_bytes": 11427,
+            "structured_content_bytes": 9411,
             "timing": {
-              "client_p50_ms": 88.44,
-              "client_p95_ms": 95.0,
-              "driver_p50_ms": 44.09,
-              "driver_p95_ms": 46.47,
+              "client_p50_ms": 86.63,
+              "client_p95_ms": 89.74,
+              "driver_p50_ms": 44.51,
+              "driver_p95_ms": 46.38,
               "model_ms": 0.0,
-              "service_p50_ms": 44.84,
-              "service_p95_ms": 48.75
+              "service_p50_ms": 41.63,
+              "service_p95_ms": 45.05
             },
             "tool": "message_ack"
           },
@@ -2379,19 +2379,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 740,
-            "response_wire_bytes": 25586,
+            "response_wire_bytes": 21522,
             "retries": 0,
             "role": "worker",
             "step": "worker_message_reply",
-            "structured_content_bytes": 12125,
+            "structured_content_bytes": 10109,
             "timing": {
-              "client_p50_ms": 71.88,
-              "client_p95_ms": 76.0,
-              "driver_p50_ms": 44.86,
-              "driver_p95_ms": 45.37,
+              "client_p50_ms": 68.06,
+              "client_p95_ms": 74.96,
+              "driver_p50_ms": 45.42,
+              "driver_p95_ms": 47.03,
               "model_ms": 0.0,
-              "service_p50_ms": 27.41,
-              "service_p95_ms": 30.99
+              "service_p50_ms": 22.88,
+              "service_p95_ms": 30.5
             },
             "tool": "message_send"
           },
@@ -2407,19 +2407,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 445,
-            "response_wire_bytes": 6075,
+            "response_wire_bytes": 5567,
             "retries": 0,
             "role": "coordinator",
             "step": "message_delivery_list",
-            "structured_content_bytes": 2785,
+            "structured_content_bytes": 2533,
             "timing": {
-              "client_p50_ms": 12.14,
-              "client_p95_ms": 14.73,
-              "driver_p50_ms": 1.75,
-              "driver_p95_ms": 2.19,
+              "client_p50_ms": 10.68,
+              "client_p95_ms": 13.08,
+              "driver_p50_ms": 2.14,
+              "driver_p95_ms": 3.06,
               "model_ms": 0.0,
-              "service_p50_ms": 9.97,
-              "service_p95_ms": 12.7
+              "service_p50_ms": 8.57,
+              "service_p95_ms": 10.43
             },
             "tool": "message_delivery_list"
           },
@@ -2441,13 +2441,13 @@
             "step": "coord_session_inbox",
             "structured_content_bytes": 2504,
             "timing": {
-              "client_p50_ms": 9.79,
-              "client_p95_ms": 11.34,
-              "driver_p50_ms": 1.05,
-              "driver_p95_ms": 1.63,
+              "client_p50_ms": 10.11,
+              "client_p95_ms": 11.76,
+              "driver_p50_ms": 1.69,
+              "driver_p95_ms": 2.38,
               "model_ms": 0.0,
-              "service_p50_ms": 8.71,
-              "service_p95_ms": 9.74
+              "service_p50_ms": 8.21,
+              "service_p95_ms": 9.93
             },
             "tool": "session_inbox"
           },
@@ -2469,26 +2469,26 @@
             "step": "coord_message_ack",
             "structured_content_bytes": 1384,
             "timing": {
-              "client_p50_ms": 13.79,
-              "client_p95_ms": 15.81,
-              "driver_p50_ms": 1.64,
-              "driver_p95_ms": 2.02,
+              "client_p50_ms": 15.63,
+              "client_p95_ms": 22.01,
+              "driver_p50_ms": 2.6,
+              "driver_p95_ms": 3.31,
               "model_ms": 0.0,
-              "service_p50_ms": 12.0,
-              "service_p95_ms": 14.25
+              "service_p50_ms": 13.26,
+              "service_p95_ms": 19.14
             },
             "tool": "message_ack"
           }
         ],
-        "structured_content_bytes": 94175,
+        "structured_content_bytes": 89877,
         "timing": {
-          "client_p50_ms": 370.6,
-          "client_p95_ms": 416.82,
-          "driver_p50_ms": 101.84,
-          "driver_p95_ms": 146.84,
+          "client_p50_ms": 394.37,
+          "client_p95_ms": 429.71,
+          "driver_p50_ms": 146.22,
+          "driver_p95_ms": 151.41,
           "model_ms": 0.0,
-          "service_p50_ms": 263.18,
-          "service_p95_ms": 282.68
+          "service_p50_ms": 248.99,
+          "service_p95_ms": 278.3
         }
       },
       "role": "coordinator+worker"
@@ -2807,11 +2807,11 @@
       "baseline_id": "triage_planning",
       "current_id": "triage_planning",
       "delta_pct": {
-        "client_p50_ms": -10.6,
+        "client_p50_ms": -10.5,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
         "response_wire_bytes": 3.8,
-        "service_p50_ms": -11.6,
+        "service_p50_ms": -12.9,
         "structured_content_bytes": 3.9
       },
       "post_overhaul": {
@@ -2829,7 +2829,7 @@
         "operation_waits": 0,
         "primary_role": "coordinator",
         "request_bytes": 6126,
-        "response_wire_bytes": 99232,
+        "response_wire_bytes": 99224,
         "retries": 0,
         "steps": [
           {
@@ -2850,13 +2850,13 @@
             "step": "triage_list",
             "structured_content_bytes": 615,
             "timing": {
-              "client_p50_ms": 31.54,
-              "client_p95_ms": 39.33,
-              "driver_p50_ms": 1.38,
-              "driver_p95_ms": 2.41,
+              "client_p50_ms": 31.62,
+              "client_p95_ms": 35.41,
+              "driver_p50_ms": 1.83,
+              "driver_p95_ms": 2.49,
               "model_ms": 0.0,
-              "service_p50_ms": 30.2,
-              "service_p95_ms": 36.92
+              "service_p50_ms": 29.97,
+              "service_p95_ms": 33.45
             },
             "tool": "triage_list"
           },
@@ -2878,13 +2878,13 @@
             "step": "triage_create",
             "structured_content_bytes": 1607,
             "timing": {
-              "client_p50_ms": 17.12,
-              "client_p95_ms": 22.4,
-              "driver_p50_ms": 1.97,
-              "driver_p95_ms": 3.1,
+              "client_p50_ms": 18.12,
+              "client_p95_ms": 20.42,
+              "driver_p50_ms": 2.69,
+              "driver_p95_ms": 2.96,
               "model_ms": 0.0,
-              "service_p50_ms": 15.46,
-              "service_p95_ms": 19.3
+              "service_p50_ms": 15.35,
+              "service_p95_ms": 17.73
             },
             "tool": "triage_create"
           },
@@ -2906,13 +2906,13 @@
             "step": "group_membership_add_1",
             "structured_content_bytes": 2482,
             "timing": {
-              "client_p50_ms": 16.78,
-              "client_p95_ms": 20.8,
-              "driver_p50_ms": 1.78,
-              "driver_p95_ms": 2.29,
+              "client_p50_ms": 19.67,
+              "client_p95_ms": 23.34,
+              "driver_p50_ms": 2.66,
+              "driver_p95_ms": 3.14,
               "model_ms": 0.0,
-              "service_p50_ms": 14.87,
-              "service_p95_ms": 18.9
+              "service_p50_ms": 16.86,
+              "service_p95_ms": 20.34
             },
             "tool": "group_membership"
           },
@@ -2928,19 +2928,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 622,
-            "response_wire_bytes": 6995,
+            "response_wire_bytes": 6997,
             "retries": 0,
             "role": "coordinator",
             "step": "group_membership_add_2",
-            "structured_content_bytes": 3221,
+            "structured_content_bytes": 3222,
             "timing": {
-              "client_p50_ms": 14.83,
-              "client_p95_ms": 17.37,
-              "driver_p50_ms": 1.62,
-              "driver_p95_ms": 2.09,
+              "client_p50_ms": 17.64,
+              "client_p95_ms": 23.07,
+              "driver_p50_ms": 2.58,
+              "driver_p95_ms": 3.3,
               "model_ms": 0.0,
-              "service_p50_ms": 13.13,
-              "service_p95_ms": 15.64
+              "service_p50_ms": 15.3,
+              "service_p95_ms": 19.77
             },
             "tool": "group_membership"
           },
@@ -2956,19 +2956,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 622,
-            "response_wire_bytes": 8543,
+            "response_wire_bytes": 8541,
             "retries": 0,
             "role": "coordinator",
             "step": "group_membership_add_3",
-            "structured_content_bytes": 3962,
+            "structured_content_bytes": 3961,
             "timing": {
-              "client_p50_ms": 14.92,
-              "client_p95_ms": 18.12,
-              "driver_p50_ms": 1.67,
-              "driver_p95_ms": 2.12,
+              "client_p50_ms": 18.1,
+              "client_p95_ms": 23.53,
+              "driver_p50_ms": 2.83,
+              "driver_p95_ms": 3.2,
               "model_ms": 0.0,
-              "service_p50_ms": 13.23,
-              "service_p95_ms": 16.23
+              "service_p50_ms": 15.27,
+              "service_p95_ms": 20.48
             },
             "tool": "group_membership"
           },
@@ -2984,19 +2984,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 610,
-            "response_wire_bytes": 10317,
+            "response_wire_bytes": 10315,
             "retries": 0,
             "role": "coordinator",
             "step": "triage_orchestrate_start",
-            "structured_content_bytes": 4810,
+            "structured_content_bytes": 4809,
             "timing": {
-              "client_p50_ms": 42.65,
-              "client_p95_ms": 44.2,
-              "driver_p50_ms": 2.09,
-              "driver_p95_ms": 2.75,
+              "client_p50_ms": 41.55,
+              "client_p95_ms": 45.68,
+              "driver_p50_ms": 2.85,
+              "driver_p95_ms": 3.8,
               "model_ms": 0.0,
-              "service_p50_ms": 40.61,
-              "service_p95_ms": 42.15
+              "service_p50_ms": 38.93,
+              "service_p95_ms": 42.53
             },
             "tool": "triage_orchestrate"
           },
@@ -3018,13 +3018,13 @@
             "step": "batch_prepare",
             "structured_content_bytes": 5758,
             "timing": {
-              "client_p50_ms": 115.39,
-              "client_p95_ms": 120.52,
-              "driver_p50_ms": 2.67,
-              "driver_p95_ms": 3.32,
+              "client_p50_ms": 111.15,
+              "client_p95_ms": 128.43,
+              "driver_p50_ms": 3.07,
+              "driver_p95_ms": 3.6,
               "model_ms": 0.0,
-              "service_p50_ms": 112.07,
-              "service_p95_ms": 117.71
+              "service_p50_ms": 108.11,
+              "service_p95_ms": 125.36
             },
             "tool": "batch_prepare"
           },
@@ -3040,19 +3040,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 694,
-            "response_wire_bytes": 25095,
+            "response_wire_bytes": 25093,
             "retries": 0,
             "role": "coordinator",
             "step": "batch_claim",
-            "structured_content_bytes": 11794,
+            "structured_content_bytes": 11793,
             "timing": {
-              "client_p50_ms": 142.51,
-              "client_p95_ms": 147.26,
-              "driver_p50_ms": 43.94,
-              "driver_p95_ms": 45.79,
+              "client_p50_ms": 140.23,
+              "client_p95_ms": 214.15,
+              "driver_p50_ms": 44.57,
+              "driver_p95_ms": 45.86,
               "model_ms": 0.0,
-              "service_p50_ms": 98.79,
-              "service_p95_ms": 102.64
+              "service_p50_ms": 96.03,
+              "service_p95_ms": 168.3
             },
             "tool": "batch_claim"
           },
@@ -3074,13 +3074,13 @@
             "step": "triage_orchestrate_checkpoint",
             "structured_content_bytes": 6113,
             "timing": {
-              "client_p50_ms": 43.37,
-              "client_p95_ms": 46.79,
-              "driver_p50_ms": 3.22,
-              "driver_p95_ms": 3.87,
+              "client_p50_ms": 41.18,
+              "client_p95_ms": 47.65,
+              "driver_p50_ms": 3.3,
+              "driver_p95_ms": 3.77,
               "model_ms": 0.0,
-              "service_p50_ms": 40.02,
-              "service_p95_ms": 43.2
+              "service_p50_ms": 37.42,
+              "service_p95_ms": 44.35
             },
             "tool": "triage_orchestrate"
           },
@@ -3096,32 +3096,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 617,
-            "response_wire_bytes": 12327,
+            "response_wire_bytes": 12323,
             "retries": 0,
             "role": "coordinator",
             "step": "triage_orchestrate_finish",
-            "structured_content_bytes": 5763,
+            "structured_content_bytes": 5761,
             "timing": {
-              "client_p50_ms": 14.98,
-              "client_p95_ms": 19.09,
-              "driver_p50_ms": 2.08,
-              "driver_p95_ms": 2.92,
+              "client_p50_ms": 16.14,
+              "client_p95_ms": 19.81,
+              "driver_p50_ms": 2.69,
+              "driver_p95_ms": 3.62,
               "model_ms": 0.0,
-              "service_p50_ms": 12.73,
-              "service_p95_ms": 16.17
+              "service_p50_ms": 13.48,
+              "service_p95_ms": 16.91
             },
             "tool": "triage_orchestrate"
           }
         ],
-        "structured_content_bytes": 46125,
+        "structured_content_bytes": 46121,
         "timing": {
-          "client_p50_ms": 454.55,
-          "client_p95_ms": 477.36,
-          "driver_p50_ms": 63.2,
-          "driver_p95_ms": 66.23,
+          "client_p50_ms": 455.25,
+          "client_p95_ms": 542.38,
+          "driver_p50_ms": 69.25,
+          "driver_p95_ms": 74.0,
           "model_ms": 0.0,
-          "service_p50_ms": 391.55,
-          "service_p95_ms": 411.13
+          "service_p50_ms": 385.69,
+          "service_p95_ms": 472.92
         }
       },
       "role": "coordinator"
@@ -3300,12 +3300,12 @@
       "baseline_id": "submission",
       "current_id": "submission",
       "delta_pct": {
-        "client_p50_ms": 31.9,
+        "client_p50_ms": 34.7,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
-        "response_wire_bytes": 68.4,
-        "service_p50_ms": 34.3,
-        "structured_content_bytes": 70.4
+        "response_wire_bytes": 47.3,
+        "service_p50_ms": 37.2,
+        "structured_content_bytes": 48.2
       },
       "post_overhaul": {
         "group": "submission",
@@ -3322,7 +3322,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 4088,
-        "response_wire_bytes": 129543,
+        "response_wire_bytes": 113271,
         "retries": 0,
         "steps": [
           {
@@ -3337,19 +3337,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 699,
-            "response_wire_bytes": 32046,
+            "response_wire_bytes": 27982,
             "retries": 0,
             "role": "worker",
             "step": "work_checkpoint",
-            "structured_content_bytes": 15253,
+            "structured_content_bytes": 13237,
             "timing": {
-              "client_p50_ms": 67.99,
-              "client_p95_ms": 73.24,
-              "driver_p50_ms": 43.91,
-              "driver_p95_ms": 45.39,
+              "client_p50_ms": 70.32,
+              "client_p95_ms": 76.07,
+              "driver_p50_ms": 44.01,
+              "driver_p95_ms": 44.9,
               "model_ms": 0.0,
-              "service_p50_ms": 24.32,
-              "service_p95_ms": 29.63
+              "service_p50_ms": 26.45,
+              "service_p95_ms": 32.12
             },
             "tool": "work_checkpoint"
           },
@@ -3365,19 +3365,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 409,
-            "response_wire_bytes": 46252,
+            "response_wire_bytes": 42172,
             "retries": 0,
             "role": "worker",
             "step": "task_context_summary",
-            "structured_content_bytes": 22145,
+            "structured_content_bytes": 20121,
             "timing": {
-              "client_p50_ms": 93.05,
-              "client_p95_ms": 100.13,
-              "driver_p50_ms": 44.36,
-              "driver_p95_ms": 45.78,
+              "client_p50_ms": 89.5,
+              "client_p95_ms": 97.15,
+              "driver_p50_ms": 44.11,
+              "driver_p95_ms": 45.71,
               "model_ms": 0.0,
-              "service_p50_ms": 48.9,
-              "service_p95_ms": 55.65
+              "service_p50_ms": 45.39,
+              "service_p95_ms": 52.49
             },
             "tool": "task_context"
           },
@@ -3399,13 +3399,13 @@
             "step": "stage_report_upload",
             "structured_content_bytes": 998,
             "timing": {
-              "client_p50_ms": 322.4,
-              "client_p95_ms": 335.73,
-              "driver_p50_ms": 215.06,
-              "driver_p95_ms": 225.14,
+              "client_p50_ms": 331.23,
+              "client_p95_ms": 366.25,
+              "driver_p50_ms": 225.65,
+              "driver_p95_ms": 244.91,
               "model_ms": 0.0,
-              "service_p50_ms": 107.03,
-              "service_p95_ms": 114.32
+              "service_p50_ms": 108.5,
+              "service_p95_ms": 128.61
             },
             "tool": "upload_reserve+transfer_put"
           },
@@ -3421,19 +3421,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 704,
-            "response_wire_bytes": 23958,
+            "response_wire_bytes": 19894,
             "retries": 0,
             "role": "worker",
             "step": "attachment_add",
-            "structured_content_bytes": 11345,
+            "structured_content_bytes": 9329,
             "timing": {
-              "client_p50_ms": 387.05,
-              "client_p95_ms": 423.87,
-              "driver_p50_ms": 45.29,
-              "driver_p95_ms": 46.33,
+              "client_p50_ms": 396.49,
+              "client_p95_ms": 426.33,
+              "driver_p50_ms": 44.75,
+              "driver_p95_ms": 45.98,
               "model_ms": 0.0,
-              "service_p50_ms": 340.99,
-              "service_p95_ms": 380.06
+              "service_p50_ms": 352.74,
+              "service_p95_ms": 381.45
             },
             "tool": "attachment_add"
           },
@@ -3449,32 +3449,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 1761,
-            "response_wire_bytes": 26076,
+            "response_wire_bytes": 22012,
             "retries": 0,
             "role": "worker",
             "step": "work_submit",
-            "structured_content_bytes": 12379,
+            "structured_content_bytes": 10363,
             "timing": {
-              "client_p50_ms": 133.58,
-              "client_p95_ms": 142.86,
-              "driver_p50_ms": 45.26,
-              "driver_p95_ms": 46.78,
+              "client_p50_ms": 131.03,
+              "client_p95_ms": 146.12,
+              "driver_p50_ms": 46.07,
+              "driver_p95_ms": 46.69,
               "model_ms": 0.0,
-              "service_p50_ms": 89.04,
-              "service_p95_ms": 97.54
+              "service_p50_ms": 85.79,
+              "service_p95_ms": 100.72
             },
             "tool": "work_submit"
           }
         ],
-        "structured_content_bytes": 62120,
+        "structured_content_bytes": 54048,
         "timing": {
-          "client_p50_ms": 1008.6,
-          "client_p95_ms": 1057.54,
-          "driver_p50_ms": 393.27,
-          "driver_p95_ms": 407.46,
+          "client_p50_ms": 1029.92,
+          "client_p95_ms": 1088.08,
+          "driver_p50_ms": 404.5,
+          "driver_p95_ms": 423.84,
           "model_ms": 0.0,
-          "service_p50_ms": 611.77,
-          "service_p95_ms": 663.06
+          "service_p50_ms": 625.43,
+          "service_p95_ms": 664.24
         }
       },
       "role": "worker"
@@ -3709,12 +3709,12 @@
       "baseline_id": "review",
       "current_id": "review",
       "delta_pct": {
-        "client_p50_ms": 33.9,
+        "client_p50_ms": 26.6,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
         "response_wire_bytes": 17.5,
-        "service_p50_ms": 48.3,
-        "structured_content_bytes": 17.6
+        "service_p50_ms": 38.6,
+        "structured_content_bytes": 17.5
       },
       "post_overhaul": {
         "group": "review",
@@ -3731,7 +3731,7 @@
         "operation_waits": 0,
         "primary_role": "reviewer",
         "request_bytes": 8099,
-        "response_wire_bytes": 150024,
+        "response_wire_bytes": 149994,
         "retries": 0,
         "steps": [
           {
@@ -3752,13 +3752,13 @@
             "step": "review_prepare",
             "structured_content_bytes": 13984,
             "timing": {
-              "client_p50_ms": 128.54,
-              "client_p95_ms": 133.75,
-              "driver_p50_ms": 44.37,
-              "driver_p95_ms": 45.48,
+              "client_p50_ms": 119.14,
+              "client_p95_ms": 126.38,
+              "driver_p50_ms": 44.27,
+              "driver_p95_ms": 47.14,
               "model_ms": 0.0,
-              "service_p50_ms": 84.24,
-              "service_p95_ms": 89.38
+              "service_p50_ms": 75.26,
+              "service_p95_ms": 79.64
             },
             "tool": "review_prepare"
           },
@@ -3774,19 +3774,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 408,
-            "response_wire_bytes": 26420,
+            "response_wire_bytes": 26406,
             "retries": 0,
             "role": "reviewer",
             "step": "task_context_pre_claim",
-            "structured_content_bytes": 12655,
+            "structured_content_bytes": 12648,
             "timing": {
-              "client_p50_ms": 109.35,
-              "client_p95_ms": 126.92,
-              "driver_p50_ms": 43.99,
-              "driver_p95_ms": 44.91,
+              "client_p50_ms": 100.41,
+              "client_p95_ms": 109.89,
+              "driver_p50_ms": 44.11,
+              "driver_p95_ms": 45.17,
               "model_ms": 0.0,
-              "service_p50_ms": 64.84,
-              "service_p95_ms": 82.21
+              "service_p50_ms": 56.37,
+              "service_p95_ms": 66.04
             },
             "tool": "task_context"
           },
@@ -3808,13 +3808,13 @@
             "step": "work_claim_review",
             "structured_content_bytes": 4434,
             "timing": {
-              "client_p50_ms": 120.94,
-              "client_p95_ms": 124.66,
-              "driver_p50_ms": 3.76,
-              "driver_p95_ms": 4.41,
+              "client_p50_ms": 66.54,
+              "client_p95_ms": 111.99,
+              "driver_p50_ms": 3.6,
+              "driver_p95_ms": 4.45,
               "model_ms": 0.0,
-              "service_p50_ms": 117.87,
-              "service_p95_ms": 120.45
+              "service_p50_ms": 62.1,
+              "service_p95_ms": 108.16
             },
             "tool": "work_claim"
           },
@@ -3830,19 +3830,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 408,
-            "response_wire_bytes": 28594,
+            "response_wire_bytes": 28578,
             "retries": 0,
             "role": "reviewer",
             "step": "task_context_post_claim",
-            "structured_content_bytes": 13693,
+            "structured_content_bytes": 13685,
             "timing": {
-              "client_p50_ms": 110.35,
-              "client_p95_ms": 144.89,
-              "driver_p50_ms": 43.89,
-              "driver_p95_ms": 45.78,
+              "client_p50_ms": 135.27,
+              "client_p95_ms": 145.12,
+              "driver_p50_ms": 43.83,
+              "driver_p95_ms": 44.85,
               "model_ms": 0.0,
-              "service_p50_ms": 66.59,
-              "service_p95_ms": 99.1
+              "service_p50_ms": 91.41,
+              "service_p95_ms": 100.75
             },
             "tool": "task_context"
           },
@@ -3864,13 +3864,13 @@
             "step": "review_context",
             "structured_content_bytes": 12558,
             "timing": {
-              "client_p50_ms": 116.53,
-              "client_p95_ms": 124.79,
-              "driver_p50_ms": 44.06,
-              "driver_p95_ms": 44.84,
+              "client_p50_ms": 105.67,
+              "client_p95_ms": 118.7,
+              "driver_p50_ms": 43.84,
+              "driver_p95_ms": 44.86,
               "model_ms": 0.0,
-              "service_p50_ms": 72.68,
-              "service_p95_ms": 80.48
+              "service_p50_ms": 62.43,
+              "service_p95_ms": 74.01
             },
             "tool": "review_context"
           },
@@ -3892,13 +3892,13 @@
             "step": "review_evidence_add",
             "structured_content_bytes": 1254,
             "timing": {
-              "client_p50_ms": 277.26,
-              "client_p95_ms": 322.52,
-              "driver_p50_ms": 3.25,
-              "driver_p95_ms": 3.75,
+              "client_p50_ms": 287.29,
+              "client_p95_ms": 331.48,
+              "driver_p50_ms": 3.43,
+              "driver_p95_ms": 3.98,
               "model_ms": 0.0,
-              "service_p50_ms": 273.68,
-              "service_p95_ms": 319.54
+              "service_p50_ms": 284.06,
+              "service_p95_ms": 327.52
             },
             "tool": "review_evidence_add"
           },
@@ -3920,26 +3920,26 @@
             "step": "review_record_pass",
             "structured_content_bytes": 13132,
             "timing": {
-              "client_p50_ms": 169.26,
-              "client_p95_ms": 177.43,
-              "driver_p50_ms": 44.78,
-              "driver_p95_ms": 45.95,
+              "client_p50_ms": 161.39,
+              "client_p95_ms": 171.42,
+              "driver_p50_ms": 44.66,
+              "driver_p95_ms": 46.23,
               "model_ms": 0.0,
-              "service_p50_ms": 124.58,
-              "service_p95_ms": 132.63
+              "service_p50_ms": 116.22,
+              "service_p95_ms": 125.19
             },
             "tool": "review_record"
           }
         ],
-        "structured_content_bytes": 71710,
+        "structured_content_bytes": 71695,
         "timing": {
-          "client_p50_ms": 1036.55,
-          "client_p95_ms": 1071.95,
-          "driver_p50_ms": 227.57,
-          "driver_p95_ms": 230.23,
+          "client_p50_ms": 980.0,
+          "client_p95_ms": 1040.88,
+          "driver_p50_ms": 228.04,
+          "driver_p95_ms": 230.4,
           "model_ms": 0.0,
-          "service_p50_ms": 808.42,
-          "service_p95_ms": 843.05
+          "service_p50_ms": 755.42,
+          "service_p95_ms": 812.67
         }
       },
       "role": "reviewer"
@@ -3953,7 +3953,7 @@
     "mcp_protocol": "2026-07-28",
     "measured_runs": 11,
     "model_ms": 0.0,
-    "post_overhaul_git_commit": "42ea7ef4d97e4b7ba4a1574e5b373e71834f50a1",
+    "post_overhaul_git_commit": "748cc23f6decc2dbc9d0ea11c75bd2d336c75ce2",
     "postgres_version": "19.0",
     "schema_version": 1,
     "server_version": "0.1.0",
@@ -4164,12 +4164,12 @@
       "baseline_id": "pickup_clean",
       "current_id": "pickup_clean_v2",
       "delta_pct": {
-        "client_p50_ms": -42.8,
+        "client_p50_ms": -45.1,
         "http_requests": -57.1,
         "mcp_calls": -66.7,
-        "response_wire_bytes": -69.5,
-        "service_p50_ms": -35.9,
-        "structured_content_bytes": -69.7
+        "response_wire_bytes": -71.9,
+        "service_p50_ms": -40.1,
+        "structured_content_bytes": -72.2
       },
       "post_overhaul": {
         "group": "pickup",
@@ -4186,7 +4186,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 935,
-        "response_wire_bytes": 102043,
+        "response_wire_bytes": 93919,
         "retries": 0,
         "steps": [
           {
@@ -4201,19 +4201,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 356,
-            "response_wire_bytes": 72194,
+            "response_wire_bytes": 68132,
             "retries": 0,
             "role": "worker",
             "step": "my_work",
-            "structured_content_bytes": 34280,
+            "structured_content_bytes": 32265,
             "timing": {
-              "client_p50_ms": 90.17,
-              "client_p95_ms": 92.4,
-              "driver_p50_ms": 44.67,
-              "driver_p95_ms": 45.81,
+              "client_p50_ms": 87.66,
+              "client_p95_ms": 115.61,
+              "driver_p50_ms": 44.16,
+              "driver_p95_ms": 47.11,
               "model_ms": 0.0,
-              "service_p50_ms": 45.17,
-              "service_p95_ms": 47.47
+              "service_p50_ms": 43.49,
+              "service_p95_ms": 70.4
             },
             "tool": "my_work"
           },
@@ -4229,32 +4229,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 579,
-            "response_wire_bytes": 29849,
+            "response_wire_bytes": 25787,
             "retries": 0,
             "role": "worker",
             "step": "work_claim",
-            "structured_content_bytes": 14177,
+            "structured_content_bytes": 12162,
             "timing": {
-              "client_p50_ms": 144.26,
-              "client_p95_ms": 148.29,
-              "driver_p50_ms": 44.78,
-              "driver_p95_ms": 45.43,
+              "client_p50_ms": 135.13,
+              "client_p95_ms": 217.32,
+              "driver_p50_ms": 45.28,
+              "driver_p95_ms": 48.32,
               "model_ms": 0.0,
-              "service_p50_ms": 99.6,
-              "service_p95_ms": 104.48
+              "service_p50_ms": 90.02,
+              "service_p95_ms": 169.0
             },
             "tool": "work_claim"
           }
         ],
-        "structured_content_bytes": 48457,
+        "structured_content_bytes": 44427,
         "timing": {
-          "client_p50_ms": 232.27,
-          "client_p95_ms": 238.46,
-          "driver_p50_ms": 89.52,
-          "driver_p95_ms": 91.23,
+          "client_p50_ms": 222.98,
+          "client_p95_ms": 329.95,
+          "driver_p50_ms": 89.55,
+          "driver_p95_ms": 95.43,
           "model_ms": 0.0,
-          "service_p50_ms": 142.75,
-          "service_p95_ms": 149.99
+          "service_p50_ms": 133.51,
+          "service_p95_ms": 234.52
         }
       },
       "role": "worker"
@@ -4377,12 +4377,12 @@
       "baseline_id": "pickup_conflict_retry",
       "current_id": "pickup_conflict_retry_v2",
       "delta_pct": {
-        "client_p50_ms": -15.1,
+        "client_p50_ms": -18.8,
         "http_requests": 0.0,
         "mcp_calls": 0.0,
-        "response_wire_bytes": 43.8,
-        "service_p50_ms": -42.5,
-        "structured_content_bytes": 45.5
+        "response_wire_bytes": 25.8,
+        "service_p50_ms": -47.5,
+        "structured_content_bytes": 26.4
       },
       "post_overhaul": {
         "group": "pickup",
@@ -4399,7 +4399,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 1602,
-        "response_wire_bytes": 64609,
+        "response_wire_bytes": 56493,
         "retries": 1,
         "steps": [
           {
@@ -4420,13 +4420,13 @@
             "step": "work_claim_stale_conflict",
             "structured_content_bytes": 1654,
             "timing": {
-              "client_p50_ms": 27.87,
-              "client_p95_ms": 31.22,
-              "driver_p50_ms": 2.64,
-              "driver_p95_ms": 3.78,
+              "client_p50_ms": 26.46,
+              "client_p95_ms": 38.95,
+              "driver_p50_ms": 3.06,
+              "driver_p95_ms": 4.44,
               "model_ms": 0.0,
-              "service_p50_ms": 25.2,
-              "service_p95_ms": 27.45
+              "service_p50_ms": 23.03,
+              "service_p95_ms": 34.51
             },
             "tool": "work_claim"
           },
@@ -4442,19 +4442,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 383,
-            "response_wire_bytes": 31086,
+            "response_wire_bytes": 27034,
             "retries": 0,
             "role": "worker",
             "step": "work_resume_refresh",
-            "structured_content_bytes": 14814,
+            "structured_content_bytes": 12804,
             "timing": {
-              "client_p50_ms": 71.15,
-              "client_p95_ms": 77.34,
-              "driver_p50_ms": 43.45,
-              "driver_p95_ms": 44.91,
+              "client_p50_ms": 70.23,
+              "client_p95_ms": 89.36,
+              "driver_p50_ms": 43.69,
+              "driver_p95_ms": 44.59,
               "model_ms": 0.0,
-              "service_p50_ms": 27.58,
-              "service_p95_ms": 32.49
+              "service_p50_ms": 26.54,
+              "service_p95_ms": 46.32
             },
             "tool": "work_resume"
           },
@@ -4470,32 +4470,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 685,
-            "response_wire_bytes": 29834,
+            "response_wire_bytes": 25770,
             "retries": 0,
             "role": "worker",
             "step": "work_claim_retry",
-            "structured_content_bytes": 14169,
+            "structured_content_bytes": 12153,
             "timing": {
-              "client_p50_ms": 99.55,
-              "client_p95_ms": 118.35,
-              "driver_p50_ms": 45.19,
-              "driver_p95_ms": 47.27,
+              "client_p50_ms": 91.6,
+              "client_p95_ms": 99.93,
+              "driver_p50_ms": 44.46,
+              "driver_p95_ms": 46.0,
               "model_ms": 0.0,
-              "service_p50_ms": 53.75,
-              "service_p95_ms": 73.16
+              "service_p50_ms": 46.4,
+              "service_p95_ms": 55.24
             },
             "tool": "work_claim"
           }
         ],
-        "structured_content_bytes": 30637,
+        "structured_content_bytes": 26611,
         "timing": {
-          "client_p50_ms": 199.14,
-          "client_p95_ms": 216.54,
-          "driver_p50_ms": 91.58,
-          "driver_p95_ms": 95.32,
+          "client_p50_ms": 190.44,
+          "client_p95_ms": 222.73,
+          "driver_p50_ms": 91.26,
+          "driver_p95_ms": 92.78,
           "model_ms": 0.0,
-          "service_p50_ms": 107.31,
-          "service_p95_ms": 124.77
+          "service_p50_ms": 98.02,
+          "service_p95_ms": 130.14
         }
       },
       "role": "worker"
@@ -4674,12 +4674,12 @@
       "baseline_id": "resume_worker",
       "current_id": "resume_worker_v2",
       "delta_pct": {
-        "client_p50_ms": 23.1,
+        "client_p50_ms": 20.3,
         "http_requests": 0.0,
         "mcp_calls": -20.0,
-        "response_wire_bytes": -8.5,
-        "service_p50_ms": 46.5,
-        "structured_content_bytes": -8.0
+        "response_wire_bytes": -18.4,
+        "service_p50_ms": 41.7,
+        "structured_content_bytes": -18.3
       },
       "post_overhaul": {
         "group": "resume",
@@ -4696,7 +4696,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 2565,
-        "response_wire_bytes": 151479,
+        "response_wire_bytes": 135239,
         "retries": 0,
         "steps": [
           {
@@ -4711,19 +4711,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 382,
-            "response_wire_bytes": 48951,
+            "response_wire_bytes": 44895,
             "retries": 0,
             "role": "worker",
             "step": "work_resume",
-            "structured_content_bytes": 23331,
+            "structured_content_bytes": 21319,
             "timing": {
-              "client_p50_ms": 139.76,
-              "client_p95_ms": 157.8,
-              "driver_p50_ms": 3.21,
-              "driver_p95_ms": 4.04,
+              "client_p50_ms": 133.89,
+              "client_p95_ms": 190.12,
+              "driver_p50_ms": 3.27,
+              "driver_p95_ms": 4.12,
               "model_ms": 0.0,
-              "service_p50_ms": 136.82,
-              "service_p95_ms": 153.91
+              "service_p50_ms": 129.88,
+              "service_p95_ms": 186.0
             },
             "tool": "work_resume"
           },
@@ -4739,19 +4739,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 612,
-            "response_wire_bytes": 30549,
+            "response_wire_bytes": 26487,
             "retries": 0,
             "role": "worker",
             "step": "work_takeover",
-            "structured_content_bytes": 14512,
+            "structured_content_bytes": 12497,
             "timing": {
-              "client_p50_ms": 246.65,
-              "client_p95_ms": 252.89,
-              "driver_p50_ms": 45.15,
-              "driver_p95_ms": 46.37,
+              "client_p50_ms": 238.94,
+              "client_p95_ms": 333.8,
+              "driver_p50_ms": 44.8,
+              "driver_p95_ms": 46.66,
               "model_ms": 0.0,
-              "service_p50_ms": 201.44,
-              "service_p95_ms": 207.48
+              "service_p50_ms": 193.67,
+              "service_p95_ms": 287.13
             },
             "tool": "work_takeover"
           },
@@ -4767,19 +4767,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 953,
-            "response_wire_bytes": 47763,
+            "response_wire_bytes": 43701,
             "retries": 0,
             "role": "worker",
             "step": "work_checkpoint",
-            "structured_content_bytes": 22756,
+            "structured_content_bytes": 20741,
             "timing": {
-              "client_p50_ms": 151.28,
-              "client_p95_ms": 158.49,
-              "driver_p50_ms": 45.76,
-              "driver_p95_ms": 47.57,
+              "client_p50_ms": 155.93,
+              "client_p95_ms": 201.17,
+              "driver_p50_ms": 45.3,
+              "driver_p95_ms": 49.68,
               "model_ms": 0.0,
-              "service_p50_ms": 105.52,
-              "service_p95_ms": 110.92
+              "service_p50_ms": 111.33,
+              "service_p95_ms": 151.48
             },
             "tool": "work_checkpoint"
           },
@@ -4795,32 +4795,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 618,
-            "response_wire_bytes": 24216,
+            "response_wire_bytes": 20156,
             "retries": 0,
             "role": "worker",
             "step": "message_ack_addressed",
-            "structured_content_bytes": 11475,
+            "structured_content_bytes": 9461,
             "timing": {
-              "client_p50_ms": 127.31,
-              "client_p95_ms": 132.16,
-              "driver_p50_ms": 45.0,
-              "driver_p95_ms": 45.66,
+              "client_p50_ms": 120.5,
+              "client_p95_ms": 206.43,
+              "driver_p50_ms": 44.76,
+              "driver_p95_ms": 46.72,
               "model_ms": 0.0,
-              "service_p50_ms": 81.75,
-              "service_p95_ms": 87.16
+              "service_p50_ms": 76.41,
+              "service_p95_ms": 159.7
             },
             "tool": "message_ack"
           }
         ],
-        "structured_content_bytes": 72074,
+        "structured_content_bytes": 64018,
         "timing": {
-          "client_p50_ms": 664.59,
-          "client_p95_ms": 692.25,
-          "driver_p50_ms": 138.65,
-          "driver_p95_ms": 141.76,
+          "client_p50_ms": 649.84,
+          "client_p95_ms": 867.55,
+          "driver_p50_ms": 138.35,
+          "driver_p95_ms": 143.88,
           "model_ms": 0.0,
-          "service_p50_ms": 526.54,
-          "service_p95_ms": 550.49
+          "service_p50_ms": 509.23,
+          "service_p95_ms": 723.87
         }
       },
       "role": "worker"
@@ -4971,11 +4971,11 @@
       "baseline_id": "resume_coordinator",
       "current_id": "resume_coordinator_v2",
       "delta_pct": {
-        "client_p50_ms": -32.6,
+        "client_p50_ms": -38.0,
         "http_requests": -60.0,
         "mcp_calls": -50.0,
         "response_wire_bytes": -7.5,
-        "service_p50_ms": -31.7,
+        "service_p50_ms": -37.7,
         "structured_content_bytes": -6.6
       },
       "post_overhaul": {
@@ -5014,13 +5014,13 @@
             "step": "my_work",
             "structured_content_bytes": 5472,
             "timing": {
-              "client_p50_ms": 46.7,
-              "client_p95_ms": 51.15,
-              "driver_p50_ms": 2.33,
-              "driver_p95_ms": 2.72,
+              "client_p50_ms": 43.44,
+              "client_p95_ms": 78.02,
+              "driver_p50_ms": 2.61,
+              "driver_p95_ms": 3.68,
               "model_ms": 0.0,
-              "service_p50_ms": 44.37,
-              "service_p95_ms": 48.42
+              "service_p50_ms": 41.26,
+              "service_p95_ms": 74.33
             },
             "tool": "my_work"
           },
@@ -5042,26 +5042,26 @@
             "step": "triage_overview",
             "structured_content_bytes": 6226,
             "timing": {
-              "client_p50_ms": 40.93,
-              "client_p95_ms": 43.36,
-              "driver_p50_ms": 1.89,
-              "driver_p95_ms": 2.36,
+              "client_p50_ms": 38.71,
+              "client_p95_ms": 65.45,
+              "driver_p50_ms": 2.15,
+              "driver_p95_ms": 3.55,
               "model_ms": 0.0,
-              "service_p50_ms": 39.03,
-              "service_p95_ms": 41.0
+              "service_p50_ms": 36.79,
+              "service_p95_ms": 61.9
             },
             "tool": "triage_overview"
           }
         ],
         "structured_content_bytes": 11698,
         "timing": {
-          "client_p50_ms": 87.62,
-          "client_p95_ms": 93.54,
-          "driver_p50_ms": 4.24,
-          "driver_p95_ms": 5.01,
+          "client_p50_ms": 80.62,
+          "client_p95_ms": 143.47,
+          "driver_p50_ms": 4.77,
+          "driver_p95_ms": 7.24,
           "model_ms": 0.0,
-          "service_p50_ms": 83.4,
-          "service_p95_ms": 88.76
+          "service_p50_ms": 76.12,
+          "service_p95_ms": 136.23
         }
       },
       "role": "coordinator"
@@ -5212,11 +5212,11 @@
       "baseline_id": "ticket_creation",
       "current_id": "ticket_creation_v2",
       "delta_pct": {
-        "client_p50_ms": -41.5,
+        "client_p50_ms": -50.5,
         "http_requests": -66.7,
         "mcp_calls": -75.0,
         "response_wire_bytes": -70.9,
-        "service_p50_ms": -40.8,
+        "service_p50_ms": -50.4,
         "structured_content_bytes": -70.7
       },
       "post_overhaul": {
@@ -5255,26 +5255,26 @@
             "step": "task_create_ready",
             "structured_content_bytes": 3121,
             "timing": {
-              "client_p50_ms": 53.49,
-              "client_p95_ms": 67.36,
-              "driver_p50_ms": 3.2,
-              "driver_p95_ms": 3.81,
+              "client_p50_ms": 45.23,
+              "client_p95_ms": 52.7,
+              "driver_p50_ms": 3.08,
+              "driver_p95_ms": 4.89,
               "model_ms": 0.0,
-              "service_p50_ms": 50.29,
-              "service_p95_ms": 63.78
+              "service_p50_ms": 42.16,
+              "service_p95_ms": 47.81
             },
             "tool": "task_create"
           }
         ],
         "structured_content_bytes": 3121,
         "timing": {
-          "client_p50_ms": 53.49,
-          "client_p95_ms": 67.36,
-          "driver_p50_ms": 3.2,
-          "driver_p95_ms": 3.81,
+          "client_p50_ms": 45.23,
+          "client_p95_ms": 52.7,
+          "driver_p50_ms": 3.08,
+          "driver_p95_ms": 4.89,
           "model_ms": 0.0,
-          "service_p50_ms": 50.29,
-          "service_p95_ms": 63.78
+          "service_p50_ms": 42.16,
+          "service_p95_ms": 47.81
         }
       },
       "role": "coordinator"
@@ -5537,12 +5537,12 @@
       "baseline_id": "message_and_reply",
       "current_id": "message_and_reply_v2",
       "delta_pct": {
-        "client_p50_ms": 19.6,
+        "client_p50_ms": 13.2,
         "http_requests": -7.7,
         "mcp_calls": -12.5,
-        "response_wire_bytes": -38.9,
-        "service_p50_ms": -8.8,
-        "structured_content_bytes": -38.8
+        "response_wire_bytes": -43.8,
+        "service_p50_ms": -17.0,
+        "structured_content_bytes": -43.9
       },
       "post_overhaul": {
         "group": "message_and_reply",
@@ -5559,7 +5559,7 @@
         "operation_waits": 0,
         "primary_role": "coordinator+worker",
         "request_bytes": 4006,
-        "response_wire_bytes": 101903,
+        "response_wire_bytes": 93771,
         "retries": 0,
         "steps": [
           {
@@ -5580,13 +5580,13 @@
             "step": "message_mentions_prepare",
             "structured_content_bytes": 2116,
             "timing": {
-              "client_p50_ms": 16.31,
-              "client_p95_ms": 21.52,
-              "driver_p50_ms": 1.73,
-              "driver_p95_ms": 2.78,
+              "client_p50_ms": 16.59,
+              "client_p95_ms": 21.3,
+              "driver_p50_ms": 2.56,
+              "driver_p95_ms": 4.22,
               "model_ms": 0.0,
-              "service_p50_ms": 14.72,
-              "service_p95_ms": 18.75
+              "service_p50_ms": 13.77,
+              "service_p95_ms": 17.08
             },
             "tool": "message_mentions_prepare"
           },
@@ -5608,13 +5608,13 @@
             "step": "message_send_expects_reply",
             "structured_content_bytes": 3187,
             "timing": {
-              "client_p50_ms": 94.3,
-              "client_p95_ms": 102.39,
-              "driver_p50_ms": 2.45,
-              "driver_p95_ms": 3.15,
+              "client_p50_ms": 85.86,
+              "client_p95_ms": 92.12,
+              "driver_p50_ms": 2.72,
+              "driver_p95_ms": 3.31,
               "model_ms": 0.0,
-              "service_p50_ms": 92.07,
-              "service_p95_ms": 99.24
+              "service_p50_ms": 82.76,
+              "service_p95_ms": 89.58
             },
             "tool": "message_send"
           },
@@ -5630,19 +5630,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 405,
-            "response_wire_bytes": 31033,
+            "response_wire_bytes": 31031,
             "retries": 0,
             "role": "worker",
             "step": "worker_inbox_actionable",
-            "structured_content_bytes": 14823,
+            "structured_content_bytes": 14822,
             "timing": {
-              "client_p50_ms": 60.52,
-              "client_p95_ms": 63.34,
-              "driver_p50_ms": 43.56,
-              "driver_p95_ms": 45.35,
+              "client_p50_ms": 58.86,
+              "client_p95_ms": 60.62,
+              "driver_p50_ms": 43.01,
+              "driver_p95_ms": 44.2,
               "model_ms": 0.0,
-              "service_p50_ms": 16.85,
-              "service_p95_ms": 20.13
+              "service_p50_ms": 15.75,
+              "service_p95_ms": 16.47
             },
             "tool": "session_inbox"
           },
@@ -5658,19 +5658,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 539,
-            "response_wire_bytes": 24122,
+            "response_wire_bytes": 20056,
             "retries": 0,
             "role": "worker",
             "step": "worker_message_ack",
-            "structured_content_bytes": 11428,
+            "structured_content_bytes": 9411,
             "timing": {
-              "client_p50_ms": 63.57,
-              "client_p95_ms": 65.38,
-              "driver_p50_ms": 45.49,
-              "driver_p95_ms": 46.43,
+              "client_p50_ms": 61.32,
+              "client_p95_ms": 66.48,
+              "driver_p50_ms": 44.3,
+              "driver_p95_ms": 46.02,
               "model_ms": 0.0,
-              "service_p50_ms": 18.24,
-              "service_p95_ms": 19.89
+              "service_p50_ms": 17.29,
+              "service_p95_ms": 20.46
             },
             "tool": "message_ack"
           },
@@ -5686,19 +5686,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 740,
-            "response_wire_bytes": 25586,
+            "response_wire_bytes": 21522,
             "retries": 0,
             "role": "worker",
             "step": "worker_message_reply",
-            "structured_content_bytes": 12125,
+            "structured_content_bytes": 10109,
             "timing": {
-              "client_p50_ms": 103.49,
-              "client_p95_ms": 106.29,
-              "driver_p50_ms": 45.38,
-              "driver_p95_ms": 45.9,
+              "client_p50_ms": 96.49,
+              "client_p95_ms": 102.67,
+              "driver_p50_ms": 45.19,
+              "driver_p95_ms": 46.68,
               "model_ms": 0.0,
-              "service_p50_ms": 57.95,
-              "service_p95_ms": 60.83
+              "service_p50_ms": 51.6,
+              "service_p95_ms": 56.62
             },
             "tool": "message_send"
           },
@@ -5720,13 +5720,13 @@
             "step": "coord_inbox_actionable",
             "structured_content_bytes": 3029,
             "timing": {
-              "client_p50_ms": 15.54,
-              "client_p95_ms": 19.11,
-              "driver_p50_ms": 1.84,
-              "driver_p95_ms": 2.1,
+              "client_p50_ms": 14.79,
+              "client_p95_ms": 17.62,
+              "driver_p50_ms": 2.13,
+              "driver_p95_ms": 2.57,
               "model_ms": 0.0,
-              "service_p50_ms": 13.76,
-              "service_p95_ms": 17.01
+              "service_p50_ms": 12.65,
+              "service_p95_ms": 15.05
             },
             "tool": "session_inbox"
           },
@@ -5748,26 +5748,26 @@
             "step": "coord_message_ack",
             "structured_content_bytes": 1384,
             "timing": {
-              "client_p50_ms": 14.21,
-              "client_p95_ms": 16.33,
-              "driver_p50_ms": 1.72,
-              "driver_p95_ms": 2.47,
+              "client_p50_ms": 15.15,
+              "client_p95_ms": 19.92,
+              "driver_p50_ms": 2.24,
+              "driver_p95_ms": 4.65,
               "model_ms": 0.0,
-              "service_p50_ms": 12.51,
-              "service_p95_ms": 13.86
+              "service_p50_ms": 12.64,
+              "service_p95_ms": 15.27
             },
             "tool": "message_ack"
           }
         ],
-        "structured_content_bytes": 48092,
+        "structured_content_bytes": 44058,
         "timing": {
-          "client_p50_ms": 368.44,
-          "client_p95_ms": 380.9,
-          "driver_p50_ms": 141.52,
-          "driver_p95_ms": 145.83,
+          "client_p50_ms": 348.78,
+          "client_p95_ms": 363.96,
+          "driver_p50_ms": 142.42,
+          "driver_p95_ms": 147.14,
           "model_ms": 0.0,
-          "service_p50_ms": 226.84,
-          "service_p95_ms": 239.08
+          "service_p50_ms": 206.35,
+          "service_p95_ms": 220.54
         }
       },
       "role": "coordinator+worker"
@@ -6086,11 +6086,11 @@
       "baseline_id": "triage_planning",
       "current_id": "triage_planning_v2",
       "delta_pct": {
-        "client_p50_ms": -5.4,
+        "client_p50_ms": -9.3,
         "http_requests": -10.5,
         "mcp_calls": -10.0,
         "response_wire_bytes": 17.6,
-        "service_p50_ms": -15.3,
+        "service_p50_ms": -19.8,
         "structured_content_bytes": 18.6
       },
       "post_overhaul": {
@@ -6108,7 +6108,7 @@
         "operation_waits": 0,
         "primary_role": "coordinator",
         "request_bytes": 6048,
-        "response_wire_bytes": 112409,
+        "response_wire_bytes": 112413,
         "retries": 0,
         "steps": [
           {
@@ -6129,13 +6129,13 @@
             "step": "triage_overview",
             "structured_content_bytes": 5980,
             "timing": {
-              "client_p50_ms": 10.87,
-              "client_p95_ms": 15.59,
-              "driver_p50_ms": 1.52,
-              "driver_p95_ms": 2.88,
+              "client_p50_ms": 11.18,
+              "client_p95_ms": 14.02,
+              "driver_p50_ms": 1.79,
+              "driver_p95_ms": 2.73,
               "model_ms": 0.0,
-              "service_p50_ms": 9.19,
-              "service_p95_ms": 12.72
+              "service_p50_ms": 9.35,
+              "service_p95_ms": 11.29
             },
             "tool": "triage_overview"
           },
@@ -6157,13 +6157,13 @@
             "step": "triage_create",
             "structured_content_bytes": 1572,
             "timing": {
-              "client_p50_ms": 21.7,
-              "client_p95_ms": 25.15,
-              "driver_p50_ms": 1.8,
-              "driver_p95_ms": 2.53,
+              "client_p50_ms": 20.75,
+              "client_p95_ms": 38.91,
+              "driver_p50_ms": 2.06,
+              "driver_p95_ms": 3.06,
               "model_ms": 0.0,
-              "service_p50_ms": 19.94,
-              "service_p95_ms": 22.62
+              "service_p50_ms": 18.29,
+              "service_p95_ms": 35.86
             },
             "tool": "triage_create"
           },
@@ -6185,13 +6185,13 @@
             "step": "task_bulk_edit_preview",
             "structured_content_bytes": 1014,
             "timing": {
-              "client_p50_ms": 18.92,
-              "client_p95_ms": 22.42,
-              "driver_p50_ms": 1.79,
-              "driver_p95_ms": 2.56,
+              "client_p50_ms": 18.52,
+              "client_p95_ms": 31.61,
+              "driver_p50_ms": 2.19,
+              "driver_p95_ms": 4.36,
               "model_ms": 0.0,
-              "service_p50_ms": 17.14,
-              "service_p95_ms": 19.9
+              "service_p50_ms": 16.33,
+              "service_p95_ms": 27.26
             },
             "tool": "task_bulk_edit"
           },
@@ -6207,19 +6207,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 1074,
-            "response_wire_bytes": 21239,
+            "response_wire_bytes": 21243,
             "retries": 0,
             "role": "coordinator",
             "step": "task_bulk_edit_apply",
-            "structured_content_bytes": 10142,
+            "structured_content_bytes": 10144,
             "timing": {
-              "client_p50_ms": 71.24,
-              "client_p95_ms": 77.71,
-              "driver_p50_ms": 43.47,
-              "driver_p95_ms": 45.93,
+              "client_p50_ms": 70.42,
+              "client_p95_ms": 99.46,
+              "driver_p50_ms": 43.67,
+              "driver_p95_ms": 47.58,
               "model_ms": 0.0,
-              "service_p50_ms": 27.55,
-              "service_p95_ms": 34.01
+              "service_p50_ms": 27.13,
+              "service_p95_ms": 51.88
             },
             "tool": "task_bulk_edit"
           },
@@ -6241,13 +6241,13 @@
             "step": "triage_orchestrate_start",
             "structured_content_bytes": 4732,
             "timing": {
-              "client_p50_ms": 42.94,
-              "client_p95_ms": 47.35,
-              "driver_p50_ms": 2.59,
-              "driver_p95_ms": 3.4,
+              "client_p50_ms": 39.76,
+              "client_p95_ms": 225.98,
+              "driver_p50_ms": 3.11,
+              "driver_p95_ms": 6.08,
               "model_ms": 0.0,
-              "service_p50_ms": 40.36,
-              "service_p95_ms": 43.95
+              "service_p50_ms": 36.42,
+              "service_p95_ms": 219.9
             },
             "tool": "triage_orchestrate"
           },
@@ -6269,13 +6269,13 @@
             "step": "batch_prepare",
             "structured_content_bytes": 5734,
             "timing": {
-              "client_p50_ms": 111.31,
-              "client_p95_ms": 125.68,
-              "driver_p50_ms": 2.82,
-              "driver_p95_ms": 3.46,
+              "client_p50_ms": 103.49,
+              "client_p95_ms": 325.1,
+              "driver_p50_ms": 2.86,
+              "driver_p95_ms": 5.4,
               "model_ms": 0.0,
-              "service_p50_ms": 108.74,
-              "service_p95_ms": 122.81
+              "service_p50_ms": 99.76,
+              "service_p95_ms": 321.56
             },
             "tool": "batch_prepare"
           },
@@ -6297,13 +6297,13 @@
             "step": "batch_claim",
             "structured_content_bytes": 11787,
             "timing": {
-              "client_p50_ms": 142.85,
-              "client_p95_ms": 156.26,
-              "driver_p50_ms": 44.42,
-              "driver_p95_ms": 45.17,
+              "client_p50_ms": 133.91,
+              "client_p95_ms": 185.65,
+              "driver_p50_ms": 44.11,
+              "driver_p95_ms": 45.4,
               "model_ms": 0.0,
-              "service_p50_ms": 98.47,
-              "service_p95_ms": 111.65
+              "service_p50_ms": 90.27,
+              "service_p95_ms": 140.57
             },
             "tool": "batch_claim"
           },
@@ -6325,13 +6325,13 @@
             "step": "triage_orchestrate_checkpoint",
             "structured_content_bytes": 6002,
             "timing": {
-              "client_p50_ms": 45.0,
-              "client_p95_ms": 48.09,
-              "driver_p50_ms": 3.31,
-              "driver_p95_ms": 3.93,
+              "client_p50_ms": 41.95,
+              "client_p95_ms": 96.82,
+              "driver_p50_ms": 3.57,
+              "driver_p95_ms": 4.17,
               "model_ms": 0.0,
-              "service_p50_ms": 42.0,
-              "service_p95_ms": 44.16
+              "service_p50_ms": 38.39,
+              "service_p95_ms": 93.04
             },
             "tool": "triage_orchestrate"
           },
@@ -6353,26 +6353,26 @@
             "step": "triage_orchestrate_finish",
             "structured_content_bytes": 5668,
             "timing": {
-              "client_p50_ms": 15.17,
-              "client_p95_ms": 16.12,
-              "driver_p50_ms": 1.97,
-              "driver_p95_ms": 3.01,
+              "client_p50_ms": 16.1,
+              "client_p95_ms": 59.34,
+              "driver_p50_ms": 2.5,
+              "driver_p95_ms": 3.39,
               "model_ms": 0.0,
-              "service_p50_ms": 12.81,
-              "service_p95_ms": 14.27
+              "service_p50_ms": 13.66,
+              "service_p95_ms": 56.58
             },
             "tool": "triage_orchestrate"
           }
         ],
-        "structured_content_bytes": 52631,
+        "structured_content_bytes": 52633,
         "timing": {
-          "client_p50_ms": 481.17,
-          "client_p95_ms": 529.63,
-          "driver_p50_ms": 103.81,
-          "driver_p95_ms": 108.0,
+          "client_p50_ms": 460.96,
+          "client_p95_ms": 999.14,
+          "driver_p50_ms": 105.23,
+          "driver_p95_ms": 120.81,
           "model_ms": 0.0,
-          "service_p50_ms": 375.11,
-          "service_p95_ms": 421.63
+          "service_p50_ms": 354.87,
+          "service_p95_ms": 878.33
         }
       },
       "role": "coordinator"
@@ -6551,12 +6551,12 @@
       "baseline_id": "submission",
       "current_id": "submission_v2",
       "delta_pct": {
-        "client_p50_ms": 62.9,
+        "client_p50_ms": 55.0,
         "http_requests": 10.0,
         "mcp_calls": 25.0,
-        "response_wire_bytes": 73.6,
-        "service_p50_ms": 76.2,
-        "structured_content_bytes": 75.3
+        "response_wire_bytes": 47.2,
+        "service_p50_ms": 67.5,
+        "structured_content_bytes": 47.6
       },
       "post_overhaul": {
         "group": "submission",
@@ -6573,7 +6573,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 5842,
-        "response_wire_bytes": 133533,
+        "response_wire_bytes": 113205,
         "retries": 0,
         "steps": [
           {
@@ -6588,19 +6588,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 793,
-            "response_wire_bytes": 32090,
+            "response_wire_bytes": 28024,
             "retries": 0,
             "role": "worker",
             "step": "work_checkpoint",
-            "structured_content_bytes": 15272,
+            "structured_content_bytes": 13255,
             "timing": {
-              "client_p50_ms": 84.78,
-              "client_p95_ms": 88.03,
-              "driver_p50_ms": 44.11,
-              "driver_p95_ms": 45.55,
+              "client_p50_ms": 82.89,
+              "client_p95_ms": 116.17,
+              "driver_p50_ms": 43.99,
+              "driver_p95_ms": 45.28,
               "model_ms": 0.0,
-              "service_p50_ms": 40.81,
-              "service_p95_ms": 43.01
+              "service_p50_ms": 39.22,
+              "service_p95_ms": 70.89
             },
             "tool": "work_checkpoint"
           },
@@ -6622,13 +6622,13 @@
             "step": "stage_report_upload",
             "structured_content_bytes": 998,
             "timing": {
-              "client_p50_ms": 328.34,
-              "client_p95_ms": 340.28,
-              "driver_p50_ms": 216.53,
-              "driver_p95_ms": 230.55,
+              "client_p50_ms": 308.11,
+              "client_p95_ms": 463.77,
+              "driver_p50_ms": 203.92,
+              "driver_p95_ms": 330.54,
               "model_ms": 0.0,
-              "service_p50_ms": 110.78,
-              "service_p95_ms": 115.62
+              "service_p50_ms": 105.88,
+              "service_p95_ms": 154.91
             },
             "tool": "upload_reserve+transfer_put"
           },
@@ -6644,19 +6644,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 704,
-            "response_wire_bytes": 23960,
+            "response_wire_bytes": 19894,
             "retries": 0,
             "role": "worker",
             "step": "attachment_add",
-            "structured_content_bytes": 11346,
+            "structured_content_bytes": 9329,
             "timing": {
-              "client_p50_ms": 390.27,
-              "client_p95_ms": 442.78,
-              "driver_p50_ms": 45.25,
-              "driver_p95_ms": 46.09,
+              "client_p50_ms": 389.54,
+              "client_p95_ms": 491.68,
+              "driver_p50_ms": 44.99,
+              "driver_p95_ms": 46.27,
               "model_ms": 0.0,
-              "service_p50_ms": 345.02,
-              "service_p95_ms": 397.18
+              "service_p50_ms": 343.39,
+              "service_p95_ms": 445.41
             },
             "tool": "attachment_add"
           },
@@ -6672,19 +6672,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 391,
-            "response_wire_bytes": 27990,
+            "response_wire_bytes": 23924,
             "retries": 0,
             "role": "worker",
             "step": "work_submit_prepare",
-            "structured_content_bytes": 13352,
+            "structured_content_bytes": 11335,
             "timing": {
-              "client_p50_ms": 181.05,
-              "client_p95_ms": 191.4,
-              "driver_p50_ms": 43.94,
-              "driver_p95_ms": 45.94,
+              "client_p50_ms": 165.01,
+              "client_p95_ms": 196.78,
+              "driver_p50_ms": 43.97,
+              "driver_p95_ms": 44.47,
               "model_ms": 0.0,
-              "service_p50_ms": 137.64,
-              "service_p95_ms": 147.2
+              "service_p50_ms": 120.82,
+              "service_p95_ms": 152.47
             },
             "tool": "work_submit_prepare"
           },
@@ -6700,19 +6700,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 1700,
-            "response_wire_bytes": 22206,
+            "response_wire_bytes": 18140,
             "retries": 0,
             "role": "worker",
             "step": "work_validate_submit",
-            "structured_content_bytes": 10556,
+            "structured_content_bytes": 8539,
             "timing": {
-              "client_p50_ms": 113.02,
-              "client_p95_ms": 118.67,
-              "driver_p50_ms": 43.96,
-              "driver_p95_ms": 44.66,
+              "client_p50_ms": 104.82,
+              "client_p95_ms": 114.84,
+              "driver_p50_ms": 43.72,
+              "driver_p95_ms": 46.17,
               "model_ms": 0.0,
-              "service_p50_ms": 69.21,
-              "service_p95_ms": 74.57
+              "service_p50_ms": 61.84,
+              "service_p95_ms": 70.76
             },
             "tool": "work_validate"
           },
@@ -6728,32 +6728,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 1739,
-            "response_wire_bytes": 26076,
+            "response_wire_bytes": 22012,
             "retries": 0,
             "role": "worker",
             "step": "work_submit",
-            "structured_content_bytes": 12379,
+            "structured_content_bytes": 10363,
             "timing": {
-              "client_p50_ms": 140.63,
-              "client_p95_ms": 152.9,
-              "driver_p50_ms": 44.58,
-              "driver_p95_ms": 46.03,
+              "client_p50_ms": 135.64,
+              "client_p95_ms": 149.13,
+              "driver_p50_ms": 44.87,
+              "driver_p95_ms": 48.18,
               "model_ms": 0.0,
-              "service_p50_ms": 96.06,
-              "service_p95_ms": 107.43
+              "service_p50_ms": 90.57,
+              "service_p95_ms": 103.52
             },
             "tool": "work_submit"
           }
         ],
-        "structured_content_bytes": 63903,
+        "structured_content_bytes": 53819,
         "timing": {
-          "client_p50_ms": 1245.59,
-          "client_p95_ms": 1282.17,
-          "driver_p50_ms": 438.7,
-          "driver_p95_ms": 453.38,
+          "client_p50_ms": 1185.06,
+          "client_p95_ms": 1460.42,
+          "driver_p50_ms": 424.19,
+          "driver_p95_ms": 551.96,
           "model_ms": 0.0,
-          "service_p50_ms": 803.14,
-          "service_p95_ms": 844.4
+          "service_p50_ms": 763.3,
+          "service_p95_ms": 908.46
         }
       },
       "role": "worker"
@@ -6988,11 +6988,11 @@
       "baseline_id": "review",
       "current_id": "review_v2",
       "delta_pct": {
-        "client_p50_ms": 7.5,
+        "client_p50_ms": 0.9,
         "http_requests": -10.0,
         "mcp_calls": -14.3,
         "response_wire_bytes": -38.3,
-        "service_p50_ms": 34.7,
+        "service_p50_ms": 24.8,
         "structured_content_bytes": -38.6
       },
       "post_overhaul": {
@@ -7031,13 +7031,13 @@
             "step": "my_work_review",
             "structured_content_bytes": 5744,
             "timing": {
-              "client_p50_ms": 46.01,
-              "client_p95_ms": 48.36,
-              "driver_p50_ms": 2.19,
-              "driver_p95_ms": 3.05,
+              "client_p50_ms": 42.45,
+              "client_p95_ms": 52.24,
+              "driver_p50_ms": 2.62,
+              "driver_p95_ms": 3.02,
               "model_ms": 0.0,
-              "service_p50_ms": 43.76,
-              "service_p95_ms": 46.44
+              "service_p50_ms": 40.02,
+              "service_p95_ms": 49.23
             },
             "tool": "my_work"
           },
@@ -7059,13 +7059,13 @@
             "step": "work_claim_review",
             "structured_content_bytes": 4329,
             "timing": {
-              "client_p50_ms": 98.45,
-              "client_p95_ms": 105.4,
-              "driver_p50_ms": 2.47,
-              "driver_p95_ms": 2.95,
+              "client_p50_ms": 92.71,
+              "client_p95_ms": 125.26,
+              "driver_p50_ms": 3.19,
+              "driver_p95_ms": 3.86,
               "model_ms": 0.0,
-              "service_p50_ms": 95.93,
-              "service_p95_ms": 102.69
+              "service_p50_ms": 89.52,
+              "service_p95_ms": 121.4
             },
             "tool": "work_claim"
           },
@@ -7087,13 +7087,13 @@
             "step": "review_evidence_add",
             "structured_content_bytes": 1254,
             "timing": {
-              "client_p50_ms": 300.05,
-              "client_p95_ms": 311.93,
-              "driver_p50_ms": 2.37,
-              "driver_p95_ms": 3.25,
+              "client_p50_ms": 256.28,
+              "client_p95_ms": 341.1,
+              "driver_p50_ms": 2.61,
+              "driver_p95_ms": 4.42,
               "model_ms": 0.0,
-              "service_p50_ms": 297.86,
-              "service_p95_ms": 309.69
+              "service_p50_ms": 253.98,
+              "service_p95_ms": 338.49
             },
             "tool": "review_evidence_add"
           },
@@ -7115,13 +7115,13 @@
             "step": "review_prepare_assessment",
             "structured_content_bytes": 10819,
             "timing": {
-              "client_p50_ms": 101.99,
-              "client_p95_ms": 108.31,
-              "driver_p50_ms": 43.75,
-              "driver_p95_ms": 44.61,
+              "client_p50_ms": 105.1,
+              "client_p95_ms": 114.06,
+              "driver_p50_ms": 42.84,
+              "driver_p95_ms": 44.17,
               "model_ms": 0.0,
-              "service_p50_ms": 58.75,
-              "service_p95_ms": 64.0
+              "service_p50_ms": 61.52,
+              "service_p95_ms": 71.31
             },
             "tool": "review_prepare_assessment"
           },
@@ -7143,13 +7143,13 @@
             "step": "work_validate_review",
             "structured_content_bytes": 727,
             "timing": {
-              "client_p50_ms": 93.68,
-              "client_p95_ms": 98.36,
-              "driver_p50_ms": 2.5,
-              "driver_p95_ms": 3.13,
+              "client_p50_ms": 91.18,
+              "client_p95_ms": 159.69,
+              "driver_p50_ms": 2.58,
+              "driver_p95_ms": 4.04,
               "model_ms": 0.0,
-              "service_p50_ms": 90.55,
-              "service_p95_ms": 95.3
+              "service_p50_ms": 87.91,
+              "service_p95_ms": 156.63
             },
             "tool": "work_validate"
           },
@@ -7171,26 +7171,26 @@
             "step": "review_record_pass",
             "structured_content_bytes": 14572,
             "timing": {
-              "client_p50_ms": 191.79,
-              "client_p95_ms": 197.06,
-              "driver_p50_ms": 44.95,
-              "driver_p95_ms": 46.77,
+              "client_p50_ms": 188.87,
+              "client_p95_ms": 244.66,
+              "driver_p50_ms": 45.47,
+              "driver_p95_ms": 46.35,
               "model_ms": 0.0,
-              "service_p50_ms": 145.9,
-              "service_p95_ms": 152.77
+              "service_p50_ms": 144.55,
+              "service_p95_ms": 198.97
             },
             "tool": "review_record"
           }
         ],
         "structured_content_bytes": 37445,
         "timing": {
-          "client_p50_ms": 831.8,
-          "client_p95_ms": 839.35,
-          "driver_p50_ms": 98.28,
-          "driver_p95_ms": 101.75,
+          "client_p50_ms": 781.21,
+          "client_p95_ms": 908.54,
+          "driver_p50_ms": 100.7,
+          "driver_p95_ms": 101.6,
           "model_ms": 0.0,
-          "service_p50_ms": 734.28,
-          "service_p95_ms": 740.7
+          "service_p50_ms": 680.37,
+          "service_p95_ms": 810.66
         }
       },
       "role": "reviewer"
@@ -7201,16 +7201,16 @@
       {
         "deprecated_field_tools": 0,
         "deprecated_fields": 0,
-        "description_prose_bytes": 68041,
+        "description_prose_bytes": 68797,
         "granted_roles": [
           "worker"
         ],
         "http_requests": 1,
-        "input_schema_bytes": 118962,
+        "input_schema_bytes": 121519,
         "mcp_calls": 1,
         "pages": 1,
         "request_bytes": 246,
-        "response_wire_bytes": 182217,
+        "response_wire_bytes": 184774,
         "role": "worker",
         "set_counts": [
           42,
@@ -7220,31 +7220,31 @@
           0
         ],
         "timing": {
-          "client_p50_ms": 53.43,
-          "client_p95_ms": 65.57,
-          "driver_p50_ms": 8.65,
-          "driver_p95_ms": 9.35,
+          "client_p50_ms": 59.35,
+          "client_p95_ms": 139.85,
+          "driver_p50_ms": 11.24,
+          "driver_p95_ms": 13.41,
           "model_ms": 0.0,
-          "service_p50_ms": 44.93,
-          "service_p95_ms": 57.57
+          "service_p50_ms": 47.94,
+          "service_p95_ms": 128.49
         },
         "tool_count": 167,
-        "tools_array_bytes": 191047
+        "tools_array_bytes": 193604
       },
       {
         "deprecated_field_tools": 0,
         "deprecated_fields": 0,
-        "description_prose_bytes": 69196,
+        "description_prose_bytes": 69952,
         "granted_roles": [
           "worker",
           "orchestrator"
         ],
         "http_requests": 1,
-        "input_schema_bytes": 120130,
+        "input_schema_bytes": 122687,
         "mcp_calls": 1,
         "pages": 1,
         "request_bytes": 246,
-        "response_wire_bytes": 184077,
+        "response_wire_bytes": 186634,
         "role": "coordinator",
         "set_counts": [
           42,
@@ -7254,30 +7254,30 @@
           0
         ],
         "timing": {
-          "client_p50_ms": 41.46,
-          "client_p95_ms": 58.42,
-          "driver_p50_ms": 6.77,
-          "driver_p95_ms": 8.75,
+          "client_p50_ms": 40.66,
+          "client_p95_ms": 57.41,
+          "driver_p50_ms": 8.17,
+          "driver_p95_ms": 12.87,
           "model_ms": 0.0,
-          "service_p50_ms": 34.68,
-          "service_p95_ms": 50.54
+          "service_p50_ms": 33.47,
+          "service_p95_ms": 44.55
         },
         "tool_count": 168,
-        "tools_array_bytes": 192987
+        "tools_array_bytes": 195544
       },
       {
         "deprecated_field_tools": 0,
         "deprecated_fields": 0,
-        "description_prose_bytes": 36016,
+        "description_prose_bytes": 36488,
         "granted_roles": [
           "reviewer"
         ],
         "http_requests": 1,
-        "input_schema_bytes": 69425,
+        "input_schema_bytes": 71111,
         "mcp_calls": 1,
         "pages": 1,
         "request_bytes": 246,
-        "response_wire_bytes": 100300,
+        "response_wire_bytes": 101986,
         "role": "reviewer",
         "set_counts": [
           36,
@@ -7287,297 +7287,297 @@
           0
         ],
         "timing": {
-          "client_p50_ms": 79.29,
-          "client_p95_ms": 84.5,
-          "driver_p50_ms": 45.38,
-          "driver_p95_ms": 46.74,
+          "client_p50_ms": 73.96,
+          "client_p95_ms": 86.54,
+          "driver_p50_ms": 45.62,
+          "driver_p95_ms": 48.76,
           "model_ms": 0.0,
-          "service_p50_ms": 33.22,
-          "service_p95_ms": 38.44
+          "service_p50_ms": 29.82,
+          "service_p95_ms": 42.22
         },
         "tool_count": 69,
-        "tools_array_bytes": 102577
+        "tools_array_bytes": 104263
       }
     ],
     "largest_cost_steps_by_role": [
       {
         "discovery_tools": 167,
-        "discovery_wire_bytes": 182217,
+        "discovery_wire_bytes": 184774,
         "role": "worker",
         "top_by_http_requests": [
           {
-            "client_p50_ms": 328.34,
+            "client_p50_ms": 308.11,
             "http_requests": 3,
             "mcp_calls": 0,
             "request_bytes": 515,
             "response_wire_bytes": 1211,
             "retries": 0,
-            "service_p50_ms": 110.78,
+            "service_p50_ms": 105.88,
             "step": "stage_report_upload",
             "structured_content_bytes": 998,
             "tool": "upload_reserve+transfer_put",
             "workflow": "submission_v2"
           },
           {
-            "client_p50_ms": 151.28,
+            "client_p50_ms": 155.93,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 953,
-            "response_wire_bytes": 47763,
+            "response_wire_bytes": 43701,
             "retries": 0,
-            "service_p50_ms": 105.52,
+            "service_p50_ms": 111.33,
             "step": "work_checkpoint",
-            "structured_content_bytes": 22756,
+            "structured_content_bytes": 20741,
             "tool": "work_checkpoint",
             "workflow": "resume_worker_v2"
           },
           {
-            "client_p50_ms": 84.78,
+            "client_p50_ms": 82.89,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 793,
-            "response_wire_bytes": 32090,
+            "response_wire_bytes": 28024,
             "retries": 0,
-            "service_p50_ms": 40.81,
+            "service_p50_ms": 39.22,
             "step": "work_checkpoint",
-            "structured_content_bytes": 15272,
+            "structured_content_bytes": 13255,
             "tool": "work_checkpoint",
             "workflow": "submission_v2"
           },
           {
-            "client_p50_ms": 246.65,
+            "client_p50_ms": 238.94,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 612,
-            "response_wire_bytes": 30549,
+            "response_wire_bytes": 26487,
             "retries": 0,
-            "service_p50_ms": 201.44,
+            "service_p50_ms": 193.67,
             "step": "work_takeover",
-            "structured_content_bytes": 14512,
+            "structured_content_bytes": 12497,
             "tool": "work_takeover",
             "workflow": "resume_worker_v2"
           },
           {
-            "client_p50_ms": 144.26,
+            "client_p50_ms": 135.13,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 579,
-            "response_wire_bytes": 29849,
+            "response_wire_bytes": 25787,
             "retries": 0,
-            "service_p50_ms": 99.6,
+            "service_p50_ms": 90.02,
             "step": "work_claim",
-            "structured_content_bytes": 14177,
+            "structured_content_bytes": 12162,
             "tool": "work_claim",
             "workflow": "pickup_clean_v2"
           }
         ],
         "top_by_service_p50_ms": [
           {
-            "client_p50_ms": 390.27,
+            "client_p50_ms": 389.54,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 704,
-            "response_wire_bytes": 23960,
+            "response_wire_bytes": 19894,
             "retries": 0,
-            "service_p50_ms": 345.02,
+            "service_p50_ms": 343.39,
             "step": "attachment_add",
-            "structured_content_bytes": 11346,
+            "structured_content_bytes": 9329,
             "tool": "attachment_add",
             "workflow": "submission_v2"
           },
           {
-            "client_p50_ms": 246.65,
+            "client_p50_ms": 238.94,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 612,
-            "response_wire_bytes": 30549,
+            "response_wire_bytes": 26487,
             "retries": 0,
-            "service_p50_ms": 201.44,
+            "service_p50_ms": 193.67,
             "step": "work_takeover",
-            "structured_content_bytes": 14512,
+            "structured_content_bytes": 12497,
             "tool": "work_takeover",
             "workflow": "resume_worker_v2"
           },
           {
-            "client_p50_ms": 181.05,
+            "client_p50_ms": 133.89,
+            "http_requests": 1,
+            "mcp_calls": 1,
+            "request_bytes": 382,
+            "response_wire_bytes": 44895,
+            "retries": 0,
+            "service_p50_ms": 129.88,
+            "step": "work_resume",
+            "structured_content_bytes": 21319,
+            "tool": "work_resume",
+            "workflow": "resume_worker_v2"
+          },
+          {
+            "client_p50_ms": 165.01,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 391,
-            "response_wire_bytes": 27990,
+            "response_wire_bytes": 23924,
             "retries": 0,
-            "service_p50_ms": 137.64,
+            "service_p50_ms": 120.82,
             "step": "work_submit_prepare",
-            "structured_content_bytes": 13352,
+            "structured_content_bytes": 11335,
             "tool": "work_submit_prepare",
             "workflow": "submission_v2"
           },
           {
-            "client_p50_ms": 139.76,
-            "http_requests": 1,
+            "client_p50_ms": 155.93,
+            "http_requests": 2,
             "mcp_calls": 1,
-            "request_bytes": 382,
-            "response_wire_bytes": 48951,
+            "request_bytes": 953,
+            "response_wire_bytes": 43701,
             "retries": 0,
-            "service_p50_ms": 136.82,
-            "step": "work_resume",
-            "structured_content_bytes": 23331,
-            "tool": "work_resume",
+            "service_p50_ms": 111.33,
+            "step": "work_checkpoint",
+            "structured_content_bytes": 20741,
+            "tool": "work_checkpoint",
             "workflow": "resume_worker_v2"
-          },
-          {
-            "client_p50_ms": 328.34,
-            "http_requests": 3,
-            "mcp_calls": 0,
-            "request_bytes": 515,
-            "response_wire_bytes": 1211,
-            "retries": 0,
-            "service_p50_ms": 110.78,
-            "step": "stage_report_upload",
-            "structured_content_bytes": 998,
-            "tool": "upload_reserve+transfer_put",
-            "workflow": "submission_v2"
           }
         ],
         "top_by_wire_bytes": [
           {
-            "client_p50_ms": 90.17,
+            "client_p50_ms": 87.66,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 356,
-            "response_wire_bytes": 72194,
+            "response_wire_bytes": 68132,
             "retries": 0,
-            "service_p50_ms": 45.17,
+            "service_p50_ms": 43.49,
             "step": "my_work",
-            "structured_content_bytes": 34280,
+            "structured_content_bytes": 32265,
             "tool": "my_work",
             "workflow": "pickup_clean_v2"
           },
           {
-            "client_p50_ms": 139.76,
+            "client_p50_ms": 133.89,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 382,
-            "response_wire_bytes": 48951,
+            "response_wire_bytes": 44895,
             "retries": 0,
-            "service_p50_ms": 136.82,
+            "service_p50_ms": 129.88,
             "step": "work_resume",
-            "structured_content_bytes": 23331,
+            "structured_content_bytes": 21319,
             "tool": "work_resume",
             "workflow": "resume_worker_v2"
           },
           {
-            "client_p50_ms": 151.28,
+            "client_p50_ms": 155.93,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 953,
-            "response_wire_bytes": 47763,
+            "response_wire_bytes": 43701,
             "retries": 0,
-            "service_p50_ms": 105.52,
+            "service_p50_ms": 111.33,
             "step": "work_checkpoint",
-            "structured_content_bytes": 22756,
+            "structured_content_bytes": 20741,
             "tool": "work_checkpoint",
             "workflow": "resume_worker_v2"
           },
           {
-            "client_p50_ms": 84.78,
+            "client_p50_ms": 58.86,
+            "http_requests": 1,
+            "mcp_calls": 1,
+            "request_bytes": 405,
+            "response_wire_bytes": 31031,
+            "retries": 0,
+            "service_p50_ms": 15.75,
+            "step": "worker_inbox_actionable",
+            "structured_content_bytes": 14822,
+            "tool": "session_inbox",
+            "workflow": "message_and_reply_v2"
+          },
+          {
+            "client_p50_ms": 82.89,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 793,
-            "response_wire_bytes": 32090,
+            "response_wire_bytes": 28024,
             "retries": 0,
-            "service_p50_ms": 40.81,
+            "service_p50_ms": 39.22,
             "step": "work_checkpoint",
-            "structured_content_bytes": 15272,
+            "structured_content_bytes": 13255,
             "tool": "work_checkpoint",
             "workflow": "submission_v2"
-          },
-          {
-            "client_p50_ms": 71.15,
-            "http_requests": 1,
-            "mcp_calls": 1,
-            "request_bytes": 383,
-            "response_wire_bytes": 31086,
-            "retries": 0,
-            "service_p50_ms": 27.58,
-            "step": "work_resume_refresh",
-            "structured_content_bytes": 14814,
-            "tool": "work_resume",
-            "workflow": "pickup_conflict_retry_v2"
           }
         ],
         "workflow_totals": {
           "http_requests": 31,
           "mcp_calls": 17,
-          "response_wire_bytes": 532405,
+          "response_wire_bytes": 471465,
           "retries": 1,
-          "structured_content_bytes": 253447
+          "structured_content_bytes": 223217
         }
       },
       {
         "discovery_tools": 168,
-        "discovery_wire_bytes": 184077,
+        "discovery_wire_bytes": 186634,
         "role": "coordinator",
         "top_by_http_requests": [
           {
-            "client_p50_ms": 142.85,
+            "client_p50_ms": 133.91,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 694,
             "response_wire_bytes": 25081,
             "retries": 0,
-            "service_p50_ms": 98.47,
+            "service_p50_ms": 90.27,
             "step": "batch_claim",
             "structured_content_bytes": 11787,
             "tool": "batch_claim",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 71.24,
+            "client_p50_ms": 70.42,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 1074,
-            "response_wire_bytes": 21239,
+            "response_wire_bytes": 21243,
             "retries": 0,
-            "service_p50_ms": 27.55,
+            "service_p50_ms": 27.13,
             "step": "task_bulk_edit_apply",
-            "structured_content_bytes": 10142,
+            "structured_content_bytes": 10144,
             "tool": "task_bulk_edit",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 45.0,
+            "client_p50_ms": 41.95,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 589,
             "response_wire_bytes": 12833,
             "retries": 0,
-            "service_p50_ms": 42.0,
+            "service_p50_ms": 38.39,
             "step": "triage_orchestrate_checkpoint",
             "structured_content_bytes": 6002,
             "tool": "triage_orchestrate",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 111.31,
+            "client_p50_ms": 103.49,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 794,
             "response_wire_bytes": 12355,
             "retries": 0,
-            "service_p50_ms": 108.74,
+            "service_p50_ms": 99.76,
             "step": "batch_prepare",
             "structured_content_bytes": 5734,
             "tool": "batch_prepare",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 15.17,
+            "client_p50_ms": 16.1,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 582,
             "response_wire_bytes": 12137,
             "retries": 0,
-            "service_p50_ms": 12.81,
+            "service_p50_ms": 13.66,
             "step": "triage_orchestrate_finish",
             "structured_content_bytes": 5668,
             "tool": "triage_orchestrate",
@@ -7586,65 +7586,65 @@
         ],
         "top_by_service_p50_ms": [
           {
-            "client_p50_ms": 111.31,
+            "client_p50_ms": 103.49,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 794,
             "response_wire_bytes": 12355,
             "retries": 0,
-            "service_p50_ms": 108.74,
+            "service_p50_ms": 99.76,
             "step": "batch_prepare",
             "structured_content_bytes": 5734,
             "tool": "batch_prepare",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 142.85,
+            "client_p50_ms": 133.91,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 694,
             "response_wire_bytes": 25081,
             "retries": 0,
-            "service_p50_ms": 98.47,
+            "service_p50_ms": 90.27,
             "step": "batch_claim",
             "structured_content_bytes": 11787,
             "tool": "batch_claim",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 94.3,
+            "client_p50_ms": 85.86,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 769,
             "response_wire_bytes": 6920,
             "retries": 0,
-            "service_p50_ms": 92.07,
+            "service_p50_ms": 82.76,
             "step": "message_send_expects_reply",
             "structured_content_bytes": 3187,
             "tool": "message_send",
             "workflow": "message_and_reply_v2"
           },
           {
-            "client_p50_ms": 53.49,
+            "client_p50_ms": 45.23,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 1231,
             "response_wire_bytes": 6700,
             "retries": 0,
-            "service_p50_ms": 50.29,
+            "service_p50_ms": 42.16,
             "step": "task_create_ready",
             "structured_content_bytes": 3121,
             "tool": "task_create",
             "workflow": "ticket_creation_v2"
           },
           {
-            "client_p50_ms": 46.7,
+            "client_p50_ms": 43.44,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 357,
             "response_wire_bytes": 11628,
             "retries": 0,
-            "service_p50_ms": 44.37,
+            "service_p50_ms": 41.26,
             "step": "my_work",
             "structured_content_bytes": 5472,
             "tool": "my_work",
@@ -7653,65 +7653,65 @@
         ],
         "top_by_wire_bytes": [
           {
-            "client_p50_ms": 142.85,
+            "client_p50_ms": 133.91,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 694,
             "response_wire_bytes": 25081,
             "retries": 0,
-            "service_p50_ms": 98.47,
+            "service_p50_ms": 90.27,
             "step": "batch_claim",
             "structured_content_bytes": 11787,
             "tool": "batch_claim",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 71.24,
+            "client_p50_ms": 70.42,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 1074,
-            "response_wire_bytes": 21239,
+            "response_wire_bytes": 21243,
             "retries": 0,
-            "service_p50_ms": 27.55,
+            "service_p50_ms": 27.13,
             "step": "task_bulk_edit_apply",
-            "structured_content_bytes": 10142,
+            "structured_content_bytes": 10144,
             "tool": "task_bulk_edit",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 40.93,
+            "client_p50_ms": 38.71,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 388,
             "response_wire_bytes": 13200,
             "retries": 0,
-            "service_p50_ms": 39.03,
+            "service_p50_ms": 36.79,
             "step": "triage_overview",
             "structured_content_bytes": 6226,
             "tool": "triage_overview",
             "workflow": "resume_coordinator_v2"
           },
           {
-            "client_p50_ms": 45.0,
+            "client_p50_ms": 41.95,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 589,
             "response_wire_bytes": 12833,
             "retries": 0,
-            "service_p50_ms": 42.0,
+            "service_p50_ms": 38.39,
             "step": "triage_orchestrate_checkpoint",
             "structured_content_bytes": 6002,
             "tool": "triage_orchestrate",
             "workflow": "triage_planning_v2"
           },
           {
-            "client_p50_ms": 10.87,
+            "client_p50_ms": 11.18,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 389,
             "response_wire_bytes": 12689,
             "retries": 0,
-            "service_p50_ms": 9.19,
+            "service_p50_ms": 9.35,
             "step": "triage_overview",
             "structured_content_bytes": 5980,
             "tool": "triage_overview",
@@ -7721,76 +7721,76 @@
         "workflow_totals": {
           "http_requests": 28,
           "mcp_calls": 16,
-          "response_wire_bytes": 165099,
+          "response_wire_bytes": 165103,
           "retries": 0,
-          "structured_content_bytes": 77166
+          "structured_content_bytes": 77168
         }
       },
       {
         "discovery_tools": 69,
-        "discovery_wire_bytes": 100300,
+        "discovery_wire_bytes": 101986,
         "role": "reviewer",
         "top_by_http_requests": [
           {
-            "client_p50_ms": 191.79,
+            "client_p50_ms": 188.87,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 6040,
             "response_wire_bytes": 30364,
             "retries": 0,
-            "service_p50_ms": 145.9,
+            "service_p50_ms": 144.55,
             "step": "review_record_pass",
             "structured_content_bytes": 14572,
             "tool": "review_record",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 98.45,
+            "client_p50_ms": 92.71,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 706,
             "response_wire_bytes": 9268,
             "retries": 0,
-            "service_p50_ms": 95.93,
+            "service_p50_ms": 89.52,
             "step": "work_claim_review",
             "structured_content_bytes": 4329,
             "tool": "work_claim",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 300.05,
+            "client_p50_ms": 256.28,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 894,
             "response_wire_bytes": 2860,
             "retries": 0,
-            "service_p50_ms": 297.86,
+            "service_p50_ms": 253.98,
             "step": "review_evidence_add",
             "structured_content_bytes": 1254,
             "tool": "review_evidence_add",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 101.99,
+            "client_p50_ms": 105.1,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 396,
             "response_wire_bytes": 22452,
             "retries": 0,
-            "service_p50_ms": 58.75,
+            "service_p50_ms": 61.52,
             "step": "review_prepare_assessment",
             "structured_content_bytes": 10819,
             "tool": "review_prepare_assessment",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 46.01,
+            "client_p50_ms": 42.45,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 357,
             "response_wire_bytes": 12200,
             "retries": 0,
-            "service_p50_ms": 43.76,
+            "service_p50_ms": 40.02,
             "step": "my_work_review",
             "structured_content_bytes": 5744,
             "tool": "my_work",
@@ -7799,65 +7799,65 @@
         ],
         "top_by_service_p50_ms": [
           {
-            "client_p50_ms": 300.05,
+            "client_p50_ms": 256.28,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 894,
             "response_wire_bytes": 2860,
             "retries": 0,
-            "service_p50_ms": 297.86,
+            "service_p50_ms": 253.98,
             "step": "review_evidence_add",
             "structured_content_bytes": 1254,
             "tool": "review_evidence_add",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 191.79,
+            "client_p50_ms": 188.87,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 6040,
             "response_wire_bytes": 30364,
             "retries": 0,
-            "service_p50_ms": 145.9,
+            "service_p50_ms": 144.55,
             "step": "review_record_pass",
             "structured_content_bytes": 14572,
             "tool": "review_record",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 98.45,
+            "client_p50_ms": 92.71,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 706,
             "response_wire_bytes": 9268,
             "retries": 0,
-            "service_p50_ms": 95.93,
+            "service_p50_ms": 89.52,
             "step": "work_claim_review",
             "structured_content_bytes": 4329,
             "tool": "work_claim",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 93.68,
+            "client_p50_ms": 91.18,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 6001,
             "response_wire_bytes": 1674,
             "retries": 0,
-            "service_p50_ms": 90.55,
+            "service_p50_ms": 87.91,
             "step": "work_validate_review",
             "structured_content_bytes": 727,
             "tool": "work_validate",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 101.99,
+            "client_p50_ms": 105.1,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 396,
             "response_wire_bytes": 22452,
             "retries": 0,
-            "service_p50_ms": 58.75,
+            "service_p50_ms": 61.52,
             "step": "review_prepare_assessment",
             "structured_content_bytes": 10819,
             "tool": "review_prepare_assessment",
@@ -7866,65 +7866,65 @@
         ],
         "top_by_wire_bytes": [
           {
-            "client_p50_ms": 191.79,
+            "client_p50_ms": 188.87,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 6040,
             "response_wire_bytes": 30364,
             "retries": 0,
-            "service_p50_ms": 145.9,
+            "service_p50_ms": 144.55,
             "step": "review_record_pass",
             "structured_content_bytes": 14572,
             "tool": "review_record",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 101.99,
+            "client_p50_ms": 105.1,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 396,
             "response_wire_bytes": 22452,
             "retries": 0,
-            "service_p50_ms": 58.75,
+            "service_p50_ms": 61.52,
             "step": "review_prepare_assessment",
             "structured_content_bytes": 10819,
             "tool": "review_prepare_assessment",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 46.01,
+            "client_p50_ms": 42.45,
             "http_requests": 1,
             "mcp_calls": 1,
             "request_bytes": 357,
             "response_wire_bytes": 12200,
             "retries": 0,
-            "service_p50_ms": 43.76,
+            "service_p50_ms": 40.02,
             "step": "my_work_review",
             "structured_content_bytes": 5744,
             "tool": "my_work",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 98.45,
+            "client_p50_ms": 92.71,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 706,
             "response_wire_bytes": 9268,
             "retries": 0,
-            "service_p50_ms": 95.93,
+            "service_p50_ms": 89.52,
             "step": "work_claim_review",
             "structured_content_bytes": 4329,
             "tool": "work_claim",
             "workflow": "review_v2"
           },
           {
-            "client_p50_ms": 300.05,
+            "client_p50_ms": 256.28,
             "http_requests": 2,
             "mcp_calls": 1,
             "request_bytes": 894,
             "response_wire_bytes": 2860,
             "retries": 0,
-            "service_p50_ms": 297.86,
+            "service_p50_ms": 253.98,
             "step": "review_evidence_add",
             "structured_content_bytes": 1254,
             "tool": "review_evidence_add",
@@ -7943,7 +7943,7 @@
     "metadata": {
       "build_profile": "debug",
       "client_version": "0.1.0",
-      "git_commit": "42ea7ef4d97e4b7ba4a1574e5b373e71834f50a1",
+      "git_commit": "748cc23f6decc2dbc9d0ea11c75bd2d336c75ce2",
       "mcp_protocol": "2026-07-28",
       "measured_runs": 11,
       "postgres_version": "19.0",
@@ -8014,7 +8014,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 935,
-        "response_wire_bytes": 102043,
+        "response_wire_bytes": 93919,
         "retries": 0,
         "steps": [
           {
@@ -8029,19 +8029,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 356,
-            "response_wire_bytes": 72194,
+            "response_wire_bytes": 68132,
             "retries": 0,
             "role": "worker",
             "step": "my_work",
-            "structured_content_bytes": 34280,
+            "structured_content_bytes": 32265,
             "timing": {
-              "client_p50_ms": 90.17,
-              "client_p95_ms": 92.4,
-              "driver_p50_ms": 44.67,
-              "driver_p95_ms": 45.81,
+              "client_p50_ms": 87.66,
+              "client_p95_ms": 115.61,
+              "driver_p50_ms": 44.16,
+              "driver_p95_ms": 47.11,
               "model_ms": 0.0,
-              "service_p50_ms": 45.17,
-              "service_p95_ms": 47.47
+              "service_p50_ms": 43.49,
+              "service_p95_ms": 70.4
             },
             "tool": "my_work"
           },
@@ -8057,32 +8057,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 579,
-            "response_wire_bytes": 29849,
+            "response_wire_bytes": 25787,
             "retries": 0,
             "role": "worker",
             "step": "work_claim",
-            "structured_content_bytes": 14177,
+            "structured_content_bytes": 12162,
             "timing": {
-              "client_p50_ms": 144.26,
-              "client_p95_ms": 148.29,
-              "driver_p50_ms": 44.78,
-              "driver_p95_ms": 45.43,
+              "client_p50_ms": 135.13,
+              "client_p95_ms": 217.32,
+              "driver_p50_ms": 45.28,
+              "driver_p95_ms": 48.32,
               "model_ms": 0.0,
-              "service_p50_ms": 99.6,
-              "service_p95_ms": 104.48
+              "service_p50_ms": 90.02,
+              "service_p95_ms": 169.0
             },
             "tool": "work_claim"
           }
         ],
-        "structured_content_bytes": 48457,
+        "structured_content_bytes": 44427,
         "timing": {
-          "client_p50_ms": 232.27,
-          "client_p95_ms": 238.46,
-          "driver_p50_ms": 89.52,
-          "driver_p95_ms": 91.23,
+          "client_p50_ms": 222.98,
+          "client_p95_ms": 329.95,
+          "driver_p50_ms": 89.55,
+          "driver_p95_ms": 95.43,
           "model_ms": 0.0,
-          "service_p50_ms": 142.75,
-          "service_p95_ms": 149.99
+          "service_p50_ms": 133.51,
+          "service_p95_ms": 234.52
         }
       },
       {
@@ -8100,7 +8100,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 1602,
-        "response_wire_bytes": 64609,
+        "response_wire_bytes": 56493,
         "retries": 1,
         "steps": [
           {
@@ -8121,13 +8121,13 @@
             "step": "work_claim_stale_conflict",
             "structured_content_bytes": 1654,
             "timing": {
-              "client_p50_ms": 27.87,
-              "client_p95_ms": 31.22,
-              "driver_p50_ms": 2.64,
-              "driver_p95_ms": 3.78,
+              "client_p50_ms": 26.46,
+              "client_p95_ms": 38.95,
+              "driver_p50_ms": 3.06,
+              "driver_p95_ms": 4.44,
               "model_ms": 0.0,
-              "service_p50_ms": 25.2,
-              "service_p95_ms": 27.45
+              "service_p50_ms": 23.03,
+              "service_p95_ms": 34.51
             },
             "tool": "work_claim"
           },
@@ -8143,19 +8143,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 383,
-            "response_wire_bytes": 31086,
+            "response_wire_bytes": 27034,
             "retries": 0,
             "role": "worker",
             "step": "work_resume_refresh",
-            "structured_content_bytes": 14814,
+            "structured_content_bytes": 12804,
             "timing": {
-              "client_p50_ms": 71.15,
-              "client_p95_ms": 77.34,
-              "driver_p50_ms": 43.45,
-              "driver_p95_ms": 44.91,
+              "client_p50_ms": 70.23,
+              "client_p95_ms": 89.36,
+              "driver_p50_ms": 43.69,
+              "driver_p95_ms": 44.59,
               "model_ms": 0.0,
-              "service_p50_ms": 27.58,
-              "service_p95_ms": 32.49
+              "service_p50_ms": 26.54,
+              "service_p95_ms": 46.32
             },
             "tool": "work_resume"
           },
@@ -8171,32 +8171,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 685,
-            "response_wire_bytes": 29834,
+            "response_wire_bytes": 25770,
             "retries": 0,
             "role": "worker",
             "step": "work_claim_retry",
-            "structured_content_bytes": 14169,
+            "structured_content_bytes": 12153,
             "timing": {
-              "client_p50_ms": 99.55,
-              "client_p95_ms": 118.35,
-              "driver_p50_ms": 45.19,
-              "driver_p95_ms": 47.27,
+              "client_p50_ms": 91.6,
+              "client_p95_ms": 99.93,
+              "driver_p50_ms": 44.46,
+              "driver_p95_ms": 46.0,
               "model_ms": 0.0,
-              "service_p50_ms": 53.75,
-              "service_p95_ms": 73.16
+              "service_p50_ms": 46.4,
+              "service_p95_ms": 55.24
             },
             "tool": "work_claim"
           }
         ],
-        "structured_content_bytes": 30637,
+        "structured_content_bytes": 26611,
         "timing": {
-          "client_p50_ms": 199.14,
-          "client_p95_ms": 216.54,
-          "driver_p50_ms": 91.58,
-          "driver_p95_ms": 95.32,
+          "client_p50_ms": 190.44,
+          "client_p95_ms": 222.73,
+          "driver_p50_ms": 91.26,
+          "driver_p95_ms": 92.78,
           "model_ms": 0.0,
-          "service_p50_ms": 107.31,
-          "service_p95_ms": 124.77
+          "service_p50_ms": 98.02,
+          "service_p95_ms": 130.14
         }
       },
       {
@@ -8214,7 +8214,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 2565,
-        "response_wire_bytes": 151479,
+        "response_wire_bytes": 135239,
         "retries": 0,
         "steps": [
           {
@@ -8229,19 +8229,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 382,
-            "response_wire_bytes": 48951,
+            "response_wire_bytes": 44895,
             "retries": 0,
             "role": "worker",
             "step": "work_resume",
-            "structured_content_bytes": 23331,
+            "structured_content_bytes": 21319,
             "timing": {
-              "client_p50_ms": 139.76,
-              "client_p95_ms": 157.8,
-              "driver_p50_ms": 3.21,
-              "driver_p95_ms": 4.04,
+              "client_p50_ms": 133.89,
+              "client_p95_ms": 190.12,
+              "driver_p50_ms": 3.27,
+              "driver_p95_ms": 4.12,
               "model_ms": 0.0,
-              "service_p50_ms": 136.82,
-              "service_p95_ms": 153.91
+              "service_p50_ms": 129.88,
+              "service_p95_ms": 186.0
             },
             "tool": "work_resume"
           },
@@ -8257,19 +8257,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 612,
-            "response_wire_bytes": 30549,
+            "response_wire_bytes": 26487,
             "retries": 0,
             "role": "worker",
             "step": "work_takeover",
-            "structured_content_bytes": 14512,
+            "structured_content_bytes": 12497,
             "timing": {
-              "client_p50_ms": 246.65,
-              "client_p95_ms": 252.89,
-              "driver_p50_ms": 45.15,
-              "driver_p95_ms": 46.37,
+              "client_p50_ms": 238.94,
+              "client_p95_ms": 333.8,
+              "driver_p50_ms": 44.8,
+              "driver_p95_ms": 46.66,
               "model_ms": 0.0,
-              "service_p50_ms": 201.44,
-              "service_p95_ms": 207.48
+              "service_p50_ms": 193.67,
+              "service_p95_ms": 287.13
             },
             "tool": "work_takeover"
           },
@@ -8285,19 +8285,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 953,
-            "response_wire_bytes": 47763,
+            "response_wire_bytes": 43701,
             "retries": 0,
             "role": "worker",
             "step": "work_checkpoint",
-            "structured_content_bytes": 22756,
+            "structured_content_bytes": 20741,
             "timing": {
-              "client_p50_ms": 151.28,
-              "client_p95_ms": 158.49,
-              "driver_p50_ms": 45.76,
-              "driver_p95_ms": 47.57,
+              "client_p50_ms": 155.93,
+              "client_p95_ms": 201.17,
+              "driver_p50_ms": 45.3,
+              "driver_p95_ms": 49.68,
               "model_ms": 0.0,
-              "service_p50_ms": 105.52,
-              "service_p95_ms": 110.92
+              "service_p50_ms": 111.33,
+              "service_p95_ms": 151.48
             },
             "tool": "work_checkpoint"
           },
@@ -8313,32 +8313,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 618,
-            "response_wire_bytes": 24216,
+            "response_wire_bytes": 20156,
             "retries": 0,
             "role": "worker",
             "step": "message_ack_addressed",
-            "structured_content_bytes": 11475,
+            "structured_content_bytes": 9461,
             "timing": {
-              "client_p50_ms": 127.31,
-              "client_p95_ms": 132.16,
-              "driver_p50_ms": 45.0,
-              "driver_p95_ms": 45.66,
+              "client_p50_ms": 120.5,
+              "client_p95_ms": 206.43,
+              "driver_p50_ms": 44.76,
+              "driver_p95_ms": 46.72,
               "model_ms": 0.0,
-              "service_p50_ms": 81.75,
-              "service_p95_ms": 87.16
+              "service_p50_ms": 76.41,
+              "service_p95_ms": 159.7
             },
             "tool": "message_ack"
           }
         ],
-        "structured_content_bytes": 72074,
+        "structured_content_bytes": 64018,
         "timing": {
-          "client_p50_ms": 664.59,
-          "client_p95_ms": 692.25,
-          "driver_p50_ms": 138.65,
-          "driver_p95_ms": 141.76,
+          "client_p50_ms": 649.84,
+          "client_p95_ms": 867.55,
+          "driver_p50_ms": 138.35,
+          "driver_p95_ms": 143.88,
           "model_ms": 0.0,
-          "service_p50_ms": 526.54,
-          "service_p95_ms": 550.49
+          "service_p50_ms": 509.23,
+          "service_p95_ms": 723.87
         }
       },
       {
@@ -8377,13 +8377,13 @@
             "step": "my_work",
             "structured_content_bytes": 5472,
             "timing": {
-              "client_p50_ms": 46.7,
-              "client_p95_ms": 51.15,
-              "driver_p50_ms": 2.33,
-              "driver_p95_ms": 2.72,
+              "client_p50_ms": 43.44,
+              "client_p95_ms": 78.02,
+              "driver_p50_ms": 2.61,
+              "driver_p95_ms": 3.68,
               "model_ms": 0.0,
-              "service_p50_ms": 44.37,
-              "service_p95_ms": 48.42
+              "service_p50_ms": 41.26,
+              "service_p95_ms": 74.33
             },
             "tool": "my_work"
           },
@@ -8405,26 +8405,26 @@
             "step": "triage_overview",
             "structured_content_bytes": 6226,
             "timing": {
-              "client_p50_ms": 40.93,
-              "client_p95_ms": 43.36,
-              "driver_p50_ms": 1.89,
-              "driver_p95_ms": 2.36,
+              "client_p50_ms": 38.71,
+              "client_p95_ms": 65.45,
+              "driver_p50_ms": 2.15,
+              "driver_p95_ms": 3.55,
               "model_ms": 0.0,
-              "service_p50_ms": 39.03,
-              "service_p95_ms": 41.0
+              "service_p50_ms": 36.79,
+              "service_p95_ms": 61.9
             },
             "tool": "triage_overview"
           }
         ],
         "structured_content_bytes": 11698,
         "timing": {
-          "client_p50_ms": 87.62,
-          "client_p95_ms": 93.54,
-          "driver_p50_ms": 4.24,
-          "driver_p95_ms": 5.01,
+          "client_p50_ms": 80.62,
+          "client_p95_ms": 143.47,
+          "driver_p50_ms": 4.77,
+          "driver_p95_ms": 7.24,
           "model_ms": 0.0,
-          "service_p50_ms": 83.4,
-          "service_p95_ms": 88.76
+          "service_p50_ms": 76.12,
+          "service_p95_ms": 136.23
         }
       },
       {
@@ -8463,26 +8463,26 @@
             "step": "task_create_ready",
             "structured_content_bytes": 3121,
             "timing": {
-              "client_p50_ms": 53.49,
-              "client_p95_ms": 67.36,
-              "driver_p50_ms": 3.2,
-              "driver_p95_ms": 3.81,
+              "client_p50_ms": 45.23,
+              "client_p95_ms": 52.7,
+              "driver_p50_ms": 3.08,
+              "driver_p95_ms": 4.89,
               "model_ms": 0.0,
-              "service_p50_ms": 50.29,
-              "service_p95_ms": 63.78
+              "service_p50_ms": 42.16,
+              "service_p95_ms": 47.81
             },
             "tool": "task_create"
           }
         ],
         "structured_content_bytes": 3121,
         "timing": {
-          "client_p50_ms": 53.49,
-          "client_p95_ms": 67.36,
-          "driver_p50_ms": 3.2,
-          "driver_p95_ms": 3.81,
+          "client_p50_ms": 45.23,
+          "client_p95_ms": 52.7,
+          "driver_p50_ms": 3.08,
+          "driver_p95_ms": 4.89,
           "model_ms": 0.0,
-          "service_p50_ms": 50.29,
-          "service_p95_ms": 63.78
+          "service_p50_ms": 42.16,
+          "service_p95_ms": 47.81
         }
       },
       {
@@ -8500,7 +8500,7 @@
         "operation_waits": 0,
         "primary_role": "coordinator+worker",
         "request_bytes": 4006,
-        "response_wire_bytes": 101903,
+        "response_wire_bytes": 93771,
         "retries": 0,
         "steps": [
           {
@@ -8521,13 +8521,13 @@
             "step": "message_mentions_prepare",
             "structured_content_bytes": 2116,
             "timing": {
-              "client_p50_ms": 16.31,
-              "client_p95_ms": 21.52,
-              "driver_p50_ms": 1.73,
-              "driver_p95_ms": 2.78,
+              "client_p50_ms": 16.59,
+              "client_p95_ms": 21.3,
+              "driver_p50_ms": 2.56,
+              "driver_p95_ms": 4.22,
               "model_ms": 0.0,
-              "service_p50_ms": 14.72,
-              "service_p95_ms": 18.75
+              "service_p50_ms": 13.77,
+              "service_p95_ms": 17.08
             },
             "tool": "message_mentions_prepare"
           },
@@ -8549,13 +8549,13 @@
             "step": "message_send_expects_reply",
             "structured_content_bytes": 3187,
             "timing": {
-              "client_p50_ms": 94.3,
-              "client_p95_ms": 102.39,
-              "driver_p50_ms": 2.45,
-              "driver_p95_ms": 3.15,
+              "client_p50_ms": 85.86,
+              "client_p95_ms": 92.12,
+              "driver_p50_ms": 2.72,
+              "driver_p95_ms": 3.31,
               "model_ms": 0.0,
-              "service_p50_ms": 92.07,
-              "service_p95_ms": 99.24
+              "service_p50_ms": 82.76,
+              "service_p95_ms": 89.58
             },
             "tool": "message_send"
           },
@@ -8571,19 +8571,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 405,
-            "response_wire_bytes": 31033,
+            "response_wire_bytes": 31031,
             "retries": 0,
             "role": "worker",
             "step": "worker_inbox_actionable",
-            "structured_content_bytes": 14823,
+            "structured_content_bytes": 14822,
             "timing": {
-              "client_p50_ms": 60.52,
-              "client_p95_ms": 63.34,
-              "driver_p50_ms": 43.56,
-              "driver_p95_ms": 45.35,
+              "client_p50_ms": 58.86,
+              "client_p95_ms": 60.62,
+              "driver_p50_ms": 43.01,
+              "driver_p95_ms": 44.2,
               "model_ms": 0.0,
-              "service_p50_ms": 16.85,
-              "service_p95_ms": 20.13
+              "service_p50_ms": 15.75,
+              "service_p95_ms": 16.47
             },
             "tool": "session_inbox"
           },
@@ -8599,19 +8599,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 539,
-            "response_wire_bytes": 24122,
+            "response_wire_bytes": 20056,
             "retries": 0,
             "role": "worker",
             "step": "worker_message_ack",
-            "structured_content_bytes": 11428,
+            "structured_content_bytes": 9411,
             "timing": {
-              "client_p50_ms": 63.57,
-              "client_p95_ms": 65.38,
-              "driver_p50_ms": 45.49,
-              "driver_p95_ms": 46.43,
+              "client_p50_ms": 61.32,
+              "client_p95_ms": 66.48,
+              "driver_p50_ms": 44.3,
+              "driver_p95_ms": 46.02,
               "model_ms": 0.0,
-              "service_p50_ms": 18.24,
-              "service_p95_ms": 19.89
+              "service_p50_ms": 17.29,
+              "service_p95_ms": 20.46
             },
             "tool": "message_ack"
           },
@@ -8627,19 +8627,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 740,
-            "response_wire_bytes": 25586,
+            "response_wire_bytes": 21522,
             "retries": 0,
             "role": "worker",
             "step": "worker_message_reply",
-            "structured_content_bytes": 12125,
+            "structured_content_bytes": 10109,
             "timing": {
-              "client_p50_ms": 103.49,
-              "client_p95_ms": 106.29,
-              "driver_p50_ms": 45.38,
-              "driver_p95_ms": 45.9,
+              "client_p50_ms": 96.49,
+              "client_p95_ms": 102.67,
+              "driver_p50_ms": 45.19,
+              "driver_p95_ms": 46.68,
               "model_ms": 0.0,
-              "service_p50_ms": 57.95,
-              "service_p95_ms": 60.83
+              "service_p50_ms": 51.6,
+              "service_p95_ms": 56.62
             },
             "tool": "message_send"
           },
@@ -8661,13 +8661,13 @@
             "step": "coord_inbox_actionable",
             "structured_content_bytes": 3029,
             "timing": {
-              "client_p50_ms": 15.54,
-              "client_p95_ms": 19.11,
-              "driver_p50_ms": 1.84,
-              "driver_p95_ms": 2.1,
+              "client_p50_ms": 14.79,
+              "client_p95_ms": 17.62,
+              "driver_p50_ms": 2.13,
+              "driver_p95_ms": 2.57,
               "model_ms": 0.0,
-              "service_p50_ms": 13.76,
-              "service_p95_ms": 17.01
+              "service_p50_ms": 12.65,
+              "service_p95_ms": 15.05
             },
             "tool": "session_inbox"
           },
@@ -8689,26 +8689,26 @@
             "step": "coord_message_ack",
             "structured_content_bytes": 1384,
             "timing": {
-              "client_p50_ms": 14.21,
-              "client_p95_ms": 16.33,
-              "driver_p50_ms": 1.72,
-              "driver_p95_ms": 2.47,
+              "client_p50_ms": 15.15,
+              "client_p95_ms": 19.92,
+              "driver_p50_ms": 2.24,
+              "driver_p95_ms": 4.65,
               "model_ms": 0.0,
-              "service_p50_ms": 12.51,
-              "service_p95_ms": 13.86
+              "service_p50_ms": 12.64,
+              "service_p95_ms": 15.27
             },
             "tool": "message_ack"
           }
         ],
-        "structured_content_bytes": 48092,
+        "structured_content_bytes": 44058,
         "timing": {
-          "client_p50_ms": 368.44,
-          "client_p95_ms": 380.9,
-          "driver_p50_ms": 141.52,
-          "driver_p95_ms": 145.83,
+          "client_p50_ms": 348.78,
+          "client_p95_ms": 363.96,
+          "driver_p50_ms": 142.42,
+          "driver_p95_ms": 147.14,
           "model_ms": 0.0,
-          "service_p50_ms": 226.84,
-          "service_p95_ms": 239.08
+          "service_p50_ms": 206.35,
+          "service_p95_ms": 220.54
         }
       },
       {
@@ -8726,7 +8726,7 @@
         "operation_waits": 0,
         "primary_role": "coordinator",
         "request_bytes": 6048,
-        "response_wire_bytes": 112409,
+        "response_wire_bytes": 112413,
         "retries": 0,
         "steps": [
           {
@@ -8747,13 +8747,13 @@
             "step": "triage_overview",
             "structured_content_bytes": 5980,
             "timing": {
-              "client_p50_ms": 10.87,
-              "client_p95_ms": 15.59,
-              "driver_p50_ms": 1.52,
-              "driver_p95_ms": 2.88,
+              "client_p50_ms": 11.18,
+              "client_p95_ms": 14.02,
+              "driver_p50_ms": 1.79,
+              "driver_p95_ms": 2.73,
               "model_ms": 0.0,
-              "service_p50_ms": 9.19,
-              "service_p95_ms": 12.72
+              "service_p50_ms": 9.35,
+              "service_p95_ms": 11.29
             },
             "tool": "triage_overview"
           },
@@ -8775,13 +8775,13 @@
             "step": "triage_create",
             "structured_content_bytes": 1572,
             "timing": {
-              "client_p50_ms": 21.7,
-              "client_p95_ms": 25.15,
-              "driver_p50_ms": 1.8,
-              "driver_p95_ms": 2.53,
+              "client_p50_ms": 20.75,
+              "client_p95_ms": 38.91,
+              "driver_p50_ms": 2.06,
+              "driver_p95_ms": 3.06,
               "model_ms": 0.0,
-              "service_p50_ms": 19.94,
-              "service_p95_ms": 22.62
+              "service_p50_ms": 18.29,
+              "service_p95_ms": 35.86
             },
             "tool": "triage_create"
           },
@@ -8803,13 +8803,13 @@
             "step": "task_bulk_edit_preview",
             "structured_content_bytes": 1014,
             "timing": {
-              "client_p50_ms": 18.92,
-              "client_p95_ms": 22.42,
-              "driver_p50_ms": 1.79,
-              "driver_p95_ms": 2.56,
+              "client_p50_ms": 18.52,
+              "client_p95_ms": 31.61,
+              "driver_p50_ms": 2.19,
+              "driver_p95_ms": 4.36,
               "model_ms": 0.0,
-              "service_p50_ms": 17.14,
-              "service_p95_ms": 19.9
+              "service_p50_ms": 16.33,
+              "service_p95_ms": 27.26
             },
             "tool": "task_bulk_edit"
           },
@@ -8825,19 +8825,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 1074,
-            "response_wire_bytes": 21239,
+            "response_wire_bytes": 21243,
             "retries": 0,
             "role": "coordinator",
             "step": "task_bulk_edit_apply",
-            "structured_content_bytes": 10142,
+            "structured_content_bytes": 10144,
             "timing": {
-              "client_p50_ms": 71.24,
-              "client_p95_ms": 77.71,
-              "driver_p50_ms": 43.47,
-              "driver_p95_ms": 45.93,
+              "client_p50_ms": 70.42,
+              "client_p95_ms": 99.46,
+              "driver_p50_ms": 43.67,
+              "driver_p95_ms": 47.58,
               "model_ms": 0.0,
-              "service_p50_ms": 27.55,
-              "service_p95_ms": 34.01
+              "service_p50_ms": 27.13,
+              "service_p95_ms": 51.88
             },
             "tool": "task_bulk_edit"
           },
@@ -8859,13 +8859,13 @@
             "step": "triage_orchestrate_start",
             "structured_content_bytes": 4732,
             "timing": {
-              "client_p50_ms": 42.94,
-              "client_p95_ms": 47.35,
-              "driver_p50_ms": 2.59,
-              "driver_p95_ms": 3.4,
+              "client_p50_ms": 39.76,
+              "client_p95_ms": 225.98,
+              "driver_p50_ms": 3.11,
+              "driver_p95_ms": 6.08,
               "model_ms": 0.0,
-              "service_p50_ms": 40.36,
-              "service_p95_ms": 43.95
+              "service_p50_ms": 36.42,
+              "service_p95_ms": 219.9
             },
             "tool": "triage_orchestrate"
           },
@@ -8887,13 +8887,13 @@
             "step": "batch_prepare",
             "structured_content_bytes": 5734,
             "timing": {
-              "client_p50_ms": 111.31,
-              "client_p95_ms": 125.68,
-              "driver_p50_ms": 2.82,
-              "driver_p95_ms": 3.46,
+              "client_p50_ms": 103.49,
+              "client_p95_ms": 325.1,
+              "driver_p50_ms": 2.86,
+              "driver_p95_ms": 5.4,
               "model_ms": 0.0,
-              "service_p50_ms": 108.74,
-              "service_p95_ms": 122.81
+              "service_p50_ms": 99.76,
+              "service_p95_ms": 321.56
             },
             "tool": "batch_prepare"
           },
@@ -8915,13 +8915,13 @@
             "step": "batch_claim",
             "structured_content_bytes": 11787,
             "timing": {
-              "client_p50_ms": 142.85,
-              "client_p95_ms": 156.26,
-              "driver_p50_ms": 44.42,
-              "driver_p95_ms": 45.17,
+              "client_p50_ms": 133.91,
+              "client_p95_ms": 185.65,
+              "driver_p50_ms": 44.11,
+              "driver_p95_ms": 45.4,
               "model_ms": 0.0,
-              "service_p50_ms": 98.47,
-              "service_p95_ms": 111.65
+              "service_p50_ms": 90.27,
+              "service_p95_ms": 140.57
             },
             "tool": "batch_claim"
           },
@@ -8943,13 +8943,13 @@
             "step": "triage_orchestrate_checkpoint",
             "structured_content_bytes": 6002,
             "timing": {
-              "client_p50_ms": 45.0,
-              "client_p95_ms": 48.09,
-              "driver_p50_ms": 3.31,
-              "driver_p95_ms": 3.93,
+              "client_p50_ms": 41.95,
+              "client_p95_ms": 96.82,
+              "driver_p50_ms": 3.57,
+              "driver_p95_ms": 4.17,
               "model_ms": 0.0,
-              "service_p50_ms": 42.0,
-              "service_p95_ms": 44.16
+              "service_p50_ms": 38.39,
+              "service_p95_ms": 93.04
             },
             "tool": "triage_orchestrate"
           },
@@ -8971,26 +8971,26 @@
             "step": "triage_orchestrate_finish",
             "structured_content_bytes": 5668,
             "timing": {
-              "client_p50_ms": 15.17,
-              "client_p95_ms": 16.12,
-              "driver_p50_ms": 1.97,
-              "driver_p95_ms": 3.01,
+              "client_p50_ms": 16.1,
+              "client_p95_ms": 59.34,
+              "driver_p50_ms": 2.5,
+              "driver_p95_ms": 3.39,
               "model_ms": 0.0,
-              "service_p50_ms": 12.81,
-              "service_p95_ms": 14.27
+              "service_p50_ms": 13.66,
+              "service_p95_ms": 56.58
             },
             "tool": "triage_orchestrate"
           }
         ],
-        "structured_content_bytes": 52631,
+        "structured_content_bytes": 52633,
         "timing": {
-          "client_p50_ms": 481.17,
-          "client_p95_ms": 529.63,
-          "driver_p50_ms": 103.81,
-          "driver_p95_ms": 108.0,
+          "client_p50_ms": 460.96,
+          "client_p95_ms": 999.14,
+          "driver_p50_ms": 105.23,
+          "driver_p95_ms": 120.81,
           "model_ms": 0.0,
-          "service_p50_ms": 375.11,
-          "service_p95_ms": 421.63
+          "service_p50_ms": 354.87,
+          "service_p95_ms": 878.33
         }
       },
       {
@@ -9008,7 +9008,7 @@
         "operation_waits": 0,
         "primary_role": "worker",
         "request_bytes": 5842,
-        "response_wire_bytes": 133533,
+        "response_wire_bytes": 113205,
         "retries": 0,
         "steps": [
           {
@@ -9023,19 +9023,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 793,
-            "response_wire_bytes": 32090,
+            "response_wire_bytes": 28024,
             "retries": 0,
             "role": "worker",
             "step": "work_checkpoint",
-            "structured_content_bytes": 15272,
+            "structured_content_bytes": 13255,
             "timing": {
-              "client_p50_ms": 84.78,
-              "client_p95_ms": 88.03,
-              "driver_p50_ms": 44.11,
-              "driver_p95_ms": 45.55,
+              "client_p50_ms": 82.89,
+              "client_p95_ms": 116.17,
+              "driver_p50_ms": 43.99,
+              "driver_p95_ms": 45.28,
               "model_ms": 0.0,
-              "service_p50_ms": 40.81,
-              "service_p95_ms": 43.01
+              "service_p50_ms": 39.22,
+              "service_p95_ms": 70.89
             },
             "tool": "work_checkpoint"
           },
@@ -9057,13 +9057,13 @@
             "step": "stage_report_upload",
             "structured_content_bytes": 998,
             "timing": {
-              "client_p50_ms": 328.34,
-              "client_p95_ms": 340.28,
-              "driver_p50_ms": 216.53,
-              "driver_p95_ms": 230.55,
+              "client_p50_ms": 308.11,
+              "client_p95_ms": 463.77,
+              "driver_p50_ms": 203.92,
+              "driver_p95_ms": 330.54,
               "model_ms": 0.0,
-              "service_p50_ms": 110.78,
-              "service_p95_ms": 115.62
+              "service_p50_ms": 105.88,
+              "service_p95_ms": 154.91
             },
             "tool": "upload_reserve+transfer_put"
           },
@@ -9079,19 +9079,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 704,
-            "response_wire_bytes": 23960,
+            "response_wire_bytes": 19894,
             "retries": 0,
             "role": "worker",
             "step": "attachment_add",
-            "structured_content_bytes": 11346,
+            "structured_content_bytes": 9329,
             "timing": {
-              "client_p50_ms": 390.27,
-              "client_p95_ms": 442.78,
-              "driver_p50_ms": 45.25,
-              "driver_p95_ms": 46.09,
+              "client_p50_ms": 389.54,
+              "client_p95_ms": 491.68,
+              "driver_p50_ms": 44.99,
+              "driver_p95_ms": 46.27,
               "model_ms": 0.0,
-              "service_p50_ms": 345.02,
-              "service_p95_ms": 397.18
+              "service_p50_ms": 343.39,
+              "service_p95_ms": 445.41
             },
             "tool": "attachment_add"
           },
@@ -9107,19 +9107,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 391,
-            "response_wire_bytes": 27990,
+            "response_wire_bytes": 23924,
             "retries": 0,
             "role": "worker",
             "step": "work_submit_prepare",
-            "structured_content_bytes": 13352,
+            "structured_content_bytes": 11335,
             "timing": {
-              "client_p50_ms": 181.05,
-              "client_p95_ms": 191.4,
-              "driver_p50_ms": 43.94,
-              "driver_p95_ms": 45.94,
+              "client_p50_ms": 165.01,
+              "client_p95_ms": 196.78,
+              "driver_p50_ms": 43.97,
+              "driver_p95_ms": 44.47,
               "model_ms": 0.0,
-              "service_p50_ms": 137.64,
-              "service_p95_ms": 147.2
+              "service_p50_ms": 120.82,
+              "service_p95_ms": 152.47
             },
             "tool": "work_submit_prepare"
           },
@@ -9135,19 +9135,19 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 1700,
-            "response_wire_bytes": 22206,
+            "response_wire_bytes": 18140,
             "retries": 0,
             "role": "worker",
             "step": "work_validate_submit",
-            "structured_content_bytes": 10556,
+            "structured_content_bytes": 8539,
             "timing": {
-              "client_p50_ms": 113.02,
-              "client_p95_ms": 118.67,
-              "driver_p50_ms": 43.96,
-              "driver_p95_ms": 44.66,
+              "client_p50_ms": 104.82,
+              "client_p95_ms": 114.84,
+              "driver_p50_ms": 43.72,
+              "driver_p95_ms": 46.17,
               "model_ms": 0.0,
-              "service_p50_ms": 69.21,
-              "service_p95_ms": 74.57
+              "service_p50_ms": 61.84,
+              "service_p95_ms": 70.76
             },
             "tool": "work_validate"
           },
@@ -9163,32 +9163,32 @@
             "mcp_calls": 1,
             "operation_waits": 0,
             "request_bytes": 1739,
-            "response_wire_bytes": 26076,
+            "response_wire_bytes": 22012,
             "retries": 0,
             "role": "worker",
             "step": "work_submit",
-            "structured_content_bytes": 12379,
+            "structured_content_bytes": 10363,
             "timing": {
-              "client_p50_ms": 140.63,
-              "client_p95_ms": 152.9,
-              "driver_p50_ms": 44.58,
-              "driver_p95_ms": 46.03,
+              "client_p50_ms": 135.64,
+              "client_p95_ms": 149.13,
+              "driver_p50_ms": 44.87,
+              "driver_p95_ms": 48.18,
               "model_ms": 0.0,
-              "service_p50_ms": 96.06,
-              "service_p95_ms": 107.43
+              "service_p50_ms": 90.57,
+              "service_p95_ms": 103.52
             },
             "tool": "work_submit"
           }
         ],
-        "structured_content_bytes": 63903,
+        "structured_content_bytes": 53819,
         "timing": {
-          "client_p50_ms": 1245.59,
-          "client_p95_ms": 1282.17,
-          "driver_p50_ms": 438.7,
-          "driver_p95_ms": 453.38,
+          "client_p50_ms": 1185.06,
+          "client_p95_ms": 1460.42,
+          "driver_p50_ms": 424.19,
+          "driver_p95_ms": 551.96,
           "model_ms": 0.0,
-          "service_p50_ms": 803.14,
-          "service_p95_ms": 844.4
+          "service_p50_ms": 763.3,
+          "service_p95_ms": 908.46
         }
       },
       {
@@ -9227,13 +9227,13 @@
             "step": "my_work_review",
             "structured_content_bytes": 5744,
             "timing": {
-              "client_p50_ms": 46.01,
-              "client_p95_ms": 48.36,
-              "driver_p50_ms": 2.19,
-              "driver_p95_ms": 3.05,
+              "client_p50_ms": 42.45,
+              "client_p95_ms": 52.24,
+              "driver_p50_ms": 2.62,
+              "driver_p95_ms": 3.02,
               "model_ms": 0.0,
-              "service_p50_ms": 43.76,
-              "service_p95_ms": 46.44
+              "service_p50_ms": 40.02,
+              "service_p95_ms": 49.23
             },
             "tool": "my_work"
           },
@@ -9255,13 +9255,13 @@
             "step": "work_claim_review",
             "structured_content_bytes": 4329,
             "timing": {
-              "client_p50_ms": 98.45,
-              "client_p95_ms": 105.4,
-              "driver_p50_ms": 2.47,
-              "driver_p95_ms": 2.95,
+              "client_p50_ms": 92.71,
+              "client_p95_ms": 125.26,
+              "driver_p50_ms": 3.19,
+              "driver_p95_ms": 3.86,
               "model_ms": 0.0,
-              "service_p50_ms": 95.93,
-              "service_p95_ms": 102.69
+              "service_p50_ms": 89.52,
+              "service_p95_ms": 121.4
             },
             "tool": "work_claim"
           },
@@ -9283,13 +9283,13 @@
             "step": "review_evidence_add",
             "structured_content_bytes": 1254,
             "timing": {
-              "client_p50_ms": 300.05,
-              "client_p95_ms": 311.93,
-              "driver_p50_ms": 2.37,
-              "driver_p95_ms": 3.25,
+              "client_p50_ms": 256.28,
+              "client_p95_ms": 341.1,
+              "driver_p50_ms": 2.61,
+              "driver_p95_ms": 4.42,
               "model_ms": 0.0,
-              "service_p50_ms": 297.86,
-              "service_p95_ms": 309.69
+              "service_p50_ms": 253.98,
+              "service_p95_ms": 338.49
             },
             "tool": "review_evidence_add"
           },
@@ -9311,13 +9311,13 @@
             "step": "review_prepare_assessment",
             "structured_content_bytes": 10819,
             "timing": {
-              "client_p50_ms": 101.99,
-              "client_p95_ms": 108.31,
-              "driver_p50_ms": 43.75,
-              "driver_p95_ms": 44.61,
+              "client_p50_ms": 105.1,
+              "client_p95_ms": 114.06,
+              "driver_p50_ms": 42.84,
+              "driver_p95_ms": 44.17,
               "model_ms": 0.0,
-              "service_p50_ms": 58.75,
-              "service_p95_ms": 64.0
+              "service_p50_ms": 61.52,
+              "service_p95_ms": 71.31
             },
             "tool": "review_prepare_assessment"
           },
@@ -9339,13 +9339,13 @@
             "step": "work_validate_review",
             "structured_content_bytes": 727,
             "timing": {
-              "client_p50_ms": 93.68,
-              "client_p95_ms": 98.36,
-              "driver_p50_ms": 2.5,
-              "driver_p95_ms": 3.13,
+              "client_p50_ms": 91.18,
+              "client_p95_ms": 159.69,
+              "driver_p50_ms": 2.58,
+              "driver_p95_ms": 4.04,
               "model_ms": 0.0,
-              "service_p50_ms": 90.55,
-              "service_p95_ms": 95.3
+              "service_p50_ms": 87.91,
+              "service_p95_ms": 156.63
             },
             "tool": "work_validate"
           },
@@ -9367,26 +9367,26 @@
             "step": "review_record_pass",
             "structured_content_bytes": 14572,
             "timing": {
-              "client_p50_ms": 191.79,
-              "client_p95_ms": 197.06,
-              "driver_p50_ms": 44.95,
-              "driver_p95_ms": 46.77,
+              "client_p50_ms": 188.87,
+              "client_p95_ms": 244.66,
+              "driver_p50_ms": 45.47,
+              "driver_p95_ms": 46.35,
               "model_ms": 0.0,
-              "service_p50_ms": 145.9,
-              "service_p95_ms": 152.77
+              "service_p50_ms": 144.55,
+              "service_p95_ms": 198.97
             },
             "tool": "review_record"
           }
         ],
         "structured_content_bytes": 37445,
         "timing": {
-          "client_p50_ms": 831.8,
-          "client_p95_ms": 839.35,
-          "driver_p50_ms": 98.28,
-          "driver_p95_ms": 101.75,
+          "client_p50_ms": 781.21,
+          "client_p95_ms": 908.54,
+          "driver_p50_ms": 100.7,
+          "driver_p95_ms": 101.6,
           "model_ms": 0.0,
-          "service_p50_ms": 734.28,
-          "service_p95_ms": 740.7
+          "service_p50_ms": 680.37,
+          "service_p95_ms": 810.66
         }
       }
     ]
@@ -9402,11 +9402,29 @@
       "subject": "worker"
     },
     {
+      "after": 184774.0,
+      "before": 182852.0,
+      "delta_pct": 1.1,
+      "explanation": "Pass 34-35 write responses attach reconciliation (CL-661, ~1.5 KB/write), recovery, and terminal closeout (CL-326) safety metadata.",
+      "metric": "response_wire_bytes",
+      "scope": "discovery",
+      "subject": "worker"
+    },
+    {
       "after": 168.0,
       "before": 154.0,
       "delta_pct": 9.1,
       "explanation": "Passes 31-35 added 14 daily-workflow, coordination, preflight, and reconciliation tools while CL-638 removed all deprecated schema fields (69 worker/coordinator, 47 reviewer).",
       "metric": "tool_count",
+      "scope": "discovery",
+      "subject": "coordinator"
+    },
+    {
+      "after": 186634.0,
+      "before": 184714.0,
+      "delta_pct": 1.0,
+      "explanation": "Pass 34-35 write responses attach reconciliation (CL-661, ~1.5 KB/write), recovery, and terminal closeout (CL-326) safety metadata.",
+      "metric": "response_wire_bytes",
       "scope": "discovery",
       "subject": "coordinator"
     },
@@ -9420,52 +9438,43 @@
       "subject": "reviewer"
     },
     {
-      "after": 100300.0,
+      "after": 101986.0,
       "before": 90096.0,
-      "delta_pct": 11.3,
+      "delta_pct": 13.2,
       "explanation": "Adding 14 new tools (+25.5%) onto reviewer's smaller 55-tool catalog exceeded CL-638's 47-field cleanup; reviewer discovery service p50 still dropped.",
       "metric": "response_wire_bytes",
       "scope": "discovery",
       "subject": "reviewer"
     },
     {
-      "after": 75634.0,
+      "after": 67496.0,
       "before": 44918.0,
-      "delta_pct": 68.4,
-      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (~12-20 KB wire/call due to duplicated 212 B AEAD notification_ref in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
+      "delta_pct": 50.3,
+      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (one ~212 B AEAD notification_ref each since CL-735, in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
       "metric": "response_wire_bytes",
       "scope": "legacy_compatible",
       "subject": "pickup_conflict_retry"
     },
     {
-      "after": 231844.0,
+      "after": 215548.0,
       "before": 165640.0,
-      "delta_pct": 40.0,
-      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (~12-20 KB wire/call due to duplicated 212 B AEAD notification_ref in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
+      "delta_pct": 30.1,
+      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (one ~212 B AEAD notification_ref each since CL-735, in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
       "metric": "response_wire_bytes",
       "scope": "legacy_compatible",
       "subject": "resume_worker"
     },
     {
-      "after": 615.14,
+      "after": 559.25,
       "before": 359.32,
-      "delta_pct": 71.2,
+      "delta_pct": 55.6,
       "explanation": "Per-reply AEAD sealing for 8 _checklist.pending_notes pointers (CL-650), changes_since_prior scanning (CL-644), and addressed-direction evidence checks in debug build.",
       "metric": "service_p50_ms",
       "scope": "legacy_compatible",
       "subject": "resume_worker"
     },
     {
-      "after": 138.6,
-      "before": 122.19,
-      "delta_pct": 13.4,
-      "explanation": "Single-host debug-profile PostgreSQL 19 timing variance plus Pass 35 reconciliation/admission metadata work.",
-      "metric": "service_p50_ms",
-      "scope": "legacy_compatible",
-      "subject": "resume_coordinator"
-    },
-    {
-      "after": 26338.0,
+      "after": 26342.0,
       "before": 23018.0,
       "delta_pct": 14.4,
       "explanation": "Pass 34-35 write responses attach reconciliation (CL-661, ~1.5 KB/write), recovery, and terminal closeout (CL-326) safety metadata.",
@@ -9474,25 +9483,25 @@
       "subject": "ticket_creation"
     },
     {
-      "after": 104.88,
+      "after": 96.05,
       "before": 85.0,
-      "delta_pct": 23.4,
-      "explanation": "Single-host debug-profile PostgreSQL 19 timing variance plus Pass 35 reconciliation/admission metadata work.",
+      "delta_pct": 13.0,
+      "explanation": "Pass 34-35 atomic task_create validation/reconciliation and permission checks on the legacy 4-call sequence in debug build.",
       "metric": "service_p50_ms",
       "scope": "legacy_compatible",
       "subject": "ticket_creation"
     },
     {
-      "after": 199034.0,
+      "after": 190370.0,
       "before": 166840.0,
-      "delta_pct": 19.3,
-      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (~12-20 KB wire/call due to duplicated 212 B AEAD notification_ref in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
+      "delta_pct": 14.1,
+      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (one ~212 B AEAD notification_ref each since CL-735, in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
       "metric": "response_wire_bytes",
       "scope": "legacy_compatible",
       "subject": "message_and_reply"
     },
     {
-      "after": 99232.0,
+      "after": 99224.0,
       "before": 95576.0,
       "delta_pct": 3.8,
       "explanation": "Pass 34-35 write responses attach reconciliation (CL-661, ~1.5 KB/write), recovery, and terminal closeout (CL-326) safety metadata.",
@@ -9501,25 +9510,25 @@
       "subject": "triage_planning"
     },
     {
-      "after": 129543.0,
+      "after": 113271.0,
       "before": 76923.0,
-      "delta_pct": 68.4,
-      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (~12-20 KB wire/call due to duplicated 212 B AEAD notification_ref in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
+      "delta_pct": 47.3,
+      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (one ~212 B AEAD notification_ref each since CL-735, in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
       "metric": "response_wire_bytes",
       "scope": "legacy_compatible",
       "subject": "submission"
     },
     {
-      "after": 611.77,
+      "after": 625.43,
       "before": 455.69,
-      "delta_pct": 34.3,
+      "delta_pct": 37.2,
       "explanation": "attachment_add stalled-PUT verification/recovery checks (CL-571/CL-573) plus work_submit_prepare and work_validate preflight in submission_v2 (debug build).",
       "metric": "service_p50_ms",
       "scope": "legacy_compatible",
       "subject": "submission"
     },
     {
-      "after": 150024.0,
+      "after": 149994.0,
       "before": 127688.0,
       "delta_pct": 17.5,
       "explanation": "Pass 34-35 write responses attach reconciliation (CL-661, ~1.5 KB/write), recovery, and terminal closeout (CL-326) safety metadata.",
@@ -9528,34 +9537,34 @@
       "subject": "review"
     },
     {
-      "after": 808.42,
+      "after": 755.42,
       "before": 544.99,
-      "delta_pct": 48.3,
+      "delta_pct": 38.6,
       "explanation": "Pass 34-35 review contract/evidence checks and closeout/reconciliation assembly (plus read-only work_validate preflight in review_v2) in debug build.",
       "metric": "service_p50_ms",
       "scope": "legacy_compatible",
       "subject": "review"
     },
     {
-      "after": 64609.0,
+      "after": 56493.0,
       "before": 44918.0,
-      "delta_pct": 43.8,
-      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (~12-20 KB wire/call due to duplicated 212 B AEAD notification_ref in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
+      "delta_pct": 25.8,
+      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (one ~212 B AEAD notification_ref each since CL-735, in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
       "metric": "response_wire_bytes",
       "scope": "post_overhaul",
       "subject": "pickup_conflict_retry_v2"
     },
     {
-      "after": 526.54,
+      "after": 509.23,
       "before": 359.32,
-      "delta_pct": 46.5,
+      "delta_pct": 41.7,
       "explanation": "Per-reply AEAD sealing for 8 _checklist.pending_notes pointers (CL-650), changes_since_prior scanning (CL-644), and addressed-direction evidence checks in debug build.",
       "metric": "service_p50_ms",
       "scope": "post_overhaul",
       "subject": "resume_worker_v2"
     },
     {
-      "after": 112409.0,
+      "after": 112413.0,
       "before": 95576.0,
       "delta_pct": 17.6,
       "explanation": "Atomic task_bulk_edit audit rows + triage_overview + Pass 35 reconciliation blocks (+1.5 KB/write) add ~17 KB while cutting calls (-10.0%) and lowering service p50.",
@@ -9573,27 +9582,27 @@
       "subject": "submission_v2"
     },
     {
-      "after": 133533.0,
+      "after": 113205.0,
       "before": 76923.0,
-      "delta_pct": 73.6,
-      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (~12-20 KB wire/call due to duplicated 212 B AEAD notification_ref in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
+      "delta_pct": 47.2,
+      "explanation": "CL-650 _checklist.pending_notes appends up to 8 unread-note pointers (one ~212 B AEAD notification_ref each since CL-735, in text+structuredContent) plus Pass 35 reconciliation/recovery blocks.",
       "metric": "response_wire_bytes",
       "scope": "post_overhaul",
       "subject": "submission_v2"
     },
     {
-      "after": 803.14,
+      "after": 763.3,
       "before": 455.69,
-      "delta_pct": 76.2,
+      "delta_pct": 67.5,
       "explanation": "attachment_add stalled-PUT verification/recovery checks (CL-571/CL-573) plus work_submit_prepare and work_validate preflight in submission_v2 (debug build).",
       "metric": "service_p50_ms",
       "scope": "post_overhaul",
       "subject": "submission_v2"
     },
     {
-      "after": 734.28,
+      "after": 680.37,
       "before": 544.99,
-      "delta_pct": 34.7,
+      "delta_pct": 24.8,
       "explanation": "Pass 34-35 review contract/evidence checks and closeout/reconciliation assembly (plus read-only work_validate preflight in review_v2) in debug build.",
       "metric": "service_p50_ms",
       "scope": "post_overhaul",

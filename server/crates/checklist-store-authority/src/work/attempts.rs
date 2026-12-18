@@ -29,6 +29,7 @@ pub(super) struct Attempt {
     pub details: Value,
 }
 
+// load/descendants format per call: this crate is at its 5,000-line cap (CL-684).
 const COLUMNS: &str = "id::text,task_id::text AS task,session_id::text AS session,principal::text,
     authorization_generation::bigint AS generation,authority_incarnation AS incarnation,
     authority_epoch::bigint,token_verifier::bytea,phase,state,revision::bigint,

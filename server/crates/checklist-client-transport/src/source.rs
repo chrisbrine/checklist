@@ -31,6 +31,15 @@ pub struct FileScopeCommand<'a> {
     pub deadline: Instant,
 }
 
+impl FileScopeCommand<'_> {
+    pub fn uses_frozen_scopes(&self) -> bool {
+        matches!(
+            self.method,
+            "batch_claim" | "work_handoff_accept" | "work_child_accept"
+        )
+    }
+}
+
 /// Trusted file and Git access in the broker's proved local workspace.
 pub trait SourceCapture: Send + Sync + 'static {
     /// A binding can require the host to consume its attachment leases.

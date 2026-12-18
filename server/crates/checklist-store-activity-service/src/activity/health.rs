@@ -2,6 +2,7 @@ mod observation;
 mod projection;
 mod lookup;
 mod reply;
+mod ticket_sql;
 pub use observation::observe_activity_health;
 use projection::view;
 pub use reply::{health_respond, reconcile_health_reply};
@@ -163,27 +164,10 @@ async fn ticket(
     id: &str,
     write: bool,
 ) -> Result<Ticket, Error> {
-    const BASE: &str = "SELECT t.revision::bigint, s.category,
-           COALESCE((t.details->>'acceptance_revision')::bigint,1) AS acceptance,
-           t.current_manifest_id::text AS manifest,
-           floor(EXTRACT(EPOCH FROM t.created_at))::bigint AS created,
-           t.details->'work_health' AS health,p.details->'work_health_settings' AS settings,
-           p.details->>'work_health_generation' AS settings_generation,
-           floor(EXTRACT(EPOCH FROM (p.details->>'work_health_changed_at')::timestamptz))::bigint
-                AS settings_changed_at
-        FROM checklist.tickets t
-        JOIN checklist.projects p ON p.id=t.project_id AND NOT p.archived
-        JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-        WHERE t.project_id=$1 AND t.id=$2 AND NOT t.purged AND NOT t.trashed AND NOT t.archived";
     if !identifier_valid(project) || !identifier_valid(id) {
         return Err(Error::InvalidInput);
     }
-    let statement = if write {
-        sqlx::AssertSqlSafe(format!("{BASE} FOR UPDATE OF t FOR SHARE OF p"))
-    } else {
-        sqlx::AssertSqlSafe(BASE.to_owned())
-    };
-    sqlx::query_as(statement)
+    sqlx::query_as(sqlx::AssertSqlSafe(ticket_sql::ticket_sql(write)))
         .bind(project)
         .bind(id)
         .fetch_optional(db)

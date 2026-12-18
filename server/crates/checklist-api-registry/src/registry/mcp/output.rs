@@ -23,26 +23,36 @@ impl Registry {
             Some(raw) => rpc_result(id, &raw, sse),
             None => encode_mcp_rpc(id, &result, sse),
         };
-        let mut res = self.raw(ext, wire);
-        if !res.status().is_success()
-            && let Some(r) = projection_refusal(&result, output.receipt_id.as_deref(), res.status())
+        let mut response = self.raw(ext, wire);
+        if !response.status().is_success()
+            && let Some(refusal) =
+                projection_refusal(&result, output.receipt_id.as_deref(), response.status())
         {
-            let r = decorate_projection(&result, output.call.as_ref(), output.applied_receipt, r);
+            let refusal = decorate_projection(
+                &result,
+                output.call.as_ref(),
+                output.applied_receipt,
+                refusal,
+            );
             // The bounded refusal must still be delivered when the normal
             // output pool is exhausted. Only the caller's RPC ID is echoed.
-            res = Response::new(Body::from(encode_mcp_rpc(id, &r, sse)));
-            res.extensions_mut().insert(super::super::BoundedRawOutput);
+            response = Response::new(Body::from(encode_mcp_rpc(id, &refusal, sse)));
+            response
+                .extensions_mut()
+                .insert(super::super::BoundedRawOutput);
             let content_type = HeaderValue::from_static("application/json");
-            res.headers_mut().insert(header::CONTENT_TYPE, content_type);
-            no_store(&mut res);
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, content_type);
+            no_store(&mut response);
         }
-        if sse && res.status().is_success() {
-            sse_headers(&mut res);
+        if sse && response.status().is_success() {
+            sse_headers(&mut response);
         }
         if let Some(authority) = authority {
-            protect_response(&mut res, authority);
+            protect_response(&mut response, authority);
         }
-        res
+        response
     }
 }
 
@@ -54,7 +64,10 @@ pub(super) fn protect_response(response: &mut Response, authority: StreamAuthori
     };
     extensions.insert(authority);
 }
-pub(super) fn combined_authority(first: StreamAuthority, second: StreamAuthority) -> StreamAuthority {
+pub(super) fn combined_authority(
+    first: StreamAuthority,
+    second: StreamAuthority,
+) -> StreamAuthority {
     StreamAuthority::new(move || {
         let (first, second) = (first.clone(), second.clone());
         async move { first.check().await && second.check().await }

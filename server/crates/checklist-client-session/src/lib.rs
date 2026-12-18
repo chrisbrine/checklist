@@ -184,11 +184,16 @@ impl Session {
 
     pub async fn admit_file_scopes(
         &self,
-        batch: Option<&checklist_domain::authority::BatchClaimScope>,
+        lookup: Option<&checklist_domain::authority::FileScopeLookup>,
     ) -> Result<Admission, Error> {
+        use checklist_domain::authority::FileScopeLookup;
         let mut body = serde_json::json!({"file_scope":true});
-        if let Some(batch) = batch {
-            body["batch_claim"] = serde_json::json!(batch);
+        match lookup {
+            Some(FileScopeLookup::Batch(batch)) => body["batch_claim"] = serde_json::json!(batch),
+            Some(FileScopeLookup::Transfer(transfer)) => {
+                body["transfer_accept"] = serde_json::json!(transfer);
+            }
+            None => {}
         }
         let request = checklist_client_transport::http::with_json(
             self.request(Method::POST, &["v1", "command-admissions"]),

@@ -24,8 +24,12 @@ mod ac3_review;
 mod ac3_rework;
 #[path = "pass36_triage_handoff/bootstrap.rs"]
 mod bootstrap;
+#[path = "pass36_triage_handoff/cl736_client.rs"]
+mod cl736_client;
 #[path = "pass36_triage_handoff/cl736_cross_workspace.rs"]
 mod cl736_cross_workspace;
+#[path = "pass36_triage_handoff/cl736_refusals.rs"]
+mod cl736_refusals;
 #[path = "pass36_triage_handoff/env.rs"]
 mod env;
 #[path = "pass36_triage_handoff/env_io.rs"]

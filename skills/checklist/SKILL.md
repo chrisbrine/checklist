@@ -5,12 +5,12 @@ description: Coordinate tickets via Checklist MCP for Claude, Codex, and Gemini.
 
 # Checklist
 
-1. Cite `KEY "Title"`. Tools take UUIDs/keys (`NOT_FOUND` + `details.field`); discovered schemas only; omit `command_id` on new writes.
+1. Cite `KEY "Title"`; tools accept UUIDs/keys (`NOT_FOUND` + `details.field`); discovered schemas only; omit `command_id` on new writes.
 2. Workspace: `project_resolve` (no `workspace_path`); container: `project_create` + `project_workspace_bind`.
-3. Claim right after `task_context`; reviews exclude contributors; silence never releases a claim; recover: `work_takeover`; output outside repo ([reports](references/reports.md)).
-4. Triages (`docs/triage-orchestrators.md`): orchestrator holds the Triage and gets its messages; each thread claims its ticket and gets its messages. Add tickets made mid-pass.
+3. Claim after `task_context`; non-contributor review; silence never frees claims; `work_takeover` recovers; reports outside repo ([reports](references/reports.md)).
+4. Triages (`docs/triage-orchestrators.md`): orchestrator owns Triage/messages; each thread claims its ticket/messages; add mid-pass tickets.
 
-## Start here
+## Start
 
 - [Quick start](references/quick-start.md) — discover, read, claim, checkpoint, note, submit, recover
 - [Worker](references/worker-guide.md) ([work](references/work.md), [closeout](references/closeout.md)) | [Coordinator](references/coordinator-guide.md) ([coordinate](references/coordinate.md), [orchestrate](references/orchestration.md)) | [Reviewer](references/reviewer-guide.md) ([review](references/review.md))

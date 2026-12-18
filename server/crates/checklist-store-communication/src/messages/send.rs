@@ -200,11 +200,6 @@ async fn validate_note_content(
 }
 
 #[derive(Clone, Copy)]
-struct Flags {
-    protected: bool,
-    bounded_reply: bool,
-    tracked_reply: bool,
-}
 struct Routing<'a> {
     protected: bool,
     bounded_reply: bool,
@@ -221,41 +216,15 @@ async fn deliver(
     state: Routing<'_>,
 ) -> Result<Value, Fault> {
     let Routing {
-        protected,
         bounded_reply,
-        tracked_reply,
         reply,
+        ..
     } = state;
-    validation::scope(
-        db,
-        work,
-        input,
-        &note,
-        explicit,
-        Flags {
-            protected,
-            bounded_reply,
-            tracked_reply,
-        },
-    )
-    .await?;
+    validation::scope(db, work, input, &note, explicit, state).await?;
     if let Some(content) = input.content.as_ref() {
         validate_note_content(db, work.project, &mut note, content).await?;
     }
-    let route = routing_phase::route(
-        db,
-        work,
-        input,
-        &mut note,
-        explicit,
-        Routing {
-            protected,
-            bounded_reply,
-            tracked_reply,
-            reply,
-        },
-    )
-    .await?;
+    let route = routing_phase::route(db, work, input, &mut note, explicit, state).await?;
     finalization::correction(db, work, input, &mut note).await?;
     finalization::permit_reply(work, input, explicit, &route, &mut note, bounded_reply)?;
     finalization::finish(

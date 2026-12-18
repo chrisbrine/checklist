@@ -230,7 +230,7 @@ async fn cancelled_enrollment_cannot_exchange_and_unbound_discovery_hides_cached
     )
     .await;
     assert_eq!(names(&replies[0]), ["service_info"]);
-    assert_eq!(replies[1]["error"]["code"], -32800);
+    assert_eq!(replies[1]["error"]["code"], REQUEST_CANCELLED);
     assert!(host.enrolls.is_empty());
     assert_eq!(host.exchanges, 0);
 }

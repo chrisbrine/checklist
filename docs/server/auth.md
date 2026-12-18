@@ -670,14 +670,25 @@ The journal distinguishes a failed local proof recheck from an upstream HTTP
 refusal and includes a failed cached attempt when the fresh attempt also fails.
 The shim requests a tool catalog reload after each reply that the broker marks
 because the tools that `tools/list` gives changed: the first enrollment on a channel
-that has not listed, a later enrollment that grows or shrinks the list, or a lost
-enrollment. An `isError` reply that still enrolled is marked too, and the shim
-strips the mark before it writes the reply (see the MCP contract's tool catalog).
-The shim drops the reply to a call that the client cancelled, so the broker marks
-the change of that call on the next reply that the client receives. When the
-cancel crosses the reply, the broker marks the next reply in any case. A broker that
-never marks, the Mac broker in Local mode, gets one reload request after the first
-successful call.
+that has not listed, a later enrollment that grows, shrinks, or changes a tool
+definition, or a lost enrollment (revocation or capacity eviction). An `isError`
+reply that still enrolled or evicted is marked too, and the shim strips the mark
+before it writes the reply (see the MCP contract's tool catalog). When the client
+cancels an in-flight call (including `project_workspace_bind`), the broker replies
+with `-32800` (`REQUEST_CANCELLED`), which the shim drops; the broker holds the
+pending change and marks the next delivered call reply if the listed tools still
+differ, unless a `tools/list` serves the current tools first. When a cancel reaches
+the broker after it already sent the reply (a `tools/list` included), the shim
+dropped that reply, so the broker clears its announced list and marks the next
+delivered call reply even when the list did not change, unless a `tools/list` runs
+first (which can send one extra notice). Both the Mac broker in Local mode (which
+never marks) and container channels start with a one-shot first-call fallback: the
+first non-error `tools/call` reply triggers one reload notice and clears the
+fallback (`tools/list` and unmarked `isError` calls do not). On a container channel,
+a broker mark on or before that first successful call consumes the fallback so no
+second notice follows; when the first successful call carries no mark (the usual
+case when `tools/list` already matched the first enrollment), the channel still gets
+that one extra reload notice, and later unmarked calls get none.
 
 The Linux container host can include its configured current shim SHA-256 after an
 `UNKNOWN_SHIM` refusal (CL-563). The CLI accepts that pin only from the

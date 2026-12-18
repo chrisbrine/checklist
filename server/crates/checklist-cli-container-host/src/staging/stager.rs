@@ -247,7 +247,7 @@ impl SourceCapture for Stager {
                 provider_mountinfo: &mountinfo,
             },
             files,
-            command.method == "batch_claim",
+            command.uses_frozen_scopes(),
             command.deadline.into_std(),
         )?;
         self.verify_capture()?;

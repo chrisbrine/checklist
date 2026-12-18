@@ -293,12 +293,21 @@ fn transfer_scope_parsers_preserve_order_and_reject_invalid_values() {
         "lanes": []
     });
     assert_eq!(
-        batch::parse_delegated_access(stored),
-        Some(vec![Access::Read, Access::Write])
+        batch::parse_delegated_files(stored),
+        Some(vec![
+            RequestedFile {
+                path: "/repo/a.rs".into(),
+                access: Access::Read,
+            },
+            RequestedFile {
+                path: "/repo/b.rs".into(),
+                access: Access::Write,
+            },
+        ])
     );
     assert_eq!(
-        batch::parse_delegated_access(json!({"files": [], "lanes": []})),
+        batch::parse_delegated_files(json!({"files": [], "lanes": []})),
         Some(Vec::new())
     );
-    assert_eq!(batch::parse_delegated_access(json!("bad")), None);
+    assert_eq!(batch::parse_delegated_files(json!("bad")), None);
 }

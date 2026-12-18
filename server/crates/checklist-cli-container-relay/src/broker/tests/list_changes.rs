@@ -167,3 +167,36 @@ async fn the_stored_catalog_lists_before_the_first_enrollment_only() {
     );
     assert!(host.enrolls.len() == 1 && host.exchanges == 1);
 }
+
+/// CL-687: a later enrollment whose `project_workspace_bind` call is cancelled
+/// mid-request holds the catalog change until the next delivered reply or `tools/list`.
+#[tokio::test]
+async fn a_cancelled_workspace_bind_on_a_later_enrollment_marks_the_next_reply() {
+    let first = vec![json!({"name":"ticket_get","annotations":{"readOnlyHint":true}})];
+    let second = vec![
+        first[0].clone(),
+        json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
+    ];
+    for (between, expected) in [("tools/call", true), ("tools/list", false)] {
+        let mut host = Fake {
+            discovered: vec![first.clone(), second.clone()],
+            cancel_at: Some(2),
+            ..Fake::default()
+        };
+        let mut bind = request(3, "tools/call", Some(B));
+        bind["params"]["name"] = json!(crate::workspace_bind::TOOL);
+        let reqs = vec![
+            request(1, "tools/list", None),
+            request(2, "tools/call", Some(A)),
+            bind,
+            request(4, between, Some(A)),
+            request(5, "tools/call", Some(A)),
+        ];
+        let replies = drive(&mut host, reqs).await;
+        assert!(marked(&replies[1]));
+        assert_eq!(replies[2]["error"]["code"], REQUEST_CANCELLED);
+        assert!(!marked(&replies[2]));
+        assert_eq!(marked(&replies[3]), expected, "after {between}");
+        assert!(!marked(&replies[4]), "after {between}");
+    }
+}

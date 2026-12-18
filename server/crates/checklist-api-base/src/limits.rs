@@ -53,9 +53,8 @@ pub fn mcp_tool_body_limit(name: &str) -> usize {
     match name {
         "message_send" => 2 * MIB + 4 * KIB,
         "work_claim" | "work_checkpoint" | "work_scope_adjust" | "work_takeover"
-        | "work_delegate" | "work_handoff_offer" | "batch_prepare" | "batch_claim" => {
-            ORDINARY_FRAME_BYTES
-        }
+        | "work_delegate" | "work_handoff_offer" | "work_handoff_accept"
+        | "work_child_accept" | "batch_prepare" | "batch_claim" => ORDINARY_FRAME_BYTES,
         _ => command_body_limit(name),
     }
 }

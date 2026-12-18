@@ -1,8 +1,8 @@
 //! HTTPS server startup, signed file-scope MCP claims, and ObjectStack uploads for CL-665.
 
-use super::bootstrap::{STORAGE_ID, WORKSPACE_ROOT};
+use super::bootstrap::{HostBundle, STORAGE_ID, WORKSPACE_ROOT};
 use super::env::{Env, PROJECT, Value, json};
-use crate::identity_fixture::{Fixture, Key};
+use crate::identity_fixture::Fixture;
 use crate::pass36_https::{make_tls, spawn_https, wait_transfer_closed};
 use crate::s3_stub::ObjectStack;
 use checklist_client_transport::mcp::PROTOCOL;
@@ -98,7 +98,7 @@ impl Env {
     pub(crate) async fn scoped_mcp_raw(
         &self,
         creds: &Credentials,
-        host: &(Key, Credentials),
+        host: &HostBundle,
         tool: &str,
         signed: Value,
         files: Vec<FileScope>,
@@ -206,7 +206,7 @@ impl Env {
         );
     }
 
-    async fn raw_http_mcp(
+    pub(super) async fn raw_http_mcp(
         &self,
         creds: &Credentials,
         tool: &str,
@@ -241,7 +241,7 @@ impl Env {
 
     fn sign_scope_proof(
         &self,
-        (machine_key, machine): &(Key, Credentials),
+        host: &HostBundle,
         method: &str,
         args: &Value,
         adm: &Admission,
@@ -262,8 +262,8 @@ impl Env {
             server_id: store_id.server_id,
             incarnation: store_id.incarnation,
             origin: self.origin.clone(),
-            issuer_id: machine.issuer_id.clone(),
-            issuer_generation: machine.issuer_generation.clone(),
+            issuer_id: host.machine.issuer_id.clone(),
+            issuer_generation: host.machine.issuer_generation.clone(),
             challenge_id: command_id,
             challenge_nonce,
             expires_at: expires_at.clone(),
@@ -273,7 +273,7 @@ impl Env {
             payload_sha256,
         };
         json!(SignedFileScopes {
-            signature: machine_key.sign(&envelope),
+            signature: host.key.sign(&envelope),
             expires_at,
             report,
         })

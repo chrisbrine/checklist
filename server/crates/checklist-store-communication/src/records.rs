@@ -5,6 +5,7 @@ use checklist_store_projects::Fault;
 use serde::Serialize;
 use serde_json::{Value, value::RawValue};
 use sqlx::PgConnection;
+use std::sync::OnceLock;
 
 pub fn closed_status(status: &str) -> bool {
     matches!(status, "done" | "canceled" | "cancelled")
@@ -44,13 +45,20 @@ pub const MESSAGE_JOINS: &str = "JOIN checklist.projects p ON p.id=m.project_id
  {SUBJECT_JOINS}
  LEFT JOIN checklist.sessions s ON s.id=m.author_session_id";
 
-pub async fn message(db: &mut PgConnection, project: &str, message: &str) -> Result<Value, Fault> {
-    let joins = MESSAGE_JOINS.replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
-    let query = format!(
-        "SELECT {MESSAGE_FIELDS} || {MESSAGE_SUBJECT} FROM checklist.messages m {joins}
+static MESSAGE_SQL: OnceLock<String> = OnceLock::new();
+
+fn message_sql() -> &'static str {
+    MESSAGE_SQL.get_or_init(|| {
+        let joins = MESSAGE_JOINS.replace("{SUBJECT_JOINS}", SUBJECT_JOINS);
+        format!(
+            "SELECT {MESSAGE_FIELDS} || {MESSAGE_SUBJECT} FROM checklist.messages m {joins}
          WHERE m.project_id=$1 AND m.id=$2 AND NOT COALESCE(t.purged,false)"
-    );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        )
+    })
+}
+
+pub async fn message(db: &mut PgConnection, project: &str, message: &str) -> Result<Value, Fault> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(message_sql()))
         .bind(project)
         .bind(message)
         .fetch_optional(db)
@@ -114,8 +122,20 @@ pub fn route_receipt(receipt: &Value) -> Option<Value> {
         return Some(outcome.receipt());
     }
     (receipt["route"] == "codex_app_queue")
-        .then(|| checklist_domain::communication::delivery_timeline::sanitize_codex_receipt(receipt))
+        .then(|| {
+            checklist_domain::communication::delivery_timeline::sanitize_codex_receipt(receipt)
+        })
         .flatten()
+}
+
+static DELIVERY_SQL: OnceLock<String> = OnceLock::new();
+
+fn delivery_sql() -> &'static str {
+    DELIVERY_SQL.get_or_init(|| {
+        format!(
+            "SELECT {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} FROM checklist.deliveries d WHERE d.project_id=$1 AND d.id=$2"
+        )
+    })
 }
 
 pub async fn delivery(
@@ -123,13 +143,27 @@ pub async fn delivery(
     project: &str,
     delivery: &str,
 ) -> Result<Value, Fault> {
-    let query = format!(
-        "SELECT {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} FROM checklist.deliveries d WHERE d.project_id=$1 AND d.id=$2"
-    );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(delivery_sql()))
         .bind(project)
         .bind(delivery)
         .fetch_optional(db)
         .await?
         .ok_or_else(|| Fault::code("NOT_FOUND"))
+}
+
+#[cfg(test)]
+mod sql_tests {
+    use super::*;
+
+    #[test]
+    fn record_sql_is_built_once_with_every_fragment_expanded() {
+        for build in [message_sql, delivery_sql] {
+            let sql = build();
+            assert!(std::ptr::eq(sql, build()));
+            assert!(!sql.contains("{SUBJECT_JOINS}") && !sql.contains("_FIELDS}"));
+        }
+        assert!(message_sql().contains(MESSAGE_SUBJECT) && message_sql().contains(SUBJECT_JOINS));
+        assert!(delivery_sql().contains(DELIVERY_FIELDS));
+        assert!(delivery_sql().contains(ACTIVE_DELIVERY_FIELDS));
+    }
 }

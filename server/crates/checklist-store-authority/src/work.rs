@@ -85,7 +85,7 @@ struct Binding {
 }
 
 async fn binding(db: &mut PgConnection, project: &str, session: &str) -> Result<Binding> {
-    // Pin the enrolled issuer, session, scoped grant and broker workspace.
+    // Pins issuer, session, grant and workspace. Per call: crate at its line cap (CL-684).
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         include_str!("work/binding.sql"),
         binding = BROKER_PROJECT_BINDING

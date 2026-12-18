@@ -66,7 +66,7 @@ impl channel::SourceCapture for ScopeSigner {
         command: channel::FileScopeCommand<'_>,
         files: &[RequestedFile],
     ) -> io::Result<SignedFileScopes> {
-        assert_eq!(command.method, "batch_claim");
+        assert!(command.uses_frozen_scopes());
         let storage = "fleet-ext4-0000000000000001".to_owned();
         Ok(SignedFileScopes {
             report: FileScopeReport {
@@ -90,13 +90,18 @@ impl channel::SourceCapture for ScopeSigner {
 }
 
 fn claim(method: &str, project: &str) -> Value {
-    let mut args = if method == "work_claim" {
-        json!({"task_id":"ticket","file_scopes":[{"path":"src/lib.rs","access":"write"}]})
-    } else {
-        json!({"batch_id":"batch","policy_revision":1})
+    let mut args = match method {
+        "work_claim" => {
+            json!({"task_id":"ticket","file_scopes":[{"path":"src/lib.rs","access":"write"}]})
+        }
+        "work_handoff_accept" => json!({"offer_id":"offer-1"}),
+        "work_child_accept" => json!({"delegation_id":"del-1"}),
+        _ => json!({"batch_id":"batch","policy_revision":1}),
     };
     args["project_id"] = json!(project);
-    args["expected_revision"] = json!(1);
+    if matches!(method, "work_claim" | "batch_claim") {
+        args["expected_revision"] = json!(1);
+    }
     json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":method,"arguments":args}})
 }
 
@@ -217,4 +222,51 @@ async fn check_batch(scoped: bool) {
     let calls = requests.await.unwrap();
     assert_eq!(calls[1].body["batch_claim"]["project_id"], "other");
     assert_eq!(calls.len(), if scoped { 2 } else { 3 });
+}
+
+#[tokio::test]
+async fn transfer_accepts_request_and_sign_frozen_scopes_when_non_empty() {
+    for (method, kind, target) in [
+        ("work_handoff_accept", "handoff", "offer-1"),
+        ("work_child_accept", "delegation", "del-1"),
+    ] {
+        check_transfer(method, kind, target, true, Some("primary")).await;
+        check_transfer(method, kind, target, false, None).await;
+    }
+    check_transfer(
+        "work_handoff_accept",
+        "handoff",
+        "offer-1",
+        true,
+        Some("other"),
+    )
+    .await;
+}
+
+async fn check_transfer(method: &str, kind: &str, target: &str, scoped: bool, bound: Option<&str>) {
+    let command = Uuid::new_v4();
+    let mut issued = admission(command);
+    if !scoped {
+        issued["frozen_file_scopes"] = json!([]);
+    }
+    let mismatch = scoped && bound == Some("other");
+    let mut responses = vec![("200 OK", catalog(method)), ("200 OK", issued)];
+    if !mismatch {
+        responses.push(("200 OK", success(command)));
+    }
+    let (session, requests) = fake_server(responses).await;
+    let reply = exchange(&mut Mcp::new(session), claim(method, "primary"), bound).await;
+    let calls = requests.await.unwrap();
+    assert_eq!(
+        calls[1].body["transfer_accept"],
+        json!({"kind": kind, "project_id": "primary", "target_id": target})
+    );
+    if mismatch {
+        assert_refusal(&reply, "workspace_project_mismatch");
+        assert_eq!(calls.len(), 2);
+        return;
+    }
+    assert_eq!(reply, success(command));
+    let proof = calls[2].body["params"]["_meta"].get(FILE_SCOPE_PROOF_META);
+    assert_eq!(proof.is_some(), scoped);
 }

@@ -122,23 +122,17 @@ async fn read_ack_and_reply(env: &Env, to: &Agent, sent: &Sent, (task, direct): 
     reply(env, to, sent, (task, direct)).await;
 }
 
-/// The recipient answers; only the reply, never the ack, clears the expected response.
+/// The recipient answers; only the reply, never the ack, clears the expected response. A direct
+/// non-holder recipient answers with plain `reply_to`, which returns to the sender (CL-737).
 async fn reply(env: &Env, to: &Agent, sent: &Sent, (task, direct): (&str, bool)) {
-    let mut reply = json!({"project_id":PROJECT,"task_id":task,"reply_to":sent.message,"body":"Schema confirmed."});
-    if direct {
-        // A non-holder recipient cannot answer with plain `reply_to` on an unheld ticket; it must
-        // address the sender as `recipient`.
-        assert_eq!(
-            env.err_code(to, "message_send", reply.clone()).await,
-            "FORBIDDEN"
-        );
-        reply["recipient"] = json!({"kind":"session","session_id":env.sender.id()});
-    }
+    let reply = json!({"project_id":PROJECT,"task_id":task,"reply_to":sent.message,"body":"Schema confirmed."});
     let answered = env.ok(to, "message_send", reply).await;
-    assert_eq!(
-        answered["data"]["reply_to"],
-        sent.message.as_str(),
-        "{answered}"
-    );
+    let data = &answered["data"];
+    assert_eq!(data["reply_to"], sent.message.as_str(), "{answered}");
+    if direct {
+        let deliveries = data["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries.len(), 1, "{data}");
+        assert_eq!(deliveries[0]["recipient_session_id"], env.sender.id());
+    }
     assert_eq!(flow::outstanding(env, &env.sender).await, 0);
 }

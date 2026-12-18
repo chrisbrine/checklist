@@ -1,9 +1,11 @@
 //! Database seeding and seven-session cross-provider enrollment for CL-665.
 
 use crate::identity_fixture::{Fixture, Key, PROJECT, approve_bound_workspace, native_binding};
+use checklist_client::commands::Attestor;
 use checklist_domain::identity::{BrokerBinding, Digest, KeyPurpose, Permission};
 use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(crate) const EPIC_MAIN: &str = "p36-t665-epic";
 pub(crate) const TRIAGE_MAIN: &str = "p36-t665-triage-main";
@@ -75,10 +77,17 @@ const CAPS: &[&str] = &[
     "command_status",
 ];
 
+pub(crate) struct HostBundle {
+    pub(crate) key: Key,
+    pub(crate) pkcs8: Vec<u8>,
+    pub(crate) machine: Credentials,
+    pub(crate) binding: BrokerBinding,
+}
+
 pub(crate) struct Team {
-    pub(crate) codex_host: (Key, Credentials),
-    pub(crate) claude_host: (Key, Credentials),
-    pub(crate) gemini_host: (Key, Credentials),
+    pub(crate) codex_host: Arc<HostBundle>,
+    pub(crate) claude_host: Arc<HostBundle>,
+    pub(crate) gemini_host: Arc<HostBundle>,
     pub(crate) coord_a: Credentials,
     pub(crate) coord_b: Credentials,
     pub(crate) worker_a: Credentials,
@@ -225,9 +234,9 @@ fn ticket_specs() -> [(&'static str, &'static str, &'static str, Value); 7] {
 }
 
 pub(crate) async fn enroll_team(fixture: &Fixture) -> Team {
-    let codex = enroll_host(fixture, "p36-t665-codex", "codex").await;
-    let claude = enroll_host(fixture, "p36-t665-claude", "claude").await;
-    let gemini = enroll_host(fixture, "p36-t665-gemini", "gemini").await;
+    let codex = Arc::new(enroll_host(fixture, "p36-t665-codex", "codex").await);
+    let claude = Arc::new(enroll_host(fixture, "p36-t665-claude", "claude").await);
+    let gemini = Arc::new(enroll_host(fixture, "p36-t665-gemini", "gemini").await);
     let coord_a = enroll_one(fixture, &claude, "p36-coord-a").await;
     let coord_b = enroll_one(fixture, &gemini, "p36-coord-b").await;
     let worker_a = enroll_one(fixture, &codex, "p36-worker-a").await;
@@ -236,9 +245,9 @@ pub(crate) async fn enroll_team(fixture: &Fixture) -> Team {
     let worker_c = enroll_one(fixture, &codex, "p36-worker-c").await;
     let reviewer_r = enroll_one(fixture, &claude, "p36-reviewer-r").await;
     Team {
-        codex_host: (codex.0, codex.1),
-        claude_host: (claude.0, claude.1),
-        gemini_host: (gemini.0, gemini.1),
+        codex_host: codex,
+        claude_host: claude,
+        gemini_host: gemini,
         coord_a,
         coord_b,
         worker_a,
@@ -249,12 +258,9 @@ pub(crate) async fn enroll_team(fixture: &Fixture) -> Team {
     }
 }
 
-async fn enroll_host(
-    fixture: &Fixture,
-    host: &str,
-    provider: &str,
-) -> (Key, Credentials, BrokerBinding) {
-    let key = Key::new();
+async fn enroll_host(fixture: &Fixture, host: &str, provider: &str) -> HostBundle {
+    let pkcs8 = Attestor::generate_key().unwrap();
+    let key = Key::from_pkcs8(&pkcs8);
     let mut binding = native_binding();
     binding.provider = provider.into();
     binding.binding_scope = format!("{provider}_container");
@@ -270,15 +276,16 @@ async fn enroll_host(
     approval.all_projects = true;
     let target = key.target(host, KeyPurpose::MachineAttestation);
     let machine = fixture.enroll_machine_target(&key, target, approval).await;
-    (key, machine, binding)
+    HostBundle {
+        key,
+        pkcs8,
+        machine,
+        binding,
+    }
 }
 
-async fn enroll_one(
-    fixture: &Fixture,
-    (key, machine, base): &(Key, Credentials, BrokerBinding),
-    conversation: &str,
-) -> Credentials {
-    let mut binding = base.clone();
+async fn enroll_one(fixture: &Fixture, host: &HostBundle, conversation: &str) -> Credentials {
+    let mut binding = host.binding.clone();
     binding.conversation = conversation.into();
-    fixture.agent(key, machine, &binding).await
+    fixture.agent(&host.key, &host.machine, &binding).await
 }

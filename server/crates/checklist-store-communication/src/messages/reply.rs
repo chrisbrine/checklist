@@ -83,7 +83,8 @@ pub(super) async fn reply_route(
     }
     let mut route = routing::Route::default();
     if let Some(sender) = sender.filter(|s| *s != "human") {
-        if explicit != Some(sender) {
+        // A plain `reply_to` goes to the pinned sender (CL-737); a named recipient must match it.
+        if explicit.is_some_and(|named| named != sender) {
             return Err(Fault::code("FORBIDDEN"));
         }
         let pinned: routing::ReplyGrant =
@@ -102,14 +103,8 @@ pub(super) async fn reply_route(
             return Err(Fault::code("FORBIDDEN"));
         }
         if let Some(conversation) = original.conversation.as_deref() {
-            let valid: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM checklist.conversation_participants cp
-                 WHERE cp.project_id=$1 AND cp.conversation_id=$2 AND cp.session_id=$3 AND cp.generation=$4)",
-            ).bind(work.project).bind(conversation).bind(sender).bind(recipient.generation)
-              .fetch_one(&mut *db).await?;
-            if !valid {
-                return Err(Fault::code("FORBIDDEN"));
-            }
+            let generation = recipient.generation.to_string();
+            verify_reply_member(db, work.project, conversation, sender, &generation).await?;
         }
         route.add(recipient.target("recipient", None));
     }

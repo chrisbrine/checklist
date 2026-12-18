@@ -14,7 +14,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Mcp, rpc_error, tool_error, unknown_outcome};
+use super::{Mcp, listing::REQUEST_CANCELLED, rpc_error, tool_error, unknown_outcome};
 use source::broker_exchange;
 #[cfg(unix)]
 mod attachment;
@@ -439,7 +439,7 @@ async fn reenroll(
 }
 
 fn cancelled(id: Value) -> Value {
-    rpc_error(id, -32800, "Checklist request cancelled.")
+    rpc_error(id, REQUEST_CANCELLED, "Checklist request cancelled.")
 }
 
 fn refresh_failure(request: &Value) -> Value {

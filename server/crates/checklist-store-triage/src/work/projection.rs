@@ -5,6 +5,7 @@ use checklist_store_projects::{CommandResult, Fault, id, string};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 const GROUP_FIELDS: &str = "g.details || jsonb_build_object('id',g.id,'project_id',g.project_id,
  'kind','triage','key',g.key,'revision',g.revision,'name',g.name,'archived',g.archived,
@@ -66,10 +67,28 @@ const MEMBER_FIELDS: &[&str] = &[
     "member_counts_by_status",
 ];
 
+static GROUP_SQL: OnceLock<String> = OnceLock::new();
+static TRIAGE_ROWS_SQL: OnceLock<String> = OnceLock::new();
+
+fn group_sql() -> &'static str {
+    GROUP_SQL.get_or_init(|| {
+        format!("SELECT {GROUP_FIELDS} FROM checklist.triages g WHERE project_id=$1 AND id=$2")
+    })
+}
+
+fn triage_rows_sql() -> &'static str {
+    TRIAGE_ROWS_SQL.get_or_init(|| {
+        format!(
+            "SELECT {GROUP_FIELDS} FROM checklist.triages g WHERE project_id=$1
+        AND ($2::text IS NULL OR id=$2) AND ($3::text IS NULL OR lower(key)=lower($3))
+        AND ($4 OR NOT archived)
+        ORDER BY storage_order"
+        )
+    })
+}
+
 pub async fn group(db: &mut PgConnection, p: &str, triage: &str) -> Result<Value, Error> {
-    let query =
-        format!("SELECT {GROUP_FIELDS} FROM checklist.triages g WHERE project_id=$1 AND id=$2");
-    sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(group_sql()))
         .bind(p)
         .bind(triage)
         .fetch_optional(db)
@@ -250,13 +269,7 @@ async fn fetch_triage_rows(
     if let (Some(triage), Some(_)) = (triage, key) {
         group(db, p, triage).await?;
     }
-    let query = format!(
-        "SELECT {GROUP_FIELDS} FROM checklist.triages g WHERE project_id=$1
-        AND ($2::text IS NULL OR id=$2) AND ($3::text IS NULL OR lower(key)=lower($3))
-        AND ($4 OR NOT archived)
-        ORDER BY storage_order"
-    );
-    let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+    let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(triage_rows_sql()))
         .bind(p)
         .bind(triage)
         .bind(key)
@@ -274,4 +287,20 @@ async fn fetch_triage_rows(
         return Err(Fault::Rule("AMBIGUOUS_GROUP", json!({"matches":matches})));
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod sql_tests {
+    use super::*;
+
+    #[test]
+    fn triage_sql_is_built_once_with_the_fields_expanded() {
+        for build in [group_sql, triage_rows_sql] {
+            let sql = build();
+            assert!(std::ptr::eq(sql, build()));
+            assert!(!sql.contains("{GROUP_FIELDS}"));
+            assert!(sql.starts_with(&format!("SELECT {GROUP_FIELDS} FROM checklist.triages g")));
+        }
+        assert!(triage_rows_sql().ends_with("ORDER BY storage_order"));
+    }
 }

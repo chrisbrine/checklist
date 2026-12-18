@@ -6,7 +6,8 @@ use checklist_client::commands::{
     Machine,
     mcp::{
         channel::{BeforeDispatch, BrokerIo, BrokerReply, Disposition},
-        tool_error,
+        listing::REQUEST_CANCELLED,
+        rpc_error, tool_error,
     },
 };
 use serde_json::Value;
@@ -103,8 +104,13 @@ impl Sessions<'_> {
             .await?;
         match outcome {
             BeforeDispatch::Closed => Ok(None),
+            BeforeDispatch::Cancelled => reply(rpc_error(
+                id.clone(),
+                REQUEST_CANCELLED,
+                "Checklist request cancelled.",
+            )),
             BeforeDispatch::Finished(Ok(value)) => reply(workspace_bind::reply(id, value)),
-            _ => reply(refuse(
+            BeforeDispatch::Finished(Err(_)) | BeforeDispatch::Expired => reply(refuse(
                 "WORKSPACE_BIND_OUTCOME_UNKNOWN",
                 "Retry with the same project and folder.",
             )),

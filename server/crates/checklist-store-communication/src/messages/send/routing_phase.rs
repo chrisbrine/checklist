@@ -40,7 +40,7 @@ pub(super) async fn route(
         } else {
             note.audience.unwrap_or_default()
         };
-        return routing::handlers(
+        let route = routing::handlers(
             db,
             work.project,
             note.task,
@@ -48,9 +48,42 @@ pub(super) async fn route(
             audience,
             work.actor.session.as_deref(),
         )
-        .await;
+        .await?;
+        return reply_back(db, work, (note, protected, reply), route).await;
     }
     Err(Fault::code("INVALID_INPUT"))
+}
+
+/// A plain reply (no audience) from a direct `recipient` of `reply` also reaches its sender (CL-737).
+async fn reply_back(
+    db: &mut PgConnection,
+    work: &Write<'_>,
+    (note, protected, reply): (&Note<'_>, bool, Option<&Original>),
+    mut route: routing::Route,
+) -> Result<routing::Route, Fault> {
+    let (Some(original), Ok((session, generation)), None, false) =
+        (reply, work.actor.worker(), note.audience, protected)
+    else {
+        return Ok(route);
+    };
+    let sender: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT m.author_session_id::text FROM checklist.messages m JOIN checklist.deliveries d
+           ON d.project_id=m.project_id AND d.message_id=m.id AND d.recipient_role='recipient'
+         WHERE m.project_id=$1 AND m.id=$2 AND d.recipient_session_id=$3
+           AND d.recipient_generation=$4 AND m.author_session_id IS DISTINCT FROM $3 LIMIT 1",
+    )
+    .bind(work.project)
+    .bind(&original.id)
+    .bind(session)
+    .bind(generation)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(sender) = sender.flatten()
+        && let Some(live) = routing::recipient(db, work.project, &sender).await?
+    {
+        route.add(live.target("recipient", None));
+    }
+    Ok(route)
 }
 
 async fn route_prepared(

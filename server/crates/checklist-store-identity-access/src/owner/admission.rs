@@ -1,5 +1,5 @@
 use super::*;
-use checklist_domain::authority::{BatchClaimScope, FileScopeBinding, RequestedFile};
+use checklist_domain::authority::{FileScopeBinding, FileScopeLookup, RequestedFile};
 use checklist_store_identity_service::assembly::file_scopes::claim_requests;
 
 impl IdentityService {
@@ -11,7 +11,7 @@ impl IdentityService {
     pub async fn mint_for_file_scopes(
         &self,
         access: &str,
-        batch: Option<&BatchClaimScope>,
+        lookup: Option<&FileScopeLookup>,
     ) -> Result<(Admission, FileScopeBinding, Option<Vec<RequestedFile>>), AuthError> {
         let (mut tx, subject) = self.scoped_snapshot(access, Audience::Agent).await?;
         let workspace = checklist_store_identity::broker::prior_broker_binding(
@@ -20,10 +20,16 @@ impl IdentityService {
             subject.generation(),
         )
         .await?;
-        let files = match batch {
-            Some(batch) => {
-                Some(claim_requests(&mut tx, &credential_identity(&subject), batch).await?)
-            }
+        let files = match lookup {
+            Some(lookup) => Some(
+                claim_requests(
+                    &mut tx,
+                    &credential_identity(&subject),
+                    lookup,
+                    (&workspace.binding.workspace_id, workspace.workspace_revision),
+                )
+                .await?,
+            ),
             None => None,
         };
         tx.commit().await?;

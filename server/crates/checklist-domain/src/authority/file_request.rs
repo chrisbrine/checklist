@@ -6,11 +6,25 @@ pub const FILE_SCOPE_LIMIT: usize = 200;
 pub const PATH_BYTE_LIMIT: usize = 4096;
 
 /// The exact prepared batch whose claimant needs paths for host attestation.
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BatchClaimScope {
     pub project_id: String,
     pub batch_id: String,
+}
+
+/// Offered handoff or delegation whose recipient needs paths for host attestation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransferClaimScope {
+    Handoff { project_id: String, target_id: String },
+    Delegation { project_id: String, target_id: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FileScopeLookup {
+    Batch(BatchClaimScope),
+    Transfer(TransferClaimScope),
 }
 
 /// A requested path and permission, before the machine host resolves containment.

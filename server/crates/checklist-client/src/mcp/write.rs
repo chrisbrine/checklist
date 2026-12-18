@@ -1,5 +1,5 @@
 use super::*;
-use checklist_domain::authority::{BatchClaimScope, RequestedFile};
+use checklist_domain::authority::{FileScopeLookup, RequestedFile};
 
 impl Mcp {
     pub(super) async fn tool<D, V>(
@@ -41,7 +41,7 @@ impl Mcp {
         V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
     {
         let ToolIntent { name, logical_args, arg_field, prior_id } = intent;
-        let batch = file_scopes::batch_scope(&name, &logical_args, prior_id.is_none())?;
+        let lookup = file_scopes::admission_scope(&name, &logical_args, prior_id.is_none())?;
         // A cold catalog lookup can supply the binding after the local preflight.
         let bound = check.bound_project.or(self.bound_project.as_deref());
         if !requests.is_empty() && check.bound_project.is_none()
@@ -50,7 +50,7 @@ impl Mcp {
             return Ok(err.reply(id));
         }
         let intent = intent_digest(&name, &logical_args)?;
-        let scope = (tool, !requests.is_empty(), batch.as_ref());
+        let scope = (tool, !requests.is_empty(), lookup.as_ref());
         let (command, mut new_pending) = self.admission(prior_id, name, intent, scope, check).await?;
         if let Some(pending) = &mut new_pending {
             let until = deadline.unwrap_or_else(|| Instant::now() + REQUEST_TIME);
@@ -121,7 +121,7 @@ impl Mcp {
 
     async fn admission(
         &self, prior_id: Option<Uuid>, name: String, intent: Digest,
-        (tool, scoped, batch): (Tool, bool, Option<&BatchClaimScope>),
+        (tool, scoped, lookup): (Tool, bool, Option<&FileScopeLookup>),
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(Uuid, Option<Pending>), Error> {
         if let Some(command) = prior_id {
@@ -135,8 +135,8 @@ impl Mcp {
         if self.pending.len() == MAX_PENDING {
             return Err(Error::Invalid("recover an unresolved command before submitting more"));
         }
-        let admission = if scoped || batch.is_some() {
-            check.send(self.session.admit_file_scopes(batch)).await?
+        let admission = if scoped || lookup.is_some() {
+            check.send(self.session.admit_file_scopes(lookup)).await?
         } else {
             check.send(self.session.admit()).await?
         };

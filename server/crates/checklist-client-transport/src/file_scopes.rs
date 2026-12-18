@@ -9,7 +9,10 @@ use crate::{
     source::{FileScopeCommand, SourceCapture},
 };
 use checklist_domain::{
-    authority::{BatchClaimScope, FILE_SCOPE_PROOF_META, RequestedFile},
+    authority::{
+        BatchClaimScope, FILE_SCOPE_PROOF_META, FileScopeLookup, RequestedFile, TransferClaimScope,
+    },
+    identity::identifier_valid,
     json_input::mcp::MAX_MCP_REQUEST_BYTES,
 };
 use serde_json::{Map, Value};
@@ -63,19 +66,38 @@ pub fn preflight_intent(
     Ok(files)
 }
 
-pub fn batch_scope(
+pub fn admission_scope(
     method: &str,
     args: &Map<String, Value>,
     verify_files: bool,
-) -> Result<Option<BatchClaimScope>, Error> {
-    if method != "batch_claim" || !verify_files {
+) -> Result<Option<FileScopeLookup>, Error> {
+    if !verify_files {
         return Ok(None);
     }
     let get = |field| args.get(field).and_then(Value::as_str).map(str::to_owned);
-    Ok(Some(BatchClaimScope {
-        project_id: get("project_id").ok_or(Error::Invalid("missing project_id"))?,
-        batch_id: get("batch_id").ok_or(Error::Invalid("missing batch_id"))?,
-    }))
+    match method {
+        "batch_claim" => Ok(Some(FileScopeLookup::Batch(BatchClaimScope {
+            project_id: get("project_id").ok_or(Error::Invalid("missing project_id"))?,
+            batch_id: get("batch_id").ok_or(Error::Invalid("missing batch_id"))?,
+        }))),
+        "work_handoff_accept" | "work_child_accept" => {
+            let child = method == "work_child_accept";
+            let field = if child { "delegation_id" } else { "offer_id" };
+            let (Some(project_id), Some(target_id)) = (get("project_id"), get(field)) else {
+                return Ok(None);
+            };
+            if !identifier_valid(&project_id) || !identifier_valid(&target_id) {
+                return Ok(None);
+            }
+            let scope = if child {
+                TransferClaimScope::Delegation { project_id, target_id }
+            } else {
+                TransferClaimScope::Handoff { project_id, target_id }
+            };
+            Ok(Some(FileScopeLookup::Transfer(scope)))
+        }
+        _ => Ok(None),
+    }
 }
 
 pub async fn prepare(
@@ -91,6 +113,8 @@ pub async fn prepare(
             .frozen_file_scopes
             .take()
             .ok_or_else(FileScopeFailure::binding)?;
+    } else if matches!(method, "work_handoff_accept" | "work_child_accept") {
+        files = admission.frozen_file_scopes.take().unwrap_or_default();
     }
     if files.is_empty() {
         return Ok(None);
@@ -146,7 +170,7 @@ fn requested(method: &str, args: &Map<String, Value>) -> Result<Vec<RequestedFil
                 files.extend(RequestedFile::parse_list(value)?);
                 Ok(files)
             }),
-        "batch_claim" => Ok(Vec::new()),
+        "batch_claim" | "work_handoff_accept" | "work_child_accept" => Ok(Vec::new()),
         _ => args
             .get("file_scopes")
             .map_or_else(|| Ok(Vec::new()), RequestedFile::parse_list),
@@ -290,5 +314,67 @@ mod tests {
             let err = preflight("work_claim", &args, true, Some("primary"), true).unwrap_err();
             assert_eq!(err.code, "INVALID_INPUT");
         }
+    }
+
+    #[tokio::test]
+    async fn transfer_accept_admission_and_empty_frozen_scopes() {
+        let handoff = json!({"project_id": "primary", "offer_id": "offer-1"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            admission_scope("work_handoff_accept", &handoff, true).unwrap(),
+            Some(FileScopeLookup::Transfer(TransferClaimScope::Handoff {
+                project_id: "primary".into(),
+                target_id: "offer-1".into(),
+            }))
+        );
+        assert_eq!(
+            admission_scope("work_handoff_accept", &handoff, false).unwrap(),
+            None
+        );
+        let child = json!({"project_id": "primary", "delegation_id": "del-1"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            admission_scope("work_child_accept", &child, true).unwrap(),
+            Some(FileScopeLookup::Transfer(TransferClaimScope::Delegation {
+                project_id: "primary".into(),
+                target_id: "del-1".into(),
+            }))
+        );
+        let missing = json!({"project_id": "primary"}).as_object().unwrap().clone();
+        assert_eq!(
+            admission_scope("work_handoff_accept", &missing, true).unwrap(),
+            None
+        );
+        let mut adm = admission();
+        adm.frozen_file_scopes = Some(Vec::new());
+        assert_eq!(
+            prepare(
+                ("work_handoff_accept", handoff.clone()),
+                &mut adm,
+                None,
+                None,
+                vec![],
+                Instant::now(),
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        adm.frozen_file_scopes = Some(requested("work_claim", &arguments()).unwrap());
+        let err = prepare(
+            ("work_child_accept", child),
+            &mut adm,
+            None,
+            None,
+            vec![],
+            Instant::now(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.details["reason"], "workspace_not_bound");
     }
 }

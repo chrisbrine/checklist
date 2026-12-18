@@ -1,5 +1,5 @@
 use super::*;
-use checklist_domain::authority::BatchClaimScope;
+use checklist_domain::authority::{BatchClaimScope, FileScopeLookup, TransferClaimScope};
 
 pub(super) async fn mint(
     service: &IdentityService,
@@ -26,6 +26,7 @@ pub(super) async fn mint(
 struct ScopeAdmission {
     file_scope: bool,
     batch_claim: Option<BatchClaimScope>,
+    transfer_accept: Option<TransferClaimScope>,
 }
 
 async fn mint_scoped(
@@ -36,9 +37,13 @@ async fn mint_scoped(
     if !scope.file_scope {
         return Err(Error::InvalidInput.into());
     }
-    let (admission, binding, files) = service
-        .mint_for_file_scopes(token, scope.batch_claim.as_ref())
-        .await?;
+    let lookup = match (scope.batch_claim, scope.transfer_accept) {
+        (Some(batch), None) => Some(FileScopeLookup::Batch(batch)),
+        (None, Some(transfer)) => Some(FileScopeLookup::Transfer(transfer)),
+        (None, None) => None,
+        (Some(_), Some(_)) => return Err(Error::InvalidInput.into()),
+    };
+    let (admission, binding, files) = service.mint_for_file_scopes(token, lookup.as_ref()).await?;
     Ok(
         json!({"command_id":admission.command_id.as_uuid(), "command_admission":admission.proof(),
         "file_scope_binding":binding,"frozen_file_scopes":files}),

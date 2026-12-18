@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 mod file_request;
-pub use file_request::{BatchClaimScope, FILE_SCOPE_LIMIT, PATH_BYTE_LIMIT, RequestedFile};
+pub use file_request::{
+    BatchClaimScope, FILE_SCOPE_LIMIT, FileScopeLookup, PATH_BYTE_LIMIT, RequestedFile,
+    TransferClaimScope,
+};
 mod file_proof;
 pub use file_proof::{
     FILE_SCOPE_PROOF_META, FILE_SCOPE_PURPOSE, FLEET_WORKSPACE_STORAGE_PREFIX, FileScopeBinding,

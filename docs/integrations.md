@@ -97,8 +97,15 @@ The suite proves these server rules across the exercised host classes:
 - Replies, notes acknowledged before the host reads its page, and deliveries for a superseded generation are never
   hinted. Receipts for a superseded delivery are refused (403). After re-attestation the conversation gets no re-wake
   and one pickup copy per earlier note.
-- A non-holder that receives a direct ticket note answers by naming the sender as `recipient`. A plain `reply_to` on
-  that ticket is refused with `FORBIDDEN`.
+- A non-holder that receives a direct ticket note answers with plain `reply_to` and need not repeat `recipient`
+  (CL-737). If the note expects a reply, the answer uses its single reply allowance and goes only to the pinned sender
+  at the sender's saved grant and generation, which resolves the expected reply. Otherwise the answer goes to the
+  sender's live session, deduplicated with the ticket's current handlers, unless the reply names an `audience`.
+- For a note that expects a reply, `FORBIDDEN` refuses another session's reply, a `recipient` other than the sender
+  and a second reply after the allowance is spent. `FORBIDDEN` also refuses a call for another project. A `reply_to`
+  for another ticket is refused with `INVALID_INPUT`. Without an expected reply, a plain reply from a session that was
+  not the note's recipient stays an ordinary ticket note for the handlers. Replying never grants a claim or write
+  authority on the ticket.
 
 Start and Open in T3 stay off (`T3_START_UNAVAILABLE`).
 

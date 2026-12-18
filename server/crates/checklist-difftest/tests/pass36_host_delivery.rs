@@ -29,5 +29,7 @@ mod mac;
 mod net;
 #[path = "pass36_host_delivery/pickup.rs"]
 mod pickup;
+#[path = "pass36_host_delivery/plain_reply.rs"]
+mod plain_reply;
 #[path = "pass36_host_delivery/stale_route.rs"]
 mod stale_route;

@@ -4,9 +4,12 @@ use reqwest::{
     Certificate, Client, Method, RequestBuilder, Response, StatusCode, Url, header,
     redirect::Policy,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::time::Duration;
+
+mod read_only;
+use read_only::is_read_only_mcp_post;
 
 const INITIAL_JSON_RESERVE: usize = 4 * 1024 * 1024;
 
@@ -136,7 +139,9 @@ fn is_retryable_request(request: &reqwest::Request) -> bool {
 /// refresh and enrollment finishes are not here: a repeated refresh fences the
 /// whole token family, so those use `single_use_client` instead.
 const REPEATABLE_MINTS: [&str; 3] = [
-    "/v1/command-admissions", "/v1/auth/token/challenge", "/v1/auth/agents/challenge",
+    "/v1/command-admissions",
+    "/v1/auth/token/challenge",
+    "/v1/auth/agents/challenge",
 ];
 
 fn is_repeatable_mint(request: &reqwest::Request) -> bool {
@@ -145,51 +150,6 @@ fn is_repeatable_mint(request: &reqwest::Request) -> bool {
 
 fn can_retry_transport(error: &reqwest::Error) -> bool {
     !error.is_timeout() && (error.is_connect() || error.is_request() || error.is_body())
-}
-
-#[derive(Deserialize)]
-struct McpPostProbe<'a> {
-    method: Option<&'a str>,
-    params: Option<McpParamsProbe<'a>>,
-}
-
-#[derive(Deserialize)]
-struct McpParamsProbe<'a> {
-    name: Option<&'a str>,
-}
-
-fn header_str<'a>(request: &'a reqwest::Request, name: &str) -> Option<&'a str> {
-    let mut values = request.headers().get_all(name).iter();
-    let first = values.next()?.to_str().ok();
-    values.next().is_none().then_some(first).flatten()
-}
-
-fn is_read_only_mcp_post(request: &reqwest::Request) -> bool {
-    if *request.method() != Method::POST || request.url().path() != "/mcp" {
-        return false;
-    }
-    if let Some(method) = header_str(request, "mcp-method") {
-        return is_read_only_mcp_method(method, header_str(request, "mcp-name"));
-    }
-    let Some(bytes) = request.body().and_then(reqwest::Body::as_bytes) else {
-        return false;
-    };
-    let Ok(body) = serde_json::from_slice::<McpPostProbe<'_>>(bytes) else {
-        return false;
-    };
-    body.method
-        .is_some_and(|m| is_read_only_mcp_method(m, body.params.and_then(|p| p.name)))
-}
-
-const READ_ONLY_MCP_TOOLS: &str = "service_info project_list project_resolve task_list task_get \
-    task_context triage_list epic_list relation_list taxonomy_get policy_get project_settings_get \
-    attachment_list review_context review_prepare_assessment work_submit_prepare work_validate \
-    session_inbox command_status operation_get operation_wait";
-
-fn is_read_only_mcp_method(method: &str, tool: Option<&str>) -> bool {
-    matches!(method, "ping" | "tools/list" | "resources/list" | "resources/read")
-        || (method == "tools/call"
-            && tool.is_some_and(|t| READ_ONLY_MCP_TOOLS.split_ascii_whitespace().any(|n| n == t)))
 }
 
 pub fn media_type(response: &Response, expected: &str) -> bool {

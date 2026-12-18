@@ -107,7 +107,7 @@ pub(super) async fn scope(
     input: &Send,
     note: &Note<'_>,
     explicit: Option<&str>,
-    flags: Flags,
+    flags: Routing<'_>,
 ) -> Result<(), Fault> {
     check_mention_policy(input, note, explicit, flags)?;
     let composer = work.actor.proof.is_some()
@@ -121,7 +121,7 @@ fn check_mention_policy(
     input: &Send,
     note: &Note<'_>,
     explicit: Option<&str>,
-    flags: Flags,
+    flags: Routing<'_>,
 ) -> Result<(), Fault> {
     let plain_send = !flags.protected && !flags.bounded_reply && !flags.tracked_reply;
     if input.mention_target.is_some() && !(plain_send && input.epic_id.is_none()) {

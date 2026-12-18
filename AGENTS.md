@@ -51,24 +51,18 @@ Each short rule below points to its authoritative full text, which keeps every o
 - An enrolled macOS agent may start a visible Codex ticket conversation with `codex_thread_start` (owner direction, 22 October 2026: "honestly you should be able to send stuff without me to codex"). Record only the host-returned thread identity.
 - The orchestrator resumes an idle subagent through the host's supported operation. A queued note starts no turn except through approved native relay routes. Silence never releases a claim.
 
-## Build and check efficiency (owner direction, 29 November 2026)
+## Build and check efficiency (owner direction, 29 November 2026; [full rules](docs/agents/project-rules-cleanup.md#build-and-check-efficiency-owner-direction-29-november-2026))
 
-Owner: "Efficiency and quality are important in engineering. Both are important." and "THERE NEEDS TO BE A RULE TO MAKE SURE TO USE THE MODULAR BUILDS EVERYTIME". Choose the fastest route that keeps the quality; take a longer route only when the short one would lower the quality, and say why.
+Choose the fastest route that keeps quality; take a longer route only when the short one would lower quality, and say why.
 
-- Use the modular, incremental build every time: Rust `cd server && ./scripts/check.sh` / `./scripts/affected.sh` (warm `server/target/`), macOS `./apps/macos/scripts/check.sh` (fixed warm `apps/macos/.build`, updated in place with `rsync -rlc --delete`), web `./apps/web/build.sh` and `node --test apps/web/*.test.js`. Swift Build keys its graph by absolute path and `cp -R`/`rsync -a` reset mtimes, so never clone a Swift build to a new path.
-- Avoid cold builds (owner, 16 December 2026: "do what one can to avoid cold builds unless they have to"); parallel work never justifies one. In order: build in an existing warm tree, switching branches in place with `git checkout`; run one build at a time per warm tree, queue builds and do non-build work (reading, design, reviews, docs, plan checks) in parallel; for parallel builds reuse other warm trees (park your work as a WIP commit), never a new worktree, /tmp checkout or Cargo target for speed; build cold only when no warm route exists (toolchain, `Cargo.toml`/`Cargo.lock`, `Package.swift`/`Package.resolved` change, or no warm tree can be parked), stating the reason before building and in the report.
-- Run only affected tests (`server/scripts/affected.sh`, `apps/macos/scripts/affected_checks.py`, or `script/affected_tests.py` for legacy Swift); a whole suite is not a routine check.
-- Use disposable fixtures for checks (PostgreSQL/Garage service gates; empty-seed slots for legacy Mac checks). Run no full live backup inside a check unless the ticket is about backups.
-- Each implementation package passes Checklist `Review` (`work_source_capture` + `work_submit`, then independent `review_record`) before push and deploy; fix blocking findings first. Push `origin/main` only when every net change in `origin/main..HEAD` (wave integration commits and reviewed reject + `git revert` pairs included) passed review; never rebase or reset shared `main`. Installed/native rows verify in In progress, then submit ([route](skills/checklist/references/review-route.md)).
-- Measure repeated steps; remove bottlenecks before repeating slow steps.
+- Always use modular, incremental builds: Rust `cd server && ./scripts/check.sh` / `./scripts/affected.sh` (warm `server/target/`), macOS `./apps/macos/scripts/check.sh` (fixed warm `apps/macos/.build`, updated in place via `rsync -rlc --delete`; never clone a Swift build path), web `./apps/web/build.sh` and `node --test apps/web/*.test.js`.
+- Avoid cold builds (owner, 16 December 2026); parallel work never justifies one. Build in an existing warm tree (`git checkout` in place), queue builds while doing non-build work in parallel, or reuse another warm tree (park as WIP commit); never create a new worktree, `/tmp` checkout or Cargo target for speed. Build cold only when no warm route exists (toolchain or `Cargo.*`/`Package.*` change, or no warm tree can be parked) and state why before building and in the report.
+- Run only affected tests (`server/scripts/affected.sh`, `apps/macos/scripts/affected_checks.py`, or `script/affected_tests.py` for legacy Swift); a full suite is not a routine check. Use disposable fixtures (PG/Garage gates; empty-seed legacy Mac slots); run no full live backup in checks unless testing backups.
+- Every implementation package passes Checklist `Review` (`work_source_capture` + `work_submit`, then independent `review_record`) before push/deploy; fix blocking findings first. Push `origin/main` only when every net change in `origin/main..HEAD` passed review; never rebase/reset shared `main`. Verify installed/native rows in In progress, then submit ([route](skills/checklist/references/review-route.md)). Measure repeated steps and remove bottlenecks.
 
 ## Code quality limits (owner direction, 2 December 2026)
 
-Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse code where can while keeping things modular ... make them strict
-for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".
-These limits apply to all code in `server/` and `apps/macos/`. The build fails on a violation; a run never hands in a violation.
-
-The limits table and crate, dead-code, reuse, suppression, exception, baseline and check rules are in [code quality limits](docs/agents/code-quality-limits.md). Production SQL queries and schema functions are also gated by the [SQL plan build guard](docs/agents/code-quality-limits.md#sql-plan-build-guard-cl-691). Never skip `quality` or `fleet-quality`, and never edit limits, baseline or exceptions to make a change pass.
+Limits apply to all `server/` and `apps/macos/` code (file size, complexity, crate limits, dead code, reuse); builds fail on any violation, and a run never hands one in. See [code quality limits](docs/agents/code-quality-limits.md) and the [SQL plan build guard](docs/agents/code-quality-limits.md#sql-plan-build-guard-cl-691). Never skip `quality` or `fleet-quality`, and never edit limits, baseline or exceptions to pass.
 
 ## Authoritative documents
 
