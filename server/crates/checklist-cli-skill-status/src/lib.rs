@@ -1,5 +1,5 @@
-//! Read-only worker skill diagnostics for `service_info` (CL-330); never writes, changes
-//! permissions or starts runtimes. A local shim compares each host copy with the skill that
+//! Read-only worker skill diagnostics that the MCP stdio shim adds to `service_info` (CL-330;
+//! split from `checklist-cli-host` by CL-686); never writes, changes permissions or starts runtimes. A local shim compares each host copy with the skill that
 //! `python3 <installer> --status` uses: `CHECKLIST_SKILL_SOURCE`, else the checkout of the
 //! installer a receipt records or of `/workspaces/checklist`; otherwise it is `unverified`.
 
@@ -8,7 +8,7 @@ mod host;
 mod recovery;
 mod tree;
 
-use checklist_client::commands::mcp::{PROTOCOL, listing, rpc_error, tool_error};
+use checklist_client_transport::mcp::{PROTOCOL, listing, rpc_error, tool_error};
 use recovery::{Installer, host_context_instruction, overall_recovery};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -20,9 +20,9 @@ const CONTAINER_CHECKOUT: &str = "/workspaces/checklist";
 const HOSTS: [&str; 3] = ["claude", "codex", "gemini"];
 
 #[derive(Clone, Copy)]
-pub(super) struct Contract<'a> {
-    pub(super) server_version: &'a str,
-    pub(super) mcp_protocol: &'a str,
+struct Contract<'a> {
+    server_version: &'a str,
+    mcp_protocol: &'a str,
 }
 
 impl Contract<'_> {
@@ -45,13 +45,13 @@ impl Contract<'_> {
     }
 }
 
-pub(super) fn is_service_info_call(request: &Result<Value, serde_json::Error>) -> bool {
+pub fn is_service_info_call(request: &Result<Value, serde_json::Error>) -> bool {
     request.as_ref().is_ok_and(|request| {
         request["method"] == "tools/call" && request["params"]["name"] == "service_info"
     })
 }
 
-pub(super) fn report(local_skills: bool, server_version: &str) -> Value {
+fn report(local_skills: bool, server_version: &str) -> Value {
     let contract = Contract {
         server_version,
         mcp_protocol: PROTOCOL,
@@ -65,7 +65,7 @@ pub(super) fn report(local_skills: bool, server_version: &str) -> Value {
 }
 
 /// A root container-host shim cannot read the container user's home.
-pub(super) fn host_context_report(contract: Contract<'_>) -> Value {
+fn host_context_report(contract: Contract<'_>) -> Value {
     json!({
         "skill": SKILL_NAME,
         "inspection": "unavailable_from_host_context",
@@ -76,7 +76,7 @@ pub(super) fn host_context_report(contract: Contract<'_>) -> Value {
     })
 }
 
-pub(super) fn inspect(
+fn inspect(
     home: &Path,
     configured: Option<&Path>,
     checkouts: &[&Path],
@@ -109,8 +109,15 @@ pub(super) fn inspect(
     })
 }
 
-pub(super) fn disconnected(id: &Value, method: &str, params: &Value, local_skills: bool) -> Value {
-    let message = super::DISCONNECTED;
+/// Answer `method` on a shim that has no verified channel: only `service_info` and the
+/// connection status resource are available, each carrying `message` and the skill report.
+pub fn disconnected(
+    id: &Value,
+    method: &str,
+    params: &Value,
+    local_skills: bool,
+    message: &str,
+) -> Value {
     let result = match method {
         "tools/list" => json!({"tools":[{
             "name":"service_info",
@@ -140,13 +147,13 @@ fn disconnected_status(local_skills: bool, message: &str) -> Value {
     json!({"connected": false, "message": message, "worker_skill": worker_skill})
 }
 
-pub(super) fn maybe_attach(reply: &mut Option<Value>, service_info: bool, local_skills: bool) {
+pub fn maybe_attach(reply: &mut Option<Value>, service_info: bool, local_skills: bool) {
     if service_info && let Some(reply) = reply {
         attach_to_service_info(reply, local_skills);
     }
 }
 
-pub(super) fn attach_to_service_info(reply: &mut Value, local_skills: bool) {
+fn attach_to_service_info(reply: &mut Value, local_skills: bool) {
     let structured = &reply["result"]["structuredContent"];
     if structured.get("worker_skill").is_some() {
         return;

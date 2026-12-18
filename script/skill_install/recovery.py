@@ -1,7 +1,7 @@
 """One actionable recovery instruction per host and one for the whole report (CL-330).
 
 Commands name the installer and the source by absolute path, so they work from any folder.
-The Rust MCP shim (`checklist-cli-host` `skill_status/recovery.rs`) words the report's
+The Rust MCP shim (`checklist-cli-skill-status` `src/recovery.rs`) words the report's
 instruction the same way and always adds `--server-version` and `--mcp-protocol` with the live
 server contract (CL-683). A changed or unmanaged copy is moved aside, never merged in place:
 `--apply` keeps skipping it while it stays.

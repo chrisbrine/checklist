@@ -87,12 +87,7 @@ async fn container_attachment_large_download_pins_ranges_and_publishes_after_rel
     let source: Arc<dyn SourceCapture> = workspace.clone();
     let mut supervisor = async |_| Ok(None);
     let mut check = LiveBinding::new(Some(&source), &mut supervisor);
-    let download = call(
-        &binding("claude_container"),
-        &check,
-        &mut request("original"),
-    )
-    .unwrap();
+    let download = original_download(&check).unwrap();
     let result = download
         .deliver(&mut BoundObjects(&session, &mut check), initial, deadline())
         .await;
@@ -193,6 +188,17 @@ pub(super) fn deadline() -> Instant {
 
 pub(super) fn success(data: Value) -> Value {
     json!({"id":1,"result":{"structuredContent":{"command_outcome":"succeeded","data":data}}})
+}
+
+/// The first lease of a container read of the `original` representation.
+pub(super) fn original_download(
+    check: &LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Option<Download> {
+    call(
+        &binding("claude_container"),
+        check,
+        &mut request("original"),
+    )
 }
 
 pub(super) fn request(representation: &str) -> Value {
@@ -307,12 +313,7 @@ async fn container_attachment_disconnect_releases_known_hold() {
     {
         let mut supervisor = async |_| Ok(None);
         let mut check = LiveBinding::new(None, &mut supervisor);
-        let download = call(
-            &binding("claude_container"),
-            &check,
-            &mut request("original"),
-        )
-        .unwrap();
+        let download = original_download(&check).unwrap();
         let mut objects = BoundObjects(&session, &mut check);
         tokio::select! {
             _seen = pending => _seen.unwrap(),

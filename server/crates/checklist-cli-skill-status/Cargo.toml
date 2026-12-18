@@ -1,0 +1,16 @@
+[package]
+name = "checklist-cli-skill-status"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-client-transport = { path = "../checklist-client-transport" }
+ring.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
+
+[lints]
+workspace = true

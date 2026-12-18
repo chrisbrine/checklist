@@ -1,8 +1,9 @@
 use super::*;
 use crate::commands::{
-    Digest, Server, Session, Trust,
+    Digest, Server, Session,
     mcp::{Mcp, intent_digest},
 };
+use crate::transport::Trust;
 
 type NumberCase = (
     String,
@@ -67,10 +68,8 @@ async fn json_number_cli_ids_admit_negative_zero_as_integer_zero() {
 }
 
 async fn check_cli_ids() {
-    let session = Session {
-        server: Server::new("https://example.invalid", Trust::Platform).unwrap(),
-        access: reqwest::header::HeaderValue::from_static("unused"),
-    };
+    let server = Server::new("https://example.invalid", Trust::Platform).unwrap();
+    let session = Session::fixture(server, reqwest::header::HeaderValue::from_static("unused"));
     let mut mcp = Mcp::new(session);
     let exact = exact_numbers_enabled();
     for case in cases() {

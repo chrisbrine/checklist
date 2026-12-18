@@ -2,7 +2,7 @@
 """Deterministic manifest, digest and server contract of a Checklist skill package (CL-330).
 
 The digest is SHA-256 over `relative/path NUL sha256 LF` lines in sorted path order.
-The Rust MCP shim (`checklist-cli-host` `skill_status/tree.rs`) computes the same value.
+The Rust MCP shim (`checklist-cli-skill-status` `src/tree.rs`) computes the same value.
 """
 from __future__ import annotations
 import argparse

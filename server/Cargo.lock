@@ -1045,6 +1045,7 @@ name = "checklist-cli-host"
 version = "0.1.0"
 dependencies = [
  "checklist-cli-native-proof",
+ "checklist-cli-skill-status",
  "checklist-client",
  "libc",
  "ring",
@@ -1133,10 +1134,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-cli-skill-status"
+version = "0.1.0"
+dependencies = [
+ "checklist-client-transport",
+ "ring",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "checklist-client-session",
  "checklist-client-transport",
  "checklist-domain",
  "reqwest",
@@ -1144,6 +1156,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-client-session"
+version = "0.1.0"
+dependencies = [
+ "checklist-client-transport",
+ "checklist-domain",
+ "reqwest",
+ "serde_json",
  "uuid",
 ]
 

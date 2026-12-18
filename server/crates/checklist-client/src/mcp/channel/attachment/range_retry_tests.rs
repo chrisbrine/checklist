@@ -1,9 +1,9 @@
 //! CL-615: a later range lease of a read over 8 MiB replays a stored but
 //! unsigned lease under the same admitted command ID, with the CL-609 bounds.
 use super::{
-    BoundObjects, LiveBinding, call,
+    BoundObjects, LiveBinding,
     tests::{
-        RANGE_BYTES, WorkspaceSink, binding, deadline, lease, release_replies, request, success,
+        RANGE_BYTES, WorkspaceSink, deadline, lease, original_download, release_replies, success,
     },
 };
 use crate::commands::{
@@ -52,7 +52,14 @@ impl Fixture {
     fn first(&self, origin: &str) -> Value {
         let range = 0..RANGE_BYTES;
         let hold = (self.object, self.holds.0);
-        success(lease(origin, hold, range, self.size(), self.digest, "original"))
+        success(lease(
+            origin,
+            hold,
+            range,
+            self.size(),
+            self.digest,
+            "original",
+        ))
     }
 
     /// The first range, then the admission for the second lease and its replies.
@@ -66,7 +73,8 @@ impl Fixture {
             let range = RANGE_BYTES..self.size();
             let hold = (self.object, self.holds.1);
             let rest = lease(origin, hold, range, self.size(), self.digest, "original");
-            let reply = json!({"command_id":self.command,"command_outcome":"succeeded","data":rest});
+            let reply =
+                json!({"command_id":self.command,"command_outcome":"succeeded","data":rest});
             script.push(Reply::Json("200 OK", reply));
             let tail = self.bytes[RANGE_BYTES as usize..].to_vec();
             script.push(Reply::Range(RANGE_BYTES, self.size(), tail));
@@ -91,8 +99,7 @@ impl Fixture {
         let source: Arc<dyn SourceCapture> = Arc::new(sink);
         let mut supervisor = async |_| Ok(None);
         let mut check = LiveBinding::new(Some(&source), &mut supervisor);
-        let download = call(&binding("claude_container"), &check, &mut request("original"));
-        let result = download
+        let result = original_download(&check)
             .unwrap()
             .deliver(&mut BoundObjects(&session, &mut check), initial, deadline())
             .await;

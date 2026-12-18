@@ -315,9 +315,9 @@ pub(super) fn transfer_request(
     source_deadline: Option<Instant>,
 ) -> Result<RequestBuilder, CaptureFailure> {
     let client = if source_deadline.is_some() {
-        &session.server.clients.object
+        &session.server().clients().object
     } else {
-        &session.server.clients.pooled
+        &session.server().clients().pooled
     };
     let request = object::upload(client, transfer, size, digest, |url| {
         fixture_transfer_url(session, url)
@@ -337,7 +337,7 @@ pub(super) fn fixture_transfer_url(session: &Session, url: &Url) -> bool {
     cfg!(test)
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
-        && url.origin() == session.server.origin.origin()
+        && url.origin() == session.server().url().origin()
 }
 
 #[cfg(test)]

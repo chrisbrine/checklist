@@ -1,7 +1,8 @@
 //! A supervised shim that started before its machine host could admit it
 //! connects again before a later request, at most once in `RETRY_SPACING`.
 
-use super::{Channel, StdioInput, skill_status::disconnected, unavailable};
+use super::{Channel, DISCONNECTED, StdioInput, unavailable};
+use checklist_cli_skill_status::disconnected;
 use checklist_client::commands::mcp::{channel::requested_write_id, unknown_outcome};
 use serde_json::Value;
 use std::{future::Future, io, pin::Pin, time::Duration};
@@ -125,7 +126,13 @@ async fn forward(
     }
     let method = request["method"].as_str().unwrap_or("");
     let local_skills = input.as_deref().is_some_and(|stdio| stdio.local_skills);
-    Some(disconnected(&id, method, &request["params"], local_skills))
+    Some(disconnected(
+        &id,
+        method,
+        &request["params"],
+        local_skills,
+        DISCONNECTED,
+    ))
 }
 
 #[cfg(test)]

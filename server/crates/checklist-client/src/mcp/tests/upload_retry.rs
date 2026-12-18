@@ -100,15 +100,8 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let responses = responses(&origin);
-    let session = Session {
-        server: Server::with_clients(
-            reqwest::Url::parse(&origin).unwrap(),
-            crate::transport::Trust::Platform,
-            false,
-        )
-        .unwrap(),
-        access: HeaderValue::from_static("Bearer fixture"),
-    };
+    let server = Server::loopback_fixture(reqwest::Url::parse(&origin).unwrap()).unwrap();
+    let session = Session::fixture(server, HeaderValue::from_static("Bearer fixture"));
     let handle = tokio::spawn(async move {
         let mut requests = Vec::new();
         let mut held = Vec::new();

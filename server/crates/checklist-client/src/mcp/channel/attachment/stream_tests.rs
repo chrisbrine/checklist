@@ -1,6 +1,8 @@
 use super::{
     BoundObjects, LiveBinding, call,
-    tests::{RANGE_BYTES, WorkspaceSink, binding, deadline, lease, release_replies, request, success},
+    tests::{
+        RANGE_BYTES, WorkspaceSink, binding, deadline, lease, release_replies, request, success,
+    },
 };
 use crate::commands::{
     Digest, Session,
@@ -44,32 +46,32 @@ async fn check_slice(slice: &[u8], huge_size: u64, offset: u64, object: Uuid, ba
     let expected_chunk = Digest::hash(if bad_chunk { b"tampered" } else { slice });
     let mut initial = Value::Null;
     let (session, requests) = scripted_server_with(|origin| {
-            let mut data = lease(
-                origin,
-                (object, hold),
-                offset..offset + slice.len() as u64,
-                huge_size,
-                Digest::hash(b"whole-archive-placeholder"),
-                "original",
-            );
-            data["chunk_sha256"] = json!(expected_chunk);
-            initial = success(data);
-            let mut script = vec![Reply::Range(offset, huge_size, slice.to_vec())];
-            script.extend(release_replies(hold));
-            script
-        })
-        .await;
-        let result = deliver_ranged(&session, initial, offset, slice.len() as u64).await;
-        assert_eq!(requests.await.unwrap().len(), 3);
-        let content = &result["result"]["structuredContent"];
-        if bad_chunk {
-            assert_eq!(content["error"]["code"], "ATTACHMENT_HASH_MISMATCH");
-        } else {
-            assert_eq!(content["data"]["content"]["text"], "slice-of-734mb-archive");
-            assert_eq!(content["data"]["offset"], offset);
-            assert_eq!(content["data"]["length"], slice.len());
-            assert!(content["data"].get("chunk_sha256").is_none());
-        }
+        let mut data = lease(
+            origin,
+            (object, hold),
+            offset..offset + slice.len() as u64,
+            huge_size,
+            Digest::hash(b"whole-archive-placeholder"),
+            "original",
+        );
+        data["chunk_sha256"] = json!(expected_chunk);
+        initial = success(data);
+        let mut script = vec![Reply::Range(offset, huge_size, slice.to_vec())];
+        script.extend(release_replies(hold));
+        script
+    })
+    .await;
+    let result = deliver_ranged(&session, initial, offset, slice.len() as u64).await;
+    assert_eq!(requests.await.unwrap().len(), 3);
+    let content = &result["result"]["structuredContent"];
+    if bad_chunk {
+        assert_eq!(content["error"]["code"], "ATTACHMENT_HASH_MISMATCH");
+    } else {
+        assert_eq!(content["data"]["content"]["text"], "slice-of-734mb-archive");
+        assert_eq!(content["data"]["offset"], offset);
+        assert_eq!(content["data"]["length"], slice.len());
+        assert!(content["data"].get("chunk_sha256").is_none());
+    }
 }
 
 #[tokio::test]
@@ -81,7 +83,10 @@ async fn container_attachment_whole_stream_downloads_large_file_in_one_get() {
     let mut initial = Value::Null;
     let (session, requests) = scripted_server_with(|origin| {
         let mut data = lease(origin, (object, hold), 0..size, size, digest, "original");
-        data["transfer"]["headers"].as_object_mut().unwrap().remove("range");
+        data["transfer"]["headers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("range");
         data["chunk_sha256"] = json!(digest);
         initial = success(data);
         let mut script = vec![Reply::Whole(bytes.clone())];
@@ -98,7 +103,10 @@ async fn container_attachment_whole_stream_downloads_large_file_in_one_get() {
     let mut check = LiveBinding::new(Some(&source), &mut supervisor);
     let mut req = request("original");
     let download = call(&binding("claude_container"), &check, &mut req).unwrap();
-    assert_eq!(req["params"]["_meta"]["checklist/stream-attachment-read"], true);
+    assert_eq!(
+        req["params"]["_meta"]["checklist/stream-attachment-read"],
+        true
+    );
     let result = download
         .deliver(&mut BoundObjects(&session, &mut check), initial, deadline())
         .await;
@@ -129,9 +137,15 @@ async fn container_attachment_rejects_malformed_chunk_sha256_and_wrong_status() 
     })
     .await;
     let r1 = deliver_ranged(&session, bad_lease, 0, 4).await;
-    assert_eq!(r1["result"]["structuredContent"]["error"]["code"], "ATTACHMENT_LEASE_MISMATCH");
+    assert_eq!(
+        r1["result"]["structuredContent"]["error"]["code"],
+        "ATTACHMENT_LEASE_MISMATCH"
+    );
     let r2 = deliver_ranged(&session, wrong_status, 0, 4).await;
-    assert_eq!(r2["result"]["structuredContent"]["error"]["code"], "ATTACHMENT_TRANSFER_FAILED");
+    assert_eq!(
+        r2["result"]["structuredContent"]["error"]["code"],
+        "ATTACHMENT_TRANSFER_FAILED"
+    );
     let requests = requests.await.unwrap();
     assert_eq!(requests[1].body["read_hold_id"], json!(hold1));
     assert_eq!(requests[4].body["read_hold_id"], json!(hold2));

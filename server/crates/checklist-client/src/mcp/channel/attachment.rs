@@ -38,13 +38,13 @@ pub(super) fn call(
 pub(super) struct BoundObjects<'a, 'b, V>(pub &'a Session, pub &'a mut LiveBinding<'b, V>);
 
 impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Broker for BoundObjects<'_, '_, V> {
-    type Cleanup = Session;
+    type Cleanup = ReleaseHold;
 
-    fn cleanup(&self) -> Session {
-        self.0.clone()
+    fn cleanup(&self) -> ReleaseHold {
+        ReleaseHold(self.0.clone())
     }
     fn object_client(&self) -> &Client {
-        &self.0.server.clients.object
+        &self.0.server().clients().object
     }
     fn permits_fixture_url(&self, url: &Url) -> bool {
         fixture_transfer_url(self.0, url)
@@ -86,11 +86,14 @@ impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Broker for BoundObjects<'
     }
 }
 
-impl HoldRelease for Session {
+/// Releases an attachment hold on the session that took it.
+pub(super) struct ReleaseHold(Session);
+
+impl HoldRelease for ReleaseHold {
     async fn release(&self, args: Value) -> Result<Value, Error> {
         let mut live = async |_| Ok(None);
         let mut check = LiveBinding::new(None, &mut live);
-        BoundObjects(self, &mut check)
+        BoundObjects(&self.0, &mut check)
             .command("attachment_read_release", args)
             .await
     }

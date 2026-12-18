@@ -1,0 +1,18 @@
+[package]
+name = "checklist-client-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+difftest-fixture = []
+
+[dependencies]
+checklist-client-transport = { path = "../checklist-client-transport" }
+checklist-domain = { path = "../checklist-domain" }
+reqwest.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

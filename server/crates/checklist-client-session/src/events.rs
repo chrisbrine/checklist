@@ -1,6 +1,7 @@
 //! Scoped invalidations. The caller persists a cursor only after reconciliation.
 
-use crate::commands::{Error, Session, send};
+use crate::{Error, Session};
+use checklist_client_transport::http::send;
 pub use checklist_client_transport::sse::{Frame, Sse};
 use reqwest::{Method, header::HeaderValue};
 use serde_json::Value;
@@ -55,36 +56,51 @@ impl Events {
     /// On a disconnect reconnect from the last applied cursor. After Reset,
     /// discard the cursor and re-bootstrap. A 401/403 requires renewed authority.
     pub async fn next(&mut self) -> Result<Option<Event>, Error> {
-        let Some(stream) = &mut self.0 else {
-            return Ok(None);
+        let event = match &mut self.0 {
+            Some(stream) => next_event(stream).await?,
+            None => return Ok(None),
         };
-        while let Some(frame) = stream.next().await? {
-            let cursor = || {
-                let cursor = frame.id.ok_or(Error::Protocol("missing event cursor"))?;
-                validate_cursor(&cursor)?;
-                Ok::<_, Error>(cursor)
-            };
-            match frame.event.as_str() {
-                "ready" => return Ok(Some(Event::Ready { cursor: cursor()? })),
-                "change" => {
-                    let data = serde_json::from_str(&frame.data)
-                        .map_err(|_| Error::Protocol("invalid invalidation frame"))?;
-                    return Ok(Some(Event::Change {
-                        cursor: cursor()?,
-                        data,
-                    }));
-                }
-                "checkpoint" => return Ok(Some(Event::Checkpoint { cursor: cursor()? })),
-                "reset" => {
-                    self.0 = None;
-                    return Ok(Some(Event::Reset));
-                }
-                _ => {}
-            }
+        if matches!(event, None | Some(Event::Reset)) {
+            self.0 = None;
         }
-        self.0 = None;
-        Ok(None)
+        Ok(event)
     }
+}
+
+/// The next known event, or `None` when the stream ends.
+async fn next_event(stream: &mut Sse) -> Result<Option<Event>, Error> {
+    while let Some(frame) = stream.next().await? {
+        if let Some(event) = decode_event(frame)? {
+            return Ok(Some(event));
+        }
+    }
+    Ok(None)
+}
+
+/// The event that one frame carries; frames with an unknown event name are skipped.
+fn decode_event(frame: Frame) -> Result<Option<Event>, Error> {
+    let event = match frame.event.as_str() {
+        "ready" => Event::Ready {
+            cursor: frame_cursor(frame.id)?,
+        },
+        "change" => Event::Change {
+            data: serde_json::from_str(&frame.data)
+                .map_err(|_| Error::Protocol("invalid invalidation frame"))?,
+            cursor: frame_cursor(frame.id)?,
+        },
+        "checkpoint" => Event::Checkpoint {
+            cursor: frame_cursor(frame.id)?,
+        },
+        "reset" => Event::Reset,
+        _ => return Ok(None),
+    };
+    Ok(Some(event))
+}
+
+fn frame_cursor(id: Option<String>) -> Result<String, Error> {
+    let cursor = id.ok_or(Error::Protocol("missing event cursor"))?;
+    validate_cursor(&cursor)?;
+    Ok(cursor)
 }
 
 fn validate_cursor(cursor: &str) -> Result<(), Error> {

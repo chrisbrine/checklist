@@ -105,12 +105,7 @@ async fn loopback_fixture() -> (Machine, SealedChallenge, TcpListener) {
     let (mut machine, mut challenge) = fixture();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    machine.server = Server::with_clients(
-        reqwest::Url::parse(&origin).unwrap(),
-        Trust::Platform,
-        false,
-    )
-    .unwrap();
+    machine.server = Server::loopback_fixture(reqwest::Url::parse(&origin).unwrap()).unwrap();
     challenge.envelope.origin = origin;
     (machine, challenge, listener)
 }

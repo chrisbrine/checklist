@@ -329,7 +329,7 @@ async fn serve_on(
             return Ok(());
         };
         let deadline = container::attachment_deadline(channel.as_ref(), &request, input.budget);
-        let info = skill_status::is_service_info_call(&request.value);
+        let info = checklist_cli_skill_status::is_service_info_call(&request.value);
         let mut reply = match request.value {
             Ok(request) => {
                 handle(
@@ -344,7 +344,7 @@ async fn serve_on(
             }
             Err(_) => Some(pending_channel::invalid_request(&mut channel)),
         };
-        skill_status::maybe_attach(&mut reply, info, input.local_skills);
+        checklist_cli_skill_status::maybe_attach(&mut reply, info, input.local_skills);
         let list_changed = channel
             .as_mut()
             .is_some_and(|channel| channel.notice_due(reply.as_mut()));
@@ -473,5 +473,3 @@ fn unavailable(request: &Value, error: &io::Error) -> Value {
         rpc_error(request["id"].clone(), -32000, message)
     }
 }
-
-mod skill_status;

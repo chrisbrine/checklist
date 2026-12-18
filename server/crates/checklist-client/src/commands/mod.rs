@@ -1,13 +1,14 @@
-//! Origin-bound HTTPS requests and explicit command admission.
+//! Origin-bound HTTPS requests and explicit command admission. The server and agent
+//! session layer lives in `checklist-client-session`; this module re-exports it.
 
 mod identity;
-mod projection;
 
-#[path = "../events/mod.rs"]
-pub mod events;
 #[path = "../mcp/mod.rs"]
 pub mod mcp;
 
+pub use checklist_client_session::{
+    DEFAULT_ORIGIN, PendingCommand, Projection, Server, Session, events, validate_origin,
+};
 pub use checklist_domain::communication::container_relay::WakeContext;
 pub use checklist_domain::communication::message_semantics::MessagePurpose;
 pub use checklist_domain::identity::{
@@ -19,290 +20,16 @@ pub use identity::{
     Attestor, BrokerBinding, Enrollment, Installation, Machine, PendingConversationProof,
     validate_conversation_proof_reply,
 };
-pub use projection::Projection;
 
+use checklist_client_session::bearer;
 use checklist_client_transport::command::CommandRequest;
 use checklist_client_transport::command::safe_segment;
 pub(crate) use checklist_client_transport::command::{canonical_id, known_outcome, validate_name};
 pub(crate) use checklist_client_transport::http::{
-    Clients, origin_request, read_issuer_reply, read_reply, read_success, send, with_json,
+    read_issuer_reply, read_reply, read_success, send, with_json,
 };
-use checklist_domain::identity::Origin;
-use reqwest::{
-    Method, RequestBuilder, Url,
-    header::{self, HeaderValue},
-};
-use serde_json::Value;
-use std::time::Duration;
-use uuid::Uuid;
 
-use crate::transport::Trust;
-
-pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa:8443";
 pub(crate) use checklist_client_transport::REQUEST_TIME;
 pub use checklist_client_transport::command::Admission;
 pub(crate) use checklist_client_transport::command::MAX_COMMAND_ADMISSION_BYTES;
 pub use checklist_client_transport::{Error, FRAME_BYTES};
-
-/// One canonical HTTPS origin and trust configuration.
-#[derive(Clone)]
-pub struct Server {
-    origin: Url,
-    clients: Clients,
-}
-
-impl Server {
-    pub fn new(origin: &str, trust: Trust<'_>) -> Result<Self, Error> {
-        let url = parse_origin(origin)?;
-        Self::with_clients(url, trust, true)
-    }
-
-    fn with_clients(origin: Url, trust: Trust<'_>, https_only: bool) -> Result<Self, Error> {
-        let clients = Clients::new(&trust, https_only)?;
-        Ok(Self { origin, clients })
-    }
-
-    pub fn origin(&self) -> &str {
-        self.origin.as_str().trim_end_matches('/')
-    }
-
-    pub(crate) fn request(&self, method: Method, segments: &[&str]) -> RequestBuilder {
-        self.request_with_query(method, segments, &[])
-    }
-
-    /// A new connection for a POST that must never be sent twice (CL-708).
-    pub(crate) fn single_use_request(&self, method: Method, path: &[&str]) -> RequestBuilder {
-        origin_request(&self.clients.single_use, &self.origin, method, path, &[])
-    }
-
-    fn request_with_query(
-        &self,
-        method: Method,
-        segments: &[&str],
-        query: &[(String, String)],
-    ) -> RequestBuilder {
-        origin_request(&self.clients.pooled, &self.origin, method, segments, query)
-    }
-
-    /// Construct a direct MCP client only in a trusted context with an enrolled
-    /// credential already bound to this origin. The CLI shim never uses this path.
-    pub fn session(&self, credential_origin: &str, access: &str) -> Result<Session, Error> {
-        self.check_origin(credential_origin)?;
-        Ok(Session {
-            server: self.clone(),
-            access: bearer("agent", "access", access)?,
-        })
-    }
-
-    pub(crate) fn check_origin(&self, origin: &str) -> Result<(), Error> {
-        if self.origin() != origin {
-            return Err(Error::Invalid("credential belongs to a different origin"));
-        }
-        Ok(())
-    }
-}
-
-pub fn validate_origin(origin: &str) -> Result<(), Error> {
-    parse_origin(origin).map(|_| ())
-}
-
-fn parse_origin(origin: &str) -> Result<Url, Error> {
-    let invalid = Error::Invalid("expected a canonical HTTPS server origin");
-    Origin::parse(origin).map_err(|_| invalid.clone())?;
-    let url = Url::parse(origin).map_err(|_| invalid.clone())?;
-    if url.origin().ascii_serialization() != origin {
-        return Err(invalid);
-    }
-    Ok(url)
-}
-
-#[cfg(test)]
-#[test]
-fn default_origin_uses_direct_api_port() {
-    let origin = parse_origin(DEFAULT_ORIGIN).unwrap();
-    assert_eq!(origin.host_str(), Some("checklist.nalgrove.home.arpa"));
-    assert_eq!(origin.port(), Some(8443));
-}
-
-pub(crate) fn bearer(audience: &str, kind: &str, value: &str) -> Result<HeaderValue, Error> {
-    let mut fields = value.split('.');
-    let invalid = Error::Invalid("invalid credential audience or format");
-    if fields.next() != Some(audience) || fields.next() != Some(kind) {
-        return Err(invalid);
-    }
-    let id = fields.next().ok_or_else(|| invalid.clone())?;
-    canonical_id(id).map_err(|_| invalid.clone())?;
-    let secret = fields.next().ok_or_else(|| invalid.clone())?;
-    checklist_domain::identity::decode_secret::<32>(secret).map_err(|_| invalid.clone())?;
-    if fields.next().is_some() {
-        return Err(invalid);
-    }
-    let mut header = HeaderValue::from_str(&format!("Bearer {value}")).map_err(|_| invalid)?;
-    header.set_sensitive(true);
-    Ok(header)
-}
-
-#[derive(Clone)]
-pub struct Session {
-    pub(crate) server: Server,
-    pub(crate) access: HeaderValue,
-}
-
-impl Session {
-    pub fn origin(&self) -> &str {
-        self.server.origin()
-    }
-
-    pub(crate) fn request(&self, method: Method, path: &[&str]) -> RequestBuilder {
-        self.request_with_query(method, path, &[])
-    }
-
-    pub(crate) fn request_with_query(
-        &self,
-        method: Method,
-        path: &[&str],
-        query: &[(String, String)],
-    ) -> RequestBuilder {
-        self.server
-            .request_with_query(method, path, query)
-            .header(header::AUTHORIZATION, self.access.clone())
-    }
-
-    pub async fn admit(&self) -> Result<Admission, Error> {
-        checklist_client_transport::command::admit(
-            self.request(Method::POST, &["v1", "command-admissions"]),
-        )
-        .await
-    }
-
-    pub(crate) async fn admit_file_scopes(
-        &self,
-        batch: Option<&checklist_domain::authority::BatchClaimScope>,
-    ) -> Result<Admission, Error> {
-        let mut body = serde_json::json!({"file_scope":true});
-        if let Some(batch) = batch {
-            body["batch_claim"] = serde_json::json!(batch);
-        }
-        let request = checklist_client_transport::http::with_json(
-            self.request(Method::POST, &["v1", "command-admissions"]),
-            &body,
-        )?;
-        checklist_client_transport::command::admit(request).await
-    }
-
-    /// Prepare a new intent. Keep the returned value before sending, and reuse
-    /// it for any replay. Status lookup by ID requires no admission proof.
-    pub async fn prepare(&self, name: &str, args: Value) -> Result<PendingCommand<'_>, Error> {
-        if name == "message_send" {
-            self.prepare_with_body_id(name, args).await
-        } else {
-            self.prepare_command(name, args, false).await
-        }
-    }
-
-    /// Prepare a typed route whose request schema defines a `command_id` field.
-    pub async fn prepare_with_body_id(
-        &self,
-        name: &str,
-        args: Value,
-    ) -> Result<PendingCommand<'_>, Error> {
-        self.prepare_command(name, args, true).await
-    }
-
-    async fn prepare_command(
-        &self,
-        name: &str,
-        args: Value,
-        id_in_body: bool,
-    ) -> Result<PendingCommand<'_>, Error> {
-        validate_name(name)?;
-        if !args.is_object() || args.get("command_id").is_some() {
-            return Err(Error::Invalid(
-                "expected command arguments without a command ID",
-            ));
-        }
-        Ok(PendingCommand {
-            session: self,
-            admission: self.admit().await?,
-            name: name.to_owned(),
-            request: CommandRequest::new(args, id_in_body),
-        })
-    }
-
-    async fn send_command(
-        &self,
-        name: &str,
-        request: &CommandRequest,
-        admission: &Admission,
-    ) -> Result<Value, Error> {
-        request
-            .send(
-                self.request(Method::POST, &["v1", "commands", name]),
-                admission.command_id,
-                admission.proof(),
-            )
-            .await
-    }
-
-    pub async fn command_status(&self, id: &str) -> Result<Value, Error> {
-        Uuid::parse_str(id).map_err(|_| Error::Invalid("invalid command UUID"))?;
-        read_reply(self.request(Method::GET, &["v1", "commands", id])).await
-    }
-
-    pub async fn operation(
-        &self,
-        id: &str,
-        project_id: Option<&str>,
-        wait: Option<Duration>,
-    ) -> Result<Value, Error> {
-        read_reply(self.operation_request(id, project_id, wait)?).await
-    }
-
-    pub(crate) fn operation_request(
-        &self,
-        id: &str,
-        project_id: Option<&str>,
-        wait: Option<Duration>,
-    ) -> Result<RequestBuilder, Error> {
-        safe_segment(id)?;
-        let mut path = vec!["v1", "operations", id];
-        if wait.is_some() {
-            path.push("wait");
-        }
-        let mut query = Vec::new();
-        if let Some(project) = project_id {
-            query.push(("project_id".into(), project.into()));
-        }
-        if let Some(wait) = wait {
-            query.push((
-                "wait_seconds".into(),
-                wait.as_secs_f64().min(45.0).to_string(),
-            ));
-        }
-        Ok(self.request_with_query(Method::GET, &path, &query))
-    }
-
-    pub async fn query(&self, name: &str, query: &[(String, String)]) -> Result<Value, Error> {
-        validate_name(name)?;
-        read_reply(self.request_with_query(Method::GET, &["v1", "queries", name], query)).await
-    }
-}
-
-pub struct PendingCommand<'a> {
-    session: &'a Session,
-    admission: Admission,
-    name: String,
-    request: CommandRequest,
-}
-
-impl PendingCommand<'_> {
-    pub fn id(&self) -> Uuid {
-        self.admission.command_id
-    }
-
-    pub async fn send(&self) -> Result<Value, Error> {
-        self.session
-            .send_command(&self.name, &self.request, &self.admission)
-            .await
-    }
-}

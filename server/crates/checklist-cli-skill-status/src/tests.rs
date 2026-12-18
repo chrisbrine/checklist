@@ -184,8 +184,13 @@ fn container_host_context_reports_honest_unavailability_and_attaches_to_service_
         "tools/call",
         &json!({"name": "service_info"}),
         false,
+        "no verified channel",
     );
     assert_eq!(disc["result"]["structuredContent"]["connected"], false);
+    assert_eq!(
+        disc["result"]["structuredContent"]["message"],
+        "no verified channel"
+    );
     assert_eq!(
         disc["result"]["structuredContent"]["worker_skill"]["inspection"],
         "unavailable_from_host_context"

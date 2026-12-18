@@ -14,7 +14,7 @@ import skill_references
 
 VALIDATOR = REPO / 'scripts/skill_references.py'
 MANIFEST = REPO / 'scripts/skill_manifest.py'
-# The Rust shim test `skill_status::tests::digest_matches_the_python_vector` asserts the same value.
+# The Rust shim test `checklist-cli-skill-status` `tests::digest_matches_the_python_vector` asserts the same value.
 VECTOR_DIGEST = '274c6e7df3842fc53f565bbe5e565dca5a687f20191b0c34059ae8fe9e5d8896'
 ROLE_GUIDE_TERMS = {
     'quick-start.md': ('project_resolve', 'project_list', 'task_context', 'work_claim', 'work_checkpoint',

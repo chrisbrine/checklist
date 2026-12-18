@@ -120,11 +120,8 @@ async fn fixture() -> (Mcp, Shared) {
     let origin = reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap()));
     let ledger = Shared::default();
     tokio::spawn(serve(listener, ledger.clone()));
-    let server = Server::with_clients(origin.unwrap(), crate::transport::Trust::Platform, false);
-    let session = Session {
-        server: server.unwrap(),
-        access: HeaderValue::from_static("Bearer fixture"),
-    };
+    let server = Server::loopback_fixture(origin.unwrap()).unwrap();
+    let session = Session::fixture(server, HeaderValue::from_static("Bearer fixture"));
     (Mcp::new(session), ledger)
 }
 

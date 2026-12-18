@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-cli-skill-status.workspace = true
 checklist-client = { path = "../checklist-client" }
 libc = "0.2"
 ring.workspace = true
