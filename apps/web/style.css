@@ -137,7 +137,11 @@ button.badge.chip[aria-pressed="true"] { background: var(--accent-soft); box-sha
 }
 .row[aria-current] { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); background: var(--accent-soft); }
 .row .title { order: 2; flex: 1 0 100%; }
-.row .meta { order: 3; flex: 1 0 100%; color: var(--muted); font-size: .82rem; }
+.row .progress {
+  order: 3; flex: 1 0 100%; min-width: 0; color: var(--muted); font-size: .82rem; font-style: italic;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.row .meta { order: 4; flex: 1 0 100%; color: var(--muted); font-size: .82rem; }
 .key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; color: var(--muted); }
 .title { font-weight: 550; min-width: 0; }
 
@@ -156,6 +160,7 @@ button.badge.chip[aria-pressed="true"] { background: var(--accent-soft); box-sha
 .badge[data-tone="done"] { color: var(--tone-done); }
 .badge[data-tone="canceled"] { color: var(--tone-canceled); }
 .badge[data-tone="orchestrator"] { color: var(--tone-orchestrator); }
+.badge[data-tone="waiting"] { color: var(--warn-text); background: var(--warn-bg); }
 
 .disclosure-group { border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
 .disclosure {

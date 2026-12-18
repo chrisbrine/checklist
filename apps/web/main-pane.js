@@ -5,10 +5,10 @@ import {inboxToolbar, ticketToolbar} from "./filters-view.js";
 import {requestRows} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
-import {infoView} from "./project-view.js";
+import {epicRows, infoView} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
-import {defaultRowHeight, epicRows, ticketSections, virtualThreshold} from "./tickets-view.js";
+import {defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
 
 const maxAutoFills = 12;
 const preloadMarginPx = 450;

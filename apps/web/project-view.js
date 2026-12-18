@@ -1,5 +1,6 @@
 import {badge, el, facts, note, paragraphs} from "./dom.js";
 import {projectIcon} from "./media-view.js";
+import {scopedKey} from "./routes.js";
 import {categoryLabels} from "./tickets-view.js";
 
 const hexColor = /^#[0-9a-fA-F]{6}$/;
@@ -62,4 +63,20 @@ export function infoView(parts, shelf) {
     if (!part) return note("Loading…", "hint");
     return part.error ? section(name[0].toUpperCase() + name.slice(1), note(part.error, "warning")) : draw(part.data.item, shelf);
   });
+}
+
+/** Epic rows for the Epics tab. Selecting one filters Tickets by its exact ID. */
+export function epicRows(page, ctx) {
+  if (!page.rows.length) return [note("This project has no Epics.")];
+  return [el("ul", {className: "rows"}, ...page.rows.map(epic => el("li", {},
+    el("button", {
+      className: "row epic",
+      attrs: {type: "button"},
+      data: {key: `epic:${scopedKey(epic.project_id, epic.id)}`},
+      on: {click: () => ctx.onEpic(epic)},
+    },
+    el("span", {className: "key", text: epic.key}),
+    el("span", {className: "title", text: epic.title}),
+    badge(epic.archived ? `Archived · ${epic.status}` : epic.status, "neutral"),
+    el("span", {className: "meta", text: [`${epic.ticket_count} tickets`, epic.summary].filter(Boolean).join(" · ")})))))];
 }

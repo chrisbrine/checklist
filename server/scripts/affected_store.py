@@ -120,7 +120,7 @@ STORE_GATE_SPECS = {
     )),
     "authority": ("registry", ("checklist-client",), (
         "authority", "tickets", "triage", "review", "review-mutations", "communication",
-        "communication-service", "activity-service", "project-service",
+        "communication-service", "activity-service", "project-service", "project-access",
     )),
     "review": ("registry", (), (
         "review", "review-mutations", "authority", "triage", "tickets",

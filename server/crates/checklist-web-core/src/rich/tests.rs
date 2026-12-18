@@ -129,3 +129,76 @@ fn change_frame_validates_ticket_delta_entries() {
         assert!(decode_change(&bad.to_string(), &scope).is_err(), "{bad}");
     }
 }
+
+fn active_ticket() -> serde_json::Value {
+    json!({"id":"ticket","project_id":"project","key":"CL-1","title":"Title","revision":"3",
+      "status_id":"active","status_name":"In progress","status_category":"active","kind":null,
+      "readiness":"ready","priority":null,"epic_id":null,"triage_id":null,"planned_assignee":null,
+      "actual_assignee":"Claude","waiting_for_resource":"capture window",
+      "active_progress":"Building the warm tree","active_progress_truncated":false,
+      "tags":[],"archived":false,"updated_at":null,"order":null,"attempt_secret":"private"})
+}
+
+fn ticket_page(ticket: &serde_json::Value) -> String {
+    json!({"data":{"schema_version":1,"tickets_page":{"project_id":"project",
+      "units":[{"kind":"ticket","ticket":ticket}],
+      "counts":{"scoped":"1","matched":"1","categories":[{"category":"active","count":"1"}]},
+      "facets":{"statuses":[],"tags":[],"epics":[],"triages":[]},
+      "has_more":false,"next_cursor":null}}})
+    .to_string()
+}
+
+const PROJECT: &str = r#"{"project_id":"project"}"#;
+
+/// CL-734: the active attempt's wait and progress reach the row; a cleared wait
+/// or progress decodes as absent and private attempt fields stay out.
+#[test]
+fn active_attempt_wait_and_progress_decode_as_bounded_row_text() {
+    let decode = |ticket: &serde_json::Value| -> serde_json::Value {
+        let text = decode_rich_tickets(&ticket_page(ticket), PROJECT).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["tickets_page"]["units"][0]
+            ["ticket"]
+            .clone()
+    };
+    let present = decode(&active_ticket());
+    assert_eq!(present["waiting_for_resource"], "capture window");
+    assert_eq!(present["active_progress"], "Building the warm tree");
+    assert_eq!(present["active_progress_truncated"], false);
+    assert!(present.get("attempt_secret").is_none());
+    let mut cleared = active_ticket();
+    for field in [
+        "waiting_for_resource",
+        "active_progress",
+        "active_progress_truncated",
+    ] {
+        cleared.as_object_mut().unwrap().remove(field);
+    }
+    let cleared = decode(&cleared);
+    assert!(cleared["waiting_for_resource"].is_null());
+    assert!(cleared["active_progress"].is_null());
+    let mut truncated = active_ticket();
+    truncated["active_progress"] = json!("é".repeat(200));
+    truncated["active_progress_truncated"] = json!(true);
+    assert_eq!(decode(&truncated)["active_progress_truncated"], true);
+}
+
+#[test]
+fn active_attempt_text_refuses_unbounded_blank_or_inconsistent_values() {
+    for (field, invalid) in [
+        ("waiting_for_resource", json!("w".repeat(201))),
+        ("waiting_for_resource", json!(" ")),
+        ("active_progress", json!("p".repeat(201))),
+        ("active_progress", json!("")),
+        ("active_progress", json!(null)),
+        ("active_progress_truncated", json!(true)),
+        ("active_progress_truncated", json!(null)),
+        ("active_progress_truncated", json!("false")),
+    ] {
+        let mut ticket = active_ticket();
+        ticket[field] = invalid;
+        assert!(
+            decode_rich_tickets(&ticket_page(&ticket), PROJECT).is_err(),
+            "{field}"
+        );
+    }
+}

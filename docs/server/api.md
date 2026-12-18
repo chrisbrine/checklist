@@ -591,7 +591,13 @@ Both HTTP list routes return summary ticket rows, including Triage members in
 It includes `epic_id`, `triage_id`, `triage_name`, `triage_entered_at`, the
 kind of `planned_assignee`, and the labels `assignee_display`, `holder_display`
 and `orchestrator_display` when available. `active_attention` and `work_health`
-carry flags. `prerequisite_blockers` is empty or contains one
+carry flags. While an attempt holds the ticket, `waiting_for_resource` (its resource
+wait) and `active_progress` (its latest checkpoint progress) carry whitespace-collapsed
+previews of at most 200 characters, and `active_progress_truncated` is `true` when the
+progress preview was cut. They come only from the active attempt, so a checkpoint
+without a wait, a submit, a release or a takeover clears or replaces them, and they
+never change `status_category` or the counts (CL-734). `prerequisite_blockers` is
+empty or contains one
 `{"required":true,"satisfied":false}` indicator. `attachment_count` counts
 linked attachments. Owner calls also include `note_count` and `request_count`.
 `created_at`, `updated_at`, `closed_at`, `order`, `archived` and `trashed`

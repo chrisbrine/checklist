@@ -2461,18 +2461,6 @@
       ]
     },
     {
-      "id": "1796980c65d6",
-      "sql": "SELECT jsonb_strip_nulls(jsonb_build_object( 'id',t.id,'project_id',t.project_id,'key',t.key,'title',t.title,'revision',t.revision, 'status_id',t.status_id,'status_name',s.name,'status_category',s.category, 'status_reason',t.details->'status_reason', 'priority',t.priority,'kind',t.kind,'readiness',t.readiness,'epic_id',t.epic_id, 'triage_id',g.id,'triage_name',g.name,'triage_entered_at',m.joined_at, 'planned_assignee',plan.kind, 'assignee_display',CASE WHEN plan.kind='human' THEN 'You' ELSE COALESCE(planned.details->>'label',t.details#>>'{planned_assignee,label}',planned.provider) END, 'holder_display',COALESCE(holder.details->>'label',holder.provider), 'orchestrator_display',orchestrator.display, 'note_count',CASE WHEN $3 THEN (SELECT count(*) FROM checklist.messages n LEFT JOIN checklist.conversations c ON c.project_id=n.project_id AND c.id=n.conversation_id WHERE n.project_id=t.project_id AND n.task_id=t.id AND (n.conversation_id IS NULL OR c.owner_participant)) END, 'attachment_count',(SELECT count(*) FROM checklist.attachments a WHERE a.project_id=t.project_id AND a.task_id=t.id AND NOT a.unlinked), 'request_count',CASE WHEN $3 THEN (SELECT count(*) FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id) END, 'work_health',CASE WHEN jsonb_typeof(t.details->'work_health')='object' THEN jsonb_build_object( 'check_open',COALESCE(jsonb_typeof(t.details#>'{work_health,open}')='object',false), 'waiting',COALESCE(jsonb_typeof(t.details#>'{work_health,wait}')='object',false), 'wait_overdue',t.details#>'{work_health,wait_overdue}'='true'::jsonb, 'response_without_new_progress',t.details#>'{work_health,response_without_new_progress}'='true'::jsonb ) END, 'created_at',t.created_at,'updated_at',t.updated_at,'closed_at',t.closed_at,'order',t.sort_order, 'archived',t.archived,'trashed',t.trashed, 'active_attempt_id',t.active_attempt_id,'disposition',t.details->>'disposition' )) || CASE WHEN t.details ? 'active_verification_request_id' THEN jsonb_build_object('active_verification_request_id',t.details->'active_verification_request_id') ELSE '{}'::jsonb END FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id LEFT JOIN checklist.triage_memberships m ON m.project_id=t.project_id AND m.task_id=t.id AND m.exited_at IS NULL LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id LEFT JOIN checklist.sessions planned ON planned.id=t.assigned_session_id LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.task_id=t.id AND a.id=t.active_attempt_id AND a.state='active' LEFT JOIN checklist.sessions holder ON holder.id=a.session_id CROSS JOIN LATERAL (SELECT COALESCE(t.details#>>'{planned_assignee,kind}', CASE WHEN jsonb_typeof(t.details->'planned_assignee')='string' THEN t.details->>'planned_assignee' END, CASE WHEN t.assigned_owner THEN 'human' WHEN t.assigned_session_id IS NOT NULL THEN 'agent' END) AS kind) plan LEFT JOIN LATERAL ( SELECT COALESCE(o.details->>'actor_display',os.details->>'label',os.provider) AS display FROM checklist.triage_orchestrations o JOIN checklist.sessions os ON os.id=o.session_id WHERE o.project_id=g.project_id AND o.triage_id=g.id AND o.ended_at IS NULL AND o.state='active' ORDER BY o.revision DESC LIMIT 1 ) orchestrator ON true WHERE t.project_id=$1 AND t.id=ANY($2::text[])",
-      "sites": [
-        {
-          "crate": "checklist-store-project-service",
-          "file": "server/crates/checklist-store-project-service/src/projects/ticket_page/summary.rs",
-          "function": "read_many",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "17d4696edcdd",
       "sql": "SELECT jsonb_strip_nulls(jsonb_build_object( 'id',a.id,'project_id',a.project_id,'task_id',a.task_id,'artifact_id',a.artifact_id, 'revision',a.revision,'name',a.name,'mode',a.mode,'availability',a.availability, 'size',a.size,'sha256',encode(a.sha256,'hex'),'keep_original',a.keep_original,'unlinked',a.unlinked, 'preview_available',EXISTS( SELECT 1 FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id WHERE r.project_id=a.project_id AND r.ticket_id=a.task_id AND r.ref_kind='attachment' AND r.ref_id=a.id AND r.representation='preview' AND r.active AND o.state='available'), 'description',a.details->>'description','author',a.details->>'author','origin',a.details->>'origin', 'local_reference',CASE WHEN local.local_ref IS NOT NULL THEN $6::jsonb || jsonb_build_object('local_ref',local.local_ref,'kind',local.kind) END)) FROM checklist.attachments a LEFT JOIN checklist.owner_file_references local ON (local.project_id,local.attachment_id,local.revision)=(a.project_id,a.id,a.revision) AND local.workspace_revision=$5 AND (local.sha256,local.size)=(a.sha256,a.size) AND a.mode='external_reference' AND a.availability='available' WHERE a.project_id=$1 AND a.task_id=$2 AND NOT a.unlinked ORDER BY a.id LIMIT $3 OFFSET $4",
       "sites": [
@@ -6611,18 +6599,6 @@
       ]
     },
     {
-      "id": "428fe87147f0",
-      "sql": "SELECT t.project_id,t.id,jsonb_build_object('id',t.id,'project_id',t.project_id,'key',t.key,'title',t.title, 'revision',t.revision::text,'status_id',s.id,'status_name',s.name, 'status_category',CASE WHEN t.readiness='draft' AND s.category='queued' THEN 'draft' WHEN s.category IN ('in_progress','working') THEN 'active' WHEN s.category='in_review' THEN 'review' WHEN s.category='completed' THEN 'done' WHEN s.category='cancelled' THEN 'canceled' ELSE s.category END, 'kind',t.kind,'readiness',t.readiness,'priority',t.priority,'epic_id',t.epic_id, 'triage_id',m.triage_id,'archived',t.archived,'updated_at',t.updated_at,'order',t.sort_order::text, 'planned_assignee',CASE WHEN t.assigned_owner THEN 'Owner' WHEN plan.id IS NOT NULL THEN COALESCE(plan.details->>'label','Agent') ELSE t.details->'planned_assignee'->>'label' END, 'actual_assignee',CASE WHEN worker.id IS NOT NULL THEN COALESCE(worker.details->>'label','Agent') END, 'tags',COALESCE(tags.list,'[]'::jsonb)) FROM unnest($1::text[],$2::text[]) WITH ORDINALITY AS req(project_id,id,ord) JOIN checklist.tickets t ON (t.project_id,t.id)=(req.project_id,req.id) JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) LEFT JOIN checklist.triage_memberships m ON (m.project_id,m.task_id)=(t.project_id,t.id) AND m.exited_at IS NULL LEFT JOIN checklist.attempts a ON (a.project_id,a.task_id,a.id)=(t.project_id,t.id,t.active_attempt_id) AND a.state='active' LEFT JOIN checklist.sessions plan ON plan.id=t.assigned_session_id LEFT JOIN checklist.sessions worker ON worker.id=a.session_id LEFT JOIN LATERAL ( SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.name,'color',g.color) ORDER BY g.sort_order,g.id) AS list FROM checklist.ticket_tags link JOIN checklist.tags g ON (g.project_id,g.id)=(link.project_id,link.tag_id) WHERE link.project_id=t.project_id AND link.ticket_id=t.id ) tags ON true WHERE NOT t.trashed AND NOT t.purged ORDER BY req.ord",
-      "sites": [
-        {
-          "crate": "checklist-store-project-access",
-          "file": "server/crates/checklist-store-project-access/src/browser/rich/pages.rs",
-          "function": "keyed_batch",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "429e04e971b9",
       "sql": "SELECT EXISTS(SELECT 1 FROM checklist.tickets WHERE project_id=$1 AND id=$2 AND NOT purged)",
       "sites": [
@@ -7069,6 +7045,18 @@
           "file": "server/crates/checklist-object-delta/src/incremental/manifest_v2.rs",
           "function": "next_proof_page",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "47d0b0aa6a82",
+      "sql": "SELECT jsonb_strip_nulls(jsonb_build_object( 'id',t.id,'project_id',t.project_id,'key',t.key,'title',t.title,'revision',t.revision, 'status_id',t.status_id,'status_name',s.name,'status_category',s.category, 'status_reason',t.details->'status_reason', 'priority',t.priority,'kind',t.kind,'readiness',t.readiness,'epic_id',t.epic_id, 'triage_id',g.id,'triage_name',g.name,'triage_entered_at',m.joined_at, 'planned_assignee',plan.kind, 'assignee_display',CASE WHEN plan.kind='human' THEN 'You' ELSE COALESCE(planned.details->>'label',t.details#>>'{planned_assignee,label}',planned.provider) END, 'holder_display',COALESCE(holder.details->>'label',holder.provider), 'orchestrator_display',orchestrator.display, 'note_count',CASE WHEN $3 THEN (SELECT count(*) FROM checklist.messages n LEFT JOIN checklist.conversations c ON c.project_id=n.project_id AND c.id=n.conversation_id WHERE n.project_id=t.project_id AND n.task_id=t.id AND (n.conversation_id IS NULL OR c.owner_participant)) END, 'attachment_count',(SELECT count(*) FROM checklist.attachments a WHERE a.project_id=t.project_id AND a.task_id=t.id AND NOT a.unlinked), 'request_count',CASE WHEN $3 THEN (SELECT count(*) FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id) END, 'work_health',CASE WHEN jsonb_typeof(t.details->'work_health')='object' THEN jsonb_build_object( 'check_open',COALESCE(jsonb_typeof(t.details#>'{work_health,open}')='object',false), 'waiting',COALESCE(jsonb_typeof(t.details#>'{work_health,wait}')='object',false), 'wait_overdue',t.details#>'{work_health,wait_overdue}'='true'::jsonb, 'response_without_new_progress',t.details#>'{work_health,response_without_new_progress}'='true'::jsonb ) END, 'created_at',t.created_at,'updated_at',t.updated_at,'closed_at',t.closed_at,'order',t.sort_order, 'archived',t.archived,'trashed',t.trashed, 'active_attempt_id',t.active_attempt_id,'disposition',t.details->>'disposition', 'waiting_for_resource',left(live.wait,200),'active_progress',left(live.progress,200), 'active_progress_truncated',CASE WHEN length(live.progress)>200 THEN true END )) || CASE WHEN t.details ? 'active_verification_request_id' THEN jsonb_build_object('active_verification_request_id',t.details->'active_verification_request_id') ELSE '{}'::jsonb END FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id LEFT JOIN checklist.triage_memberships m ON m.project_id=t.project_id AND m.task_id=t.id AND m.exited_at IS NULL LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id LEFT JOIN checklist.sessions planned ON planned.id=t.assigned_session_id LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.task_id=t.id AND a.id=t.active_attempt_id AND a.state='active' LEFT JOIN checklist.sessions holder ON holder.id=a.session_id CROSS JOIN LATERAL (SELECT nullif(btrim(regexp_replace(a.details->>'waiting_for_resource','\\s+',' ','g')),'') AS wait, nullif(btrim(regexp_replace(a.details->>'progress','\\s+',' ','g')),'') AS progress) live CROSS JOIN LATERAL (SELECT COALESCE(t.details#>>'{planned_assignee,kind}', CASE WHEN jsonb_typeof(t.details->'planned_assignee')='string' THEN t.details->>'planned_assignee' END, CASE WHEN t.assigned_owner THEN 'human' WHEN t.assigned_session_id IS NOT NULL THEN 'agent' END) AS kind) plan LEFT JOIN LATERAL ( SELECT COALESCE(o.details->>'actor_display',os.details->>'label',os.provider) AS display FROM checklist.triage_orchestrations o JOIN checklist.sessions os ON os.id=o.session_id WHERE o.project_id=g.project_id AND o.triage_id=g.id AND o.ended_at IS NULL AND o.state='active' ORDER BY o.revision DESC LIMIT 1 ) orchestrator ON true WHERE t.project_id=$1 AND t.id=ANY($2::text[])",
+      "sites": [
+        {
+          "crate": "checklist-store-project-service",
+          "file": "server/crates/checklist-store-project-service/src/projects/ticket_page/summary.rs",
+          "function": "read_many",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -18153,6 +18141,18 @@
       ]
     },
     {
+      "id": "b99bf64e4740",
+      "sql": "SELECT jsonb_build_object('id',t.id,'project_id',t.project_id,'key',t.key,'title',t.title, 'revision',t.revision::text,'status_id',s.id,'status_name',s.name, 'status_category',CASE WHEN t.readiness='draft' AND s.category='queued' THEN 'draft' WHEN s.category IN ('in_progress','working') THEN 'active' WHEN s.category='in_review' THEN 'review' WHEN s.category='completed' THEN 'done' WHEN s.category='cancelled' THEN 'canceled' ELSE s.category END, 'kind',t.kind,'readiness',t.readiness,'priority',t.priority,'epic_id',t.epic_id, 'triage_id',m.triage_id,'archived',t.archived,'updated_at',t.updated_at,'order',t.sort_order::text, 'planned_assignee',CASE WHEN t.assigned_owner THEN 'Owner' WHEN plan.id IS NOT NULL THEN COALESCE(plan.details->>'label','Agent') ELSE t.details->'planned_assignee'->>'label' END, 'actual_assignee',CASE WHEN worker.id IS NOT NULL THEN COALESCE(worker.details->>'label','Agent') END, 'waiting_for_resource',left(live.wait,200),'active_progress',left(live.progress,200), 'active_progress_truncated',length(live.progress)>200, 'tags',COALESCE(tags.list,'[]'::jsonb)) FROM unnest($2::text[]) WITH ORDINALITY AS req(id,ord) JOIN checklist.tickets t ON t.project_id=ANY($1::text[]) AND t.id=req.id JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) LEFT JOIN checklist.triage_memberships m ON (m.project_id,m.task_id)=(t.project_id,t.id) AND m.exited_at IS NULL LEFT JOIN checklist.attempts a ON (a.project_id,a.task_id,a.id)=(t.project_id,t.id,t.active_attempt_id) AND a.state='active' LEFT JOIN checklist.sessions plan ON plan.id=t.assigned_session_id LEFT JOIN checklist.sessions worker ON worker.id=a.session_id CROSS JOIN LATERAL (SELECT nullif(btrim(regexp_replace(a.details->>'waiting_for_resource','\\s+',' ','g')),'') AS wait, nullif(btrim(regexp_replace(a.details->>'progress','\\s+',' ','g')),'') AS progress) live LEFT JOIN LATERAL ( SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.name,'color',g.color) ORDER BY g.sort_order,g.id) AS list FROM checklist.ticket_tags link JOIN checklist.tags g ON (g.project_id,g.id)=(link.project_id,link.tag_id) WHERE link.project_id=t.project_id AND link.ticket_id=t.id ) tags ON true WHERE NOT t.trashed AND NOT t.purged ORDER BY req.ord,t.project_id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-project-access",
+          "file": "server/crates/checklist-store-project-access/src/browser/rich/tickets.rs",
+          "function": "summary_by_ids",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "b99fc7375fa1",
       "sql": "SELECT EXISTS(SELECT FROM checklist.operations WHERE id=$1 AND incarnation=$2 AND method='backup_create' AND state='running')",
       "sites": [
@@ -18341,6 +18341,18 @@
           "crate": "checklist-store-project-service",
           "file": "server/crates/checklist-store-project-service/src/projects/ticket_page/fast.rs",
           "function": "read_board",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "bd3f2a9d7479",
+      "sql": "SELECT t.project_id,t.id,jsonb_build_object('id',t.id,'project_id',t.project_id,'key',t.key,'title',t.title, 'revision',t.revision::text,'status_id',s.id,'status_name',s.name, 'status_category',CASE WHEN t.readiness='draft' AND s.category='queued' THEN 'draft' WHEN s.category IN ('in_progress','working') THEN 'active' WHEN s.category='in_review' THEN 'review' WHEN s.category='completed' THEN 'done' WHEN s.category='cancelled' THEN 'canceled' ELSE s.category END, 'kind',t.kind,'readiness',t.readiness,'priority',t.priority,'epic_id',t.epic_id, 'triage_id',m.triage_id,'archived',t.archived,'updated_at',t.updated_at,'order',t.sort_order::text, 'planned_assignee',CASE WHEN t.assigned_owner THEN 'Owner' WHEN plan.id IS NOT NULL THEN COALESCE(plan.details->>'label','Agent') ELSE t.details->'planned_assignee'->>'label' END, 'actual_assignee',CASE WHEN worker.id IS NOT NULL THEN COALESCE(worker.details->>'label','Agent') END, 'waiting_for_resource',left(live.wait,200),'active_progress',left(live.progress,200), 'active_progress_truncated',length(live.progress)>200, 'tags',COALESCE(tags.list,'[]'::jsonb)) FROM unnest($1::text[],$2::text[]) WITH ORDINALITY AS req(project_id,id,ord) JOIN checklist.tickets t ON (t.project_id,t.id)=(req.project_id,req.id) JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) LEFT JOIN checklist.triage_memberships m ON (m.project_id,m.task_id)=(t.project_id,t.id) AND m.exited_at IS NULL LEFT JOIN checklist.attempts a ON (a.project_id,a.task_id,a.id)=(t.project_id,t.id,t.active_attempt_id) AND a.state='active' LEFT JOIN checklist.sessions plan ON plan.id=t.assigned_session_id LEFT JOIN checklist.sessions worker ON worker.id=a.session_id CROSS JOIN LATERAL (SELECT nullif(btrim(regexp_replace(a.details->>'waiting_for_resource','\\s+',' ','g')),'') AS wait, nullif(btrim(regexp_replace(a.details->>'progress','\\s+',' ','g')),'') AS progress) live LEFT JOIN LATERAL ( SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.name,'color',g.color) ORDER BY g.sort_order,g.id) AS list FROM checklist.ticket_tags link JOIN checklist.tags g ON (g.project_id,g.id)=(link.project_id,link.tag_id) WHERE link.project_id=t.project_id AND link.ticket_id=t.id ) tags ON true WHERE NOT t.trashed AND NOT t.purged ORDER BY req.ord",
+      "sites": [
+        {
+          "crate": "checklist-store-project-access",
+          "file": "server/crates/checklist-store-project-access/src/browser/rich/pages.rs",
+          "function": "keyed_batch",
           "kind": "query_as"
         }
       ]
@@ -20125,18 +20137,6 @@
           "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
           "function": "load_ticket_facts",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "cf2aa5787f0a",
-      "sql": "SELECT jsonb_build_object('id',t.id,'project_id',t.project_id,'key',t.key,'title',t.title, 'revision',t.revision::text,'status_id',s.id,'status_name',s.name, 'status_category',CASE WHEN t.readiness='draft' AND s.category='queued' THEN 'draft' WHEN s.category IN ('in_progress','working') THEN 'active' WHEN s.category='in_review' THEN 'review' WHEN s.category='completed' THEN 'done' WHEN s.category='cancelled' THEN 'canceled' ELSE s.category END, 'kind',t.kind,'readiness',t.readiness,'priority',t.priority,'epic_id',t.epic_id, 'triage_id',m.triage_id,'archived',t.archived,'updated_at',t.updated_at,'order',t.sort_order::text, 'planned_assignee',CASE WHEN t.assigned_owner THEN 'Owner' WHEN plan.id IS NOT NULL THEN COALESCE(plan.details->>'label','Agent') ELSE t.details->'planned_assignee'->>'label' END, 'actual_assignee',CASE WHEN worker.id IS NOT NULL THEN COALESCE(worker.details->>'label','Agent') END, 'tags',COALESCE(tags.list,'[]'::jsonb)) FROM unnest($2::text[]) WITH ORDINALITY AS req(id,ord) JOIN checklist.tickets t ON t.project_id=ANY($1::text[]) AND t.id=req.id JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) LEFT JOIN checklist.triage_memberships m ON (m.project_id,m.task_id)=(t.project_id,t.id) AND m.exited_at IS NULL LEFT JOIN checklist.attempts a ON (a.project_id,a.task_id,a.id)=(t.project_id,t.id,t.active_attempt_id) AND a.state='active' LEFT JOIN checklist.sessions plan ON plan.id=t.assigned_session_id LEFT JOIN checklist.sessions worker ON worker.id=a.session_id LEFT JOIN LATERAL ( SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.name,'color',g.color) ORDER BY g.sort_order,g.id) AS list FROM checklist.ticket_tags link JOIN checklist.tags g ON (g.project_id,g.id)=(link.project_id,link.tag_id) WHERE link.project_id=t.project_id AND link.ticket_id=t.id ) tags ON true WHERE NOT t.trashed AND NOT t.purged ORDER BY req.ord,t.project_id LIMIT $3",
-      "sites": [
-        {
-          "crate": "checklist-store-project-access",
-          "file": "server/crates/checklist-store-project-access/src/browser/rich/tickets.rs",
-          "function": "summary_by_ids",
-          "kind": "query_scalar"
         }
       ]
     },

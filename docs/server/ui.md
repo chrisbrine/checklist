@@ -71,7 +71,10 @@ tags, Epic or Triage. Show Done and archived records on request. Archived
 projects are browsable from a collapsed group.
 
 Show the actual ticket status category and use the server's counts. **Active**
-contains only tickets with an active status. Follow the server's list order and
+contains only tickets with an active status. A row held by an active attempt also
+shows that attempt's resource wait as a "Waiting: …" pill and a one-line progress
+preview below any status reason. Both come from the server row, clear when the
+attempt ends, and never move the ticket between sections or change counts (CL-734). Follow the server's list order and
 expand Triage rows inline in Tickets. Show each Triage's name, current
 orchestrator or Plan, and member statuses. Triage expansion never puts a
 Queued or Review member into Active. Show Triage purpose, members, prior

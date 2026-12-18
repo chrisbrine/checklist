@@ -25,7 +25,9 @@ SELECT jsonb_strip_nulls(jsonb_build_object(
     ) END,
     'created_at',t.created_at,'updated_at',t.updated_at,'closed_at',t.closed_at,'order',t.sort_order,
     'archived',t.archived,'trashed',t.trashed,
-    'active_attempt_id',t.active_attempt_id,'disposition',t.details->>'disposition'
+    'active_attempt_id',t.active_attempt_id,'disposition',t.details->>'disposition',
+    'waiting_for_resource',left(live.wait,200),'active_progress',left(live.progress,200),
+    'active_progress_truncated',CASE WHEN length(live.progress)>200 THEN true END
 )) || CASE WHEN t.details ? 'active_verification_request_id'
     THEN jsonb_build_object('active_verification_request_id',t.details->'active_verification_request_id')
     ELSE '{}'::jsonb END
@@ -36,6 +38,9 @@ LEFT JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id
 LEFT JOIN checklist.sessions planned ON planned.id=t.assigned_session_id
 LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.task_id=t.id AND a.id=t.active_attempt_id AND a.state='active'
 LEFT JOIN checklist.sessions holder ON holder.id=a.session_id
+CROSS JOIN LATERAL (SELECT
+    nullif(btrim(regexp_replace(a.details->>'waiting_for_resource','\s+',' ','g')),'') AS wait,
+    nullif(btrim(regexp_replace(a.details->>'progress','\s+',' ','g')),'') AS progress) live
 CROSS JOIN LATERAL (SELECT COALESCE(t.details#>>'{planned_assignee,kind}',
     CASE WHEN jsonb_typeof(t.details->'planned_assignee')='string' THEN t.details->>'planned_assignee' END,
     CASE WHEN t.assigned_owner THEN 'human' WHEN t.assigned_session_id IS NOT NULL THEN 'agent' END) AS kind) plan

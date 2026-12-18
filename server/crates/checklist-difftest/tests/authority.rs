@@ -3,8 +3,12 @@
 pub mod identity_fixture;
 #[path = "authority/mcp_auth_collapse.rs"]
 mod mcp_auth_collapse;
+#[path = "browser_reader/reader.rs"]
+pub mod reader;
 #[path = "authority/scenarios.rs"]
 mod scenarios;
+
+pub use identity_fixture as fixtures;
 
 const EXPECTED: &str = include_str!("../fixtures/3C/scenarios.json");
 
@@ -127,4 +131,9 @@ async fn remap_rechecks_before_claim_and_signed_owner_can_claim() {
 #[tokio::test]
 async fn handoff_offer_from_child_notifies_the_root_orchestrator_once() {
     scenarios::child_offer_notifies_root_orchestrator().await;
+}
+
+#[tokio::test]
+async fn ticket_rows_show_only_the_active_attempt_wait_and_progress() {
+    scenarios::active_attempt_rows().await;
 }

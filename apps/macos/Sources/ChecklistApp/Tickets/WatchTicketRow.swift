@@ -18,6 +18,9 @@ struct WatchTicketRow: View {
                 if let reason = row.statusReason {
                     Text(reason).checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText).lineLimit(2)
                 }
+                if let active = row.activeAttempt {
+                    ActiveAttemptLine(wait: active.wait, progress: active.progress, label: active.accessibilityLabel)
+                }
                 metadata
             }
             WatchTicketStatus(row: row)

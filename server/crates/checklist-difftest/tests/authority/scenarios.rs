@@ -366,3 +366,7 @@ pub(crate) use independence::independence;
 #[path = "frozen_and_fenced.rs"]
 mod frozen_and_fenced;
 pub(crate) use frozen_and_fenced::{frozen, remap_and_owner, replay_and_fenced};
+
+#[path = "active_rows.rs"]
+mod active_rows;
+pub(crate) use active_rows::active_attempt_rows;

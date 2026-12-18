@@ -1,6 +1,7 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistWatchCore
 import SwiftUI
 
 package struct TriageCurrentMembers: View {
@@ -59,6 +60,9 @@ package struct TriageCurrentMembers: View {
             if !details.isEmpty {
                 Text(details.joined(separator: " · "))
                     .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+            }
+            if let active = ActiveAttemptText(row.ticket.value) {
+                ActiveAttemptLine(wait: active.wait, progress: active.progress, label: active.accessibilityLabel)
             }
         }
     }

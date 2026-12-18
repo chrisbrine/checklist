@@ -134,6 +134,22 @@ export function arrange(window, group, extraMembers = null) {
 export const triageDisclosureKey = triage => `triage:${scopedKey(triage.project_id, triage.id)}`;
 const ticketKey = ticket => `ticket:${scopedKey(ticket.project_id, ticket.id)}`;
 
+const activeText = value => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * The active attempt's resource wait and concise progress. The server sends them only while an
+ * attempt holds the ticket, so idle, queued and closed rows render neither.
+ */
+export function activeAttempt(ticket) {
+  const progress = activeText(ticket.active_progress);
+  return {wait: activeText(ticket.waiting_for_resource), progress: progress && ticket.active_progress_truncated ? `${progress}…` : progress};
+}
+
+function progressLine(progress) {
+  if (!progress) return null;
+  return el("span", {className: "progress", attrs: {title: progress}}, el("span", {className: "visually-hidden", text: "Progress: "}), el("span", {text: progress}));
+}
+
 function ticketRow(ticket, ctx) {
   const key = ticketKey(ticket);
   const assignee = ticket.actual_assignee
@@ -142,6 +158,7 @@ function ticketRow(ticket, ctx) {
   const project = ctx.showProject ? ctx.projectName(ticket.project_id) : "";
   const tags = ticket.tags.map(tag => tag.name).join(", ");
   const epic = facetOf(ctx.facets?.epics ?? [], ticket.project_id, ticket.epic_id);
+  const {wait, progress} = activeAttempt(ticket);
   return el("li", {},
     el("button", {
       className: "row ticket",
@@ -152,7 +169,9 @@ function ticketRow(ticket, ctx) {
     el("span", {className: "key", text: ticket.key}),
     el("span", {className: "title", text: ticket.title}),
     badge(ticket.status_name, displayCategory(ticket)),
+    wait ? badge(`Waiting: ${wait}`, "waiting") : null,
     epic ? badge(`Epic: ${epic.name}`, "neutral") : null,
+    progressLine(progress),
     el("span", {className: "meta", text: [project, assignee, tags && `Tags: ${tags}`].filter(Boolean).join(" · ")})));
 }
 
@@ -317,20 +336,4 @@ export function ticketSections(page, ctx) {
   }
   if (!blocks.length) blocks.push(note("No tickets match this view."));
   return [summaryBar(window, loadedTickets, scoped), ...blocks];
-}
-
-/** Epic rows for the Epics tab. Selecting one filters Tickets by its exact ID. */
-export function epicRows(page, ctx) {
-  if (!page.rows.length) return [note("This project has no Epics.")];
-  return [el("ul", {className: "rows"}, ...page.rows.map(epic => el("li", {},
-    el("button", {
-      className: "row epic",
-      attrs: {type: "button"},
-      data: {key: `epic:${scopedKey(epic.project_id, epic.id)}`},
-      on: {click: () => ctx.onEpic(epic)},
-    },
-    el("span", {className: "key", text: epic.key}),
-    el("span", {className: "title", text: epic.title}),
-    badge(epic.archived ? `Archived · ${epic.status}` : epic.status, "neutral"),
-    el("span", {className: "meta", text: [`${epic.ticket_count} tickets`, epic.summary].filter(Boolean).join(" · ")})))))];
 }

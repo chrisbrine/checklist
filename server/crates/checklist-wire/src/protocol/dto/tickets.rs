@@ -5,6 +5,8 @@ record!(TicketSummary {
     status_id: String, status_name: String, status_category: String, kind: Option<String>,
     readiness: String, priority: Option<String>, epic_id: Option<String>, triage_id: Option<String>,
     planned_assignee: Option<String>, actual_assignee: Option<String>,
+    waiting_for_resource: Option<String>, active_progress: Option<String>,
+    active_progress_truncated: Option<bool>,
     tags: Vec<Tag>, archived: bool, updated_at: Option<String>, order: Option<String>,
 });
 record!(Tag { id: String, name: String, color: Option<String> });
@@ -54,8 +56,8 @@ pub struct TicketWindow {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TicketUnit {
-    Ticket { ticket: TicketSummary },
-    Triage { triage: Triage },
+    Ticket { ticket: Box<TicketSummary> },
+    Triage { triage: Box<Triage> },
 }
 
 record!(Attempt {

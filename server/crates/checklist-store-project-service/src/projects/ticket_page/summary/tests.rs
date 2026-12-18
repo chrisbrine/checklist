@@ -14,6 +14,8 @@ fn summary_keeps_row_presentation_and_drops_detail() {
         "acceptance":[{"text":"Acceptance details"}],"notes":["A note"],
         "details":{"arbitrary":"data"},"history":["History"],"evidence":["Evidence"],
         "current_manifest_id":"manifest","active_attempt_id":"attempt",
+        "waiting_for_resource":"capture window","active_progress":"Building the warm tree",
+        "active_progress_truncated":true,
     });
     let result = compact(original.clone()).unwrap();
     assert_eq!(
@@ -26,6 +28,8 @@ fn summary_keeps_row_presentation_and_drops_detail() {
             "status_reason":{"text":"Waiting for a decision"},
             "tags":[{"id":"tag","name":"List","color":"blue"}],
             "prerequisite_blockers":[{"required":true,"satisfied":false}],
+            "waiting_for_resource":"capture window","active_progress":"Building the warm tree",
+            "active_progress_truncated":true,
         }),
     );
     assert_eq!(
@@ -126,4 +130,28 @@ fn measure_page(
         max_after = max_after.max(summary_bytes);
     }
     (before, after, max_before, max_after)
+}
+
+/// The caps on an active attempt's row text: a 200-byte wait, a 200-character progress
+/// preview (at most 4 UTF-8 bytes each) and their keys with the truncation flag.
+const ACTIVE_TEXT_BYTES: usize = 200 + 200 * 4 + 96;
+
+/// CL-734: a row without an active attempt keeps the 1 KiB budget; the active attempt's
+/// wait and progress preview add at most their capped text to it.
+#[test]
+fn active_attempt_text_adds_only_its_bounded_preview() {
+    let mut row = fixture("00000000-0000-4000-8000-000000000001", "CL", 0, 1800);
+    let size = |row: &Value| {
+        serde_json::to_vec(&compact(row.clone()).unwrap())
+            .unwrap()
+            .len()
+    };
+    let idle = size(&row);
+    row["waiting_for_resource"] = json!("w".repeat(200));
+    row["active_progress"] = json!("\u{1F600}".repeat(200));
+    row["active_progress_truncated"] = json!(true);
+    let active = size(&row);
+    println!("active attempt text: {idle} -> {active} bytes");
+    assert!(idle < 1024);
+    assert!(active - idle <= ACTIVE_TEXT_BYTES);
 }

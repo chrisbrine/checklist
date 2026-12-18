@@ -49,6 +49,8 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # backup-records/records-service), and CL-666 maps workflow_effort_compare (+1 on
 # tickets/triage/communication/review/media-authoring/media-intake/media-service/
 # agent-service/owner-service/project-access/project-service).
+# CL-734 raises project-access (41 -> 42): the authority target now reads browser-reader
+# ticket rows through project-access to prove active-attempt wait and progress.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
      _DOMAIN_EXCLUDED, "checklist-store-backup-records", 75),
@@ -102,10 +104,10 @@ STORE_AREA_CASES = (
       "retention_records", "media_authoring", "identity", "native_container",
       "existing_machine_grants", "owner_workspace_binding", "mcp_error_recovery",
       "browser_owner_writes", "browser_reader_m3", "scenarios", "ticket_context_parity",
-      "parity_workflow", "review", "projects", "project_transfer", "catalog"},
+      "parity_workflow", "review", "projects", "project_transfer", "authority", "catalog"},
      {"backup_records", "media_intake", "media_decisions", "owner_inbox", "owner_slice",
       "automatic_machine_host", "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 41),
+     "checklist-store-backup-records", 42),
     ("checklist-store-project-service",
      {"native_container", "owner_workspace_binding", "existing_machine_grants", "native_capture",
       "native_handoff", "retention_records", "browser_owner_writes", "projects", "triages",

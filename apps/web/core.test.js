@@ -3,10 +3,10 @@ import {test} from "node:test";
 import {installDom} from "./testing/fake-dom.js";
 import {loadWebCore} from "./testing/web-core.js";
 import {LiveFrontier, Workspace, affects} from "./live.js";
-import {Lane, failureText} from "./loader.js";
+import {Lane, applyTicketDeltas, failureText} from "./loader.js";
 import {AccessRequired, ReadRefused} from "./read.js";
 import {describe, paths, projectSelector, scopedKey} from "./routes.js";
-import {arrange, ticketSections} from "./tickets-view.js";
+import {activeAttempt, arrange, ticketSections, triageDisclosureKey} from "./tickets-view.js";
 
 installDom();
 const {App} = await import("./app.js");
@@ -340,4 +340,57 @@ test("a bare 403 wipes protected DOM, media and page memory at once; a scoped 40
   const image = slot.querySelector("img");
   assert.deepEqual([image.getAttribute("src"), image.dataset.released], [null, "true"], "media is blanked");
   assert.equal(app.state.projects.length, 0);
+});
+
+const rowNode = (nodes, id) => nodes.flatMap(node => node.querySelectorAll("button"))
+  .find(node => node.dataset.key === `ticket:${scopedKey(project, id)}`);
+const waitBadges = row => row.querySelectorAll("SPAN").filter(node => node.dataset.tone === "waiting").map(node => node.textContent);
+const progressOf = row => row.querySelectorAll("SPAN").find(node => node.classes.has("progress")) ?? null;
+
+/** A Triage member and an ordinary row held by active attempts, plus an idle queued row. */
+function activePage(looseActive = {}) {
+  const member = {...ticket, status_category: "active", status_name: "Active", waiting_for_resource: "capture window",
+    active_progress: "é".repeat(200), active_progress_truncated: true};
+  const active = {...loose, waiting_for_resource: "build window", active_progress: "Building the warm tree",
+    active_progress_truncated: false, ...looseActive};
+  const idle = {...loose, id: "idle", key: "CL-9", status_category: "queued", status_name: "Queued"};
+  const data = tickets(project);
+  data.tickets_page.units = [{kind: "triage", triage}, ...[member, active, idle].map(row => ({kind: "ticket", ticket: row}))];
+  return JSON.parse(core.decodeRichTickets(wrap(data), JSON.stringify(local)));
+}
+
+test("ordinary and Triage member rows show the active attempt's wait and progress; idle rows show neither", {skip}, () => {
+  const nodes = ticketSections(activePage(), listContext(new Set([triageDisclosureKey(triage)])));
+  const [member, active, idle] = ["ticket", "loose", "idle"].map(id => rowNode(nodes, id));
+  assert.deepEqual(waitBadges(active), ["Waiting: build window"]);
+  assert.equal(progressOf(active).textContent, "Progress: Building the warm tree");
+  assert.equal(progressOf(active).getAttribute("title"), "Building the warm tree");
+  assert.deepEqual(waitBadges(member), ["Waiting: capture window"]);
+  assert.equal(progressOf(member).getAttribute("title"), `${"é".repeat(200)}…`, "a truncated preview says so");
+  assert.deepEqual([waitBadges(idle), progressOf(idle)], [[], null]);
+  assert.match(active.textContent, /CL-2.*Active.*Waiting: build window.*Progress: Building the warm tree/);
+});
+
+test("a row delta updates the progress and clears the wait, then clears both when the attempt ends", {skip}, () => {
+  const filters = {group: "status", order: "manual", archived: false};
+  const deltaFor = page => ({...page, tickets_page: {...page.tickets_page,
+    units: page.tickets_page.units.filter(unit => unit.kind === "ticket" && unit.ticket.id === "loose")}});
+  const resumed = activePage({waiting_for_resource: null, active_progress: "Captured; running checks"});
+  const first = applyTicketDeltas(activePage(), deltaFor(resumed), [scopedKey(project, "loose")], filters);
+  assert.equal(first.applied, true);
+  const updated = rowNode(ticketSections(first.data, listContext(new Set())), "loose");
+  assert.deepEqual(waitBadges(updated), []);
+  assert.equal(progressOf(updated).textContent, "Progress: Captured; running checks");
+  const ended = activePage({waiting_for_resource: null, active_progress: null, active_progress_truncated: null});
+  const second = applyTicketDeltas(first.data, deltaFor(ended), [scopedKey(project, "loose")], filters);
+  const cleared = rowNode(ticketSections(second.data, listContext(new Set())), "loose");
+  assert.deepEqual([second.applied, waitBadges(cleared), progressOf(cleared)], [true, [], null]);
+});
+
+test("blank or missing active attempt text renders nothing", () => {
+  assert.deepEqual(activeAttempt({}), {wait: "", progress: ""});
+  assert.deepEqual(activeAttempt({waiting_for_resource: "  ", active_progress: " ", active_progress_truncated: true}),
+    {wait: "", progress: ""});
+  assert.deepEqual(activeAttempt({waiting_for_resource: " capture window ", active_progress: "Half", active_progress_truncated: false}),
+    {wait: "capture window", progress: "Half"});
 });

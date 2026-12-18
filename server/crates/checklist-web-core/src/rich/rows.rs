@@ -123,7 +123,25 @@ row!(TicketSummary, "ticket", |r, _scope| {
         && optional_id(&r.triage_id)
         && r.order.as_deref().is_none_or(signed)
         && bounded_unique(r.tags.iter().map(|tag| tag.id.as_str()), 1000)
+        && active_attempt_valid(r)
 });
+
+/// The active attempt's wait and progress are bounded previews; the truncation
+/// flag travels with progress and marks a full 200-character preview.
+fn active_attempt_valid(r: &TicketSummary) -> bool {
+    let progress = r.active_progress.as_deref();
+    r.waiting_for_resource.as_deref().is_none_or(active_text)
+        && progress.is_none_or(active_text)
+        && progress.is_some() == r.active_progress_truncated.is_some()
+        && (r.active_progress_truncated != Some(true)
+            || progress.is_some_and(|text| text.chars().count() == ACTIVE_TEXT_CHARS))
+}
+
+const ACTIVE_TEXT_CHARS: usize = 200;
+
+fn active_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= ACTIVE_TEXT_CHARS
+}
 
 row!(RequestSummary, "request", |r, _scope| {
     revision(&r.revision)

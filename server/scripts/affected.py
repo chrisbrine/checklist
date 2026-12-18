@@ -89,7 +89,7 @@ GATE_PATHS = {
     "activity": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "retention_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "communication": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "authority": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "authority": (IDENTITY_FIXTURE, "crates/checklist-difftest/tests/browser_reader/reader.rs"),
     "media_authoring": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
     "media_decisions": (IDENTITY_FIXTURE,),
     "media_decisions_terminal": (
