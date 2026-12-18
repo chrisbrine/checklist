@@ -445,7 +445,7 @@ exact bytes are present; managed commit refusals include `details.upload_reconci
 (`transfer_state`: `in_flight|pending_publication|failed_transfer|expired|access_revoked|changed_bytes`,
 `retryable`, `next_step`; `CL-571`). Authenticated `GET /v1/commands/{command_id}` replies for
 staged `attachment_add` also include `attachment_recovery` (`resume_stage`:
-`unstarted|uncertain|failed|committed`, `resumable`, `staged_upload`, `task_id`, `name`,
+`unstarted|uncertain|failed|committed`, `resumable`, `staged_upload`, `task_id`, `task_key`, `name`,
 `expected_sha256`, `size`, `description`, `expires_at`, `upload_state`, `transfer_finished`;
 `CL-573`) so restarted brokers can resume interrupted uploads across re-enrollment without
 re-uploading. If the replay is interrupted again or its upload
