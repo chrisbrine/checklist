@@ -9,10 +9,7 @@ pub async fn lock_corpus(db: &mut PgConnection) -> Result<bool, Error> {
     .await?)
 }
 
-pub async fn lock_removal(db: &mut PgConnection, project: &str) -> Result<(), Error> {
-    sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR UPDATE")
-        .fetch_one(&mut *db)
-        .await?;
+pub async fn lock_project_removal(db: &mut PgConnection, project: &str) -> Result<(), Error> {
     sqlx::query(
         "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR UPDATE",
     )
@@ -21,6 +18,13 @@ pub async fn lock_removal(db: &mut PgConnection, project: &str) -> Result<(), Er
     .await?
     .ok_or(Error::NotFound)?;
     Ok(())
+}
+
+pub async fn lock_removal(db: &mut PgConnection, project: &str) -> Result<(), Error> {
+    sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR UPDATE")
+        .fetch_one(&mut *db)
+        .await?;
+    lock_project_removal(db, project).await
 }
 
 /// Shared with the round deletion component. Call with store then project

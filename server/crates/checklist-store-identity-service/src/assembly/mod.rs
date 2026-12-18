@@ -1,4 +1,5 @@
 mod activity_authorization;
+mod attachment_recovery;
 pub mod attachment_sources;
 pub mod authorization;
 mod bound_receipt;
@@ -74,7 +75,6 @@ impl ReadContext<'_> {
         Ok((tx, subject))
     }
 }
-
 pub fn audience(access: &str) -> Result<Audience, AuthError> {
     if access.starts_with("owner.access.") {
         Ok(Audience::Owner)

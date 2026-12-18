@@ -111,7 +111,7 @@ async fn fetch_members(
            t.status_id::text AS status,s.category,s.name,COALESCE(t.active_attempt_id IS NOT NULL OR s.category='active',false) AS active
          FROM checklist.triage_memberships m JOIN checklist.tickets t ON (t.project_id,t.id)=(m.project_id,m.task_id)
          LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id)
-         WHERE m.project_id=$1 AND m.triage_id=ANY($2::text[]) AND m.exited_at IS NULL
+         WHERE m.project_id=$1 AND m.triage_id=ANY($2::text[]) AND m.exited_at IS NULL AND NOT t.trashed AND NOT t.purged
          ORDER BY m.triage_id,m.joined_at,m.id",
     )
     .bind(p)

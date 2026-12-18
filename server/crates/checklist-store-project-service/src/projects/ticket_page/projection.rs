@@ -244,7 +244,7 @@ async fn triage_summaries_many(
         SELECT m.triage_id,s.id,s.name,s.category,t.active_attempt_id FROM checklist.triage_memberships m
         JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id LEFT JOIN checklist.statuses s
         ON s.project_id=t.project_id AND s.id=t.status_id
-        WHERE m.project_id=$1 AND m.triage_id=ANY($2::text[]) AND m.exited_at IS NULL
+        WHERE m.project_id=$1 AND m.triage_id=ANY($2::text[]) AND m.exited_at IS NULL AND NOT t.trashed AND NOT t.purged
       ), counts AS (
         SELECT triage_id,COALESCE(name,'') name,COALESCE(category,'unknown') category,count(*) count
           FROM members GROUP BY triage_id,name,category

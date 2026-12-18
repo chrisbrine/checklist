@@ -11,7 +11,7 @@ use super::{
 use crate::receipt::ReceiptKind;
 use serde_json::{Map, Value, json};
 
-pub(super) fn receipt_resource_read(hint: &CallHint<'_>, data: &Value) -> Value {
+pub(in crate::mcp) fn receipt_resource_read(hint: &CallHint<'_>, data: &Value) -> Value {
     let kind = if hint.tool.is_empty()
         || matches!(
             hint.tool,
@@ -55,7 +55,7 @@ pub(super) fn receipt_resource_read(hint: &CallHint<'_>, data: &Value) -> Value 
     }
 }
 
-pub(super) fn resource_read(
+pub(in crate::mcp) fn resource_read(
     hint: &CallHint<'_>,
     code: &str,
     details: &Value,

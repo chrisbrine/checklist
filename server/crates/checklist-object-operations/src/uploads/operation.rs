@@ -42,30 +42,17 @@ pub async fn lock_commit_scope(db: &mut PgConnection, project: &str) -> Result<(
 
 impl Objects {
     pub async fn start_commit_operation(
-        &self,
-        db: &mut PgConnection,
-        project: &str,
-        issuer: &Issuer<'_>,
-        operation: CommitOperation,
-        proof_digest: &str,
+        &self, db: &mut PgConnection, project: &str, issuer: &Issuer<'_>,
+        operation: CommitOperation, proof_digest: &str,
     ) -> Result<Option<Commit>, Error> {
-        let Some(pending) = pending(db, project, issuer, operation).await? else {
-            return Ok(None);
-        };
-        if proof_digest != pending.proof_digest {
-            return Err(Error::AdmissionRequired);
-        }
+        let Some(pending) = pending(db, project, issuer, operation).await? else { return Ok(None); };
+        let resumed = authorize_start(db, operation.id, &pending, proof_digest).await?;
         sqlx::query(
             "UPDATE checklist.operations SET state='running',revision=revision+1,started_at=clock_timestamp()
              WHERE id=$1 AND state='queued'",
         )
-        .bind(operation.id)
-        .execute(&mut *db)
-        .await?;
-        match self
-            .claim_commit(db, project, issuer, operation.upload, operation.command)
-            .await
-        {
+        .bind(operation.id).execute(&mut *db).await?;
+        match self.claim_commit(db, project, issuer, operation.upload, operation.command).await {
             Ok(_) => {}
             Err(Error::InFlight) => return Ok(None),
             Err(error @ (Error::Conflict | Error::Missing | Error::Unavailable)) => {
@@ -74,9 +61,8 @@ impl Objects {
             }
             Err(error) => return Err(error),
         }
-        self.prepare_commit(db, project, issuer, operation.upload, operation.command)
-            .await
-            .map(Some)
+        sync_resumed_generation(db, resumed, operation, pending.issuer_generation).await?;
+        self.prepare_commit(db, project, issuer, operation.upload, operation.command).await.map(Some)
     }
 
     pub async fn finish_commit_operation(
@@ -110,47 +96,51 @@ impl Objects {
 }
 
 struct PendingOperation {
-    principal: String,
-    proof_digest: String,
-    running: bool,
-    attachment_add: bool,
-    description: Option<String>,
+    principal: String, issuer_generation: i64, proof_digest: String,
+    running: bool, attachment_add: bool, description: Option<String>,
+}
+
+async fn authorize_start(
+    db: &mut PgConnection, op_id: Uuid, pending: &PendingOperation, proof_digest: &str,
+) -> Result<bool, Error> {
+    if proof_digest.is_empty() && pending.attachment_add {
+        let readmitted: Option<bool> = sqlx::query_scalar(
+            "SELECT (o.revision >= 3 AND COALESCE((a.details->>'proofless_readmit')::boolean, false))
+             FROM checklist.operations o JOIN checklist.internal_receipts a ON a.id=$2
+             WHERE o.id=$1 AND a.family='operation_authority' AND a.subject_id=$3",
+        )
+        .bind(op_id).bind(format!("operation-authority:{op_id}")).bind(op_id.to_string())
+        .fetch_optional(db).await?;
+        if readmitted == Some(true) { return Ok(true); }
+    }
+    if proof_digest != pending.proof_digest { return Err(Error::AdmissionRequired); }
+    Ok(false)
+}
+
+async fn sync_resumed_generation(
+    db: &mut PgConnection, resumed: bool, op: CommitOperation, generation: i64,
+) -> Result<(), Error> {
+    if !resumed { return Ok(()); }
+    sqlx::query("UPDATE checklist.uploads SET issuer_generation=$2 WHERE id=$1 AND commit_command_id=$3 AND issuer_generation<$2")
+        .bind(op.upload).bind(generation).bind(op.command).execute(db).await?;
+    Ok(())
 }
 
 async fn pending(
-    db: &mut PgConnection,
-    project: &str,
-    issuer: &Issuer<'_>,
-    operation: CommitOperation,
+    db: &mut PgConnection, project: &str, issuer: &Issuer<'_>, operation: CommitOperation,
 ) -> Result<Option<PendingOperation>, Error> {
     lock_commit_scope(db, project).await?;
     let current = issuer.lock(db, project).await?;
-    let pending = sqlx::query_as::<_, (String, bool, bool, Option<String>)>(include_str!(
-        "pending_commit.sql"
-    ))
-    .bind(operation.id)
-    .bind(operation.command.to_string())
-    .bind(&current.principal)
-    .bind(project)
-    .bind(current.incarnation)
-    .bind(operation.upload.to_string())
-    .bind(current.grant_generation)
-    .bind(issuer.id)
-    .bind(current.issuer_generation)
-    .bind(current.epoch)
-    .bind(if issuer.owner { "owner_device" } else { "agent_session" })
-    .bind(issuer.capability)
-    .fetch_optional(db)
-    .await?;
-    Ok(pending.map(
-        |(proof_digest, running, attachment_add, description)| PendingOperation {
-            principal: current.principal,
-            proof_digest,
-            running,
-            attachment_add,
-            description,
-        },
-    ))
+    let pending = sqlx::query_as::<_, (String, bool, bool, Option<String>)>(include_str!("pending_commit.sql"))
+        .bind(operation.id).bind(operation.command.to_string()).bind(&current.principal).bind(project)
+        .bind(current.incarnation).bind(operation.upload.to_string()).bind(current.grant_generation)
+        .bind(issuer.id).bind(current.issuer_generation).bind(current.epoch)
+        .bind(if issuer.owner { "owner_device" } else { "agent_session" }).bind(issuer.capability)
+        .fetch_optional(db).await?;
+    Ok(pending.map(|(proof_digest, running, attachment_add, description)| PendingOperation {
+        principal: current.principal, issuer_generation: current.issuer_generation,
+        proof_digest, running, attachment_add, description,
+    }))
 }
 
 async fn complete(

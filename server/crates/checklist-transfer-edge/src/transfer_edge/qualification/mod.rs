@@ -4,6 +4,7 @@ mod cases;
 mod gateway;
 mod native;
 mod put_admission;
+mod put_completion;
 mod scope;
 
 use super::{Authority, Edge};
@@ -18,17 +19,9 @@ use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName},
 };
-use sqlx::{
-    ConnectOptions, PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
+use sqlx::{ConnectOptions, PgPool, postgres::{PgConnectOptions, PgPoolOptions}};
 use std::{net::SocketAddr, str::FromStr, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    task::JoinHandle,
-    time::{Instant, sleep},
-};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, task::JoinHandle, time::{Instant, sleep}};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use uuid::Uuid;
 
@@ -500,10 +493,8 @@ fn hash(bytes: &[u8]) -> [u8; 32] {
 }
 
 fn env(name: &str) -> String {
-    std::env::var(name)
-        .unwrap_or_else(|_| panic!("required disposable fixture setting missing: {name}"))
+    std::env::var(name).unwrap_or_else(|_| panic!("required disposable fixture setting missing: {name}"))
 }
-
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL and Garage fixtures"]
 async fn local_garage_throughput() {
@@ -528,6 +519,7 @@ async fn local_garage_throughput() {
 async fn garage_2c() {
     let suite = async {
         put_admission::check(&Fixture::new().await).await;
+        put_completion::check(&Fixture::new().await).await;
         let fx = Fixture::new().await;
         cases::exact(&fx).await;
         cases::capacity(&fx).await;

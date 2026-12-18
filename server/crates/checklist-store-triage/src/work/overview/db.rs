@@ -219,7 +219,7 @@ async fn load_members(
          LEFT JOIN checklist.attempts a
            ON a.project_id=t.project_id AND a.id=t.active_attempt_id AND a.state='active'
          LEFT JOIN checklist.sessions hs ON hs.id=a.session_id
-         WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL AND NOT t.purged
+         WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL AND NOT t.trashed AND NOT t.purged
          ORDER BY m.joined_at ASC, t.key ASC LIMIT 201",
     )
     .bind(project)

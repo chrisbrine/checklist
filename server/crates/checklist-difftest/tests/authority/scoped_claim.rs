@@ -11,6 +11,8 @@ const ORIGIN: &str = "https://identity.example";
 const STORAGE: &str = "fleet-ext4-0000000000000001";
 #[path = "scoped_claim/mcp.rs"]
 mod mcp;
+#[path = "scoped_claim/refusals.rs"]
+mod refusals;
 pub(crate) use mcp::{signed_scope_mcp_replay, signed_scope_mcp_request_budget};
 
 pub(crate) async fn signed_scope_expires_during_ticket_lock() {
@@ -149,18 +151,7 @@ pub(crate) async fn signed_scope_batch() {
     for task in ["batch-one", "batch-two", "batch-three"] {
         case.ticket(PROJECT, task, false, false).await;
     }
-    sqlx::query(
-        "WITH plan AS (
-        INSERT INTO checklist.triages(project_id,id,key,revision,name)
-        VALUES($1,'triage','ID-T1',1,'Scoped batch') RETURNING project_id,id
-      ) INSERT INTO checklist.triage_memberships(project_id,id,revision,triage_id,task_id,joined_at)
-        SELECT project_id, task, 1, id, task, clock_timestamp()
-        FROM plan CROSS JOIN unnest(ARRAY['batch-one','batch-two','batch-three']) task",
-    )
-    .bind(PROJECT)
-    .execute(&case.fixture.pool)
-    .await
-    .unwrap();
+    seed_triage(&case, &["batch-one", "batch-two", "batch-three"]).await;
     let prepare = json!({"triage_id":"triage","phase":"implementation","expected_revision":1,
         "tasks":[batch_member("batch-one","shared.rs"),batch_member("batch-two","shared.rs"),
                  batch_member("batch-three","unique.rs")]});
@@ -181,6 +172,22 @@ pub(crate) async fn signed_scope_batch() {
     mcp::claim_frozen_batch(&case, claim, &files).await;
 }
 
+async fn seed_triage(case: &Case, tasks: &[&str]) {
+    sqlx::query(
+        "WITH plan AS (
+        INSERT INTO checklist.triages(project_id,id,key,revision,name)
+        VALUES($1,'triage','ID-T1',1,'Scoped batch') RETURNING project_id,id
+      ) INSERT INTO checklist.triage_memberships(project_id,id,revision,triage_id,task_id,joined_at)
+        SELECT project_id, task, 1, id, task, clock_timestamp()
+        FROM plan CROSS JOIN unnest($2::text[]) task",
+    )
+    .bind(PROJECT)
+    .bind(tasks)
+    .execute(&case.fixture.pool)
+    .await
+    .unwrap();
+}
+
 fn batch_member(task: &str, path: &str) -> Value {
     json!({"task_id":task,"expected_revision":1,"file_scopes":[{"path":path,"access":"write"}]})
 }
@@ -197,10 +204,13 @@ async fn command(
     args: Value,
     files: &[&str],
 ) -> Receipt {
-    let service = &case.fixture.service;
-    let agent = &case.agents[actor];
-    let access = &agent.session.access_token;
-    let (admission, binding, _) = service.mint_for_file_scopes(access, None).await.unwrap();
+    let access = &case.agents[actor].session.access_token;
+    let (admission, binding, _) = case
+        .fixture
+        .service
+        .mint_for_file_scopes(access, None)
+        .await
+        .unwrap();
     let proof = (!files.is_empty()).then(|| {
         signed(
             case,
@@ -210,6 +220,18 @@ async fn command(
             files,
         )
     });
+    write_with_proof(case, actor, (method, &args), &admission, proof.as_ref())
+        .await
+        .unwrap()
+}
+
+async fn write_with_proof(
+    case: &Case,
+    actor: usize,
+    (method, args): (&'static str, &Value),
+    admission: &checklist_store_admission::Admission,
+    proof: Option<&Value>,
+) -> Result<Receipt, ReadError> {
     let origin = Origin::parse(ORIGIN).unwrap();
     let id = admission.command_id.to_string();
     let mutation = Mutation {
@@ -217,16 +239,16 @@ async fn command(
         admission: Some(admission.proof()),
         signature: None,
     };
-    service
+    case.fixture
+        .service
         .write_workflow(
-            access,
+            &case.agents[actor].session.access_token,
             PROJECT,
             method,
-            &args,
-            (mutation, proof.as_ref().map(|proof| (&origin, proof))),
+            args,
+            (mutation, proof.map(|proof| (&origin, proof))),
         )
         .await
-        .unwrap()
 }
 
 fn signed(
@@ -254,6 +276,16 @@ fn signed(
             })
             .collect(),
     };
+    sign_report(case, method, args, (command_id, admission), report)
+}
+
+fn sign_report(
+    case: &Case,
+    method: &str,
+    args: &Value,
+    (command_id, admission): (uuid::Uuid, &str),
+    report: FileScopeReport,
+) -> Value {
     let expiry = (OffsetDateTime::now_utc() + TimeDuration::seconds(30))
         .replace_nanosecond(0)
         .unwrap()

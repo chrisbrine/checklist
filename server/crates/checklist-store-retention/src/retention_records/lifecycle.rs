@@ -22,7 +22,10 @@ pub enum ClosedTurn {
 /// The store-wide receipt match of a due purge, made at a snapshot before any
 /// fence. A closed turn under the fences rereads only the receipts that can
 /// differ from it.
-pub struct ClosedScan(Option<receipts::ReceiptScan>);
+pub struct ClosedScan {
+    pub done_evidence: bool,
+    receipts: Option<receipts::ReceiptScan>,
+}
 
 /// Run at the caller's snapshot, before `closed_turn` takes any fence, so a
 /// ticket that is not due takes none. `None` means the ticket is not due.
@@ -35,14 +38,21 @@ pub async fn closed_due(
         return Ok(None);
     };
     if due.done_evidence {
-        return Ok(Some(ClosedScan(None)));
+        return Ok(Some(ClosedScan {
+            done_evidence: true,
+            receipts: None,
+        }));
     }
-    match purge::prescan(db, project, task).await {
-        Ok(scan) => Ok(Some(ClosedScan(Some(scan)))),
+    let receipts = match purge::prescan(db, project, task).await {
+        Ok(scan) => Some(scan),
         // The turn under the fences meets the same refusal and records it.
-        Err(Fault::Rule(..)) => Ok(Some(ClosedScan(None))),
-        Err(Fault::Store(error)) => Err(error),
-    }
+        Err(Fault::Rule(..)) => None,
+        Err(Fault::Store(error)) => return Err(error),
+    };
+    Ok(Some(ClosedScan {
+        done_evidence: false,
+        receipts,
+    }))
 }
 
 /// `scan` is what `closed_due` returned at the caller's earlier snapshot.
@@ -57,13 +67,16 @@ pub async fn closed_turn(
     let Some(due) = due_ticket(db, project, task).await? else {
         return Ok(ClosedTurn::Skip);
     };
+    if scan.done_evidence && !due.done_evidence {
+        return Ok(ClosedTurn::Skip);
+    }
     if !inputs_ready {
         return record_refusal(db, project, task, "fenced_by_concurrent_write").await;
     }
     if due.done_evidence {
         close_done_evidence(db, project, task).await
     } else {
-        purge_closed_ticket(db, project, task, incarnation, scan.0.as_ref()).await
+        purge_closed_ticket(db, project, task, incarnation, scan.receipts.as_ref()).await
     }
 }
 
@@ -72,22 +85,18 @@ async fn close_done_evidence(
     project: &str,
     task: &str,
 ) -> Result<ClosedTurn, Error> {
-    let DonePlan {
-        task: current,
-        settings_revision,
-        objects,
-    } = match plan_done_evidence(db, project, task).await {
+    let plan = match plan_done_evidence(db, project, task).await {
         Ok(plan) => plan,
         Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
         Err(Fault::Store(error)) => return Err(error),
     };
-    let details = json!({"task_revision":current.revision,"settings_revision":settings_revision,"cleanup_policy_version":2});
-    let result =
-        match bytes::enqueue(db, project, &current.id, "done_evidence", details, &objects).await {
-            Ok(data) => data,
-            Err(Fault::Store(error)) => return Err(error),
-            Err(Fault::Rule(code, _)) => return Ok(ClosedTurn::Retained(retained(code))),
-        };
+    let details = json!({"task_revision":plan.task.revision,"settings_revision":plan.settings_revision,"cleanup_policy_version":2});
+    let (id, objects) = (&plan.task.id, &plan.objects);
+    let result = match bytes::enqueue(db, project, id, "done_evidence", details, objects).await {
+        Ok(data) => data,
+        Err(Fault::Store(error)) => return Err(error),
+        Err(Fault::Rule(code, _)) => return Ok(ClosedTurn::Retained(retained(code))),
+    };
     passes::record(db, project, task, "done_evidence", &result)
         .await
         .map_err(store_error)?;
@@ -290,15 +299,8 @@ async fn plan_done_evidence(
             .await?;
     let objects = if has_managed_available_objects(db, project, &task.id).await? {
         let own = purge::exclusive(db, project, &task.id).await?;
-        bytes::inventory(
-            db,
-            project,
-            &task.id,
-            bytes::ByteScope::Ticket(Some(&own)),
-            None,
-            None,
-        )
-        .await?
+        let scope = bytes::ByteScope::Ticket(Some(&own));
+        bytes::inventory(db, project, &task.id, scope, None, None).await?
     } else {
         Vec::new()
     };

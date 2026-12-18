@@ -285,8 +285,16 @@ Use 400 invalid input, 401 absent/expired auth, 403 insufficient grant, owner ch
 `OWNER_PROOF_REFUSED`,
 404 absent/hidden resource, 409 domain conflict, 410 retired receipt, 412 revision conflict,
 413 body/output too large, 429 backpressure and 503 dependency/maintenance unavailability.
+Transient PostgreSQL lock, serialization, or deadlock contention (`55P03`, `40001`, `40P01`)
+returns HTTP 503 `STORE_UNAVAILABLE` with `Retry-After: 1` and
+`details: {"reason":"lock_contention","retryable":true,"retry_after_ms":500,"lookup_tool":"command_status"}`
+(`CL-512`).
 Unknown outcomes carry the original command ID. Use `Retry-After` for a timed refusal when
 known. A caller reconciles `unknown` with the original receipt.
+`GET /v1/commands/{command_id}`, `GET /v1/operations/{operation_id}`,
+`GET /v1/operations/{operation_id}/wait`, and uncertain or write error replies include a
+credential-free `reconciliation` block (`outcome`, `definitive`, optional `method`/`project_id`/
+`command_id`/`operation_id`, `identity_scope`, `next_read`, and `stop_condition`; `CL-661`).
 If projection fails after a committed command, return its ID and recorded outcome,
 or `RECEIPT_UNAVAILABLE` with its ID. Its `details` always has `reason`, `retryable`
 and `next_step`; see [unavailable receipts](../mcp-contract.md#unavailable-receipts-and-bounded-batch-results-cl-610-cl-622).
@@ -430,7 +438,17 @@ driver can no longer publish. Replay with the original `command_id`, admission
 proof and arguments readmits the same operation and drives it again; within
 the 60 s grace the replay instead reclaims the ended lease and resumes in
 place. The upload reservation, staged bytes and copy are reused, so a resumed
-copy is never written twice. If the replay is interrupted again or its upload
+copy is never written twice. Before admitting a managed upload commit or staged
+`attachment_add`, the server verifies stalled PUT admissions (`finished_at IS NULL`)
+against S3 and stamps `edge_ended_at`/`proxy_ended_at`/`finished_at` automatically when
+exact bytes are present; managed commit refusals include `details.upload_reconciliation`
+(`transfer_state`: `in_flight|pending_publication|failed_transfer|expired|access_revoked|changed_bytes`,
+`retryable`, `next_step`; `CL-571`). Authenticated `GET /v1/commands/{command_id}` replies for
+staged `attachment_add` also include `attachment_recovery` (`resume_stage`:
+`unstarted|uncertain|failed|committed`, `resumable`, `staged_upload`, `task_id`, `name`,
+`expected_sha256`, `size`, `description`, `expires_at`, `upload_state`, `transfer_finished`;
+`CL-573`) so restarted brokers can resume interrupted uploads across re-enrollment without
+re-uploading. If the replay is interrupted again or its upload
 reservation has expired, check the target for bound evidence and send the
 report with a new command ID.
 

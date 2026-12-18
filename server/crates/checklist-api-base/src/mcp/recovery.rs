@@ -1,9 +1,9 @@
 //! Consistent MCP error recovery and write-outcome enrichment (CL-636).
 
 mod actions;
-mod builders;
-mod reads;
-mod targets;
+pub(super) mod builders;
+pub(super) mod reads;
+pub(super) mod targets;
 
 use serde_json::{Value, json};
 
@@ -122,6 +122,7 @@ fn decorate_success(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
         return;
     };
     if !matches!(outcome, "accepted" | "unknown") {
+        super::reconciliation::attach_for_mcp(data, hint, false, &spec.code);
         return;
     }
     let next = actions::accepted_next_action(hint, data).or_else(|| {
@@ -156,6 +157,7 @@ fn decorate_success(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
         recovery["next_action"] = action;
     }
     data["recovery"] = recovery;
+    super::reconciliation::attach_for_mcp(data, hint, false, code);
 }
 
 fn decorate_error(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
@@ -180,20 +182,16 @@ fn decorate_error(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
             "advice": advice,
         }
     });
-    if let Some(rev) = current_rev {
-        recovery["current_revision"] = json!(rev);
-    }
-    if let Some(action) = next {
-        recovery["next_action"] = action;
-    }
+    if let Some(rev) = current_rev { recovery["current_revision"] = json!(rev); }
+    if let Some(action) = next { recovery["next_action"] = action; }
     data["write_outcome"] = spec.write_outcome.clone();
     data["recovery"] = recovery;
+    super::reconciliation::attach_for_mcp(data, hint, true, &spec.code);
 }
 
 fn advice_for_accepted() -> &'static str {
     "Operation is accepted and in flight. Call operation_wait or operation_get with operation_id; reuse the original command_id only with identical arguments to recover this intent, and omit command_id for a different write."
 }
-
 fn retry_advice(code: &str, outcome: &str, details: &Value, has_id: bool) -> String {
     match outcome {
         "applied" => applied_advice(code).into(),
@@ -204,7 +202,6 @@ fn retry_advice(code: &str, outcome: &str, details: &Value, has_id: bool) -> Str
         _ => terminal_advice(code).into(),
     }
 }
-
 fn applied_advice(code: &str) -> &'static str {
     if code == "RECEIPT_UNAVAILABLE" {
         "The write applied, but its receipt exceeded one reply. Do not resend command_id; inspect the changed resource with the suggested read, and omit command_id for any future change."

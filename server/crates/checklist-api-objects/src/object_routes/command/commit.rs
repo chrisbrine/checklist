@@ -14,88 +14,48 @@ use uuid::Uuid;
 pub(super) type DecodeBudget<'a> = (checklist_api_base::ReserveOutput, &'a Extensions);
 
 pub(super) fn preserve_unknown_command(failure: Failure, command_id: &str) -> Failure {
-    if failure.command.is_some() {
-        failure
-    } else {
-        failure.with_command(command_id.to_owned(), "unknown")
-    }
+    if failure.command.is_some() { failure } else { failure.with_command(command_id.to_owned(), "unknown") }
 }
 
-pub(super) fn preserve_ambiguous_write(
-    failure: Failure,
-    intent: &Intent,
-    command_id: &str,
-) -> Failure {
-    if failure.command.is_some() {
-        return failure;
-    }
+pub(super) fn preserve_ambiguous_write(failure: Failure, intent: &Intent, command_id: &str) -> Failure {
+    if failure.command.is_some() { return failure; }
     let ambiguous = failure.code == "COMMAND_ADMISSION_REQUIRED"
         || (failure.code == "OBJECT_TRANSFER_IN_FLIGHT" && matches!(intent, Intent::Add(..)))
         || failure.status == StatusCode::SERVICE_UNAVAILABLE
         || failure.code == "STORE_UNAVAILABLE";
-    if ambiguous {
-        failure.with_command(command_id.to_owned(), "unknown")
-    } else {
-        failure
-    }
+    if ambiguous { failure.with_command(command_id.to_owned(), "unknown") } else { failure }
 }
 
 pub(super) async fn settle_commit(
-    commands: &ObjectCommands,
-    caller: &Caller<'_>,
-    issuer: &Issuer<'_>,
+    commands: &ObjectCommands, caller: &Caller<'_>, issuer: &Issuer<'_>,
     (intent, project): (&Intent, &str),
     (proof_digest, agent_action, budget): (Option<String>, AgentAction, Option<DecodeBudget<'_>>),
     receipt: Receipt,
 ) -> Result<Receipt, Failure> {
-    let ReceiptOutcome::Operation(operation) = &receipt.outcome else {
-        return Ok(receipt);
-    };
+    let ReceiptOutcome::Operation(operation) = &receipt.outcome else { return Ok(receipt); };
     let (upload, command) = match intent {
         Intent::Commit(upload, command, _) => (*upload, *command),
         Intent::Add(command, input) => (input.staged_upload, *command),
         _ => return Ok(receipt),
     };
-    if !matches!(
-        operation.state,
-        OperationState::Queued | OperationState::Running
-    ) {
+    if !matches!(operation.state, OperationState::Queued | OperationState::Running) {
         return Ok(receipt);
     }
-    drive_upload_commit(
-        commands,
-        caller,
-        issuer,
-        project,
-        CommitOperation {
-            id: operation.id,
-            command,
-            upload,
-        },
-        (proof_digest.as_deref().unwrap_or_default(), budget),
-    )
-    .await
-    .map_err(|failure| preserve_unknown_command(failure, &receipt.command_id))?;
+    let op = CommitOperation { id: operation.id, command, upload };
+    drive_upload_commit(commands, caller, issuer, project, op, (proof_digest.as_deref().unwrap_or_default(), budget))
+        .await
+        .map_err(|failure| preserve_unknown_command(failure, &receipt.command_id))?;
     let updated = if issuer.owner {
-        commands
-            .identity
-            .owner_receipt(caller.access, Some(project), &receipt.command_id)
-            .await
+        commands.identity.owner_receipt(caller.access, Some(project), &receipt.command_id).await
     } else {
-        commands
-            .identity
-            .agent_receipt(caller.access, project, agent_action, &receipt.command_id)
-            .await
+        commands.identity.agent_receipt(caller.access, project, agent_action, &receipt.command_id).await
     }
     .map_err(|error| preserve_unknown_command(Failure::from(error), &receipt.command_id))?;
     Ok(updated)
 }
 
 async fn begin_commit_tx(
-    routes: &ObjectCommands,
-    caller: &Caller<'_>,
-    issuer: &Issuer<'_>,
-    project: &str,
+    routes: &ObjectCommands, caller: &Caller<'_>, issuer: &Issuer<'_>, project: &str,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Failure> {
     let mut db = routes.transaction().await?;
     lock_commit_scope(&mut db, project).await?;
@@ -104,44 +64,26 @@ async fn begin_commit_tx(
 }
 
 async fn finish_upload_commit(
-    routes: &ObjectCommands,
-    caller: &Caller<'_>,
-    issuer: &Issuer<'_>,
-    project: &str,
-    operation: CommitOperation,
-    copied: checklist_object_operations::uploads::CopyResult<'_>,
+    routes: &ObjectCommands, caller: &Caller<'_>, issuer: &Issuer<'_>, project: &str,
+    operation: CommitOperation, copied: checklist_object_operations::uploads::CopyResult<'_>,
 ) -> Result<(), Failure> {
     let mut db = begin_commit_tx(routes, caller, issuer, project).await?;
-    let published = routes
-        .objects
-        .finish_commit_operation(&mut db, project, issuer, operation, copied)
-        .await?;
-    let events =
-        published_commit_events(&mut db, project, caller.subject.principal(), published).await?;
+    let published = routes.objects.finish_commit_operation(&mut db, project, issuer, operation, copied).await?;
+    let events = published_commit_events(&mut db, project, caller.subject.principal(), published).await?;
     finish_transaction(db, events, false).await?;
     Ok(())
 }
 
 async fn drive_upload_commit(
-    routes: &ObjectCommands,
-    caller: &Caller<'_>,
-    issuer: &Issuer<'_>,
-    project: &str,
-    operation: CommitOperation,
-    (proof_digest, budget): (&str, Option<DecodeBudget<'_>>),
+    routes: &ObjectCommands, caller: &Caller<'_>, issuer: &Issuer<'_>, project: &str,
+    operation: CommitOperation, (proof_digest, budget): (&str, Option<DecodeBudget<'_>>),
 ) -> Result<(), Failure> {
     let mut db = begin_commit_tx(routes, caller, issuer, project).await?;
-    let plan = routes
-        .objects
-        .start_commit_operation(&mut db, project, issuer, operation, proof_digest)
-        .await?;
+    let plan = routes.objects.start_commit_operation(&mut db, project, issuer, operation, proof_digest).await?;
     checklist_store_admission::commit_upload_drive(db, operation.id).await?;
     if let Some(plan) = plan {
-        let result = routes
-            .objects
-            .copy_with_reservation(&plan, |bytes| {
-                budget.and_then(|(reserve, ext)| reserve(ext, bytes))
-            })
+        let result = routes.objects
+            .copy_with_reservation(&plan, |bytes| budget.and_then(|(reserve, ext)| reserve(ext, bytes)))
             .await?;
         finish_upload_commit(routes, caller, issuer, project, operation, result).await?;
     }
@@ -149,46 +91,23 @@ async fn drive_upload_commit(
 }
 
 async fn published_commit_events(
-    db: &mut PgConnection,
-    project: &str,
-    principal: &str,
-    published: Option<Upload>,
+    db: &mut PgConnection, project: &str, principal: &str, published: Option<Upload>,
 ) -> Result<Vec<EventDraft>, Error> {
-    let Some(upload) = published else {
-        return Ok(Vec::new());
-    };
+    let Some(upload) = published else { return Ok(Vec::new()); };
     let (kind, ticket): (String, Option<String>) =
         sqlx::query_as("SELECT kind, ticket_id::text FROM checklist.objects WHERE id=$1")
-            .bind(upload.object_id)
-            .fetch_one(db)
-            .await?;
+            .bind(upload.object_id).fetch_one(db).await?;
     let is_attachment = kind == "attachment";
-    let entity_id = if is_attachment {
-        upload.object_series_id.to_string()
-    } else {
-        upload.object_id.to_string()
-    };
+    let entity_id = if is_attachment { upload.object_series_id.to_string() } else { upload.object_id.to_string() };
     Ok(vec![EventDraft {
-        id: Uuid::new_v4(),
-        project_id: Some(project.into()),
-        entity_id: Some(entity_id),
-        actor: principal.into(),
-        kind: if is_attachment {
-            "attachment_added"
-        } else {
-            "object_published"
-        }
-        .into(),
+        id: Uuid::new_v4(), project_id: Some(project.into()), entity_id: Some(entity_id), actor: principal.into(),
+        kind: if is_attachment { "attachment_added" } else { "object_published" }.into(),
         entity_kind: Some(if is_attachment { "attachment" } else { "object" }.into()),
-        entity_revision: Some(upload.object_version),
-        visibility: "project".into(),
-        visibility_key: None,
-        owner_proof_id: None,
+        entity_revision: Some(upload.object_version), visibility: "project".into(),
+        visibility_key: None, owner_proof_id: None,
         payload: json!({
-            "upload_id": upload.upload_id,
-            "object_id": upload.object_id,
-            "object_version": upload.object_version,
-            "task_id": ticket,
+            "upload_id": upload.upload_id, "object_id": upload.object_id,
+            "object_version": upload.object_version, "task_id": ticket,
         }),
     }])
 }

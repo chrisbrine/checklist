@@ -4,7 +4,10 @@ mod file_scopes_tests;
 use super::output::{command_input, receipt_locator};
 use super::*;
 use attachments::{metadata_representation, object_mutation};
-use checklist_api::base::mcp::recovery::apply_applied_raw;
+use checklist_api::base::mcp::{
+    reconciliation::{is_lock_contention, lock_contention_details},
+    recovery::apply_applied_raw,
+};
 use checklist_domain::catalog_rules::normalize_read;
 
 pub(super) struct ToolCall<'a> {
@@ -136,27 +139,22 @@ impl Registry {
             Ok(locator) => locator,
             Err(error) => return tool_failure(error.into()),
         };
-        let (receipt, authority) = self
-            .await_receipt(
-                access,
-                locator,
-                args["project_id"].as_str(),
-                wait,
-                transport,
-            )
+        let awaited = self
+            .await_addressed(access, locator, args["project_id"].as_str(), wait, transport)
             .await;
-        output.authority = authority;
-        match receipt {
+        output.authority = awaited.authority;
+        match awaited.result {
             Ok((receipt, raw, finished, waiting_reason)) => {
                 output.receipt_id = Some(receipt.command_id.clone());
                 if let Some(raw) = raw {
+                    let raw = commands::inject_raw_reconciliation(raw, awaited.address.as_ref(), Some("agent"));
                     return raw_applied(output, raw);
                 }
-                let (status, value) =
-                    commands::wire_receipt(receipt, false, finished, waiting_reason);
+                let (status, mut value) = commands::wire_receipt(receipt, false, finished, waiting_reason);
+                commands::decorate_addressed_receipt(&mut value, awaited.address.as_ref(), Some("agent"), awaited.attachment_recovery);
                 settled_reply(status, value, output)
             }
-            Err(error) => tool_failure(error.into()),
+            Err(error) => tool_result(true, commands::addressed_error_body(&error, awaited.address.as_ref(), Some("agent"))),
         }
     }
     async fn mutate_tool(
@@ -191,15 +189,9 @@ impl Registry {
             );
             return self.0.config.identity.without_mcp_scope(run).await;
         }
-        let receipt = match self
-            .dispatch_command(access, tool.name, &input, mutation)
-            .await
-        {
+        let receipt = match self.dispatch_command(access, tool.name, &input, mutation).await {
             Ok(receipt) => receipt,
-            Err(error) => match commands::command_refusal_wire(&input.id, &error) {
-                Some(wire) => return tool_result(true, wire),
-                None => return tool_failure(error),
-            },
+            Err(error) => return mutate_error(&input.id, error),
         };
         output.receipt_id = Some(receipt.command_id.clone());
         if tool.name == "message_send" {
@@ -221,6 +213,17 @@ fn raw_applied(output: &mut ToolOutput, raw: String) -> Value {
     output.applied_receipt = true;
     output.raw = Some(raw_tool_result(&apply_applied_raw(raw)));
     Value::Null
+}
+
+fn mutate_error(id: &str, error: ReadError) -> Value {
+    if let Some(wire) = commands::command_refusal_wire(id, &error) {
+        return tool_result(true, wire);
+    }
+    if let ReadError::Auth(AuthError::Store(e)) = &error && e.code() == "STORE_UNAVAILABLE" {
+        let details = if is_lock_contention(e.sqlstate()) { lock_contention_details() } else { json!({}) };
+        return tool_result(true, json!({"command_id":id,"command_outcome":"unknown","error":{"code":"STORE_UNAVAILABLE","details":details}}));
+    }
+    tool_failure(error)
 }
 
 fn is_read_only_call(name: &str, args: &Value) -> bool {

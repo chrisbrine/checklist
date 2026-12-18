@@ -5,7 +5,7 @@ mod lifecycle;
 mod preview_payloads;
 
 pub use archive::{cancel_archive_job, cancel_for_unarchive};
-pub use fences::{advance_removal, lock_corpus, lock_removal};
+pub use fences::{advance_removal, lock_corpus, lock_project_removal, lock_removal};
 pub use lifecycle::{
     DueTicket, closed_policy, due_ticket, due_ticket_page, save_closed_policy,
     ticket_status_changed,

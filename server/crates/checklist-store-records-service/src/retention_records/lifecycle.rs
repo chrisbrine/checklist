@@ -5,7 +5,9 @@ use checklist_store_retention::retention_records::{
     lifecycle::{self, ClosedScan, ClosedTurn, PreviewCheck},
     lock_plan_inputs,
 };
-use checklist_store_retention_effects::{DueTicket, due_ticket_page, lock_removal};
+use checklist_store_retention_effects::{
+    DueTicket, due_ticket_page, lock_project_removal, lock_removal,
+};
 use serde_json::{Value, json};
 
 /// Cursor used by the existing project round. Failed or held tickets never
@@ -60,8 +62,12 @@ pub async fn closed_turn_bound(
         return Ok(json!({"state":"skipped"}));
     };
     let (mut db, _) = store.begin(Lane::Write).await?;
-    // Upload publication holds the shared project removal fence.
-    lock_removal(&mut db, project).await?;
+    // Done evidence only needs the project removal fence; full purges also fence store removal.
+    if scan.done_evidence {
+        lock_project_removal(&mut db, project).await?;
+    } else {
+        lock_removal(&mut db, project).await?;
+    }
     let ready = lock_plan_inputs(&mut db, project).await?;
     validate_closed_lease(&mut db, store.identity(), project, task, lease).await?;
     let incarnation = store.identity().incarnation;

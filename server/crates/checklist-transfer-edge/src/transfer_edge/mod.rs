@@ -177,7 +177,7 @@ impl Edge {
             }
         }
         drop(client);
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.authority.end(&admission)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.authority.end(&admission)).await;
     }
 
     async fn transfer(

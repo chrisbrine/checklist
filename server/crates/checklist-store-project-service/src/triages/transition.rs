@@ -36,9 +36,9 @@ pub(crate) async fn discover(
     triage: &str,
 ) -> Result<Vec<MemberId>, Error> {
     Ok(sqlx::query_as(
-        "SELECT task_id::text AS task,id::text AS interval FROM checklist.triage_memberships
-         WHERE project_id=$1 AND triage_id=$2 AND exited_at IS NULL
-         ORDER BY joined_at,id LIMIT $3",
+        "SELECT m.task_id::text AS task,m.id::text AS interval
+         FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
+         WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL AND NOT t.trashed AND NOT t.purged ORDER BY m.joined_at,m.id LIMIT $3",
     )
     .bind(project)
     .bind(triage)

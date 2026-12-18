@@ -4,17 +4,14 @@ use super::source::{CaptureFailure, failure_reply, refusal};
 use super::source_upload::{complete_upload, object_command, send_put, transfer_request};
 use crate::commands::{BrokerBinding, Digest, Error, Session};
 pub(super) use checklist_client_transport::mcp::asset_input::Asset;
+use checklist_client_transport::mcp::asset_input::{ExternalRefInput, LocalInput, reservation};
 #[cfg(unix)]
 use checklist_client_transport::mcp::asset_input::inspect_external_ref_data;
-use checklist_client_transport::mcp::asset_input::{ExternalRefInput, LocalInput, reservation};
 #[cfg(unix)]
 pub(super) use checklist_domain::evidence_wire::client::is_external_ref_read;
 #[cfg(unix)]
 use checklist_domain::evidence_wire::client::finish_external_inspection_reply;
-use checklist_domain::{
-    evidence_wire::client::{is_valid_tool_call_rpc, valid_published_icon},
-    identity::capability_allows as allows,
-};
+use checklist_domain::{evidence_wire::client::{is_valid_tool_call_rpc, valid_published_icon}, identity::capability_allows as allows};
 use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
 use std::{io, sync::Arc};
@@ -22,42 +19,43 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 mod receipts;
+mod resume;
+#[cfg(test)]
+mod resume_tests;
 pub(crate) use receipts::StageReceipts;
 
 pub(super) async fn exchange(
-    asset: Asset,
-    (mcp, binding): (&mut Mcp, &BrokerBinding),
+    asset: Asset, (mcp, binding): (&mut Mcp, &BrokerBinding),
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    mut request: Value,
-    (deadline, dispatch): (Instant, impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>),
+    mut request: Value, (deadline, dispatch): (Instant, impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>),
 ) -> Value {
     let id = request["id"].clone();
     if !is_valid_tool_call_rpc(&request) { return super::rpc_error(id, -32600, "Invalid Request"); }
     let Ok(intent) = ToolIntent::parse(&mut request["params"]) else { return failure_reply(id, refusal("INVALID_INPUT")); };
-    if !binding.roles.contains("worker") || !allows(&binding.capabilities, asset.name(), true) {
-        return failure_reply(id, refusal("FORBIDDEN"));
-    }
-    let Some(source) = check.source else { return failure_reply(id, refusal("FILE_ACCESS_REQUIRED")); };
+    if !binding.roles.contains("worker") || !allows(&binding.capabilities, asset.name(), true) { return failure_reply(id, refusal("FORBIDDEN")); }
+    let Some(source) = check.source.cloned() else { return failure_reply(id, refusal("FILE_ACCESS_REQUIRED")); };
     let Ok(basis) = intent_digest(asset.name(), &intent.logical_args) else { return failure_reply(id, refusal("INVALID_INPUT")); };
     let stages = mcp.stages.clone();
-    let normalized = match staged_args(
-        (asset, binding), source, &mcp.session, (intent, &request), &stages, (basis, deadline, check),
-    ).await {
+    if matches!(asset, Asset::Attachment) && let Some(command) = intent.prior_id && !ExternalRefInput::is_external_reference(&intent.logical_args) {
+        return resume::replay_attachment((mcp, &source, check), (id, request, intent, command, basis), (deadline, dispatch)).await;
+    }
+    let normalized = match staged_args((asset, binding), &source, &mcp.session, (intent, &request), &stages, (basis, deadline, check)).await {
         Ok(value) => value,
-        Err(CaptureFailure::Upstream(Error::Http(StatusCode::FORBIDDEN))) if check.lost => {
-            return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
-        }
+        Err(CaptureFailure::Upstream(Error::Http(StatusCode::FORBIDDEN))) if check.lost => return failure_reply(id, refusal("FILE_ACCESS_REQUIRED")),
         Err(error) => return failure_reply(id, error),
     };
-    if check.verify().await.is_err() {
-        return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
-    }
+    dispatch_staged((mcp, check), (id, request, normalized), (basis, deadline, dispatch)).await
+}
+
+pub(super) async fn dispatch_staged(
+    (mcp, check): (&mut Mcp, &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>),
+    (id, mut request, normalized): (Value, Value, Value),
+    (basis, deadline, dispatch): (Digest, Instant, impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>),
+) -> Value {
+    if check.verify().await.is_err() { return failure_reply(id, refusal("FILE_ACCESS_REQUIRED")); }
+    let stages = mcp.stages.clone();
     request["params"]["arguments"] = normalized.clone();
-    let announce = async |command| {
-        dispatch(command).await?;
-        stages.remember(command, basis, normalized);
-        Ok(())
-    };
+    let announce = async |command| { dispatch(command).await?; stages.remember(command, basis, normalized); Ok(()) };
     let response = mcp.exchange_with_dispatch(request, Some(deadline), announce, check).await;
     if check.lost && response["result"]["structuredContent"]["error"]["code"] == "NOT_AUTHORIZED" {
         return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
@@ -108,10 +106,8 @@ async fn stage_external_reference(
 
 #[cfg(unix)]
 pub(super) async fn inspect_external_reference(
-    binding: &BrokerBinding,
-    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    mut reply: Value,
-    deadline: Instant,
+    binding: &BrokerBinding, check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    mut reply: Value, deadline: Instant,
 ) -> Value {
     let id = reply["id"].clone();
     let Some(source) = check.source.cloned() else { return failure_reply(id, refusal("FILE_ACCESS_REQUIRED")); };
@@ -143,9 +139,7 @@ async fn upload(
     let (upload, object) = put(asset, session, (&args.project, args.task.as_deref(), &args.name), (body, size, digest), check).await?;
     if matches!(asset, Asset::Icon) {
         let published = complete_upload(session, &args.project, &upload, deadline, check).await?;
-        if !valid_published_icon(&published, &upload, &object, limit)
-            || serde_json::from_value::<Digest>(published["sha256"].clone()).is_err()
-        {
+        if !valid_published_icon(&published, &upload, &object, limit) || serde_json::from_value::<Digest>(published["sha256"].clone()).is_err() {
             return Err(refusal("SOURCE_CHANGED"));
         }
     }
@@ -161,9 +155,7 @@ pub(super) async fn put(
     let payload = json!({"task_id": task, "kind": asset.upload_kind(), "name": name, "size": size, "sha256": digest});
     let reserved = object_command(session, &path, payload, check).await?;
     let (upload, object) = reservation(&reserved, size, digest)?;
-    let request = transfer_request(session, &reserved["data"]["transfer"], size, digest, None)?
-        .header(header::CONTENT_LENGTH, size)
-        .body(body);
+    let request = transfer_request(session, &reserved["data"]["transfer"], size, digest, None)?.header(header::CONTENT_LENGTH, size).body(body);
     send_put(request, "ASSET_UPLOAD_REFUSED", check).await?;
     Ok((upload.into(), object.into()))
 }

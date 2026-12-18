@@ -46,6 +46,15 @@ impl AdmissionStore {
             .map_err(|_| Error::OwnerProofRefused)
     }
 
+    pub fn verify_principal_admission(
+        &self,
+        principal: &str,
+        id: CommandId,
+        proof: Option<&str>,
+    ) -> Result<(), Error> {
+        self.admission_key.verify(self.identity, principal, id, proof)
+    }
+
     pub(crate) fn verify_command(
         &self,
         command: &Command<'_>,

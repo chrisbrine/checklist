@@ -3,11 +3,8 @@ use checklist_domain::authority::{BatchClaimScope, RequestedFile};
 
 impl Mcp {
     pub(super) async fn tool<D, V>(
-        &mut self,
-        (id, params): (&Value, &mut Value),
-        deadline: Option<Instant>,
-        dispatch: D,
-        check: &mut LiveBinding<'_, V>,
+        &mut self, (id, params): (&Value, &mut Value), deadline: Option<Instant>,
+        dispatch: D, check: &mut LiveBinding<'_, V>,
     ) -> Result<Value, Error>
     where
         D: AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
@@ -18,97 +15,60 @@ impl Mcp {
             return self.http(id, "tools/call", params, deadline, check).await;
         }
         let intent = ToolIntent::parse(params)?;
-        let source = check.source.is_some();
-        let requests = match file_scopes::preflight_intent(id, &intent, source, check.bound_project)
-        {
+        let requests = match file_scopes::preflight_intent(id, &intent, check.source.is_some(), check.bound_project) {
             Ok(files) => files,
             Err(reply) => return Ok(reply),
         };
-        let Some(tool) = self
-            .write_spec(&intent.name, intent.prior_id, deadline, check)
-            .await?
-        else {
+        let Some(tool) = self.write_spec(&intent.name, intent.prior_id, deadline, check).await? else {
             // Forward reads and absent names for the server's scoped decision.
             dispatch(None).await?;
             return self.http(id, "tools/call", params, deadline, check).await;
         };
-
-        if let Some(command) = intent.prior_id
-            && !self.pending.contains_key(&command)
-        {
+        if let Some(command) = intent.prior_id && !self.pending.contains_key(&command) {
             place_id(params, tool.id_in_arguments, intent.arg_field, command);
-            return self
-                .replay_retained((id, params, deadline), command, (dispatch, check))
-                .await;
+            return self.replay_retained((id, params, deadline), command, (dispatch, check)).await;
         }
-        let request = (id, params, deadline);
-        self.admit_tool(request, tool, (intent, requests), dispatch, check)
-            .await
+        self.admit_tool((id, params, deadline), tool, (intent, requests), dispatch, check).await
     }
 
     async fn admit_tool<V>(
-        &mut self,
-        (id, params, deadline): (&Value, &mut Value, Option<Instant>),
-        tool: Tool,
-        (intent, requests): (ToolIntent, Vec<RequestedFile>),
+        &mut self, (id, params, deadline): (&Value, &mut Value, Option<Instant>),
+        tool: Tool, (intent, requests): (ToolIntent, Vec<RequestedFile>),
         dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         check: &mut LiveBinding<'_, V>,
     ) -> Result<Value, Error>
     where
         V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
     {
-        let ToolIntent {
-            name,
-            logical_args,
-            arg_field,
-            prior_id,
-        } = intent;
-
+        let ToolIntent { name, logical_args, arg_field, prior_id } = intent;
         let batch = file_scopes::batch_scope(&name, &logical_args, prior_id.is_none())?;
         // A cold catalog lookup can supply the binding after the local preflight.
         let bound = check.bound_project.or(self.bound_project.as_deref());
-        if !requests.is_empty()
-            && check.bound_project.is_none()
-            && let Err(err) =
-                file_scopes::preflight(&name, &logical_args, check.source.is_some(), bound, true)
+        if !requests.is_empty() && check.bound_project.is_none()
+            && let Err(err) = file_scopes::preflight(&name, &logical_args, check.source.is_some(), bound, true)
         {
             return Ok(err.reply(id));
         }
         let intent = intent_digest(&name, &logical_args)?;
         let scope = (tool, !requests.is_empty(), batch.as_ref());
-        let (command, mut new_pending) =
-            self.admission(prior_id, name, intent, scope, check).await?;
+        let (command, mut new_pending) = self.admission(prior_id, name, intent, scope, check).await?;
         if let Some(pending) = &mut new_pending {
+            let until = deadline.unwrap_or_else(|| Instant::now() + REQUEST_TIME);
             pending.file_scope_proof = match file_scopes::prepare(
-                (&pending.name, logical_args),
-                &mut pending.admission,
-                check.source,
-                bound,
-                requests,
-                deadline.unwrap_or_else(|| Instant::now() + REQUEST_TIME),
-            )
-            .await
-            {
+                (&pending.name, logical_args), &mut pending.admission, check.source, bound, requests, until,
+            ).await {
                 Ok(proof) => proof,
                 Err(err) => return Ok(err.reply(id)),
             };
         }
-
         place_id(params, tool.id_in_arguments, arg_field, command);
-        let request = (id, params, deadline);
-        self.dispatch_admitted(request, command, new_pending, (dispatch, check))
-            .await
+        self.dispatch_admitted((id, params, deadline), command, new_pending, (dispatch, check)).await
     }
 
     async fn dispatch_admitted<V>(
-        &mut self,
-        (id, params, deadline): (&Value, &mut Value, Option<Instant>),
-        command: Uuid,
-        new_pending: Option<Pending>,
-        (dispatch, check): (
-            impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-            &mut LiveBinding<'_, V>,
-        ),
+        &mut self, (id, params, deadline): (&Value, &mut Value, Option<Instant>),
+        command: Uuid, new_pending: Option<Pending>,
+        (dispatch, check): (impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>, &mut LiveBinding<'_, V>),
     ) -> Result<Value, Error>
     where
         V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
@@ -116,66 +76,39 @@ impl Mcp {
         let replay = new_pending.is_none();
         let prior = replay.then_some(command);
         let dispatch_error = |error| prior.map_or(error, Error::Unknown);
-        let pending = new_pending
-            .as_ref()
-            .unwrap_or_else(|| &self.pending[&command]);
-        if !file_scopes::add_metadata(
-            id,
-            params,
-            &pending.admission,
-            pending.file_scope_proof.as_ref(),
-        )? {
-            return Ok(tool_error(
-                id.clone(),
-                "PAYLOAD_TOO_LARGE",
-                "Scoped command exceeds the MCP body limit",
-                None,
-            ));
+        let pending = new_pending.as_ref().unwrap_or_else(|| &self.pending[&command]);
+        if !file_scopes::add_metadata(id, params, &pending.admission, pending.file_scope_proof.as_ref())? {
+            return Ok(tool_error(id.clone(), "PAYLOAD_TOO_LARGE", "Scoped command exceeds the MCP body limit", None));
         }
         // The shim receives the ID before an upstream attempt can commit.
         dispatch(Some(command)).await.map_err(dispatch_error)?;
         check.verify().await.map_err(dispatch_error)?;
-        if let Some(pending) = new_pending {
-            self.pending.insert(command, pending);
-        }
-
-        self.finish_write(id, params, command, (deadline, replay), check)
-            .await
+        if let Some(pending) = new_pending { self.pending.insert(command, pending); }
+        self.finish_write(id, params, command, (deadline, replay), check).await
     }
 
     async fn replay_retained<D, V>(
-        &self,
-        (id, params, deadline): (&Value, &Value, Option<Instant>),
-        command: Uuid,
-        (dispatch, check): (D, &mut LiveBinding<'_, V>),
+        &self, (id, params, deadline): (&Value, &Value, Option<Instant>),
+        command: Uuid, (dispatch, check): (D, &mut LiveBinding<'_, V>),
     ) -> Result<Value, Error>
     where
         D: AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         V: AsyncFnMut(bool) -> io::Result<Option<Value>>,
     {
-        // A caller-selected ID may recover a receipt. Fresh execution requires
-        // an admission minted by the server.
-        dispatch(Some(command))
-            .await
-            .map_err(|_| Error::Unknown(command))?;
+        // A caller-selected ID may recover a receipt. Fresh execution requires a server admission.
+        dispatch(Some(command)).await.map_err(|_| Error::Unknown(command))?;
         check.verify().await.map_err(|_| Error::Unknown(command))?;
         let reply = self.pending_reply(id, params, command, deadline, check);
         finalize_replay_reply(reply.await, command)
     }
 
     async fn write_spec(
-        &mut self,
-        name: &str,
-        prior_id: Option<Uuid>,
-        deadline: Option<Instant>,
+        &mut self, name: &str, prior_id: Option<Uuid>, deadline: Option<Instant>,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Option<Tool>, Error> {
         let prior = prior_id.and_then(|command| self.pending.get(&command));
         if let Some(pending) = prior.filter(|pending| pending.name == name) {
-            return Ok(Some(Tool {
-                read_only: false,
-                id_in_arguments: pending.id_in_arguments,
-            }));
+            return Ok(Some(Tool { read_only: false, id_in_arguments: pending.id_in_arguments }));
         }
         let explicit_write = prior_id.filter(|_| !channel::receipt_read(name));
         match self.tool_spec(name, deadline, check).await {
@@ -187,31 +120,20 @@ impl Mcp {
     }
 
     async fn admission(
-        &self,
-        prior_id: Option<Uuid>,
-        name: String,
-        intent: Digest,
+        &self, prior_id: Option<Uuid>, name: String, intent: Digest,
         (tool, scoped, batch): (Tool, bool, Option<&BatchClaimScope>),
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(Uuid, Option<Pending>), Error> {
         if let Some(command) = prior_id {
             return (self.pending[&command].intent == intent)
                 .then_some((command, None))
-                .ok_or(Error::Invalid(
-                    "retry must use the original tool and arguments",
-                ));
+                .ok_or(Error::Invalid("retry must use the original tool and arguments"));
         }
-        if let Some((command, _)) = self
-            .pending
-            .iter()
-            .find(|(_, pending)| pending.intent == intent)
-        {
+        if let Some((command, _)) = self.pending.iter().find(|(_, p)| p.intent == intent) {
             return Err(Error::Unknown(*command));
         }
         if self.pending.len() == MAX_PENDING {
-            return Err(Error::Invalid(
-                "recover an unresolved command before submitting more",
-            ));
+            return Err(Error::Invalid("recover an unresolved command before submitting more"));
         }
         let admission = if scoped || batch.is_some() {
             check.send(self.session.admit_file_scopes(batch)).await?
@@ -222,15 +144,8 @@ impl Mcp {
         if self.pending.contains_key(&command) {
             return Err(Error::Protocol("duplicate server command admission"));
         }
-        Ok((
-            command,
-            Some(Pending {
-                name,
-                id_in_arguments: tool.id_in_arguments,
-                intent,
-                admission,
-                file_scope_proof: None,
-            }),
-        ))
+        Ok((command, Some(Pending {
+            name, id_in_arguments: tool.id_in_arguments, intent, admission, file_scope_proof: None,
+        })))
     }
 }

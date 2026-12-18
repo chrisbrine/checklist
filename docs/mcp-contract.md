@@ -1621,3 +1621,37 @@ The MCP stdio shim (`checklist-cli-host`) and pre-enrollment setup diagnostics (
 
 - Terminal `done` and `canceled` replies from `task_context`, `task_complete`, `task_transition`, and completing `review_record` attach a compact `closeout` summary (`outstanding_evidence_receipts`, `remaining_notices`, `ticket_specific_sessions`, `uncertain_sessions`, `excluded_sessions`, `closeout_step_results`, `supported_actions`, `automatic_host_deletion: false`).
 - Excludes owner conversations, active orchestrators, and sessions holding other live claims; detailed host cleanup procedures live in `skills/checklist/references/closeout.md`.
+
+## Bounded write reconciliation, upload recovery, and bulk edits (CL-T147)
+
+### Canonical bounded write reconciliation (`CL-661`)
+
+- `command_status`, `operation_get`, `operation_wait`, and uncertain or write replies attach a credential-free `reconciliation` object with `outcome` (`accepted`, `queued`, `uncertain`, `applied`, `expired`, `failed`, or `unavailable`), `definitive` (boolean), optional `method`, `project_id`, `command_id`, and `operation_id` (omitted when `stop_condition.reason` is `authority_changed` or `not_found`), `identity_scope` (`{"audience": "agent" | "owner"}`), `next_read` (bounded read-only action such as `command_status`, `operation_wait`, `operation_get`, a target resource read, `project_list`, or `service_info`), and `stop_condition` (`{"stop": bool, "reason": "terminal_applied" | "terminal_failed" | "await_terminal" | "reconcile_before_retry" | "receipt_expired" | "receipt_unavailable" | "authority_changed" | "not_found", "action": "..."}`).
+- Reconciliation never leaks bearer tokens or credentials, never schedules background polling, and never authorizes retrying with a new `command_id` before confirming non-application.
+
+### Lock-contention backoff and inbox carry deferral (`CL-512`)
+
+- Transient PostgreSQL lock, serialization, and deadlock contention (`SQLSTATE` `55P03`, `40001`, `40P01`) returns `STORE_UNAVAILABLE` (HTTP `503` with `Retry-After: 1`) carrying `details: {"reason": "lock_contention", "retryable": true, "retry_after_ms": 500, "lookup_tool": "command_status"}` alongside `reconciliation` (`outcome: "uncertain"`, `definitive: false`, `stop_condition.stop: false`).
+- `session_inbox` bounds its pre-read generation carry write with `SET LOCAL lock_timeout = '50ms'`; on `55P03` lock contention it defers the carry (`carry_deferred: true`) and returns the read snapshot instead of failing the inbox call.
+
+### Stalled upload verification and classification (`CL-571`)
+
+- Before admitting a managed upload commit or staged `attachment_add`, the server probes unfinished PUT transfer admissions (`finished_at IS NULL`); when the staged S3 object verifies against expected byte size and SHA-256 within the 2 s probe timeout, the server stamps `edge_ended_at`, `proxy_ended_at`, and `finished_at` automatically so commit proceeds without re-uploading.
+- Managed commit failures attach `details.upload_reconciliation` (`{"transfer_state", "retryable", "next_step"}`) and `details.reconciliation`, classifying `transfer_state` as `in_flight` (`OBJECT_TRANSFER_IN_FLIGHT`, `retryable: true`), `pending_publication` (`REVISION_CONFLICT`, `retryable: true` until `published`), `failed_transfer` (`OBJECT_UNAVAILABLE`), `expired` (`OBJECT_UNAVAILABLE`), `access_revoked` (`FORBIDDEN`), or `changed_bytes` (`SOURCE_CHANGED`).
+
+### Broker-restart `attachment_add` recovery (`CL-573`)
+
+- Authenticated `command_status` replies for staged `attachment_add` include a durable, credential-free `attachment_recovery` block (at top level and inside `error.details.attachment_recovery` on error) with `resume_stage` (`unstarted`, `uncertain`, `failed`, or `committed`), `resumable`, `staged_upload`, `task_id`, `name`, `expected_sha256`, `size`, `description`, `expires_at`, `upload_state`, and `transfer_finished`.
+- On an explicit-`command_id` replay of an interrupted managed `attachment_add` after a broker restart or re-enrollment (when in-memory stage receipts are absent), `checklist-client` reads `command_status`, validates caller arguments (`IDEMPOTENCY_CONFLICT` on drift) and local source digest (`SOURCE_CHANGED` on drift, allowing a retired local file when the staged bytes remain intact), returns the committed receipt when already `succeeded`, or resumes directly from `staged_upload` when `resume_stage == "unstarted"` and `resumable == true`.
+
+### Bulk cancel/archive preview, conflict guidance, cancel cleanup, and undo (`CL-588`)
+
+- `task_bulk_edit` and `task_bulk_undo` previews for `kind="status"` and `kind="archive"` run side-effect-free validation (returning `would_change` plus `target_status_id`/`target_status`/`target_status_category` or `target_archived`/`target_trashed`), while other change kinds continue using rollback-only savepoints.
+- Every blocked row in preview `rows[]` and `BULK_CONFLICT` includes its 0-based `row` index and an actionable `next_step` alongside `code` and `reason`.
+- Canceling a ticket dismisses obsolete open `review_requests` (preserving active/claimed/human-pending requests and recorded `reviews`), open `human_requests`, and `offered` `handoffs`. `task_bulk_undo` of a bulk cancel restores non-`queued` prior statuses, and trashing or purging a ticket closes open `triage_memberships` (`exit_reason: "trashed"`) and excludes trashed/purged tickets from Triage views and transitions.
+
+### Retention fences, pooled channel capacity, and file-scope refusal parity (`CL-561`, `CL-569`, `CL-553`)
+
+- `done_evidence` retention turns narrow their lock to `checklist.project_removal_fences` rather than holding the store-wide `store_removal_fence` (`CL-561`); full purges retain both fences.
+- Pooled container channels hold up to 64 conversation enrollments, expire local-asset replay receipts after 300 s (pruned on release checks and restores), and log exact capacity breakdowns (`held=N, detached_replay=M` or `rollout inventory unavailable`) without leaking paths or secrets (`CL-569`; see [auth docs](server/auth.md)).
+- PostgreSQL 19 refusal parity covers signed file-scope reservations on `work_claim` and `batch_claim` for path escapes, foreign sessions, stale bindings/revisions, and revoked grants (`FILE_ACCESS_REQUIRED`, zero attempts created; `CL-553`).

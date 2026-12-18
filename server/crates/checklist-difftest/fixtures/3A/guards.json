@@ -140,6 +140,25 @@
           "reason": "This ticket has active work or review. Release it first."
         }
       ]
+    },
+    "rust_details": {
+      "affected_count": 0,
+      "rows": [
+        {
+          "task_id": {
+            "$ref": "task"
+          },
+          "key": {
+            "$ref": "key"
+          },
+          "current_revision": 1,
+          "eligible": false,
+          "code": "CLAIM_CONFLICT",
+          "reason": "This ticket has active work or review. Release it first.",
+          "row": 0,
+          "next_step": "Release or finish the active work or review claim on this ticket, or exclude it from tasks and retry."
+        }
+      ]
     }
   },
   {

@@ -4,6 +4,7 @@ mod external_route;
 mod interrupted;
 mod projection;
 mod staged;
+mod stalled_put;
 mod submission;
 mod wire;
 mod write;
@@ -131,9 +132,7 @@ impl AttachmentCommand {
 
     pub fn read(args: Value) -> Result<Self, AttachmentCommandFailure> {
         let request: Read = serde_json::from_value(args.clone()).map_err(|_| Failure::invalid())?;
-        if args.get("object_version").is_some()
-            && request.object_version.is_none_or(|version| version <= 0)
-        {
+        if args.get("object_version").is_some() && request.object_version.is_none_or(|v| v <= 0) {
             return Err(Failure::invalid());
         }
         Ok(Self::new(Intent::Lease(request), args))
@@ -142,8 +141,7 @@ impl AttachmentCommand {
     /// Apply broker read mode (whole-object streaming or bounded initial range) without changing the arguments digest.
     pub fn apply_read_mode(mut self, bounded: bool, stream_whole: bool) -> Self {
         if let Intent::Lease(read) = &mut self.intent
-            && self.args.get("offset").is_none()
-            && self.args.get("length").is_none()
+            && self.args.get("offset").is_none() && self.args.get("length").is_none()
         {
             wire::set_broker_read_mode(read, bounded, stream_whole);
         }
@@ -157,14 +155,9 @@ impl AttachmentCommand {
 }
 
 impl ObjectCommands {
-    /// Submit an attachment tool through the same authority, admission and
-    /// live transfer projection as the HTTP object route.
+    /// Submit an attachment tool through the same authority, admission and live transfer projection as the HTTP object route.
     pub async fn attachment(
-        &self,
-        access: &str,
-        project: &str,
-        command: AttachmentCommand,
-        mutation: Mutation<'_>,
+        &self, access: &str, project: &str, command: AttachmentCommand, mutation: Mutation<'_>,
     ) -> Result<Value, AttachmentCommandFailure> {
         self.run_attachment(access, project, &command, mutation)
             .await
@@ -172,11 +165,7 @@ impl ObjectCommands {
     }
 
     async fn run_attachment(
-        &self,
-        access: &str,
-        project: &str,
-        command: &AttachmentCommand,
-        mutation: Mutation<'_>,
+        &self, access: &str, project: &str, command: &AttachmentCommand, mutation: Mutation<'_>,
     ) -> Result<Value, AttachmentCommandFailure> {
         let caller = Caller::from_access(&self.identity, access).await?;
         if let Some(direct) = external_route::try_mcp(self, &caller, project, command, &mutation).await? {
@@ -186,7 +175,7 @@ impl ObjectCommands {
         let (receipt, agent_action) = submit(Submission {
             caller: &caller, identity: &self.identity, objects: &self.objects,
             project, intent: &command.intent, args: &command.args,
-            mutation, proof_digest: proof_digest.clone(), maintenance: None,
+            mutation, proof_digest: proof_digest.clone(), maintenance: Some(self.objects.maintenance()),
         }).await?;
         let issuer = caller.issuer(command.intent.capability(), command.intent.writes());
         let receipt = settle_commit(
@@ -199,17 +188,24 @@ impl ObjectCommands {
 fn enrich_intent_failure(failure: Failure, project: &str, intent: &Intent) -> Failure {
     match intent {
         Intent::Lease(read) => failure.with_read_context(project, &ReadSelector::from_read(read)),
+        Intent::Commit(..) | Intent::Add(..) => stalled_put::enrich_commit_failure(failure, project, intent),
         _ => failure,
     }
 }
 
+#[derive(Clone, Copy)]
+struct ReconcileStalledPut;
+
 pub(super) async fn handle(routes: Routes, action: Action, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let commands = &routes.commands;
     let admitted = match action {
-        Action::Commit(project, upload) => admit_commit(
-            &commands.identity, &commands.objects, project, upload, &parts, body,
-        ).await.map(|a| RouteResult::Admitted(Box::new(a))),
+        Action::Commit(project, upload) => {
+            parts.extensions.insert(ReconcileStalledPut);
+            admit_commit(&commands.identity, &commands.objects, project, upload, &parts, body)
+                .await
+                .map(|a| RouteResult::Admitted(Box::new(a)))
+        }
         action => admit(
             (&commands.identity, &commands.objects, Some(&commands.pool)),
             action, &parts, body, Some(&routes.maintenance),
@@ -302,14 +298,11 @@ fn parse_attachment_intent(action: Action, command: Uuid, args: Value) -> Result
 
 /// Admit an HTTP upload commit through the same signed command path used by the router.
 pub async fn admit_commit<'a>(
-    identity: &IdentityService,
-    objects: &Arc<Objects>,
-    project: String,
-    upload: Uuid,
-    parts: &'a Parts,
-    body: Body,
+    identity: &IdentityService, objects: &Arc<Objects>, project: String,
+    upload: Uuid, parts: &'a Parts, body: Body,
 ) -> Result<Admitted<'a>, AttachmentCommandFailure> {
-    match admit((identity, objects, None), Action::Commit(project, upload), parts, body, None).await? {
+    let maintenance = parts.extensions.get::<ReconcileStalledPut>().map(|_| objects.maintenance());
+    match admit((identity, objects, None), Action::Commit(project, upload), parts, body, maintenance).await? {
         RouteResult::Admitted(admitted) => Ok(*admitted),
         RouteResult::Direct(_) => Err(Failure::invalid()),
     }

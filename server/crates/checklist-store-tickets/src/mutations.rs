@@ -17,12 +17,14 @@ use fields::{
     validate_priority, validate_tags,
 };
 mod relations;
+mod retire;
 
 use crate::{bump_revision, get, has_work, raw, retirement_safe, task_ref};
-use checklist_domain::tickets::{action_category, closing, protected_transition};
+use checklist_domain::tickets::{action_category, closing};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
 use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, revision, string};
+use retire::validate_transition;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -40,8 +42,8 @@ pub async fn write(
             let id = task["id"].as_str().ok_or(Error::Conflict)?;
             match method {
                 "task_edit" => edit(db, p, &task, args, actor, effects.events).await?,
-                "task_transition" => transition(db, p, &task, args, effects).await?,
-                _ => archive(db, p, &task, args, actor, effects.events).await?,
+                "task_transition" => transition(db, p, &task, args, None, effects).await?,
+                _ => archive(db, p, &task, args, effects).await?,
             };
             let result = get(db, p, id).await?;
             materialize_write(db, (p, id), method, args, effects, result).await
@@ -100,47 +102,33 @@ async fn transition(
     p: &str,
     task: &Value,
     args: &Value,
+    undo_manifest: Option<Option<&str>>,
     effects: &mut Effects<'_>,
 ) -> Result<i64, Fault> {
     let actor = effects.actor;
     let task_id = task["id"].as_str().ok_or(Error::Conflict)?;
-    let action = args["action"].as_str().unwrap_or("queue");
-    let target = transition_target(db, p, args, action).await?;
-    let category = target["category"].as_str().ok_or(Error::Conflict)?;
-    if target["retired"] == true || protected_transition(category) {
-        return Err(Fault::code("INVALID_TRANSITION"));
-    }
-    retirement_safe(db, p, task).await?;
-    let previous = task["status_category"].as_str().unwrap_or_default();
-    let reopening = action == "reopen" || (closing(previous) && previous != category);
-    let reason = transition_reason(args, reopening, category)?;
-    if reopening && category != "queued" {
-        return Err(Fault::code("INVALID_TRANSITION"));
-    }
-    if category == "queued" {
-        if task["archived"] == true || task["trashed"] == true {
-            return Err(Fault::code("INVALID_TRANSITION"));
-        }
-        if !reopening && task["disposition"] == "superseded" {
-            return Err(Fault::Rule(
-                "TASK_SUPERSEDED",
-                json!({"duplicate_of_task_id":task["duplicate_of_task_id"]}),
-            ));
-        }
-    }
-    if reopening && task["disposition"] == "superseded" {
+    let checked = validate_transition(db, p, task, args, undo_manifest.is_some()).await?;
+    if checked.reopening && task["disposition"] == "superseded" {
         relations::reopen(db, p, task_id, actor, effects.events).await?;
     }
-    let terminal = closing(category);
+    let terminal = closing(&checked.category);
+    let (is_undo, restore_manifest) = match undo_manifest {
+        Some(manifest) => (true, manifest),
+        None => (false, None),
+    };
     let rev: i64 = sqlx::query_scalar("UPDATE checklist.tickets SET status_id=$3,revision=revision+1,updated_at=statement_timestamp(),
         closed_at=CASE WHEN $4 THEN COALESCE(closed_at,statement_timestamp()) WHEN $5 THEN NULL ELSE closed_at END,
         close_activity_at=CASE WHEN $4 THEN statement_timestamp() WHEN $5 THEN NULL ELSE close_activity_at END,
-        current_manifest_id=CASE WHEN $5 THEN NULL ELSE current_manifest_id END,
+        current_manifest_id=CASE WHEN $6 THEN $7 WHEN $5 THEN NULL ELSE current_manifest_id END,
         details=CASE WHEN $5 THEN (details-'completed_at'-'release_hold') || jsonb_build_object('reopened_at',statement_timestamp())
                      ELSE details END WHERE project_id=$1 AND id=$2 RETURNING revision::bigint")
-        .bind(p).bind(task_id).bind(target["id"].as_str()).bind(terminal).bind(reopening).fetch_one(&mut *db).await?;
-    if terminal || reopening {
+        .bind(p).bind(task_id).bind(checked.target["id"].as_str()).bind(terminal).bind(checked.reopening)
+        .bind(is_undo).bind(restore_manifest).fetch_one(&mut *db).await?;
+    if terminal || checked.reopening {
         checklist_store_retention_effects::ticket_status_changed(db, p, task_id).await?;
+    }
+    if matches!(checked.category.as_str(), "canceled" | "cancelled") {
+        retire::dismiss_open_actions(db, p, task_id).await?;
     }
     if terminal {
         effects.finish(db, p, task_id).await?;
@@ -151,8 +139,8 @@ async fn transition(
         (task_id, "task"),
         "task_transitioned",
         rev,
-        json!({"status":target["name"],"reason":reason,"actor_display":display,
-        "from_status_id":task["status_id"],"to_status_id":target["id"]}),
+        json!({"status":checked.target["name"],"reason":checked.reason,"actor_display":display,
+        "from_status_id":task["status_id"],"to_status_id":checked.target["id"]}),
     ));
     Ok(rev)
 }
@@ -179,8 +167,7 @@ async fn archive(
     p: &str,
     task: &Value,
     args: &Value,
-    actor: &Actor,
-    events: &mut Vec<EventDraft>,
+    effects: &mut Effects<'_>,
 ) -> Result<i64, Fault> {
     retirement_safe(db, p, task).await?;
     let id = task["id"].as_str().ok_or(Error::Conflict)?;
@@ -188,46 +175,63 @@ async fn archive(
     if action == "archive" && args["cleanup"] == true {
         return Err(Fault::code("INVALID_INPUT"));
     }
-    let (archived, trashed) = match action {
-        "archive" => (Some(true), None),
-        "unarchive" => (Some(false), None),
-        "trash" => (None, Some(true)),
-        "restore" => (None, Some(false)),
-        _ => return Err(Fault::code("INVALID_INPUT")),
-    };
-    if action == "unarchive" && args["undo"] == true && cleaned_originals(db, p, id).await? != 0 {
-        return Err(Fault::code("UNDO_UNAVAILABLE"));
-    }
+    let (archived, trashed) = archive_flags(action)?;
     if action == "unarchive" {
-        checklist_store_retention_effects::cancel_for_unarchive(db, p, id).await?;
+        prepare_unarchive(db, p, id, args).await?;
     }
-    let reason = args
-        .get("reason")
-        .map(|v| string(v, 4000, true))
-        .transpose()?
-        .unwrap_or_default();
+    let reason = args.get("reason").map(|v| string(v, 4000, true)).transpose()?.unwrap_or_default();
     let rev: i64 = sqlx::query_scalar("UPDATE checklist.tickets SET archived=COALESCE($3,archived),trashed=COALESCE($4,trashed),
         details=details || CASE WHEN $3 IS TRUE THEN jsonb_build_object('archived_at',statement_timestamp())
             WHEN $4 IS TRUE THEN jsonb_build_object('trashed_at',statement_timestamp(),'trash_reason',$5::text) ELSE '{}'::jsonb END,
         revision=revision+1,updated_at=statement_timestamp() WHERE project_id=$1 AND id=$2 RETURNING revision::bigint")
         .bind(p).bind(id).bind(archived).bind(trashed).bind(reason).fetch_one(&mut *db).await?;
-    let mut audit = json!({"origin":actor.origin()});
+    finish_archive(db, p, task, (id, action), effects).await?;
+    let mut audit = json!({"origin":effects.actor.origin()});
     if !reason.trim().is_empty() {
         audit["reason"] = json!(reason);
     }
-    events.push(actor.event(p, (id, "task"), &format!("task_{action}"), rev, audit));
+    effects.events.push(effects.actor.event(p, (id, "task"), &format!("task_{action}"), rev, audit));
     Ok(rev)
+}
+
+fn archive_flags(action: &str) -> Result<(Option<bool>, Option<bool>), Fault> {
+    match action {
+        "archive" => Ok((Some(true), None)),
+        "unarchive" => Ok((Some(false), None)),
+        "trash" => Ok((None, Some(true))),
+        "restore" => Ok((None, Some(false))),
+        _ => Err(Fault::code("INVALID_INPUT")),
+    }
+}
+
+async fn prepare_unarchive(db: &mut PgConnection, p: &str, id: &str, args: &Value) -> Result<(), Fault> {
+    if args["undo"] == true && cleaned_originals(db, p, id).await? != 0 {
+        return Err(Fault::code("UNDO_UNAVAILABLE"));
+    }
+    checklist_store_retention_effects::cancel_for_unarchive(db, p, id).await?;
+    Ok(())
+}
+
+async fn finish_archive(
+    db: &mut PgConnection,
+    p: &str,
+    task: &Value,
+    (id, action): (&str, &str),
+    effects: &mut Effects<'_>,
+) -> Result<(), Fault> {
+    if action == "trash" {
+        effects.finish(db, p, id).await?;
+    } else if action == "restore" && task["trashed"] == true {
+        retire::close_stale_trashed_membership(db, p, id).await?;
+    }
+    Ok(())
 }
 
 async fn cleaned_originals(db: &mut PgConnection, p: &str, id: &str) -> Result<i64, Error> {
     Ok(sqlx::query_scalar(
         "SELECT count(*) FROM checklist.attachments
          WHERE project_id=$1 AND task_id=$2 AND availability='original_cleaned'",
-    )
-    .bind(p)
-    .bind(id)
-    .fetch_one(db)
-    .await?)
+    ).bind(p).bind(id).fetch_one(db).await?)
 }
 
 async fn materialize_write(
@@ -274,26 +278,13 @@ async fn transition_target(
     args: &Value,
     action: &str,
 ) -> Result<Value, Fault> {
-    let target = if let Some(raw) = args
-        .get("target_status_id")
-        .or_else(|| args.get("status_id"))
-    {
+    if let Some(raw) = args.get("target_status_id").or_else(|| args.get("status_id")) {
         let target = id(raw)?;
-        sqlx::query_scalar(
+        Ok(sqlx::query_scalar(
             "SELECT to_jsonb(s) FROM checklist.statuses s WHERE project_id=$1 AND id=$2",
-        )
-        .bind(p)
-        .bind(target)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::NotFound)?
+        ).bind(p).bind(target).fetch_optional(&mut *db).await?.ok_or(Error::NotFound)?)
     } else {
-        status_for(
-            db,
-            p,
-            action_category(action).ok_or_else(|| Fault::code("INVALID_TRANSITION"))?,
-        )
-        .await?
-    };
-    Ok(target)
+        let category = action_category(action).ok_or_else(|| Fault::code("INVALID_TRANSITION"))?;
+        status_for(db, p, category).await
+    }
 }

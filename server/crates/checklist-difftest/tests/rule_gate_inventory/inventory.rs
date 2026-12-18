@@ -173,8 +173,11 @@ pub(super) const GATES: [Gate; 17] = [
     ),
     gate(
         "checklist-store-tickets/src/mutations/bulk/operation.rs",
-        &["archive_change"],
-        &[("", "archive_change(", 1), ("", "bulk::apply(", 1)],
+        &["check_archive_policy"],
+        &[
+            ("checklist-store-tickets/", "check_archive_policy(", 2),
+            ("", "bulk::apply(", 1),
+        ],
         &["task_bulk_edit", "task_bulk_undo"],
     ),
 ];

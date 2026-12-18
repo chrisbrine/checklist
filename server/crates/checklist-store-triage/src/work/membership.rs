@@ -98,8 +98,8 @@ impl TriageWrite<'_> {
             "UPDATE checklist.triages g SET archived=true,
                details=details || jsonb_build_object('archive_reason','empty_without_orchestrator','archived_at',clock_timestamp())
              WHERE project_id=$1 AND id=$2 AND NOT archived
-             AND NOT EXISTS (SELECT 1 FROM checklist.triage_memberships m
-                WHERE m.project_id=g.project_id AND m.triage_id=g.id AND m.exited_at IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
+                WHERE m.project_id=g.project_id AND m.triage_id=g.id AND m.exited_at IS NULL AND NOT t.trashed AND NOT t.purged)
              AND NOT EXISTS (SELECT 1 FROM checklist.triage_orchestrations o
                 WHERE o.project_id=g.project_id AND o.triage_id=g.id AND o.ended_at IS NULL)",
         ).bind(self.project).bind(triage).execute(db).await?.rows_affected();
@@ -155,9 +155,7 @@ impl TriageWrite<'_> {
         let task_id = task["id"].as_str().ok_or(Error::Conflict)?;
         let interval = current(db, self.project, task_id).await?;
         let current_orchestrated = match &interval {
-            Some(interval) => orchestration::current(db, self.project, &interval.triage)
-                .await?
-                .is_some(),
+            Some(interval) => orchestration::current(db, self.project, &interval.triage).await?.is_some(),
             None => false,
         };
         let orchestrated_by_caller = match event {
@@ -197,6 +195,7 @@ impl TriageWrite<'_> {
 }
 
 fn terminal_reason(task: &Value) -> Option<&'static str> {
+    if task["trashed"] == true { return Some("trashed"); }
     match task["status_category"].as_str() {
         Some("done") => Some("done"),
         Some("cancelled" | "canceled") => Some("canceled"),

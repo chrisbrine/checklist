@@ -1,9 +1,5 @@
-//! Opt-in measurement at production scale (about 22,000 storage jobs and
-//! 120,000 items). Run it with
-//! `cargo test --test retention_measure -- --ignored fence_hold --nocapture`.
-//! It reports how long the corpus fence stays unavailable to another session
-//! and how long a concurrent command insert waits. The baseline holds the
-//! fence across the full storage-job match, as the retention turns did before.
+//! Opt-in production-scale retention measurement (`--ignored fence_hold --nocapture`).
+//! Reports corpus, store-removal, and project-removal fence hold times plus command insert waits.
 
 use super::identity_fixture::{Fixture, PROJECT};
 use super::job_sql::full_walk;
@@ -16,9 +12,15 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+const STORE_FENCE_SQL: &str = "SELECT epoch FROM checklist.store_removal_fence FOR SHARE NOWAIT";
+const PROJECT_FENCE_SQL: &str =
+    "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR SHARE NOWAIT";
+
 pub(crate) struct Observed {
     elapsed: Duration,
     fence_hold: Duration,
+    store_removal_hold: Duration,
+    project_removal_hold: Duration,
     write_wait: Duration,
     writes: usize,
     refused_writes: usize,
@@ -27,9 +29,15 @@ pub(crate) struct Observed {
 impl Observed {
     pub(crate) fn report(&self, label: &str) {
         println!(
-            "{label}: fence unavailable {:?} at most, command insert {:?} at most \
-             ({} inserts, {} refused), {:?} in all",
-            self.fence_hold, self.write_wait, self.writes, self.refused_writes, self.elapsed
+            "{label}: corpus {:?}, store_removal {:?}, project_removal {:?} at most, \
+             command insert {:?} at most ({} inserts, {} refused), {:?} in all",
+            self.fence_hold,
+            self.store_removal_hold,
+            self.project_removal_hold,
+            self.write_wait,
+            self.writes,
+            self.refused_writes,
+            self.elapsed
         );
     }
 }
@@ -57,8 +65,6 @@ pub(crate) async fn fence_hold_and_write_wait_at_production_scale() {
     before.report("fence held across the full match (before)");
     turn.report("closed turn (after)");
     page.report("preview page (after)");
-    // An insert also waits for a pool connection and the CPU, so its bound is
-    // looser than the fence's under a loaded host.
     for after in [&turn, &page] {
         assert_eq!(after.refused_writes, 0);
         assert!(after.fence_hold * 4 < before.fence_hold);
@@ -66,8 +72,6 @@ pub(crate) async fn fence_hold_and_write_wait_at_production_scale() {
     }
 }
 
-/// The shape before this change: the fence held across the store-wide match
-/// for the closed ticket's owned rows.
 async fn held_match(f: &Fixture) {
     let targets: Vec<String> = sqlx::query_scalar(
         "SELECT id::text FROM checklist.messages WHERE task_id='done-with-obj'
@@ -98,41 +102,66 @@ pub(crate) async fn observe(f: &Fixture, op: impl Future<Output = ()>) -> Observ
         op.await;
         done.store(true, Ordering::SeqCst);
     };
-    let (_, fence_hold, (write_wait, writes, refused_writes)) =
-        tokio::join!(run, longest_fence_hold(f, &done), command_writes(f, &done));
+    let (_, [fence_hold, store_removal_hold, project_removal_hold], writes_obs) =
+        tokio::join!(run, longest_fence_holds(f, &done), command_writes(f, &done));
+    let (write_wait, writes, refused_writes) = writes_obs;
     Observed {
         elapsed: started.elapsed(),
         fence_hold,
+        store_removal_hold,
+        project_removal_hold,
         write_wait,
         writes,
         refused_writes,
     }
 }
 
-/// The longest run in which `FOR SHARE NOWAIT` on the fence kept failing.
-async fn longest_fence_hold(f: &Fixture, done: &AtomicBool) -> Duration {
-    let (mut longest, mut held_since) = (Duration::ZERO, None::<Instant>);
+async fn longest_fence_holds(f: &Fixture, done: &AtomicBool) -> [Duration; 3] {
+    let mut state = [(Duration::ZERO, None::<Instant>); 3];
     while !done.load(Ordering::SeqCst) {
-        let probed = Instant::now();
-        if fence_free(&f.pool).await {
-            let held = held_since.take().map(|since| probed - since);
-            longest = longest.max(held.unwrap_or_default());
-        } else {
-            held_since.get_or_insert(probed);
+        let at = Instant::now();
+        let probes = [
+            fence_free(&f.pool).await,
+            row_free(&f.pool, STORE_FENCE_SQL, None).await,
+            row_free(&f.pool, PROJECT_FENCE_SQL, Some(PROJECT)).await,
+        ];
+        for (free, slot) in probes.into_iter().zip(&mut state) {
+            record_probe(free, at, slot);
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    let held = held_since.map(|since| since.elapsed());
-    longest.max(held.unwrap_or_default())
+    state.map(|(max, since)| max.max(since.map_or(Duration::ZERO, |s| s.elapsed())))
 }
 
-/// Command inserts take the fence `FOR SHARE` through `retention_proof_lock`.
-/// Returns the longest insert, the insert count and the refused inserts.
+fn record_probe(free: bool, at: Instant, (longest, since): &mut (Duration, Option<Instant>)) {
+    if free {
+        *longest = (*longest).max(since.take().map_or(Duration::ZERO, |s| at - s));
+    } else {
+        since.get_or_insert(at);
+    }
+}
+
+async fn row_free(pool: &sqlx::PgPool, sql: &'static str, project: Option<&str>) -> bool {
+    let mut tx = pool.begin().await.unwrap();
+    let mut query = sqlx::query(sql);
+    if let Some(id) = project {
+        query = query.bind(id);
+    }
+    let free = query.execute(&mut *tx).await.is_ok();
+    tx.rollback().await.unwrap();
+    free
+}
+
 async fn command_writes(f: &Fixture, done: &AtomicBool) -> (Duration, usize, usize) {
     let (mut longest, mut writes, mut refused) = (Duration::ZERO, 0, 0);
     while !done.load(Ordering::SeqCst) {
         let begun = Instant::now();
-        if insert_command(f).await.is_err() {
+        let ok = async {
+            let mut tx = bounded_write(&f.pool).await?;
+            insert_fixture_command(&mut tx).await?;
+            tx.commit().await
+        };
+        if ok.await.is_err() {
             refused += 1;
         }
         longest = longest.max(begun.elapsed());
@@ -140,10 +169,4 @@ async fn command_writes(f: &Fixture, done: &AtomicBool) -> (Duration, usize, usi
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     (longest, writes, refused)
-}
-
-async fn insert_command(f: &Fixture) -> Result<(), sqlx::Error> {
-    let mut tx = bounded_write(&f.pool).await?;
-    insert_fixture_command(&mut tx).await?;
-    tx.commit().await
 }

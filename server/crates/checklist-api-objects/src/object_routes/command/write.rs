@@ -4,19 +4,13 @@ mod reservation;
 pub(super) use super::submission::Submission;
 use super::{
     super::missing::{self, Inspected},
-    Failure, Intent,
-    interrupted::InterruptedUpload,
-    submission::resolve_object_task_id,
+    Failure, Intent, interrupted::InterruptedUpload, submission::resolve_object_task_id,
     wire::write_failure,
 };
 use checklist_domain::identity::{Permission, identifier_valid};
-use checklist_object_operations::versions::{
-    Error as ObjectsError, Issuer, Objects, attachment_changes,
-};
+use checklist_object_operations::versions::{Error as ObjectsError, Issuer, Objects, attachment_changes};
 use checklist_object_recovery::cleanup::UploadQuotaCleanup;
-use checklist_store_admission::{
-    CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
-};
+use checklist_store_admission::{CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork};
 use checklist_store_core::Error;
 use checklist_store_runtime::identity::{AgentAction, AgentCommand, Mutation, OwnerCommand};
 use serde_json::{Value, json};
@@ -40,51 +34,28 @@ struct Write {
 }
 
 impl Write {
-    async fn apply(
-        self,
-        db: &mut PgConnection,
-        proof: Option<Uuid>,
-    ) -> Result<TransactionWork<CommandOutcome>, Error> {
+    async fn apply(self, db: &mut PgConnection, proof: Option<Uuid>) -> Result<TransactionWork<CommandOutcome>, Error> {
         let Self {
-            objects,
-            project,
-            issuer,
-            principal,
-            owner,
-            action,
-            intent,
-            proof_digest,
-            missing,
-            interrupted,
-            cleanup,
+            objects, project, issuer, principal, owner, action, mut intent,
+            proof_digest, missing, interrupted, cleanup,
         } = self;
         let issuer = Issuer {
-            id: &issuer,
-            owner,
-            capability: action.capability,
-            write: action.permission == Permission::Write,
+            id: &issuer, owner, capability: action.capability, write: action.permission == Permission::Write,
         };
         let project = project.as_str();
-        let mut intent = intent;
         if let Err(failure) = resolve_object_task_id(db, project, &mut intent).await? {
             return Ok(failure);
         }
         apply_intent(
-            db,
-            (&objects, project, &issuer, principal),
-            &intent,
+            db, (&objects, project, &issuer, principal), &intent,
             (proof, proof_digest, missing, interrupted, cleanup),
-        )
-        .await
+        ).await
     }
 }
 
 type ObjectWriteEvidence = (
-    Option<Uuid>,
-    Option<String>,
-    Option<Inspected>,
-    Option<InterruptedUpload>,
-    Option<UploadQuotaCleanup>,
+    Option<Uuid>, Option<String>, Option<Inspected>,
+    Option<InterruptedUpload>, Option<UploadQuotaCleanup>,
 );
 
 async fn apply_intent(
@@ -95,19 +66,9 @@ async fn apply_intent(
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     let data = match intent {
         Intent::Reserve(args) => {
-            return reservation::apply(
-                db,
-                (objects, project, issuer),
-                (intent, args),
-                interrupted,
-                cleanup,
-            )
-            .await;
+            return reservation::apply(db, (objects, project, issuer), (intent, args), interrupted, cleanup).await;
         }
-        Intent::Lease(args) => objects
-            .lease(db, project, issuer, args)
-            .await
-            .map(|lease| json!(lease)),
+        Intent::Lease(args) => objects.lease(db, project, issuer, args).await.map(|lease| json!(lease)),
         Intent::Release(args) => objects
             .release_reader(db, project, issuer, &args.read_hold_id)
             .await
@@ -120,14 +81,8 @@ async fn apply_intent(
             return events::finish_attachment_update(intent, data, (project, principal, proof));
         }
         Intent::Settle(args, original) => {
-            let result = missing::settle(
-                db,
-                project,
-                issuer,
-                args,
-                missing.as_ref().ok_or(Error::InvalidInput)?,
-            )
-            .await;
+            let inspected = missing.as_ref().ok_or(Error::InvalidInput)?;
+            let result = missing::settle(db, project, issuer, args, inspected).await;
             return events::finish_settlement(intent, result, (project, principal, proof), *original);
         }
     };
@@ -143,9 +98,7 @@ async fn queue_upload(
     let proof = proof_digest.ok_or(Error::AdmissionRequired)?;
     let (eligible, args) = match intent {
         Intent::Commit(upload, command, _) => (
-            objects
-                .check_commit(db, project, issuer, *upload, *command)
-                .await,
+            objects.check_commit(db, project, issuer, *upload, *command).await,
             json!({"upload_id":upload,"proof_digest":proof}),
         ),
         Intent::Add(command, input) => (
@@ -155,22 +108,16 @@ async fn queue_upload(
         _ => return Err(Error::InvalidInput),
     };
     match eligible {
-        Ok(()) => Ok(TransactionWork::new(CommandOutcome::Queue {
-            intent: ReceiptBody::Inline(args),
-        })),
+        Ok(()) => Ok(TransactionWork::new(CommandOutcome::Queue { intent: ReceiptBody::Inline(args) })),
         Err(error) => finish_write(intent, Err(error)),
     }
 }
 
-fn finish_write(
-    intent: &Intent,
-    data: Result<Value, ObjectsError>,
-) -> Result<TransactionWork<CommandOutcome>, Error> {
+fn finish_write(intent: &Intent, data: Result<Value, ObjectsError>) -> Result<TransactionWork<CommandOutcome>, Error> {
     let terminal = match data {
         Ok(data) => Terminal::Success(ReceiptBody::Inline(data)),
         Err(ObjectsError::Store(error)) => return Err(error.into()),
-        // A retryable admission whose staging transfer has not ended does not
-        // consume the client's command UUID.
+        // A retryable admission whose staging transfer has not ended does not consume the client's command UUID.
         Err(ObjectsError::InFlight) if matches!(intent, Intent::Commit(..) | Intent::Add(..)) => {
             return Err(Error::LeaseLost);
         }
@@ -183,44 +130,22 @@ fn finish_write(
 }
 
 pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentAction), Failure> {
-    let Submission {
-        caller,
-        objects,
-        project,
-        intent,
-        proof_digest,
-        ..
-    } = &input;
+    let Submission { caller, objects, project, intent, proof_digest, .. } = &input;
     let command_id = input.mutation.command_id;
-    if !identifier_valid(project) {
-        return Err(Failure::invalid());
-    }
+    if !identifier_valid(project) { return Err(Failure::invalid()); }
     let issuer = caller.issuer(intent.capability(), intent.writes());
     let agent_action = AgentAction {
-        method: intent.method(),
-        capability: intent.capability(),
-        role: "worker",
-        permission: if intent.writes() {
-            Permission::Write
-        } else {
-            Permission::Read
-        },
+        method: intent.method(), capability: intent.capability(), role: "worker",
+        permission: if intent.writes() { Permission::Write } else { Permission::Read },
     };
     let agent_action = caller.action(input.identity, project, agent_action).await?;
     let (cleanup, interrupted) = reservation::inspect_reserve(&input, &issuer).await?;
     let missing = input.observe_missing(&issuer).await?;
+    super::stalled_put::prepare_commit(&input, &issuer).await?;
     let work = Write {
-        objects: (*objects).clone(),
-        project: (*project).to_owned(),
-        issuer: issuer.id.to_owned(),
-        principal: caller.subject.principal().to_owned(),
-        owner: issuer.owner,
-        action: agent_action,
-        intent: (*intent).clone(),
-        proof_digest: proof_digest.clone(),
-        missing,
-        interrupted,
-        cleanup,
+        objects: (*objects).clone(), project: (*project).to_owned(), issuer: issuer.id.to_owned(),
+        principal: caller.subject.principal().to_owned(), owner: issuer.owner, action: agent_action,
+        intent: (*intent).clone(), proof_digest: proof_digest.clone(), missing, interrupted, cleanup,
     };
     let receipt = write_receipt(&input, issuer.owner, agent_action, work)
         .await
@@ -229,63 +154,28 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
 }
 
 async fn write_receipt(
-    input: &Submission<'_>,
-    owner: bool,
-    agent_action: AgentAction,
-    work: Write,
+    input: &Submission<'_>, owner: bool, agent_action: AgentAction, work: Write,
 ) -> Result<Receipt, Failure> {
-    let Submission {
-        caller,
-        identity,
-        project,
-        intent,
-        args,
-        mutation,
-        ..
-    } = input;
-    let Mutation {
-        command_id,
-        admission,
-        signature,
-    } = *mutation;
+    let Submission { caller, identity, project, intent, args, mutation, .. } = input;
+    let Mutation { command_id, admission, signature } = *mutation;
     if owner {
+        let cmd = OwnerCommand {
+            method: intent.method(), project: Some(project), command_id, admission, signature, args,
+            legacy_digest: None, removal_scope: RemovalScope::Project, removes_content: false,
+        };
         identity
-            .submit_owner(
-                caller.access,
-                OwnerCommand {
-                    method: intent.method(),
-                    project: Some(project),
-                    command_id,
-                    admission,
-                    signature,
-                    args,
-                    legacy_digest: None,
-                    removal_scope: RemovalScope::Project,
-                    removes_content: false,
-                },
-                move |db, owner| Box::pin(work.clone().apply(db, Some(owner.proof_id()))),
-            )
+            .submit_owner(caller.access, cmd, move |db, owner| Box::pin(work.clone().apply(db, Some(owner.proof_id()))))
             .await
             .map_err(Failure::from)
     } else {
-        if signature.is_some() {
-            return Err(Failure::invalid());
-        }
+        if signature.is_some() { return Err(Failure::invalid()); }
+        let cmd = AgentCommand {
+            project, action: agent_action,
+            mutation: Mutation { command_id, admission, signature: None },
+            args,
+        };
         identity
-            .submit_agent(
-                caller.access,
-                AgentCommand {
-                    project,
-                    action: agent_action,
-                    mutation: Mutation {
-                        command_id,
-                        admission,
-                        signature: None,
-                    },
-                    args,
-                },
-                async move |db| work.clone().apply(db, None).await,
-            )
+            .submit_agent(caller.access, cmd, async move |db| work.clone().apply(db, None).await)
             .await
             .map_err(Failure::from)
     }

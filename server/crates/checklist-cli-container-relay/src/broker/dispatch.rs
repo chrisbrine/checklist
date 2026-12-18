@@ -135,7 +135,7 @@ fn evict_for_capacity<H: Host>(
     enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
     announced: &mut Announced,
     deadline: Instant,
-) -> Option<&'static str> {
+) -> Option<String> {
     if enrolled.len() < CONVERSATION_LIMIT {
         return None;
     }
@@ -151,18 +151,24 @@ pub(super) fn capacity_failure<H: Host>(
     host: &H,
     enrolled: &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
     deadline: Instant,
-) -> Option<&'static str> {
+) -> Option<String> {
     if enrolled.len() < CONVERSATION_LIMIT {
         return None;
     }
     let Some(held) = host.held_conversations(deadline) else {
-        return Some("rollout inventory unavailable");
+        return Some("rollout inventory unavailable".into());
     };
+    let (mut held_slots, mut detached_replay) = (0usize, 0usize);
     // Normal drop saves the enrollment for authenticated resume.
     enrolled.retain(|thread, entry| {
-        held.contains(&thread.conversation) || !host.can_release_checkout(&mut entry.session)
+        let is_held = held.contains(&thread.conversation);
+        let pinned = !is_held && !host.can_release_checkout(&mut entry.session);
+        held_slots += usize::from(is_held);
+        detached_replay += usize::from(pinned);
+        is_held || pinned
     });
-    (enrolled.len() >= CONVERSATION_LIMIT).then_some("held rollouts or local replay state")
+    (enrolled.len() >= CONVERSATION_LIMIT)
+        .then(|| format!("held={held_slots}, detached_replay={detached_replay}"))
 }
 
 fn read_only_refusal(read_only: bool, id: &Value, request: &Value, tools: &Tools) -> Option<Value> {

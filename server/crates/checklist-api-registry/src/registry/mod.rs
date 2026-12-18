@@ -239,39 +239,20 @@ impl Registry {
         response
     }
 
-    fn fail(
-        &self,
-        extensions: &Extensions,
-        status: StatusCode,
-        code: &str,
-        details: Value,
-    ) -> Response {
-        self.json(
-            extensions,
-            &json!({"error":{"code":code,"details":details}}),
-            status,
-        )
+    fn fail(&self, ext: &Extensions, status: StatusCode, code: &str, details: Value) -> Response {
+        self.json(ext, &json!({"error":{"code":code,"details":details}}), status)
     }
-
     fn reject(&self, extensions: &Extensions, error: AuthError) -> Response {
         if let AuthError::Store(Error::ReceiptUnavailable { command_id, cause }) = &error {
             return commands::receipt_refusal(command_id, cause);
         }
-        let status = match &error {
-            AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-            AuthError::Store(error) => match error {
-                Error::Unauthorized | Error::OwnerProofRefused => StatusCode::FORBIDDEN,
-                Error::InvalidInput => StatusCode::BAD_REQUEST,
-                Error::NotFound => StatusCode::NOT_FOUND,
-                Error::ResultExpired => StatusCode::GONE,
-                Error::Database(_)
-                | Error::Migration(_)
-                | Error::Fenced
-                | Error::ContinuityUnproved => StatusCode::SERVICE_UNAVAILABLE,
-                _ => StatusCode::CONFLICT,
-            },
-        };
-        self.fail(extensions, status, error.code(), json!({}))
+        let contention = matches!(&error, AuthError::Store(e) if checklist_api::base::mcp::reconciliation::is_lock_contention(e.sqlstate()));
+        let details = if contention { checklist_api::base::mcp::reconciliation::lock_contention_details() } else { json!({}) };
+        let mut response = self.fail(extensions, auth_status_code(&error), error.code(), details);
+        if contention {
+            response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
+        response
     }
 
     fn view(&self, extensions: &Extensions, headers: &HeaderMap, view: ResourceView) -> Response {
@@ -350,7 +331,16 @@ fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
 }
 
 fn no_store(response: &mut Response) {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+pub(in crate::registry) fn auth_status_code(error: &AuthError) -> StatusCode {
+    match error {
+        AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
+        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => StatusCode::FORBIDDEN,
+        AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
+        AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
+        AuthError::Store(Error::ResultExpired) => StatusCode::GONE,
+        AuthError::Store(Error::Database(_) | Error::Migration(_) | Error::Fenced | Error::ContinuityUnproved) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::CONFLICT,
+    }
 }

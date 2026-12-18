@@ -5,6 +5,6 @@ SELECT u.object_id,u.principal::text,o.object_series_id,o.object_version::bigint
        u.expires_at <= clock_timestamp() AS expired,u.state
 FROM checklist.uploads u JOIN checklist.objects o ON o.id=u.object_id
 WHERE u.id=$1 AND o.project_id=$2 AND u.issuer_id=$3 AND u.principal=$4
-  AND u.issuer_generation=$5 AND u.grant_generation=$6 AND u.authority_epoch=$7 AND u.incarnation=$8
+  AND u.issuer_generation<=$5 AND u.grant_generation=$6 AND u.authority_epoch=$7 AND u.incarnation=$8
   AND u.capability=$9 AND u.staging_version IS NULL AND o.provider_version IS NULL
   AND o.bucket_role='managed'

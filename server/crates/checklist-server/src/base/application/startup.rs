@@ -41,7 +41,7 @@ impl Startup {
         if configured.is_none() && !numeric_loopback(&database_url) {
             return Err("remote production primary requires pinned store identity");
         }
-        let background_pool = pool_lane(pool, 4);
+        let background_pool = pool_lane(pool, 8);
         let listener_pool = pool_lane(pool, 1 + u32::from(settings.web_gateway_peer.is_some()));
         let primary = primary_guard(&background_pool).await?;
         let identity = store_identity(settings, pool, configured).await?;

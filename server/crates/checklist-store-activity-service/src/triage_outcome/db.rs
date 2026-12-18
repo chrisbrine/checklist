@@ -126,7 +126,7 @@ async fn load_members(
          FROM checklist.triage_memberships m
          JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
          JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-         WHERE m.project_id=$1 AND m.triage_id=$2 AND NOT t.purged
+         WHERE m.project_id=$1 AND m.triage_id=$2 AND NOT t.trashed AND NOT t.purged
            AND (m.exited_at IS NULL OR (s.category='done' AND m.exit_reason='done'))
          ORDER BY m.task_id, (m.exited_at IS NULL) DESC, m.joined_at DESC, m.id DESC
          LIMIT 200",

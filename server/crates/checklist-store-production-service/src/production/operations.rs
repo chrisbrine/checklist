@@ -20,7 +20,7 @@ pub async fn production_operation_turn(
 ) -> Result<(), Error> {
     let methods = operation_methods(has_stages);
     let (ordinary, deletion, reclaimed) = tokio::join!(
-        run_operation_jobs(admission, owner, &methods, 1, runner),
+        run_operation_jobs(admission, owner, &methods, 3, runner),
         run_operation_jobs(admission, owner, &[DELETION], 2, runner),
         // Only requests drive reports, batch verdicts and upload commits; settle
         // any whose driver stopped.

@@ -1,5 +1,6 @@
 use super::*;
 use checklist_api::base::limits::encode_mcp_rpc;
+use checklist_api::base::mcp::reconciliation::{is_lock_contention, lock_contention_details};
 use checklist_api::base::mcp::recovery::{CallHint, decorate_with, format_tool_error};
 use checklist_api::base::mcp::rpc_result;
 pub(super) use checklist_api::base::mcp::{raw_tool_result, tool_result};
@@ -53,11 +54,7 @@ pub(super) fn protect_response(response: &mut Response, authority: StreamAuthori
     };
     extensions.insert(authority);
 }
-
-pub(super) fn combined_authority(
-    first: StreamAuthority,
-    second: StreamAuthority,
-) -> StreamAuthority {
+pub(super) fn combined_authority(first: StreamAuthority, second: StreamAuthority) -> StreamAuthority {
     StreamAuthority::new(move || {
         let (first, second) = (first.clone(), second.clone());
         async move { first.check().await && second.check().await }
@@ -120,6 +117,9 @@ pub(super) fn tool_failure(error: ReadError) -> Value {
             let fault = ReceiptFault::from_cause(cause.code(), cause.sqlstate());
             let refusal = explained_receipt(&command_id, fault, ReceiptKind::Command);
             return tool_result(true, refusal);
+        }
+        ReadError::Auth(AuthError::Store(e)) if is_lock_contention(e.sqlstate()) => {
+            (e.code(), lock_contention_details())
         }
         ReadError::Auth(error) => (error.code(), json!({})),
         ReadError::Rule(code, details) => (code, details),

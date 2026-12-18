@@ -24,12 +24,8 @@ const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const META_CLIENT_CAPS: &str = "io.modelcontextprotocol/clientCapabilities";
 
 pub async fn post(
-    request: RequestBuilder,
-    id: &Value,
-    method: &str,
-    params: &Value,
-    budget: Duration,
-    deadline: Option<Instant>,
+    request: RequestBuilder, id: &Value, method: &str, params: &Value,
+    budget: Duration, deadline: Option<Instant>,
 ) -> Result<Value, Error> {
     let body = request_body(id, method, params)?;
     let mut request = request
@@ -37,102 +33,52 @@ pub async fn post(
         .header("accept", "application/json, text/event-stream")
         .header("mcp-protocol-version", PROTOCOL)
         .header("mcp-method", method);
-
-    let name = match method {
-        "tools/call" | "prompts/get" => Some("name"),
-        "resources/read" => Some("uri"),
-        _ => None,
-    };
+    let name = match method { "tools/call" | "prompts/get" => Some("name"), "resources/read" => Some("uri"), _ => None };
     if let Some(field) = name {
-        let value = params[field]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 4096)
+        let value = params[field].as_str().filter(|s| !s.is_empty() && s.len() <= 4096)
             .ok_or(Error::Invalid("missing MCP name or resource URI"))?;
         request = request.header("mcp-name", header_value(value).as_ref());
     }
     let request = with_json(request, &body)?;
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        return Err(Error::Network);
-    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) { return Err(Error::Network); }
     read_response(id, send(request).await?).await
 }
-
 #[derive(Serialize)]
-pub struct RequestBody<'a> {
-    jsonrpc: &'static str,
-    id: &'a Value,
-    method: &'a str,
-    params: BorrowedParams<'a>,
-}
-
-struct BorrowedParams<'a> {
-    fields: Option<&'a Map<String, Value>>,
-    meta: Option<&'a Map<String, Value>>,
-}
-
+pub struct RequestBody<'a> { jsonrpc: &'static str, id: &'a Value, method: &'a str, params: BorrowedParams<'a> }
+struct BorrowedParams<'a> { fields: Option<&'a Map<String, Value>>, meta: Option<&'a Map<String, Value>> }
 struct BorrowedMeta<'a>(Option<&'a Map<String, Value>>);
-
 #[derive(Serialize)]
-struct ClientInfo {
-    name: &'static str,
-    version: &'static str,
-}
-
+struct ClientInfo { name: &'static str, version: &'static str }
 struct EmptyObject;
-
 impl Serialize for EmptyObject {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_map(Some(0))?.end()
-    }
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_map(Some(0))?.end() }
 }
-
 impl Serialize for BorrowedMeta<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        let entries = self.0.into_iter().flatten().filter(|(key, _)| {
-            !matches!(
-                key.as_str(),
-                "threadId" | META_PROTOCOL | META_CLIENT_INFO | META_CLIENT_CAPS
-            )
-        });
-        for (key, value) in entries {
+        for (key, value) in self.0.into_iter().flatten().filter(|(k, _)| {
+            !matches!(k.as_str(), "threadId" | META_PROTOCOL | META_CLIENT_INFO | META_CLIENT_CAPS)
+        }) {
             map.serialize_entry(key, value)?;
         }
         map.serialize_entry(META_PROTOCOL, PROTOCOL)?;
-        map.serialize_entry(
-            META_CLIENT_INFO,
-            &ClientInfo {
-                name: "Checklist",
-                version: env!("CARGO_PKG_VERSION"),
-            },
-        )?;
+        map.serialize_entry(META_CLIENT_INFO, &ClientInfo { name: "Checklist", version: env!("CARGO_PKG_VERSION") })?;
         map.serialize_entry(META_CLIENT_CAPS, &EmptyObject)?;
         map.end()
     }
 }
-
 impl Serialize for BorrowedParams<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        for (key, value) in self
-            .fields
-            .into_iter()
-            .flatten()
-            .filter(|(k, _)| *k != "_meta")
-        {
+        for (key, value) in self.fields.into_iter().flatten().filter(|(k, _)| *k != "_meta") {
             map.serialize_entry(key, value)?;
         }
         map.serialize_entry("_meta", &BorrowedMeta(self.meta))?;
         map.end()
     }
 }
-
 /// Build a zero-clone serializable MCP JSON-RPC request envelope.
-pub fn request_body<'a>(
-    id: &'a Value,
-    method: &'a str,
-    params: &'a Value,
-) -> Result<RequestBody<'a>, Error> {
+pub fn request_body<'a>(id: &'a Value, method: &'a str, params: &'a Value) -> Result<RequestBody<'a>, Error> {
     let fields = match params {
         Value::Null => None,
         Value::Object(fields) => Some(fields),
@@ -145,12 +91,7 @@ pub fn request_body<'a>(
         Some(Value::Object(meta)) => Some(meta),
         Some(_) => return Err(Error::Invalid("invalid request metadata")),
     };
-    Ok(RequestBody {
-        jsonrpc: "2.0",
-        id,
-        method,
-        params: BorrowedParams { fields, meta },
-    })
+    Ok(RequestBody { jsonrpc: "2.0", id, method, params: BorrowedParams { fields, meta } })
 }
 
 async fn read_response(id: &Value, response: Response) -> Result<Value, Error> {
@@ -232,10 +173,41 @@ pub fn tool_error_details(
 }
 
 pub fn unknown_outcome(id: Value, command: Uuid) -> Value {
+    unknown_outcome_for(id, command, None, None)
+}
+
+pub fn unknown_outcome_for(
+    id: Value,
+    command: Uuid,
+    method: Option<&str>,
+    project_id: Option<&str>,
+) -> Value {
     let text = format!(
         "Command {command} outcome unknown. Check its receipt or reuse this ID with the original arguments."
     );
-    tool_error(id, "COMMAND_OUTCOME_UNKNOWN", &text, Some(command))
+    let mut reply = tool_error(id, "COMMAND_OUTCOME_UNKNOWN", &text, Some(command));
+    let safe_id = |s: &str| !s.is_empty() && s.len() <= 512 && s.trim() == s && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
+    let method = method.filter(|m| safe_id(m));
+    let project = project_id.filter(|p| safe_id(p));
+    let mut read_args = json!({"command_id": command});
+    if let Some(p) = project {
+        read_args["project_id"] = json!(p);
+        if reply["result"]["structuredContent"]["recovery"]["next_action"]["tool"] == "command_status" {
+            reply["result"]["structuredContent"]["recovery"]["next_action"]["arguments"]["project_id"] = json!(p);
+        }
+    }
+    let mut rec = json!({
+        "outcome": "uncertain", "definitive": false, "command_id": command,
+        "identity_scope": {"audience": "agent"},
+        "next_read": {"tool": "command_status", "kind": "read", "arguments": read_args,
+            "description": "Read the durable command receipt without re-executing or duplicating the write."},
+        "stop_condition": {"stop": false, "reason": "reconcile_before_retry",
+            "action": "Reconcile once with command_status or the target read before retrying. Reuse command_id only with identical arguments; omit command_id for a new intent only after confirming non-application. Do not schedule background polling."}
+    });
+    if let Some(m) = method { rec["method"] = json!(m); }
+    if let Some(p) = project { rec["project_id"] = json!(p); }
+    reply["result"]["structuredContent"]["reconciliation"] = rec;
+    reply
 }
 
 pub fn setup_result(value: Value) -> Value {
@@ -313,11 +285,23 @@ mod tests {
     fn request_body_refuses_params_that_are_not_an_object() {
         let id = json!(7);
         for params in [json!([1, 2]), json!("task_get"), json!(3), json!(true)] {
-            assert_eq!(
-                request_body(&id, "tools/call", &params).err(),
-                Some(Error::Invalid("invalid request params")),
-                "{params}"
-            );
+            assert_eq!(request_body(&id, "tools/call", &params).err(), Some(Error::Invalid("invalid request params")), "{params}");
         }
+    }
+
+    #[test]
+    fn unknown_outcome_for_attaches_reconciliation_without_leaking_invalid_scope() {
+        let cmd = Uuid::from_u128(17);
+        let reply = unknown_outcome_for(json!(1), cmd, Some("task_edit"), Some("proj-1"));
+        let rec = &reply["result"]["structuredContent"]["reconciliation"];
+        assert_eq!(rec["outcome"], "uncertain");
+        assert_eq!(rec["definitive"], false);
+        assert_eq!(rec["method"], "task_edit");
+        assert_eq!(rec["project_id"], "proj-1");
+        assert_eq!(rec["next_read"]["tool"], "command_status");
+        assert_eq!(rec["next_read"]["arguments"], json!({"command_id": cmd, "project_id": "proj-1"}));
+        let bad = unknown_outcome_for(json!(2), cmd, Some("bad\nsecret"), Some("bad\x00proj"));
+        let brec = &bad["result"]["structuredContent"]["reconciliation"];
+        assert!(brec.get("method").is_none() && brec.get("project_id").is_none());
     }
 }

@@ -98,7 +98,7 @@ pub(super) fn is_missing_scope(hint: &CallHint<'_>, code: &str, details: &Value)
             || (!is_unscoped_tool(hint.tool) && safe_id(&hint.args["project_id"]).is_none()))
 }
 
-pub(super) fn is_auth_denied(code: &str, details: &Value) -> bool {
+pub(in crate::mcp) fn is_auth_denied(code: &str, details: &Value) -> bool {
     matches!(
         code,
         "FORBIDDEN"
@@ -113,7 +113,7 @@ pub(super) fn is_auth_denied(code: &str, details: &Value) -> bool {
     ) || (code == "RECEIPT_UNAVAILABLE" && details["reason"] == "authority_changed")
 }
 
-pub(super) fn is_unscoped_tool(tool: &str) -> bool {
+pub(in crate::mcp) fn is_unscoped_tool(tool: &str) -> bool {
     matches!(
         tool,
         "" | "service_info"
@@ -136,7 +136,7 @@ pub(super) fn is_unscoped_tool(tool: &str) -> bool {
     )
 }
 
-pub(super) fn safe_id(value: &Value) -> Option<&str> {
+pub(in crate::mcp) fn safe_id(value: &Value) -> Option<&str> {
     let s = value.as_str()?;
     let valid = !s.is_empty()
         && s.len() <= 512
@@ -145,7 +145,7 @@ pub(super) fn safe_id(value: &Value) -> Option<&str> {
     valid.then_some(s)
 }
 
-pub(super) fn safe_uuid(value: &Value) -> Option<&str> {
+pub(in crate::mcp) fn safe_uuid(value: &Value) -> Option<&str> {
     let s = value.as_str()?;
     let valid = s.len() == 36
         && s.bytes().enumerate().all(|(i, b)| {

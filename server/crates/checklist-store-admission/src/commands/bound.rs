@@ -25,8 +25,8 @@ pub struct BoundReceiptRead {
     pub receipt: Receipt,
     pub raw_message: Option<Box<RawValue>>,
     pub waiting_reason: Option<&'static str>,
+    pub attachment_recovery: Option<serde_json::Value>,
 }
-
 pub struct BoundReceiptError {
     pub address: Option<CommandAddress>,
     pub error: AuthError,

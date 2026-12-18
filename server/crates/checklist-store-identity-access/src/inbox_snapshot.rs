@@ -53,22 +53,17 @@ impl IdentityService {
 
     async fn continue_carry(&self, access: &str, project: &str) -> Result<(), AuthError> {
         let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
+        sqlx::query("SET LOCAL lock_timeout = '50ms'")
+            .execute(&mut *tx)
+            .await
+            .map_err(Error::from)?;
         lock_project_work(&mut tx, project).await?;
         let caller = self
-            .check_access(
-                &mut tx,
-                access,
-                Audience::Agent,
-                installation.authority_epoch,
-            )
+            .check_access(&mut tx, access, Audience::Agent, installation.authority_epoch)
             .await?;
-        let events = carry_generation(
-            &mut tx,
-            caller.issuer_id(),
-            caller.generation(),
-            Some(project),
-        )
-        .await?;
+        let events =
+            carry_generation(&mut tx, caller.issuer_id(), caller.generation(), Some(project))
+                .await?;
         if !events.is_empty() {
             mark_semantic(&mut tx).await?;
         }

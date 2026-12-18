@@ -18,16 +18,12 @@ impl SharedEnrollment {
 
     /// Enroll one conversation on a shared channel with optional local file staging.
     pub async fn enroll(
-        machine: &Machine,
-        binding: &BrokerBinding,
+        machine: &Machine, binding: &BrokerBinding,
         verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
         source: Option<Arc<dyn SourceCapture>>,
     ) -> Result<Self, Error> {
         let mut check = LiveBinding::new(source.as_ref(), verify);
-        let enrolled = machine
-            .enroll(binding, &mut check)
-            .await
-            .map_err(|error| check.bootstrap_error(error))?;
+        let enrolled = machine.enroll(binding, &mut check).await.map_err(|e| check.bootstrap_error(e))?;
         Ok(Self::new(enrolled, source))
     }
 
@@ -35,25 +31,17 @@ impl SharedEnrollment {
         Instant::from_std(self.enrolled.expires_at) <= Instant::now()
     }
 
-    /// A cache handoff can release this checkout only after its channel-local
-    /// operations and replay receipts no longer need it.
-    pub fn can_release_checkout(&mut self) -> bool {
-        self.mcp.can_release_checkout()
-    }
+    /// A cache handoff can release this checkout only after its channel-local operations and replay receipts no longer need it.
+    pub fn can_release_checkout(&mut self) -> bool { self.mcp.can_release_checkout() }
 
-    pub(crate) fn refresh_due(&self) -> bool {
-        Instant::now() >= self.refresh_at
-    }
+    pub(crate) fn refresh_due(&self) -> bool { Instant::now() >= self.refresh_at }
 
     /// Refresh a resumed enrollment when due, keeping its authorization generation.
     pub async fn refresh_if_due(
-        &mut self,
-        machine: &Machine,
+        &mut self, machine: &Machine,
         verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
     ) -> Result<(), Error> {
-        if !self.refresh_due() {
-            return Ok(());
-        }
+        if !self.refresh_due() { return Ok(()); }
         let binding = self.enrolled.binding.clone();
         let mut check = LiveBinding::new(self.source.as_ref(), verify);
         let refresh = machine.refresh_session(&mut self.enrolled, &binding, &mut check);
@@ -67,8 +55,7 @@ impl SharedEnrollment {
     }
 
     pub async fn discover(
-        &mut self,
-        verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+        &mut self, verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
     ) -> Result<Vec<Value>, Error> {
         let deadline = Instant::now() + REFRESH_BUDGET;
         let mut check = LiveBinding::new(self.source.as_ref(), verify);
@@ -84,22 +71,16 @@ impl SharedEnrollment {
     }
 
     pub async fn exchange(
-        &mut self,
-        machine: &mut Machine,
+        &mut self, machine: &mut Machine,
         io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
         mut verify: impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
-        request: Value,
-        deadline: Instant,
+        request: Value, deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         let binding = self.enrolled.binding.clone();
         let due = Instant::now() >= self.refresh_at
-            || (attachment_byte_call(&request)
-                && deadline >= Instant::from_std(self.enrolled.expires_at))
+            || (attachment_byte_call(&request) && deadline >= Instant::from_std(self.enrolled.expires_at))
             || (!self.mcp.source_operations.busy()
-                && self
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| source::source_enabled(&binding, source.as_ref()))
+                && self.source.as_ref().is_some_and(|s| source::source_enabled(&binding, s.as_ref()))
                 && source::source_refresh_needed(&request, self.refresh_at));
         let outcome = if due {
             let mut check = LiveBinding::new(self.source.as_ref(), &mut verify);
@@ -118,37 +99,27 @@ impl SharedEnrollment {
             BeforeDispatch::Cancelled => {
                 update_session(&mut self.mcp, &self.enrolled);
                 self.refresh_at = refresh_deadline(&self.enrolled);
-                let reply = cancelled(request["id"].clone());
-                return Ok(Some((reply, Disposition::Continue)));
+                return Ok(Some((cancelled(request["id"].clone()), Disposition::Continue)));
             }
             _ => return Ok(Some((refresh_failure(&request), Disposition::Revoked))),
         }
-        let window = RequestWindow {
-            id: request["id"].clone(),
-            replay: requested_write_id(&request),
-            deadline,
-        };
-        let auth = (self.source.as_ref(), &mut verify);
-        io.exchange(&mut self.mcp, &binding, auth, request, window).await
+        let window = RequestWindow { id: request["id"].clone(), replay: requested_write_id(&request), deadline };
+        io.exchange(&mut self.mcp, &binding, (self.source.as_ref(), &mut verify), request, window).await
     }
 }
 
 impl Mcp {
     pub(in crate::commands::mcp) fn can_release_checkout(&mut self) -> bool {
+        self.stages.prune();
         self.source_operations.prune(&mut self.source_stages);
-        self.pending.is_empty()
-            && self.stages.is_empty()
-            && self.source_stages.is_empty()
-            && self.source_operations.is_empty()
+        self.pending.is_empty() && self.stages.is_empty()
+            && self.source_stages.is_empty() && self.source_operations.is_empty()
     }
 }
 
 impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
     pub(super) async fn before_renewal(
-        &mut self,
-        id: &Value,
-        deadline: Instant,
-        renewal: impl Future<Output = io::Result<()>>,
+        &mut self, id: &Value, deadline: Instant, renewal: impl Future<Output = io::Result<()>>,
     ) -> io::Result<BeforeDispatch<io::Result<()>>> {
         let mut renewal = pin!(renewal);
         match self.before_dispatch(id, deadline, &mut renewal).await? {
@@ -163,9 +134,7 @@ impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
         }
     }
 
-    pub fn new(reader: &'a mut R, writer: &'a mut W) -> Self {
-        Self { reader, writer, buffer: Vec::new() }
-    }
+    pub fn new(reader: &'a mut R, writer: &'a mut W) -> Self { Self { reader, writer, buffer: Vec::new() } }
 
     pub async fn next_request(&mut self) -> io::Result<Option<Value>> {
         let frame = read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer).await?;
@@ -173,10 +142,7 @@ impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
     }
 
     pub async fn before_dispatch<T>(
-        &mut self,
-        id: &Value,
-        deadline: Instant,
-        effect: impl Future<Output = T>,
+        &mut self, id: &Value, deadline: Instant, effect: impl Future<Output = T>,
     ) -> io::Result<BeforeDispatch<T>> {
         tokio::select! {
             biased;
@@ -191,9 +157,4 @@ impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
     }
 }
 
-pub enum BeforeDispatch<T> {
-    Finished(T),
-    Cancelled,
-    Expired,
-    Closed,
-}
+pub enum BeforeDispatch<T> { Finished(T), Cancelled, Expired, Closed }

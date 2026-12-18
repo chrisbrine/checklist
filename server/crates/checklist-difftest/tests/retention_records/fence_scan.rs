@@ -95,12 +95,15 @@ pub(crate) async fn closed_turn_keeps_an_object_named_by_a_job_written_before_th
 /// its due check at a snapshot, a foreign job that names `att_id` commits.
 async fn closed_turn_racing_a_job(f: &Fixture, ticket: &str, att_id: &str) -> Value {
     let mut removal = f.pool.begin().await.unwrap();
-    sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR UPDATE")
-        .execute(&mut *removal)
-        .await
-        .unwrap();
+    sqlx::query(
+        "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(PROJECT)
+    .execute(&mut *removal)
+    .await
+    .unwrap();
     let race = async {
-        wait_for_removal_fence(&f.pool).await;
+        wait_for_fence_lock(&f.pool, "%project_removal_fences%FOR UPDATE%").await;
         let details = json!({"attachment_id": att_id});
         insert_job(f, OTHER_PROJECT, "race-job", details).await;
         removal.commit().await.unwrap();
@@ -127,11 +130,16 @@ async fn original_reasons(f: &Fixture, ticket: &str) -> Vec<Option<String>> {
 }
 
 pub(crate) async fn wait_for_removal_fence(pool: &PgPool) {
+    wait_for_fence_lock(pool, "%store_removal_fence%FOR UPDATE%").await;
+}
+
+async fn wait_for_fence_lock(pool: &PgPool, pattern: &str) {
     for _ in 0..1000 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
-                AND wait_event_type='Lock' AND query LIKE '%store_removal_fence%FOR UPDATE%')",
+                AND wait_event_type='Lock' AND query LIKE $1)",
         )
+        .bind(pattern)
         .fetch_one(pool)
         .await
         .unwrap();

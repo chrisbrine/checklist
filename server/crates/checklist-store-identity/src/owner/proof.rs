@@ -96,6 +96,18 @@ impl CredentialsStore {
         insert_owner_proof(db, subject, attempt, &envelope, &key, headers).await
     }
 
+    pub async fn verify_owner_readonly(
+        &self,
+        db: &mut PgConnection,
+        subject: &CredentialIdentity,
+        attempt: &OwnerAttempt<'_>,
+        grant_generation: Option<i64>,
+    ) -> Result<(), Error> {
+        self.verify_owner(db, subject, attempt, grant_generation)
+            .await
+            .map(|_| ())
+    }
+
     async fn verify_owner(
         &self,
         db: &mut PgConnection,

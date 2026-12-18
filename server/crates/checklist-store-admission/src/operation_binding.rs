@@ -36,6 +36,7 @@ pub(super) async fn bind(
     db: &mut PgConnection,
     operation: Uuid,
     command: &Command<'_>,
+    proofless_readmit: bool,
 ) -> Result<(), Error> {
     let updated = sqlx::query!(
         "INSERT INTO checklist.internal_receipts AS r
@@ -50,7 +51,8 @@ pub(super) async fn bind(
         operation.to_string(),
         json!({
             "identity": identity(command.caller),
-            "removes_content": command.removes_content
+            "removes_content": command.removes_content,
+            "proofless_readmit": proofless_readmit
         })
     )
     .execute(db)

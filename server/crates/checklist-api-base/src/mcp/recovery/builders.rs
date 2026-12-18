@@ -3,7 +3,7 @@
 use super::targets::safe_id;
 use serde_json::{Map, Value, json};
 
-pub(super) fn command_status_action(command_id: &str, project: Option<&str>) -> Value {
+pub(in crate::mcp) fn command_status_action(command_id: &str, project: Option<&str>) -> Value {
     id_read_action(
         "command_status",
         "command_id",
@@ -13,7 +13,7 @@ pub(super) fn command_status_action(command_id: &str, project: Option<&str>) -> 
     )
 }
 
-pub(super) fn operation_get_action(operation_id: &str, project: Option<&str>) -> Value {
+pub(in crate::mcp) fn operation_get_action(operation_id: &str, project: Option<&str>) -> Value {
     id_read_action(
         "operation_get",
         "operation_id",
@@ -68,7 +68,7 @@ pub(super) fn scoped_project_list_or_tasks(args: &Value) -> Value {
     }
 }
 
-pub(super) fn project_list_action() -> Value {
+pub(in crate::mcp) fn project_list_action() -> Value {
     action(
         "project_list",
         "read",
@@ -77,7 +77,7 @@ pub(super) fn project_list_action() -> Value {
     )
 }
 
-pub(super) fn action(
+pub(in crate::mcp) fn action(
     tool: &str,
     kind: &str,
     arguments: Map<String, Value>,

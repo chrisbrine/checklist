@@ -103,7 +103,7 @@ pub(super) async fn enqueue(
     intent: &ReceiptBody,
 ) -> Result<Operation, Error> {
     let id = insert_operation(db, command, identity.incarnation, canonical, epoch, intent).await?;
-    super::operation_binding::bind(db, id, command).await?;
+    super::operation_binding::bind(db, id, command, false).await?;
     queue_operation(db, id, command.scope.project()).await?;
     Ok(Operation {
         id,
@@ -155,48 +155,42 @@ pub(super) async fn try_readmit(
     canonical: &CommandRow,
     removal_epoch: i64,
 ) -> Result<Option<Operation>, Error> {
-    let Some(row) = row_by_command(db, &canonical.principal, &canonical.command_id).await? else {
-        return Ok(None);
-    };
-    if row.state != "failed" || !row.recoverable || row.incarnation != store.identity.incarnation {
-        return Ok(None);
-    }
-    let repaired = repair_semantic_commits(db, Some(row.id)).await?;
-    if repaired > 0 {
-        return Ok(None);
-    }
-    if canonical.expired {
-        return Err(Error::ResultExpired);
-    }
+    let Some(row) = row_by_command(db, &canonical.principal, &canonical.command_id).await? else { return Ok(None); };
+    if row.state != "failed" || !row.recoverable || row.incarnation != store.identity.incarnation { return Ok(None); }
+    if repair_semantic_commits(db, Some(row.id)).await? > 0 { return Ok(None); }
+    if canonical.expired { return Err(Error::ResultExpired); }
     // Evaluate the current projection first. An expired error remains expired
     // even if the caller can produce its original proof.
     let current = project(db, row, canonical).await?;
-    store
-        .admission_key
-        .verify(store.identity, &canonical.principal, id, command.proof)?;
+    let proofless_readmit = verify_readmit_proof(store, command, id, canonical, current.outcome_unknown)?;
     let revision = sqlx::query_scalar!(
         r#"UPDATE checklist.operations SET state = 'queued', revision = revision + 1,
                grant_generation = $2, captured_removal_epoch = $3, terminal_at = NULL,
                started_at = NULL, recoverable = false, interruption_code = NULL,
                interruption_replay_until = NULL
            WHERE id = $1 AND removal_scope = $4 RETURNING revision::bigint AS "revision!""#,
-        current.id,
-        command.scope.grant_generation(),
-        removal_epoch,
-        command.removal_scope.as_str()
+        current.id, command.scope.grant_generation(), removal_epoch, command.removal_scope.as_str()
     )
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(Error::Conflict)?;
-    super::operation_binding::bind(db, current.id, command).await?;
+    .fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
+    super::operation_binding::bind(db, current.id, command, proofless_readmit).await?;
     queue_operation(db, current.id, canonical.project_id.as_deref()).await?;
     Ok(Some(Operation {
-        id: current.id,
-        revision,
-        state: OperationState::Queued,
-        outcome_unknown: current.outcome_unknown,
-        recoverable: false,
+        id: current.id, revision, state: OperationState::Queued,
+        outcome_unknown: current.outcome_unknown, recoverable: false,
     }))
+}
+
+fn verify_readmit_proof(
+    store: &AdmissionStore, command: &Command<'_>, id: CommandId,
+    canonical: &CommandRow, outcome_unknown: bool,
+) -> Result<bool, Error> {
+    if command.method == "attachment_add" && command.proof.is_none()
+        && canonical.incarnation == Some(store.identity.incarnation) && !outcome_unknown
+    {
+        return Ok(true);
+    }
+    store.admission_key.verify(store.identity, &canonical.principal, id, command.proof)?;
+    Ok(false)
 }
 
 struct Address {

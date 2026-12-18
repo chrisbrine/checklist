@@ -1,12 +1,12 @@
 use super::*;
-pub(super) async fn prepare(
+pub(in crate::mutations::bulk) async fn prepare(
     db: &mut PgConnection,
     scope: (&str, &str),
     task: &Value,
     mutation: &Mutation<'_>,
     call: &mut Value,
     compensation: &mut Value,
-) -> Result<bool, Fault> {
+) -> Result<Option<Option<String>>, Fault> {
     let (p, task_id) = scope;
     let Mutation {
         change,
@@ -24,11 +24,11 @@ pub(super) async fn prepare(
         }
         if kind == "status" {
             status(before, after, args, orig, call)?;
-            return Ok(true);
+            return Ok(Some(before["current_manifest_id"].as_str().map(str::to_owned)));
         }
         compensate(kind, field, before, after, task, compensation)?;
     }
-    Ok(false)
+    Ok(None)
 }
 fn status(
     before: &Value,

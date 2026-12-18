@@ -344,3 +344,21 @@ Work health acquired no archive-gate hold. Eight queued edits finished in FIFO o
 On the same copy the command-result reader stopped at its 150 ms budget on every pass, so the backlog stayed at 130 for three passes and no result was retired. Round 34 scans bounded rowid pages, resumes interrupted reader work and reuses parent keys while the protection fence holds; the writer keeps its rollback deadline. On signed build 487 the slot backlog went 146 → 0 → 0 → 0 with a 13.486 ms command writer hold. Six cold reader slices ran longer than 500 ms, up to 1.217 s, without holding the writer or the gate. One pass of 500 old results took 5,778.455 ms wall with the earlier correlated selector on the component fixture, 68.118 ms wall and 47.673 ms thread CPU with a 3.157 ms writer hold in round 34, and 1,909.358 ms wall and 1,670.483 ms thread CPU with a 21.700 ms writer hold on the live-backup copy.
 
 The first hour of installed build 483, 00:12:49 to 01:12:49 UTC on 29 November at load 25 to 36, had nine periods over one second. None was a prune, retention, maintenance, purge, cleanup or work-health period, and no writer period exceeded one second.
+
+### Pass 35 PostgreSQL 19 measurements (`CL-512`, `CL-561`) on 18 December 2026
+
+On the active Rust + PostgreSQL 19 server (`CL-T147`), Pass 35 raised `background_pool` from 4 to 8 connections (keeping 7 usable connections beyond the pinned `primary_guard`), raised ordinary async operation concurrency in `production_operation_turn` from 1 to 3, added a `50ms` `SET LOCAL lock_timeout` to `session_inbox` `continue_carry` before deferring to `carry_deferred = true`, surfaced transient lock/serialization/deadlock contention (`55P03`/`40001`/`40P01`) as HTTP `503` + `Retry-After: 1` (`STORE_UNAVAILABLE`, `details.reason = "lock_contention"`, `retryable = true`, `retry_after_ms = 500`, `lookup_tool = "command_status"`), and narrowed `done_evidence` retention turns to `project_removal_fences` (`store_removal_fence` hold `0 ns`).
+
+Disposable PostgreSQL 19 + HTTPS MCP measurements (`checklist-difftest --features assembled-3i --test pass35`):
+
+| Operation (`CL-512` under held `PROJ_A` `project_work_fences` + queued `attachment_cleanup_preview`) | p50 | p95 | max | Errors | Blocking step |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `task_context` (`PROJ_A`) | 147 ms | 233 ms | 233 ms | 0 | none (snapshot read) |
+| `my_work` (`PROJ_A`) | 79 ms | 178 ms | 178 ms | 0 | none (snapshot read) |
+| `session_inbox` (`PROJ_A`, pending generation carry -> `carry_deferred = true`) | 73 ms | 135 ms | 135 ms | 0 | `carry_generation` 50 ms `lock_timeout` |
+| `message_send` (unrelated `PROJ_B`) | 57 ms | 112 ms | 112 ms | 0 | `PROJ_B` work fence only |
+| `work_checkpoint` (unrelated `PROJ_B`) | 59 ms | 118 ms | 118 ms | 0 | `PROJ_B` work fence only |
+
+`CL-561` concurrent retention measurements on disposable PostgreSQL 19 (`pass35::cl561_retention_writes_and_rollback`):
+- `done_evidence` turn fence holds: `store_removal_fence = 0 ns`, `project_removal_fences = 29.2 ms`, `epic_reference_fence = 26.8 ms`.
+- Concurrent `done_evidence` + `purge` turns alongside live MCP writes/reads: `store_fence = 156.3 ms`, `project_fence = 56.4 ms`, `corpus_fence = 56.4 ms`, `work_claim = 127.5 ms`, `work_checkpoint = 274.6 ms`, `message_send = 125.9 ms`, unrelated-project read `= 248.8 ms` (`0` lock-timeout refusals; active `object_removal_intents`, `transfer_grants`, `uploads`, and protected `commands` receipts preserved across `55P03` delay and rollback).

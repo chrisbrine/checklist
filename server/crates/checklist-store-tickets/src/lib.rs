@@ -104,7 +104,7 @@ pub fn queue_eligible(task: &Value) -> bool {
 }
 
 pub fn has_work(task: &Value) -> bool {
-    !task["active_attempt_id"].is_null() || task.get("active_verification_request_id").is_some()
+    !task["active_attempt_id"].is_null() || !task["active_verification_request_id"].is_null()
 }
 
 async fn bump_revision(db: &mut PgConnection, p: &str, task: &str) -> Result<i64, Error> {

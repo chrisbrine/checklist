@@ -1,7 +1,7 @@
 //! MCP transport facts and framing shared by the registry routes.
 
+pub mod reconciliation;
 pub mod recovery;
-
 use axum::{
     http::{HeaderMap, HeaderValue, header},
     response::Response,
