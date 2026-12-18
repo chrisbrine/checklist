@@ -3,12 +3,14 @@ use serde_json::Value;
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
+pub const ORDINARY_MCP_REQUEST_BYTES: usize = MIB;
+pub const MESSAGE_MCP_REQUEST_BYTES: usize = 2 * MIB + 4 * KIB;
 pub const MAX_MCP_REQUEST_BYTES: usize = 4 * MIB;
-const ORDINARY_DECODE_BYTES: usize = 8 * MIB;
+pub const ORDINARY_MCP_DECODE_BYTES: usize = 8 * MIB;
 const MESSAGE_DECODE_BYTES: usize = 16 * MIB;
 const MAX_DECODE_BYTES: usize = 8 * MAX_MCP_REQUEST_BYTES;
 const MAX_DEPTH: usize = 64;
-const NODE_BYTES: usize = 256;
+pub const MCP_JSON_NODE_BYTES: usize = 256;
 
 // Match the /mcp request limits before the broker can resolve local paths.
 pub fn decode_mcp_request(frame: &[u8]) -> Result<Value, serde_json::Error> {
@@ -22,11 +24,11 @@ pub fn decode_mcp_request(frame: &[u8]) -> Result<Value, serde_json::Error> {
         .as_str()
         .filter(|_| request["method"] == "tools/call");
     let (limit, budget) = match tool {
-        Some("message_send") => (2 * MIB + 4 * KIB, MESSAGE_DECODE_BYTES),
+        Some("message_send") => (MESSAGE_MCP_REQUEST_BYTES, MESSAGE_DECODE_BYTES),
         Some("review_record" | "review_draft_save" | "batch_review_record") => {
             (MAX_MCP_REQUEST_BYTES, MAX_DECODE_BYTES)
         }
-        _ => (MIB, ORDINARY_DECODE_BYTES),
+        _ => (ORDINARY_MCP_REQUEST_BYTES, ORDINARY_MCP_DECODE_BYTES),
     };
     if frame.len() > limit || charge > budget {
         return Err(limit_error());
@@ -63,7 +65,7 @@ fn decoded_charge(frame: &str) -> Result<usize, serde_json::Error> {
             _ => (!atom, false),
         };
         atom = !boundary;
-        charge += usize::from(start) * NODE_BYTES;
+        charge += usize::from(start) * MCP_JSON_NODE_BYTES;
         if depth > MAX_DEPTH || charge > MAX_DECODE_BYTES {
             return Err(limit_error());
         }

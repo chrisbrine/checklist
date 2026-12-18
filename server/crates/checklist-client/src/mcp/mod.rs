@@ -24,7 +24,10 @@ use checklist_client_transport::{
 };
 use checklist_domain::error_recovery::decorate_client_reply;
 use http::post;
-pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
+pub use request_limits::{
+    MAX_MCP_REQUEST_BYTES, MCP_JSON_NODE_BYTES, MESSAGE_MCP_REQUEST_BYTES,
+    ORDINARY_MCP_DECODE_BYTES, ORDINARY_MCP_REQUEST_BYTES, decode_mcp_request,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{collections::HashMap, io};

@@ -32,13 +32,14 @@ if ! /usr/bin/lockf -t 0 9; then
 fi
 export FLEET_CHECKLIST_MAC_LEASE_FD=9
 
-sync_options=(-rlc --delete --exclude='/apps/macos/.build/' --exclude='/.local/')
+# Apple's openrsync deletes for real even with --backup-dir, so the lane never syncs with
+# --delete (CL-703). lane_sync.py moves removed and replaced files to the Mac Trash.
+lane_sync=(python3 -B "$incoming/lane_sync.py")
+warm=(--exclude apps/macos/.build --exclude .local)
 if [[ "$mode" == install ]]; then
     [[ "$(cat "$incoming/checked-source")" == "$sha" ]]
-    # Apple's openrsync itemizes a timestamp without reporting a content change.
-    difference="$(rsync "${sync_options[@]}" --dry-run --itemize-changes "$incoming/source/" "$repo/" |
-        awk '$1 != ".f..T...."')"
-    if [[ -n "$difference" ]]; then
+    if ! difference="$("${lane_sync[@]}" diff "$incoming/source" "$repo" "${warm[@]}")"; then
+        printf '%s\n' "$difference" | head -n 20 >&2
         echo 'Mac source changed after the unsigned checks; retry from the same commit' >&2
         exit 1
     fi
@@ -51,8 +52,7 @@ if [[ "$mode" == install ]]; then
 fi
 
 sync_started=$SECONDS
-mkdir -p "$repo"
-rsync "${sync_options[@]}" "$incoming/source/" "$repo/"
+"${lane_sync[@]}" sync "$incoming/source" "$repo" "$incoming/swift-lane" "${warm[@]}" --retire-to "$HOME/.Trash"
 printf 'Synced commit %s into the warm workspace in %s s\n' "$sha" "$((SECONDS - sync_started))"
 
 cd "$repo/apps/macos"
@@ -66,6 +66,10 @@ else
     python3 scripts/bounded.py 900 nice -n 15 swift build --scratch-path "$PWD/.build" -Xswiftc -warnings-as-errors
     python3 scripts/bounded.py 900 nice -n 15 swift test --scratch-path "$PWD/.build" -Xswiftc -warnings-as-errors
     (cd scripts && python3 -B -m unittest test_stage.py test_owner_confirmation.py)
+fi
+
+if [[ -d "$incoming/cli/server" ]]; then
+    bash "$repo/apps/macos/scripts/build_mac_cli.sh" "$incoming/cli/server" "$incoming/cli"
 fi
 
 if [[ "$mode" == check ]]; then

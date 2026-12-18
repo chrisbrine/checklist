@@ -98,7 +98,9 @@ class InstallSkillTests(SkillInstallFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         claude = rows['claude']
         self.assertEqual((claude['action'], claude['status'], claude['applied']), ('skip', 'locally_modified', False))
-        self.assertIn('local edits', claude['recovery_instruction'])
+        recovery = claude['recovery_instruction']
+        self.assertIn(f'Move the locally edited copy {self.claude} out of the skill folder', recovery)
+        self.assertNotIn('merge', recovery, 'merging inside the copy never lets --apply replace it')
         self.assertIn('user change', claude['reason'])
         self.assertEqual(result.stderr.splitlines(),
                          [f"Checklist skill for claude not updated: {claude['reason']}; {self.claude}"])
@@ -106,6 +108,13 @@ class InstallSkillTests(SkillInstallFixture):
         self.assertEqual((self.claude / 'references/work.md').read_text(), 'my local change\n')
         self.assertEqual(rows['codex']['action'], 'replaced')
         self.assertEqual(len(self.trash_entries()), 1)
+        kept = self.root / 'kept-edits'
+        self.claude.rename(kept)
+        result, rows = self.run_script('--apply')
+        self.assertEqual((result.returncode, rows['claude']['action']), (0, 'installed'), result.stderr)
+        self.assertEqual((kept / 'references/work.md').read_text(), 'my local change\n')
+        res, rep = self.run_status('--fail-on-drift')
+        self.assertEqual((res.returncode, rep['all_available_current']), (0, True))
 
     def test_read_only_copy_without_receipt_is_replaced_and_stays_read_only(self):
         self.old_copy(self.claude, read_only=True)

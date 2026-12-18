@@ -230,7 +230,11 @@ fn process_input(stdio: &mut StdioInput, request: Request, id: Option<&Value>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use checklist_client::commands::mcp::channel::{proof_acceptance, read_value};
+    use checklist_client::commands::mcp::{
+        MCP_JSON_NODE_BYTES, MESSAGE_MCP_REQUEST_BYTES, ORDINARY_MCP_DECODE_BYTES,
+        ORDINARY_MCP_REQUEST_BYTES,
+        channel::{proof_acceptance, read_value},
+    };
     use tokio::{io::AsyncWriteExt, net::UnixStream};
 
     fn attachment_frame(metadata: Value) -> Value {
@@ -254,7 +258,7 @@ mod tests {
     #[test]
     fn stdio_mcp_rejects_over_size_attachment_metadata() {
         let mut frame = serde_json::to_vec(&attachment_frame(json!({"fixture":""}))).unwrap();
-        frame.resize(256 * 1024, b' ');
+        frame.resize(ORDINARY_MCP_REQUEST_BYTES, b' ');
         assert!(decode_stdio_request(&frame, false).is_ok());
         frame.push(b' ');
         assert!(decode_stdio_request(&frame, false).is_err());
@@ -263,11 +267,16 @@ mod tests {
     #[test]
     fn stdio_mcp_respects_each_frame_budget() {
         for (method, name, limit) in [
-            ("tools/call", "project_icon_import", 256 * 1024),
-            ("tools/call", "review_record", 1024 * 1024),
-            ("tools/call", "review_draft_save", 1024 * 1024),
-            ("tools/call", "batch_review_record", 1024 * 1024),
-            ("tools/list", "", 256 * 1024),
+            (
+                "tools/call",
+                "project_icon_import",
+                ORDINARY_MCP_REQUEST_BYTES,
+            ),
+            ("tools/call", "review_record", MAX_MCP_REQUEST_BYTES),
+            ("tools/call", "review_draft_save", MAX_MCP_REQUEST_BYTES),
+            ("tools/call", "batch_review_record", MAX_MCP_REQUEST_BYTES),
+            ("tools/call", "message_send", MESSAGE_MCP_REQUEST_BYTES),
+            ("tools/list", "", ORDINARY_MCP_REQUEST_BYTES),
         ] {
             let mut request = serde_json::to_vec(&json!({
                 "jsonrpc":"2.0","id":1,"method":method,"params":{"name":name}
@@ -278,20 +287,20 @@ mod tests {
             request.push(b' ');
             assert!(decode_stdio_request(&request, false).is_err(), "{name}");
         }
-        let mut message =
-            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"message_send"}}"#
-                .to_vec();
-        message.resize(511 * 1024, b' ');
-        assert!(decode_stdio_request(&message, false).is_ok());
-        message.resize(516 * 1024, b' ');
-        assert!(decode_stdio_request(&message, false).is_err());
     }
 
     #[test]
     fn stdio_mcp_refuses_decoded_metadata_over_the_ordinary_budget() {
-        let frame =
-            serde_json::to_vec(&attachment_frame(json!({"fixture":vec![0; 8192]}))).unwrap();
-        assert!(frame.len() < 256 * 1024);
+        let base_nodes = 19usize;
+        let items = (ORDINARY_MCP_DECODE_BYTES / (MCP_JSON_NODE_BYTES + 8)) - base_nodes - 4;
+        let mut frame =
+            serde_json::to_vec(&attachment_frame(json!({"fixture": vec![0; items]}))).unwrap();
+        let charge = frame.len() * 4 + (base_nodes + items) * MCP_JSON_NODE_BYTES;
+        frame.resize(frame.len() + (ORDINARY_MCP_DECODE_BYTES - charge) / 4, b' ');
+        assert!(frame.len() < ORDINARY_MCP_REQUEST_BYTES);
+        assert!(decode_stdio_request(&frame, false).is_ok());
+        frame.push(b' ');
+        assert!(frame.len() < ORDINARY_MCP_REQUEST_BYTES);
         assert!(decode_stdio_request(&frame, false).is_err());
     }
 

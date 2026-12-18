@@ -2,7 +2,9 @@
 
 Commands name the installer and the source by absolute path, so they work from any folder.
 The Rust MCP shim (`checklist-cli-host` `skill_status/recovery.rs`) words the report's
-instruction the same way.
+instruction the same way and always adds `--server-version` and `--mcp-protocol` with the live
+server contract (CL-683). A changed or unmanaged copy is moved aside, never merged in place:
+`--apply` keeps skipping it while it stays.
 """
 import shlex
 
@@ -39,8 +41,8 @@ def recovery_for(row, ctx):
         )
     if status == 'locally_modified':
         return (
-            f"Review local edits in {row['path']}, move or merge them, then run `{command}` "
-            f'to restore ({target_spec(ctx)}).'
+            f"Move the locally edited copy {row['path']} out of the skill folder (to the Trash, or "
+            f"elsewhere to keep edits), then run `{command}` to restore ({target_spec(ctx)})."
         )
     if status in UNMANAGED:
         return f"Inspect unmanaged entry at {row['path']} (move to Trash if replacing), then run `{command}`."
@@ -66,6 +68,7 @@ def recovery_sentence(updates, review, run, target):
     if not review:
         return f'To install the matching Checklist skill ({target}){hosts}, {run}.'
     return (
-        f"Review, move or merge the local or unmanaged copies in {', '.join(review)}, then {run} "
+        f"Move the local or unmanaged copies in {', '.join(review)} out of the skill folder (to the "
+        f'Trash, or elsewhere to keep edits; the installer never replaces them), then {run} '
         f'to install the matching Checklist skill ({target}){hosts}.'
     )

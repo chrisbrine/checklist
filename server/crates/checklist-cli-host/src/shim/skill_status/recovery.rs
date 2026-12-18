@@ -1,6 +1,9 @@
 //! Locate the skill installer and build a report's one recovery instruction (CL-330), worded as
-//! `overall_recovery` in `script/skill_install/recovery.py`, with absolute paths.
+//! `overall_recovery` in `script/skill_install/recovery.py`, with absolute paths. Every command
+//! names the live server contract, so the installer writes the receipt that this shim compares
+//! (CL-683).
 
+use super::Contract;
 use serde_json::Value;
 use std::{
     fs,
@@ -8,8 +11,8 @@ use std::{
 };
 
 const INSTALLER: &str = "script/install_skill.py";
-const NO_INSTALLER: &str = "run `python3 <Checklist checkout>/script/install_skill.py --apply` \
-with the absolute path of a Checklist source checkout (no installer was found on this host)";
+const NO_INSTALLER: &str = "with the absolute path of a Checklist source checkout \
+(no installer was found on this host)";
 const NO_ROUTE: &str = "No supported skill discovery route is available on this host \
 (Claude ~/.claude, Codex ~/.agents or ~/.codex, Gemini ~/.gemini/config); set one up, then";
 /// Statuses that the installer resolves by installing or replacing the copy.
@@ -49,13 +52,25 @@ impl Installer {
         Self { script, source }
     }
 
-    fn run(&self) -> String {
+    fn run(&self, contract: Contract<'_>) -> String {
+        let options = contract_options(contract);
         let (Some(script), Some(source)) = (&self.script, &self.source) else {
-            return NO_INSTALLER.to_owned();
+            return format!(
+                "run `python3 <Checklist checkout>/{INSTALLER} --apply{options}` {NO_INSTALLER}"
+            );
         };
-        let (script, source) = (shell_word(script), shell_word(source));
-        format!("run `python3 {script} --apply --source {source}`")
+        let script = shell_word(&script.to_string_lossy());
+        let source = shell_word(&source.to_string_lossy());
+        format!("run `python3 {script} --apply --source {source}{options}`")
     }
+}
+
+/// The options that make the installer match the live contract, as `command_options` in
+/// `script/skill_install/cli.py` repeats them.
+fn contract_options(contract: Contract<'_>) -> String {
+    let version = shell_word(contract.server_version);
+    let protocol = shell_word(contract.mcp_protocol);
+    format!(" --server-version {version} --mcp-protocol {protocol}")
 }
 
 /// Both `script/install_skill.py` and `skills/checklist` sit two levels below the checkout.
@@ -64,27 +79,27 @@ fn checkout_root(path: &Path) -> Option<&Path> {
 }
 
 /// Quote like Python's `shlex.quote`, so both languages print the same command.
-fn shell_word(path: &Path) -> String {
-    let text = path.to_string_lossy();
+fn shell_word(text: &str) -> String {
     let safe = !text.is_empty()
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || SAFE_SHELL_BYTES.contains(&b));
     if safe {
-        text.into_owned()
+        text.to_owned()
     } else {
         format!("'{}'", text.replace('\'', "'\"'\"'"))
     }
 }
 
 /// None when every available host is current; otherwise one instruction that names every host
-/// to install and every copy to review. `target` names the expected skill and contract.
+/// to install and every copy to move aside. `target` names the expected skill and contract.
 pub(super) fn overall_recovery(
     rows: &[Value],
     installer: &Installer,
+    contract: Contract<'_>,
     target: &str,
 ) -> Option<String> {
-    let run = installer.run();
+    let run = installer.run(contract);
     let available: Vec<&Value> = rows
         .iter()
         .filter(|row| row["route_available"] == true)
@@ -112,16 +127,17 @@ pub(super) fn overall_recovery(
         format!("To install the matching Checklist skill ({target}){hosts}, {run}.")
     } else {
         format!(
-            "Review, move or merge the local or unmanaged copies in {}, then {run} to install the matching Checklist skill ({target}){hosts}.",
+            "Move the local or unmanaged copies in {} out of the skill folder (to the Trash, or elsewhere to keep edits; the installer never replaces them), then {run} to install the matching Checklist skill ({target}){hosts}.",
             review.join(", ")
         )
     })
 }
 
 /// The container host cannot read a container user's home, so it names the checkout that
-/// Nalgrove containers mount by absolute path.
-pub(super) fn host_context_instruction(checkout: &str) -> String {
+/// Nalgrove containers mount by absolute path and the live contract to compare with.
+pub(super) fn host_context_instruction(checkout: &str, contract: Contract<'_>) -> String {
+    let options = contract_options(contract);
     format!(
-        "Run `python3 {checkout}/{INSTALLER} --status` inside your workspace container (any folder) to inspect per-host skill availability and drift; the container host cannot read your home folder."
+        "Run `python3 {checkout}/{INSTALLER} --status{options}` inside your workspace container (any folder) to inspect per-host skill availability and drift; the container host cannot read your home folder."
     )
 }

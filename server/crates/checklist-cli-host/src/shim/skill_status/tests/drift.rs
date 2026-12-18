@@ -1,11 +1,12 @@
 //! Drift without `CHECKLIST_SKILL_SOURCE`, absolute recovery commands and host routes (CL-330).
 
-use super::super::inspect;
+use super::super::{Contract, inspect};
 use super::{CONTRACT, RECEIPT_NOW, Receipt, TempDir, fixture_home, write_skill};
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 /// A Checklist source checkout with an installer and its skill.
@@ -49,7 +50,7 @@ fn unset_source_compares_with_the_receipt_installer_checkout() {
     assert_eq!(report["all_available_current"], false);
     assert_eq!(report["installer"], installer.to_string_lossy().as_ref());
     let command = format!(
-        "`python3 '{}' --apply --source '{}'`",
+        "`python3 '{}' --apply --source '{}' --server-version 0.1.0 --mcp-protocol 2026-07-28`",
         installer.display(),
         root.join("skills/checklist").display()
     );
@@ -161,4 +162,66 @@ fn one_recovery_names_every_blocked_copy_with_one_absolute_command() {
     assert_eq!(recovery.matches('`').count(), 2, "one command: {recovery}");
     let installer = root.join("script/install_skill.py");
     assert!(recovery.contains(&format!("`python3 {} --apply", installer.display())));
+}
+
+/// Run one shell command against the fixture home and Trash, as an agent pastes a recovery.
+fn run_shell(command: &str, home: &Path, trash: &Path) -> String {
+    let output = Command::new("sh")
+        .args(["-c", command])
+        .env("HOME", home)
+        .env("CHECKLIST_TRASH_DIR", trash)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{command}: {stdout}{stderr}");
+    stdout
+}
+
+/// CL-683: the live server contract differs from the checkout's. The shim's recovery command
+/// carries the live contract, so the real installer writes the receipt that the shim compares.
+#[test]
+fn recovery_installs_the_live_contract_when_it_differs_from_the_checkout() {
+    let dir = TempDir::new();
+    let home = fixture_home(&dir);
+    let trash = dir.path().join("trash");
+    let repo = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap();
+    let (script, source) = (
+        repo.join("script/install_skill.py"),
+        repo.join("skills/checklist"),
+    );
+    let live = Contract {
+        server_version: "99.0.0",
+        mcp_protocol: CONTRACT.mcp_protocol,
+    };
+    let installer = |mode: &str| {
+        let (script, source) = (script.display(), source.display());
+        format!("python3 '{script}' {mode} --source '{source}'")
+    };
+    run_shell(&installer("--apply"), &home, &trash);
+    let report = inspect(&home, None, &[&repo], live);
+    assert_eq!(report["hosts"]["claude"]["status"], "stale", "{report}");
+    let recovery = text(&report["recovery_instruction"]);
+    let options = format!(
+        " --server-version 99.0.0 --mcp-protocol {}`",
+        live.mcp_protocol
+    );
+    assert!(recovery.contains(&options), "{recovery}");
+
+    run_shell(recovery.split('`').nth(1).unwrap(), &home, &trash);
+    let report = inspect(&home, None, &[&repo], live);
+    assert_eq!(report["all_available_current"], true, "{report}");
+    let installed = &report["hosts"]["codex"]["installed_server_contract"];
+    assert_eq!(installed["server_version"], "99.0.0");
+    assert_eq!(
+        fs::read_dir(&trash).unwrap().count(),
+        2,
+        "old copies in Trash"
+    );
+    let status = installer("--status --fail-on-drift") + options.trim_end_matches('`');
+    let status: Value = serde_json::from_str(&run_shell(&status, &home, &trash)).unwrap();
+    assert_eq!(
+        status["all_available_current"], true,
+        "the installer agrees"
+    );
 }

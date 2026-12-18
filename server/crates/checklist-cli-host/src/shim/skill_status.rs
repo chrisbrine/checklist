@@ -72,7 +72,7 @@ pub(super) fn host_context_report(contract: Contract<'_>) -> Value {
         "server_contract": contract.to_json(),
         "expected_digest": null,
         "hosts": {},
-        "recovery_instruction": host_context_instruction(CONTAINER_CHECKOUT),
+        "recovery_instruction": host_context_instruction(CONTAINER_CHECKOUT, contract),
     })
 }
 
@@ -93,7 +93,7 @@ pub(super) fn inspect(
         .as_ref()
         .map(|expected| contract.version_label(&expected.digest));
     let target = contract.target(version.as_deref());
-    let recovery = overall_recovery(&rows, &installer, &target);
+    let recovery = overall_recovery(&rows, &installer, contract, &target);
     let hosts: Map<String, Value> = HOSTS.map(String::from).into_iter().zip(rows).collect();
     json!({
         "skill": SKILL_NAME,

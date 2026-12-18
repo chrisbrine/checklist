@@ -120,9 +120,11 @@ class InstallSkillStatusTests(SkillInstallFixture):
         self.assertEqual((self.gemini / 'references/work.md').read_text(), 'local gemini edit\n')
         res, rep = self.run_status('--server-version', '9.9.9', '--fail-on-drift')
         self.assertEqual(res.returncode, 1)
-        self.assertIn('local edits', rep['hosts']['gemini']['recovery_instruction'])
+        self.assertIn('Move the locally edited copy', rep['hosts']['gemini']['recovery_instruction'])
         self.assertTrue(rep['recovery_instruction'].startswith(
-            f'Review, move or merge the local or unmanaged copies in {self.gemini}, then run `'))
+            f'Move the local or unmanaged copies in {self.gemini} out of the skill folder'))
+        for text in (rep['recovery_instruction'], rep['hosts']['gemini']['recovery_instruction']):
+            self.assertNotIn('merge', text)
         broken = self.root / 'broken-source'
         (broken / 'references').mkdir(parents=True)
         (broken / 'SKILL.md').write_text(SKILL + 'no link\n')

@@ -145,7 +145,8 @@ def check_deploy(check_only):
             write_receipt({**previous, "verified": False})
         swift_checks(binary, selected, lock_fds)
         run("Python deployment checks", [sys.executable, "-B", "-m", "unittest",
-            "test_stage.py", "test_owner_confirmation.py", "test_affected_checks.py"], cwd=PACKAGE / "scripts",
+            "test_stage.py", "test_owner_confirmation.py", "test_affected_checks.py", "test_lane_sync.py"],
+            cwd=PACKAGE / "scripts",
             lock_fds=lock_fds)
         if inputs() != current:
             raise ValueError("Deployment inputs changed while running checks")

@@ -160,8 +160,9 @@ fn detects_current_stale_contract_and_locally_modified_copies_across_all_three_h
     assert_eq!(report["hosts"]["gemini"]["availability"], "modified");
     let recovery = report["recovery_instruction"].as_str().unwrap();
     assert!(recovery.contains(" for codex."), "{recovery}");
-    let review = format!("local or unmanaged copies in {}", gemini.display());
-    assert!(recovery.contains(&review), "{recovery}");
+    let review = format!("Move the local or unmanaged copies in {}", gemini.display());
+    assert!(recovery.starts_with(&review), "{recovery}");
+    assert!(!recovery.contains("merge"), "{recovery}");
 }
 
 #[test]
@@ -171,7 +172,10 @@ fn container_host_context_reports_honest_unavailability_and_attaches_to_service_
     assert_eq!(report["server_contract"]["server_version"], "0.1.0");
     let recovery = report["recovery_instruction"].as_str().unwrap();
     assert!(
-        recovery.contains("`python3 /workspaces/checklist/script/install_skill.py --status`"),
+        recovery.contains(
+            "`python3 /workspaces/checklist/script/install_skill.py --status \
+--server-version 0.1.0 --mcp-protocol 2026-07-28`"
+        ),
         "{recovery}"
     );
 
