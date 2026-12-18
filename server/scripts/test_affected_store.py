@@ -43,29 +43,33 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # backup-records/agent-service/project-service/project-access/operations and records-service).
 # Pass 35 (CL-T147) maps pass35 (+1 on tickets/triage/communication/media-authoring/
 # backup-records/project-service/operations/records-service).
+# Pass 36 (CL-T161) maps pass36_skill_catalog, pass36_worker_resume, pass36_host_delivery
+# and pass36_triage_handoff (+4 on tickets/triage/communication/review/media-authoring/
+# agent-service; +3 on project-service; +2 on media-intake/media-service; +1 on
+# backup-records/records-service).
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 70),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 74),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 69),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 73),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 77),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 81),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 69),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 73),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 75),
+     _COMM_EXCLUDED, "checklist-store-tickets", 79),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "incremental_backups", "store_admission", "parity_storage", "identity", "mcp_error_recovery",
       "browser_owner_writes", "catalog", "sql_plans"},
      {"projects", "triages", "review", "media_authoring", "communication", "owner_inbox"},
-     "checklist-store-tickets", 32),
+     "checklist-store-tickets", 33),
     ("checklist-store-media-intake",
      {"media_intake", "media_decisions", "media_example_read_parity", "media_schema_contract",
       "upload_reissue_parity", "parity_media", "scenarios", "owner_inbox", "catalog"},
      {"projects", "triages", "review", "authority", "backup_records", "identity"},
-     "checklist-store-tickets", 21),
+     "checklist-store-tickets", 23),
     ("checklist-store-records",
      {"backup_records", "move_import", "move_verify", "project_transfer", "parity_storage", "scenarios", "catalog"},
      {"projects", "triages", "review", "authority", "media_authoring", "communication", "identity"},
@@ -76,7 +80,7 @@ STORE_AREA_CASES = (
       "parity_projects", "parity_storage", "parity_workflow", "parity_media", "projects",
       "scenarios", "ticket_context_parity", "review_prepare_parity", "triages", "catalog"},
      {"backup_records", "media_authoring", "media_intake", "project_transfer", "owner_inbox"},
-     "checklist-store-tickets", 31),
+     "checklist-store-tickets", 35),
     ("checklist-store-native-service",
      {"automatic_machine_host", "native_capture", "native_cli", "native_desktop",
       "native_handoff", "native_container", "owner_agents", "owner_agent_roster",
@@ -104,7 +108,7 @@ STORE_AREA_CASES = (
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 56),
+     "checklist-store-backup-records", 59),
 )
 
 
@@ -179,9 +183,9 @@ class AffectedStoreTests(unittest.TestCase):
         for crate, expected, max_gates in (
             ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 18),
             ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 22),
-            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 28),
+            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 29),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
-            ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 21),
+            ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 23),
         ):
             _, _, crate_gates = self.routes.for_path(f"{self.crate_dirs[crate]}/src/lib.rs", build_only=False)
             self.assertLessEqual(expected, crate_gates, crate)
@@ -230,6 +234,36 @@ class AffectedStoreTests(unittest.TestCase):
             "checklist-server",
         }
         self.assertLessEqual(expected, GATE_PACKAGES["pass35"])
+
+    def test_pass36_gates_register_daily_workflow_store_areas(self):
+        for gate in (
+            "pass36_skill_catalog",
+            "pass36_worker_resume",
+            "pass36_host_delivery",
+            "pass36_triage_handoff",
+        ):
+            self.assertIn(gate, GATE_PACKAGES)
+        self.assertLessEqual(
+            {
+                "checklist-client",
+                "checklist-client-transport",
+                "checklist-object-operations",
+                "checklist-store-agent-service",
+                "checklist-store-tickets",
+            },
+            GATE_PACKAGES["pass36_skill_catalog"],
+        )
+        self.assertIn("checklist-store-agent-service", GATE_PACKAGES["pass36_worker_resume"])
+        self.assertIn("checklist-store-agent-service", GATE_PACKAGES["pass36_triage_handoff"])
+        self.assertLessEqual(
+            {
+                "checklist-client",
+                "checklist-store-agent-service",
+                "checklist-store-native-service",
+                "checklist-store-communication-service",
+            },
+            GATE_PACKAGES["pass36_host_delivery"],
+        )
 
     def test_unmapped_store_crate_and_unmapped_target_fail_safe(self):
         packages = [

@@ -58,6 +58,50 @@ The service sends the delivery ID, recipient generation, note time and optional 
 
 The host keeps the cooldown and outstanding state in memory. A restart clears both and sets a new activation cutoff. Notes created at or before that cutoff never wake. An earlier T3 queue item can survive. A timeout can leave the send outcome unknown. An inbox read or acknowledgment during preflight cancels the send and starts no cooldown. Pickup of the original delivery or a carried copy clears the wake, even if it arrives during send. A new generation for the recipient session also clears it.
 
+## Enrolled host delivery matrix (CL-664)
+
+Versions were read on 18 December 2026 without changing any host. Live service: `service_info` reports version 0.1.0,
+MCP protocol 2026-07-28 and `native_reply_listener` disabled (Claude relay stopped, Codex queue relay off). Nalgrove
+runs `checklist-container-host` from `/opt/checklist/release/checklist` (checklist-cli 0.1.0, started 18 December
+03:56 MST). The T3 container has Claude Code 2.1.352, codex-cli 0.178.0, agy 1.6.0, t3 v0.1.17-nightly.20261213.6145
+and `/shared/bin/checklist` checklist-cli 0.1.0. adama has macOS 27.0.1 (26A434), `/Library/ChecklistMachine/checklist`
+checklist-cli 0.1.0, Claude.app 19.28495.1, Claude Code 2.1.352 and Checklist.app 0.1.0.
+
+Server evidence is `server/crates/checklist-difftest/tests/pass36_host_delivery.rs`: 9 cases on a disposable
+PostgreSQL 19 store through real MCP, `GET /v1/host/deliveries/hints` (with and without `checklist-hint-wake-context: 1`)
+and `POST /v1/host/deliveries/{delivery_id}/result`. Its container host is simulated. It reads the real hint stream and
+posts the receipt the relay would post, but never runs `t3 thread send`. Relay decisions come from the
+`checklist-cli-container-relay` unit tests (128 pass). These are component results. CL-664 recorded no live production
+wake turn.
+
+| Host and provider | Observed versions | MCP pickup, inbox, ack | Native wake | Not supported or not observed |
+|---|---|---|---|---|
+| T3 container Claude (`t3code-claude`) | Claude Code 2.1.352, t3 v0.1.17-nightly.20261213.6145 | Proven on the isolated server: exact read by `notification_ref` and `delivery_id`, explicit ack, reply | Server hint, bounded context and `relayed` receipt proven; relay `sends_structured_context_when_present_in_wake` | Live T3 wake turn not observed. A wake can answer a pending T3 question (evidence note of 17 December 2026) |
+| T3 container Gemini (`t3code-gemini`, Antigravity) | agy 1.6.0 | Proven as handler and as direct recipient | Same as Claude; relay `wakes_antigravity_gemini_threads_and_rejects_mismatched_provider` | Live T3 wake turn not observed |
+| T3 container Codex (`t3code-codex`) | codex-cli 0.178.0 | Pickup only: one actionable copy, later ack | Refused by design: the server still hints, the relay refuses before any T3 command and posts `refused`/`codex_unsupported` | No Codex wake in T3 |
+| Standalone `agent-claude-1`, `agent-codex-1` | Not observed from this session | Same container-host MCP contract, not exercised separately | Not claimed | Versions and routes not observed |
+| Offline or disconnected session | Not applicable | Preview reports `unavailable`; an explicit send is refused (`FORBIDDEN`) and saves nothing | None | Not applicable |
+| macOS Claude Desktop (adama) | Claude.app 19.28495.1, macOS 27.0.1 | Proven for a `claude_desktop` session | The hint is the two-field desktop frame with no container wake, even with the header; the container receipt route returns 403. Desktop relay qualification stays historical (`claude_idle_wake` below) | Desktop relay on current versions not observed |
+| macOS Codex Desktop and CLI (adama) | No Codex.app in `/Applications`; CLI version not readable (no `node` on the SSH path) | Earlier rows below only | `codex_idle_wake` incomplete (below) | Current versions not observed |
+
+The suite proves these server rules across the exercised host classes:
+
+- A session that is orchestrator, handler and attached at once gets one delivery and one hint (`deduplicated: true`).
+- Only `message_ack` acknowledges. `relayed` or `refused` receipts, inbox and exact reads, `changes_list`, `my_work`
+  and replies leave the delivery `queued`. The timeline runs `queued`, each route attempt, then `acknowledged`.
+- Identical receipts are recorded once. A late `t3_timeout` after `relayed` returns the settled `relayed` receipt.
+  Uncertain `t3_timeout` and `t3_command` receipts send nothing again and keep pickup.
+- Replaying the exact admitted `message_send` returns the original message and delivery and adds no hint.
+- A `mention_target` prepared before a claim handoff is refused with `RECIPIENT_CHANGED` and saves nothing. A fresh
+  preview delivers one copy to the new holder and nothing to the old one. The handoff notice itself wakes the new holder.
+- Replies, notes acknowledged before the host reads its page, and deliveries for a superseded generation are never
+  hinted. Receipts for a superseded delivery are refused (403). After re-attestation the conversation gets no re-wake
+  and one pickup copy per earlier note.
+- A non-holder that receives a direct ticket note answers by naming the sender as `recipient`. A plain `reply_to` on
+  that ticket is refused with `FORBIDDEN`.
+
+Start and Open in T3 stay off (`T3_START_UNAVAILABLE`).
+
 ## Claude relay reply listener
 
 ### Test-slot isolation (CL-429)
