@@ -11,12 +11,16 @@ use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use checklist_store_review::evidence_attachment::{self, Attachment, AttachmentScope};
-use checklist_store_review::{evidence_target::check_decision_ref, manifest};
+use checklist_store_review::{council, evidence_target::check_decision_ref, manifest};
 use checklist_store_review::report_body::{Report, parse_report};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use uuid::Uuid;
+
+fn attachment_scope<'a>(work: &Review<'a>) -> AttachmentScope<'a> {
+    AttachmentScope { project: work.project, task: work.task, write: work.write }
+}
 
 fn invalid(error: Invalid) -> Fault {
     Fault::Rule("INVALID_INPUT", error.details())
@@ -32,11 +36,7 @@ pub(super) async fn attachment(
     id: &str,
     sha: &Value,
 ) -> Result<Attachment> {
-    let scope = AttachmentScope {
-        project: work.project,
-        task: work.task,
-        write: work.write,
-    };
+    let scope = attachment_scope(work);
     evidence_attachment::attachment(db, scope, id, sha).await
 }
 
@@ -102,16 +102,23 @@ pub(super) async fn submission(
     manifest::measures(&evidence, "evidence_manifest.measures").map_err(invalid)?;
     kind::normalize(db, work, &mut evidence, attempt, policy).await?;
     if evidence.get("playtest_bundle").is_some() {
-        let scope = AttachmentScope {
-            project: work.project,
-            task: work.task,
-            write: work.write,
-        };
+        let scope = attachment_scope(work);
         checklist_store_review::playtest::normalize(db, scope, &work.ticket["kind"], &mut evidence)
             .await?;
     }
+    verify_artifacts(db, work, &evidence).await?;
+    let check = council::Submission { scope: attachment_scope(work), ticket: &work.ticket,
+        attempt: &attempt.details, policy, contributors };
+    council::verify(db, check, &mut evidence).await?;
+    if evidence.to_string().len() > 180_000 {
+        return Err(bad("evidence_manifest", "at most 180000 bytes as JSON"));
+    }
+    Ok(evidence)
+}
+
+async fn verify_artifacts(db: &mut PgConnection, work: &Review<'_>, evidence: &Value) -> Result<()> {
     let field = "evidence_manifest.artifact_refs";
-    let artifacts = array_at(&evidence, "artifact_refs", field, 1_000).map_err(invalid)?;
+    let artifacts = array_at(evidence, "artifact_refs", field, 1_000).map_err(invalid)?;
     if evidence["kind"] == "artifact" && artifacts.is_empty() {
         return Err(Fault::stale_evidence(
             "artifact_refs_missing",
@@ -124,11 +131,7 @@ pub(super) async fn submission(
         return Err(bad(field, "empty array for kind decision"));
     }
     manifest::artifact_refs(field, artifacts).map_err(invalid)?;
-    refs(db, work, artifacts).await?;
-    if evidence.to_string().len() > 180_000 {
-        return Err(bad("evidence_manifest", "at most 180000 bytes as JSON"));
-    }
-    Ok(evidence)
+    refs(db, work, artifacts).await.map(|_| ())
 }
 
 async fn verify_coverage(

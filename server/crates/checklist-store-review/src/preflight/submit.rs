@@ -23,6 +23,13 @@ async fn validate_manifest(db: &mut PgConnection, ctx: &SubmitBodyCtx<'_>, paylo
     let kind = check_manifest_envelope(&ev, col)?.map(str::to_owned);
     check_manifest_kind_and_playtest(db, ctx, payload, &mut ev, kind.as_deref(), col).await?;
     check_artifact_refs(db, ctx, &ev, kind.as_deref(), col).await?;
+    if let (Some(task), Some(ticket), Some(policy), Some((_, _, _, attempt))) = (ctx.task, ctx.ticket, ctx.policy, ctx.attempt) {
+        let scope = AttachmentScope { project:ctx.project, task, write:false };
+        let pinned = attempt.get("policy_snapshot").filter(|p| attempt.get("council").is_some() && p.is_object())
+            .map(|p| checklist_store_projects::effective_policy(p, ticket["kind"].as_str().unwrap_or("work")));
+        let check = crate::council::Submission { scope, policy:pinned.as_ref().unwrap_or(policy), ticket, attempt, contributors:ctx.contributors };
+        col.err("evidence_manifest.council", crate::council::verify(db, check, &mut ev).await)?;
+    }
     col.check("manifest_and_capture", col.error_count() == before, None);
     Ok(())
 }

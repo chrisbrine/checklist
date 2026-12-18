@@ -45,7 +45,7 @@ pub async fn binding(db: &mut PgConnection, p: &str, session: &str) -> Result<Op
     lookup(db, p, session, true).await
 }
 
-async fn lookup(
+pub(crate) async fn lookup(
     db: &mut PgConnection,
     p: &str,
     session: &str,

@@ -2,6 +2,8 @@
 
 #[path = "review/batches.rs"]
 mod batches;
+#[path = "review/council.rs"]
+mod council;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "review/review_cursor.rs"]
@@ -10,6 +12,8 @@ mod review_cursor;
 mod runner_publication;
 #[path = "review/scenarios.rs"]
 mod scenarios;
+#[path = "review/setup.rs"]
+mod setup;
 #[path = "review/wire_receipts.rs"]
 mod wire_receipts;
 

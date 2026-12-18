@@ -64,7 +64,7 @@ pub struct Attachment {
 pub struct Publication {
     pub session: String,
     pub principal: String,
-    description: Option<String>,
+    pub(crate) description: Option<String>,
 }
 
 impl Publication {

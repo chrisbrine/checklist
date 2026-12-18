@@ -1,5 +1,7 @@
 # Handle work
 
+- [Fleet council profiles, pinned rounds and reviewer reports](council.md)
+
 Read the scope and claim rules before starting. Use the other procedures as needed.
 
 - [Confirm project and ticket scope](start-work.md)

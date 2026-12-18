@@ -4,6 +4,7 @@ Cite tickets, Triages and Epics as `KEY "Title"` (the name for groups) in notes,
 
 ## Parts
 
+- [Fleet council profiles, pinned rounds and reviewer reports](council.md)
 - [Eligibility, claiming and inspection](review-claim.md)
 - [Evidence, assessment and source freshness](review-evidence.md)
 - [Verdicts, implementation returns and completion](review-verdicts.md)

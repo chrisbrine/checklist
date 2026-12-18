@@ -21,7 +21,9 @@ pub(super) fn render(
         ticket["acceptance_revision"].as_i64().unwrap_or(1),
     );
     let policy_blockers = collect_policy_blockers(&attempt.details);
-    let ready = is_ready_to_submit(assembled, blockers, &policy_blockers);
+    let council = attempt.details.get("council");
+    let profile = checklist_domain::council::requirement(ticket);
+    let ready = council.is_none() && profile.is_none() && is_ready_to_submit(assembled, blockers, &policy_blockers);
     let target = json!({
         "project_id": project, "task_id": task_id, "task_key": ticket["key"].as_str().unwrap_or_default(),
         "attempt_id": attempt.id, "expected_revision": revision,
@@ -34,7 +36,7 @@ pub(super) fn render(
         "evidence_manifest": build_manifest_draft(assembled),
         "acceptance_evidence": assembled.draft_acceptance_evidence,
     });
-    json!({
+    let mut reply = json!({
         "read_only": true, "submission_effect": false, "claim_token_omitted": true,
         "ready_to_submit": ready, "target": target, "draft_submission": draft_submission,
         "acceptance_items": assembled.acceptance_items_summary,
@@ -46,7 +48,12 @@ pub(super) fn render(
         "uncertain_matches": assembled.uncertain_matches, "stale_evidence": assembled.stale_evidence,
         "missing_proof": assembled.missing_proof, "blockers": format_blockers(blockers, policy_blockers),
         "attachment_modes_and_limits": attachment_modes_and_limits(),
-    })
+    });
+    if council.is_some() || profile.is_some() {
+        reply["council"] = json!({"round":council, "required_profile":profile,
+            "next_step":"Use the pinned round_id or resolve a pending request with work_checkpoint. Add council results and artifact_refs to evidence_manifest."});
+    }
+    reply
 }
 
 fn is_ready_to_submit(assembled: &Assembled, blockers: &BlockersData, policy_blockers: &[Value]) -> bool {

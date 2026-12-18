@@ -101,6 +101,8 @@ Reconnect requires proof of the same enrolled installation/native generation, th
 
 ## Work, evidence, review and completion
 
+An optional [council round](mcp-contract.md#council-rounds) binds one Fleet snapshot and independently published reports to the implementation attempt, acceptance revision and exact target. An explicit `required_council` on an acceptance item adds a submission requirement. Membership grants no work authority. Council scores never produce a verdict, override the review rubric or satisfy an owner approval.
+
 See [exact source evidence](source-evidence.md) for implemented capture, agent-led requirement assessment, decision targets, invalidation and portable export behavior. Task prerequisites and linked follow-ups use [relations](relations.md).
 
 ```mermaid

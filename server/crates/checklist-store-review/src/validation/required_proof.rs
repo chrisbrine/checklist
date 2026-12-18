@@ -13,6 +13,10 @@ pub(super) fn evaluate_item(index: usize, item: &Value, row: Option<&Entry<'_>>,
     let parsed = checklist_domain::acceptance::parse_item(item, index)
         .map_err(|(field, expected)| Invalid::new(field, expected))?;
     let excerpt: String = parsed.text.chars().take(80).collect();
+    if let Some(profile) = parsed.required_council && row.is_none_or(|r| r.refs.is_empty()) {
+        return Ok(ItemOutcome::Uncovered(json!({"item":index+1,"item_index":index,"text":excerpt,
+            "required_council":profile, "reason":"council requirement needs evidence, not a limitation alone"})));
+    }
     if parsed.required_proof.is_empty() {
         return Ok(evaluate_plain_item(index, parsed.text, &excerpt, row));
     }
@@ -102,6 +106,7 @@ pub fn contract_acceptance(ticket: &Value) -> Result<Vec<Value>, Fault> {
             "kind": "acceptance", "sha256": Digest::hash(parsed.text.as_bytes()),
         });
         if !parsed.required_proof.is_empty() { item["required_proof"] = json!(parsed.required_proof); }
+        if let Some(profile) = parsed.required_council { item["required_council"] = json!(profile); }
         Ok(item)
     }).collect()
 }

@@ -1,13 +1,10 @@
 //! Checkpoint revision guards, prior lookup, and change summary helpers (CL-644).
 
 use super::{Result, Work, attempts};
-use checklist_store_projects::Fault;
 pub(super) use checklist_store_projects::checkpoint::{
     AttemptMeta, StructuredCheckpoint, load_required_dependencies, sanitize_ordinary_reply,
 };
-use checklist_store_projects::checkpoint::{
-    load_open_directions, parse_checkpoint as parse_shared,
-};
+use checklist_store_projects::{Fault, checkpoint};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -17,11 +14,12 @@ pub(super) struct PriorCheckpoint {
     pub policy_revision: Option<i64>,
 }
 
-pub(super) fn parse_checkpoint(
+pub(super) fn prepare_report(
     args: &Value,
     attempt: &attempts::Attempt,
+    ticket: &Value,
 ) -> Result<StructuredCheckpoint> {
-    parse_shared(
+    let mut parsed = checkpoint::parse_checkpoint(
         args,
         AttemptMeta {
             id: &attempt.id,
@@ -29,7 +27,26 @@ pub(super) fn parse_checkpoint(
             phase: &attempt.phase,
             policy_revision: attempt.policy_revision,
         },
-    )
+    )?;
+    let supersedes = args.get("supersedes_council");
+    if args.get("council").is_some() || supersedes.is_some() {
+        if attempt.phase != "implementation" || attempt.parent.is_some() {
+            return Err(Fault::code("STALE_CLAIM"));
+        }
+        let raw = args["council"].to_string();
+        checkpoint::reject_credentials_with_token(&raw, "council", args["claim_token"].as_str())?;
+        let round = checklist_domain::council::pin(
+            ticket,
+            &attempt.details["council"],
+            &args["council"],
+            supersedes,
+            checklist_store_projects::new_id(),
+        )
+        .map_err(checklist_store_review::council::invalid)?;
+        parsed.report["council"] = round.clone();
+        parsed.record["council"] = round;
+    }
+    Ok(parsed)
 }
 
 pub(super) fn check_expected_revision(args: &Value, attempt: &attempts::Attempt) -> Result<()> {
@@ -46,10 +63,8 @@ pub(super) fn check_expected_revision(args: &Value, attempt: &attempts::Attempt)
         return Err(Fault::Rule(
             "REVISION_CONFLICT",
             json!({
-                "field": "expected_revision",
-                "attempt_id": attempt.id,
-                "expected_revision": expected,
-                "current_revision": attempt.revision
+                "field": "expected_revision", "attempt_id": attempt.id,
+                "expected_revision": expected, "current_revision": attempt.revision
             }),
         ));
     }
@@ -61,8 +76,7 @@ pub(super) async fn load_prior_checkpoint(
     project: &str,
     task: &str,
 ) -> Result<Option<PriorCheckpoint>> {
-    let row = checklist_store_projects::checkpoint::load_latest_checkpoint_record(db, project, task)
-        .await?;
+    let row = checkpoint::load_latest_checkpoint_record(db, project, task).await?;
     Ok(row.map(|(id, created_at, _, details)| PriorCheckpoint {
         id,
         created_at,
@@ -76,7 +90,7 @@ pub(super) async fn load_changes_since_prior(
     attempt: &attempts::Attempt,
     prior: Option<&PriorCheckpoint>,
 ) -> Result<Value> {
-    let directions = load_open_directions(db, work.project, work.task).await?;
+    let directions = checkpoint::load_open_directions(db, work.project, work.task).await?;
     let requests = load_task_requests(db, work.project, work.task).await?;
     let current_policy_rev = work.settings["policy_revision"].as_i64().unwrap_or(1);
     let baseline_policy_rev = prior

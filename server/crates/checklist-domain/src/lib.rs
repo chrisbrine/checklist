@@ -4,6 +4,7 @@ pub use checklist_wire::{acceptance, browser_media, browser_selector, browser_wr
 
 #[cfg(feature = "native")]
 pub mod catalog_rules;
+pub use checklist_wire::council;
 #[cfg(feature = "native")]
 pub mod error_recovery;
 #[cfg(feature = "native")]

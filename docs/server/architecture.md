@@ -11,6 +11,7 @@ store or routes the action to a different server.
 <!-- quality-crate-map -->
 | Crate | Owns | Internal dependencies |
 |---|---|---|
+| checklist-council | Fleet v1 interchange validation, round transitions and report bindings. No model selection or I/O. |  |
 | checklist-domain | Command and wire types, validators, state transitions, authorization facts and error codes. Pure decisions over supplied facts. | checklist-wire |
 | checklist-store-activity | Authenticated activity cursors, projections and transaction-local health types. | checklist-domain, checklist-store-core, checklist-store-cursors |
 | checklist-store-activity-service | Authenticated activity and health reads, history, event streaming and retirement routes. | checklist-domain, checklist-store-activity, checklist-store-admission, checklist-store-communication, checklist-store-core, checklist-store-events, checklist-store-projects |
@@ -80,7 +81,7 @@ store or routes the action to a different server.
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-delta, checklist-object-operations |
 | checklist-object-delta | CL-697/CL-704 incremental object sealing, WAL checkpoints, delta manifests, and retirement planning | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
-| checklist-wire | Portable JSON admission and browser read, media and write wire types. |  |
+| checklist-wire | Portable JSON admission and browser read, media and write wire types. | checklist-council |
 | checklist-web-core | Portable WebAssembly decoding for scoped browser projections | checklist-domain |
 | checklist-web-gateway | CL-552 private browser sessions, route mapping and bounded gateway proxy | checklist-domain |
 | checklist-quality | Source analysis, quality policy and the baseline ratchet | checklist-quality-compiler, checklist-quality-sql |

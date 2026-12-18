@@ -324,6 +324,20 @@ mod capability_tests {
     }
 
     #[test]
+    fn council_fields_are_discoverable_without_new_tools() {
+        let fields = |name| super::super::find_tool(name).unwrap().definition()["inputSchema"]["properties"].clone();
+        let profiles = serde_json::json!(["full", "mini", "small"]);
+        let acceptance = &fields("task_create")["acceptance"]["items"]["oneOf"][1]["properties"];
+        assert_eq!(acceptance["required_council"]["enum"], profiles);
+        let checkpoint = fields("work_checkpoint");
+        assert_eq!(checkpoint["council"]["properties"]["profile"]["enum"], profiles);
+        assert_eq!(checkpoint["supersedes_council"]["type"], "string");
+        let submit = fields("work_submit");
+        let council = &submit["evidence_manifest"]["properties"]["council"];
+        assert_eq!(council["required"], serde_json::json!(["round_id", "results"]));
+    }
+
+    #[test]
     fn ticket_catalog_publishes_create_key_and_guarded_epic_moves() {
         let create_tool = super::super::find_tool("task_create").unwrap();
         let create = create_tool.definition();

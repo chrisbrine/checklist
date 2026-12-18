@@ -768,6 +768,28 @@ These handlers share domain validation but are not agent tools:
 - File/Finder grants, integration registration/bootstrap diagnostics, export, later authorized transfer/restore and trash purge. No migration now. Runtime/endpoint enrollment is explicit; proposed task text cannot authorize it.
 - Checklist-only `development_build`/`development_status` use its fixed approved helper and source fingerprint, never arbitrary command execution. Required installed-build verification must pass before ordinary Checklist enhancement completion. See [self-hosting](self-hosting.md).
 
+## Council rounds
+
+An orchestrator can select a Fleet panel per round. The top-level implementation holder records it before submission. Ordinary submissions and review claims keep their existing contract. See the [agent procedure](../skills/checklist/references/council.md).
+
+- `task_create.acceptance` and `task_edit.patch.acceptance` objects optionally carry `required_council` with `full`, `mini` or `small` (Small model). All explicit profiles on one ticket must agree. This adds to the other required proofs. A limitation alone is insufficient. The profile appears in acceptance summaries and the hashed review contract. Free text still binds the reviewer, including any named reviewer, threshold, independent verdict or approval.
+- `work_checkpoint.council` accepts a request such as `{"profile":"mini","effort":"medium"}` with optional effort and `targetRevision`, or the complete v1 snapshot from Fleet’s `council/scripts/resolve.py`. Fleet alone resolves models and trusted release signals against available capabilities and `council/references/profiles.json`. Use medium for routine checks and high for complex design. For Checklist, `targetRevision` is the lowercase SHA-256 of the source capture or a reviewed artifact in `artifact_refs`.
+- The request yields a `request_id`. The snapshot must match requested fields and acceptance revision. Only a resolved checkpoint issues a `round_id`. Repeating identical input retains the ID. Checkpoints without council fields leave the round intact. To retire a round explicitly, send its ID in `supersedes_council` with a new request or snapshot. The earlier checkpoint remains in history. A new attempt starts fresh.
+- Snapshots contain integer `schemaVersion` 1, `profile`, opaque nonblank `registryRevision`, `targetRevision`, ordered `members` and optional string `warnings`. Each member gives `role`, `driverKind`, `providerInstanceId`, `model`, `effortOption` and uniform `effort`. Checklist checks the v1 role order and driver/option pairs, distinct models and completeness. The host verifies availability, registry provenance and actual model and effort. A self-reported snapshot proves no identity. Checklist never launches or polls providers.
+- Each member publishes a separate original managed report through `attachment_add` with description `council <round_id> <role> <outcome>`. The outcome is up to 200 bytes on one line. Include scores, actual assignments and reasons in the reports. In `work_submit` or each `batch_submit` member, include all reports in `evidence_manifest.artifact_refs`. Add `evidence_manifest.council` as in the following example, replacing the placeholders with returned IDs and digests.
+
+```json
+{
+  "round_id": "<resolved round ID>",
+  "results": [
+    {"role":"codex.primary","outcome":"9/10","artifact_id":"<first report>","sha256":"<first digest>"},
+    {"role":"claude.primary","outcome":"8/10","artifact_id":"<second report>","sha256":"<second digest>"}
+  ]
+}
+```
+
+`work_submit_prepare` surfaces the pending or pinned round and leaves the draft unready until the caller supplies results. `work_validate` and submission check the ticket, target, pinned order and original report publications. Omission after selection, unresolved requests, changed outcomes and mismatched profiles fail with `INVALID_INPUT`. Each original uploader must have a current eligible project session of the corresponding provider. Contributor and repeated identities fail `REVIEW_INDEPENDENCE`. The server derives the session IDs and includes the frozen snapshot, warnings and results in `review_context.target_manifest.evidence.council`. Check the reports against actual host evidence, project rules and the existing rubric. Submission enters the normal gates. A council score has no automatic effect on them.
+
 ## Exact review claim example
 
 ```json

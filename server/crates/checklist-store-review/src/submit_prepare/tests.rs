@@ -218,6 +218,17 @@ fn unambiguous_independent_runner_and_clean_blockers_yield_roundtrip_ready_draft
     assert_eq!(reply["draft_submission"]["acceptance_evidence"][0]["observation"], "installed");
     assert_eq!(reply["draft_submission"]["acceptance_evidence"][0]["evidence_refs"][0]["kind"], "check_runner_report");
     assert_eq!(reply["attachment_modes_and_limits"]["managed"]["max_bytes"], 524_288_000);
+    assert!(reply.get("council").is_none());
+    let mut required = ticket;
+    required["acceptance"][0]["required_council"] = json!("mini");
+    let draft = render("proj-1", &required, &attempt, &assembled, &empty_blockers(), "cur-2".into());
+    assert_eq!(draft["ready_to_submit"], false);
+    assert_eq!(draft["council"]["required_profile"], "mini");
+    let mut pending = attempt;
+    pending.details["council"] = json!({"request_id":"pending", "request":{"profile":"mini"}});
+    let draft = render("proj-1", &required, &pending, &assembled, &empty_blockers(), "cur-2".into());
+    assert_eq!(draft["council"]["round"], pending.details["council"]);
+    assert!(draft["draft_submission"]["evidence_manifest"].get("council").is_none());
 }
 
 #[test]

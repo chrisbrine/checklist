@@ -1186,6 +1186,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-council"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "checklist-difftest"
 version = "0.1.0"
 dependencies = [
@@ -2190,6 +2197,7 @@ dependencies = [
 name = "checklist-wire"
 version = "0.1.0"
 dependencies = [
+ "checklist-council",
  "serde",
  "serde_json",
  "uuid",

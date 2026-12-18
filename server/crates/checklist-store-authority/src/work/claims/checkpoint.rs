@@ -1,6 +1,6 @@
 use super::checkpoint_details::{
     PriorCheckpoint, StructuredCheckpoint, check_expected_revision, load_changes_since_prior,
-    load_prior_checkpoint, load_required_dependencies, parse_checkpoint, sanitize_ordinary_reply,
+    load_prior_checkpoint, load_required_dependencies, prepare_report, sanitize_ordinary_reply,
 };
 use super::{Result, Work, attempts, eligible, reservations, scope_input};
 use crate::WorkProofs;
@@ -65,7 +65,7 @@ async fn prepare_checkpoint(
         return Ok((None, None));
     }
     let prior = load_prior_checkpoint(db, work.project, work.task).await?;
-    let parsed = parse_checkpoint(args, attempt)?;
+    let parsed = prepare_report(args, attempt, &work.ticket)?;
     Ok((prior, Some(parsed)))
 }
 

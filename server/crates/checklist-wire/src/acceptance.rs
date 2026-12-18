@@ -13,6 +13,7 @@ const PROOF_EXPECTED: &str = "array of proof kinds from test, installed, native,
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptanceItem<'a> {
     pub text: &'a str,
+    pub required_council: Option<&'a str>,
     pub required_proof: Vec<&'static str>,
 }
 
@@ -22,6 +23,7 @@ pub fn parse_item(item: &Value, index: usize) -> Result<AcceptanceItem<'_>, (Str
         Value::String(raw) => Ok(AcceptanceItem {
             text: parse_text(raw, &format!("acceptance[{index}]"))?,
             required_proof: Vec::new(),
+            required_council: None,
         }),
         Value::Object(obj) => {
             let text_field = format!("acceptance[{index}].text");
@@ -37,6 +39,16 @@ pub fn parse_item(item: &Value, index: usize) -> Result<AcceptanceItem<'_>, (Str
             Ok(AcceptanceItem {
                 text,
                 required_proof,
+                required_council: obj
+                    .get("required_council")
+                    .map(crate::council::profile)
+                    .transpose()
+                    .map_err(|e| {
+                        (
+                            format!("acceptance[{index}].required_council"),
+                            e.to_owned(),
+                        )
+                    })?,
             })
         }
         _ => Err((
@@ -61,10 +73,24 @@ pub fn normalize_items(value: &Value) -> Result<Vec<Value>, (String, String)> {
                 format!("array of at most {MAX_ITEMS} acceptance items"),
             )
         })?;
+    let mut required = None;
     items
         .iter()
         .enumerate()
-        .map(|(index, item)| normalize_one(item, index))
+        .map(|(index, item)| {
+            let row = normalize_one(item, index)?;
+            if let Some(profile) = row.get("required_council")
+                && required
+                    .replace(profile.clone())
+                    .is_some_and(|old| old != *profile)
+            {
+                return Err((
+                    format!("acceptance[{index}].required_council"),
+                    "one profile per ticket".into(),
+                ));
+            }
+            Ok(row)
+        })
         .collect()
 }
 
@@ -75,11 +101,15 @@ pub fn summarize_requirements(items: &[Value]) -> Vec<Value> {
         .enumerate()
         .filter_map(|(index, raw)| {
             let parsed = parse_item(raw, index).ok()?;
-            Some(json!({
+            let mut row = json!({
                 "item": index,
                 "text": parsed.text,
                 "required_proof": parsed.required_proof,
-            }))
+            });
+            if let Some(profile) = parsed.required_council {
+                row["required_council"] = json!(profile);
+            }
+            Some(row)
         })
         .collect()
 }
@@ -95,13 +125,15 @@ fn normalize_one(item: &Value, index: usize) -> Result<Value, (String, String)> 
             "non-empty string or object with text and optional required_proof".into(),
         ));
     };
-    if let Some(unknown) = obj
-        .keys()
-        .find(|key| !matches!(key.as_str(), "id" | "text" | "required_proof"))
-    {
+    if let Some(unknown) = obj.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "id" | "text" | "required_proof" | "required_council"
+        )
+    }) {
         return Err((
             format!("acceptance[{index}].{unknown}"),
-            "only id, text and required_proof".into(),
+            "only id, text, required_proof and required_council".into(),
         ));
     }
     let id = parse_optional_id(obj.get("id"), index)?;
@@ -117,6 +149,9 @@ fn normalize_one(item: &Value, index: usize) -> Result<Value, (String, String)> 
     out.insert("text".into(), Value::String(raw_text.to_owned()));
     if !parsed.required_proof.is_empty() {
         out.insert("required_proof".into(), json!(parsed.required_proof));
+    }
+    if let Some(profile) = parsed.required_council {
+        out.insert("required_council".into(), json!(profile));
     }
     Ok(Value::Object(out))
 }
@@ -240,7 +275,10 @@ mod tests {
                 .0,
             "acceptance[0].id"
         );
-        assert_eq!(normalize_items(&json!("not-array")).unwrap_err().0, "acceptance");
+        assert_eq!(
+            normalize_items(&json!("not-array")).unwrap_err().0,
+            "acceptance"
+        );
     }
 
     #[test]
@@ -256,5 +294,21 @@ mod tests {
                 json!({"item": 1, "text": "Second", "required_proof": ["installed", "owner"]}),
             ]
         );
+    }
+
+    #[test]
+    fn council_profile_is_additive_and_unambiguous() {
+        use crate::acceptance::{normalize_items, summarize_requirements};
+        let mut criteria =
+            json!([{"text":"Review","required_council":"mini","required_proof":["test"]},"Plain"]);
+        let saved = normalize_items(&criteria).unwrap();
+        let summary = summarize_requirements(&saved);
+        assert_eq!(summary[0]["required_proof"], json!(["test"]));
+        assert_eq!(summary[0]["required_council"], "mini");
+        assert!(summary[1].get("required_council").is_none());
+        for other in ["small", "bogus"] {
+            criteria[1] = json!({"text":"Conflict", "required_council":other});
+            assert!(normalize_items(&criteria).is_err());
+        }
     }
 }

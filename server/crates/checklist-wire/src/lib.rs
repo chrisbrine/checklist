@@ -7,6 +7,7 @@ pub mod browser_write;
 pub mod catalog_contract;
 mod catalog_gates;
 mod catalog_sets;
+pub use checklist_council as council;
 pub mod delivery_timeline;
 pub mod evidence_wire;
 pub mod expected_response;

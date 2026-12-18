@@ -129,7 +129,7 @@ fn submission(claim: &Value, report: &Value) -> Value {
     args
 }
 
-async fn publish(
+pub(super) async fn publish(
     case: &Case,
     task: &Value,
     agent: usize,
@@ -139,7 +139,7 @@ async fn publish(
     let id_value = Uuid::new_v4();
     let attachment = id_value.to_string();
     let issuer = &case.agents[agent];
-    let hash = Digest::hash(b"Synthetic installed check-runner report");
+    let hash = Digest::hash(description.as_bytes());
     // This is the persisted shape from managed attachment_add before reporter
     // session lookup. The mutable visible description has since been edited.
     sqlx::query(include_str!("runner_publication.sql"))
