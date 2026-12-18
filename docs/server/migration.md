@@ -92,7 +92,9 @@ structural index leaves out, so `payload_too_large` records no unproven row for
 it: no index writer could clear one, and the retention proof matches current
 storage-job documents directly. Its `invalid_payload` still does. Migration
 `070233` (CL-706) retires the rows earlier imports wrote for such jobs after it
-proves the job names no Epic or retired Epic target.
+proves that neither the job's current header, items and pages nor its detached
+`legacy_payload_id` body names an Epic, an Epic history event or a retired Epic
+target.
 Other lines use null. Key tuples remain in byte-exact lexicographic order.
 Order events by numeric `seq`. An invalid value
 or unknown family stops export with a type and scoped ID in operator-only diagnostics.

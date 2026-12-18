@@ -7,38 +7,63 @@
 -- them (PURGE_LIMIT), `clear_object_reason` returned `reference_unproved` for every
 -- object, and Epic deletion refused with EPIC_HISTORY_UNPROVEN.
 --
--- Retire such a row only after proving what it could still guard: no key or string
--- value of the job's current header, item or descriptor-page documents names an Epic or
--- a retired Epic target (`retention_references` compares the full UTF-8 bytes). Import
--- already walked each complete legacy body and wrote a raw `epic_incoming_refs` row for
--- every Epic it named, so a retired row has nothing to reindex. A job that names one keeps
--- its row, as do markers of every other source, `invalid_payload` markers and events.
+-- Retire such a row only after proving what it could still guard. No key or string value
+-- of the job's current documents may name an Epic, an Epic's own history event (Epic
+-- deletion targets both) or a retired Epic target, with full UTF-8 byte comparison. The
+-- documents are the header, every item, every descriptor page and the detached legacy
+-- body: import moves a header body over 122,880 bytes to `legacy_payload_id` and keeps
+-- `details` empty. A detached body that cannot be read back exactly proves nothing.
+-- Import already walked each complete legacy body and wrote a raw `epic_incoming_refs` row
+-- for every Epic it named, so a retired row has nothing to reindex. Every other row stays:
+-- jobs that name a target, other sources, `invalid_payload` rows and events.
 SET LOCAL search_path TO checklist, pg_catalog;
 
 -- A reference proof or repair holds the corpus fence exclusively.
 SELECT 1 FROM epic_reference_fence WHERE singleton FOR UPDATE;
 
-WITH keys AS MATERIALIZED (
-    SELECT COALESCE(array_agg(target), '{}') AS targets FROM (
+-- The targets enter the statement as one constant array, so each string probes a hash of
+-- them; a parameter array is searched linearly (about 4 times slower on production).
+DO $repair$
+DECLARE
+    targets text;
+BEGIN
+    SELECT COALESCE(array_agg(target), '{}')::text INTO targets FROM (
         SELECT id::text AS target FROM epics
         UNION SELECT target::text FROM retired_epic_targets
-    ) named
-), imported AS MATERIALIZED (
-    SELECT u.source_project_id, u.source_id, j AS job
-    FROM epic_unproven_sources u
-    JOIN storage_jobs j ON j.id = u.source_id AND j.project_id = u.source_project_id
-    WHERE u.source_kind = 'record' AND u.reason = 'payload_too_large'
-), proven AS (
-    SELECT i.source_project_id, i.source_id FROM imported i
-    WHERE NOT retention_references(storage_job_document(i.job), (SELECT targets FROM keys))
-      AND NOT EXISTS (
-          SELECT FROM storage_job_items item WHERE item.job_id = i.source_id
-            AND retention_references(item.descriptor, (SELECT targets FROM keys)))
-      AND NOT EXISTS (
-          SELECT FROM storage_job_descriptor_pages page WHERE page.job_id = i.source_id
-            AND retention_references(to_jsonb(page), (SELECT targets FROM keys)))
-)
-DELETE FROM epic_unproven_sources u
-USING proven p
-WHERE u.source_project_id = p.source_project_id AND u.source_kind = 'record'
-  AND u.source_id = p.source_id AND u.reason = 'payload_too_large';
+        UNION SELECT e.id::text FROM events e
+              JOIN epics epic ON (epic.project_id, epic.id) = (e.project_id, e.entity_id)
+    ) named;
+    EXECUTE format($sql$
+        WITH imported AS MATERIALIZED (
+            SELECT u.source_project_id, u.source_id, j AS job
+            FROM epic_unproven_sources u
+            JOIN storage_jobs j ON j.id = u.source_id AND j.project_id = u.source_project_id
+            WHERE u.source_kind = 'record' AND u.reason = 'payload_too_large'
+        ), documents AS (
+            SELECT i.source_id, storage_job_document(i.job) AS doc FROM imported i
+            UNION ALL
+            SELECT i.source_id, item.descriptor FROM imported i
+            JOIN storage_job_items item ON item.job_id = i.source_id
+            UNION ALL
+            SELECT i.source_id, to_jsonb(page) FROM imported i
+            JOIN storage_job_descriptor_pages page ON page.job_id = i.source_id
+            UNION ALL
+            SELECT i.source_id, retention_receipt_payload((i.job).legacy_payload_id)
+            FROM imported i WHERE (i.job).legacy_payload_id IS NOT NULL
+        ), named AS (
+            SELECT DISTINCT d.source_id FROM documents d
+            WHERE d.doc IS NULL OR EXISTS (
+                SELECT FROM jsonb_path_query(d.doc, 'strict $.**') AS tree(token)
+                WHERE CASE jsonb_typeof(token)
+                    WHEN 'object' THEN token ?| %1$L::text[]
+                    WHEN 'string' THEN (token #>> '{}') COLLATE "C" = ANY(%1$L::text[])
+                    ELSE false END)
+        )
+        DELETE FROM epic_unproven_sources u
+        USING imported i
+        WHERE u.source_project_id = i.source_project_id AND u.source_kind = 'record'
+          AND u.source_id = i.source_id AND u.reason = 'payload_too_large'
+          AND NOT EXISTS (SELECT FROM named n WHERE n.source_id = i.source_id)
+    $sql$, targets);
+END
+$repair$;

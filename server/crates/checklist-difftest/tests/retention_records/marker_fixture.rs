@@ -22,6 +22,10 @@ pub(crate) async fn repair_retires_only_storage_job_markers_that_name_no_epic() 
         "legacy-event",
         "legacy-manifest",
         "page-job",
+        "payload-corrupt-job",
+        "payload-epic-job",
+        "payload-event-job",
+        "payload-retired-job",
         "retired-job",
         "scope-job",
     ];
@@ -59,8 +63,9 @@ async fn seed_repair_cases(f: &Fixture) {
     for (id, project, details, fields) in jobs {
         let item = json!({"object_id": Uuid::new_v4().to_string(), "fields": parse(fields)});
         let job = (project, id, "done_evidence", "completed");
-        legacy_job(f, job, &parse(details), &[item]).await;
+        legacy_job(f, job, &parse(details), &[item], None).await;
     }
+    seed_detached_cases(f).await;
     sqlx::query(
         "INSERT INTO checklist.storage_job_descriptor_pages
              (project_id,job_id,page_id,page_generation,first_item,item_count)
@@ -98,6 +103,60 @@ async fn seed_repair_markers(f: &Fixture) {
     }
     insert_marker(f, ("record", "invalid-job", PROJECT, "invalid_payload")).await;
     insert_marker(f, ("event", "legacy-event", PROJECT, "payload_too_large")).await;
+}
+
+/// Jobs as import stores a header body over 122,880 bytes: `details` empty and the body
+/// in `legacy_payload_id`. Only the quiet one, over 2 MB like production's, is proved.
+async fn seed_detached_cases(f: &Fixture) {
+    epic_history_event(f, "epic-history-event").await;
+    let bodies = [
+        ("payload-quiet-job", 2_100_000, "note", "plain"),
+        ("payload-epic-job", 200_000, "epic_id", "epic"),
+        ("payload-retired-job", 200_000, "note", "retired-epic"),
+        (
+            "payload-event-job",
+            200_000,
+            "history",
+            "epic-history-event",
+        ),
+        ("payload-corrupt-job", 300_000, "note", "plain"),
+    ];
+    for (id, pad, field, value) in bodies {
+        let body = json!({"pad": "x".repeat(pad), field: value}).to_string();
+        let payload = detached_payload(f, &body).await;
+        let job = (PROJECT, id, "done_evidence", "completed");
+        legacy_job(f, job, &json!({}), &[], Some(payload)).await;
+        insert_marker(f, ("record", id, PROJECT, "payload_too_large")).await;
+    }
+    // A missing part: the body cannot be read back, so it proves nothing.
+    sqlx::query(
+        "DELETE FROM checklist.payload_parts WHERE ordinal=0 AND payload_id=(
+             SELECT legacy_payload_id FROM checklist.storage_jobs WHERE id='payload-corrupt-job')",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+}
+
+/// An `epic_created` event of the Epic `epic`; Epic deletion targets its ID too.
+async fn epic_history_event(f: &Fixture, id: &str) {
+    sqlx::query(
+        "WITH head AS (
+             UPDATE checklist.installation SET event_head=event_head+1 RETURNING event_head
+         ), reserved AS (
+             INSERT INTO checklist.event_ids(id,seq,occurred_at)
+             SELECT $2,event_head,clock_timestamp() FROM head RETURNING id,seq,occurred_at
+         )
+         INSERT INTO checklist.events(id,seq,occurred_at,project_id,entity_id,actor,kind,
+             entity_kind,visibility,payload)
+         SELECT id,seq,occurred_at,$1,'epic','fixture','epic_created','epic','project','{}'
+         FROM reserved",
+    )
+    .bind(PROJECT)
+    .bind(id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
 }
 
 /// Both fixture projects with their work fence, the Epic `epic` and three statuses.
@@ -155,23 +214,27 @@ pub(crate) async fn managed_original(f: &Fixture, ticket: &str, attachment: &str
     tx.commit().await.unwrap();
 }
 
-/// A legacy `ticket_object_delete` job of `legacy-ticket` with one item per descriptor.
+/// A legacy `ticket_object_delete` job of `legacy-ticket` with one item per descriptor
+/// and, like an imported header body over 122,880 bytes, an optional detached body.
 pub(crate) async fn legacy_job(
     f: &Fixture,
     job: (&str, &str, &str, &str),
     details: &Value,
     items: &[Value],
+    legacy_payload: Option<Uuid>,
 ) {
     let (project, id, cause, state) = job;
     sqlx::query(
-        "INSERT INTO checklist.storage_jobs(id,project_id,task_id,cause,revision,kind,state,created_at,details)
-         VALUES ($2,$1,'legacy-ticket',$3,1,'ticket_object_delete',$4,'2026-10-23T00:00:00Z',$5)",
+        "INSERT INTO checklist.storage_jobs(id,project_id,task_id,cause,revision,kind,state,created_at,
+             details,legacy_payload_id)
+         VALUES ($2,$1,'legacy-ticket',$3,1,'ticket_object_delete',$4,'2026-10-23T00:00:00Z',$5,$6)",
     )
     .bind(project)
     .bind(id)
     .bind(cause)
     .bind(state)
     .bind(details)
+    .bind(legacy_payload)
     .execute(&f.pool)
     .await
     .unwrap();
@@ -191,6 +254,21 @@ pub(crate) async fn legacy_job(
 /// `token`. Its trigger records the row that `large_records` proves by streaming.
 pub(crate) async fn large_record(f: &Fixture, ticket: &str, token: &str) {
     let text = json!({"pad": "x".repeat(2_100_000), "named": token}).to_string();
+    let payload = detached_payload(f, &text).await;
+    sqlx::query(
+        "INSERT INTO checklist.workflow_records(id,project_id,task_id,family,revision,state,details,payload_id)
+         VALUES ($2||'-evidence',$1,$2,'source_capture',1,'historical','{}',$3)",
+    )
+    .bind(PROJECT)
+    .bind(ticket)
+    .bind(payload)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+}
+
+/// `text` as a detached payload in 256 KiB parts.
+pub(crate) async fn detached_payload(f: &Fixture, text: &str) -> Uuid {
     let parts: Vec<&[u8]> = text.as_bytes().chunks(256 * 1024).collect();
     let payload = Uuid::new_v4();
     let mut tx = f.pool.begin().await.unwrap();
@@ -214,17 +292,8 @@ pub(crate) async fn large_record(f: &Fixture, ticket: &str, token: &str) {
     .execute(&mut *tx)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO checklist.workflow_records(id,project_id,task_id,family,revision,state,details,payload_id)
-         VALUES ($2||'-evidence',$1,$2,'source_capture',1,'historical','{}',$3)",
-    )
-    .bind(PROJECT)
-    .bind(ticket)
-    .bind(payload)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
     tx.commit().await.unwrap();
+    payload
 }
 
 /// A ticket closed `age` days ago, unless it is open.

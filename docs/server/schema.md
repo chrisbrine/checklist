@@ -378,7 +378,9 @@ A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed. Migration `070233`
 (CL-706) retires the `payload_too_large` rows move import wrote for oversized storage jobs
-once it proves the job names no Epic or retired target.
+once it proves that no document of the job (header, items, descriptor pages and the
+detached `legacy_payload_id` body) names an Epic, an Epic's own history event or a retired
+target. A detached body that cannot be read back exactly keeps the row.
 
 Within 250 ms and at most 10,000 own history events, prove no current tickets
 (`EPIC_HAS_TICKETS`), no prior members or member events (`EPIC_HELD_TICKETS`), and

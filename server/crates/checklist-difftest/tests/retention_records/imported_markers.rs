@@ -7,7 +7,8 @@
 
 use super::identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
 use super::marker_fixture::{
-    aged_ticket, fixture, large_record, legacy_job, managed_original, marker_sources, repair,
+    aged_ticket, detached_payload, fixture, large_record, legacy_job, managed_original,
+    marker_sources, repair,
 };
 use checklist_domain::retention_records::ClosedPolicy;
 use checklist_store_retention::retention_records as retention;
@@ -213,7 +214,8 @@ async fn seed_holds(f: &Fixture) {
 }
 
 /// Production's 76 rows name 57 completed and 6 quarantined done-evidence jobs and 13
-/// task-purge jobs. Their items name the attachments and objects they removed.
+/// task-purge jobs. Their items name the attachments and objects they removed. Like each
+/// of them, the body is a detached legacy payload over 2 MB and `details` is empty.
 async fn seed_legacy_jobs(f: &Fixture) {
     let jobs = [
         (PROJECT, "legacy-job-1", "done_evidence", "completed"),
@@ -235,7 +237,10 @@ async fn seed_legacy_jobs(f: &Fixture) {
                        "kind": "attachment_original", "state": "removed", "task_id": "legacy-ticket"})
             })
             .collect();
-        legacy_job(f, job, &json!({"settings_revision": 1}), &items).await;
+        let body = json!({"cause": job.2, "state": job.3, "objects": items,
+                          "settings_revision": 1, "pad": "x".repeat(2_000_000)});
+        let payload = detached_payload(f, &body.to_string()).await;
+        legacy_job(f, job, &json!({}), &items, Some(payload)).await;
     }
 }
 
