@@ -3,12 +3,13 @@
 Part of [coordination](coordinate.md).
 
 4. While a submitted ticket waits for a verdict, nobody writes in its review target. Keep the captured source immutable.
-   With scoped freshness installed, protect every read/write file scope of its attempt, its `additional_paths`, and every `AGENTS.md`, `CLAUDE.md` and `docs/agents/*.md` at any depth, including new instruction files (CL-627).
-   Legacy captures and unscoped attempts keep whole-inventory freshness; see [scoped source freshness](review-evidence.md) (repo reference: `docs/source-evidence.md`).
-5. Immediately after the install/deploy release note, before any ticket owner submits, the implementation orchestrator opens the commit and push slot.
-   Check the diff for private material, commit and push, record the receipts, then close the slot. Checkout writes in this slot affect only `.git`.
+   Native Rust `work_source_capture` archives the whole working tree, so nobody changes the shared tree while a whole-tree review is open; finished wave workers wait in a [capture window](review-route.md).
+   Legacy scoped captures protected only their file scopes, `additional_paths` and every `AGENTS.md`, `CLAUDE.md` and `docs/agents/*.md` (CL-627); see [review evidence](review-evidence.md) (repo reference: `docs/source-evidence.md`).
+5. Before any ticket owner submits, the implementation orchestrator opens the commit slot.
+   Check the diff for private material, commit locally without pushing, record the receipts, then close the slot. Checkout writes in this slot affect only `.git`.
+   Push and deploy to production only after the reviews pass, under the [push gate](review-route.md#push-gate-rejects-and-the-done-then-push-window).
 6. Run installed checks in disposable fixtures or (for retained legacy local Mac builds) isolated test slots, up to four in parallel, seeded empty or with small synthetic fixtures unless an acceptance item or required storage gate needs a verified real-store backup. Keep legacy slot folders outside `~/Documents` (repo reference: `docs/test-instances.md`). The implementation orchestrator assigns fresh non-contributor check runners; keep the live app window available to the owner.
-   Each acceptance item needing an installed/native observation has the runner's report attached with `attachment_add` before submission. Its description names the exact build ID.
+   Each acceptance item needing an installed/native observation has the runner's report attached with `attachment_add` before submission. Its description names the exact build ID. Until then the ticket stays In progress (verifying or staging, never in review).
    After each runner finishes and closes its test GUI, preserve its evidence and run the scratch cleanup step; record skips without waiting or polling.
    Supply `acceptance_evidence` on `work_submit` (or each `batch_submit` member), with `check_runner_report` references and matching `evidence_manifest.installed_build_id`; a limitation alone cannot cover an installed/native observation.
 7. The review orchestrator starts a fresh non-contributor reviewer session (Claude, Codex, or Gemini per effective project policy — for example `gpt-6.1-sol` in observed Mac rounds) per review batch. The review orchestrator owns independent reviews and verdict routing only. The reviewer uses `review_batch_inputs`, `batch_prepare`, `batch_claim` and `batch_review_record` as the [reviewer brief](driven-brief-reviewer.md) specifies.

@@ -72,11 +72,8 @@ STORE_GATE_SPECS = {
         "media-service", "backup-records", "records", "records-service", "retention",
         "production-service", "native-service", "project-access", "owner-service", "agent-service",
     )),
-    "workflow_effort": ("registry", ("checklist-client", "object_operations", "edge"), (
-        "tickets", "triage", "authority", "review", "review-mutations", "communication",
-        "communication-service", "activity", "activity-service", "project-service",
-        "project-access", "owner-service", "media-service",
-    )),
+    "workflow_effort": ("registry", ("checklist-client", "object_operations", "edge"), ("tickets", "triage", "authority", "review", "review-mutations", "communication", "communication-service", "activity", "activity-service", "project-service", "project-access", "owner-service", "media-service")),
+    "workflow_effort_compare": ("registry", ("checklist-client", "object_operations", "edge"), ("tickets", "triage", "authority", "review", "review-mutations", "communication", "communication-service", "activity", "activity-service", "agent-service", "project-service", "project-access", "owner-service", "media-service")),
     "parity_projects": ("asm_native", (), (
         "tickets", "project-service", "project-access", "owner", "owner-service",
         "agent-service", "production-service",

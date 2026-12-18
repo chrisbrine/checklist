@@ -1,31 +1,11 @@
-use super::metrics::{BaselineReport, DiscoverySummary, RoleCostRanking, WorkflowSummary};
+use super::{
+    metrics::{BaselineReport, DiscoverySummary, RoleCostRanking, WorkflowSummary},
+    sanitize,
+};
 use std::{fmt::Write as _, fs, path::Path};
 
-const ALWAYS_FORBIDDEN: &[&str] = &[
-    "Bearer ",
-    "agent.access.",
-    "owner.access.",
-    "machine.access.",
-    "claim_token",
-    "-----BEGIN ",
-    "/home/",
-    "/Users/",
-    "/workspaces/",
-    "/tmp/",
-    "a3854aea-",
-    "e2272b3e-",
-    "3fd8b26a-",
-    "2160e2eb-",
-    "CL-T155",
-];
-
 pub(super) fn verify_sanitized(text: &str, extra_forbidden: &[&str]) -> Result<(), String> {
-    for pattern in ALWAYS_FORBIDDEN.iter().chain(extra_forbidden.iter()) {
-        if !pattern.is_empty() && text.contains(pattern) {
-            return Err(format!("sanitizer blocked forbidden pattern: {pattern}"));
-        }
-    }
-    Ok(())
+    sanitize::verify_sanitized(text, extra_forbidden)
 }
 
 pub(super) fn render_json(report: &BaselineReport) -> String {
@@ -62,84 +42,66 @@ pub(super) fn write_report_files(
 
 fn write_header(md: &mut String, report: &BaselineReport) {
     let m = &report.metadata;
-    let _ = writeln!(md, "# Agent Workflow Effort Baseline (CL-631)\n");
-    let _ = writeln!(
+    let _ = write!(
         md,
-        "Pre-change reproducible baseline for Pass 29 (`CL-631`) measuring real Checklist \
-         server + client MCP effort on a representative disposable board.\n"
-    );
-    let _ = writeln!(md, "## Run Environment & Versions\n");
-    let _ = writeln!(md, "| Field | Value |");
-    let _ = writeln!(md, "| --- | --- |");
-    let _ = writeln!(md, "| Server version | `{}` |", m.server_version);
-    let _ = writeln!(md, "| Client version | `{}` |", m.client_version);
-    let _ = writeln!(md, "| MCP protocol | `{}` |", m.mcp_protocol);
-    let _ = writeln!(md, "| PostgreSQL | `{}` |", m.postgres_version);
-    let _ = writeln!(md, "| Build profile | `{}` |", m.build_profile);
-    let _ = writeln!(md, "| Git commit | `{}` |", m.git_commit);
-    let _ = writeln!(md, "| Warmup runs | {} |", m.warmup_runs);
-    let _ = writeln!(md, "| Measured runs | {} |", m.measured_runs);
-    let _ = writeln!(
-        md,
-        "| Model time | `0.00 ms` (deterministic synthetic driver; service vs driver overhead separated) |\n"
+        "# Agent Workflow Effort Baseline (CL-631)\n\n\
+         Pre-change reproducible baseline for Pass 29 (`CL-631`) measuring real Checklist \
+         server + client MCP effort on a representative disposable board.\n\n\
+         ## Run Environment & Versions\n\n\
+         | Field | Value |\n| --- | --- |\n\
+         | Server version | `{}` |\n| Client version | `{}` |\n| MCP protocol | `{}` |\n\
+         | PostgreSQL | `{}` |\n| Build profile | `{}` |\n| Git commit | `{}` |\n\
+         | Warmup runs | {} |\n| Measured runs | {} |\n\
+         | Model time | `0.00 ms` (deterministic synthetic driver; service vs driver overhead separated) |\n\n",
+        m.server_version,
+        m.client_version,
+        m.mcp_protocol,
+        m.postgres_version,
+        m.build_profile,
+        m.git_commit,
+        m.warmup_runs,
+        m.measured_runs,
     );
 }
 
 fn write_scenario_inputs(md: &mut String, report: &BaselineReport) {
     let s = &report.scenario_inputs;
-    let _ = writeln!(md, "## Scenario Inputs (Synthetic Disposable Board)\n");
-    let _ = writeln!(md, "| Dimension | Value |");
-    let _ = writeln!(md, "| --- | --- |");
-    let _ = writeln!(
+    let t = &s["tickets_by_state"];
+    let _ = write!(
         md,
-        "| Projects | {} (`SYN` primary + `SIB` sibling) |",
-        s["projects"]
-    );
-    let _ = writeln!(
-        md,
-        "| Project brief & pins | {} B brief, {} pinned decisions, `agent_rule_changes={}` |",
+        "## Scenario Inputs (Synthetic Disposable Board)\n\n\
+         | Dimension | Value |\n| --- | --- |\n\
+         | Projects | {} (`SYN` primary + `SIB` sibling) |\n\
+         | Project brief & pins | {} B brief, {} pinned decisions, `agent_rule_changes={}` |\n\
+         | Taxonomy | {} statuses, {} tags, {} epics |\n\
+         | Tickets (30 total) | {} Ready, {} Draft, {} Active, {} Review, {} Blocked, {} Done |\n\
+         | Ticket content | {} B brief, {} acceptance items/ticket, {} seeded notes across {} tickets |\n\
+         | Prerequisite links | {} satisfied Done prereq, {} open blocking prereq |\n\
+         | Preexisting Triages | 1 unstarted plan ({} members), 1 active Triage ({} members) |\n\
+         | Synthetic evidence sizes | {} B staged report attachment, {} B review evidence report |\n\n",
+        s["projects"],
         s["project_brief_bytes"],
         s["pinned_decisions"],
         s["agent_rule_changes"].as_str().unwrap_or("allowed"),
-    );
-    let _ = writeln!(
-        md,
-        "| Taxonomy | {} statuses, {} tags, {} epics |",
-        s["statuses"], s["tags"], s["epics"]
-    );
-    let _ = writeln!(
-        md,
-        "| Tickets (30 total) | {} Ready, {} Draft, {} Active, {} Review, {} Blocked, {} Done |",
-        s["tickets_by_state"]["queued_ready"],
-        s["tickets_by_state"]["queued_draft"],
-        s["tickets_by_state"]["active"],
-        s["tickets_by_state"]["review"],
-        s["tickets_by_state"]["blocked"],
-        s["tickets_by_state"]["done"],
-    );
-    let _ = writeln!(
-        md,
-        "| Ticket content | {} B brief, {} acceptance items/ticket, {} seeded notes across {} tickets |",
+        s["statuses"],
+        s["tags"],
+        s["epics"],
+        t["queued_ready"],
+        t["queued_draft"],
+        t["active"],
+        t["review"],
+        t["blocked"],
+        t["done"],
         s["ticket_brief_bytes"],
         s["acceptance_items_per_ticket"],
         s["seeded_notes_total"],
         s["tickets_with_notes"],
-    );
-    let _ = writeln!(
-        md,
-        "| Prerequisite links | {} satisfied Done prereq, {} open blocking prereq |",
-        s["prerequisite_links"]["satisfied_done"], s["prerequisite_links"]["open_blocking"]
-    );
-    let _ = writeln!(
-        md,
-        "| Preexisting Triages | 1 unstarted plan ({} members), 1 active Triage ({} members) |",
+        s["prerequisite_links"]["satisfied_done"],
+        s["prerequisite_links"]["open_blocking"],
         s["preexisting_triages"]["unstarted_plan_members"],
         s["preexisting_triages"]["active_orchestrated_members"],
-    );
-    let _ = writeln!(
-        md,
-        "| Synthetic evidence sizes | {} B staged report attachment, {} B review evidence report |\n",
-        s["synthetic_attachment_bytes"], s["synthetic_review_report_bytes"]
+        s["synthetic_attachment_bytes"],
+        s["synthetic_review_report_bytes"],
     );
 }
 
@@ -334,25 +296,15 @@ fn write_workflow_steps(md: &mut String, workflows: &[WorkflowSummary]) {
 }
 
 fn write_repro_footer(md: &mut String) {
-    let _ = writeln!(md, "## Reproduction\n");
-    let _ = writeln!(
-        md,
-        "Run against any disposable loopback PostgreSQL 19 instance (no Garage or Docker required):\n"
-    );
-    let _ = writeln!(md, "```sh");
-    let _ = writeln!(
-        md,
-        "CHECKLIST_TEST_DATABASE_URL=\"postgres://postgres@127.0.0.1:<port>/postgres\" \\"
-    );
-    let _ = writeln!(md, "  CHECKLIST_EFFORT_OUT_DIR=docs/server \\");
-    let _ = writeln!(md, "  CHECKLIST_EFFORT_GIT_SHA=$(git rev-parse HEAD) \\");
-    let _ = writeln!(
-        md,
-        "  cargo test --locked --manifest-path server/Cargo.toml -p checklist-difftest \\"
-    );
-    let _ = writeln!(
-        md,
-        "    --test workflow_effort generate_workflow_effort_baseline -- --ignored --nocapture"
-    );
-    let _ = writeln!(md, "```");
+    md.push_str(concat!(
+        "## Reproduction\n\n",
+        "Run against any disposable loopback PostgreSQL 19 instance (no Garage or Docker required):\n\n",
+        "```sh\n",
+        "CHECKLIST_TEST_DATABASE_URL=\"postgres://postgres@127.0.0.1:<port>/postgres\" \\\n",
+        "  CHECKLIST_EFFORT_OUT_DIR=docs/server \\\n",
+        "  CHECKLIST_EFFORT_GIT_SHA=$(git rev-parse HEAD) \\\n",
+        "  cargo test --locked --manifest-path server/Cargo.toml -p checklist-difftest \\\n",
+        "    --test workflow_effort generate_workflow_effort_baseline -- --ignored --nocapture\n",
+        "```\n",
+    ));
 }

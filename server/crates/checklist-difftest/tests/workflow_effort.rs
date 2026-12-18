@@ -26,6 +26,8 @@ mod review_flows;
 mod runner;
 #[path = "workflow_effort/s3_stub.rs"]
 mod s3_stub;
+#[path = "workflow_effort/sanitize.rs"]
+mod sanitize;
 #[path = "workflow_effort/seed_lifecycle.rs"]
 mod seed_lifecycle;
 #[path = "workflow_effort/seed_tickets.rs"]
@@ -132,14 +134,7 @@ async fn workflow_effort_smoke_single_run() {
 async fn generate_workflow_effort_baseline() {
     let endpoint = board::test_endpoint()
         .expect("set CHECKLIST_TEST_DATABASE_URL to generate workflow effort baseline");
-    let warmup = env::var("CHECKLIST_EFFORT_WARMUP")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
-    let runs = env::var("CHECKLIST_EFFORT_RUNS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(11);
+    let (warmup, runs) = board::run_counts_from_env();
     let baseline = runner::execute_baseline(endpoint, warmup, runs).await;
     let forbidden = board::forbidden_content_markers();
     if let Some(dir) = env::var_os("CHECKLIST_EFFORT_OUT_DIR") {

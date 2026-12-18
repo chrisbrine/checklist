@@ -105,9 +105,9 @@ async fn record_http(State(sink): State<MetricsSink>, req: Request, next: Next) 
 }
 
 pub(super) struct HarnessServer {
-    origin: String,
+    pub(super) origin: String,
     client_server: Server,
-    edge_client: Client,
+    pub(super) edge_client: Client,
     sink: MetricsSink,
     pool: PgPool,
     pub(super) identity: Arc<IdentityService>,

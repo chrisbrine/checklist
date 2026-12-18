@@ -10,7 +10,7 @@ Full setup and deployment details live in `docs/project-setup.md` in the reposit
   1. **Create project (`project_create`)**: check `project_resolve` (no arguments; `workspace_path`/`root_path` are refused) and `project_list` first so you do not duplicate a project or guess on an `ambiguous`/`unregistered` result. Enrolled workers pass `name` (optional `key_prefix`, `icon`, `accent`), omitting `command_id`, `project_id`, and `root_path` (CL-585), and continue only if `caller_access: true`. Creation binds no folder, attaches no conversation, and claims no work.
   2. **Bind folder (`project_workspace_bind`)**: explicit authorized step after creation. From `/workspaces/<slug>`, pass only `{"project_id":"<uuid>"}` (no `command_id`; idempotent for the same folder/project, refuses conflicts/revocations, CL-586). On Mac, folder binding requires an owner-verified workspace. Reject writable-root overlap; relink moved roots instead of duplicating projects.
   3. **Attach conversation (`session_attach_task`)**: pass `{"project_id","task_id"}` (omit `command_id`). Links context only; binds no folder and leaves claims/assignment unchanged.
-  4. **Claim work (`work_claim`)**: read `task_context`, project brief/decisions, and effective policy, then claim with `project_id`, `task_id`, and current `expected_revision` (omit `command_id`).
+  4. **Claim work (`work_claim`)**: read `task_context` (brief, decisions, policy), then claim before exploring, with `project_id`, `task_id`, and current `expected_revision` (omit `command_id`).
 
 ## Scoped older CLI and pre-enrollment host routes
 

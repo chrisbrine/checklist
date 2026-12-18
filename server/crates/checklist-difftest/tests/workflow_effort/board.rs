@@ -1,5 +1,6 @@
-use super::{board_setup, seed_tickets::SEEDED_NOTE_MARKER};
+use super::{board_setup, metrics::ReportMetadata, seed_tickets::SEEDED_NOTE_MARKER};
 use crate::identity_fixture::{Fixture, Key, counted_pool};
+use checklist_client::commands::mcp::PROTOCOL;
 use checklist_domain::identity::BrokerBinding;
 use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::{Identity, InitialMode};
@@ -28,6 +29,17 @@ pub(super) const COORD_NOTE_BODY: &str =
 pub(super) const WORKER_REPLY_BODY: &str =
     "SYNTHETIC_WORKER_REPLY_BODY_DO_NOT_LOG acknowledged and continuing synthetic work.";
 
+pub(super) struct OwnerAuth {
+    pub(super) creds: Credentials,
+    pub(super) key: Key,
+}
+
+impl OwnerAuth {
+    pub(super) fn is_ready(&self) -> bool {
+        !self.creds.issuer_id.is_empty() && !self.key.public().fingerprint().to_string().is_empty()
+    }
+}
+
 pub(super) fn forbidden_content_markers() -> Vec<&'static str> {
     vec![
         SEEDED_NOTE_MARKER,
@@ -36,6 +48,14 @@ pub(super) fn forbidden_content_markers() -> Vec<&'static str> {
         "Synthetic submission report artifact for CL-631",
         "Synthetic independent review evidence report for CL-631",
     ]
+}
+
+pub(super) fn run_counts_from_env() -> (usize, usize) {
+    let parse = |k, def| env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(def);
+    (
+        parse("CHECKLIST_EFFORT_WARMUP", 1),
+        parse("CHECKLIST_EFFORT_RUNS", 11),
+    )
 }
 
 pub(super) fn test_endpoint() -> Option<PgConnectOptions> {
@@ -65,6 +85,7 @@ pub(super) struct TemplateBoard {
     pub(super) machine_creds: Credentials,
     pub(super) machine_key_pkcs8: Vec<u8>,
     pub(super) worker_binding: BrokerBinding,
+    pub(super) owner: OwnerAuth,
     pub(super) scenario_inputs: Value,
 }
 
@@ -98,7 +119,11 @@ impl TemplateBoard {
             &enrolled,
         )
         .await;
-        drop(fixture);
+        let owner = OwnerAuth {
+            creds: fixture.owner,
+            key: fixture.owner_key,
+        };
+        drop((fixture.service, fixture.store, fixture.pool));
         pool.close().await;
         board_setup::wait_zero_connections(&endpoint, &template_db).await;
 
@@ -118,6 +143,7 @@ impl TemplateBoard {
             machine_creds: enrolled.machine,
             machine_key_pkcs8: enrolled.machine_pkcs8,
             worker_binding: enrolled.worker_binding,
+            owner,
             scenario_inputs,
         }
     }
@@ -174,6 +200,68 @@ impl TemplateBoard {
     }
 
     pub(super) async fn cleanup(self) {
+        assert!(self.owner.is_ready());
         self.drop_db(&self.template_db).await;
+    }
+}
+
+pub(super) async fn end_seeded_orchestration(pool: &PgPool, project_id: &str, triage_id: &str) {
+    sqlx::query(
+        "UPDATE checklist.triage_orchestrations
+         SET state = 'finished', ended_at = clock_timestamp(), revision = revision + 1
+         WHERE project_id = $1 AND triage_id = $2 AND ended_at IS NULL",
+    )
+    .bind(project_id)
+    .bind(triage_id)
+    .execute(pool)
+    .await
+    .expect("conclude preexisting active triage before triage_planning");
+}
+
+pub(super) async fn read_task_revisions<'a>(
+    pool: &PgPool,
+    project_id: &str,
+    ids: [&'a str; 3],
+) -> [(&'a str, i64); 3] {
+    let mut out = Vec::with_capacity(3);
+    for id in ids {
+        let rev: i64 = sqlx::query_scalar(
+            "SELECT revision::bigint FROM checklist.tickets WHERE project_id = $1 AND id = $2",
+        )
+        .bind(project_id)
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .expect("read queued task revision");
+        out.push((id, rev));
+    }
+    out.try_into().expect("three queued task revisions")
+}
+
+pub(super) fn build_metadata(
+    server_version: String,
+    postgres_version: String,
+    warmup_runs: usize,
+    measured_runs: usize,
+) -> ReportMetadata {
+    let git_commit = env::var("CHECKLIST_EFFORT_GIT_SHA")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .unwrap_or_else(|| "working-tree".to_owned());
+    let build_profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    ReportMetadata {
+        server_version,
+        client_version: env!("CARGO_PKG_VERSION").to_owned(),
+        mcp_protocol: PROTOCOL.to_owned(),
+        postgres_version,
+        build_profile: build_profile.to_owned(),
+        git_commit,
+        warmup_runs,
+        measured_runs,
     }
 }

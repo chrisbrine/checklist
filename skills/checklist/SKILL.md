@@ -7,8 +7,8 @@ description: Coordinate tickets via Checklist MCP for Claude, Codex, and Gemini.
 
 1. Cite `KEY "Title"`. Tools take UUIDs/keys (`NOT_FOUND` + `details.field`); discovered schemas only; omit `command_id` on new writes.
 2. Workspace: `project_resolve` (no `workspace_path`); container: `project_create` + `project_workspace_bind`.
-3. Claim before edits; reviews exclude contributors; silence never releases a claim; recover via `work_takeover`; output outside repo ([reports](references/reports.md)).
-4. Triages (`docs/triage-orchestrators.md`): orchestrator holds the Triage and gets its messages; each thread claims its ticket and gets its messages. Add tickets created during a pass.
+3. Claim right after `task_context`; reviews exclude contributors; silence never releases a claim; recover: `work_takeover`; output outside repo ([reports](references/reports.md)).
+4. Triages (`docs/triage-orchestrators.md`): orchestrator holds the Triage and gets its messages; each thread claims its ticket and gets its messages. Add tickets made mid-pass.
 
 ## Start here
 

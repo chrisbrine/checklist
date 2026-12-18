@@ -4,6 +4,7 @@ Read the scope and claim rules before starting. Use the other procedures as need
 
 - [Confirm project and ticket scope](start-work.md)
 - [Triage, claims and checkpoints](claims.md)
+- [Claim, review and push route](review-route.md)
 - [Human requests and answers](requests.md)
 - [Submission, rework and recovery](submission.md)
 - [Messages and queued writes](messages.md)

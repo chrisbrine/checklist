@@ -2,7 +2,7 @@
 
 ## Current phase
 
-Read [README.md](README.md), [docs/server/plan.md](docs/server/plan.md) and [docs/implementation-status.md](docs/implementation-status.md) before work. Active production runs the Rust server (`server/`, PostgreSQL 19 + Garage 2.6 S3 + `checklist-transfer-edge` + `checklist-web-gateway`), the macOS client (`apps/macos/`, `ChecklistApp` + signed Rust `checklist` CLI), the private web client (`apps/web/`, `checklist-web-core` Wasm) and container/machine-host MCP brokers for Claude, Codex, and Gemini (Antigravity). The root local Swift/SQLite app (`Sources/`, `Tests/`, `Package.swift`) retired at cutover 10B and stays frozen under `quality/baseline.toml` for parity/rollback only. Use only discovered tools; omit `command_id` on new MCP writes (`COMMAND_ADMISSION_REQUIRED` on client UUIDs). Personal-assistant/Dot integration was cancelled by the owner on 22 October 2026 (CL-3 and CL-22): retain historical contracts/source only, keep assistant UI/grants disabled, and do not install or qualify it without a new explicit owner instruction.
+Read [README.md](README.md), [server plan](docs/server/plan.md) and [implementation status](docs/implementation-status.md) before work. Active production runs the Rust server (`server/`, PostgreSQL 19 + Garage 2.6 S3 + `checklist-transfer-edge` + `checklist-web-gateway`), the macOS client (`apps/macos/`, `ChecklistApp` + signed Rust `checklist` CLI), the private web client (`apps/web/`, `checklist-web-core` Wasm) and container/machine-host MCP brokers for Claude, Codex, and Gemini. The root local Swift/SQLite app (`Sources/`, `Tests/`, `Package.swift`) retired at cutover 10B and stays frozen under `quality/baseline.toml` for parity/rollback only. Use only discovered tools; omit `command_id` on new MCP writes. Personal-assistant/Dot integration is cancelled (owner, 22 October 2026; CL-3, CL-22): keep historical contracts/source only and assistant UI/grants disabled; never install or qualify it without a new explicit owner instruction.
 
 Do not modify external source projects or migrate their checklists. Use the service for live changes; never edit PostgreSQL or any live store directly. Deploys, enrollments, subscriptions, model launches or schedules require authorization. Historical local receipts and installation-specific authorizations stay private and ignored; never distribute them as defaults or consent.
 
@@ -15,7 +15,7 @@ Each short rule below points to its authoritative full text, which keeps every o
 - Checklist is a ticketing system built for AI agents (owner decision, 18 October 2026). Agents make routine changes through MCP; only owner answers/approvals and the `agent_rule_changes` switch stay with the trusted app.
 - Draft means a ticket needs refinement. Prerequisites gate claim, pickup and completion, never Ready or queueing; link ordering-only unless the dependent needs the prerequisite Done (owner, 24 October 2026).
 - Independent review uses a genuinely separate non-contributor session; changing a name, role or parameter is not independence.
-- Claim and review rules (owner decision, 19 October 2026; implementation-side return, owner decision of 24 October 2026): any eligible AI claims an unclaimed ticket, every verdict ends the review claim, and `work_takeover` with a reason replaces a holder.
+- Claim and review rules (owner decision, 19 October 2026; implementation-side return, owner decision of 24 October 2026): any eligible AI claims an unclaimed ticket after `task_context`, before exploring; every verdict ends the review claim, and `work_takeover` with a reason replaces a holder.
 - Passing tickets complete independently. Rechecks cover only failed, inconclusive or materially affected tickets and cases.
 - A Triage is the work list of one orchestrator conversation, or a plan (owner direction, 24 October 2026; CL-269). A ticket is in at most one Triage, and status changes keep membership. Add a ticket to your Triage, then hand it out.
 - Combined rounds follow [combined build rounds](skills/checklist/references/coordinate-rounds.md) and the [fast round rules](skills/checklist/references/coordinate-fast-rounds.md) (owner direction, 24 October 2026); other Triage work follows [implementation and qualification](skills/checklist/references/coordinate-qualification.md).
@@ -59,7 +59,7 @@ Owner: "Efficiency and quality are important in engineering. Both are important.
 - Avoid cold builds (owner, 16 December 2026: "do what one can to avoid cold builds unless they have to"); parallel work never justifies one. In order: build in an existing warm tree, switching branches in place with `git checkout`; run one build at a time per warm tree, queue builds and do non-build work (reading, design, reviews, docs, plan checks) in parallel; for parallel builds reuse other warm trees (park your work as a WIP commit), never a new worktree, /tmp checkout or Cargo target for speed; build cold only when no warm route exists (toolchain, `Cargo.toml`/`Cargo.lock`, `Package.swift`/`Package.resolved` change, or no warm tree can be parked), stating the reason before building and in the report.
 - Run only affected tests (`server/scripts/affected.sh`, `apps/macos/scripts/affected_checks.py`, or `script/affected_tests.py` for legacy Swift); a whole suite is not a routine check.
 - Use disposable fixtures for checks (PostgreSQL/Garage service gates; empty-seed slots for legacy Mac checks). Run no full live backup inside a check unless the ticket is about backups.
-- Review each implementation package before merge, build and deploy (fresh non-contributor reviewer, no Checklist writes on pre-merge review), and fix blocking findings first.
+- Each implementation package passes Checklist `Review` (`work_source_capture` + `work_submit`, then independent `review_record`) before push and deploy; fix blocking findings first. Push `origin/main` only when every net change in `origin/main..HEAD` (wave integration commits and reviewed reject + `git revert` pairs included) passed review; never rebase or reset shared `main`. Installed/native rows verify in In progress, then submit ([route](skills/checklist/references/review-route.md)).
 - Measure repeated steps; remove bottlenecks before repeating slow steps.
 
 ## Code quality limits (owner direction, 2 December 2026)
@@ -72,16 +72,16 @@ The limits table and crate, dead-code, reuse, suppression, exception, baseline a
 
 ## Authoritative documents
 
-Server/clients: [docs/server/architecture.md](docs/server/architecture.md), [docs/server/api.md](docs/server/api.md), [docs/server/auth.md](docs/server/auth.md), [docs/server/ui.md](docs/server/ui.md), [docs/server/web-client.md](docs/server/web-client.md), [docs/server/dev-setup.md](docs/server/dev-setup.md). Domain/contracts: [docs/domain.md](docs/domain.md), [docs/mcp-contract.md](docs/mcp-contract.md), [docs/project-customization.md](docs/project-customization.md), [docs/integrations.md](docs/integrations.md), [docs/acceptance.md](docs/acceptance.md). Legacy/cancelled: [docs/database-storage.md](docs/database-storage.md), [docs/agent-profiles.md](docs/agent-profiles.md), [docs/assistant-plugin.md](docs/assistant-plugin.md).
+Server/clients: [architecture](docs/server/architecture.md), [api](docs/server/api.md), [auth](docs/server/auth.md), [ui](docs/server/ui.md), [web-client](docs/server/web-client.md), [dev-setup](docs/server/dev-setup.md). Domain/contracts: [domain](docs/domain.md), [mcp-contract](docs/mcp-contract.md), [project-customization](docs/project-customization.md), [integrations](docs/integrations.md), [acceptance](docs/acceptance.md). Legacy/cancelled: [database-storage](docs/database-storage.md), [agent-profiles](docs/agent-profiles.md), [assistant-plugin](docs/assistant-plugin.md).
 
-Changes to one contract must update related docs, examples and validation. Run checks proving changed behavior; prepared schemas and simulated adapters do not qualify native routes. Never run ignored historical message probes routinely. See [docs/public-source.md](docs/public-source.md) before preparing any public bundle.
+Changes to one contract must update related docs, examples and validation. Run checks proving changed behavior; prepared schemas and simulated adapters do not qualify native routes. Never run ignored historical message probes routinely. See [public source](docs/public-source.md) before preparing any public bundle.
 
 ## Read before working in
 
 | Read before working in | File |
 | --- | --- |
-| `server/**` | [docs/agents/code-quality-limits.md](docs/agents/code-quality-limits.md), [docs/server/architecture.md](docs/server/architecture.md) |
-| `apps/macos/**` | [docs/agents/code-quality-limits.md](docs/agents/code-quality-limits.md), [docs/server/ui.md](docs/server/ui.md) |
-| `apps/web/**` | [docs/server/web-client.md](docs/server/web-client.md) |
-| `skills/checklist/**` | [skills/checklist/SKILL.md](skills/checklist/SKILL.md) |
-| `script/**`, `scripts/**` | [docs/agents/project-rules-cleanup.md](docs/agents/project-rules-cleanup.md) |
+| `server/**` | [code-quality-limits.md](docs/agents/code-quality-limits.md), [architecture.md](docs/server/architecture.md) |
+| `apps/macos/**` | [code-quality-limits.md](docs/agents/code-quality-limits.md), [ui.md](docs/server/ui.md) |
+| `apps/web/**` | [web-client.md](docs/server/web-client.md) |
+| `skills/checklist/**` | [SKILL.md](skills/checklist/SKILL.md) |
+| `script/**`, `scripts/**` | [project-rules-cleanup.md](docs/agents/project-rules-cleanup.md) |

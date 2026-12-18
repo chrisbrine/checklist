@@ -5,7 +5,7 @@ Complete example for an enrolled Claude, Codex or Gemini worker on `EX-12 "Fix p
 ## Complete worker example
 
 1. **Discover & read**: `project_resolve({})`, then `task_context({"project_id": "<proj>", "task_id": "EX-12"})`. Check `task.pickup_eligible: true`, `next_action: "claim_work"`, `task.revision: 5`, `direction_cursor`, `task.acceptance` (`0`, `1`) and `project.pinned_decisions`.
-2. **Claim before editing** (`work_claim` with scoped paths for scoped source freshness):
+2. **Claim at once**, before exploring the code (`work_claim` with best-known scopes; [route](review-route.md)):
 
 ```json
 {"project_id":"<proj>","task_id":"EX-12","expected_revision":5,"direction_cursor":"<cur>","file_scopes":[{"path":"src/parser.rs","access":"write"},{"path":"tests/parser_test.rs","access":"write"}]}
@@ -16,7 +16,7 @@ Wait via `operation_wait` if `accepted`. Save `attempt_id`, `claim_token`, `atte
 3. **Implement, checkpoint & attach evidence**:
    - Edit only reserved paths (`work_scope_adjust` expands scopes atomically first).
    - Write reports/logs outside the repo (`EX-12/`). Attach UTF-8 reports via `attachment_add` (`mode: "managed"`, `source: {"kind": "report_text", "text": "..."}`, exact `expected_sha256`; [reports](reports.md)), verify the receipt and move temp files to Trash (`/workspaces/.trash/` or `~/.Trash`).
-   - Checkpoint milestones via `work_checkpoint` (`project_id`, `attempt_id`, `claim_token`, `progress`, `direction_cursor`). Pass `waiting_for_resource` while waiting on a shared lock/queue so wait time is not quiet; omit it next call to clear.
+   - Checkpoint milestones via `work_checkpoint` (`project_id`, `attempt_id`, `claim_token`, `progress`, `direction_cursor`). Pass `waiting_for_resource` while waiting on a shared lock, queue or `"capture window"`; omit it next call to clear.
 
 4. **Capture & submit** (every acceptance item needs passing evidence or a permitted edit/split; never submit `NOT SHOWN` or `FAIL` as a limitation alone):
 
