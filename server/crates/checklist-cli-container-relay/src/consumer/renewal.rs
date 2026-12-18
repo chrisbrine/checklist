@@ -3,10 +3,14 @@
 use super::HintStream;
 use crate::hint::HintFrame;
 use checklist_client::commands::{Error, Machine};
-use std::time::Duration;
+use std::{
+    future::poll_fn,
+    pin::{Pin, pin},
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::{sync::watch, time::Instant};
 
-/// Minimum connection age before a local renewal reconnects without a backoff pause.
 pub(super) const MIN_RENEW_AGE: Duration = Duration::from_secs(1);
 
 /// Compute `(renew_at, rotate_at)` for a machine credential from its `expires_in` seconds,
@@ -27,11 +31,8 @@ pub fn hint_renewal_window(
     if lead.is_zero() {
         return (limit, limit);
     }
-    let renew_at = if limit > lead {
-        limit - lead
-    } else {
-        (limit / 2).max(Duration::from_secs(1))
-    };
+    let half = (limit / 2).max(Duration::from_secs(1));
+    let renew_at = if limit > lead { limit - lead } else { half };
     (renew_at, renew_at.saturating_sub(margin))
 }
 
@@ -42,14 +43,12 @@ pub struct HintMachine {
     pub rotated: watch::Receiver<u64>,
 }
 
-/// An opened hint stream paired with optional local renewal triggers.
 pub(crate) struct Opened<S> {
     pub(crate) stream: S,
     pub(crate) renew_after: Option<Duration>,
     pub(crate) rotated: Option<watch::Receiver<u64>>,
 }
 
-/// Result of one hint stream connection cycle.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Connected {
     Unpaired,
@@ -91,39 +90,45 @@ async fn next_or_rotated<S: HintStream>(
         return read_frame(stream).await;
     };
     let before = *rx.borrow();
-    let result = race_read_and_rotation(stream, rx).await;
-    if let Err(error) = &result
-        && rotated_disconnect(error, rx, before)
-    {
-        return Ok(NextFrame::Renew);
+    match race_read_and_rotation(stream, rx).await {
+        Err(error) if rotated_disconnect(&error, rx, before) => Ok(NextFrame::Renew),
+        result => result,
     }
-    result
 }
 
 async fn race_read_and_rotation<S: HintStream>(
     stream: &mut S,
     rx: &mut watch::Receiver<u64>,
 ) -> Result<NextFrame, Error> {
-    let mut watch_open = true;
-    let mut watch = std::pin::pin!(rx.changed());
-    let mut read = std::pin::pin!(read_frame(stream));
-    std::future::poll_fn(|cx| {
-        if watch_open && let std::task::Poll::Ready(changed) = watch.as_mut().poll(cx) {
-            if changed.is_ok() {
-                return std::task::Poll::Ready(Ok(NextFrame::Renew));
-            }
-            watch_open = false;
-        }
-        read.as_mut().poll(cx)
+    let (mut open, mut watch, mut read) = (true, pin!(rx.changed()), pin!(read_frame(stream)));
+    poll_fn(|cx| match poll_rotation(&mut open, watch.as_mut(), cx) {
+        Some(done) => Poll::Ready(done),
+        None => read.as_mut().poll(cx),
     })
     .await
 }
 
+fn poll_rotation(
+    open: &mut bool,
+    watch: Pin<&mut impl Future<Output = Result<(), watch::error::RecvError>>>,
+    cx: &mut Context<'_>,
+) -> Option<Result<NextFrame, Error>> {
+    if !*open {
+        return None;
+    }
+    match watch.poll(cx) {
+        Poll::Ready(Ok(())) => Some(Ok(NextFrame::Renew)),
+        Poll::Ready(Err(_)) => {
+            *open = false;
+            None
+        }
+        Poll::Pending => None,
+    }
+}
+
 async fn read_frame<S: HintStream>(stream: &mut S) -> Result<NextFrame, Error> {
-    Ok(stream
-        .next()
-        .await?
-        .map_or(NextFrame::Ended, |f| NextFrame::Frame(Box::new(f))))
+    let next = stream.next().await?;
+    Ok(next.map_or(NextFrame::Ended, |f| NextFrame::Frame(Box::new(f))))
 }
 
 #[cfg(test)]

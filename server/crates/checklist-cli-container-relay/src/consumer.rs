@@ -13,20 +13,14 @@ use crate::{
 use checklist_client::commands::{Error, Machine};
 use serde_json::{Value, json};
 use std::{fmt, io, time::Duration};
-use tokio::time::Instant;
+use tokio::{runtime::Builder, sync::watch, time::Instant};
 use uuid::Uuid;
 
-/// The first pause before a reconnect, and the pause after a steady connection.
 const PAUSE: Duration = Duration::from_secs(5);
-/// The longest pause between failed connections.
 const LONGEST_PAUSE: Duration = Duration::from_secs(120);
-/// The pause while the issuer is not paired; a later pairing needs no restart.
 const UNPAIRED_PAUSE: Duration = Duration::from_secs(60);
-/// A connection that lasted this long counts as steady.
 const STEADY: Duration = Duration::from_secs(20);
-/// The server refuses an inactive-target notice for a note that is not eligible.
 const NOT_ELIGIBLE: u16 = 403;
-/// The server refuses a checkpoint of an earlier store or credential generation.
 const STALE_CHECKPOINT: u16 = 409;
 
 /// The current machine of one issuer.
@@ -48,15 +42,12 @@ pub fn spawn(
     let consumer = Consumer::new(issuer, MachineServer(source), registry, probe);
     std::thread::Builder::new()
         .name(format!("hints-{issuer}"))
-        .spawn(move || {
-            match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
+        .spawn(
+            move || match Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime.block_on(consumer.run()),
                 Err(error) => eprintln!("checklist-container-host: no hint runtime: {error}"),
-            }
-        })?;
+            },
+        )?;
     Ok(())
 }
 
@@ -94,6 +85,36 @@ fn state_unavailable(_: io::Error) -> Error {
     Error::Protocol("container machine state unavailable")
 }
 
+fn retryable_connect(error: Error, rotated: &watch::Receiver<u64>, before: u64) -> (Error, bool) {
+    let retry = rotated_disconnect(&error, rotated, before);
+    (error, retry)
+}
+
+impl<M: MachineSource> MachineServer<M> {
+    async fn connect_once(
+        &self,
+        checkpoint: Option<&str>,
+    ) -> Result<Option<Opened<DeliveryHints>>, (Error, bool)> {
+        let lease = self
+            .0
+            .hint_machine()
+            .await
+            .map_err(|e| (state_unavailable(e), false))?;
+        let Some(lease) = lease else {
+            return Ok(None);
+        };
+        let before = *lease.rotated.borrow();
+        match DeliveryHints::connect(&lease.machine, checkpoint).await {
+            Ok(stream) => Ok(Some(Opened {
+                stream,
+                renew_after: Some(lease.renew_after),
+                rotated: Some(lease.rotated),
+            })),
+            Err(error) => Err(retryable_connect(error, &lease.rotated, before)),
+        }
+    }
+}
+
 impl<M: MachineSource> Server for MachineServer<M> {
     type Stream = DeliveryHints;
 
@@ -101,25 +122,11 @@ impl<M: MachineSource> Server for MachineServer<M> {
         &self,
         checkpoint: Option<&str>,
     ) -> Result<Option<Opened<DeliveryHints>>, Error> {
-        for attempt in 0..2 {
-            let Some(lease) = self.0.hint_machine().await.map_err(state_unavailable)? else {
-                return Ok(None);
-            };
-            let before = *lease.rotated.borrow();
-            match DeliveryHints::connect(&lease.machine, checkpoint).await {
-                Ok(stream) => {
-                    return Ok(Some(Opened {
-                        stream,
-                        renew_after: Some(lease.renew_after),
-                        rotated: Some(lease.rotated),
-                    }));
-                }
-                Err(error)
-                    if attempt == 0 && rotated_disconnect(&error, &lease.rotated, before) => {}
-                Err(error) => return Err(error),
-            }
+        match self.connect_once(checkpoint).await {
+            Ok(opened) => Ok(opened),
+            Err((_, true)) => self.connect_once(checkpoint).await.map_err(|(e, _)| e),
+            Err((error, false)) => Err(error),
         }
-        Ok(None)
     }
 
     async fn inactive(&self, hint: &DeliveryHint) -> Result<(), Error> {
@@ -130,12 +137,8 @@ impl<M: MachineSource> Server for MachineServer<M> {
     }
 
     async fn result(&self, delivery: Uuid, body: Value) -> Result<(), Error> {
-        let machine = self
-            .0
-            .machine()
-            .await
-            .map_err(state_unavailable)?
-            .ok_or(Error::Protocol("container issuer unpaired"))?;
+        let m = self.0.machine().await.map_err(state_unavailable)?;
+        let machine = m.ok_or(Error::Protocol("container issuer unpaired"))?;
         let reply = machine.delivery_result(&delivery.to_string(), body).await?;
         (reply["data"]["recorded"] == true)
             .then_some(())
@@ -146,21 +149,18 @@ impl<M: MachineSource> Server for MachineServer<M> {
 /// What the consumer did with one hint.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Routed {
-    /// A live channel serves the session; the note stays queued.
     Live(Serving, Outcome),
-    /// No live channel; the server took the inactive-target notice for the sender.
     Inactive,
-    /// No live channel, and the server found the note not eligible for a notice.
     NotEligible,
 }
 
 impl fmt::Display for Routed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Live(serving, outcome) => write!(
+            Self::Live(s, o) => write!(
                 f,
-                "live (shim {}, provider {}); t3_thread_send: {outcome}",
-                serving.shim_pid, serving.provider_pid
+                "live (shim {}, provider {}); t3_thread_send: {o}",
+                s.shim_pid, s.provider_pid
             ),
             Self::Inactive => f.write_str("no live channel; sender notice sent"),
             Self::NotEligible => f.write_str("no live channel; note not eligible for a notice"),
@@ -178,12 +178,13 @@ pub(crate) struct Consumer<S, P> {
 
 impl<S: Server, P: ProcessProbe> Consumer<S, P> {
     pub(crate) fn new(issuer: &str, server: S, registry: Registry, probe: P) -> Self {
+        let (issuer, checkpoint) = (issuer.to_owned(), None);
         Self {
-            issuer: issuer.to_owned(),
+            issuer,
             server,
             registry,
             probe,
-            checkpoint: None,
+            checkpoint,
         }
     }
 
@@ -191,14 +192,18 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
     async fn run(mut self) {
         let mut pause = PAUSE;
         loop {
-            let started = Instant::now();
-            let outcome = self.connection().await;
-            let (sleep, next) = self.next_pause(outcome, started.elapsed(), pause);
-            pause = next;
-            if !sleep.is_zero() {
-                tokio::time::sleep(sleep).await;
-            }
+            pause = self.step(pause).await;
         }
+    }
+
+    async fn step(&mut self, pause: Duration) -> Duration {
+        let started = Instant::now();
+        let outcome = self.connection().await;
+        let (sleep, next) = self.next_pause(outcome, started.elapsed(), pause);
+        if !sleep.is_zero() {
+            tokio::time::sleep(sleep).await;
+        }
+        next
     }
 
     /// Read one connection until the server ends it or local renewal triggers before
@@ -220,16 +225,14 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
         }
     }
 
-    /// Route one hint and log the outcome: IDs only, no note content. A ready frame has none.
     async fn report(&self, hint: Option<DeliveryHint>) -> Result<(), Error> {
         let Some(hint) = hint else {
             return Ok(());
         };
         let routed = self.route(&hint).await?;
-        let (issuer, message) = (&self.issuer, hint.message_id);
-        let session = hint.recipient_session_id;
         eprintln!(
-            "checklist-container-host: issuer {issuer} note {message} for session {session}: {routed}"
+            "checklist-container-host: issuer {} note {} for session {}: {routed}",
+            self.issuer, hint.message_id, hint.recipient_session_id
         );
         if let Routed::Live(_, outcome) = routed {
             self.report_outcome(&hint, outcome).await;
@@ -238,7 +241,7 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
     }
 
     async fn report_outcome(&self, hint: &DeliveryHint, outcome: Outcome) {
-        let Some(wake) = hint.wake.as_ref().filter(|wake| !wake.delivery_id.is_nil()) else {
+        let Some(wake) = hint.wake.as_ref().filter(|w| !w.delivery_id.is_nil()) else {
             return;
         };
         let result = match outcome.refusal_reason() {
@@ -247,24 +250,17 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
         };
         let body = json!({"recipient_session_id":hint.recipient_session_id,
             "recipient_generation":wake.recipient_generation,"container_result":result});
-        let delivery = wake.delivery_id;
-        // Advance the stream even if the receipt fails. A replay can rerun the provider call.
-        if let Err(error) = self.server.result(delivery, body).await {
+        if let Err(error) = self.server.result(wake.delivery_id, body).await {
             eprintln!(
-                "checklist-container-host: issuer {} could not record T3 result for delivery {delivery}: {error}",
-                self.issuer
+                "checklist-container-host: issuer {} could not record T3 result for delivery {}: {error}",
+                self.issuer, wake.delivery_id
             );
         }
     }
 
     /// Route one hint by the live channels of its session.
     pub(crate) async fn route(&self, hint: &DeliveryHint) -> Result<Routed, Error> {
-        if let Some(serving) = self
-            .registry
-            .serving(hint.recipient_session_id)
-            .into_iter()
-            .last()
-        {
+        if let Some(serving) = self.registry.serving(hint.recipient_session_id).pop() {
             let outcome = t3::wake(&self.registry, &self.probe, &serving, hint).await;
             return Ok(Routed::Live(serving, outcome));
         }
@@ -276,7 +272,6 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
     }
 
     /// The pause before the next connection and the carried backoff pause.
-    /// A stale checkpoint starts again at the head.
     pub(crate) fn next_pause(
         &mut self,
         outcome: Result<Connected, Error>,
@@ -285,14 +280,7 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
     ) -> (Duration, Duration) {
         match outcome {
             Ok(Connected::Unpaired) => return (UNPAIRED_PAUSE, PAUSE),
-            Ok(Connected::Renewed) => {
-                let sleep = if lasted >= MIN_RENEW_AGE {
-                    Duration::ZERO
-                } else {
-                    PAUSE
-                };
-                return (sleep, PAUSE);
-            }
+            Ok(Connected::Renewed) => return (renew_sleep(lasted), PAUSE),
             Ok(Connected::Ended) => {}
             Err(Error::Http(status)) if status.as_u16() == STALE_CHECKPOINT => {
                 self.checkpoint = None;
@@ -308,6 +296,14 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
             (pause * 2).min(LONGEST_PAUSE)
         };
         (next, next)
+    }
+}
+
+fn renew_sleep(lasted: Duration) -> Duration {
+    if lasted >= MIN_RENEW_AGE {
+        Duration::ZERO
+    } else {
+        PAUSE
     }
 }
 
