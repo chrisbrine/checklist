@@ -2,7 +2,6 @@
 //! time a statement waits for it, record that statement and whether another
 //! session can take the corpus fence, then let that transaction through.
 
-use super::support::fence_free;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +41,7 @@ async fn watch_table(
     let mut waits = Vec::new();
     loop {
         if let Some(query) = waiting_on(pool, table).await {
-            let fence_free = fence_free(pool).await;
+            let fence_free = corpus_fence_free(pool).await;
             waits.push(TableWait { fence_free, query });
             gate.commit().await.unwrap();
             // Granted when that transaction ends, ahead of the next one.
@@ -66,6 +65,18 @@ async fn lock_table(pool: &PgPool, table: &'static str) -> Transaction<'static, 
         .await
         .unwrap();
     gate
+}
+
+async fn corpus_fence_free(pool: &PgPool) -> bool {
+    let mut probe = pool.begin().await.unwrap();
+    let free = sqlx::query(
+        "SELECT 1 FROM checklist.epic_reference_fence WHERE singleton FOR SHARE NOWAIT",
+    )
+    .execute(&mut *probe)
+    .await
+    .is_ok();
+    probe.rollback().await.unwrap();
+    free
 }
 
 async fn waiting_on(pool: &PgPool, table: &'static str) -> Option<String> {

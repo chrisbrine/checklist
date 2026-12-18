@@ -24,8 +24,10 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 pub use archive::{cancel_for_unarchive, recheck_archive_item};
-pub use bytes::recheck as recheck_exact_item;
-pub use bytes::{CleanupTarget, recheck_ticket_item, requeue_backup_waiters};
+pub use bytes::{
+    CleanupTarget, ExactRecheck, RecheckScan, prescan_recheck, recheck_ticket_item,
+    recheck_with_scan as recheck_exact_item, requeue_backup_waiters,
+};
 pub use checklist_store_retention_effects::{
     DueTicket, advance_removal, closed_policy, save_closed_policy, ticket_status_changed,
 };
@@ -49,6 +51,16 @@ async fn snapshot_horizon(db: &mut PgConnection) -> Result<String, Error> {
             .fetch_one(db)
             .await?,
     )
+}
+
+/// Both the oldest invisible xid (`xmin`) and the full snapshot string of the
+/// current snapshot, read atomically from one `pg_current_snapshot()` call.
+async fn snapshot_state(db: &mut PgConnection) -> Result<(String, String), Error> {
+    Ok(sqlx::query_as(
+        "SELECT pg_snapshot_xmin(s)::text,s::text FROM (SELECT pg_current_snapshot() AS s) cur",
+    )
+    .fetch_one(db)
+    .await?)
 }
 
 fn digest(value: &impl Serialize) -> Result<String, Fault> {

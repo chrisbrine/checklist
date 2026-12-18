@@ -4,6 +4,13 @@
 //! matches. The match reads only those candidates, so it runs under the
 //! corpus fence that every writer of both tables takes first
 //! (`retention_proof_lock`), and it stays exact until the caller commits.
+//!
+//! CL-680 / review 8c5217fc N2: the historical CL-676 `JobScan::covers` miss
+//! full-scan fallback was eliminated when CL-696 (migration 070221) and CL-698
+//! (migration 070223) indexed retained headers (`storage_jobs_reference_idx`)
+//! and items (`storage_job_items_reference_idx WHERE reference_match`). Every
+//! target set now probes those GIN indexes directly via `job_edges.sql` with
+//! no full-table fallback.
 
 use super::super::failure;
 use super::graph::Edge;

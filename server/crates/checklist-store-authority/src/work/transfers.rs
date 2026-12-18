@@ -1,6 +1,8 @@
 mod acceptance;
 mod offers;
 mod takeover;
+#[cfg(test)]
+mod tests;
 use super::{
     Binding, Result, Work, arg_revision,
     attempts::{self, Attempt},

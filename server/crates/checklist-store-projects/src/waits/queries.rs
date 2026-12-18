@@ -28,6 +28,14 @@ macro_rules! wait_select {
     };
 }
 
+/// A `task_rows.sql` row: one wait and whether it is outgoing or incoming for the tickets.
+#[derive(sqlx::FromRow)]
+struct DirectedWaitRow {
+    outgoing: bool,
+    #[sqlx(flatten)]
+    row: RawWaitRow,
+}
+
 /// Load one wait by ID and project (PK + family lookup).
 pub async fn load_wait_by_id(
     db: &mut PgConnection,
@@ -73,8 +81,16 @@ pub async fn load_tasks_waits_map(
     if task_ids.is_empty() {
         return Ok((BTreeMap::new(), BTreeMap::new()));
     }
-    let out_rows = fetch_outgoing_rows(db, &[project.to_owned()], task_ids, false, false).await?;
-    let in_rows = fetch_incoming_rows(db, &[project.to_owned()], task_ids, false).await?;
+    // Both directions in one statement (CL-739); each branch keeps its order and limit.
+    let query = sqlx::query_as(include_str!("task_rows.sql")).bind(project);
+    let (mut out_rows, mut in_rows) = (Vec::new(), Vec::new());
+    for DirectedWaitRow { outgoing, row } in query.bind(task_ids).fetch_all(&mut *db).await? {
+        if outgoing {
+            out_rows.push(row);
+        } else {
+            in_rows.push(row);
+        }
+    }
     let all: Vec<&RawWaitRow> = out_rows.iter().chain(&in_rows).collect();
     let maps = hydrate_maps_refs(db, &all).await?;
     let mut outgoing: BTreeMap<String, Vec<Value>> = BTreeMap::new();

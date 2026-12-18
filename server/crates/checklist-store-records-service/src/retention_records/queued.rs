@@ -3,15 +3,15 @@ use checklist_store_admission::queues::Lease;
 use checklist_store_admission::{
     AdmissionStore, Authorize, Caller, IssuerKind, OperationRun, ReceiptBody, Scope,
 };
-use checklist_store_core::{Error, Identity};
+use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_retention::retention_records::{
     failure, lock_plan_inputs,
     queued::{Ingress, Work, terminal},
 };
 use uuid::Uuid;
 pub struct Queued<'a> {
+    pub primary: &'a Primary,
     pub admission: &'a AdmissionStore,
-    pub identity: Identity,
 }
 impl Queued<'_> {
     pub async fn finish_queued(
@@ -48,6 +48,8 @@ impl Queued<'_> {
             actor: caller.principal().into(),
             proof,
         };
+        let prescan = self.prescan(&work).await?;
+        let prescan = prescan.as_ref();
         self.admission
             .finish_operation((caller, scope), run, lease, policy, async |db| {
                 // Publication already holds the removal fences for this operation.
@@ -63,10 +65,21 @@ impl Queued<'_> {
                         ..
                     }
                 );
-                work.apply_queued(db, owner, self.identity.incarnation)
+                work.apply_queued(db, owner, self.primary.identity().incarnation, prescan)
                     .await
             })
             .await
+    }
+
+    async fn prescan(
+        &self,
+        work: &Work<'_>,
+    ) -> Result<Option<checklist_store_retention::retention_records::queued::QueuedPrescan>, Error>
+    {
+        let (mut snap, _) = self.primary.begin(Lane::Snapshot).await?;
+        let prescan = work.prescan_queued(&mut snap).await?;
+        snap.commit().await?;
+        Ok(prescan)
     }
 }
 

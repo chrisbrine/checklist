@@ -1,7 +1,7 @@
 //! What a ticket owns, and which of those rows no other record references.
 
-use super::super::{LIMIT, failure, receipts};
-use super::{Owned, references};
+use super::super::{LIMIT, bytes, failure, preview_refs, receipts};
+use super::{Owned, graph, references};
 use checklist_store_projects::Fault;
 use sqlx::PgConnection;
 use std::collections::HashSet;
@@ -10,6 +10,13 @@ pub(in super::super) struct Exclusive {
     pub ids: Vec<String>,
     pub sources: Vec<String>,
     pub previews: HashSet<String>,
+}
+
+/// Snapshot prescan of `preview_refs` and (for purges) `commands` receipts
+/// prepared before acquiring `epic_reference_fence FOR UPDATE`.
+pub(in super::super) struct PurgePrescan {
+    pub(super) previews: Option<preview_refs::PreviewScan>,
+    pub(super) receipts: Option<receipts::ReceiptScan>,
 }
 
 impl Exclusive {
@@ -36,30 +43,81 @@ pub(in super::super) async fn exclusive(
     db: &mut PgConnection,
     project: &str,
     task: &str,
+    earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<Exclusive, Fault> {
     let owned = owned_rows(db, project, task).await?;
     let ignored = ignored_sources(db, project, task).await?;
-    let graph = references(db, project, &owned, Some(task), &ignored).await?;
+    let graph = references(db, project, &owned, Some(task), &ignored, earlier).await?;
     Ok(Exclusive::from_rows(&owned, &graph.shared))
 }
 
-/// The store-wide receipt match of a ticket's purge, made at the caller's
-/// snapshot before the corpus fence for every row the ticket owns now. The
-/// purge keys under the fence are a subset of these, so the proof there
-/// rereads only the receipts that can differ from it. A refusal here leaves
-/// the proof under the fence to match every receipt and meet it again.
+/// Prescan `cleanup_previews` and `payload_too_large` records for a ticket's
+/// owned rows and available managed objects before acquiring the corpus fence.
+pub(in super::super) async fn prescan_ticket_previews(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+    archive: bool,
+) -> Result<preview_refs::PreviewScan, Fault> {
+    let mut targets = if archive {
+        HashSet::new()
+    } else {
+        let owned = owned_rows(db, project, task).await?;
+        graph::target_tokens(&owned, Some(task))
+    };
+    bytes::extend_ticket_object_targets(db, project, task, archive, &mut targets).await?;
+    preview_refs::prescan(db, targets).await
+}
+
+/// The store-wide `preview_refs` and receipt matches of a ticket's purge, made
+/// at the caller's snapshot before the corpus fence. If the all-owned receipt
+/// match hits `PURGE_LIMIT`, narrow to the snapshot's exclusive keys while
+/// still unlocked so shared rows do not trigger a false overflow.
 pub(in super::super) async fn prescan(
     db: &mut PgConnection,
     project: &str,
     task: &str,
-) -> Result<receipts::ReceiptScan, Fault> {
+) -> Result<PurgePrescan, Fault> {
     let owned = owned_rows(db, project, task).await?;
+    let mut preview_targets = graph::target_tokens(&owned, Some(task));
+    bytes::extend_ticket_object_targets(db, project, task, false, &mut preview_targets).await?;
+    let previews = preview_refs::prescan(db, preview_targets).await?;
     let mut keys: Vec<String> = owned.iter().map(|row| row.id.clone()).collect();
     keys.push(task.to_owned());
-    receipts::prescan(db, project, &keys).await
+    let mut receipts = receipts::prescan(db, project, &keys).await?;
+    if receipts.overflowed
+        && let Some(narrowed) =
+            narrow_overflow_receipts(db, (project, task), &owned, &previews, keys.len()).await?
+    {
+        receipts = narrowed;
+    }
+    Ok(PurgePrescan {
+        previews: Some(previews),
+        receipts: Some(receipts),
+    })
 }
 
-pub(super) async fn owned_rows(
+async fn narrow_overflow_receipts(
+    db: &mut PgConnection,
+    (project, task): (&str, &str),
+    owned: &[Owned],
+    previews: &preview_refs::PreviewScan,
+    all_keys: usize,
+) -> Result<Option<receipts::ReceiptScan>, Fault> {
+    let ignored = ignored_sources(db, project, task).await?;
+    let Ok(graph) = references(db, project, owned, Some(task), &ignored, Some(previews)).await
+    else {
+        return Ok(None);
+    };
+    let mut exclusive_keys = Exclusive::from_rows(owned, &graph.shared).ids;
+    exclusive_keys.push(task.to_owned());
+    if exclusive_keys.len() >= all_keys {
+        return Ok(None);
+    }
+    Ok(Some(receipts::prescan(db, project, &exclusive_keys).await?))
+}
+
+pub(in super::super) async fn owned_rows(
     db: &mut PgConnection,
     project: &str,
     task: &str,

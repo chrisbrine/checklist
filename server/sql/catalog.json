@@ -1444,6 +1444,18 @@
       ]
     },
     {
+      "id": "0d9d7f41cdfb",
+      "sql": "WITH sources AS MATERIALIZED ( SELECT project_id COLLATE \"C\" AS source_project_id,source_id COLLATE \"C\" AS source_id FROM unnest($1::text[],$2::text[]) AS s(project_id,source_id) ), resolved AS ( SELECT s.source_project_id,s.source_id,c.family,c.id AS record_id,c.doc, b.id,b.bytes,b.sha256,b.part_count FROM sources s JOIN ( SELECT 'manifests' AS family,project_id,id,payload_id,to_jsonb(r) AS doc FROM checklist.manifests r UNION ALL SELECT 'project_revisions',project_id,id,payload_id,to_jsonb(r) FROM checklist.project_revisions r UNION ALL SELECT 'workflow_records',project_id,id,payload_id,to_jsonb(r) FROM checklist.workflow_records r UNION ALL SELECT 'import_records',project_id,id,payload_id,to_jsonb(r) FROM checklist.import_records r UNION ALL SELECT 'media_records',project_id,id,payload_id,to_jsonb(r) FROM checklist.media_records r ) c ON c.project_id=s.source_project_id AND checklist.epic_reference_source_id(c.family,'record',jsonb_build_object('id',c.id))=s.source_id JOIN checklist.payloads b ON b.id=c.payload_id AND b.bytes>2000000 ) SELECT s.source_project_id::text AS project,s.source_id::text AS source, r.family::text AS family,r.record_id::text AS record_id, convert_to(r.doc::text,'UTF8') AS inline,r.id AS payload,r.bytes::bigint, r.sha256::bytea AS sha,r.part_count AS parts FROM sources s LEFT JOIN resolved r USING (source_project_id,source_id) ORDER BY s.source_project_id,s.source_id",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs/large_scan.rs",
+          "function": "rescan_unknown_large_records",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "0df9ef439567",
       "sql": "INSERT INTO checklist.uploads (id,object_id,principal,grant_generation,staging_key,expires_at,state,revision, issuer_id,issuer_generation,authority_epoch,incarnation,capability,previous_object_id,ticket_revision) VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '24 hours','reserved',1,$6,$7,$8,$9,$10,$11,$12) RETURNING expires_at",
       "sites": [
@@ -2587,6 +2599,18 @@
       ]
     },
     {
+      "id": "18c17be587ff",
+      "sql": "SELECT j.task_id::text,j.cause FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id WHERE j.project_id=$1 AND j.id=$2 AND i.object_id=$3 AND i.state='pending' AND j.kind=$4 AND j.state IN ('queued','running')",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/prescan.rs",
+          "function": "prescan_recheck",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "18c79e22fe4b",
       "sql": "WITH input AS ( SELECT $1::text id,$2::text project,$3::bigint revision,$4::bigint ord,$5::jsonb d,$6::text family ) INSERT INTO checklist.handoffs (project_id,id,revision,task_id,from_attempt_id,target_session_id, target_generation,target_domain,accepted_attempt_id,state,created_at,details) SELECT project,id,revision,d->>'task_id',coalesce(d->>'from_attempt_id',d->>'attempt_id'),d->>'target_session_id', (SELECT mapped FROM pg_temp.move_generations WHERE session=d->>'target_session_id' AND source=d->>'target_generation'),d->>'target_domain',d->>'accepted_attempt_id', CASE WHEN d->>'state'='offered' THEN 'fenced' ELSE d->>'state' END,(d->>'created_at')::timestamptz,d FROM input",
       "sites": [
@@ -3148,6 +3172,18 @@
           "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
           "function": "insert_project",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "1e1909a55170",
+      "sql": "WITH recent AS MATERIALIZED ( SELECT principal,command_id,write_xid FROM checklist.commands WHERE write_xid>=$1::xid8 AND write_xid<pg_snapshot_xmax(pg_current_snapshot()) UNION ALL SELECT principal,command_id,write_xid FROM checklist.operations WHERE write_xid>=$1::xid8 AND write_xid<pg_snapshot_xmax(pg_current_snapshot()) UNION ALL SELECT principal,error_command_id,write_xid FROM checklist.operations WHERE error_command_id IS NOT NULL AND write_xid>=$1::xid8 AND write_xid<pg_snapshot_xmax(pg_current_snapshot()) ) SELECT DISTINCT principal::text,command_id::text FROM recent WHERE NOT pg_visible_in_snapshot(write_xid,$3::pg_snapshot) LIMIT $2",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/receipts.rs",
+          "function": "overflow_still_holds",
+          "kind": "query_as"
         }
       ]
     },
@@ -4545,6 +4581,19 @@
       ]
     },
     {
+      "id": "2af4424f8a1d",
+      "sql": "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+      "utility": true,
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
+          "function": "exact_prescan",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "2afa67fc04d9",
       "sql": "WITH members AS ( SELECT value->>'item_id' AS item_id,value->>'target_id' AS target_id, value->'review_basis_signature' AS review_basis_signature FROM jsonb_array_elements($3::jsonb) ), readiness AS ( SELECT m.*,d.id AS decision_id,d.payload_id IS NOT NULL AS has_payload, d.details->'no_follow_up_reason' AS reason, CASE WHEN i.id IS NULL THEN 'stale' WHEN d.details->>'disposition'='withdrawn' THEN 'pending' WHEN d.id IS NULL AND i.details ? 'stale_predecessor_decision_id' THEN 'stale' WHEN jsonb_typeof(i.details->'last_decision_id') IS DISTINCT FROM 'string' THEN 'pending' WHEN d.id IS NULL OR d.details->'review_basis_signature' IS DISTINCT FROM m.review_basis_signature OR coalesce(d.details->>'disposition','') NOT IN ('accepted','excluded','changes_requested','needs_look') THEN 'stale' WHEN d.details->>'disposition'='changes_requested' AND NOT EXISTS ( SELECT FROM checklist.media_records l WHERE l.project_id=$1 AND l.family='media_rework_link' AND l.details->>'decision_id'=d.id ) THEN 'check_follow_up' END AS state FROM members m LEFT JOIN checklist.media_records i ON i.project_id=$1 AND i.round_id=$2 AND i.family='media_item' AND i.id=m.item_id LEFT JOIN checklist.media_records d ON d.project_id=i.project_id AND d.round_id=i.round_id AND d.item_id=i.id AND d.family='media_owner_decision' AND d.id=i.details->>'last_decision_id' ) SELECT to_jsonb(readiness) FROM readiness WHERE state IS NOT NULL ORDER BY item_id",
       "sites": [
@@ -5220,6 +5269,18 @@
           "file": "server/crates/checklist-store-identity-service/src/assembly/file_scopes/batch.rs",
           "function": "classify_missing_binding",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "322902adce82",
+      "sql": "WITH seen AS MATERIALIZED ( SELECT project_id COLLATE \"C\" AS project_id,id COLLATE \"C\" AS id,row_xmin FROM unnest($4::text[],$5::text[],$6::text[]) AS s(project_id,id,row_xmin) ), recent AS MATERIALIZED ( SELECT p.project_id,p.id FROM checklist.cleanup_previews p WHERE age(p.xmin)<=age(xid($1::xid8)) AND (p.project_id,p.id)>($7::text COLLATE \"C\",$8::text COLLATE \"C\") AND NOT EXISTS ( SELECT FROM seen s WHERE (s.project_id,s.id)=(p.project_id,p.id) AND s.row_xmin=p.xmin::text ) UNION SELECT project_id COLLATE \"C\",id COLLATE \"C\" FROM unnest($2::text[],$3::text[]) AS unproved(project_id,id) WHERE (project_id COLLATE \"C\",id COLLATE \"C\")>($7::text COLLATE \"C\",$8::text COLLATE \"C\") ) SELECT p.project_id::text AS project,p.id::text,p.preview_id::text AS alias, checklist.epic_reference_source_id('cleanup_previews','record',jsonb_build_object('id',p.id))::text AS source, p.inline,p.payload_id AS payload, b.bytes::bigint,b.sha256::bytea AS sha,b.part_count AS parts, p.row_xmin,false AS is_recent FROM recent r CROSS JOIN LATERAL ( SELECT p.project_id,p.id,p.preview_id,p.payload_id, convert_to((to_jsonb(p)-'id'-'preview_id')::text,'UTF8') AS inline, p.xmin::text AS row_xmin FROM checklist.cleanup_previews p WHERE (p.project_id,p.id)=(r.project_id,r.id) OFFSET 0 ) p LEFT JOIN checklist.payloads b ON b.id=p.payload_id ORDER BY p.project_id,p.id LIMIT $9",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs/scan.rs",
+          "function": "fetch_recent_previews",
+          "kind": "query_as"
         }
       ]
     },
@@ -5999,6 +6060,24 @@
       ]
     },
     {
+      "id": "3b63d37e965f",
+      "sql": "SELECT p.project_id::text AS project,p.id::text,p.preview_id::text AS alias, checklist.epic_reference_source_id('cleanup_previews','record',jsonb_build_object('id',p.id))::text AS source, convert_to((to_jsonb(p)-'id'-'preview_id')::text,'UTF8') AS inline,p.payload_id AS payload, b.bytes::bigint,b.sha256::bytea AS sha,b.part_count AS parts, p.xmin::text AS row_xmin, ($4::text IS NOT NULL AND age(p.xmin)<=age(xid($4::xid8))) AS is_recent FROM checklist.cleanup_previews p LEFT JOIN checklist.payloads b ON b.id=p.payload_id WHERE (p.project_id,p.id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\") ORDER BY p.project_id,p.id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs.rs",
+          "function": "matches",
+          "kind": "query_as"
+        },
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs/scan.rs",
+          "function": "prescan_previews",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "3b6599171659",
       "sql": "SELECT NOT (p.archived OR t.archived OR t.trashed OR t.purged) FROM checklist.projects p JOIN checklist.tickets t ON t.project_id=p.id WHERE p.id=$1 AND t.id=$2",
       "sites": [
@@ -6467,18 +6546,6 @@
       ]
     },
     {
-      "id": "4120d4e1c650",
-      "sql": "SELECT j.project_id::text,j.task_id::text AS ticket_id,COALESCE(j.cause,j.kind) AS cause,i.section,i.ordinal,i.object_id, (i.descriptor->>'revision')::bigint AS revision,i.size::bigint,i.sha256::bytea FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id LEFT JOIN checklist.object_removal_intents admitted ON admitted.object_id=i.object_id AND admitted.cleanup_worker_id=$2 AND admitted.state='admitted' WHERE j.id=$1 AND i.section IN ('files','originals') AND i.state='pending' AND (admitted.id IS NOT NULL OR (j.state IN ('queued','running') AND COALESCE((j.details->>'not_before')::timestamptz <= clock_timestamp(),true))) ORDER BY (admitted.id IS NULL),i.section,i.ordinal LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-object-recovery",
-          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
-          "function": "exact_next",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "413e439f21b9",
       "sql": "UPDATE checklist.review_requests SET state='canceled',closed_at=statement_timestamp(),revision=revision+1 WHERE project_id=$1 AND task_id=$2 AND closed_at IS NULL AND state IN ('queued','blocked','evidence_requested')",
       "sites": [
@@ -6535,6 +6602,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project/records/storage/pages.rs",
           "function": "record_page",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "41a143595e4b",
+      "sql": "SELECT id::text FROM checklist.attachments WHERE project_id=$1 AND task_id=$2 AND mode='managed' AND NOT unlinked ORDER BY id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/prescan.rs",
+          "function": "extend_ticket_object_targets",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -7255,18 +7334,6 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/requests/agent_read.rs",
           "function": "agent_view",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "49d9303f8e7f",
-      "sql": "WITH sources AS MATERIALIZED ( SELECT source_project_id,source_id FROM checklist.epic_unproven_sources WHERE source_kind='record' AND reason='payload_too_large' AND (source_project_id,source_id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\") ORDER BY source_project_id,source_id LIMIT $3 ), candidates AS NOT MATERIALIZED ( SELECT 'manifests' AS family,r.project_id,r.id,r.payload_id,to_jsonb(r) AS doc FROM checklist.manifests r UNION ALL SELECT 'project_revisions',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.project_revisions r UNION ALL SELECT 'workflow_records',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.workflow_records r UNION ALL SELECT 'import_records',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.import_records r UNION ALL SELECT 'media_records',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.media_records r ), resolved AS ( SELECT s.source_project_id,s.source_id,c.doc,b.id,b.bytes,b.sha256,b.part_count FROM sources s JOIN candidates c ON c.project_id=s.source_project_id AND checklist.epic_reference_source_id(c.family,'record',jsonb_build_object('id',c.id))=s.source_id JOIN checklist.payloads b ON b.id=c.payload_id AND b.bytes>2000000 ) SELECT s.source_project_id::text AS project,s.source_id::text AS source, convert_to(r.doc::text,'UTF8') AS inline,r.id AS payload,r.bytes::bigint, r.sha256::bytea AS sha,r.part_count AS parts FROM sources s LEFT JOIN resolved r USING (source_project_id,source_id) ORDER BY s.source_project_id,s.source_id",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs.rs",
-          "function": "large_records",
-          "kind": "query_as"
         }
       ]
     },
@@ -9606,6 +9673,18 @@
       ]
     },
     {
+      "id": "621c4fa1d6ba",
+      "sql": "SELECT p.project_id::text AS project,p.id::text, (age(p.xmin)<=age(xid($1::xid8)) AND p.xmin::text IS DISTINCT FROM m.seen_xmin) AS changed FROM unnest($2::text[],$3::text[],$4::text[]) AS m(project_id,id,seen_xmin) CROSS JOIN LATERAL ( SELECT p.project_id,p.id,p.xmin FROM checklist.cleanup_previews p WHERE (p.project_id,p.id)=(m.project_id COLLATE \"C\",m.id COLLATE \"C\") OFFSET 0 ) p",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs/scan.rs",
+          "function": "verify_matched_previews",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "62228e7c1858",
       "sql": "SELECT settings_revision::bigint,details->'archive_storage' FROM checklist.projects WHERE id=$1",
       "sites": [
@@ -9638,6 +9717,18 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/purge/removal.rs",
           "function": "remove_records",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "6279d1d6f810",
+      "sql": "SELECT details::jsonb, payload_id FROM checklist.workflow_records WHERE project_id=$1 AND id=$2 AND family='delegation' AND state='offered' AND details->>'target_session_id'=$3 AND (details->>'target_generation')::bigint=$4",
+      "sites": [
+        {
+          "crate": "checklist-store-identity-service",
+          "file": "server/crates/checklist-store-identity-service/src/assembly/file_scopes/batch.rs",
+          "function": "transfer_access",
+          "kind": "query_as"
         }
       ]
     },
@@ -9767,7 +9858,7 @@
       "sites": [
         {
           "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/bytes.rs",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/recheck.rs",
           "function": "validate_ticket",
           "kind": "query_as"
         }
@@ -9925,6 +10016,18 @@
           "crate": "checklist-store-authority",
           "file": "server/crates/checklist-store-authority/src/work/attempts.rs",
           "function": "load",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "65cd3fa4250c",
+      "sql": "WITH expected AS MATERIALIZED ( SELECT family,project_id COLLATE \"C\" AS project_id, record_id COLLATE \"C\" AS record_id,source_id COLLATE \"C\" AS source_id FROM unnest($1::text[],$2::text[],$3::text[],$4::text[]) AS t(family,project_id,record_id,source_id) ), current_rows AS ( SELECT e.project_id,e.source_id,r.doc,r.payload_id FROM expected e CROSS JOIN LATERAL ( SELECT to_jsonb(m) AS doc,m.payload_id FROM checklist.manifests m WHERE e.family='manifests' AND (m.project_id,m.id)=(e.project_id,e.record_id) OFFSET 0 ) r UNION ALL SELECT e.project_id,e.source_id,r.doc,r.payload_id FROM expected e CROSS JOIN LATERAL ( SELECT to_jsonb(p) AS doc,p.payload_id FROM checklist.project_revisions p WHERE e.family='project_revisions' AND (p.project_id,p.id)=(e.project_id,e.record_id) OFFSET 0 ) r UNION ALL SELECT e.project_id,e.source_id,r.doc,r.payload_id FROM expected e CROSS JOIN LATERAL ( SELECT to_jsonb(w) AS doc,w.payload_id FROM checklist.workflow_records w WHERE e.family='workflow_records' AND w.id=e.record_id AND w.project_id=e.project_id OFFSET 0 ) r UNION ALL SELECT e.project_id,e.source_id,r.doc,r.payload_id FROM expected e CROSS JOIN LATERAL ( SELECT to_jsonb(i) AS doc,i.payload_id FROM checklist.import_records i WHERE e.family='import_records' AND (i.project_id,i.id)=(e.project_id,e.record_id) OFFSET 0 ) r UNION ALL SELECT e.project_id,e.source_id,r.doc,r.payload_id FROM expected e CROSS JOIN LATERAL ( SELECT to_jsonb(m) AS doc,m.payload_id FROM checklist.media_records m WHERE e.family='media_records' AND m.id=e.record_id AND m.project_id=e.project_id OFFSET 0 ) r ) SELECT c.project_id::text AS project,c.source_id::text AS source, sha256(convert_to(c.doc::text,'UTF8'))::bytea AS inline_sha, b.id AS payload,b.bytes::bigint,b.sha256::bytea AS sha,b.part_count AS parts FROM current_rows c CROSS JOIN LATERAL ( SELECT id,bytes,sha256,part_count FROM checklist.payloads WHERE id=c.payload_id AND bytes>2000000 OFFSET 0 ) b",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs/large_scan.rs",
+          "function": "fetch_verified_large",
           "kind": "query_as"
         }
       ]
@@ -12139,7 +12242,7 @@
       "sites": [
         {
           "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/lifecycle.rs",
+          "file": "server/crates/checklist-store-retention/src/retention_records/lifecycle/previews.rs",
           "function": "preview_candidates",
           "kind": "query_as"
         }
@@ -12178,6 +12281,18 @@
           "file": "server/crates/checklist-store-tickets/src/mutations/fields.rs",
           "function": "assignment_provenance",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "7d19729b633c",
+      "sql": "SELECT object_key FROM checklist.objects WHERE id=$1 AND project_id=$2 AND ticket_id=$3 AND bucket_role='managed' AND state='available'",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/prescan.rs",
+          "function": "extend_one_object_targets",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -13305,18 +13420,6 @@
       ]
     },
     {
-      "id": "880ac605d3c3",
-      "sql": "SELECT p.project_id::text AS project,p.id::text,p.preview_id::text AS alias, checklist.epic_reference_source_id('cleanup_previews','record',jsonb_build_object('id',p.id))::text AS source, convert_to((to_jsonb(p)-'id'-'preview_id')::text,'UTF8') AS inline,p.payload_id AS payload, b.bytes::bigint,b.sha256::bytea AS sha,b.part_count AS parts FROM checklist.cleanup_previews p LEFT JOIN checklist.payloads b ON b.id=p.payload_id WHERE (p.project_id,p.id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\") ORDER BY p.project_id,p.id LIMIT $3",
-      "sites": [
-        {
-          "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs.rs",
-          "function": "matches",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "880e45729465",
       "sql": "UPDATE checklist.commands c SET state='expired',result=NULL,payload_id=NULL FROM unnest($1::text[],$2::text[]) selected(principal,id) WHERE (c.principal,c.command_id)=(selected.principal,selected.id) AND c.state IN ('succeeded','failed') AND c.protected_refcount=0",
       "sites": [
@@ -13752,6 +13855,18 @@
           "file": "server/crates/checklist-store-media-intake/src/engine/publish/coverage.rs",
           "function": "check_manifest",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "8cc3d7b3021a",
+      "sql": "SELECT pg_snapshot_xmin(s)::text,s::text FROM (SELECT pg_current_snapshot() AS s) cur",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/mod.rs",
+          "function": "snapshot_state",
+          "kind": "query_as"
         }
       ]
     },
@@ -14407,6 +14522,18 @@
           "file": "server/crates/checklist-store-authority/src/work/claims.rs",
           "function": "stop_runs",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "9354ed8fa306",
+      "sql": "WITH sources AS MATERIALIZED ( SELECT source_project_id,source_id FROM checklist.epic_unproven_sources WHERE source_kind='record' AND reason='payload_too_large' AND (source_project_id,source_id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\") ORDER BY source_project_id,source_id LIMIT $3 ), candidates AS NOT MATERIALIZED ( SELECT 'manifests' AS family,r.project_id,r.id,r.payload_id,to_jsonb(r) AS doc FROM checklist.manifests r UNION ALL SELECT 'project_revisions',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.project_revisions r UNION ALL SELECT 'workflow_records',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.workflow_records r UNION ALL SELECT 'import_records',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.import_records r UNION ALL SELECT 'media_records',r.project_id,r.id,r.payload_id,to_jsonb(r) FROM checklist.media_records r ), resolved AS ( SELECT s.source_project_id,s.source_id,c.family,c.id AS record_id,c.doc, b.id,b.bytes,b.sha256,b.part_count FROM sources s JOIN candidates c ON c.project_id=s.source_project_id AND checklist.epic_reference_source_id(c.family,'record',jsonb_build_object('id',c.id))=s.source_id JOIN checklist.payloads b ON b.id=c.payload_id AND b.bytes>2000000 ) SELECT s.source_project_id::text AS project,s.source_id::text AS source, r.family::text AS family,r.record_id::text AS record_id, convert_to(r.doc::text,'UTF8') AS inline,r.id AS payload,r.bytes::bigint, r.sha256::bytea AS sha,r.part_count AS parts FROM sources s LEFT JOIN resolved r USING (source_project_id,source_id) ORDER BY s.source_project_id,s.source_id",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/preview_refs.rs",
+          "function": "fetch_large_record_page",
+          "kind": "query_as"
         }
       ]
     },
@@ -19373,6 +19500,18 @@
       ]
     },
     {
+      "id": "c75e750c537a",
+      "sql": "SELECT source_project_id::text,source_id::text FROM checklist.epic_unproven_sources WHERE source_kind='record' AND reason='payload_too_large' AND (source_project_id,source_id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\") ORDER BY source_project_id,source_id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/purge/graph.rs",
+          "function": "unproven_large_record_keys",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "c862ec94dc1a",
       "sql": "INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,sha256($3),$4)",
       "sites": [
@@ -19465,6 +19604,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project/records/storage_history.rs",
           "function": "first_cleanup_receipt",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "c9840b6f0a03",
+      "sql": "SELECT j.project_id::text,j.task_id::text AS ticket_id,COALESCE(j.cause,j.kind) AS cause,i.section,i.ordinal,i.object_id, (i.descriptor->>'revision')::bigint AS revision,i.size::bigint,i.sha256::bytea, (admitted.id IS NOT NULL) AS admitted FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id LEFT JOIN checklist.object_removal_intents admitted ON admitted.object_id=i.object_id AND admitted.cleanup_worker_id=$2 AND admitted.state='admitted' WHERE j.id=$1 AND i.section IN ('files','originals') AND i.state='pending' AND (admitted.id IS NOT NULL OR (j.state IN ('queued','running') AND COALESCE((j.details->>'not_before')::timestamptz <= clock_timestamp(),true))) ORDER BY (admitted.id IS NULL),i.section,i.ordinal LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-object-recovery",
+          "file": "server/crates/checklist-object-recovery/src/cleanup/trash/journal.rs",
+          "function": "exact_next",
+          "kind": "query_as"
         }
       ]
     },
@@ -20272,7 +20423,7 @@
         },
         {
           "crate": "checklist-store-retention",
-          "file": "server/crates/checklist-store-retention/src/retention_records/bytes.rs",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/recheck.rs",
           "function": "validate_ticket",
           "kind": "query_scalar"
         }
@@ -21143,6 +21294,18 @@
       ]
     },
     {
+      "id": "d9cbf86804be",
+      "sql": "(SELECT true AS outgoing, w.project_id::text, w.id::text, w.revision::bigint, w.task_id::text, w.parent_id::text, w.state, to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, w.details FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.family='coordination_wait' AND w.task_id=ANY($2::text[]) AND w.state='active' ORDER BY w.created_at ASC, w.id ASC LIMIT 200) UNION ALL (SELECT false AS outgoing, w.project_id::text, w.id::text, w.revision::bigint, w.task_id::text, w.parent_id::text, w.state, to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, w.details FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.family='coordination_wait' AND w.parent_id=ANY($2::text[]) AND w.state='active' ORDER BY w.created_at ASC, w.id ASC LIMIT 200)",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/queries.rs",
+          "function": "load_tasks_waits_map",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "d9de76505ec0",
       "sql": "UPDATE checklist.object_removal_intents SET released_at=clock_timestamp() WHERE id=$1 AND state='abandoned' AND released_at IS NULL",
       "sites": [
@@ -21432,6 +21595,18 @@
           "crate": "checklist-object-delta",
           "file": "server/crates/checklist-object-delta/src/incremental/stage_publish.rs",
           "function": "existing_or_next_order",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "dd60b979fa4a",
+      "sql": "SELECT ref_id::text FROM checklist.object_references WHERE object_id=$1 AND ref_kind='attachment' AND project_id=$2 AND ticket_id=$3 AND active",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/prescan.rs",
+          "function": "extend_one_object_targets",
           "kind": "query_scalar"
         }
       ]
@@ -22663,6 +22838,18 @@
       ]
     },
     {
+      "id": "e9e384fd4804",
+      "sql": "SELECT r.permission FROM checklist.handoffs h JOIN checklist.reservations r ON r.project_id=h.project_id AND r.attempt_id=h.from_attempt_id WHERE h.project_id=$1 AND h.id=$2 AND h.state='offered' AND h.target_session_id=$3 AND h.target_generation=$4 AND r.scope_kind='file' AND r.released_at IS NULL ORDER BY r.ordinal",
+      "sites": [
+        {
+          "crate": "checklist-store-identity-service",
+          "file": "server/crates/checklist-store-identity-service/src/assembly/file_scopes/batch.rs",
+          "function": "transfer_access",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "ea075b8f0c93",
       "sql": "UPDATE checklist.roster_physical_hosts SET name=$2 WHERE computer_id=$1",
       "sites": [
@@ -22821,6 +23008,18 @@
           "file": "server/crates/checklist-store-backup-records/src/generations.rs",
           "function": "pin",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "ebcd6507c52f",
+      "sql": "SELECT id::text,object_key FROM checklist.objects WHERE project_id=$1 AND ticket_id=$2 AND bucket_role='managed' AND state='available' ORDER BY id LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-retention",
+          "file": "server/crates/checklist-store-retention/src/retention_records/bytes/prescan.rs",
+          "function": "extend_ticket_object_targets",
+          "kind": "query_as"
         }
       ]
     },

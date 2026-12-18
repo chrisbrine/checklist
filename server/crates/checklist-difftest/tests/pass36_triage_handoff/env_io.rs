@@ -84,26 +84,38 @@ impl Env {
                 json!({"project_id": PROJECT, "task_id": task_id}),
             )
             .await;
-        let (adm, binding, _) = self
-            .fixture
-            .service
-            .mint_for_file_scopes(&creds.access_token, None)
-            .await
-            .unwrap();
         let (wire_scopes, files) = build_file_scopes(scopes);
-        let report = FileScopeReport {
-            binding,
-            root: WORKSPACE_ROOT.into(),
-            storage: STORAGE_ID.into(),
-            files,
-        };
         let signed = json!({
             "task_id": task_id, "phase": "implementation",
             "expected_revision": ctx["task"]["revision"],
             "direction_cursor": ctx["direction_cursor"],
             "file_scopes": wire_scopes, "lane_scopes": lanes,
         });
-        let proof = self.sign_scope_proof(&self.team.codex_host, &signed, &adm, report);
+        self.scoped_mcp_raw(creds, &self.team.codex_host, "work_claim", signed, files)
+            .await
+    }
+
+    pub(crate) async fn scoped_mcp_raw(
+        &self,
+        creds: &Credentials,
+        host: &(Key, Credentials),
+        tool: &str,
+        signed: Value,
+        files: Vec<FileScope>,
+    ) -> Value {
+        let (adm, binding, _) = self
+            .fixture
+            .service
+            .mint_for_file_scopes(&creds.access_token, None)
+            .await
+            .unwrap();
+        let report = FileScopeReport {
+            binding,
+            root: WORKSPACE_ROOT.into(),
+            storage: STORAGE_ID.into(),
+            files,
+        };
+        let proof = self.sign_scope_proof(host, tool, &signed, &adm, report);
         let mut wire = signed;
         wire["project_id"] = json!(PROJECT);
         wire["command_id"] = json!(adm.command_id.to_string());
@@ -111,7 +123,7 @@ impl Env {
             "checklist/command-admission": adm.proof(),
             "checklist/file-scope-proof": proof,
         });
-        self.raw_http_mcp(creds, "work_claim", wire, meta).await
+        self.raw_http_mcp(creds, tool, wire, meta).await
     }
 
     pub(crate) async fn upload_attachment(
@@ -230,6 +242,7 @@ impl Env {
     fn sign_scope_proof(
         &self,
         (machine_key, machine): &(Key, Credentials),
+        method: &str,
         args: &Value,
         adm: &Admission,
         report: FileScopeReport,
@@ -254,7 +267,7 @@ impl Env {
             challenge_id: command_id,
             challenge_nonce,
             expires_at: expires_at.clone(),
-            method: "work_claim".to_owned(),
+            method: method.to_owned(),
             project_id: Some(PROJECT.to_owned()),
             command_id,
             payload_sha256,
@@ -267,7 +280,7 @@ impl Env {
     }
 }
 
-fn build_file_scopes(scopes: &[(&str, Access)]) -> (Vec<Value>, Vec<FileScope>) {
+pub(crate) fn build_file_scopes(scopes: &[(&str, Access)]) -> (Vec<Value>, Vec<FileScope>) {
     let mut wire = Vec::with_capacity(scopes.len());
     let mut files = Vec::with_capacity(scopes.len());
     for &(rel, access) in scopes {

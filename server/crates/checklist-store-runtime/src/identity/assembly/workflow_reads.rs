@@ -10,7 +10,9 @@ use checklist_store_identity_service::assembly::{
 use checklist_store_owner_service::owner_inbox::{
     OwnerReviewRead, TicketHistory, WorkerRead, extend_ticket_records, review_projection,
 };
-use checklist_store_review_mutations::review::{required_field, task_context_extras};
+use checklist_store_review_mutations::review::{
+    mint_cursor_and_settings, required_field, task_context_extras,
+};
 
 impl IdentityService {
     pub async fn workflow_read(&self, access: &str, project: Option<&str>, method: &'static str, args: &Value) -> Result<Value, ReadError> {
@@ -99,7 +101,7 @@ impl IdentityService {
         let project = input.project;
         let mut ticket = self.store.cached_ticket(db, project, required_field(input.args, "task_id")?).await?;
         let id = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
-        let cursor = self.direction_cursor(db, input, &id).await?;
+        let (cursor, settings) = self.context_cursor(db, input, &id).await?;
         crate::native_handoff::project_ticket(db, project, &mut ticket).await?;
         let (open, measures) = task_context_extras(db, project, &ticket).await?;
         let mut result = json!({"task":ticket,"direction_cursor":cursor,"project_id":project,"open_review_requests":open,"evidence_measures":measures});
@@ -109,15 +111,33 @@ impl IdentityService {
             result["task"]["t3"] =
                 crate::agents::t3::ticket_hint(db, self.t3_origin(), project, &id).await?;
         }
-        self.ticket_context_details(db, input, &id, &mut result)
+        self.ticket_context_details(db, input, (&id, settings), &mut result)
             .await?;
         Ok(result)
+    }
+    /// The direction cursor and, for a worker, the project row that its mint read (CL-739).
+    async fn context_cursor(
+        &self,
+        db: &mut PgConnection,
+        i: &WorkflowRead<'_>,
+        task: &str,
+    ) -> Result<(String, Option<Value>), ReadError> {
+        if i.owner {
+            return Ok((self.direction_cursor(db, i, task).await?, None));
+        }
+        let (proof, subject) = (
+            crate::review::direction_proof(&self.store),
+            i.agent().attribution(),
+        );
+        let (cursor, settings) =
+            mint_cursor_and_settings(&proof, db, i.project, task, &subject).await?;
+        Ok((cursor, Some(settings)))
     }
     async fn ticket_context_details(
         &self,
         db: &mut PgConnection,
         input: &WorkflowRead<'_>,
-        task: &str,
+        (task, settings): (&str, Option<Value>),
         result: &mut Value,
     ) -> Result<(), ReadError> {
         let subject = input.subject;
@@ -130,8 +150,18 @@ impl IdentityService {
         let identity = self.store.identity;
         let admission = &self.store.admission_key;
         let binding = TicketHistory::binding(identity, &credential_identity(subject), grant);
-        let reader = (!input.owner)
-            .then(|| WorkerRead::new(subject.issuer_id(), &binding, admission, identity));
+        let reader = if input.owner {
+            None
+        } else {
+            let settings = settings.ok_or(Error::Conflict)?;
+            Some(WorkerRead::new(
+                subject.issuer_id(),
+                &binding,
+                admission,
+                identity,
+                settings,
+            ))
+        };
         TicketHistory::extend_context(db, input.project, reader, input.args, result).await?;
         extend_ticket_records(
             db,

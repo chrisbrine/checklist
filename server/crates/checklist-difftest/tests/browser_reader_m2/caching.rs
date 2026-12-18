@@ -15,14 +15,23 @@ use checklist_store_runtime::{
 };
 use serde_json::{Value, json};
 
+#[path = "task_context_waits.rs"]
+mod task_context_waits;
+
 fn log_and_assert_budget(label: &str, counts: &WireCounts, max_stmts: usize) {
     let (q, e, s) = counts.snapshot();
     let stmts = counts.statements();
     let rt = counts.round_trips();
-    eprintln!("MEASURE {label}: stmts={stmts} rt={rt} (Q={q} E={e} S={s})");
+    let executed = counts.executed();
+    let listing: String = executed
+        .iter()
+        .enumerate()
+        .map(|(i, sql)| format!("\n  {:>2}. {sql}", i + 1))
+        .collect();
+    eprintln!("MEASURE {label}: stmts={stmts} rt={rt} (Q={q} E={e} S={s}){listing}");
     assert!(
         stmts <= max_stmts,
-        "{label}: expected <= {max_stmts} statements, got {stmts} (Q={q} E={e} S={s})"
+        "{label}: expected <= {max_stmts} statements, got {stmts} (Q={q} E={e} S={s}){listing}"
     );
 }
 
@@ -46,7 +55,11 @@ async fn assert_primary_begin_counts(m: &MeasuredFixture) {
         ("Primary::begin(Read)", Some(Lane::Read), true),
         ("Primary::begin(Write)", Some(Lane::Write), true),
         ("Primary::begin(Snapshot)", Some(Lane::Snapshot), true),
-        ("Primary::begin_with(Snapshot,false)", Some(Lane::Snapshot), false),
+        (
+            "Primary::begin_with(Snapshot,false)",
+            Some(Lane::Snapshot),
+            false,
+        ),
         ("Primary::begin_maintenance", None, true),
     ] {
         m.proxy.counts.reset();
@@ -71,23 +84,46 @@ async fn assert_agent_read_counts(m: &MeasuredFixture) {
     let tok = &m.agent.access_token;
     let reads: [(&str, Read<'_>, Value, usize); 5] = [
         ("agent read Policy", Read::Policy(PROJECT), json!({}), 7),
-        ("agent read Ticket", Read::Ticket(PROJECT, &m.ticket_id), json!({}), 12),
+        (
+            "agent read Ticket",
+            Read::Ticket(PROJECT, &m.ticket_id),
+            json!({}),
+            12,
+        ),
         ("agent read Resolve", Read::Resolve, json!({}), 7),
-        ("agent read Projects(compact)", Read::Projects, json!({"detail_level": "compact"}), 6),
+        (
+            "agent read Projects(compact)",
+            Read::Projects,
+            json!({"detail_level": "compact"}),
+            6,
+        ),
         ("agent read Projects(full)", Read::Projects, json!({}), 7),
     ];
     for (label, read, args, max_stmts) in reads {
-        m.f.service.read_project_resource(tok, read, &args).await.unwrap();
+        m.f.service
+            .read_project_resource(tok, read, &args)
+            .await
+            .unwrap();
         m.proxy.counts.reset();
-        let view = m.f.service.read_project_resource(tok, read, &args).await.unwrap();
+        let view =
+            m.f.service
+                .read_project_resource(tok, read, &args)
+                .await
+                .unwrap();
         log_and_assert_budget(label, &m.proxy.counts, max_stmts);
         assert!(!view.etag.is_empty(), "{label} returned empty etag");
     }
 
     let ctx_args = json!({"task_id": m.ticket_id});
-    m.f.service.workflow_read(tok, Some(PROJECT), "task_context", &ctx_args).await.unwrap();
+    m.f.service
+        .workflow_read(tok, Some(PROJECT), "task_context", &ctx_args)
+        .await
+        .unwrap();
     m.proxy.counts.reset();
-    m.f.service.workflow_read(tok, Some(PROJECT), "task_context", &ctx_args).await.unwrap();
+    m.f.service
+        .workflow_read(tok, Some(PROJECT), "task_context", &ctx_args)
+        .await
+        .unwrap();
     log_and_assert_budget("agent workflow_read(task_context)", &m.proxy.counts, 22);
 
     m.f.service.service_status(Some(tok), None).await.unwrap();
@@ -98,10 +134,18 @@ async fn assert_agent_read_counts(m: &MeasuredFixture) {
 
 async fn assert_browser_read_counts(m: &MeasuredFixture) {
     let breq = m.browser_request();
-    let (tx, _) = m.f.service.browser_snapshot(&breq.access, breq.peer()).await.unwrap();
+    let (tx, _) =
+        m.f.service
+            .browser_snapshot(&breq.access, breq.peer())
+            .await
+            .unwrap();
     tx.commit().await.unwrap();
     m.proxy.counts.reset();
-    let (tx, _) = m.f.service.browser_snapshot(&breq.access, breq.peer()).await.unwrap();
+    let (tx, _) =
+        m.f.service
+            .browser_snapshot(&breq.access, breq.peer())
+            .await
+            .unwrap();
     log_and_assert_budget("browser_snapshot", &m.proxy.counts, 6);
     tx.commit().await.unwrap();
 
@@ -109,20 +153,42 @@ async fn assert_browser_read_counts(m: &MeasuredFixture) {
     let selector = checklist_domain::browser_selector::encode(PROJECT).unwrap();
     let readiness: checklist_store_core::DraftReadiness = |_, _, _, _| Box::pin(async { Ok(true) });
     for (label, kind, cap, max_stmts) in [
-        ("browser_rich(Epics)", ReadKind::Epics, BrowserCapability::EpicsRead, 9),
-        ("browser_rich(Policy)", ReadKind::Policy, BrowserCapability::ProjectsRead, 8),
+        (
+            "browser_rich(Epics)",
+            ReadKind::Epics,
+            BrowserCapability::EpicsRead,
+            9,
+        ),
+        (
+            "browser_rich(Policy)",
+            ReadKind::Policy,
+            BrowserCapability::ProjectsRead,
+            8,
+        ),
     ] {
         let query = ReadQuery::parse(kind, None).unwrap();
         let make_spec = || BrowserReadSpec {
-            path: ReadPath { kind, project: Some(&selector), object: None },
+            path: ReadPath {
+                kind,
+                project: Some(&selector),
+                object: None,
+            },
             query: &query,
             capability: cap,
             validator: None,
             draft_readiness: readiness,
         };
-        m.f.service.project_access().browser_rich(breq.clone(), &key, make_spec()).await.unwrap();
+        m.f.service
+            .project_access()
+            .browser_rich(breq.clone(), &key, make_spec())
+            .await
+            .unwrap();
         m.proxy.counts.reset();
-        m.f.service.project_access().browser_rich(breq.clone(), &key, make_spec()).await.unwrap();
+        m.f.service
+            .project_access()
+            .browser_rich(breq.clone(), &key, make_spec())
+            .await
+            .unwrap();
         log_and_assert_budget(label, &m.proxy.counts, max_stmts);
     }
 }
@@ -139,22 +205,21 @@ async fn assert_agent_write_counts(m: &MeasuredFixture) {
         if measure {
             m.proxy.counts.reset();
         }
-        let receipt = m
-            .f
-            .service
-            .write_project_resource(
-                tok,
-                "task_edit",
-                Some(PROJECT),
-                &args,
-                Mutation {
-                    command_id: &adm.command_id.to_string(),
-                    admission: Some(adm.proof()),
-                    signature: None,
-                },
-            )
-            .await
-            .unwrap();
+        let receipt =
+            m.f.service
+                .write_project_resource(
+                    tok,
+                    "task_edit",
+                    Some(PROJECT),
+                    &args,
+                    Mutation {
+                        command_id: &adm.command_id.to_string(),
+                        admission: Some(adm.proof()),
+                        signature: None,
+                    },
+                )
+                .await
+                .unwrap();
         assert!(
             matches!(
                 receipt.outcome,
@@ -166,7 +231,11 @@ async fn assert_agent_write_counts(m: &MeasuredFixture) {
             receipt.outcome
         );
         if measure {
-            log_and_assert_budget("agent write_project_resource(task_edit)", &m.proxy.counts, 36);
+            log_and_assert_budget(
+                "agent write_project_resource(task_edit)",
+                &m.proxy.counts,
+                36,
+            );
         }
     }
 }
@@ -184,13 +253,11 @@ async fn cl694_part1_measure_query_counts() {
 async fn statement_cache_retains_more_than_100_prepared_statements_on_pg19() {
     let endpoint = disposable_endpoint();
     let db = create_disposable_database(&endpoint).await;
-    let url = format!(
-        "postgres://postgres@{}:{}/{}?sslmode=disable",
-        endpoint.get_host(),
-        endpoint.get_port(),
-        db
-    );
-    let pool = checklist_store_core::postgres::connect_lazy(&url).unwrap();
+    // Keep the disposable endpoint's credentials and parameters; only the database changes.
+    let mut url = reqwest::Url::parse(&std::env::var("CHECKLIST_TEST_DATABASE_URL").unwrap())
+        .expect("disposable database URL");
+    url.set_path(&db);
+    let pool = checklist_store_core::postgres::connect_lazy(url.as_str()).unwrap();
     let mut conn = pool.acquire().await.unwrap();
     for i in 0..150_i32 {
         let sql = format!("SELECT $1::int + {i}");
@@ -273,7 +340,10 @@ async fn explain_browser_and_directions(m: &MeasuredFixture) {
     .await
     .unwrap();
     assert!(!dir_lines.is_empty());
-    eprintln!("EXPLAIN directions_current_with_ids:\n{}", dir_lines.join("\n"));
+    eprintln!(
+        "EXPLAIN directions_current_with_ids:\n{}",
+        dir_lines.join("\n")
+    );
 }
 
 #[tokio::test]
@@ -291,7 +361,9 @@ async fn explain_hot_caching_queries() {
     explain_plan(
         &m.f.pool,
         "project_actions_lock",
-        include_str!("../../../checklist-store-identity-service/src/assembly/project_actions_lock.sql"),
+        include_str!(
+            "../../../checklist-store-identity-service/src/assembly/project_actions_lock.sql"
+        ),
         &[&m.agent.issuer_id, PROJECT],
     )
     .await;

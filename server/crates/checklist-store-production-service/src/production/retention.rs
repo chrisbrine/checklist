@@ -18,42 +18,80 @@ pub fn recheck_retention_object<'db>(
     db: &'db mut sqlx::PgConnection,
     receipt: &'db str,
     item: &'db checklist_object_recovery::cleanup::ExactItem,
-    own: Option<Uuid>,
+    phase: checklist_object_recovery::cleanup::RecheckCall<'db>,
 ) -> futures_util::future::BoxFuture<
     'db,
     Result<Option<&'static str>, checklist_object_recovery::cleanup::Error>,
 > {
     Box::pin(async move {
-        use checklist_object_recovery::cleanup::Error as ObjectError;
-        let project = &item.project_id;
-        let object = item.object_id;
-        let result = match item.cause.as_str() {
-            "media_round_delete" => {
-                checklist_store_media_decisions::recheck_round_item(
-                    db, project, receipt, object, own,
-                )
-                .await
+        use checklist_object_recovery::cleanup::RecheckCall;
+        match phase {
+            RecheckCall::Prescan(slot) => {
+                *slot = prescan_retention_object(db, receipt, item).await?;
+                Ok(None)
             }
-            "archive" | "archive_cleanup" => {
-                checklist_store_retention::retention_records::recheck_exact_item(
-                    db, project, receipt, object, own, true,
-                )
-                .await
+            RecheckCall::Fenced(own_intent, prescan) => {
+                fenced_retention_object(db, receipt, item, own_intent, prescan).await
             }
-            _ => {
-                checklist_store_retention::retention_records::recheck_exact_item(
-                    db, project, receipt, object, own, false,
-                )
-                .await
-            }
-        };
-        match result {
-            Ok(_) => Ok(None),
-            Err(Error::CleanupBackupRequired) => Ok(Some("backup_required")),
-            Err(Error::NotFound | Error::RetentionUnproved) => Ok(Some("eligibility_changed")),
-            Err(_) => Err(ObjectError::Unproved),
         }
     })
+}
+
+async fn prescan_retention_object(
+    db: &mut sqlx::PgConnection,
+    receipt: &str,
+    item: &checklist_object_recovery::cleanup::ExactItem,
+) -> Result<
+    Option<checklist_object_recovery::cleanup::ExactPrescan>,
+    checklist_object_recovery::cleanup::Error,
+> {
+    use checklist_object_recovery::cleanup::{Error as ObjectError, ExactPrescan};
+    if item.cause == "media_round_delete" {
+        return Ok(None);
+    }
+    let archive = matches!(item.cause.as_str(), "archive" | "archive_cleanup");
+    let scan = checklist_store_retention::retention_records::prescan_recheck(
+        db,
+        &item.project_id,
+        receipt,
+        item.object_id,
+        archive,
+    )
+    .await
+    .map_err(|_| ObjectError::Unproved)?;
+    Ok(scan.map(|scan| Box::new(scan) as ExactPrescan))
+}
+
+async fn fenced_retention_object(
+    db: &mut sqlx::PgConnection,
+    receipt: &str,
+    item: &checklist_object_recovery::cleanup::ExactItem,
+    own: Option<Uuid>,
+    prescan: Option<&(dyn std::any::Any + Send + Sync)>,
+) -> Result<Option<&'static str>, checklist_object_recovery::cleanup::Error> {
+    use checklist_object_recovery::cleanup::Error as ObjectError;
+    use checklist_store_retention::retention_records::{ExactRecheck, RecheckScan};
+    let project = &item.project_id;
+    let object = item.object_id;
+    let result = if item.cause == "media_round_delete" {
+        checklist_store_media_decisions::recheck_round_item(db, project, receipt, object, own).await
+    } else {
+        let req = ExactRecheck {
+            project,
+            job: receipt,
+            object,
+            own_intent: own,
+            archive: matches!(item.cause.as_str(), "archive" | "archive_cleanup"),
+        };
+        let scan = prescan.and_then(|value| value.downcast_ref::<RecheckScan>());
+        checklist_store_retention::retention_records::recheck_exact_item(db, req, scan).await
+    };
+    match result {
+        Ok(_) => Ok(None),
+        Err(Error::CleanupBackupRequired) => Ok(Some("backup_required")),
+        Err(Error::NotFound | Error::RetentionUnproved) => Ok(Some("eligibility_changed")),
+        Err(_) => Err(ObjectError::Unproved),
+    }
 }
 
 pub async fn automatic_clear_turn(

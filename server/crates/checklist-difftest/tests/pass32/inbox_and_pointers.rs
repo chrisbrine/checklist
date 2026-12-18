@@ -203,10 +203,17 @@ async fn read_pending_ref(env: &Pass32Env, mcp_a: &mut Mcp, alpha_del: &str) -> 
         alpha_hint["read_route"]["arguments"]["delivery_id"],
         alpha_del
     );
-    alpha_hint["notification_ref"]
+    // CL-735: the sealed pointer appears once per item; the route does not repeat it.
+    assert!(
+        alpha_hint["read_route"]["arguments"]
+            .get("notification_ref")
+            .is_none()
+    );
+    let token = alpha_hint["notification_ref"]
         .as_str()
-        .expect("sealed notification_ref")
-        .to_owned()
+        .expect("sealed notification_ref");
+    assert_eq!(alpha_hint.to_string().matches(token).count(), 1);
+    token.to_owned()
 }
 
 async fn assert_exact_opens(env: &Pass32Env, mcp_a: &mut Mcp, alpha_ref: &str, beta_del: &str) {

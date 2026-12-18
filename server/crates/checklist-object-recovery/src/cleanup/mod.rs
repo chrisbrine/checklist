@@ -8,15 +8,15 @@ pub use schedule::{
     Apply, ClearSchedules, Filter, Page, ScheduledObject, Summary, apply, automatic,
     automatic_candidate, result_page, retire_expired,
 };
-pub use trash::{Cleanup, ExactItem, RecheckExact, Step, Sweep, WorkerPermit};
+pub use trash::{
+    Cleanup, ExactItem, ExactPrescan, RecheckCall, RecheckExact, Step, Sweep, WorkerPermit,
+};
 pub use upload_quota::UploadQuotaCleanup;
 
 pub use checklist_object_operations::StorageError as Error;
-use sqlx::{
-    Either, PgConnection, PgPool, Postgres,
-    pool::PoolConnection,
-    postgres::{PgAdvisoryLock, PgAdvisoryLockGuard},
-};
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::{PgAdvisoryLock, PgAdvisoryLockGuard};
+use sqlx::{PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 
 pub(crate) async fn primary(db: &mut PgConnection, incarnation: Uuid) -> Result<(), Error> {
@@ -40,10 +40,8 @@ pub(crate) async fn exclusive_effect(
     let primary = primary.clone();
     tokio::spawn(async move {
         let lock = PgAdvisoryLock::new(format!("checklist.retention.effect:{id}"));
-        match lock.try_acquire(primary.acquire().await?).await? {
-            Either::Left(guard) => Ok(guard),
-            Either::Right(_) => Err(Error::Busy),
-        }
+        let guard = lock.try_acquire(primary.acquire().await?).await?;
+        guard.left().ok_or(Error::Busy)
     })
     .await
     .map_err(|_| Error::Unproved)?

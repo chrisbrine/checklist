@@ -5,9 +5,11 @@ mod ownership;
 mod planning;
 mod removal;
 
-pub(super) use graph::references;
+pub(super) use graph::{references, target_tokens, unproven_large_record_keys};
 use history::{History, event_history};
-pub(super) use ownership::{Exclusive, exclusive, prescan};
+pub(super) use ownership::{
+    Exclusive, PurgePrescan, exclusive, owned_rows, prescan, prescan_ticket_previews,
+};
 use removal::remove_records;
 
 use super::{LIMIT, Ticket, bytes, digest, failure, receipts, safe_ticket, ticket};
@@ -50,11 +52,10 @@ pub(super) struct Plan {
 
 /// Who asks for a purge plan.
 pub(super) enum Caller<'a> {
-    /// The closed-ticket sweep, with any receipt match it made before taking
-    /// the corpus fence.
-    Sweep(Option<&'a receipts::ReceiptScan>),
-    /// An owner purge command: its principal and command ID.
-    Command(&'a str, &'a str),
+    /// The closed-ticket sweep, with any prescan made before the corpus fence.
+    Sweep(Option<&'a PurgePrescan>),
+    /// An owner purge command: its principal, command ID, and optional prescan.
+    Command(&'a str, &'a str, Option<&'a PurgePrescan>),
 }
 
 pub(super) async fn plan(
@@ -71,7 +72,7 @@ pub(super) async fn plan(
         Caller::Command(..) if task.data["trashed"] != true => {
             return Err(failure("TRASH_REQUIRED"));
         }
-        Caller::Command(principal, command) => (Some((principal, command)), None),
+        Caller::Command(principal, command, earlier) => (Some((principal, command)), earlier),
     };
     require_settled_work(db, project, &task.id).await?;
     let selection = planning::select(db, project, &task, current_command, earlier).await?;

@@ -1,12 +1,13 @@
-use super::{Ticket, bytes, digest, failure, revision, safe_ticket, ticket};
-use checklist_domain::retention_records::{ArchivePolicy, Original, select};
+mod plan;
+
+use super::{Ticket, bytes, digest, failure, preview_refs, revision, safe_ticket, ticket};
+use checklist_domain::retention_records::ArchivePolicy;
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use checklist_store_retention_effects::cancel_archive_job as cancel;
 pub use checklist_store_retention_effects::cancel_for_unarchive;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::HashMap;
 use uuid::Uuid;
 
 const MAX_ARCHIVE_ITEMS: usize = 256;
@@ -24,80 +25,44 @@ pub(super) async fn plan(
     project: &str,
     lookup: &str,
     incarnation: Uuid,
+    earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<Plan, Fault> {
     let ticket = ticket(db, project, lookup).await?;
     let (settings_revision, settings): (i64, Option<Value>) = sqlx::query_as(
         "SELECT settings_revision::bigint,details->'archive_storage' FROM checklist.projects WHERE id=$1",
-    ).bind(project).fetch_one(&mut *db).await?;
+    )
+    .bind(project)
+    .fetch_one(&mut *db)
+    .await?;
     let policy: ArchivePolicy = settings
         .map(serde_json::from_value)
         .transpose()
         .map_err(|_| failure("STORAGE_SETTINGS_INVALID"))?
         .unwrap_or_default();
-
-    let objects = archive_inventory(db, project, &ticket).await?;
-    let facts = objects
-        .iter()
-        .map(|row| Original {
-            id: row.attachment_id.as_deref().unwrap_or_default(),
-            bytes: row.size,
-            held: row.reason.is_some(),
-        })
-        .collect();
-    let chosen = select(policy, facts).ok_or_else(|| failure("STORAGE_SETTINGS_INVALID"))?;
-    if chosen.ids.len() > MAX_ARCHIVE_ITEMS {
-        return Err(failure("CLEANUP_JOB_TOO_LARGE"));
-    }
-    let by_attachment: HashMap<_, _> = objects
-        .iter()
-        .filter(|object| object.reason.is_none())
-        .filter_map(|object| object.attachment_id.as_deref().map(|id| (id, object)))
-        .collect();
-    let items = chosen
-        .ids
-        .iter()
-        .map(|id| by_attachment.get(id).copied().cloned())
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| failure("CLEANUP_INVENTORY_LIMIT"))?;
-    let fingerprint = digest(&(
-        incarnation,
+    let objects = archive_inventory(db, project, &ticket, earlier).await?;
+    plan::build_plan(
         project,
-        &ticket.data,
+        incarnation,
+        ticket,
         settings_revision,
         policy,
-        &objects,
-    ))?;
-    let summary = json!({
-        "project_id":project,"task_id":ticket.id,"task_revision":ticket.revision,
-        "settings_revision":settings_revision,"archive_storage":policy,
-        "attachment_ids":chosen.ids, "clean_bytes":chosen.selected_bytes, "retained_bytes":chosen.retained_bytes,
-        "held_bytes":chosen.held_bytes, "budget_excess_bytes":chosen.budget_excess_bytes,
-        "holds":objects.iter().filter_map(|object| object.reason.as_ref().map(|reason| json!({
-            "attachment_id":object.attachment_id,"logical_bytes":object.size,"reasons":[reason]
-        }))).collect::<Vec<_>>(),
-        "grace_seconds":30,"physical_reclamation":"unmeasured","backup_retained_physical_bytes":null,
-    });
-    Ok(Plan {
-        ticket,
-        items,
-        settings_revision,
-        fingerprint,
-        summary,
-    })
+        objects,
+    )
 }
 
 async fn archive_inventory(
     db: &mut PgConnection,
     project: &str,
     ticket: &Ticket,
+    earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<Vec<bytes::CleanupTarget>, Fault> {
     let mut objects = bytes::inventory(
         db,
         project,
         &ticket.id,
         bytes::ByteScope::Archive,
-        None,
-        None,
+        (None, None),
+        earlier,
     )
     .await?;
     let protection = match safe_ticket(db, project, ticket, true).await {
@@ -285,7 +250,8 @@ pub async fn job(db: &mut PgConnection, project: &str, id: &str) -> Result<Value
 }
 
 pub async fn list(db: &mut PgConnection, project: &str, task: &str) -> Result<Value, Fault> {
-    let task = checklist_store_projects::keys::resolve_live_task(db, project, "task_id", task).await?;
+    let task =
+        checklist_store_projects::keys::resolve_live_task(db, project, "task_id", task).await?;
     let ids: Vec<(String, i64)> = sqlx::query_as(
         "SELECT id::text,count(*) OVER() FROM checklist.storage_jobs
          WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup'

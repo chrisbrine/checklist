@@ -1,16 +1,9 @@
 use super::{
-    Backup, Cleanup, Error, Intent, Item, ObjectRow, RecheckExact, Step, StoredObject,
-    WorkerPermit,
-    admit::admit,
-    journal::{
-        abandon, blocked, exact_next, exact_recheck, exact_scope, intent_for, live_worker,
-        lock_exact_receipt, lock_object, proof_for, record,
-    },
+    Backup, Cleanup, Error, ExactPrescan, Intent, Item, ObjectRow, RecheckExact, Step,
+    StoredObject, WorkerPermit, admit::admit, journal as j,
 };
-use crate::{
-    backend::Locator,
-    cleanup::{exclusive_effect, lock, primary, schedule},
-};
+use crate::backend::Locator;
+use crate::cleanup::{exclusive_effect, lock, primary, schedule};
 use sqlx::{Connection, PgConnection, types::Json};
 use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
@@ -19,6 +12,7 @@ pub(super) struct Work {
     pub(super) permit: WorkerPermit,
     pub(super) job: String,
     recheck: Option<RecheckExact>,
+    prescan: Option<(Uuid, ExactPrescan)>,
 }
 
 pub(super) struct Entry {
@@ -35,6 +29,8 @@ pub(super) struct PendingCopy {
 }
 
 type Decision = (&'static str, &'static str);
+const UNAUTH: Decision = ("skipped", "authority_changed");
+const HOLD_BACKUP: Decision = ("newly_held", "backup_required");
 
 impl Cleanup {
     pub(super) async fn drive(
@@ -43,7 +39,10 @@ impl Cleanup {
         recheck: Option<RecheckExact>,
     ) -> Result<Step, Error> {
         let mut db = exclusive_effect(&self.pool, permit.job_id).await?;
-        let result = self.drive_locked(&mut db, permit, recheck).await;
+        let result = match j::exact_prescan(&mut db, self.incarnation, permit, recheck).await {
+            Ok(scan) => self.drive_locked(&mut db, permit, recheck, scan).await,
+            Err(error) => Err(error),
+        };
         // Wait for the server to unlock before the next step can use another connection.
         // If this caller is cancelled during release, the unlock still runs.
         let release = tokio::spawn(async move { db.release_now().await })
@@ -59,16 +58,18 @@ impl Cleanup {
         db: &mut PgConnection,
         permit: WorkerPermit,
         recheck: Option<RecheckExact>,
+        scan: Option<(Uuid, ExactPrescan)>,
     ) -> Result<Step, Error> {
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
-        let (work, authorized) = Work::open(&mut tx, permit, recheck, self.incarnation).await?;
+        let (work, authorized) =
+            Work::open(&mut tx, permit, recheck, scan, self.incarnation).await?;
         let Some(entry) = work.next(&mut tx).await? else {
             work.finish(&mut tx).await?;
             tx.commit().await?;
             return Ok(Step::Finished);
         };
-        let existing = intent_for(&mut tx, entry.item.id()).await?;
+        let existing = j::intent_for(&mut tx, entry.item.id()).await?;
         if let Some(intent) = work.lock_reconciliation(&mut tx, existing.as_ref()).await? {
             tx.commit().await?;
             self.reconcile(db, &work, &entry, intent).await?;
@@ -78,10 +79,10 @@ impl Cleanup {
             .prepare(&mut tx, &work, &entry, existing, authorized)
             .await?;
         tx.commit().await?;
-        let Some(copy) = copy else {
-            return Ok(Step::Recorded);
-        };
-        self.finish_copy(db, &work, &entry, copy).await
+        match copy {
+            Some(copy) => self.finish_copy(db, &work, &entry, copy).await,
+            None => Ok(Step::Recorded),
+        }
     }
 
     async fn finish_copy(
@@ -96,7 +97,6 @@ impl Cleanup {
             .ensure_local_copy(&copy.live, copy.trash.clone())
             .await?;
         self.recovery.verify(&backup_bytes).await?;
-
         let mut tx = db.begin().await?;
         let step = self
             .admit_verified(&mut tx, work, entry, &copy, &backup_bytes)
@@ -116,60 +116,41 @@ impl Cleanup {
         if let Item::Scheduled(item) = &entry.item
             && item.state != "eligible"
         {
-            entry
-                .record(db, work, "skipped", item.reason.as_deref())
-                .await?;
+            entry.skip(db, work, item.reason.as_deref()).await?;
             return Ok(None);
         }
         if !authorized {
-            entry
-                .skip_authority_changed(db, work, existing.as_ref())
-                .await?;
+            entry.retain(db, work, existing.as_ref(), UNAUTH).await?;
             return Ok(None);
         }
-        let (current, decision) = work.review(db, entry, existing.as_ref()).await?;
-        if let Some(decision) = decision {
-            entry.retain(db, work, existing.as_ref(), decision).await?;
+        let Some(object) = work
+            .verify_ready(db, entry, existing.as_ref(), false)
+            .await?
+        else {
             return Ok(None);
-        }
-        if existing
-            .as_ref()
-            .is_some_and(|i| i.cleanup_worker_id != Some(work.permit.job_id))
-        {
-            entry
-                .record(db, work, "skipped", Some("other_intent"))
-                .await?;
-            return Ok(None);
-        }
-        if blocked(db, entry.item.id()).await? {
-            return Err(Error::CaptureBlocked);
-        }
-        let object = current.ok_or(Error::Changed)?;
+        };
         let live = object.live()?;
         if live.locator.bucket() != self.managed.bucket() {
             return Err(Error::Unproved);
         }
-        let Some(backup) = proof_for(db, &object, None).await? else {
+        let Some(backup) = j::proof_for(db, &object, None).await? else {
             entry
-                .retain(
-                    db,
-                    work,
-                    existing.as_ref(),
-                    ("newly_held", "backup_required"),
-                )
+                .retain(db, work, existing.as_ref(), HOLD_BACKUP)
                 .await?;
             return Ok(None);
         };
         let (intent, trash) = self
             .prepare_locator(db, work.permit.job_id, &object, &live, existing)
             .await?;
-        Ok(Some(PendingCopy {
+        let revision = object.revision;
+        let copy = PendingCopy {
             intent,
-            revision: object.revision,
+            revision,
             live,
             trash,
             backup,
-        }))
+        };
+        Ok(Some(copy))
     }
 
     async fn prepare_locator(
@@ -224,24 +205,20 @@ impl Cleanup {
         let authorized = work.is_exact()
             || schedule::worker_authorized(db, work.permit.job_id, self.incarnation).await?;
         lock(db).await?;
-        let current_intent = intent_for(db, entry.item.id()).await?;
+        let current_intent = j::intent_for(db, entry.item.id()).await?;
         if !authorized {
-            live_worker(db, work.permit, work.kind()).await?;
+            j::live_worker(db, work.permit, work.kind()).await?;
             entry
-                .skip_authority_changed(db, work, current_intent.as_ref())
+                .retain(db, work, current_intent.as_ref(), UNAUTH)
                 .await?;
             return Ok(Step::Recorded);
         }
-        let (target, decision) = work.review(db, entry, current_intent.as_ref()).await?;
-        if let Some(decision) = decision {
-            let intent = intent_for(db, entry.item.id()).await?;
-            entry.retain(db, work, intent.as_ref(), decision).await?;
+        let Some(target) = work
+            .verify_ready(db, entry, current_intent.as_ref(), true)
+            .await?
+        else {
             return Ok(Step::Recorded);
-        }
-        if blocked(db, entry.item.id()).await? {
-            return Err(Error::CaptureBlocked);
-        }
-        let target = target.ok_or(Error::Changed)?;
+        };
         copy.check_proof(db, &target, backup_bytes).await?;
         admit(db, work.permit.job_id, entry.item.id(), copy).await?;
         Ok(Step::Admitted)
@@ -249,34 +226,62 @@ impl Cleanup {
 }
 
 impl Work {
+    async fn verify_ready(
+        &self,
+        db: &mut PgConnection,
+        entry: &Entry,
+        existing: Option<&Intent>,
+        admit_phase: bool,
+    ) -> Result<Option<ObjectRow>, Error> {
+        let (target, decision) = self.review(db, entry, existing).await?;
+        if let Some(decision) = decision {
+            let intent = j::intent_for(db, entry.item.id()).await?;
+            entry.retain(db, self, intent.as_ref(), decision).await?;
+            return Ok(None);
+        }
+        if !admit_phase && existing.is_some_and(|i| i.cleanup_worker_id != Some(self.permit.job_id))
+        {
+            entry.skip(db, self, Some("other_intent")).await?;
+            return Ok(None);
+        }
+        if j::blocked(db, entry.item.id()).await? {
+            return Err(Error::CaptureBlocked);
+        }
+        Ok(Some(target.ok_or(Error::Changed)?))
+    }
+    pub(super) async fn check_exact_scope(&self, db: &mut PgConnection) -> Result<(), Error> {
+        if self.is_exact() && j::exact_scope(db, self.permit, true).await?.is_none() {
+            return Err(Error::Forbidden);
+        }
+        Ok(())
+    }
+
     async fn lock_reconciliation(
         &self,
         db: &mut PgConnection,
         existing: Option<&Intent>,
     ) -> Result<Option<Uuid>, Error> {
-        let Some(intent) = existing else {
+        let Some(intent) = existing
+            .filter(|i| i.cleanup_worker_id == Some(self.permit.job_id) && i.state == "admitted")
+        else {
             return Ok(None);
         };
-        if intent.cleanup_worker_id != Some(self.permit.job_id) || intent.state != "admitted" {
-            return Ok(None);
-        }
         if self.is_exact() {
-            lock_exact_receipt(db, &self.job).await?;
+            j::lock_exact_receipt(db, &self.job).await?;
         }
-        live_worker(db, self.permit, self.kind()).await?;
+        j::live_worker(db, self.permit, self.kind()).await?;
         Ok(Some(intent.id))
     }
-}
 
-impl Work {
     async fn open(
         db: &mut PgConnection,
         permit: WorkerPermit,
         recheck: Option<RecheckExact>,
+        prescan: Option<(Uuid, ExactPrescan)>,
         incarnation: Uuid,
     ) -> Result<(Self, bool), Error> {
         let exact = if recheck.is_some() {
-            exact_scope(db, permit).await?
+            j::exact_scope(db, permit, true).await?
         } else {
             None
         };
@@ -285,17 +290,18 @@ impl Work {
         lock(db).await?;
         let job = match exact {
             Some(job) => job,
-            None if recheck.is_none() => live_worker(db, permit, "object_clear_schedule").await?,
+            None if recheck.is_none() => {
+                j::live_worker(db, permit, "object_clear_schedule").await?
+            }
             None => return Err(Error::Forbidden),
         };
-        Ok((
-            Self {
-                permit,
-                job,
-                recheck,
-            },
-            authorized,
-        ))
+        let work = Self {
+            permit,
+            job,
+            recheck,
+            prescan,
+        };
+        Ok((work, authorized))
     }
 
     pub(super) fn is_exact(&self) -> bool {
@@ -303,37 +309,24 @@ impl Work {
     }
 
     pub(super) fn kind(&self) -> &'static str {
-        if self.is_exact() {
-            "retention_bytes"
-        } else {
-            "object_clear_schedule"
-        }
-    }
-
-    pub(super) async fn check_exact_scope(&self, db: &mut PgConnection) -> Result<(), Error> {
-        if self.is_exact() {
-            exact_scope(db, self.permit)
-                .await?
-                .ok_or(Error::Forbidden)?;
-        }
-        Ok(())
+        ["object_clear_schedule", "retention_bytes"][usize::from(self.is_exact())]
     }
 
     async fn next(&self, db: &mut PgConnection) -> Result<Option<Entry>, Error> {
         let next = if self.is_exact() {
-            exact_next(db, &self.job, self.permit.job_id)
+            j::exact_next(db, &self.job, self.permit.job_id)
                 .await?
-                .map(|item| (item.ordinal, Item::Exact(item)))
+                .map(|i| (i.ordinal, Item::Exact(i)))
         } else {
             schedule::next(db, &self.job)
                 .await?
-                .map(|(ordinal, Json(item))| (ordinal, Item::Scheduled(item)))
+                .map(|(o, Json(i))| (o, Item::Scheduled(i)))
         };
         Ok(next.map(|(ordinal, item)| Entry { ordinal, item }))
     }
 
     async fn finish(&self, db: &mut PgConnection) -> Result<(), Error> {
-        live_worker(db, self.permit, self.kind()).await?;
+        j::live_worker(db, self.permit, self.kind()).await?;
         if self.is_exact() {
             return Ok(());
         }
@@ -353,41 +346,24 @@ impl Work {
         entry: &Entry,
         existing: Option<&Intent>,
     ) -> Result<(Option<ObjectRow>, Option<Decision>), Error> {
-        let domain = exact_recheck(
-            db,
-            &self.job,
-            &entry.item,
-            existing,
-            self.permit,
-            self.recheck,
-        )
-        .await?;
-        live_worker(db, self.permit, self.kind()).await?;
-        let object = lock_object(db, &entry.item).await?;
+        let scan = self
+            .prescan
+            .as_ref()
+            .filter(|p| p.0 == entry.item.id())
+            .map(|p| p.1.as_ref());
+        let hook = self.recheck.map(|r| (r, scan));
+        let domain =
+            j::exact_recheck(db, &self.job, &entry.item, existing, self.permit, hook).await?;
+        j::live_worker(db, self.permit, self.kind()).await?;
+        let object = j::lock_object(db, &entry.item).await?;
         let decision = domain.or_else(|| entry.item.difference(object.as_ref()));
         Ok((object, decision))
     }
 }
 
 impl Entry {
-    async fn record(
-        &self,
-        db: &mut PgConnection,
-        work: &Work,
-        state: &str,
-        reason: Option<&str>,
-    ) -> Result<(), Error> {
-        record(db, &work.job, self.ordinal, &self.item, state, reason).await
-    }
-
-    async fn skip_authority_changed(
-        &self,
-        db: &mut PgConnection,
-        work: &Work,
-        existing: Option<&Intent>,
-    ) -> Result<(), Error> {
-        self.retain(db, work, existing, ("skipped", "authority_changed"))
-            .await
+    async fn skip(&self, db: &mut PgConnection, work: &Work, r: Option<&str>) -> Result<(), Error> {
+        j::record(db, &work.job, self.ordinal, &self.item, "skipped", r).await
     }
 
     async fn retain(
@@ -397,8 +373,8 @@ impl Entry {
         existing: Option<&Intent>,
         (state, reason): Decision,
     ) -> Result<(), Error> {
-        abandon(db, existing, work.permit).await?;
-        self.record(db, work, state, Some(reason)).await
+        j::abandon(db, existing, work.permit).await?;
+        j::record(db, &work.job, self.ordinal, &self.item, state, Some(reason)).await
     }
 }
 
@@ -407,17 +383,16 @@ impl PendingCopy {
         &self,
         db: &mut PgConnection,
         target: &ObjectRow,
-        backup_bytes: &StoredObject,
+        backup: &StoredObject,
     ) -> Result<(), Error> {
         if target.live()?.locator != self.live.locator || target.proof()? != self.live.proof {
             return Err(Error::Unproved);
         }
-        let present = proof_for(db, target, Some(&self.backup.backup_id))
+        let present = j::proof_for(db, target, Some(&self.backup.backup_id))
             .await?
             .ok_or(Error::BackupRequired)?;
-        if present.bytes(target.id, self.live.proof)?.locator != backup_bytes.locator {
-            return Err(Error::BackupRequired);
-        }
-        Ok(())
+        (present.bytes(target.id, self.live.proof)?.locator == backup.locator)
+            .then_some(())
+            .ok_or(Error::BackupRequired)
     }
 }

@@ -11,8 +11,9 @@ pub(super) async fn holds(
     scope: &ByteScope<'_>,
     rows: &[InventoryRow],
     sources: &[String],
-    archive: bool,
+    earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<ReferenceHolds, Fault> {
+    let archive = matches!(scope, ByteScope::Archive);
     let object_ids: Vec<_> = rows
         .iter()
         .map(|row| row.target.object_id.to_string())
@@ -27,22 +28,27 @@ pub(super) async fn holds(
         }
     }
     let mut held = HashSet::new();
-    let unproved =
-        match preview_refs::large_records(db, &targets, |source_project, source, _, matches| {
+    let unproved = match preview_refs::large_records(
+        db,
+        &targets,
+        earlier,
+        |source_project, source, _, matches| {
             if source_project != project || !sources.contains(&source) {
                 held.extend(matches.into_iter().map(str::to_owned));
             }
             Ok(())
-        })
-        .await
-        {
-            Ok(()) => false,
-            Err(Fault::Rule("PURGE_LIMIT", _)) => true,
-            Err(error) => return Err(error),
-        };
+        },
+    )
+    .await
+    {
+        Ok(()) => false,
+        Err(Fault::Rule("PURGE_LIMIT", _)) => true,
+        Err(error) => return Err(error),
+    };
     preview_refs::matches(
         db,
         &targets,
+        earlier,
         |source_project, source_id| {
             source_project == project
                 && matches!(scope, ByteScope::Ticket(Some(own)) if own.previews.contains(source_id))

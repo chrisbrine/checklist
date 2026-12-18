@@ -29,9 +29,23 @@ pub async fn mint_direction_cursor(
     task: &str,
     subject: &Subject<'_>,
 ) -> std::result::Result<String, ReadError> {
+    let (cursor, _) = mint_cursor_and_settings(store, db, p, task, subject).await?;
+    Ok(cursor)
+}
+
+/// [`mint_direction_cursor`] that also returns the project row it read, so a worker
+/// `task_context` reads that row once (CL-739).
+pub async fn mint_cursor_and_settings(
+    store: &DirectionProof<'_>,
+    db: &mut PgConnection,
+    p: &str,
+    task: &str,
+    subject: &Subject<'_>,
+) -> std::result::Result<(String, Value), ReadError> {
     let work = Review::load(db, p, task, actor(subject)).await?;
     attempts::validate_actor(db, &work).await?;
-    Ok(directions::mint(store, db, &work.direction_scope()).await?)
+    let cursor = directions::mint(store, db, &work.direction_scope()).await?;
+    Ok((cursor, work.settings))
 }
 
 pub async fn owner_direction_cursor(

@@ -22,13 +22,45 @@ pub(in super::super) struct References {
 
 const EDGE_LIMIT: i64 = LIMIT * 8;
 
-/// Prove the reference graph of `owned`.
+/// Page of `payload_too_large` source keys kept inside `purge/graph.rs` so
+/// `epic_unproven_sources` consumers match the derived-reader inventory.
+pub(in super::super) async fn unproven_large_record_keys(
+    db: &mut PgConnection,
+    after_project: &str,
+    after_source: &str,
+    limit: i64,
+) -> Result<Vec<(String, String)>, Fault> {
+    Ok(sqlx::query_as(
+        "SELECT source_project_id::text,source_id::text FROM checklist.epic_unproven_sources
+         WHERE source_kind='record' AND reason='payload_too_large'
+           AND (source_project_id,source_id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\")
+         ORDER BY source_project_id,source_id LIMIT $3",
+    )
+    .bind(after_project)
+    .bind(after_source)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
+}
+
+/// All owned target tokens (row IDs, distinct aliases, and optional task ID).
+pub(in super::super) fn target_tokens(owned: &[Owned], task: Option<&str>) -> HashSet<String> {
+    let by_token = tokens(owned);
+    targets(&by_token, task)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Prove the reference graph of `owned`. When `earlier` covers the targets,
+/// `preview_refs` verifies unchanged rows without rereading detached bodies.
 pub(in super::super) async fn references(
     db: &mut PgConnection,
     project: &str,
     owned: &[Owned],
     task: Option<&str>,
     ignored: &HashSet<String>,
+    earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<References, Fault> {
     let unproved: bool = sqlx::query_scalar(
         "SELECT NOT index_ready OR EXISTS(SELECT FROM checklist.epic_unproven_sources
@@ -54,8 +86,8 @@ pub(in super::super) async fn references(
         body_hashes.insert((project, source), hash);
         Ok(())
     };
-    preview_refs::large_records(db, &targets, &mut record_matches).await?;
-    preview_refs::matches(db, &targets, |_, _| false, record_matches).await?;
+    preview_refs::large_records(db, &targets, earlier, &mut record_matches).await?;
+    preview_refs::matches(db, &targets, earlier, |_, _| false, record_matches).await?;
     edges.sort_unstable();
 
     let shared = shared_sources(project, owned, ignored, &by_token, &edges);

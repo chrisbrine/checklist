@@ -206,15 +206,3 @@ pub(crate) async fn insert_fixture_command(tx: &mut PgConnection) -> Result<(), 
     .await?;
     Ok(())
 }
-
-pub(crate) async fn fence_free(pool: &PgPool) -> bool {
-    let mut probe = pool.begin().await.unwrap();
-    let free = sqlx::query(
-        "SELECT 1 FROM checklist.epic_reference_fence WHERE singleton FOR SHARE NOWAIT",
-    )
-    .execute(&mut *probe)
-    .await
-    .is_ok();
-    probe.rollback().await.unwrap();
-    free
-}

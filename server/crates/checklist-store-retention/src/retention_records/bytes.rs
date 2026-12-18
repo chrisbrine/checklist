@@ -3,11 +3,17 @@
 
 mod inventory;
 mod jobs;
+mod prescan;
+mod recheck;
 mod references;
 
 pub(super) use inventory::inventory;
+pub(super) use prescan::extend_ticket_object_targets;
+pub use prescan::{RecheckScan, prescan_recheck};
+pub use recheck::{ExactRecheck, recheck_ticket_item, recheck_with_scan};
+pub(super) use recheck::{compatibility_recheck_error, recheck};
 
-use super::{lock_corpus, lock_work, preview_refs, purge, safe_ticket, ticket};
+use super::{preview_refs, purge};
 use checklist_store_core::{Error, lock_record_order};
 use checklist_store_projects::Fault;
 use serde_json::{Value, json};
@@ -29,142 +35,6 @@ struct InventoryRow {
     object_key: String,
 }
 
-/// Archive/Done holds may be added after planning. Recheck eligibility under
-/// the corpus and work fences before the exact object's irreversible admission.
-pub async fn recheck_ticket_item(
-    db: &mut PgConnection,
-    project: &str,
-    job: &str,
-    object: Uuid,
-    own_intent: Option<Uuid>,
-) -> Result<CleanupTarget, Error> {
-    recheck(db, project, job, object, own_intent, false)
-        .await
-        .map_err(compatibility_recheck_error)
-}
-
-pub(super) fn compatibility_recheck_error(error: Error) -> Error {
-    if matches!(error, Error::CleanupBackupRequired) {
-        Error::RetentionUnproved
-    } else {
-        error
-    }
-}
-
-pub async fn recheck(
-    db: &mut PgConnection,
-    project: &str,
-    job: &str,
-    object: Uuid,
-    own_intent: Option<Uuid>,
-    archive: bool,
-) -> Result<CleanupTarget, Error> {
-    // FOR UPDATE excludes new references, holds, and cancellation until
-    // the caller has finished durable removal admission.
-    lock_corpus(db).await?;
-    lock_work(db, project).await?;
-    let jobs::JobTarget {
-        task,
-        cause,
-        detail,
-        target,
-    } = jobs::admitted_target(db, project, job, object, archive).await?;
-
-    validate_ticket(db, project, &task, &cause, &detail, archive).await?;
-    let own = if !archive && cause != "task_purge" {
-        Some(
-            purge::exclusive(db, project, &task)
-                .await
-                .map_err(|_| Error::RetentionUnproved)?,
-        )
-    } else {
-        None
-    };
-    let byte_scope = if archive {
-        ByteScope::Archive
-    } else {
-        ByteScope::Ticket(own.as_ref())
-    };
-    let current = inventory(db, project, &task, byte_scope, Some(object), own_intent)
-        .await
-        .map_err(|_| Error::RetentionUnproved)?
-        .into_iter()
-        .find(|item| item.object_id == object)
-        .ok_or(Error::RetentionUnproved)?;
-    if !matches_target(&current, &target, cause == "task_purge") {
-        return Err(Error::RetentionUnproved);
-    }
-    if let Some(reason) = current.reason.as_deref() {
-        return Err(if reason == "backup_required" {
-            Error::CleanupBackupRequired
-        } else {
-            Error::RetentionUnproved
-        });
-    }
-    if archive {
-        require_archive_backup(db, object, &target).await?;
-    }
-    // 4B checks and pins the exact independently verified backup and Trash
-    // bytes. A backup catalog row alone cannot establish actual bytes.
-    Ok(current)
-}
-
-async fn validate_ticket(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-    cause: &str,
-    detail: &Value,
-    archive: bool,
-) -> Result<(), Error> {
-    if cause == "task_purge" {
-        let purged: bool = sqlx::query_scalar(
-            "SELECT purged FROM checklist.tickets WHERE project_id=$1 AND id=$2",
-        )
-        .bind(project)
-        .bind(task)
-        .fetch_one(&mut *db)
-        .await?;
-        if !purged {
-            return Err(Error::RetentionUnproved);
-        }
-    } else {
-        let current = ticket(db, project, task)
-            .await
-            .map_err(|_| Error::RetentionUnproved)?;
-        safe_ticket(db, project, &current, true)
-            .await
-            .map_err(|_| Error::RetentionUnproved)?;
-        let settings: (i64, bool) = sqlx::query_as(
-            "SELECT settings_revision::bigint,done_evidence_enabled FROM checklist.projects WHERE id=$1",
-        ).bind(project).fetch_one(&mut *db).await?;
-        if detail["task_revision"].as_i64() != Some(current.revision)
-            || detail["settings_revision"].as_i64() != Some(settings.0)
-            || (archive && current.data["archived"] != true)
-            || (!archive
-                && (!settings.1
-                    || !matches!(
-                        current.data["category"].as_str(),
-                        Some("done" | "completed")
-                    )))
-        {
-            return Err(Error::RetentionUnproved);
-        }
-    }
-    Ok(())
-}
-
-fn matches_target(current: &CleanupTarget, target: &CleanupTarget, purge: bool) -> bool {
-    // Purge removes the attachment record but leaves its immutable object.
-    current.revision == target.revision
-        && current.size == target.size
-        && current.sha256 == target.sha256
-        && current.kind == target.kind
-        && (purge
-            || (current.attachment_id == target.attachment_id
-                && current.attachment_revision == target.attachment_revision))
-}
-
 async fn require_archive_backup(
     db: &mut PgConnection,
     object: Uuid,
@@ -174,7 +44,12 @@ async fn require_archive_backup(
         "SELECT EXISTS(SELECT FROM checklist.backup_objects b JOIN checklist.cleanup_backup_generations g
            ON g.id=b.backup_id WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=decode($3,'hex'))
            OR checklist.object_sealed_backup_exists($1,$2,decode($3,'hex'))",
-    ).bind(object).bind(target.size).bind(&target.sha256).fetch_one(db).await?;
+    )
+    .bind(object)
+    .bind(target.size)
+    .bind(&target.sha256)
+    .fetch_one(db)
+    .await?;
     if !has_backup {
         return Err(Error::CleanupBackupRequired);
     }

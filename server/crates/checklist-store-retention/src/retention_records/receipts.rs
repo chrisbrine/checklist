@@ -1,4 +1,4 @@
-use super::{LIMIT, snapshot_horizon};
+use super::{LIMIT, snapshot_state};
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 pub(super) use checklist_store_retention_effects::advance_removal;
@@ -24,12 +24,14 @@ const SINCE: &str = concat!(
 );
 
 /// A receipt match made at a snapshot before the corpus fence: the oldest
-/// transaction that snapshot could not see, the keys it matched and the
-/// receipts it found.
+/// transaction that snapshot could not see, the keys it matched, the receipts
+/// it found, and whether the scan stopped early at `LIMIT + 1` (`PURGE_LIMIT`).
 pub(super) struct ReceiptScan {
     horizon: String,
+    snapshot: String,
     keys: HashSet<String>,
     matched: Vec<(String, String)>,
+    pub(super) overflowed: bool,
 }
 
 /// Commands per statement of a store-wide match, so that no statement of a
@@ -38,41 +40,92 @@ const PAGE: i64 = 5_000;
 
 /// Match every receipt in the store against `keys` at the caller's snapshot,
 /// before the corpus fence. A protected receipt does not refuse here; the
-/// proof under the fence rereads it.
+/// proof under the fence rereads it. If matches exceed `LIMIT`, keep the
+/// first `LIMIT + 1` keys (`overflowed = true`) so the fenced proof can confirm
+/// `PURGE_LIMIT` via the indexed `write_xid` check without rescanning `commands`.
 pub(super) async fn prescan(
     db: &mut PgConnection,
     project: &str,
     keys: &[String],
 ) -> Result<ReceiptScan, Fault> {
-    let horizon = snapshot_horizon(db).await?;
-    let rows = all_pages(db, project, keys).await?;
+    let (horizon, snapshot) = snapshot_state(db).await?;
+    let (rows, overflowed) = all_pages(db, project, keys).await?;
     Ok(ReceiptScan {
         horizon,
+        snapshot,
         keys: keys.iter().cloned().collect(),
         matched: rows
             .into_iter()
             .map(|row| (row.principal, row.command_id))
             .collect(),
+        overflowed,
     })
 }
 
 /// The receipts a purge of `needles` expires. With an `earlier` match that
 /// covered every needle, only the receipts that can differ from it are
-/// reread; see `receipts_since.sql`. Otherwise every receipt is matched.
+/// reread; see `receipts_since.sql`. When `earlier` overflowed `LIMIT` on a
+/// subset of `needles`, confirm `PURGE_LIMIT` using the indexed `write_xid`
+/// check without rescanning the full `commands` table under the fence.
 pub(super) async fn select(
     db: &mut PgConnection,
     project: &str,
     needles: &[String],
     earlier: Option<&ReceiptScan>,
 ) -> Result<Vec<Candidate>, Fault> {
-    let rows = match earlier.filter(|scan| needles.iter().all(|key| scan.keys.contains(key))) {
+    if let Some(scan) = earlier.filter(|scan| scan.overflowed) {
+        let needle_set: HashSet<&str> = needles.iter().map(String::as_str).collect();
+        if scan
+            .keys
+            .iter()
+            .all(|key| needle_set.contains(key.as_str()))
+            && overflow_still_holds(db, scan).await?
+        {
+            return Err(Fault::code("PURGE_LIMIT"));
+        }
+    }
+    let rows = match earlier
+        .filter(|scan| !scan.overflowed && needles.iter().all(|key| scan.keys.contains(key)))
+    {
         Some(scan) => since(db, project, needles, scan).await?,
-        None => all_pages(db, project, needles).await?,
+        None => {
+            let (rows, overflowed) = all_pages(db, project, needles).await?;
+            if overflowed {
+                return Err(Fault::code("PURGE_LIMIT"));
+            }
+            rows
+        }
     };
     if rows.iter().any(|row| row.protected) {
         return Err(Fault::code("PURGE_RECEIPT_PROTECTED"));
     }
     Ok(rows)
+}
+
+/// Check via `commands_write_xid_idx` and `operations_write_xid_idx` whether
+/// more than `LIMIT` of the prescanned matching receipts remain untouched since
+/// `scan.horizon`. Because commands and operations are never deleted and
+/// payloads are immutable while referenced, untouched matches still match.
+async fn overflow_still_holds(db: &mut PgConnection, scan: &ReceiptScan) -> Result<bool, Fault> {
+    let recent: Vec<(String, String)> = sqlx::query_as(include_str!("receipts_recent.sql"))
+        .bind(&scan.horizon)
+        .bind(LIMIT + 1)
+        .bind(&scan.snapshot)
+        .fetch_all(&mut *db)
+        .await?;
+    if recent.len() as i64 > LIMIT {
+        return Ok(false);
+    }
+    let touched: HashSet<(&str, &str)> = recent
+        .iter()
+        .map(|(principal, id)| (principal.as_str(), id.as_str()))
+        .collect();
+    let unchanged = scan
+        .matched
+        .iter()
+        .filter(|(principal, id)| !touched.contains(&(principal.as_str(), id.as_str())))
+        .count();
+    Ok(unchanged as i64 > LIMIT)
 }
 
 /// Every matching receipt, one page of `PAGE` commands per statement. A
@@ -81,7 +134,7 @@ async fn all_pages(
     db: &mut PgConnection,
     project: &str,
     needles: &[String],
-) -> Result<Vec<Candidate>, Fault> {
+) -> Result<(Vec<Candidate>, bool), Fault> {
     let mut rows = Vec::new();
     let mut after: Option<(String, String)> = None;
     loop {
@@ -109,10 +162,11 @@ async fn all_pages(
             .await?;
         rows.extend(page);
         if rows.len() as i64 > LIMIT {
-            return Err(Fault::code("PURGE_LIMIT"));
+            rows.truncate((LIMIT + 1) as usize);
+            return Ok((rows, true));
         }
         if end.is_none() {
-            return Ok(rows);
+            return Ok((rows, false));
         }
         after = end;
     }

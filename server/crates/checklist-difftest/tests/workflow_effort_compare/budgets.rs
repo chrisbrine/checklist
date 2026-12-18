@@ -14,15 +14,16 @@ pub(super) const DISCOVERY_BUDGETS: &[DiscBudget] = &[
     ("reviewer", 75, 112_000, 115_000),
 ];
 
+/// CL-735 lowered the five pending-note workflows by their measured savings.
 pub(super) const WORKFLOW_BUDGETS: &[WfBudget] = &[
-    ("pickup_clean_v2", 2, 0, 120_000, 450.0),
-    ("pickup_conflict_retry_v2", 3, 1, 78_000, 400.0),
-    ("resume_worker_v2", 4, 0, 165_000, 1_100.0),
+    ("pickup_clean_v2", 2, 0, 112_000, 450.0),
+    ("pickup_conflict_retry_v2", 3, 1, 70_000, 400.0),
+    ("resume_worker_v2", 4, 0, 149_000, 1_100.0),
     ("resume_coordinator_v2", 2, 0, 28_000, 350.0),
     ("ticket_creation_v2", 1, 0, 10_000, 250.0),
-    ("message_and_reply_v2", 7, 0, 120_000, 700.0),
+    ("message_and_reply_v2", 7, 0, 112_000, 700.0),
     ("triage_planning_v2", 9, 0, 130_000, 950.0),
-    ("submission_v2", 5, 0, 155_000, 1_800.0),
+    ("submission_v2", 5, 0, 135_000, 1_800.0),
     ("review_v2", 6, 0, 95_000, 1_600.0),
 ];
 

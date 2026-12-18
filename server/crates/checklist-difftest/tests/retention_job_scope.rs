@@ -20,6 +20,14 @@ mod job_scope;
 mod job_sql;
 #[path = "retention_records/marker_fixture.rs"]
 mod marker_fixture;
+#[path = "retention_records/mock_s3.rs"]
+mod mock_s3;
+#[path = "retention_records/recheck_fence.rs"]
+mod recheck_fence;
+#[path = "retention_records/recheck_fixture.rs"]
+mod recheck_fixture;
+#[path = "retention_records/table_gate.rs"]
+mod table_gate;
 
 #[tokio::test]
 async fn excluded_job_items_stay_out_of_the_token_probe() {
@@ -74,4 +82,24 @@ async fn b5_backup_missing_media_export_use_indexes() {
 #[tokio::test]
 async fn b1_owned_rows_reaches_multihop_workflow_and_both_relation_sides() {
     b1_b5_plans::b1_owned_rows_reaches_multihop_workflow_and_both_relation_sides().await;
+}
+
+#[tokio::test]
+async fn cleanup_worker_recheck_runs_preview_refs_outside_corpus_fence() {
+    recheck_fence::cleanup_worker_recheck_runs_preview_refs_outside_corpus_fence().await;
+}
+
+#[tokio::test]
+async fn preview_refs_scans_run_outside_corpus_fence_for_sweeps() {
+    recheck_fence::preview_refs_scans_run_outside_corpus_fence_for_sweeps().await;
+}
+
+#[tokio::test]
+async fn concurrent_preview_and_large_record_writes_after_prescan_are_caught() {
+    recheck_fence::concurrent_preview_and_large_record_writes_after_prescan_are_caught().await;
+}
+
+#[tokio::test]
+async fn purge_limit_overflow_does_not_rescan_commands_under_corpus_fence() {
+    recheck_fence::purge_limit_overflow_does_not_rescan_commands_under_corpus_fence().await;
 }

@@ -1,24 +1,54 @@
-use super::{Backup, Error, ExactItem, Intent, Item, ObjectRow, RecheckExact, WorkerPermit};
-use crate::cleanup::{capture_active, schedule};
-use sqlx::PgConnection;
+use super::{
+    Backup, Error, ExactItem, ExactPrescan, Intent, Item, ObjectRow, RecheckCall, RecheckExact,
+    WorkerPermit,
+};
+use crate::cleanup::{capture_active, primary, schedule};
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 pub(super) async fn blocked(db: &mut PgConnection, object: Uuid) -> Result<bool, Error> {
-    if capture_active(db).await? {
-        return Ok(true);
+    Ok(capture_active(db).await?
+        || sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM checklist.backup_capture_locators
+                           WHERE object_id=$1 AND released_at IS NULL)",
+        )
+        .bind(object)
+        .fetch_one(db)
+        .await?)
+}
+
+/// Run the domain prescan at a read-only snapshot before acquiring the corpus fence.
+pub(super) async fn exact_prescan(
+    db: &mut PgConnection,
+    incarnation: Uuid,
+    permit: WorkerPermit,
+    recheck: Option<RecheckExact>,
+) -> Result<Option<(Uuid, ExactPrescan)>, Error> {
+    let Some(recheck) = recheck else {
+        return Ok(None);
+    };
+    let mut snap = db.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *snap)
+        .await?;
+    primary(&mut snap, incarnation).await?;
+    let mut out = None;
+    if let Some(job) = exact_scope(&mut snap, permit, false).await?
+        && let Some(item) = exact_next(&mut snap, &job, permit.job_id).await?
+        && !item.admitted
+    {
+        let mut scan = None;
+        recheck(&mut snap, &job, &item, RecheckCall::Prescan(&mut scan)).await?;
+        out = scan.map(|s| (item.object_id, s));
     }
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.backup_capture_locators
-                       WHERE object_id=$1 AND released_at IS NULL)",
-    )
-    .bind(object)
-    .fetch_one(db)
-    .await?)
+    snap.commit().await?;
+    Ok(out)
 }
 
 pub(super) async fn exact_scope(
     db: &mut PgConnection,
     permit: WorkerPermit,
+    lock_fences: bool,
 ) -> Result<Option<String>, Error> {
     let row: Option<(String, String)> = sqlx::query_as(
         "SELECT w.target_id::text,w.project_id::text FROM checklist.worker_jobs w
@@ -26,19 +56,26 @@ pub(super) async fn exact_scope(
          WHERE w.id=$1 AND w.lease_owner=$2 AND w.lease_epoch=$3 AND w.kind='retention_bytes'
            AND w.state='leased' AND w.lease_until>clock_timestamp() AND w.dedupe_key=w.target_id
            AND (j.kind IN ('archive_cleanup','ticket_object_delete') OR j.cause='media_round_delete')",
-    ).bind(permit.job_id).bind(permit.owner).bind(permit.epoch).fetch_optional(&mut *db).await?;
+    )
+    .bind(permit.job_id)
+    .bind(permit.owner)
+    .bind(permit.epoch)
+    .fetch_optional(&mut *db)
+    .await?;
     let Some((job, project)) = row else {
         return Ok(None);
     };
-    sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR SHARE")
-        .execute(&mut *db)
+    if lock_fences {
+        sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR SHARE")
+            .execute(&mut *db)
+            .await?;
+        sqlx::query_scalar::<_, i64>(
+            "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR SHARE",
+        )
+        .bind(project)
+        .fetch_one(db)
         .await?;
-    sqlx::query_scalar::<_, i64>(
-        "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR SHARE",
-    )
-    .bind(project)
-    .fetch_one(db)
-    .await?;
+    }
     Ok(Some(job))
 }
 
@@ -49,7 +86,8 @@ pub(super) async fn exact_next(
 ) -> Result<Option<ExactItem>, Error> {
     Ok(sqlx::query_as(
         "SELECT j.project_id::text,j.task_id::text AS ticket_id,COALESCE(j.cause,j.kind) AS cause,i.section,i.ordinal,i.object_id,
-                (i.descriptor->>'revision')::bigint AS revision,i.size::bigint,i.sha256::bytea
+                (i.descriptor->>'revision')::bigint AS revision,i.size::bigint,i.sha256::bytea,
+                (admitted.id IS NOT NULL) AS admitted
          FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id
          LEFT JOIN checklist.object_removal_intents admitted ON admitted.object_id=i.object_id
             AND admitted.cleanup_worker_id=$2 AND admitted.state='admitted'
@@ -70,15 +108,17 @@ pub(super) async fn lock_exact_receipt(db: &mut PgConnection, job: &str) -> Resu
     Ok(())
 }
 
+pub(super) type RecheckBinding<'a> = (RecheckExact, Option<&'a (dyn std::any::Any + Send + Sync)>);
+
 pub(super) async fn exact_recheck(
     db: &mut PgConnection,
     job: &str,
     item: &Item,
     existing: Option<&Intent>,
     permit: WorkerPermit,
-    recheck: Option<RecheckExact>,
+    hook: Option<RecheckBinding<'_>>,
 ) -> Result<Option<(&'static str, &'static str)>, Error> {
-    let (Item::Exact(item), Some(recheck)) = (item, recheck) else {
+    let (Item::Exact(item), Some((recheck, prescan))) = (item, hook) else {
         return Ok(None);
     };
     let own = existing
@@ -95,7 +135,7 @@ pub(super) async fn exact_recheck(
     if blocked(db, item.object_id).await? {
         return Err(Error::CaptureBlocked);
     }
-    let reason = recheck(db, job, item, own).await?;
+    let reason = recheck(db, job, item, RecheckCall::Fenced(own, prescan)).await?;
     lock_exact_receipt(db, job).await?;
     Ok(reason.map(|reason| ("newly_held", reason)))
 }
@@ -138,11 +178,7 @@ pub(super) async fn record(
          FROM settled WHERE j.id=$1 AND j.project_id=$8",
     ).bind(job).bind(&item.section).bind(ordinal).bind(item.object_id).bind(state).bind(reason)
         .bind(moved).bind(&item.project_id).execute(db).await?.rows_affected();
-    if changed == 1 {
-        Ok(())
-    } else {
-        Err(Error::Changed)
-    }
+    (changed == 1).then_some(()).ok_or(Error::Changed)
 }
 
 pub(super) async fn lock_object(
@@ -190,13 +226,15 @@ pub(super) async fn abandon(
     intent: Option<&Intent>,
     permit: WorkerPermit,
 ) -> Result<(), Error> {
-    if let Some(i) = intent
-        && i.cleanup_worker_id == Some(permit.job_id)
-    {
+    if let Some(i) = intent.filter(|i| i.cleanup_worker_id == Some(permit.job_id)) {
         sqlx::query(
             "UPDATE checklist.object_removal_intents SET state='abandoned',finished_at=clock_timestamp()
              WHERE id=$1 AND object_id=$2 AND state IN ('copying','verified')",
-        ).bind(i.id).bind(i.object_id).execute(db).await?;
+        )
+        .bind(i.id)
+        .bind(i.object_id)
+        .execute(db)
+        .await?;
     }
     Ok(())
 }

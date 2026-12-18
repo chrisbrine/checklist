@@ -19,7 +19,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::{
     collections::BTreeSet,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -29,12 +29,17 @@ use tokio::{
     task::JoinHandle,
 };
 use uuid::Uuid;
+use wire_trace::ConnStatements;
+
+#[path = "wire_trace.rs"]
+mod wire_trace;
 
 #[derive(Default)]
 pub(super) struct WireCounts {
     simple: AtomicUsize,
     execute: AtomicUsize,
     sync: AtomicUsize,
+    executed: Mutex<Vec<String>>,
 }
 
 impl WireCounts {
@@ -42,6 +47,12 @@ impl WireCounts {
         self.simple.store(0, Ordering::SeqCst);
         self.execute.store(0, Ordering::SeqCst);
         self.sync.store(0, Ordering::SeqCst);
+        self.executed.lock().unwrap().clear();
+    }
+
+    /// The SQL text of every statement counted since the last reset, in wire order.
+    pub(super) fn executed(&self) -> Vec<String> {
+        self.executed.lock().unwrap().clone()
     }
 
     pub(super) fn snapshot(&self) -> (usize, usize, usize) {
@@ -80,7 +91,11 @@ impl WireProxy {
         let port = listener.local_addr().unwrap().port();
         let counts = Arc::new(WireCounts::default());
         let accept_task = tokio::spawn(accept_proxy_loop(listener, upstream, counts.clone()));
-        Self { port, counts, accept_task }
+        Self {
+            port,
+            counts,
+            accept_task,
+        }
     }
 
     fn connect_options(&self, base: &PgConnectOptions, db: &str) -> PgConnectOptions {
@@ -92,7 +107,11 @@ impl WireProxy {
     }
 }
 
-async fn accept_proxy_loop(listener: TcpListener, upstream: (String, u16), shared: Arc<WireCounts>) {
+async fn accept_proxy_loop(
+    listener: TcpListener,
+    upstream: (String, u16),
+    shared: Arc<WireCounts>,
+) {
     while let Ok((client, _)) = listener.accept().await {
         tokio::spawn(connect_and_proxy(client, upstream.clone(), shared.clone()));
     }
@@ -124,6 +143,7 @@ async fn forward_pg_client(
         let _ = copy_startup_msg(rx, tx).await?;
     }
     let mut head = [0u8; 5];
+    let mut statements = ConnStatements::default();
     while rx.read_exact(&mut head).await.is_ok() {
         let size = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
         if size < 4 {
@@ -132,6 +152,9 @@ async fn forward_pg_client(
         let mut body = vec![0u8; size - 4];
         rx.read_exact(&mut body).await?;
         record_pg_frame(head[0], counts);
+        if let Some(sql) = statements.observe(head[0], &body) {
+            counts.executed.lock().unwrap().push(sql);
+        }
         tx.write_all(&head).await?;
         tx.write_all(&body).await?;
     }
@@ -195,8 +218,13 @@ impl MeasuredFixture {
             .await
             .unwrap();
         Store::migrate(&setup_pool).await.unwrap();
-        let identity = Identity { server_id: Uuid::new_v4(), incarnation: Uuid::new_v4() };
-        Store::initialize(&setup_pool, identity, InitialMode::Writable).await.unwrap();
+        let identity = Identity {
+            server_id: Uuid::new_v4(),
+            incarnation: Uuid::new_v4(),
+        };
+        Store::initialize(&setup_pool, identity, InitialMode::Writable)
+            .await
+            .unwrap();
         setup_pool.close().await;
 
         let proxy = WireProxy::start(&endpoint).await;
@@ -305,7 +333,10 @@ async fn enroll_agent(f: &Fixture) -> (String, Credentials) {
     approval.workspaces[0].capabilities = caps.clone();
     let key = Key::new();
     let machine = f.enroll_approved_machine(MACHINE_ID, &key, approval).await;
-    let binding = BrokerBinding { capabilities: caps, ..native_binding() };
+    let binding = BrokerBinding {
+        capabilities: caps,
+        ..native_binding()
+    };
     let agent = f.agent(&key, &machine, &binding).await;
     (machine.issuer_id, agent)
 }
@@ -342,7 +373,11 @@ async fn enroll_browser(f: &Fixture) -> (String, Credentials, String) {
         .approve_browser_reader(&f.operator, approval, &Origin::parse(origin).unwrap())
         .await
         .unwrap();
-    let peer = BrowserPeer { login: "cache-reader", origin, session: &session };
+    let peer = BrowserPeer {
+        login: "cache-reader",
+        origin,
+        session: &session,
+    };
     let start = f
         .service
         .credentials()
@@ -368,6 +403,11 @@ async fn enroll_browser(f: &Fixture) -> (String, Credentials, String) {
         public_key: key.public(),
         signature: key.sign(&env),
     };
-    let creds = f.service.credentials().browser_pair_finish(finish, peer).await.unwrap();
+    let creds = f
+        .service
+        .credentials()
+        .browser_pair_finish(finish, peer)
+        .await
+        .unwrap();
     (issuer, creds, session)
 }

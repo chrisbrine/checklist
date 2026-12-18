@@ -24,6 +24,8 @@ mod ac3_review;
 mod ac3_rework;
 #[path = "pass36_triage_handoff/bootstrap.rs"]
 mod bootstrap;
+#[path = "pass36_triage_handoff/cl736_cross_workspace.rs"]
+mod cl736_cross_workspace;
 #[path = "pass36_triage_handoff/env.rs"]
 mod env;
 #[path = "pass36_triage_handoff/env_io.rs"]
@@ -53,4 +55,15 @@ async fn cl665_multi_agent_triage_handoff_and_partial_review() {
     let partial = ac3_review::run(&env, handed).await;
     let reviewed = ac3_rework::run(&env, partial).await;
     ac3_outcome::run(&env, reviewed).await;
+}
+
+/// CL-736: Cross-workspace `work_handoff_accept` and `work_child_accept` with active
+/// `file_scopes` succeed with valid signed `FileScopeReport`s while missing, escaping,
+/// invalid, or mismatched scopes refuse and inherited reservations stay enforced.
+#[tokio::test]
+async fn cl736_cross_workspace_handoff_and_child_accept_with_file_scopes() {
+    let Some(env) = env::Env::try_start().await else {
+        return;
+    };
+    cl736_cross_workspace::run(&env).await;
 }

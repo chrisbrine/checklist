@@ -1,4 +1,4 @@
-use super::super::LIMIT;
+use super::super::{LIMIT, preview_refs};
 use super::{ByteScope, CleanupTarget, InventoryRow, references};
 use checklist_store_projects::Fault;
 use sqlx::PgConnection;
@@ -26,9 +26,10 @@ pub(in super::super) async fn inventory(
     project: &str,
     task: &str,
     scope: ByteScope<'_>,
-    object: Option<Uuid>,
-    own_intent: Option<Uuid>,
+    filter: (Option<Uuid>, Option<Uuid>),
+    earlier: Option<&preview_refs::PreviewScan>,
 ) -> Result<Vec<CleanupTarget>, Fault> {
+    let (object, own_intent) = filter;
     let (archive, ids, sources): (bool, &[String], &[String]) = match scope {
         ByteScope::Archive => (true, &[], &[]),
         ByteScope::Ticket(None) => (false, &[], &[]),
@@ -44,7 +45,7 @@ pub(in super::super) async fn inventory(
     if rows.len() as i64 > LIMIT {
         return Err(Fault::code("CLEANUP_INVENTORY_LIMIT"));
     }
-    let holds = references::holds(db, project, &scope, &rows, sources, archive).await?;
+    let holds = references::holds(db, project, &scope, &rows, sources, earlier).await?;
     apply_reference_holds(&mut rows, &holds, archive);
     Ok(rows.into_iter().map(|row| row.target).collect())
 }

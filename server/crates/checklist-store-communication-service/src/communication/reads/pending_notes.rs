@@ -180,28 +180,29 @@ impl Observation {
 }
 
 fn attach_pointer(item: &mut Value, caller: &Subject, seal: Option<(Uuid, i64, &[u8])>) {
+    let id = caller.id.as_str();
     if let Some(obj) = item.as_object_mut() {
-        let (exp, role) = (obj.remove("_expected_response"), obj.remove("_recipient_role"));
-        let roles: Vec<&str> = role.as_ref().and_then(Value::as_str).into_iter().collect();
-        if exp.as_ref().is_some_and(|e| session_owes_reply(e, caller.id.as_str(), &roles)) {
+        let exp = obj.remove("_expected_response");
+        let role = obj.remove("_recipient_role");
+        let roles = role.as_ref().and_then(Value::as_str);
+        if exp.is_some_and(|e| session_owes_reply(&e, id, roles.as_slice())) {
             obj.insert("expects_reply".into(), json!(true));
         }
     }
-    let (Some(p), Some(d), Some(m)) = (
-        item["project_id"].as_str().map(str::to_owned),
-        item["delivery_id"].as_str().map(str::to_owned),
-        item["message_id"].as_str().map(str::to_owned),
-    ) else {
+    let [Some(p), Some(d), Some(m)] = ["project_id", "delivery_id", "message_id"]
+        .map(|key| item[key].as_str().map(str::to_owned))
+    else {
         return;
     };
-    let payload = NotificationRefPayload { p: p.clone(), d: d.clone(), m, g: caller.generation };
-    let token = seal.and_then(|(inc, now, key)| {
-        seal_notification_ref(inc, caller.id.as_str(), now, key, &payload).ok()
-    });
-    if let Some(ref token) = token {
+    // CL-735: the route names the delivery; the sealed pointer appears once, on the item.
+    item["read_route"] = read_route(&p, &d, None);
+    let g = caller.generation;
+    let payload = NotificationRefPayload { p, d, m, g };
+    if let Some((inc, now, key)) = seal
+        && let Ok(token) = seal_notification_ref(inc, id, now, key, &payload)
+    {
         item["notification_ref"] = json!(token);
     }
-    item["read_route"] = read_route(&p, &d, token.as_deref());
 }
 
 /// A lookup error keeps the successful command and reports only this.

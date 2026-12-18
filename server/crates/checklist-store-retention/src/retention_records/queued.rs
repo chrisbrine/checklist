@@ -1,10 +1,13 @@
 //! Exact queued retention admission and effects.
 
-use super::{archive, failure, lock_work, purge, revision, ticket};
+mod prescan;
+
+pub use prescan::{QueuedPrescan, terminal};
+
+use super::{archive, failure, lock_work, preview_refs, purge, revision, ticket};
 use checklist_domain::retention_records::Method;
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
-use checklist_store_events::EventDraft;
 use checklist_store_projects::Fault;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -30,6 +33,7 @@ impl Work<'_> {
         db: &mut PgConnection,
         owner: bool,
         incarnation: Uuid,
+        prescan: Option<&QueuedPrescan>,
     ) -> Result<TransactionWork<Terminal>, Error> {
         if owner != self.proof.is_some() || (self.ingress.method.owner_only() && !owner) {
             return Err(Error::Unauthorized);
@@ -41,9 +45,23 @@ impl Work<'_> {
             .as_str()
             .ok_or(Error::InvalidInput)?;
         match self.ingress.method {
-            Method::PurgePreview | Method::Purge => self.apply_purge(db, lookup, incarnation).await,
+            Method::PurgePreview | Method::Purge => {
+                self.apply_purge(
+                    db,
+                    lookup,
+                    incarnation,
+                    prescan.and_then(QueuedPrescan::as_purge),
+                )
+                .await
+            }
             Method::ArchivePreview | Method::ArchiveWithCleanup => {
-                self.apply_archive(db, lookup, incarnation).await
+                self.apply_archive(
+                    db,
+                    lookup,
+                    incarnation,
+                    prescan.and_then(QueuedPrescan::as_archive),
+                )
+                .await
             }
             _ => Err(Error::Conflict),
         }
@@ -54,6 +72,7 @@ impl Work<'_> {
         db: &mut PgConnection,
         lookup: &str,
         incarnation: Uuid,
+        earlier: Option<&purge::PurgePrescan>,
     ) -> Result<TransactionWork<Terminal>, Error> {
         let Ingress {
             project,
@@ -69,7 +88,7 @@ impl Work<'_> {
                 project,
                 lookup,
                 incarnation,
-                purge::Caller::Command(&self.actor, self.ingress.command_id),
+                purge::Caller::Command(&self.actor, self.ingress.command_id, earlier),
             )
             .await
         }
@@ -107,6 +126,7 @@ impl Work<'_> {
         db: &mut PgConnection,
         lookup: &str,
         incarnation: Uuid,
+        earlier: Option<&preview_refs::PreviewScan>,
     ) -> Result<TransactionWork<Terminal>, Error> {
         let Ingress {
             project,
@@ -114,7 +134,7 @@ impl Work<'_> {
             args,
             ..
         } = self.ingress;
-        let plan = match archive::plan(db, project, lookup, incarnation).await {
+        let plan = match archive::plan(db, project, lookup, incarnation, earlier).await {
             Ok(plan) => plan,
             Err(error) => return terminal(Err(error)),
         };
@@ -240,40 +260,6 @@ impl Work<'_> {
             protected_refcount: transaction.protected_refcount,
         })
     }
-
-    fn event(
-        &self,
-        id: &str,
-        family: &str,
-        kind: &str,
-        revision: i64,
-        payload: Value,
-    ) -> EventDraft {
-        EventDraft {
-            id: Uuid::new_v4(),
-            project_id: Some(self.ingress.project.into()),
-            entity_id: Some(id.into()),
-            actor: self.actor.clone(),
-            kind: kind.into(),
-            entity_kind: Some(family.into()),
-            entity_revision: Some(revision),
-            visibility: "project".into(),
-            visibility_key: None,
-            owner_proof_id: self.proof,
-            payload,
-        }
-    }
-}
-
-pub fn terminal(result: Result<Value, Fault>) -> Result<TransactionWork<Terminal>, Error> {
-    Ok(TransactionWork::new(match result {
-        Ok(data) => Terminal::Success(ReceiptBody::Inline(data)),
-        Err(Fault::Rule(code, details)) => Terminal::Failure {
-            code: code.into(),
-            body: Some(ReceiptBody::Inline(details)),
-        },
-        Err(Fault::Store(error)) => return Err(error),
-    }))
 }
 
 async fn receipt_body(db: &mut PgConnection, data: Value) -> Result<ReceiptBody, Error> {

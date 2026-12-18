@@ -75,3 +75,31 @@ fn rows_sql_is_built_once_with_every_fragment_expanded() {
     assert!(sql.contains(MESSAGE_SUBJECT) && sql.contains(SUBJECT_JOINS));
     assert!(sql.contains("(($4 AND NOT"));
 }
+
+#[test]
+fn each_item_carries_the_sealed_pointer_once_and_a_compact_route() {
+    let caller = Subject {
+        audience: Audience::Agent,
+        id: "session-1".into(),
+        principal: "session-1".into(),
+        generation: 3,
+        epoch: 1,
+    };
+    let key = [7_u8; 32];
+    let mut item = json!({"project_id":"p","delivery_id":"d","message_id":"m",
+        "_expected_response":{"kind":"reply"},"_recipient_role":"implementer"});
+    attach_pointer(&mut item, &caller, Some((Uuid::nil(), 1_000, &key)));
+    let token = item["notification_ref"].as_str().expect("sealed pointer");
+    assert!(item.get("_expected_response").is_none() && item.get("_recipient_role").is_none());
+    assert_eq!(
+        item["read_route"],
+        json!({"tool":"session_inbox","kind":"read",
+            "arguments":{"project_id":"p","delivery_id":"d"}})
+    );
+    assert_eq!(item.to_string().matches(token).count(), 1);
+
+    let mut unsealed = json!({"project_id":"p","delivery_id":"d","message_id":"m"});
+    attach_pointer(&mut unsealed, &caller, None);
+    assert!(unsealed.get("notification_ref").is_none());
+    assert_eq!(unsealed["read_route"], item["read_route"]);
+}

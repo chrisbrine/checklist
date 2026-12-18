@@ -17,11 +17,21 @@ pub(super) async fn select(
     project: &str,
     task: &Ticket,
     current_command: Option<(&str, &str)>,
-    earlier: Option<&receipts::ReceiptScan>,
+    earlier: Option<&PurgePrescan>,
 ) -> Result<Selection, Fault> {
     let owned = owned_rows(db, project, &task.id).await?;
     let ignored = ignored_sources(db, project, &task.id).await?;
-    let graph = references(db, project, &owned, Some(&task.id), &ignored).await?;
+    let earlier_previews = earlier.and_then(|scan| scan.previews.as_ref());
+    let earlier_receipts = earlier.and_then(|scan| scan.receipts.as_ref());
+    let graph = references(
+        db,
+        project,
+        &owned,
+        Some(&task.id),
+        &ignored,
+        earlier_previews,
+    )
+    .await?;
     let shared = &graph.shared;
     let own = Exclusive::from_rows(&owned, shared);
     let objects = bytes::inventory(
@@ -29,14 +39,14 @@ pub(super) async fn select(
         project,
         &task.id,
         bytes::ByteScope::Ticket(Some(&own)),
-        None,
-        None,
+        (None, None),
+        earlier_previews,
     )
     .await?;
     let mut keys = own.ids;
     keys.push(task.id.clone());
     let history = event_history(db, project, &keys).await?;
-    let receipts = receipts::select(db, project, &keys, earlier).await?;
+    let receipts = receipts::select(db, project, &keys, earlier_receipts).await?;
     let (projections, snapshots) = receipts::projections(db, &keys, current_command).await?;
     let (backup_observation, relations) = preserved_history(db, project, &task.id).await?;
     Ok(Selection {

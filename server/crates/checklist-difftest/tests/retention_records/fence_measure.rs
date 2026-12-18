@@ -4,7 +4,7 @@
 use super::identity_fixture::{Fixture, PROJECT};
 use super::job_sql::full_walk;
 use super::support::{
-    bounded_write, fence_free, init_fixture, insert_fixture_command, seed_bulk_storage_jobs,
+    bounded_write, init_fixture, insert_fixture_command, seed_bulk_storage_jobs,
     seed_done_tickets_and_shared_object,
 };
 use checklist_store_runtime::retention_records as store;
@@ -12,6 +12,8 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+const CORPUS_FENCE_SQL: &str =
+    "SELECT 1 FROM checklist.epic_reference_fence WHERE singleton FOR SHARE NOWAIT";
 const STORE_FENCE_SQL: &str = "SELECT epoch FROM checklist.store_removal_fence FOR SHARE NOWAIT";
 const PROJECT_FENCE_SQL: &str =
     "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR SHARE NOWAIT";
@@ -121,7 +123,7 @@ async fn longest_fence_holds(f: &Fixture, done: &AtomicBool) -> [Duration; 3] {
     while !done.load(Ordering::SeqCst) {
         let at = Instant::now();
         let probes = [
-            fence_free(&f.pool).await,
+            row_free(&f.pool, CORPUS_FENCE_SQL, None).await,
             row_free(&f.pool, STORE_FENCE_SQL, None).await,
             row_free(&f.pool, PROJECT_FENCE_SQL, Some(PROJECT)).await,
         ];

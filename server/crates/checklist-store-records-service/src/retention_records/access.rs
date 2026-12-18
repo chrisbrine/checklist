@@ -215,7 +215,7 @@ impl Retention {
             args,
         };
         let read = async |db: &mut PgConnection| {
-            Ok::<_, Error>(records::read(db, &context).await.map_err(RetentionError::from))
+            Ok::<_, Error>(records::read(db, &context).await.map_err(Into::into))
         };
         if auth == Audience::Agent {
             return self
@@ -252,8 +252,8 @@ impl Retention {
         policy: &impl Authorize,
     ) -> Result<(), Error> {
         records::Queued {
+            primary: &self.primary,
             admission: &self.admission,
-            identity: self.primary.identity(),
         }
         .finish_queued(method, actor, run, lease, policy)
         .await

@@ -10,12 +10,14 @@ use checklist_store_projects::context::{applicable_decisions, array, pins};
 use checklist_store_projects::context_versions::{self, TicketScope, VersionScope};
 use std::sync::OnceLock;
 
-/// A worker's `task_context` read: its session and the scope of its context versions.
+/// A worker's `task_context` read: its session, the scope of its context versions, and the
+/// project row that its direction cursor mint already read (CL-739).
 pub struct WorkerRead<'a> {
     session: &'a str,
     binding: &'a Value,
     key: [u8; 32],
     now: i64,
+    settings: Value,
 }
 
 impl<'a> WorkerRead<'a> {
@@ -25,6 +27,7 @@ impl<'a> WorkerRead<'a> {
         binding: &'a Value,
         admission: &AdmissionKey,
         identity: Identity,
+        settings: Value,
     ) -> Self {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let now = since.map_or(0, |elapsed| elapsed.as_secs() as i64);
@@ -34,6 +37,7 @@ impl<'a> WorkerRead<'a> {
             binding,
             key,
             now,
+            settings,
         }
     }
 
@@ -144,8 +148,8 @@ async fn extend_worker_context(
     let session = worker.session;
     let ticket = &result["task"];
     let task = ticket["id"].as_str().ok_or(Error::Conflict)?;
-    let settings = checklist_store_projects::project(db, project).await?;
-    let mut context = project_context(&settings, ticket)?;
+    let settings = &worker.settings;
+    let mut context = project_context(settings, ticket)?;
     let mut summary: Value = sqlx::query_scalar(summary_sql())
         .bind(project)
         .bind(task)
@@ -163,7 +167,7 @@ async fn extend_worker_context(
             project,
             task,
             session,
-            settings: &settings,
+            settings,
             ticket,
             open_requests: open,
             direction_cursor: result["direction_cursor"].as_str(),
@@ -177,7 +181,7 @@ async fn extend_worker_context(
     summary["allowed_actions"] = json!(evaluated.allowed_actions);
     version_context(&worker.versions(), project, ticket, &mut context, args)?;
     summary["project"] = context;
-    summary["source_revisions"] = revisions(&settings, ticket);
+    summary["source_revisions"] = revisions(settings, ticket);
     summary["history_ref"] = json!({"method":"history_list","project_id":project,"task_id":task});
     summary["records_ref"] = json!({"method":"task_context","project_id":project,"task_id":task,"detail_level":"full"});
     summary["context_version"] = json!(1);

@@ -1,13 +1,19 @@
+mod json_parts;
+mod large_scan;
+mod scan;
 mod strings;
+
 use super::failure;
 use checklist_domain::identity::Digest;
 use checklist_store_projects::Fault;
 use futures_util::TryStreamExt;
+use json_parts::JsonParts;
 use ring::digest::{Context, SHA256};
+pub(super) use scan::{PreviewScan, prescan};
 use serde::de::IgnoredAny;
 use sqlx::PgConnection;
 use std::collections::HashSet;
-use std::io::{self, Cursor, Read};
+use std::io::Cursor;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -22,12 +28,16 @@ struct Preview {
     inline: Vec<u8>,
     #[sqlx(flatten)]
     body: Body,
+    row_xmin: String,
+    is_recent: bool,
 }
 
 #[derive(sqlx::FromRow)]
 struct LargeRecord {
     project: String,
     source: String,
+    family: Option<String>,
+    record_id: Option<String>,
     inline: Option<Vec<u8>>,
     #[sqlx(flatten)]
     body: Body,
@@ -41,34 +51,32 @@ struct Body {
     parts: Option<i32>,
 }
 
-/// Read the entire corpus at the caller's snapshot or under its corpus lock.
-/// The only retained data from a body are the requested tokens it names.
+/// Read `cleanup_previews` against `targets`. With a covering `earlier`
+/// snapshot prescan, unchanged rows reuse their prescanned results without
+/// rereading `payload_parts` and only rows written since the snapshot are scanned.
 pub(super) async fn matches<'a>(
     db: &mut PgConnection,
     targets: &HashSet<&'a str>,
+    earlier: Option<&PreviewScan>,
     skip: impl Fn(&str, &str) -> bool,
     mut visit: impl FnMut(String, String, Digest, HashSet<&'a str>) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     if targets.is_empty() {
         return Ok(());
     }
+    if let Some(scan) = earlier.filter(|scan| scan.covers(targets)) {
+        return scan::matches_since(db, scan, targets, &skip, &mut visit).await;
+    }
     let token_limit = token_limit(targets);
     let mut cursor = (String::new(), String::new());
     loop {
-        let page = sqlx::query_as::<_, Preview>(
-            "SELECT p.project_id::text AS project,p.id::text,p.preview_id::text AS alias,
-                    checklist.epic_reference_source_id('cleanup_previews','record',jsonb_build_object('id',p.id))::text AS source,
-                    convert_to((to_jsonb(p)-'id'-'preview_id')::text,'UTF8') AS inline,p.payload_id AS payload,
-                    b.bytes::bigint,b.sha256::bytea AS sha,b.part_count AS parts
-             FROM checklist.cleanup_previews p LEFT JOIN checklist.payloads b ON b.id=p.payload_id
-             WHERE (p.project_id,p.id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\")
-             ORDER BY p.project_id,p.id LIMIT $3",
-        )
-        .bind(&cursor.0)
-        .bind(&cursor.1)
-        .bind(PAGE)
-        .fetch_all(&mut *db)
-        .await?;
+        let page = sqlx::query_as::<_, Preview>(include_str!("preview_refs_all.sql"))
+            .bind(&cursor.0)
+            .bind(&cursor.1)
+            .bind(PAGE)
+            .bind(None::<&str>)
+            .fetch_all(&mut *db)
+            .await?;
         let Some(last) = page.last() else {
             return Ok(());
         };
@@ -77,55 +85,81 @@ pub(super) async fn matches<'a>(
             if skip(&row.project, &row.source) {
                 continue;
             }
-            let mut finder = Strings::new(targets, token_limit);
-            finder.read(&row.inline)?;
-            finder.end_document()?;
-            read_body(db, &row.body, &mut finder, false).await?;
-            if !finder.found.is_empty() {
+            let found =
+                scan_document(db, &row.inline, &row.body, targets, token_limit, false).await?;
+            if !found.is_empty() {
                 // The envelope identifies the detached payload, and its
                 // checked SHA identifies the exact body under that ID.
                 let hash = source_hash(&row.inline, &row.body, &row.alias)?;
-                visit(row.project, row.source, hash, finder.found)?;
+                visit(row.project, row.source, hash, found)?;
             }
         }
     }
 }
 
 /// The Epic index has a lower inline parsing budget than the payload schema.
-/// Prove these detached records against this retention plan's exact tokens.
+/// Prove these detached records against this retention plan's exact tokens,
+/// reusing a covering snapshot prescan when available so unchanged >2 MB
+/// payloads are never re-streamed under `epic_reference_fence FOR UPDATE`.
 pub(super) async fn large_records<'a>(
     db: &mut PgConnection,
     targets: &HashSet<&'a str>,
+    earlier: Option<&PreviewScan>,
     mut visit: impl FnMut(String, String, Digest, HashSet<&'a str>) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
     if targets.is_empty() {
         return Ok(());
     }
+    if let Some(scan) = earlier.filter(|scan| scan.covers(targets)) {
+        return large_scan::large_records_since(db, scan, targets, &mut visit).await;
+    }
     let token_limit = token_limit(targets);
     let mut cursor = (String::new(), String::new());
     loop {
-        let page = sqlx::query_as::<_, LargeRecord>(include_str!("large_record_refs.sql"))
-            .bind(&cursor.0)
-            .bind(&cursor.1)
-            .bind(PAGE)
-            .fetch_all(&mut *db)
-            .await?;
+        let page = fetch_large_record_page(db, &cursor.0, &cursor.1).await?;
         let Some(last) = page.last() else {
             return Ok(());
         };
         cursor = (last.project.clone(), last.source.clone());
         for row in page {
             let inline = row.inline.as_deref().ok_or_else(|| unproved(()))?;
-            let mut finder = Strings::new(targets, token_limit);
-            finder.read(inline)?;
-            finder.end_document()?;
-            read_body(db, &row.body, &mut finder, true).await?;
-            if !finder.found.is_empty() {
+            let found = scan_document(db, inline, &row.body, targets, token_limit, true).await?;
+            if !found.is_empty() {
                 let hash = source_hash(inline, &row.body, "")?;
-                visit(row.project, row.source, hash, finder.found)?;
+                visit(row.project, row.source, hash, found)?;
             }
         }
     }
+}
+
+async fn fetch_large_record_page(
+    db: &mut PgConnection,
+    project: &str,
+    source: &str,
+) -> Result<Vec<LargeRecord>, Fault> {
+    Ok(
+        sqlx::query_as::<_, LargeRecord>(include_str!("large_record_refs.sql"))
+            .bind(project)
+            .bind(source)
+            .bind(PAGE)
+            .fetch_all(&mut *db)
+            .await?,
+    )
+}
+
+async fn scan_document<'a>(
+    db: &mut PgConnection,
+    inline: &[u8],
+    body: &Body,
+    targets: &HashSet<&'a str>,
+    limit: usize,
+    validate_json: bool,
+) -> Result<HashSet<&'a str>, Fault> {
+    let mut finder = Strings::new(targets, limit);
+    finder.read(inline)?;
+    finder.end_document()?;
+    read_body(db, body, &mut finder, validate_json).await?;
+    Ok(finder.found)
 }
 
 fn token_limit(targets: &HashSet<&str>) -> usize {
@@ -195,62 +229,6 @@ async fn read_body(
         task.await.map_err(unproved)?.map_err(unproved)?;
     }
     finder.end_document()
-}
-
-struct JsonParts {
-    incoming: mpsc::Receiver<Vec<u8>>,
-    part: Cursor<Vec<u8>>,
-    utf8_tail: Vec<u8>,
-}
-
-impl Read for JsonParts {
-    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if into.is_empty() {
-            return Ok(0);
-        }
-        if self.part.position() == self.part.get_ref().len() as u64 && !self.next_part()? {
-            return Ok(0);
-        }
-        self.part.read(into)
-    }
-}
-
-impl JsonParts {
-    fn next_part(&mut self) -> io::Result<bool> {
-        let Some(data) = self.incoming.blocking_recv() else {
-            return if self.utf8_tail.is_empty() {
-                Ok(false)
-            } else {
-                Err(io::ErrorKind::InvalidData.into())
-            };
-        };
-        check_utf8_part(&mut self.utf8_tail, &data)?;
-        self.part = Cursor::new(data);
-        Ok(true)
-    }
-}
-
-// IgnoredAny checks JSON syntax without decoding discarded strings. Validate
-// the UTF-8 separately, carrying at most three trailing bytes between parts.
-fn check_utf8_part(tail: &mut Vec<u8>, mut data: &[u8]) -> io::Result<()> {
-    if let Some(first) = tail.first() {
-        let missing = first.leading_ones() as usize - tail.len();
-        let (head, rest) = data.split_at(data.len().min(missing));
-        tail.extend_from_slice(head);
-        if head.len() < missing {
-            return Ok(());
-        }
-        str::from_utf8(tail).map_err(|_| io::ErrorKind::InvalidData)?;
-        tail.clear();
-        data = rest;
-    }
-    if let Err(error) = str::from_utf8(data) {
-        if error.error_len().is_some() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        tail.extend_from_slice(&data[error.valid_up_to()..]);
-    }
-    Ok(())
 }
 
 fn unproved<T>(_: T) -> Fault {

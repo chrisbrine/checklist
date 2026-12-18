@@ -51,6 +51,8 @@ const CAPS: &[&str] = &[
     "work_handoff_prepare",
     "work_handoff_offer",
     "work_handoff_accept",
+    "work_delegate",
+    "work_child_accept",
     "work_reservations_preview",
     "work_wait_list",
     "work_wait_record",
@@ -75,6 +77,8 @@ const CAPS: &[&str] = &[
 
 pub(crate) struct Team {
     pub(crate) codex_host: (Key, Credentials),
+    pub(crate) claude_host: (Key, Credentials),
+    pub(crate) gemini_host: (Key, Credentials),
     pub(crate) coord_a: Credentials,
     pub(crate) coord_b: Credentials,
     pub(crate) worker_a: Credentials,
@@ -233,6 +237,8 @@ pub(crate) async fn enroll_team(fixture: &Fixture) -> Team {
     let reviewer_r = enroll_one(fixture, &claude, "p36-reviewer-r").await;
     Team {
         codex_host: (codex.0, codex.1),
+        claude_host: (claude.0, claude.1),
+        gemini_host: (gemini.0, gemini.1),
         coord_a,
         coord_b,
         worker_a,
