@@ -159,9 +159,17 @@ async fn verify_independent_review(case: &Case, task: &Value, round: &Value, arg
         denied(case.command(0, "work_claim", selector.clone()).await),
         "REVIEW_INDEPENDENCE"
     );
+    check_pinned_evidence(case, &selector, round).await;
+    let review = case.command(2, "work_claim", selector).await.unwrap();
+    let pass = case.pass_input(&review, 2).await;
+    case.command(2, "review_record", pass).await.unwrap();
+    assert_eq!(case.status(task).await, "done");
+}
+
+async fn check_pinned_evidence(case: &Case, selector: &Value, round: &Value) {
     let mut db = case.fixture.pool.acquire().await.unwrap();
     let request = selector["review_request_id"].as_str().unwrap();
-    let context = review::context(&mut db, PROJECT, request, &selector, &case.subject(2))
+    let context = review::context(&mut db, PROJECT, request, selector, &case.subject(2))
         .await
         .unwrap();
     let evidence = &context["target_manifest"]["evidence"]["council"];
@@ -174,9 +182,4 @@ async fn verify_independent_review(case: &Case, task: &Value, round: &Value, arg
         context["review_contract"]["acceptance"][0]["required_council"],
         "full"
     );
-    drop(db);
-    let review = case.command(2, "work_claim", selector).await.unwrap();
-    let pass = case.pass_input(&review, 2).await;
-    case.command(2, "review_record", pass).await.unwrap();
-    assert_eq!(case.status(task).await, "done");
 }
