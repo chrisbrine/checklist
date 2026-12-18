@@ -270,6 +270,19 @@ class AffectedStoreTests(unittest.TestCase):
             GATE_PACKAGES["pass36_host_delivery"],
         )
 
+    def test_workflow_effort_compare_is_a_database_service_gate(self):
+        self.assertEqual(
+            affected.SERVICE_GATES["workflow_effort_compare"],
+            ("CHECKLIST_TEST_DATABASE_URL",),
+        )
+        for path in (
+            "crates/checklist-store-agent-service/src/my_work.rs",
+            "crates/checklist-difftest/tests/workflow_effort_compare/budgets.rs",
+        ):
+            with self.subTest(service_gate_path=path):
+                _, _, gates = plan(self.real_root, {path}, "test", routes=self.routes)
+                self.assertIn("workflow_effort_compare", gates)
+
     def test_unmapped_store_crate_and_unmapped_target_fail_safe(self):
         packages = [
             package("checklist-store-new-area"),

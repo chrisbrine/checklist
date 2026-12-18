@@ -145,7 +145,8 @@ fn explain(scope: &str, subject: &str, metric: &str) -> String {
         (_, "submission" | "submission_v2", "service_p50_ms") => "attachment_add stalled-PUT verification/recovery checks (CL-571/CL-573) plus work_submit_prepare and work_validate preflight in submission_v2 (debug build).",
         (_, "resume_worker" | "resume_worker_v2", "service_p50_ms") => "Per-reply AEAD sealing for 8 _checklist.pending_notes pointers (CL-650), changes_since_prior scanning (CL-644), and addressed-direction evidence checks in debug build.",
         (_, "review" | "review_v2", "service_p50_ms") => "Pass 34-35 review contract/evidence checks and closeout/reconciliation assembly (plus read-only work_validate preflight in review_v2) in debug build.",
-        _ => "Single-host debug-profile PostgreSQL 19 timing variance plus Pass 35 reconciliation/admission metadata work.",
+        (_, "ticket_creation", "service_p50_ms") => "Pass 34-35 atomic task_create validation/reconciliation and permission checks on the legacy 4-call sequence in debug build.",
+        _ => "Unclassified regression: inspect per-step timings and payloads before accepting.",
     }
     .into()
 }

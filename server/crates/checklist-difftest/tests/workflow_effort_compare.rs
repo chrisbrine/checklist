@@ -57,15 +57,14 @@ fn load_json(path: &PathBuf) -> Value {
     serde_json::from_str(&raw).expect("parse workflow effort JSON")
 }
 
-fn repo_baseline_path() -> PathBuf {
+const EMBEDDED_BASELINE_JSON: &str =
+    include_str!("../../../../docs/server/workflow-effort-baseline.json");
+
+fn load_baseline() -> Value {
     if let Some(p) = env::var_os("CHECKLIST_EFFORT_BASELINE_JSON") {
-        return PathBuf::from(p);
+        return load_json(&PathBuf::from(p));
     }
-    let rel = PathBuf::from("../../../docs/server/workflow-effort-baseline.json");
-    if rel.exists() {
-        return rel;
-    }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel)
+    serde_json::from_str(EMBEDDED_BASELINE_JSON).expect("parse embedded workflow effort baseline")
 }
 
 #[test]
@@ -73,7 +72,7 @@ fn comparison_delta_math_and_regression_detector() {
     assert_eq!(compare_model::pct_delta(100.0, 25.0), -75.0);
     assert_eq!(compare_model::pct_delta(4.0, 5.0), 25.0);
     assert_eq!(compare_model::pct_delta(0.0, 0.0), 0.0);
-    let base = load_json(&repo_baseline_path());
+    let base = load_baseline();
     let wfs = base["workflows"].as_array().expect("workflows");
     assert_eq!(
         (base["discovery"].as_array().unwrap().len(), wfs.len()),
@@ -94,7 +93,7 @@ fn comparison_delta_math_and_regression_detector() {
 
 #[test]
 fn comparison_report_rendering_sanitization_and_budget_faults() {
-    let baseline = load_json(&repo_baseline_path());
+    let baseline = load_baseline();
     let (v2_json, ok_checks) = synthetic_v2_json();
     assert!(budgets::check_all_budgets(&v2_json, &ok_checks).is_ok());
     let mut bad_json = v2_json.clone();
@@ -146,7 +145,7 @@ async fn workflow_effort_budget_guards_single_run() {
 async fn generate_workflow_effort_comparison() {
     let endpoint = board::test_endpoint().expect("set CHECKLIST_TEST_DATABASE_URL");
     let (warmup, runs) = board::run_counts_from_env();
-    let baseline = load_json(&repo_baseline_path());
+    let baseline = load_baseline();
     let legacy_path = PathBuf::from(
         env::var("CHECKLIST_EFFORT_LEGACY_JSON").expect("set CHECKLIST_EFFORT_LEGACY_JSON"),
     );
