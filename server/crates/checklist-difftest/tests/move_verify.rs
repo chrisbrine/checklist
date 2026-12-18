@@ -15,6 +15,7 @@ fn immutable_capture_and_legacy_inventory() {
 fn sealed_rows_and_independent_projection() {
     run("test_verify.ProjectionTests");
     run("test_operation_projection.OperationProjection");
+    run("test_epic_sources.EpicSources");
 }
 
 #[test]

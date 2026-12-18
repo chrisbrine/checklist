@@ -15,6 +15,16 @@ GROUP BY source_project_id,source_kind,source_id
 ORDER BY source_project_id,source_kind,source_id
 """
 
+# Families the importer stores in `storage_jobs`, which the structural index leaves out.
+# Import walks each whole body for Epic IDs, so an oversized one records no unproven row.
+STORAGE_JOB_FAMILIES = {"storage_job", "cleanup_job"}
+
+
+def source_status(family, line):
+    """The source's Epic proof status of a record line, as the importer records it (CL-706)."""
+    status = line["source_epic_payload"]
+    return "valid" if family in STORAGE_JOB_FAMILIES and status == "payload_too_large" else status
+
 
 def token_digest(tokens):
     return sha(",".join(token.encode("utf-8").hex() for token in tokens).encode("ascii"))

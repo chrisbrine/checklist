@@ -46,11 +46,23 @@ pub async fn delete(
     Ok(result)
 }
 
+/// Whether a deletion attempt spent its 250 ms proof budget (the check in `deadline`, or the
+/// statement or lock timeout set from it) rather than disproving anything (CL-702).
+pub fn proof_budget_spent(result: &CommandResult) -> bool {
+    match result {
+        Err(Fault::Rule(_, details)) => details["reason"] == SPENT_BUDGET,
+        Err(Fault::Store(error)) => matches!(error.sqlstate(), Some("55P03" | "57014")),
+        Ok(_) => false,
+    }
+}
+const SPENT_BUDGET: &str = "reference_budget_exceeded";
+
 // Each statement gets only the unspent part of the same proof budget.
 async fn deadline(db: &mut PgConnection, begin: Instant) -> Result<(), Fault> {
     let millis = 250_i128 - begin.elapsed().as_millis() as i128;
     if millis <= 0 {
-        return Err(Fault::code("EPIC_HISTORY_UNPROVEN"));
+        let reason = json!({"reason": SPENT_BUDGET});
+        return Err(Fault::Rule("EPIC_HISTORY_UNPROVEN", reason));
     }
     sqlx::query("SELECT set_config('statement_timeout',$1,true)")
         .bind(format!("{millis}ms"))
@@ -186,4 +198,23 @@ async fn proven_references<'a>(
         return Err(Fault::code("EPIC_REFERENCED"));
     }
     Ok(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_spent_budget_repeats_the_proof() {
+        let budget = Fault::Rule("EPIC_HISTORY_UNPROVEN", json!({"reason": SPENT_BUDGET}));
+        assert!(
+            proof_budget_spent(&Err(budget)),
+            "the deadline refusal repeats"
+        );
+        let unproved = Err(Fault::code("EPIC_HISTORY_UNPROVEN"));
+        assert!(!proof_budget_spent(&unproved), "unproved history is final");
+        assert!(!proof_budget_spent(&Err(Fault::code("EPIC_HELD_TICKETS"))));
+        assert!(!proof_budget_spent(&Err(Fault::Store(Error::Conflict))));
+        assert!(!proof_budget_spent(&Ok(json!({"deleted": true}))));
+    }
 }

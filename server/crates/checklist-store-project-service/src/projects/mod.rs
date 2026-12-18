@@ -3,6 +3,7 @@
 pub use checklist_store_projects::epics;
 mod attachments;
 pub mod cache;
+mod epic_delete;
 mod read_helpers;
 pub mod taxonomy;
 pub mod ticket_page;
@@ -133,7 +134,7 @@ pub async fn write_with_origin(
             intent: ReceiptBody::Inline(data),
         }));
     }
-    let work = execute_with_origin(db, method, pid, args, context).await?;
+    let work = execute(db, method, pid, args, context).await?;
     Ok(TransactionWork {
         outcome: CommandOutcome::Complete(work.outcome),
         events: work.events,
@@ -195,16 +196,6 @@ pub async fn execute(
     args: &Value,
     context: Context<'_>,
 ) -> Result<TransactionWork<Terminal>, Error> {
-    execute_with_origin(db, method, pid, args, context).await
-}
-
-async fn execute_with_origin(
-    db: &mut PgConnection,
-    method: &str,
-    pid: Option<&str>,
-    args: &Value,
-    context: Context<'_>,
-) -> Result<TransactionWork<Terminal>, Error> {
     let mut events = Vec::new();
     let mut effects = Effects {
         actor: context.actor,
@@ -212,21 +203,17 @@ async fn execute_with_origin(
         origin: context.origin,
         hooks: context.hooks,
     };
-    let result = apply_with_origin(db, method, pid, args, &mut effects).await;
+    let result = if method == "epic_delete" {
+        epic_delete::execute(db, pid, args, &mut effects).await
+    } else {
+        apply_with_origin(db, method, pid, args, &mut effects).await
+    };
     match result {
         Ok(value) => {
             let body = receipt_payload(db, value).await?;
             let mut work = TransactionWork::new(Terminal::Success(body));
             work.events = events;
             Ok(work)
-        }
-        Err(Fault::Store(error))
-            if method == "epic_delete" && matches!(error.sqlstate(), Some("55P03" | "57014")) =>
-        {
-            Ok(TransactionWork::new(Terminal::Failure {
-                code: "EPIC_HISTORY_UNPROVEN".into(),
-                body: Some(ReceiptBody::Inline(json!({}))),
-            }))
         }
         Err(fault) => Ok(TransactionWork::new(failure(fault)?)),
     }

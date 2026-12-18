@@ -86,6 +86,13 @@ For other lines it is null. For source records and events, attest
 original logical JSON before canonicalization, redaction or splitting. Use the
 2,000,000-byte source limit. Mark any retained source that cannot support proof;
 an unsupported record still stops import under the normal disposition rules.
+Import walks each record's complete body and indexes every Epic it names. A
+`storage_job` or `cleanup_job` record lands in `storage_jobs`, which the
+structural index leaves out, so `payload_too_large` records no unproven row for
+it: no index writer could clear one, and the retention proof matches current
+storage-job documents directly. Its `invalid_payload` still does. Migration
+`070233` (CL-706) retires the rows earlier imports wrote for such jobs after it
+proves the job names no Epic or retired Epic target.
 Other lines use null. Key tuples remain in byte-exact lexicographic order.
 Order events by numeric `seq`. An invalid value
 or unknown family stops export with a type and scoped ID in operator-only diagnostics.

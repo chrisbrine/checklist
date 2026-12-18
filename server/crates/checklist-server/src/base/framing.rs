@@ -5,23 +5,11 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use checklist_api::base::JsonSyntax;
-use checklist_api::base::limits::{
-    BodyError, DOCUMENT_FRAME_BYTES, DOCUMENT_REQUESTS, ORDINARY_FRAME_BYTES,
-    ORDINARY_OUTPUT_BYTES, ORDINARY_REQUESTS, TRANSIENT_BYTES, decoded_json_charge,
-    read_charged_body,
-};
+use checklist_api::base::{JsonSyntax, limits};
 use checklist_domain::json_input::JsonSyntax as InputSyntax;
 use serde::{Serialize, de::DeserializeOwned};
-use std::{
-    io,
-    ops::Deref,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{io, ops::Deref, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 #[cfg(test)]
@@ -58,13 +46,13 @@ impl FrameError {
     }
 }
 
-impl From<BodyError> for FrameError {
-    fn from(error: BodyError) -> Self {
+impl From<limits::BodyError> for FrameError {
+    fn from(error: limits::BodyError) -> Self {
         match error {
-            BodyError::Interrupted => Self::Interrupted,
-            BodyError::TooLarge => Self::TooLarge,
-            BodyError::Busy => Self::Busy,
-            BodyError::Length => Self::Length,
+            limits::BodyError::Interrupted => Self::Interrupted,
+            limits::BodyError::TooLarge => Self::TooLarge,
+            limits::BodyError::Busy => Self::Busy,
+            limits::BodyError::Length => Self::Length,
         }
     }
 }
@@ -79,9 +67,9 @@ pub struct FrameBudget {
 impl Default for FrameBudget {
     fn default() -> Self {
         Self {
-            ordinary: Arc::new(Semaphore::new(ORDINARY_REQUESTS)),
-            documents: Arc::new(Semaphore::new(DOCUMENT_REQUESTS)),
-            bytes: Arc::new(Semaphore::new(TRANSIENT_BYTES)),
+            ordinary: Arc::new(Semaphore::new(limits::ORDINARY_REQUESTS)),
+            documents: Arc::new(Semaphore::new(limits::DOCUMENT_REQUESTS)),
+            bytes: Arc::new(Semaphore::new(limits::TRANSIENT_BYTES)),
         }
     }
 }
@@ -150,8 +138,8 @@ impl FrameBudget {
     ) -> Result<JsonFrame, FrameError> {
         check_encoding(headers)?;
         let limit = match kind {
-            FrameKind::Ordinary => ORDINARY_FRAME_BYTES,
-            FrameKind::Document => DOCUMENT_FRAME_BYTES,
+            FrameKind::Ordinary => limits::ORDINARY_FRAME_BYTES,
+            FrameKind::Document => limits::DOCUMENT_FRAME_BYTES,
         };
         let length = declared_length(headers)?;
         if length.is_some_and(|length| length > limit as u64) {
@@ -160,7 +148,7 @@ impl FrameBudget {
         let capacity = length.map_or(limit, |length| length as usize);
         let slot = self.admit(kind)?;
         let mut input = self.reserve(capacity)?;
-        let read = read_charged_body(body, capacity, length, |bytes| self.reserve(bytes).ok());
+        let read = limits::read_charged_body(body, capacity, length, |b| self.reserve(b).ok());
         let bytes = tokio::time::timeout(INGRESS_TIMEOUT, read)
             .await
             .map_err(|_| FrameError::Timeout)??;
@@ -176,8 +164,9 @@ impl FrameBudget {
         input: OwnedSemaphorePermit,
         slot: Option<OwnedSemaphorePermit>,
     ) -> Result<JsonFrame, FrameError> {
-        let charge = decoded_json_charge(&bytes, TRANSIENT_BYTES - input.num_permits())
-            .map_err(|_| FrameError::TooLarge)?;
+        let max_decoded = limits::TRANSIENT_BYTES - input.num_permits();
+        let charge =
+            limits::decoded_json_charge(&bytes, max_decoded).map_err(|_| FrameError::TooLarge)?;
         let decoded = self.reserve(charge)?;
         let text = String::from_utf8(bytes).map_err(|_| FrameError::Json)?;
         serde_json::from_str::<JsonSyntax<InputSyntax>>(&text).map_err(|_| FrameError::Json)?;
@@ -212,18 +201,17 @@ impl FrameBudget {
         &self,
         encode: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
     ) -> Result<Projection, FrameError> {
-        let mut permit = self.reserve(ORDINARY_OUTPUT_BYTES)?;
         let mut writer = ProjectionWriter {
+            budget: self,
             bytes: Vec::new(),
-            overflow: false,
+            permit: self.reserve(limits::ORDINARY_OUTPUT_BYTES)?,
+            error: None,
         };
         let encoded = encode(&mut writer);
-        if writer.overflow {
-            return Err(FrameError::TooLarge);
-        }
+        writer.error.map_or(Ok(()), Err)?;
         encoded.map_err(|_| FrameError::Interrupted)?;
-        let actual = writer.bytes.len().clamp(1, ORDINARY_OUTPUT_BYTES);
-        let permit = permit.split(actual).unwrap_or(permit);
+        let actual = writer.bytes.capacity().max(1);
+        let permit = writer.permit.split(actual).unwrap_or(writer.permit);
         Ok(Projection {
             bytes: writer.bytes,
             _permit: permit,
@@ -232,19 +220,46 @@ impl FrameBudget {
     }
 }
 
-struct ProjectionWriter {
+struct ProjectionWriter<'a> {
+    budget: &'a FrameBudget,
     bytes: Vec<u8>,
-    overflow: bool,
+    permit: OwnedSemaphorePermit,
+    error: Option<FrameError>,
 }
 
-impl io::Write for ProjectionWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > ORDINARY_OUTPUT_BYTES - self.bytes.len() {
-            self.overflow = true;
-            return Err(io::Error::other("projection limit exceeded"));
+fn write_projection(writer: &mut ProjectionWriter<'_>, bytes: &[u8]) -> Result<usize, FrameError> {
+    if let Some(error) = writer.error {
+        return Err(error);
+    }
+    if bytes.len() > limits::ORDINARY_OUTPUT_BYTES - writer.bytes.len() {
+        return Err(FrameError::TooLarge);
+    }
+    let needed = writer.bytes.len() + bytes.len();
+    let cap = writer.bytes.capacity();
+    if needed > cap {
+        let target = needed
+            .max(cap.saturating_mul(2))
+            .min(limits::ORDINARY_OUTPUT_BYTES);
+        let moving = (cap > 0).then(|| writer.budget.reserve(cap)).transpose()?;
+        let reserved = writer.bytes.try_reserve_exact(target - writer.bytes.len());
+        drop(moving);
+        reserved.map_err(|_| FrameError::Busy)?;
+        let (cap, held) = (writer.bytes.capacity(), writer.permit.num_permits());
+        if cap > held {
+            writer.permit.merge(writer.budget.reserve(cap - held)?);
         }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
+    }
+    writer.bytes.extend_from_slice(bytes);
+    Ok(bytes.len())
+}
+
+impl io::Write for ProjectionWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_projection(self, bytes).map_err(|error| {
+            self.error.get_or_insert(error);
+            self.bytes = Vec::new();
+            io::Error::other("projection write failed")
+        })
     }
 
     fn flush(&mut self) -> io::Result<()> {

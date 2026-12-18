@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 
-from epic_references import EpicReferences
+from epic_references import EpicReferences, source_status
 from evidence import canonical, decode, exact, require, sha
 from generations import GENERATION_FIELDS, Generations
 from move_limits import LIMITS
@@ -276,7 +276,7 @@ class Ledger:
             from garage import check_finalized_original
             check_finalized_original(self.finalized_originals[project, ident], data)
         if family != "storage_job" or (data.get("cause") != "descriptor_page" and data.get("kind") != "archive_cleanup_cursor"):
-            self.record_epic_source("record", ident, project, line["source_epic_payload"], data)
+            self.record_epic_source("record", ident, project, source_status(family, line), data)
         if family == "project":
             self.row("project_work_fences", family, {"project_id": ident})
             self.row("project_removal_fences", family, {"project_id": ident, "epoch": 0})

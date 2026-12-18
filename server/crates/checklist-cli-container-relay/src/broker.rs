@@ -29,6 +29,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     ops::ControlFlow,
+    sync::Mutex,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
@@ -125,26 +126,71 @@ pub async fn serve<H: Host>(
             "Checklist container channel origin mismatch",
         ));
     }
-    let mut io = BrokerIo::new(reader, writer);
+    let shared_writer = Mutex::new(writer);
+    let mut io_writer = catalog::SharedWriter(&shared_writer);
+    let mut list_writer = catalog::SharedWriter(&shared_writer);
+    let mut io = BrokerIo::new(reader, &mut io_writer);
     io.reply(&json!({"ready":true})).await?;
     let mut enrolled = BTreeMap::new();
     let mut announced = Announced::restored(host);
     while let Some(request) = io.next_request().await? {
-        if request == cancel_request(&request["cancel_request_id"]) {
-            // A cancel that comes after the reply means that the shim dropped it.
-            announced.reply_dropped(host, &request["cancel_request_id"]);
-            continue;
-        }
         let channel = (&mut enrolled, &mut announced);
-        let Some((reply, disposition)) = call(host, &mut io, channel, request).await? else {
-            return Ok(());
-        };
-        io.reply(&reply).await?;
-        if disposition == Disposition::Closing {
+        if serve_request(host, &mut io, &mut list_writer, channel, request)
+            .await?
+            .is_break()
+        {
             return Ok(());
         }
     }
     Ok(())
+}
+
+async fn serve_request<H: Host>(
+    host: &mut H,
+    io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+    list_writer: &mut (impl AsyncWrite + Unpin),
+    (enrolled, announced): (
+        &mut BTreeMap<ConversationTarget, Enrolled<H::Session>>,
+        &mut Announced,
+    ),
+    request: Value,
+) -> io::Result<ControlFlow<()>> {
+    if request == cancel_request(&request["cancel_request_id"]) {
+        // A cancel that comes after the reply means that the shim dropped it.
+        announced.reply_dropped(host, &request["cancel_request_id"]);
+        return Ok(ControlFlow::Continue(()));
+    }
+    if request["method"].as_str() == Some("tools/list") {
+        serve_tools_list(host, io, list_writer, (enrolled, announced), &request).await?;
+        return Ok(ControlFlow::Continue(()));
+    }
+    let Some((reply, disposition)) = call(host, io, (enrolled, announced), request).await? else {
+        return Ok(ControlFlow::Break(()));
+    };
+    io.reply(&reply).await?;
+    Ok(if disposition == Disposition::Closing {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    })
+}
+
+async fn serve_tools_list<H: Host>(
+    host: &H,
+    io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+    writer: &mut (impl AsyncWrite + Unpin),
+    (enrolled, announced): (
+        &BTreeMap<ConversationTarget, Enrolled<H::Session>>,
+        &mut Announced,
+    ),
+    request: &Value,
+) -> io::Result<()> {
+    if let Err(reply) = request_deadline(request, &request["id"]) {
+        return io.reply(&reply).await;
+    }
+    host.prepare_discovery().await;
+    let frame = announced.list_frame(host, &request["id"], enrolled)?;
+    catalog::write_list_frame(writer, &frame).await
 }
 
 /// Answer one request. A call that enrolls its conversation or loses its enrollment
@@ -164,13 +210,8 @@ async fn call<H: Host>(
         Ok(deadline) => deadline,
         Err(reply) => return respond(reply),
     };
-    match request["method"].as_str() {
-        Some("tools/list") => {
-            host.prepare_discovery().await;
-            return respond(announced.list(host, id, enrolled));
-        }
-        Some("tools/call") => {}
-        _ => return respond(rpc_error(id, -32601, "Method not found")),
+    if request["method"].as_str() != Some("tools/call") {
+        return respond(rpc_error(id, -32601, "Method not found"));
     }
     if let ControlFlow::Break(reply) = recheck_channel(host, io, &id, deadline).await? {
         return Ok(reply);

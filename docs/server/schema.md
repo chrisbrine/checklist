@@ -376,13 +376,20 @@ awaits an explicit owner decision; see
 [epic-reference-index-design.md](epic-reference-index-design.md).
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
-the deletion. Incomplete, oversized or unprovable indexing fails closed.
+the deletion. Incomplete, oversized or unprovable indexing fails closed. Migration `070233`
+(CL-706) retires the `payload_too_large` rows move import wrote for oversized storage jobs
+once it proves the job names no Epic or retired target.
 
 Within 250 ms and at most 10,000 own history events, prove no current tickets
 (`EPIC_HAS_TICKETS`), no prior members or member events (`EPIC_HELD_TICKETS`), and
 own event kinds drawn only from `epic_created` and `group_edited`.
 Require exactly one creation and one retained edit per revision increment. Missing or
 incompatible history, unsafe index or exceeded bound yields `EPIC_HISTORY_UNPROVEN`.
+Each attempt runs its proof under that 250 ms budget while it holds the reference fence.
+Scheduling or I/O stalls can spend the budget without proof work, so an attempt that runs
+out of budget or hits its statement or lock timeout rolls back to a savepoint, releasing the
+fence and any partial deletion, and repeats the whole proof. After three spent attempts the
+deletion returns `EPIC_HISTORY_UNPROVEN`; every other refusal is final at once (CL-702).
 Exclude only the Epic's own scoped row and events from the incoming-reference proof for its
 ID and each of those event IDs. A foreign or projectless structural reference yields
 `EPIC_REFERENCED`. On success, remove only the Epic and its own events, reserve their

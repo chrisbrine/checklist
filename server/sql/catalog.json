@@ -409,8 +409,8 @@
       "sites": [
         {
           "crate": "checklist-store-records",
-          "file": "server/crates/checklist-store-records/src/importer/project.rs",
-          "function": "epic_proof",
+          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
+          "function": "epic_references",
           "kind": "query"
         }
       ]
@@ -1545,8 +1545,8 @@
       "sites": [
         {
           "crate": "checklist-store-records",
-          "file": "server/crates/checklist-store-records/src/importer/project.rs",
-          "function": "epic_proof",
+          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
+          "function": "epic_references",
           "kind": "query"
         }
       ]

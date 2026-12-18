@@ -1,11 +1,31 @@
 //! Tool discovery, list change marks and read-only filtering for a broker channel.
 
 use super::{ConversationTarget, Enrolled, Host, Tools};
-use checklist_client::commands::mcp::channel::{BrokerReply, CONVERSATION_PROOF_TOOL};
-use checklist_client::commands::mcp::listing::{self, Listing};
-use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use checklist_client::commands::{
+    FRAME_BYTES,
+    mcp::{
+        channel::{BrokerReply, CONVERSATION_PROOF_TOOL},
+        listing::{self, Listing},
+    },
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex, PoisonError},
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncWrite, AsyncWriteExt},
+    time::timeout,
+};
 use uuid::Uuid;
+
+const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
+const LIST_FRAME_INITIAL_CAP_LIMIT: usize = 512 * 1024;
+const SERVICE_INFO_JSON: &[u8] = br#"{"annotations":{"openWorldHint":false,"readOnlyHint":true},"description":"Read Checklist status for this container conversation.","inputSchema":{"additionalProperties":false,"properties":{},"type":"object"},"name":"service_info"}"#;
 
 type Enrollments<S> = BTreeMap<ConversationTarget, Enrolled<S>>;
 
@@ -24,30 +44,24 @@ impl Announced {
         Self(listing::Announced::from_declared(snapshot, reconnected))
     }
 
-    /// The enrolled conversations' tools, or the host's stored catalog before the
-    /// first enrollment. The channel remembers what it listed.
-    pub(super) fn list<H: Host>(
+    /// Serialize the enrolled conversations' tools (or the host's stored catalog before
+    /// the first enrollment) straight from borrowed definitions into one JSON-line frame.
+    /// The channel remembers what it listed.
+    pub(super) fn list_frame<H: Host>(
         &mut self,
         host: &H,
-        id: Value,
+        id: &Value,
         enrolled: &Enrollments<H::Session>,
-    ) -> Value {
+    ) -> io::Result<Vec<u8>> {
         let stored = stored(host, enrolled);
         let tools = listed(host, enrolled, &stored);
         let mut conversations = enrolled.keys().map(|target| target.conversation);
         let only = conversations
             .next()
             .filter(|only| conversations.all(|other| other == *only));
-        self.0.listed(&id, &[None, only], &listing::listing(&tools));
+        self.0.listed(id, &[None, only], &listing::listing(&tools));
         host.remember_declared(self.0.declared_snapshot());
-        let mut list = vec![json!({
-            "name":"service_info",
-            "description":"Read Checklist status for this container conversation.",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-            "annotations":{"readOnlyHint":true,"openWorldHint":false}
-        })];
-        list.extend(tools.into_values().cloned());
-        json!({"jsonrpc":"2.0","id":id,"result":{"tools":list}})
+        encode_list_frame(id, &tools)
     }
 
     /// The shim dropped the reply to `id`, a list or a marked call among them, so the
@@ -187,4 +201,67 @@ pub(super) fn is_allowed_read_only_call(request: &Value, tools: &Tools) -> bool 
         || tools
             .iter()
             .any(|t| t["name"].as_str() == Some(name) && is_read_only_tool(t))
+}
+
+/// Write a pre-encoded JSON-line `tools/list` frame within the broker write budget.
+pub(super) async fn write_list_frame(
+    output: &mut (impl AsyncWrite + Unpin),
+    frame: &[u8],
+) -> io::Result<()> {
+    timeout(FRAME_WRITE_BUDGET, async {
+        output.write_all(frame).await?;
+        output.flush().await
+    })
+    .await?
+}
+
+/// Share one underlying `AsyncWrite` sequentially between `BrokerIo` and `tools/list`
+/// frame writes without dropping `BrokerIo`'s partial-read buffer between requests.
+pub(super) struct SharedWriter<'a, W>(pub(super) &'a Mutex<&'a mut W>);
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for SharedWriter<'_, W> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Pin::new(&mut **guard).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Pin::new(&mut **guard).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Pin::new(&mut **guard).poll_shutdown(cx)
+    }
+}
+
+fn encode_list_frame(id: &Value, tools: &BTreeMap<&str, &Value>) -> io::Result<Vec<u8>> {
+    let capacity = 256usize
+        .saturating_add(tools.len().saturating_mul(1600))
+        .min(LIST_FRAME_INITIAL_CAP_LIMIT)
+        .min(FRAME_BYTES);
+    let mut frame = Vec::with_capacity(capacity);
+    frame.extend_from_slice(br#"{"id":"#);
+    write_json(&mut frame, id)?;
+    frame.extend_from_slice(br#","jsonrpc":"2.0","result":{"tools":["#);
+    frame.extend_from_slice(SERVICE_INFO_JSON);
+    for tool in tools.values() {
+        frame.push(b',');
+        write_json(&mut frame, tool)?;
+    }
+    frame.extend_from_slice(b"]}}");
+    if frame.len() > FRAME_BYTES {
+        return Err(io::Error::other("Checklist JSON frame exceeds the limit"));
+    }
+    frame.push(b'\n');
+    Ok(frame)
+}
+
+fn write_json(frame: &mut Vec<u8>, value: &Value) -> io::Result<()> {
+    serde_json::to_writer(frame, value).map_err(|_| io::Error::other("invalid Checklist JSON"))
 }

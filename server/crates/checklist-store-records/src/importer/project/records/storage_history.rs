@@ -29,15 +29,7 @@ impl Importer {
                 let record = Record::new(&line)?;
                 let mut target = Target::Live(db);
                 super::storage::jobs::project_job(&mut target, &record, true).await?;
-                epic_proof(
-                    &mut target,
-                    "record",
-                    record.id,
-                    record.project,
-                    &line,
-                    record.body,
-                )
-                .await
+                super::storage::storage_job_proof(&mut target, &line, &record).await
             })
             .await?;
         Page::new("records/records--cleanup_preview.ndjson")

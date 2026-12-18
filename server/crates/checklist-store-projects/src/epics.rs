@@ -50,7 +50,7 @@ mod delete;
 mod membership;
 mod page;
 mod write;
-pub use delete::delete;
+pub use delete::{delete, proof_budget_spent};
 pub use membership::membership;
 pub use page::list;
 pub use write::write;

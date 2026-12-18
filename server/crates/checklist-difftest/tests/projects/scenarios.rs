@@ -381,6 +381,9 @@ pub(crate) use history_and_remap::{
     remap_boundaries,
 };
 
+#[path = "epic_delete_budget.rs"]
+mod epic_delete_budget;
+
 #[path = "authority_and_conditionals.rs"]
 mod authority_and_conditionals;
 pub(crate) use authority_and_conditionals::authority_and_conditionals;
