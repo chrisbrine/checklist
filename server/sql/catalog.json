@@ -80,6 +80,18 @@
       ]
     },
     {
+      "id": "00dd29bf0077",
+      "sql": "SELECT s.id::text AS session_id, s.provider, s.state, s.ended_at IS NOT NULL AS ended, g.revoked_at IS NULL AS grant_active, s.authorization_generation::bigint, g.workspace_id::text, s.details->>'label' AS actor_display FROM checklist.sessions s JOIN checklist.project_grants g ON g.project_id=$1 AND g.issuer_id=s.id WHERE s.id=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/checkpoint.rs",
+          "function": "load_project_session",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "00ed743ad7d0",
       "sql": "SELECT EXISTS(SELECT FROM checklist.triages WHERE project_id=$1 AND id=$2)",
       "sites": [
@@ -524,6 +536,18 @@
       ]
     },
     {
+      "id": "060c38845413",
+      "sql": "SELECT attempt_id::text, scope_kind, permission, storage_id::text, canonical_path, declared_path, lane_id, units FROM checklist.reservations WHERE project_id=$1 AND attempt_id=ANY($2::text[]) AND released_at IS NULL ORDER BY attempt_id, ordinal ASC",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/triage_db.rs",
+          "function": "load_attempt_scopes",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "063575006151",
       "sql": "SELECT u.id, o.bucket, u.staging_key FROM checklist.uploads u JOIN checklist.objects o ON o.id=u.object_id WHERE o.project_id=$1 AND ($3::uuid[] IS NULL OR u.id=ANY($3)) AND u.issuer_id IS NOT NULL AND u.capability<>'review_evidence_add' AND o.bucket_role='managed' AND o.state='reserved' AND o.provider_version IS NULL AND u.state='reserved' AND u.commit_command_id IS NULL AND u.staging_version IS NULL AND u.expires_at>clock_timestamp() AND o.created_at <= $2::timestamptz - make_interval(secs => $4) AND NOT EXISTS ( SELECT FROM checklist.transfer_grants g LEFT JOIN checklist.transfer_admissions a ON a.grant_id=g.id WHERE g.upload_id=u.id AND (g.expires_at>$2 OR (a.id IS NOT NULL AND (a.finished_at IS NULL OR a.finished_at>$2 - interval '1 hour'))) ) AND NOT EXISTS ( SELECT FROM checklist.operations op WHERE op.project_id=o.project_id AND op.method IN ('upload_commit','attachment_add') AND op.state IN ('queued','running') AND op.intent->>'upload_id'=u.id::text )",
       "sites": [
@@ -644,6 +668,18 @@
       ]
     },
     {
+      "id": "0830d1fe2779",
+      "sql": "SELECT rv.task_id::text, rv.id::text, rv.manifest_id::text, rv.gate, rv.verdict, to_char(rv.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, rv.details FROM checklist.reviews rv WHERE rv.project_id=$1 AND rv.task_id=ANY($2::text[]) ORDER BY rv.task_id, rv.created_at DESC, rv.id DESC",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/triage_outcome/db.rs",
+          "function": "load_reviews",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "0845a9fbe9b1",
       "sql": "SELECT DISTINCT ON (b.object_id, b.sha256) b.object_id, b.sha256::bytea, b.locator FROM checklist.backup_objects b JOIN checklist.backup_generations g ON g.id = b.backup_id WHERE b.object_id = ANY($1) AND b.provider_version IS NULL AND g.state = 'complete' AND g.verified_at IS NOT NULL AND g.cleanup_proof_order IS NOT NULL ORDER BY b.object_id, b.sha256, g.cleanup_proof_order DESC",
       "sites": [
@@ -676,6 +712,18 @@
           "file": "server/crates/checklist-store-routing/src/designation.rs",
           "function": "current_bound",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "086a4146ea7f",
+      "sql": "SELECT t.key, t.title, t.revision::bigint, s.category, t.readiness, t.trashed, t.archived, t.assigned_owner, t.active_attempt_id::text, (EXISTS(SELECT 1 FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id AND r.state='pending' AND r.blocking) OR EXISTS(SELECT 1 FROM checklist.relations r LEFT JOIN checklist.tickets p ON p.project_id=r.project_id AND p.id=r.target_task_id AND r.state<>'unresolved' LEFT JOIN checklist.statuses ps ON ps.project_id=p.project_id AND ps.id=p.status_id WHERE r.project_id=t.project_id AND r.source_task_id=t.id AND r.relation='depends_on' AND r.state<>'removed' AND COALESCE(r.required,true) AND (p.id IS NULL OR p.purged OR p.trashed OR COALESCE(ps.category,'')<>'done')) ) AS blocked_by_prereq_or_request FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND t.id=$2 AND NOT t.purged",
+      "sites": [
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/db.rs",
+          "function": "fetch_ticket_dest",
+          "kind": "query_as"
         }
       ]
     },
@@ -1588,6 +1636,30 @@
       ]
     },
     {
+      "id": "1053b794b7ab",
+      "sql": "SELECT s.id::text AS session_id, s.principal::text, s.provider, s.native_conversation_id, s.native_subagent_id FROM checklist.project_grants g JOIN checklist.sessions s ON s.id=g.issuer_id WHERE g.project_id=$1 AND g.revoked_at IS NULL AND s.id=ANY($2::text[]) AND s.ended_at IS NULL AND s.state IN ('active','connected')",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/parallel_suggest/db.rs",
+          "function": "load_candidate_sessions",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "105c7bee2a0e",
+      "sql": "SELECT t.id::text, t.key, t.title, COALESCE(r.required, true), s.category FROM checklist.relations r JOIN checklist.tickets t ON t.project_id=r.project_id AND t.id=r.source_task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE r.project_id=$1 AND r.target_task_id=$2 AND r.relation='depends_on' AND r.state='active' AND NOT t.purged AND s.category NOT IN ('done','canceled') ORDER BY t.key ASC LIMIT 30",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_dependents",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "105ed5daeb51",
       "sql": "UPDATE checklist.deliveries SET details=jsonb_set( details || '{\"desktop_open_reserved\":true}', '{transport_receipt,open_result}', to_jsonb('outcome_unknown'::text)) WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -2003,6 +2075,18 @@
       ]
     },
     {
+      "id": "14351d74fad0",
+      "sql": "SELECT id::text, revision::bigint, phase, state, session_id::text, authorization_generation::bigint, details FROM checklist.attempts WHERE project_id=$1 AND id=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_attempt",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "143def8bfd9b",
       "sql": "SELECT state FROM checklist.backup_capture_barriers WHERE backup_id=$1",
       "sites": [
@@ -2059,6 +2143,18 @@
           "file": "server/crates/checklist-store-identity-access/src/broker/session.rs",
           "function": "persist_binding",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "150355adf906",
+      "sql": "SELECT h.id::text, h.revision::bigint, h.state, h.from_attempt_id::text, h.target_session_id::text, h.target_generation::bigint, h.accepted_attempt_id::text, to_char(h.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), COALESCE(s.authorization_generation::bigint, 0), COALESCE(s.ended_at IS NOT NULL OR s.state NOT IN ('active','connected'), true), COALESCE(g.revoked_at IS NULL AND g.issuer_id IS NOT NULL, false) FROM checklist.handoffs h LEFT JOIN checklist.sessions s ON s.id=h.target_session_id LEFT JOIN checklist.project_grants g ON g.project_id=h.project_id AND g.issuer_id=h.target_session_id WHERE h.project_id=$1 AND h.task_id=$2 ORDER BY h.created_at DESC, h.id DESC LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_handoff_offers",
+          "kind": "query_as"
         }
       ]
     },
@@ -2220,6 +2316,18 @@
       ]
     },
     {
+      "id": "17137dd30a96",
+      "sql": "SELECT m.id::text, left(m.body, 300), m.details->'expected_response'->>'state', to_char((m.created_at - interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char((m.created_at + interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.messages m WHERE m.project_id=$1 AND m.triage_id=$2 AND m.conversation_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid'='true'::jsonb, false) AND m.details->'expected_response'->>'state' IN ('pending','partially_answered') ORDER BY m.created_at DESC LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_triage_unanswered",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "17145113bf9d",
       "sql": "SELECT 1::bigint FROM checklist.objects WHERE id=$1 AND project_id=$2 AND ticket_id IS NOT DISTINCT FROM $3::text AND kind=$4 AND bucket_role='managed' AND state='available' FOR SHARE",
       "sites": [
@@ -2342,6 +2450,18 @@
           "file": "server/crates/checklist-store-media-intake/src/engine/staged.rs",
           "function": "save_page",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "1847a609def0",
+      "sql": "SELECT details FROM checklist.workflow_records WHERE project_id=$1 AND id=$2 AND family=$3 AND actor=$4 AND created_at+interval '5 minutes'>clock_timestamp() FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/store.rs",
+          "function": "load_verified_plan",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -2911,6 +3031,18 @@
       ]
     },
     {
+      "id": "1daf4278021c",
+      "sql": "UPDATE checklist.workflow_records SET state=$3, revision=revision+1 WHERE project_id=$1 AND id=$2 AND family=$4",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits/mutations.rs",
+          "function": "persist_close",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "1dd071ad3901",
       "sql": "SELECT id::text,left(name,200),archived FROM checklist.projects ORDER BY id COLLATE \"C\" LIMIT 200",
       "sites": [
@@ -3003,6 +3135,18 @@
           "file": "server/crates/checklist-store-project-access/src/browser/rich/page_fence.rs",
           "function": "fence",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "1eef68e5bb9d",
+      "sql": "INSERT INTO checklist.workflow_records (id, project_id, task_id, family, revision, parent_id, state, actor, created_at, details) VALUES ($1,$2,$3,$4,1,$5,'active',$6,statement_timestamp(),$7)",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits/mutations.rs",
+          "function": "insert_workflow_row",
+          "kind": "query"
         }
       ]
     },
@@ -3764,6 +3908,18 @@
       ]
     },
     {
+      "id": "25d783eeff16",
+      "sql": "SELECT t.id::text AS task_id, t.key, t.title, COALESCE(t.kind,'work') AS kind, t.revision::bigint, COALESCE(t.priority,'normal') AS priority, t.readiness, s.category AS status_category, t.assigned_owner, t.active_attempt_id::text, t.current_manifest_id::text, (SELECT count(*)::bigint FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id AND r.state='pending' AND r.blocking) AS pending_blocking_requests FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL AND NOT t.purged AND NOT t.trashed ORDER BY m.joined_at ASC, t.key ASC LIMIT 200",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/parallel_suggest/db.rs",
+          "function": "load_members",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "261fb0840bf0",
       "sql": "SELECT p.revision::bigint AS \"revision!\", p.settings_revision::bigint AS \"settings_revision!\", p.policy_revision::bigint AS \"policy_revision!\", p.agent_rule_changes, jsonb_build_array(i.server_id, i.incarnation, i.authority_epoch, g.issuer_id, b.generation, g.generation) AS \"binding!\" FROM checklist.projects p JOIN checklist.project_grants g ON g.project_id = p.id AND g.issuer_id = $2 JOIN checklist.issuer_bindings b ON b.id = g.issuer_id CROSS JOIN checklist.installation i WHERE p.id = $1 AND g.revoked_at IS NULL",
       "sites": [
@@ -4036,6 +4192,18 @@
           "file": "server/crates/checklist-store-activity-service/src/activity/history.rs",
           "function": "subject",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "2866dde877c4",
+      "sql": "UPDATE checklist.workflow_records SET state=$3, revision=revision+1, details=$4 WHERE project_id=$1 AND id=$2 AND family=$5 RETURNING revision::bigint",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits/mutations.rs",
+          "function": "persist_close",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -5212,6 +5380,18 @@
       ]
     },
     {
+      "id": "354994399fb1",
+      "sql": "SELECT DISTINCT ON (w.task_id) w.task_id::text, w.id::text AS checkpoint_id, left(COALESCE(w.details->>'progress', ''), 400) AS progress, w.details->>'next_step' AS next_step, w.details->>'next_responsible_role' AS next_responsible_role, w.parent_id::text AS attempt_id, to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.family='checkpoint' AND w.task_id=ANY($2::text[]) ORDER BY w.task_id, w.created_at DESC, w.id DESC",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db_extra.rs",
+          "function": "load_checkpoints",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "35d4c11cf381",
       "sql": "SELECT c.object_id, c.locator::jsonb AS source, b.locator, b.size::bigint, b.sha256::bytea FROM checklist.backup_capture_locators c JOIN checklist.backup_objects b ON b.backup_id = $1::checklist.entity_id AND b.object_id = c.object_id WHERE c.backup_id = $1::checklist.entity_id ORDER BY c.object_id LIMIT $2",
       "sites": [
@@ -5273,6 +5453,18 @@
           "crate": "checklist-store-project-service",
           "file": "server/crates/checklist-store-project-service/src/projects/cache.rs",
           "function": "advance_cache",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "3755700d6d63",
+      "sql": "SELECT m.id::text, left(m.body, 300), m.details->'expected_response'->>'state', to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), COALESCE(m.details->'expected_response', '{}'::jsonb), to_char((m.created_at - interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char((m.created_at + interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.messages m WHERE m.project_id=$1 AND m.task_id=$2 AND m.conversation_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid'='true'::jsonb, false) AND (m.details->'expected_response'->>'state' IN ('pending', 'partially_answered') OR EXISTS (SELECT 1 FROM checklist.deliveries d WHERE d.project_id=m.project_id AND d.message_id=m.id AND d.state='queued' AND d.acknowledged_at IS NULL)) ORDER BY m.created_at DESC, m.id DESC LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_unanswered_messages",
           "kind": "query_as"
         }
       ]
@@ -5410,6 +5602,18 @@
       ]
     },
     {
+      "id": "3900b6d02659",
+      "sql": "SELECT a.id::text AS attempt_id, a.task_id::text, t.key, a.session_id::text, COALESCE(s.details->>'label', s.provider) AS actor_display, lower(trim(a.details->>'waiting_for_resource')) AS resource FROM checklist.attempts a JOIN checklist.tickets t ON t.project_id=a.project_id AND t.id=a.task_id LEFT JOIN checklist.sessions s ON s.id=a.session_id WHERE a.project_id=$1 AND a.state='active' AND a.details->>'waiting_for_resource' IS NOT NULL AND trim(a.details->>'waiting_for_resource') <> '' ORDER BY a.id LIMIT 200",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
+          "function": "load_active_shared_resources",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "390f8e96b69a",
       "sql": "SELECT details || jsonb_strip_nulls(jsonb_build_object('id',id,'project_id',project_id, 'task_id',task_id,'revision',revision,'state',state,'created_at',created_at)) FROM checklist.workflow_records WHERE project_id=$1 AND task_id=$2 AND family='task_alias' ORDER BY created_at NULLS FIRST,id LIMIT 1001",
       "sites": [
@@ -5478,6 +5682,18 @@
           "file": "server/crates/checklist-object-recovery/src/backups/capture/publication.rs",
           "function": "publish_file",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "39ff3bf7504f",
+      "sql": "SELECT id::text, key, name, revision::bigint, archived, details->>'purpose' FROM checklist.triages WHERE project_id=$1 AND id=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_triage_header_and_members",
+          "kind": "query_as"
         }
       ]
     },
@@ -6024,6 +6240,12 @@
           "file": "server/crates/checklist-store-project-service/src/projects/attachments.rs",
           "function": "ticket_attachment_manifest",
           "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/db.rs",
+          "function": "live_ticket_exists",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -6292,6 +6514,18 @@
       ]
     },
     {
+      "id": "43bd513f223a",
+      "sql": "SELECT w.project_id::text, w.id::text, w.revision::bigint, w.task_id::text, w.parent_id::text, w.state, to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, w.details FROM checklist.workflow_records idx JOIN checklist.workflow_records w ON w.id=idx.details->>'wait_id' AND w.project_id=idx.project_id AND w.family=$3 WHERE idx.project_id=ANY($1::text[]) AND idx.family=$2 AND idx.parent_id=$4 AND ($5 OR (idx.state='active' AND w.state='active')) ORDER BY w.created_at ASC, w.id ASC LIMIT 100",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/queries.rs",
+          "function": "fetch_session_indexed_rows",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "43c24b54a772",
       "sql": "SELECT EXISTS (SELECT 1 FROM checklist.messages m JOIN checklist.messages d ON d.project_id=m.project_id AND d.id=m.reply_to WHERE m.project_id=$1 AND m.task_id=$2 AND m.id=$3 AND m.author_session_id=$4 AND m.author=$5 AND d.id=$6 AND m.storage_order>d.storage_order)",
       "sites": [
@@ -6324,6 +6558,18 @@
           "file": "server/crates/checklist-object-delta/src/incremental/preseal.rs",
           "function": "sweep_orphans",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "4440aac200f8",
+      "sql": "SELECT EXISTS(SELECT 1 FROM checklist.triages WHERE project_id=$1 AND id=$2)",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/triage_db.rs",
+          "function": "ensure_triage_exists",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -6990,6 +7236,18 @@
           "file": "server/crates/checklist-store-triage/src/work/membership/changes.rs",
           "function": "update_member",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "4c79e1abbcfb",
+      "sql": "SELECT id::text, session_id::text, details->>'takeover_from_attempt_id', details->>'takeover_reason', to_char(started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.attempts WHERE project_id=$1 AND task_id=$2 AND details->>'takeover_from_attempt_id' IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT 10",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_takeovers",
+          "kind": "query_as"
         }
       ]
     },
@@ -7738,6 +7996,18 @@
       ]
     },
     {
+      "id": "5603389f378f",
+      "sql": "SELECT r.project_id::text, r.attempt_id::text, r.storage_id::text, r.canonical_path, r.permission FROM checklist.reservations r JOIN checklist.attempts a ON a.project_id=r.project_id AND a.id=r.attempt_id AND a.state='active' WHERE r.storage_id=$1 AND r.path_digest=ANY($2::bytea[]) AND r.scope_kind='file' AND r.permission='write' AND r.released_at IS NULL UNION SELECT r.project_id::text, r.attempt_id::text, r.storage_id::text, r.canonical_path, r.permission FROM checklist.reservation_path_prefixes p JOIN checklist.reservations r ON r.project_id=p.project_id AND r.attempt_id=p.attempt_id AND r.ordinal=p.ordinal JOIN checklist.attempts a ON a.project_id=r.project_id AND a.id=r.attempt_id AND a.state='active' WHERE p.storage_id=$1 AND p.prefix_digest=ANY($3::bytea[]) AND r.storage_id=$1 AND r.scope_kind='file' AND r.permission='write' AND r.released_at IS NULL UNION SELECT r.project_id::text, r.attempt_id::text, r.storage_id::text, r.canonical_path, r.permission FROM checklist.attempts a JOIN checklist.reservations r ON r.project_id=a.project_id AND r.attempt_id=a.id WHERE a.project_id=$4 AND a.state='active' AND r.storage_id=$1 AND r.scope_kind='file' AND r.permission='read' AND r.released_at IS NULL ORDER BY project_id, attempt_id, canonical_path",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
+          "function": "query_file_candidates",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "561816d3368f",
       "sql": "SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal FROM checklist.media_records WHERE family='media_round_manifest_page' AND project_id=$1 AND round_id=$2 AND details->>'manifest_id'=$3 AND (details->>'ordinal')::bigint >= $4 ORDER BY ordinal NULLS FIRST LIMIT 16",
       "sites": [
@@ -8256,6 +8526,18 @@
           "file": "server/crates/checklist-object-operations/src/versions/attachment_changes.rs",
           "function": "edit_authority",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "5a12dc1f2ffc",
+      "sql": "SELECT DISTINCT ON (rv.task_id) rv.task_id::text, rv.manifest_id::text, rv.verdict FROM checklist.reviews rv WHERE rv.project_id=$1 AND rv.task_id=ANY($2::text[]) ORDER BY rv.task_id, rv.created_at DESC, rv.id DESC",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/parallel_suggest/db.rs",
+          "function": "load_latest_verdicts",
+          "kind": "query_as"
         }
       ]
     },
@@ -9145,6 +9427,12 @@
           "file": "server/crates/checklist-store-communication/src/mentions.rs",
           "function": "incarnation",
           "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/store.rs",
+          "function": "current_incarnation",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -9273,9 +9561,9 @@
       "sql": "SELECT jsonb_build_array(p.device_id,p.device_generation,g.generation) FROM checklist.owner_proofs p JOIN checklist.project_grants g ON g.project_id=p.project_id AND g.issuer_id=p.device_id WHERE p.challenge_id=$1 AND g.revoked_at IS NULL",
       "sites": [
         {
-          "crate": "checklist-store-communication",
-          "file": "server/crates/checklist-store-communication/src/mentions.rs",
-          "function": "sender",
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/store.rs",
+          "function": "owner_proof_identity",
           "kind": "query_scalar"
         }
       ]
@@ -9661,6 +9949,18 @@
           "file": "server/crates/checklist-object-recovery/src/backups/portable.rs",
           "function": "stage",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "6a1d16014e91",
+      "sql": "SELECT t.id::text, t.key, t.title, t.revision::bigint, s.name FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND t.id=$2 AND NOT t.purged AND NOT t.trashed",
+      "sites": [
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/db.rs",
+          "function": "load_source_meta",
+          "kind": "query_as"
         }
       ]
     },
@@ -10236,6 +10536,30 @@
       ]
     },
     {
+      "id": "6f3f2994c8fb",
+      "sql": "SELECT DISTINCT ON (rv.task_id) rv.task_id::text, rv.id::text AS review_id, rv.manifest_id::text, rv.gate, rv.verdict, rv.details->>'blocked_on' AS blocked_on, to_char(rv.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at FROM checklist.reviews rv WHERE rv.project_id=$1 AND rv.task_id=ANY($2::text[]) ORDER BY rv.task_id, rv.created_at DESC, rv.id DESC",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db_extra.rs",
+          "function": "load_latest_verdicts",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "6fe6fd9bec43",
+      "sql": "SELECT id::text, left(body, 400) FROM checklist.messages WHERE project_id=$1 AND triage_id=$2 AND origin='owner_verified' AND requires_action AND details->'retracted' IS DISTINCT FROM 'true'::jsonb ORDER BY created_at DESC LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_triage_directions",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "6ffefa8d6eb0",
       "sql": "UPDATE checklist.internal_receipts SET state='complete',revision=revision+1 WHERE id>$1 AND id<$1 || ';' AND family='backup_prune_member' AND state='pending' AND subject_id=$2::uuid::text AND details->>'batch'=$3::uuid::text",
       "sites": [
@@ -10651,6 +10975,18 @@
       ]
     },
     {
+      "id": "742502c977d4",
+      "sql": "SELECT r.attempt_id::text, a.task_id::text, t.key, a.session_id::text, COALESCE(s.details->>'label', s.provider) AS actor_display, r.lane_id, r.units::bigint FROM checklist.reservations r JOIN checklist.attempts a ON a.project_id=r.project_id AND a.id=r.attempt_id AND a.state='active' JOIN checklist.tickets t ON t.project_id=a.project_id AND t.id=a.task_id LEFT JOIN checklist.sessions s ON s.id=a.session_id WHERE r.project_id=$1 AND r.lane_id=ANY($2::text[]) AND r.scope_kind='lane' AND r.released_at IS NULL ORDER BY r.lane_id, r.attempt_id",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
+          "function": "load_active_lanes",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "744dc14d46e0",
       "sql": "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active) VALUES($1,$2,$3,'original',$4,$5,true) ON CONFLICT(object_id,ref_kind,ref_id,representation) DO NOTHING",
       "sites": [
@@ -10683,6 +11019,18 @@
           "file": "server/crates/checklist-store-media-service/src/media_decisions/access.rs",
           "function": "receipt_body",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "749161b52ec9",
+      "sql": "SELECT g.project_id::text, s.id::text, s.provider, s.state, s.authorization_generation::bigint, s.ended_at IS NOT NULL, s.details->>'label', g.revoked_at IS NULL FROM checklist.sessions s JOIN checklist.project_grants g ON g.issuer_id=s.id WHERE g.project_id=ANY($1::text[]) AND s.id=ANY($2::text[])",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/hydrate.rs",
+          "function": "load_session_metas",
+          "kind": "query_as"
         }
       ]
     },
@@ -10814,6 +11162,18 @@
           "crate": "checklist-store-agent-service",
           "file": "server/crates/checklist-store-agent-service/src/work_resume/ticket_queries.rs",
           "function": "count_open_findings",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "75dab7d7c27e",
+      "sql": "SELECT id::text FROM checklist.reservation_storage ORDER BY id LIMIT 32",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
+          "function": "load_project_meta",
           "kind": "query_scalar"
         }
       ]
@@ -10988,6 +11348,18 @@
           "crate": "checklist-store-operations",
           "file": "server/crates/checklist-store-operations/src/health.rs",
           "function": "health_target",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "775721faae7b",
+      "sql": "SELECT id::text, name, availability, encode(sha256, 'hex') FROM checklist.attachments WHERE project_id=$1 AND task_id=$2 AND NOT unlinked ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 30",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_attachments",
           "kind": "query_as"
         }
       ]
@@ -11281,6 +11653,18 @@
       ]
     },
     {
+      "id": "7b23268d6c55",
+      "sql": "SELECT DISTINCT ON (t.id) t.id::text, t.key, t.title, t.revision::bigint, r.target_task_id::text, dp.key FROM checklist.relations r JOIN checklist.tickets t ON t.project_id=r.project_id AND t.id=r.source_task_id JOIN checklist.tickets dp ON dp.project_id=r.project_id AND dp.id=r.target_task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE r.project_id=$1 AND r.target_task_id=ANY($2::text[]) AND r.relation='depends_on' AND r.state='active' AND COALESCE(r.required,true) AND NOT t.purged AND NOT t.trashed AND NOT t.archived AND s.category='queued' AND t.readiness='ready' AND t.active_attempt_id IS NULL AND NOT t.assigned_owner AND NOT EXISTS ( SELECT 1 FROM checklist.relations pr LEFT JOIN checklist.tickets pt ON pt.project_id=pr.project_id AND pt.id=pr.target_task_id AND pr.state<>'unresolved' LEFT JOIN checklist.statuses ps ON ps.project_id=pt.project_id AND ps.id=pt.status_id WHERE pr.project_id=t.project_id AND pr.source_task_id=t.id AND pr.relation='depends_on' AND pr.state<>'removed' AND COALESCE(pr.required,true) AND (pt.id IS NULL OR pt.purged OR pt.trashed OR COALESCE(ps.category,'')<>'done') ) ORDER BY t.id, t.key ASC LIMIT 50",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/triage_outcome/db_unblocked.rs",
+          "function": "load_unblocked_dependents",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7b367d01268f",
       "sql": "WITH target AS ( SELECT id, cleanup_proof_order FROM checklist.backup_generations WHERE id = $1::checklist.entity_id AND state = 'retiring' ) UPDATE checklist.backup_sealed_objects s SET retiring_by_backup_id = target.id FROM target WHERE s.retiring_by_backup_id IS NULL AND ( (target.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= target.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > target.cleanup_proof_order)) OR (s.first_backup_id = target.id AND s.first_proof_order IS NULL) OR (s.first_backup_id IS NULL AND s.first_proof_order IS NULL AND NOT EXISTS ( SELECT 1 FROM checklist.objects o WHERE o.id = s.object_id AND o.sha256 = s.sha256 AND o.size = s.size AND o.bucket_role = 'managed' AND o.state IN ('available', 'trashed') )) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations other WHERE other.id <> target.id AND other.state IN ('complete', 'retiring') AND other.storage_format = 'incremental_v2' AND other.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= other.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > other.cleanup_proof_order) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_generations cap LEFT JOIN checklist.backup_generations parent ON parent.id = cap.parent_backup_id WHERE cap.id <> target.id AND cap.state = 'capturing' AND cap.storage_format = 'incremental_v2' AND ( (parent.cleanup_proof_order IS NOT NULL AND s.first_proof_order IS NOT NULL AND s.first_proof_order <= parent.cleanup_proof_order AND (s.removed_before_proof_order IS NULL OR s.removed_before_proof_order > parent.cleanup_proof_order)) OR EXISTS ( SELECT 1 FROM checklist.backup_generation_deltas d WHERE d.backup_id = cap.id AND d.object_id = s.object_id AND d.change = 'added' ) ) ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_capture_locators c WHERE c.object_id = s.object_id AND c.released_at IS NULL ) AND NOT EXISTS ( SELECT 1 FROM checklist.backup_object_pins p WHERE p.object_id = s.object_id AND p.released_at IS NULL )",
       "sites": [
@@ -11473,6 +11857,18 @@
       ]
     },
     {
+      "id": "7d55ac5f4be5",
+      "sql": "SELECT revision::bigint, state, task_id::text, parent_id::text, details FROM checklist.workflow_records WHERE project_id=$1 AND id=$2 AND family=$3 FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits/validate.rs",
+          "function": "load_wait_for_update",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7d5738ecb360",
       "sql": "SELECT ordinal,data FROM checklist.payload_parts WHERE payload_id=$1 ORDER BY ordinal",
       "sites": [
@@ -11611,6 +12007,18 @@
       ]
     },
     {
+      "id": "7eaeffa147b2",
+      "sql": "SELECT DISTINCT ON (m.task_id) m.task_id::text, t.key, t.title, m.exit_reason, to_char(m.exited_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS exited_at, (extract(epoch FROM m.exited_at) * 1000000)::bigint AS exited_epoch_us, s.category AS status_category, s.name AS status_name, cur.triage_id::text AS current_triage_id, cg.key AS current_triage_key FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id LEFT JOIN checklist.triage_memberships cur ON cur.project_id=m.project_id AND cur.task_id=m.task_id AND cur.exited_at IS NULL LEFT JOIN checklist.triages cg ON cg.project_id=cur.project_id AND cg.id=cur.triage_id WHERE m.project_id=$1 AND m.task_id=ANY($2::text[]) AND m.triage_id=$3 AND m.exited_at IS NOT NULL AND NOT t.purged ORDER BY m.task_id, m.exited_at DESC, m.id DESC",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/triage_deltas.rs",
+          "function": "load_exited_triage_members",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7ec6bdfcc7b2",
       "sql": "SELECT to_jsonb(p) FROM checklist.projects p WHERE id=$1",
       "sites": [
@@ -11683,6 +12091,18 @@
       ]
     },
     {
+      "id": "7fabfd0978c4",
+      "sql": "SELECT id::text, gate, severity, details FROM checklist.findings WHERE project_id=$1 AND task_id=$2 AND state='open' ORDER BY created_at ASC, id ASC LIMIT 50",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_open_findings",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7fc5517cd58e",
       "sql": "INSERT INTO checklist.storage_holds (id,project_id,object_id,attachment_id,revision,owner_reference_id,kind,state,expires_at,details) VALUES ($1,$2,$3,$4,1,$5,$6,'active',clock_timestamp()+make_interval(secs=>$7),$8) RETURNING expires_at",
       "sites": [
@@ -11691,6 +12111,18 @@
           "file": "server/crates/checklist-store-media-service/src/browser_media/hold.rs",
           "function": "reserve",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "7ff20d5ad084",
+      "sql": "SELECT h.id::text AS offer_id, h.task_id::text, t.key, h.revision::bigint, h.from_attempt_id::text, h.target_session_id::text, h.target_generation::bigint AS recorded_generation, COALESCE(s.authorization_generation::bigint, 0) AS current_generation, COALESCE(s.ended_at IS NOT NULL OR s.state NOT IN ('active','connected'), true) AS target_ended, COALESCE(g.revoked_at IS NULL AND g.issuer_id IS NOT NULL, false) AS grant_active, t.active_attempt_id::text FROM checklist.handoffs h JOIN checklist.tickets t ON t.project_id=h.project_id AND t.id=h.task_id LEFT JOIN checklist.sessions s ON s.id=h.target_session_id LEFT JOIN checklist.project_grants g ON g.project_id=h.project_id AND g.issuer_id=h.target_session_id WHERE h.project_id=$1 AND h.task_id=ANY($2::text[]) AND h.state='offered' ORDER BY h.created_at DESC, h.id DESC LIMIT 50",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/triage_deltas.rs",
+          "function": "load_open_handoff_offers",
+          "kind": "query_as"
         }
       ]
     },
@@ -11829,6 +12261,30 @@
           "file": "server/crates/checklist-store-admission/src/exhausted.rs",
           "function": "next_exhausted_operation",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "8183feddfe54",
+      "sql": "SELECT t.id::text AS task_id, t.key, t.title, t.revision::bigint, t.epic_id::text, t.priority, t.readiness, s.id::text AS status_id, s.name AS status_name, s.category AS status_category, t.assigned_owner, t.assigned_session_id::text, t.current_manifest_id::text, COALESCE((extract(epoch FROM t.updated_at) * 1000000)::bigint, 0) AS updated_epoch_us, (extract(epoch FROM m.joined_at) * 1000000)::bigint AS joined_epoch_us, a.id::text AS active_attempt_id, a.revision::bigint AS attempt_revision, a.phase AS attempt_phase, a.state AS attempt_state, a.session_id::text AS holder_session_id, COALESCE(hs.details->>'label', hs.provider) AS holder_display, hs.provider AS holder_provider, a.authorization_generation::bigint AS holder_generation, a.details->>'waiting_for_resource' AS waiting_for_resource, (SELECT count(*)::bigint FROM checklist.findings f WHERE f.project_id=t.project_id AND f.task_id=t.id AND f.state='open' AND f.severity<>'advice') AS open_blocking_findings FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.id=t.active_attempt_id AND a.state='active' LEFT JOIN checklist.sessions hs ON hs.id=a.session_id WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL AND NOT t.purged ORDER BY m.joined_at ASC, t.key ASC LIMIT 201",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db.rs",
+          "function": "load_members",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "819a1f94f3cb",
+      "sql": "SELECT t.id::text, t.key, t.title, s.category, a.session_id::text FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.id=t.active_attempt_id AND a.state='active' WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL AND NOT t.purged ORDER BY m.joined_at ASC, t.key ASC LIMIT 100",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_triage_header_and_members",
+          "kind": "query_as"
         }
       ]
     },
@@ -12740,6 +13196,18 @@
       ]
     },
     {
+      "id": "8b65efcc1ad9",
+      "sql": "SELECT rr.task_id::text, rr.id::text AS review_request_id, rr.gate, rr.state, rr.manifest_id::text, (SELECT a.session_id::text FROM checklist.attempts a WHERE a.project_id=rr.project_id AND a.task_id=rr.task_id AND a.review_request_id=rr.id AND a.phase='review' AND a.state='active' LIMIT 1) AS reviewer_session_id FROM checklist.review_requests rr WHERE rr.project_id=$1 AND rr.task_id=ANY($2::text[]) AND rr.closed_at IS NULL ORDER BY rr.created_at ASC, rr.id ASC",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db_extra.rs",
+          "function": "load_open_reviews",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "8b6ced3d91c7",
       "sql": "SELECT o.project_id::text AS project,o.principal::text,p.device_id::text AS issuer, o.intent->'args' AS args,o.intent->>'projection_sha256' AS projection_sha256, p.device_generation::bigint AS issuer_generation,o.grant_generation::bigint,o.incarnation FROM checklist.operations o JOIN checklist.internal_receipts r ON r.id='operation-authority:'||o.id::text AND r.family='operation_authority' JOIN checklist.owner_proofs p ON p.challenge_id::text=o.intent->>'owner_proof_id' AND p.command_id::text=o.command_id AND p.action=o.method AND p.principal=o.principal AND p.incarnation=o.incarnation AND p.payload_digest=o.intent_digest AND p.project_id=o.project_id AND p.device_id=r.details#>>'{identity,issuer}' WHERE o.id=$1 AND o.method='backup_export' AND o.state='running' AND o.project_id IS NOT NULL AND r.details#>>'{identity,kind}'='owner_device'",
       "sites": [
@@ -13017,6 +13485,18 @@
       ]
     },
     {
+      "id": "8de1d23b9a82",
+      "sql": "SELECT t.id::text AS task_id, (SELECT count(*)::bigint FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id AND r.state='pending') AS pending_requests, (SELECT count(*)::bigint FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id AND r.state='pending' AND r.blocking) AS pending_blocking_requests, (SELECT count(*)::bigint FROM checklist.messages m WHERE m.project_id=t.project_id AND m.task_id=t.id AND m.origin='owner_verified' AND m.requires_action AND m.details->'retracted' IS DISTINCT FROM 'true'::jsonb AND NOT EXISTS (SELECT 1 FROM checklist.direction_dispositions d WHERE d.project_id=m.project_id AND d.task_id=m.task_id AND d.direction_id=m.id)) AS unresolved_directions FROM checklist.tickets t WHERE t.project_id=$1 AND t.id=ANY($2::text[])",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db_extra.rs",
+          "function": "load_owner_deps",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "8e3735dce8ec",
       "sql": "UPDATE checklist.attachments SET revision=revision+1,details=details || $4::jsonb WHERE project_id=$1 AND task_id=$2 AND id=$3",
       "sites": [
@@ -13156,6 +13636,18 @@
           "crate": "checklist-store-authority",
           "file": "server/crates/checklist-store-authority/src/work/claims/checkpoint.rs",
           "function": "update_attempt",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "90d37eb88b02",
+      "sql": "SELECT m.task_id::text, m.id::text, m.details->'expected_response'->>'state', m.details->'expected_response'->>'responsible_role', COALESCE(m.details->'expected_response'->'recipients', '[]'::jsonb), to_char((m.created_at - interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char((m.created_at + interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.messages m WHERE m.project_id=$1 AND m.task_id=ANY($2::text[]) AND m.conversation_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid'='true'::jsonb, false) AND m.details->'expected_response'->>'state' IN ('pending', 'partially_answered') ORDER BY m.created_at DESC, m.id DESC LIMIT 100",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db_extra.rs",
+          "function": "load_outstanding_replies",
           "kind": "query_as"
         }
       ]
@@ -13395,6 +13887,30 @@
       ]
     },
     {
+      "id": "9255217d04b2",
+      "sql": "WITH rec AS ( SELECT c.manifest_id::text AS mid, c.principal::text, c.session_id::text FROM checklist.manifest_contributors c WHERE c.project_id=$1 AND c.manifest_id=ANY($2::text[]) UNION ALL SELECT m.id::text, a.principal::text, a.session_id::text FROM checklist.manifests m JOIN checklist.attempts a ON a.project_id=m.project_id AND a.task_id=m.task_id AND a.id=m.attempt_id WHERE m.project_id=$1 AND m.id=ANY($2::text[]) UNION ALL SELECT m.id::text, m.details->>'author_principal', m.details->>'author_session_id' FROM checklist.manifests m WHERE m.project_id=$1 AND m.id=ANY($2::text[]) ) SELECT r.mid AS manifest_id, r.principal, r.session_id, s.native_conversation_id, s.native_subagent_id FROM rec r LEFT JOIN checklist.sessions s ON s.id=r.session_id",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/parallel_suggest/db.rs",
+          "function": "load_contributors",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "928be1669465",
+      "sql": "SELECT id::text, revision::bigint FROM checklist.workflow_records WHERE project_id=$1 AND family=$2 AND parent_id=$3 AND state='active' AND details->>'dedup_key'=$4 AND ($5::text IS NULL OR id<>$5) LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits/validate.rs",
+          "function": "check_duplicate_active",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "928c69ceff5c",
       "sql": "WITH target AS (SELECT $1::text AS project_id,$2::text AS task_id, $3::text AS target_attachment_id,decode($4::text,'hex') AS target_digest) SELECT jsonb_build_object('attachment_id',a.id,'attachment_revision',a.revision, 'object_version',o.object_version,'sha256',encode(o.sha256,'hex'),'name',o.display_name, 'project_id',h.project_id,'task_id',h.task_id) FROM target h JOIN checklist.attachments a ON (a.project_id,a.task_id,a.id)=(h.project_id,h.task_id,h.target_attachment_id) JOIN checklist.object_references r ON (r.project_id,r.ticket_id,r.ref_id)=(a.project_id,a.task_id,a.id) AND r.ref_kind='attachment' AND r.representation='original' AND r.active JOIN checklist.objects o ON o.id=r.object_id AND (o.project_id,o.ticket_id)=(a.project_id,a.task_id) WHERE a.mode='managed' AND a.availability='available' AND NOT a.unlinked AND o.state='available' AND o.bucket_role='managed' AND o.provider_version IS NULL AND (a.size,a.sha256)=(o.size,o.sha256) AND h.target_digest=o.sha256",
       "sites": [
@@ -13564,6 +14080,18 @@
       ]
     },
     {
+      "id": "949eccd8e06c",
+      "sql": "SELECT g.project_id::text, g.id::text, g.key, g.name, g.archived, o.session_id::text FROM checklist.triages g LEFT JOIN checklist.triage_orchestrations o ON o.project_id=g.project_id AND o.triage_id=g.id AND o.ended_at IS NULL WHERE g.project_id=ANY($1::text[]) AND g.id=ANY($2::text[])",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/hydrate.rs",
+          "function": "load_triage_metas",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "94c585f4f65f",
       "sql": "WITH page AS ( SELECT d.object_id, d.sha256, d.source_locator FROM checklist.backup_generation_deltas d WHERE d.backup_id = $1::checklist.entity_id AND d.change = 'added' ORDER BY d.object_id LIMIT $2 ), stamped AS ( UPDATE checklist.backup_sealed_objects s SET first_proof_order = $3, first_backup_id = COALESCE(s.first_backup_id, $1::checklist.entity_id), source_locator = p.source_locator FROM page p WHERE s.object_id = p.object_id AND s.sha256 = p.sha256 AND s.first_proof_order IS NULL AND s.retiring_by_backup_id IS NULL RETURNING s.object_id ) SELECT (SELECT object_id FROM page ORDER BY object_id DESC LIMIT 1) AS last_id, (SELECT count(*)::bigint FROM page) AS scanned, (SELECT count(*)::bigint FROM stamped) AS updated",
       "sites": [
@@ -13667,6 +14195,18 @@
           "crate": "checklist-store-project-service",
           "file": "server/crates/checklist-store-project-service/src/projects/cache.rs",
           "function": "advance_cache",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "95eff889c0a0",
+      "sql": "SELECT t.project_id::text, t.id::text, t.key, t.title, s.name AS status_name, s.category AS status_category, t.readiness, t.archived, t.trashed, a.id::text AS handler_attempt_id, a.session_id::text AS handler_session_id, COALESCE(sess.details->>'label', sess.provider) AS handler_display, sess.provider AS handler_provider, a.authorization_generation::bigint AS handler_generation FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.id=t.active_attempt_id AND a.state='active' LEFT JOIN checklist.sessions sess ON sess.id=a.session_id WHERE t.project_id=ANY($1::text[]) AND t.id=ANY($2::text[]) AND NOT t.purged",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/hydrate.rs",
+          "function": "load_ticket_metas",
           "kind": "query_as"
         }
       ]
@@ -14148,6 +14688,18 @@
       ]
     },
     {
+      "id": "9b2f8b7e66d4",
+      "sql": "SELECT id::text, details FROM checklist.workflow_records WHERE project_id=$1 AND family=$2 AND id=ANY($3::text[])",
+      "sites": [
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/store.rs",
+          "function": "load_existing_dispatches",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "9b306b883261",
       "sql": "SELECT principal::text AS \"principal!\", command_id::text AS \"command_id!\", project_id::text AS \"project_id?\", method, digest::bytea AS \"digest?\", legacy_digest, incarnation, state, (state = 'expired' OR COALESCE(replay_until <= clock_timestamp() AND protected_refcount = 0, false)) AS \"expired!\", result::jsonb AS \"result?\", payload_id, outcome_code FROM checklist.commands WHERE principal = $1 AND command_id = $2 AND receipt_kind = 'command' FOR UPDATE",
       "sites": [
@@ -14340,6 +14892,18 @@
       ]
     },
     {
+      "id": "9cf45d067bac",
+      "sql": "SELECT id::text, key FROM checklist.tickets WHERE project_id=$1 AND id=ANY($2::text[]) AND NOT purged AND NOT trashed",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/triage_db.rs",
+          "function": "load_task_keys",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "9d0949ba7421",
       "sql": "SELECT status_category, sum(ticket_count)::bigint FROM checklist.ticket_category_counters WHERE project_id = ANY($1::text[]) AND bucket = ANY($2::text[]) GROUP BY status_category HAVING sum(ticket_count) > 0 ORDER BY status_category",
       "sites": [
@@ -14401,6 +14965,18 @@
           "crate": "checklist-store-project-service",
           "file": "server/crates/checklist-store-project-service/src/projects/ticket_page/fast.rs",
           "function": "read_board",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "9d30598a07e7",
+      "sql": "SELECT w.project_id::text, w.id::text, w.revision::bigint, w.task_id::text, w.parent_id::text, w.state, to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, w.details FROM checklist.workflow_records w WHERE w.project_id=ANY($1::text[]) AND w.family=$2 AND w.parent_id=ANY($3::text[]) AND ($4 OR w.state='active') ORDER BY w.created_at ASC, w.id ASC LIMIT 200",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/queries.rs",
+          "function": "fetch_incoming_rows",
           "kind": "query_as"
         }
       ]
@@ -14646,6 +15222,18 @@
       ]
     },
     {
+      "id": "9f9cb241ba3b",
+      "sql": "UPDATE checklist.workflow_records SET revision=revision+1, parent_id=$3, details=$4 WHERE project_id=$1 AND id=$2 AND family=$5 RETURNING revision::bigint",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits/mutations.rs",
+          "function": "update_wait",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "9fa5e2171bad",
       "sql": "WITH input AS ( SELECT $1::text id,$2::text project,$3::bigint revision,$4::bigint ord,$5::jsonb d,$6::text family ) , attempt AS ( INSERT INTO checklist.attempts (project_id,id,revision,task_id,session_id,principal,phase,state, authorization_generation,parent_attempt_id,review_request_id,manifest_id,gate,return_triage_id, policy_revision,started_at,ended_at,health_progress_at,details) SELECT project,id,revision,d->>'task_id',d->>'session_id',d->>'principal',d->>'phase', CASE WHEN d->>'state'='active' THEN 'fenced' ELSE d->>'state' END, CASE WHEN d->>'session_id' IS NOT NULL THEN coalesce( (SELECT mapped FROM pg_temp.move_generations WHERE session=d->>'session_id' AND source=d->>'session_authorization_generation'),1) END, d->>'parent_attempt_id',d->>'review_request_id',d->>'manifest_id',d->>'gate',d->>'return_triage_id', (d->>'policy_revision')::bigint,(d->>'started_at')::timestamptz,(d->>'ended_at')::timestamptz, (d->>'health_progress_at')::timestamptz,d FROM input RETURNING project_id,id ), scopes AS ( INSERT INTO checklist.historical_file_scopes (project_id,attempt_id,ordinal,canonical_path,declared_path,permission) SELECT a.project_id,a.id,scope.ordinal-1,scope.detail->>'canonical_path', scope.detail->>'declared_path',coalesce(scope.detail->>'permission',scope.detail->>'access') FROM attempt a CROSS JOIN input i CROSS JOIN LATERAL jsonb_array_elements(i.d->'scopes') WITH ORDINALITY scope(detail,ordinal) WHERE scope.detail->>'kind'='file' ) SELECT id FROM attempt",
       "sites": [
@@ -14838,6 +15426,18 @@
       ]
     },
     {
+      "id": "a16c23ca78c7",
+      "sql": "WITH scoped AS ( SELECT m.id, m.task_id, m.triage_id, m.body, m.details, m.created_at FROM checklist.messages m WHERE m.project_id=$1 AND m.task_id=ANY($2::text[]) AND m.conversation_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid'='true'::jsonb, false) UNION ALL SELECT m.id, m.task_id, m.triage_id, m.body, m.details, m.created_at FROM checklist.messages m WHERE m.project_id=$1 AND m.triage_id=$3 AND m.task_id IS NULL AND m.conversation_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid'='true'::jsonb, false) ) SELECT m.id::text, m.task_id::text, m.triage_id::text, left(m.body, 240), m.details->'expected_response'->>'state', (SELECT count(*)::bigint FROM checklist.deliveries d WHERE d.project_id=$1 AND d.message_id=m.id AND d.state='queued' AND d.acknowledged_at IS NULL) AS pending_deliveries, to_char((m.created_at - interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char((m.created_at + interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM scoped m WHERE m.details->'expected_response'->>'state' IN ('pending', 'partially_answered') OR EXISTS (SELECT 1 FROM checklist.deliveries d WHERE d.project_id=$1 AND d.message_id=m.id AND d.state='queued' AND d.acknowledged_at IS NULL) ORDER BY m.created_at DESC, m.id DESC LIMIT 50",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/triage_outcome/db_unblocked.rs",
+          "function": "load_pending_message_notices",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "a16f0e4369ac",
       "sql": "DELETE FROM checklist.import_records WHERE project_id=$1 AND import_receipt_id=$2 RETURNING payload_id",
       "sites": [
@@ -14930,6 +15530,18 @@
           "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/journal/finalization.rs",
           "function": "record_removals",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "a2e101f6f731",
+      "sql": "SELECT task_id::text FROM checklist.triage_memberships WHERE project_id=$1 AND triage_id=$2 AND exited_at IS NULL ORDER BY joined_at ASC, task_id ASC LIMIT 200",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/queries.rs",
+          "function": "resolve_task_scope",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -15847,6 +16459,18 @@
       ]
     },
     {
+      "id": "ad4408a0b33c",
+      "sql": "SELECT w.project_id::text, w.id::text, w.revision::bigint, w.task_id::text, w.parent_id::text, w.state, to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, w.details FROM checklist.workflow_records w WHERE w.project_id=ANY($1::text[]) AND w.family=$2 AND w.task_id=ANY($3::text[]) AND ($4 OR w.state='active') AND (NOT $5 OR COALESCE(w.details->'waiter'->>'kind','ticket_handler')<>'session') ORDER BY w.created_at ASC, w.id ASC LIMIT 200",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/queries.rs",
+          "function": "fetch_outgoing_rows",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "ad946e94a6ac",
       "sql": "INSERT INTO checklist.roster_physical_hosts(computer_id, name, platform) VALUES ($1, $2, $3) ON CONFLICT (computer_id) DO NOTHING",
       "sites": [
@@ -15957,6 +16581,18 @@
           "file": "server/crates/checklist-store-records/src/importer/stage.rs",
           "function": "require_parts",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "aee6edf5a742",
+      "sql": "SELECT scope_kind, permission, canonical_path, declared_path, lane_id, units FROM checklist.reservations WHERE project_id=$1 AND attempt_id=$2 AND released_at IS NULL ORDER BY ordinal ASC",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_held_reservations",
+          "kind": "query_as"
         }
       ]
     },
@@ -16424,6 +17060,18 @@
       ]
     },
     {
+      "id": "b444b760400a",
+      "sql": "SELECT a.id::text AS attempt_id, a.task_id::text, t.key, a.session_id::text, COALESCE(s.details->>'label', s.provider) AS actor_display FROM checklist.attempts a JOIN checklist.tickets t ON t.project_id=a.project_id AND t.id=a.task_id LEFT JOIN checklist.sessions s ON s.id=a.session_id WHERE a.project_id=$1 AND a.id=ANY($2::text[]) AND a.state='active'",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
+          "function": "load_same_project_holders",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "b47689d59530",
       "sql": "SELECT checklist.lock_object_retention()",
       "sites": [
@@ -16642,6 +17290,18 @@
           "file": "server/crates/checklist-store-project-access/src/reads/conditional.rs",
           "function": "project_revision",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "b6d86f112abf",
+      "sql": "SELECT g.id::text, g.key, g.name, g.revision::bigint, g.archived, g.details->>'purpose' AS purpose, p.policy_revision::bigint, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint AS now_epoch_us FROM checklist.triages g JOIN checklist.projects p ON p.id=g.project_id WHERE g.project_id=$1 AND g.id=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/triage_deltas.rs",
+          "function": "load_triage_summary_header",
+          "kind": "query_as"
         }
       ]
     },
@@ -17139,6 +17799,18 @@
       ]
     },
     {
+      "id": "bda8fd60323d",
+      "sql": "SELECT generation::bigint, permission, roles, attested, owner_capabilities, agent, workspace, machine FROM checklist.broker_project_access($1,$2)",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/parallel_suggest/db.rs",
+          "function": "session_can_review",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "bde047fe5f89",
       "sql": "SELECT payload_id FROM checklist.media_records WHERE project_id=$1 AND id=$2 AND family='media_round'",
       "sites": [
@@ -17290,6 +17962,12 @@
           "crate": "checklist-store-communication",
           "file": "server/crates/checklist-store-communication/src/messages/send/validation.rs",
           "function": "check_groups",
+          "kind": "query_scalar"
+        },
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits.rs",
+          "function": "ensure_triage_exists",
           "kind": "query_scalar"
         }
       ]
@@ -17841,6 +18519,18 @@
       ]
     },
     {
+      "id": "c449084773e4",
+      "sql": "SELECT task_id::text, id::text AS review_request_id, gate, state, manifest_id::text FROM checklist.review_requests WHERE project_id=$1 AND task_id=ANY($2::text[]) AND closed_at IS NULL ORDER BY created_at ASC, id ASC",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/triage_outcome/db.rs",
+          "function": "load_open_requests",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "c450b1d9fc70",
       "sql": "UPDATE checklist.deliveries SET revision=revision+1, state=CASE WHEN state='addressed' THEN state ELSE $3 END, acknowledged_at=COALESCE(acknowledged_at,clock_timestamp()),updated_at=clock_timestamp(), details=details || $4::jsonb WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
       "sites": [
@@ -18054,6 +18744,18 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/requests/answers/phases.rs",
           "function": "save_response",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "c8abba78bd2d",
+      "sql": "SELECT EXISTS (SELECT 1 FROM checklist.tickets WHERE project_id=$1 AND id=$2 AND NOT purged AND NOT trashed)",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/waits.rs",
+          "function": "ensure_ticket_exists",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -18754,6 +19456,18 @@
       ]
     },
     {
+      "id": "cf13c2df1ccd",
+      "sql": "SELECT t.id::text, t.key, t.title, t.revision::bigint, COALESCE(t.kind,'work') AS kind, s.name AS status_name, s.category AS status_category, t.active_attempt_id::text, t.current_manifest_id::text, t.assigned_owner, t.assigned_session_id::text, t.details FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE t.project_id=$1 AND t.id=$2 AND NOT t.purged AND NOT t.trashed",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_ticket_facts",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "cf2aa5787f0a",
       "sql": "SELECT jsonb_build_object('id',t.id,'project_id',t.project_id,'key',t.key,'title',t.title, 'revision',t.revision::text,'status_id',s.id,'status_name',s.name, 'status_category',CASE WHEN t.readiness='draft' AND s.category='queued' THEN 'draft' WHEN s.category IN ('in_progress','working') THEN 'active' WHEN s.category='in_review' THEN 'review' WHEN s.category='completed' THEN 'done' WHEN s.category='cancelled' THEN 'canceled' ELSE s.category END, 'kind',t.kind,'readiness',t.readiness,'priority',t.priority,'epic_id',t.epic_id, 'triage_id',m.triage_id,'archived',t.archived,'updated_at',t.updated_at,'order',t.sort_order::text, 'planned_assignee',CASE WHEN t.assigned_owner THEN 'Owner' WHEN plan.id IS NOT NULL THEN COALESCE(plan.details->>'label','Agent') ELSE t.details->'planned_assignee'->>'label' END, 'actual_assignee',CASE WHEN worker.id IS NOT NULL THEN COALESCE(worker.details->>'label','Agent') END, 'tags',COALESCE(tags.list,'[]'::jsonb)) FROM unnest($2::text[]) WITH ORDINALITY AS req(id,ord) JOIN checklist.tickets t ON t.project_id=ANY($1::text[]) AND t.id=req.id JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id) LEFT JOIN checklist.triage_memberships m ON (m.project_id,m.task_id)=(t.project_id,t.id) AND m.exited_at IS NULL LEFT JOIN checklist.attempts a ON (a.project_id,a.task_id,a.id)=(t.project_id,t.id,t.active_attempt_id) AND a.state='active' LEFT JOIN checklist.sessions plan ON plan.id=t.assigned_session_id LEFT JOIN checklist.sessions worker ON worker.id=a.session_id LEFT JOIN LATERAL ( SELECT jsonb_agg(jsonb_build_object('id',g.id,'name',g.name,'color',g.color) ORDER BY g.sort_order,g.id) AS list FROM checklist.ticket_tags link JOIN checklist.tags g ON (g.project_id,g.id)=(link.project_id,link.tag_id) WHERE link.project_id=t.project_id AND link.ticket_id=t.id ) tags ON true WHERE NOT t.trashed AND NOT t.purged ORDER BY req.ord,t.project_id LIMIT $3",
       "sites": [
@@ -18810,6 +19524,18 @@
           "file": "server/crates/checklist-store-identity/src/reauth.rs",
           "function": "outstanding",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "cfd3cf00a154",
+      "sql": "SELECT id::text, key, name, revision::bigint, archived FROM checklist.triages WHERE project_id=$1 AND id=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/db.rs",
+          "function": "load_source_meta",
+          "kind": "query_as"
         }
       ]
     },
@@ -19450,6 +20176,18 @@
       ]
     },
     {
+      "id": "d6bd43c2623b",
+      "sql": "SELECT s.id::text AS session_id, s.principal::text, s.provider, s.native_conversation_id, s.native_subagent_id FROM checklist.project_grants g JOIN checklist.sessions s ON s.id=g.issuer_id WHERE g.project_id=$1 AND g.revoked_at IS NULL AND s.ended_at IS NULL AND s.state IN ('active','connected') ORDER BY s.id ASC LIMIT 50",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/parallel_suggest/db.rs",
+          "function": "load_candidate_sessions",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "d6f9dd68fe4b",
       "sql": "WITH copied AS ( INSERT INTO checklist.reservations(project_id,attempt_id,ordinal,scope_kind,permission, workspace_id,storage_id,canonical_path,declared_path,path_digest,lane_id,units) SELECT r.project_id,$3,r.ordinal,r.scope_kind,r.permission,r.workspace_id,r.storage_id, r.canonical_path,r.declared_path,r.path_digest,r.lane_id,r.units FROM checklist.reservations r JOIN checklist.attempts a ON a.project_id=r.project_id AND a.id=r.attempt_id WHERE r.project_id=$1 AND r.attempt_id=$2 AND r.released_at=a.ended_at RETURNING project_id,attempt_id,ordinal,storage_id,canonical_path,scope_kind,permission ) INSERT INTO checklist.reservation_path_prefixes(storage_id,prefix_digest,project_id,attempt_id,ordinal) SELECT r.storage_id,prefix,r.project_id,r.attempt_id,r.ordinal FROM copied r CROSS JOIN LATERAL checklist.authority_path_prefixes(r.canonical_path) prefix WHERE r.scope_kind='file' AND r.permission='write'",
       "sites": [
@@ -19738,6 +20476,18 @@
       ]
     },
     {
+      "id": "dabb5eee384c",
+      "sql": "SELECT g.id::text, g.key, g.name, o.session_id::text FROM checklist.triage_memberships m JOIN checklist.triages g ON g.project_id=m.project_id AND g.id=m.triage_id LEFT JOIN checklist.triage_orchestrations o ON o.project_id=g.project_id AND o.triage_id=g.id AND o.ended_at IS NULL WHERE m.project_id=$1 AND m.task_id=$2 AND m.exited_at IS NULL LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_ticket_triage",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "dac0a44f6dfe",
       "sql": "WITH projects AS MATERIALIZED ( SELECT id, name, archived, revision FROM checklist.projects WHERE id::text=ANY($1) ), requests AS ( SELECT 0 AS kind, h.project_id::text AS project, h.id::text AS id, jsonb_strip_nulls(jsonb_build_object( 'kind', CASE WHEN r.id IS NOT NULL AND NOT h.owner_snoozed AND h.state='pending' AND $2<>'legacy' THEN 'review' ELSE 'request' END, 'id', CASE WHEN r.id IS NOT NULL AND NOT h.owner_snoozed AND h.state='pending' AND $2<>'legacy' THEN r.id ELSE h.id END, 'request_id', CASE WHEN r.id IS NOT NULL THEN h.id END, 'project_id',h.project_id,'project_name',left(p.name,512), 'task_id',t.id,'task_key',left(t.key,512),'title',left(COALESCE(NULLIF(h.form->>'title',''), NULLIF(t.title,''),'Human Request'),512), 'requester_display',left(h.requester_label,512),'blocking',h.blocking, 'status', CASE WHEN h.state IN ('answered','resolved') THEN 'answered' WHEN h.owner_snoozed THEN 'snoozed' ELSE 'open' END)) AS row, jsonb_build_array(p.revision,h.revision,r.revision,t.revision) AS revisions FROM checklist.human_requests h JOIN projects p ON p.id=h.project_id LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(h.project_id,h.task_id) AND NOT t.purged LEFT JOIN checklist.review_requests r ON (r.project_id,r.task_id,r.id,r.manifest_id)= (h.project_id,t.id,h.details->>'review_request_id',h.target_manifest_id) AND r.gate='human_approval' AND r.state='human_pending' AND r.details->>'human_request_id'=h.id AND t.current_manifest_id=r.manifest_id WHERE (h.task_id IS NULL OR t.id IS NOT NULL) AND ((NOT p.archived AND h.state IN ('pending','open') AND NOT h.owner_snoozed AND (t.id IS NULL OR NOT t.trashed)) OR ($2='snoozed' AND h.state IN ('pending','open') AND h.owner_snoozed) OR ($2='answered' AND h.state IN ('answered','resolved'))) ), rounds AS MATERIALIZED ( SELECT r.*, p.name AS project_name, p.revision AS project_revision FROM checklist.media_records r JOIN projects p ON p.id=r.project_id AND NOT p.archived WHERE $2<>'legacy' AND r.family='media_round' AND r.state IN ('draft','open') ), round_items AS NOT MATERIALIZED ( SELECT i.*,r.project_name,r.project_revision,r.revision AS round_revision, r.state AS round_state,r.type_id AS round_type_id, r.details->>'type_revision_id' AS round_type_revision_id, t.id AS ticket_id,t.key AS ticket_key,t.revision AS ticket_revision FROM rounds r JOIN checklist.media_records i ON i.project_id=r.project_id AND i.round_id=r.id AND i.family='media_item' AND COALESCE(i.state,'') NOT IN ('deleted','deleting','tombstone') LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(i.project_id,COALESCE(i.task_id,r.task_id)) AND NOT t.purged AND NOT t.trashed WHERE NOT EXISTS ( SELECT FROM checklist.human_requests h WHERE h.project_id=i.project_id AND h.state IN ('pending','open') AND COALESCE(h.details->>'media_item_id',h.form->>'media_item_id')=i.id) ), drafts AS ( SELECT 1 AS kind,i.project_id::text AS project,i.id::text AS id, jsonb_strip_nulls(jsonb_build_object( 'kind','media','status','open','id',i.id,'project_id',i.project_id, 'project_name',left(i.project_name,512),'title', left(COALESCE(NULLIF(target.details->>'title',''),NULLIF(i.details->>'title',''),'Media item'),512), 'task_id',i.ticket_id,'task_key',left(i.ticket_key,512),'round_id',i.round_id,'round_state','draft', 'target_id',target.id,'review_in_draft',true,'publication_ready',true)) AS row, jsonb_build_array(i.project_revision,i.round_revision,i.revision,target.revision,i.ticket_revision) AS revisions, (def.payload_id IS NOT NULL OR target.details->'publication_ready' IS NULL OR target.details->>'type_revision_id' IS DISTINCT FROM def.id) AS check_draft FROM round_items i JOIN checklist.media_records typ ON (typ.project_id,typ.id)=(i.project_id,i.round_type_id) AND typ.family='media_review_type' AND typ.details->>'adopted_revision_id' IS NOT NULL JOIN checklist.media_records def ON (def.project_id,def.id)=(i.project_id,i.round_type_revision_id) AND def.family='media_review_type_revision' JOIN checklist.media_records target ON (target.project_id,target.item_id,target.id)= (i.project_id,i.id,i.details->>'draft_target_id') AND target.family='media_item_target' WHERE i.round_state='draft' AND (def.details->'schema'->'layout'->'review_in_draft'='true' OR def.payload_id IS NOT NULL) AND (target.details->'publication_ready' IS DISTINCT FROM 'false' OR target.details->>'type_revision_id' IS DISTINCT FROM def.id) ), manifests AS MATERIALIZED ( SELECT m.project_id,m.round_id,m.id,m.payload_id,m.details FROM rounds r JOIN checklist.media_records m ON m.project_id=r.project_id AND m.round_id=r.id AND m.id=r.details->>'manifest_id' AND m.family='media_round_manifest' AND r.state='open' ), detached AS MATERIALIZED (  SELECT id,project_id,round_id,checklist.retention_receipt_payload(payload_id) AS body FROM manifests WHERE payload_id IS NOT NULL AND NOT (details ? 'page_count') ), members AS ( SELECT m.project_id,m.round_id,entry.item_id,entry.target_id,entry.review_basis_signature FROM manifests m CROSS JOIN LATERAL jsonb_to_recordset(m.details->'items') AS entry(item_id text,target_id text,review_basis_signature text) UNION ALL SELECT m.project_id,m.round_id,entry.item_id,entry.target_id,entry.review_basis_signature FROM detached m CROSS JOIN LATERAL jsonb_to_recordset(CASE WHEN jsonb_typeof(m.body->'items')='array' THEN m.body->'items' END) AS entry(item_id text,target_id text,review_basis_signature text) UNION ALL SELECT m.project_id,m.round_id,entry.item_id,entry.target_id,entry.review_basis_signature FROM manifests m JOIN checklist.media_records page ON page.project_id=m.project_id AND page.round_id=m.round_id AND page.family='media_round_manifest_page' AND page.details->>'manifest_id'=m.id CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items') AS entry(item_id text,target_id text,review_basis_signature text) ), published AS ( SELECT 1 AS kind,i.project_id::text AS project,i.id::text AS id, jsonb_strip_nulls(jsonb_build_object( 'kind','media','status','open','id',i.id,'project_id',i.project_id, 'project_name',left(i.project_name,512),'title', left(COALESCE(NULLIF(target.details->>'title',''),NULLIF(i.details->>'title',''),'Media item'),512), 'task_id',i.ticket_id,'task_key',left(i.ticket_key,512),'round_id',i.round_id,'round_state','open', 'target_id',target.id)) AS row, jsonb_build_array(i.project_revision,i.round_revision,i.revision,target.revision, i.ticket_revision,decision.revision) AS revisions FROM round_items i JOIN members member ON (member.project_id,member.round_id,member.item_id)=(i.project_id,i.round_id,i.id) JOIN checklist.media_records target ON (target.project_id,target.item_id,target.id)= (i.project_id,i.id,member.target_id) AND target.family='media_item_target' LEFT JOIN checklist.media_records decision ON (decision.project_id,decision.item_id,decision.id)= (i.project_id,i.id,i.details->>'last_decision_id') AND decision.family='media_owner_decision' WHERE i.round_state='open' AND (decision.id IS NULL OR decision.details->>'disposition'='withdrawn' OR decision.details->>'review_basis_signature' IS DISTINCT FROM member.review_basis_signature) ) , eligible AS MATERIALIZED ( SELECT * FROM requests UNION ALL SELECT kind,project,id,row,revisions FROM drafts WHERE NOT check_draft UNION ALL SELECT * FROM published ), page AS ( SELECT kind,project COLLATE \"C\" AS project,id COLLATE \"C\" AS id,row FROM eligible WHERE row->>'status'=$6 AND (kind,project COLLATE \"C\",id COLLATE \"C\")>($3,$4,$5) ORDER BY kind,project,id LIMIT $7 ) SELECT count(*) FILTER (WHERE row->>'status'='open') AS actionable, count(*) FILTER (WHERE row->>'status'=$6) AS total, checklist.owner_inbox_digest( sha256(convert_to(jsonb_build_array(kind,project,id,row,revisions)::text,'UTF8')) ORDER BY kind,project COLLATE \"C\",id COLLATE \"C\") AS digest, NOT EXISTS (SELECT FROM detached m WHERE m.body->>'id' IS DISTINCT FROM m.id::text OR m.body->>'project_id' IS DISTINCT FROM m.project_id::text OR m.body->>'round_id' IS DISTINCT FROM m.round_id::text OR jsonb_typeof(m.body->'items') IS DISTINCT FROM 'array') AS manifests_valid, COALESCE((SELECT jsonb_agg(jsonb_build_array(kind,project,id,row) ORDER BY kind,project,id) FROM page),'[]'::jsonb) AS rows FROM eligible",
       "sites": [
@@ -19806,6 +20556,18 @@
           "file": "server/crates/checklist-store-queues/src/lib.rs",
           "function": "enqueue_job",
           "kind": "query_scalar!"
+        }
+      ]
+    },
+    {
+      "id": "dbd15bc1fbfb",
+      "sql": "SELECT id::text, session_id::text, authorization_generation::bigint, state, details->>'progress' FROM checklist.triage_orchestrations WHERE project_id=$1 AND triage_id=$2 AND ended_at IS NULL LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
+          "function": "load_triage_header_and_members",
+          "kind": "query_as"
         }
       ]
     },
@@ -19926,6 +20688,18 @@
           "file": "server/crates/checklist-store-identity-service/src/lib.rs",
           "function": "workspace_projects",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "dd0686c4fbef",
+      "sql": "SELECT o.id::text, o.session_id::text, s.provider, COALESCE(o.details->>'actor_display', s.details->>'label') AS actor_display, o.authorization_generation::bigint, o.state, to_char(o.started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, o.details->>'progress' AS progress, COALESCE(o.state='active' AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation AND sp.status='active' AND g.issuer_id IS NOT NULL AND g.revoked_at IS NULL, false) AS connection_current FROM checklist.triage_orchestrations o JOIN checklist.sessions s ON s.id=o.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id WHERE o.project_id=$1 AND o.triage_id=$2 AND o.ended_at IS NULL LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db.rs",
+          "function": "load_active_orchestrator",
+          "kind": "query_as"
         }
       ]
     },
@@ -20596,6 +21370,18 @@
       ]
     },
     {
+      "id": "e44194a6923b",
+      "sql": "SELECT DISTINCT e.entity_id::text FROM checklist.events e WHERE e.project_id=$1 AND e.occurred_at >= $2::timestamptz AND e.occurred_at <= $3::timestamptz AND e.entity_id=ANY($4::text[]) AND e.entity_kind='message' AND e.kind='message_saved' AND NOT (e.visibility='project' OR (e.visibility='session' AND e.visibility_key=$5))",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/checkpoint.rs",
+          "function": "hidden_message_ids",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "e450f050da0b",
       "sql": "UPDATE checklist.attempts SET revision=revision+1,details=details || $3::jsonb || CASE WHEN $4 THEN jsonb_build_object('pending_policy_checkpoint',details->'last_checkpoint') ELSE '{}'::jsonb END WHERE project_id=$1 AND id=$2 AND state='active'",
       "sites": [
@@ -20777,6 +21563,18 @@
       ]
     },
     {
+      "id": "e62a774edb92",
+      "sql": "SELECT COALESCE(details->'wait_ids', '[]'::jsonb), COALESCE(details->>'event_kind', '') FROM checklist.workflow_records WHERE project_id=$1 AND family='wait_notice_dispatch' AND parent_id=ANY($2::text[])",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/triage_outcome/db_unblocked.rs",
+          "function": "append_unnotified_waits",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "e63659502b29",
       "sql": "SELECT projected_digest::bytea FROM checklist.move_import",
       "sites": [
@@ -20935,6 +21733,18 @@
           "file": "server/crates/checklist-store-review-mutations/src/review/batches/projection/outcomes.rs",
           "function": "many",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "e80efd25134e",
+      "sql": "INSERT INTO checklist.workflow_records (id,project_id,task_id,parent_id,family,revision,state,actor,created_at,details) VALUES($1,$2,$3,$4,$5,1,'sent',$6,statement_timestamp(),$7)",
+      "sites": [
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/store.rs",
+          "function": "record_dispatch",
+          "kind": "query"
         }
       ]
     },
@@ -21390,6 +22200,18 @@
       ]
     },
     {
+      "id": "ed9ab373e638",
+      "sql": "SELECT t.id::text, t.key, t.active_attempt_id::text, lower(NULLIF(trim(a.details->>'waiting_for_resource'), '')) FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id LEFT JOIN checklist.attempts a ON a.project_id=t.project_id AND a.id=t.active_attempt_id AND a.state='active' WHERE m.project_id=$1 AND m.triage_id=$2 AND m.exited_at IS NULL AND NOT t.purged AND NOT t.trashed ORDER BY m.joined_at ASC, t.key ASC LIMIT 50",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/triage_db.rs",
+          "function": "load_triage_proposals",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "edd84db8183d",
       "sql": "INSERT INTO checklist.attempts(project_id,id,revision,task_id,session_id,principal,phase,state, authorization_generation,policy_revision,started_at,health_progress_at,details,authority_incarnation,authority_epoch) SELECT $1,$2,1,$3,$4,$5,'implementation','active',$6,$7,statement_timestamp(),statement_timestamp(),$8, i.incarnation,i.authority_epoch FROM checklist.installation i WHERE i.singleton",
       "sites": [
@@ -21722,6 +22544,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project/records/storage_history.rs",
           "function": "project_cleanup_metadata",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "f2d644754638",
+      "sql": "SELECT w.project_id::text, w.id::text, w.revision::bigint, w.task_id::text, w.parent_id::text, w.state, to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, w.details FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.id=$2 AND w.family='coordination_wait'",
+      "sites": [
+        {
+          "crate": "checklist-store-projects",
+          "file": "server/crates/checklist-store-projects/src/waits/queries.rs",
+          "function": "load_wait_by_id",
+          "kind": "query_as"
         }
       ]
     },
@@ -22386,6 +23220,18 @@
       ]
     },
     {
+      "id": "f8b63d48a6fd",
+      "sql": "SELECT DISTINCT r.storage_id::text FROM checklist.attempts a JOIN checklist.reservations r ON r.project_id=a.project_id AND r.attempt_id=a.id WHERE a.project_id=$1 AND a.state='active' AND r.released_at IS NULL AND r.storage_id IS NOT NULL ORDER BY 1 LIMIT 32",
+      "sites": [
+        {
+          "crate": "checklist-store-tickets",
+          "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
+          "function": "load_project_meta",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "f8c33bb696fb",
       "sql": "SELECT jsonb_build_object('id',id,'recipient_session_id',recipient_session_id, 'recipient_authorization_generation',recipient_generation::text,'state',state, 'push_state',push_state,'acknowledged_at',acknowledged_at) FROM checklist.deliveries WHERE project_id=$1 AND message_id=$2 ORDER BY storage_order LIMIT 32",
       "sites": [
@@ -22394,6 +23240,18 @@
           "file": "server/crates/checklist-store-activity-service/src/activity/health/projection.rs",
           "function": "append_delivery",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "f8c974ac96cf",
+      "sql": "SELECT id::text, encode(digest, 'hex') AS digest_hex, details FROM checklist.manifests WHERE project_id=$1 AND id=ANY($2::text[])",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/triage_outcome/db.rs",
+          "function": "load_manifests",
+          "kind": "query_as"
         }
       ]
     },
@@ -22578,6 +23436,18 @@
       ]
     },
     {
+      "id": "f99ec3cd00b9",
+      "sql": "SELECT DISTINCT ON (m.task_id) t.id::text AS task_id, t.key, t.title, t.revision::bigint, s.name AS status_name, s.category AS status_category, t.current_manifest_id::text, m.exited_at IS NULL AS in_current_triage, m.exit_reason, to_char(m.exited_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS exited_at, (extract(epoch FROM m.joined_at) * 1000000)::bigint AS joined_epoch_us, COALESCE((extract(epoch FROM t.updated_at) * 1000000)::bigint, 0) AS updated_epoch_us, (SELECT count(*)::bigint FROM checklist.findings f WHERE f.project_id=t.project_id AND f.task_id=t.id AND f.state='open' AND f.severity<>'advice') AS open_blocking_findings, (SELECT count(*)::bigint FROM checklist.human_requests r WHERE r.project_id=t.project_id AND r.task_id=t.id AND r.state='pending' AND r.blocking) AS pending_blocking_requests, (SELECT count(*)::bigint FROM checklist.relations r LEFT JOIN checklist.tickets p ON p.project_id=r.project_id AND p.id=r.target_task_id AND r.state<>'unresolved' LEFT JOIN checklist.statuses ps ON ps.project_id=p.project_id AND ps.id=p.status_id WHERE r.project_id=t.project_id AND r.source_task_id=t.id AND r.relation='depends_on' AND r.state<>'removed' AND COALESCE(r.required,true) AND (p.id IS NULL OR p.purged OR p.trashed OR COALESCE(ps.category,'')<>'done')) AS unsatisfied_required_prereqs FROM checklist.triage_memberships m JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id WHERE m.project_id=$1 AND m.triage_id=$2 AND NOT t.purged AND (m.exited_at IS NULL OR (s.category='done' AND m.exit_reason='done')) ORDER BY m.task_id, (m.exited_at IS NULL) DESC, m.joined_at DESC, m.id DESC LIMIT 200",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/triage_outcome/db.rs",
+          "function": "load_members",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "f9a52cab91da",
       "sql": "UPDATE checklist.project_grants SET generation=$4,revoked_at=clock_timestamp() WHERE issuer_id=$1 AND project_id=$2 AND generation=$3 AND revoked_at IS NULL",
       "sites": [
@@ -22758,6 +23628,18 @@
       ]
     },
     {
+      "id": "fbc03c8a1bde",
+      "sql": "SELECT id::text, blocking, COALESCE(form->>'title', details->>'title', 'Owner request') FROM checklist.human_requests WHERE project_id=$1 AND task_id=$2 AND state='pending' ORDER BY created_at ASC LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db.rs",
+          "function": "load_pending_requests",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "fc0c8f407134",
       "sql": "UPDATE checklist.backup_capture_barriers SET state='aborted' WHERE backup_id=$1 AND state IN ('draining','capturing')",
       "sites": [
@@ -22922,6 +23804,18 @@
           "file": "server/crates/checklist-object-operations/src/reads/selection.rs",
           "function": "lock_object",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "fd238e6acae7",
+      "sql": "INSERT INTO checklist.workflow_records(id,project_id,task_id,parent_id,family,revision,state,actor,created_at,details) VALUES($1,$2,$3,$4,$5,1,'prepared',$6,clock_timestamp(),$7) RETURNING extract(epoch FROM created_at+interval '5 minutes')::double precision",
+      "sites": [
+        {
+          "crate": "checklist-store-routing",
+          "file": "server/crates/checklist-store-routing/src/wait_notices/store.rs",
+          "function": "save_notice_plan",
+          "kind": "query_scalar"
         }
       ]
     },

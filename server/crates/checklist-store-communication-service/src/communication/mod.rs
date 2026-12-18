@@ -165,6 +165,8 @@ async fn dispatch_write(
 ) -> Result<Value, Fault> {
     match method {
         "message_mentions_prepare" => mentions::prepare(db, write, args).await,
+        "wait_notice_prepare" => checklist_store_communication::wait_notices::prepare(db, write, args).await,
+        "wait_notice_send" => checklist_store_communication::wait_notices::send(db, write, args).await,
         "message_send" => messages::send(db, write, args).await,
         "message_ack" => messages::ack(db, write, args).await,
         "direction_waive" => waive(db, write, args).await,

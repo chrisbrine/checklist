@@ -258,6 +258,7 @@ fn needs_control(reply: &Value) -> bool {
             "BACKUP_RETENTION_ANSWER_REFUSED"
                 | "BLOCKING_REQUEST_EXISTS"
                 | "BULK_CONFLICT"
+                | "DUPLICATE_WAIT"
                 | "EPIC_HAS_TICKETS"
                 | "EVIDENCE_STALE"
                 | "FORBIDDEN"

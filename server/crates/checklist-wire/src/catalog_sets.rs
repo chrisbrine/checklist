@@ -132,14 +132,23 @@ const COORDINATION: &[&str] = &[
     "triage_edit",
     "triage_list",
     "triage_orchestrate",
+    "triage_outcome",
+    "triage_overview",
+    "triage_parallel_suggest",
     "triage_transition",
+    "wait_notice_prepare",
+    "wait_notice_send",
     "work_child_accept",
     "work_delegate",
     "work_handoff",
     "work_handoff_accept",
     "work_handoff_offer",
+    "work_handoff_prepare",
     "work_health_get",
     "work_recover",
+    "work_reservations_preview",
+    "work_wait_list",
+    "work_wait_record",
 ];
 
 const REVIEW: &[&str] = &[

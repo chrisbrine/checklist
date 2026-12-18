@@ -37,18 +37,20 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # Pass 31 (CL-T157) raised tickets (65 -> 66), triage (64 -> 65), communication (72 -> 73),
 # review (64 -> 65), media-authoring (70 -> 71) and project-service (51 -> 52) by one gate
 # for the pass31 difftest target covering CL-705, CL-572, CL-563, and CL-641..CL-645.
+# Pass 32 (CL-T158) and Pass 33 (CL-T159) map pass32 and pass33 (+2 on tickets/triage/
+# communication/review/media-authoring/agent-service/project-service; +1 on native-service).
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 66),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 68),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 65),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 67),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 73),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 75),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 65),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 67),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 71),
+     _COMM_EXCLUDED, "checklist-store-tickets", 73),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "incremental_backups", "store_admission", "parity_storage", "identity", "mcp_error_recovery",
@@ -70,13 +72,13 @@ STORE_AREA_CASES = (
       "parity_projects", "parity_storage", "parity_workflow", "parity_media", "projects",
       "scenarios", "ticket_context_parity", "review_prepare_parity", "triages", "catalog"},
      {"backup_records", "media_authoring", "media_intake", "project_transfer", "owner_inbox"},
-     "checklist-store-tickets", 28),
+     "checklist-store-tickets", 30),
     ("checklist-store-native-service",
      {"automatic_machine_host", "native_capture", "native_cli", "native_desktop",
       "native_handoff", "native_container", "owner_agents", "owner_agent_roster",
       "parity_communication", "catalog"},
      {"projects", "triages", "review", "backup_records", "media_authoring", "owner_inbox"},
-     "checklist-store-tickets", 20),
+     "checklist-store-tickets", 21),
     ("checklist-store-owner-service",
      {"projects", "triages", "review", "review_prepare_parity", "native_capture", "workflow_effort",
       "mcp_error_recovery", "scenarios", "browser_reader", "browser_reader_m2", "browser_reader_m3",
@@ -98,7 +100,7 @@ STORE_AREA_CASES = (
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 52),
+     "checklist-store-backup-records", 54),
 )
 
 
@@ -174,7 +176,7 @@ class AffectedStoreTests(unittest.TestCase):
             ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 18),
             ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 20),
             ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 26),
-            ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 20),
+            ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
             ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 20),
         ):
             _, _, crate_gates = self.routes.for_path(f"{self.crate_dirs[crate]}/src/lib.rs", build_only=False)

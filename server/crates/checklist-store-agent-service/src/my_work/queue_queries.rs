@@ -12,6 +12,7 @@ pub(super) async fn load_waits(
     session_id: &str,
     project_ids: &[String],
     active_claims: &[Value],
+    coordination_outgoing: &[Value],
 ) -> Result<Vec<Value>, ReadError> {
     let mut waits = Vec::new();
     for claim in active_claims {
@@ -28,6 +29,7 @@ pub(super) async fn load_waits(
             }));
         }
     }
+    push_coordination_waits(&mut waits, coordination_outgoing);
     if project_ids.is_empty() {
         return Ok(waits);
     }
@@ -56,6 +58,21 @@ pub(super) async fn load_waits(
         }));
     }
     Ok(waits)
+}
+
+fn push_coordination_waits(waits: &mut Vec<Value>, coordination_outgoing: &[Value]) {
+    for cw in coordination_outgoing {
+        waits.push(json!({
+            "kind": "coordination_wait", "wait_id": cw["id"],
+            "project_id": cw["project_id"], "task_id": cw["waiter"]["task_id"],
+            "key": cw["waiter"]["key"], "title": cw["waiter"]["title"],
+            "target": cw["target"], "release_event": cw["release_event"],
+            "release_condition_met": cw["release_condition_met"],
+            "responsible_role": cw["responsible_party"]["role"].as_str().unwrap_or("coordinator"),
+            "responsible_party": cw["responsible_party"], "reason": cw["reason"],
+            "next_action": {"tool": "work_wait_list", "kind": "read", "arguments": {"project_id": cw["project_id"]}}
+        }));
+    }
 }
 
 macro_rules! prereqs_satisfied_sql {

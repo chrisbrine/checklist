@@ -18,6 +18,8 @@ pub const REQUEST: &str = "/v1/projects/{project_id}/requests/{request_id}";
 
 pub const WORKER_COMMANDS: &[&str] = &[
     "message_mentions_prepare",
+    "wait_notice_prepare",
+    "wait_notice_send",
     "message_send",
     "message_ack",
     "human_request_create",
@@ -29,6 +31,8 @@ pub const WORKER_COMMANDS: &[&str] = &[
 ];
 pub const OWNER_COMMANDS: &[&str] = &[
     "message_mentions_prepare",
+    "wait_notice_prepare",
+    "wait_notice_send",
     "message_send",
     "human_request_revise",
     "human_request_snooze",

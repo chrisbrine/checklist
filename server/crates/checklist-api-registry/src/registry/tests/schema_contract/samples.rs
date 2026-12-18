@@ -39,6 +39,19 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
         &["triage_edit", "triage_transition"],
         &[("triage_id", TRIAGE)],
     ),
+    (&["work_handoff_prepare"], &[("task_id", TICKET)]),
+    (&["work_reservations_preview"], &[("triage_id", TRIAGE)]),
+    (&["wait_notice_prepare"], &[("source_task_id", TICKET)]),
+    (
+        &["work_wait_record"],
+        &[
+            ("waiting_task_id", TICKET),
+            ("target_task_id", "schema-other-ticket"),
+            ("reason", "Waiting for dependency"),
+            ("release_event", "completion"),
+            ("responsible_party", ""),
+        ],
+    ),
 ];
 
 pub(super) fn alternatives(name: &str) -> FieldSamples {
@@ -168,6 +181,10 @@ const REPLACED: &[(&str, &[&str], &str)] = &[
     ("media_follow_up_record", &["task_id"], "reason"),
     ("media_round_publish", &["selection"], "items"),
     ("media_intake_preview", &["sources", "tsv"], "text"),
+    ("work_handoff_prepare", &["triage_id"], "task_id"),
+    ("work_reservations_preview", &["proposals"], "triage_id"),
+    ("wait_notice_prepare", &["source_triage_id"], "source_task_id"),
+    ("work_wait_record", &["target_triage_id", "target_session_id"], "target_task_id"),
 ];
 
 const SAMPLE_JSON: &str = r#"{
@@ -223,7 +240,23 @@ const SAMPLE_JSON: &str = r#"{
     "media_type_create":{"schema":{"schema_version":1,"name":"Fixture type","slots":[{"id":"text","kind":"text","required":true}]}},
     "media_type_revise":{"schema":{"schema_version":1,"name":"Fixture type","slots":[{"id":"text","kind":"text","required":true}]}},
     "triage_edit":{"group_id":"schema-triage"},
+    "triage_outcome":{"triage_id":"schema-triage"},
+    "triage_overview":{"triage_id":"schema-triage"},
+    "triage_parallel_suggest":{"triage_id":"schema-triage","candidate_reviewers":["core-a-reviewer"],"proposed_scopes":[{"task_id":"schema-ticket","file_scopes":[{"path":"src/lib.rs","access":"read"}]}]},
     "triage_transition":{"action":"queue","group_id":"schema-triage","target_status_id":"schema-ready"},
+    "wait_notice_prepare":{"source_triage_id":"schema-triage","evidence_refs":[{"kind":"attachment","id":"fixture"}],"wait_ids":["fixture-wait"]},
+    "wait_notice_send":{"destination_keys":["ticket:schema-ticket"],"body_overrides":{"ticket:schema-ticket":"Prepared notice update"}},
+    "work_handoff_offer":{"handoff_details":{"context_notes":"Prepared handoff"}},
+    "work_handoff_prepare":{"triage_id":"schema-triage","summary_overrides":{"summary":"Prepared handoff"}},
+    "work_reservations_preview":{"proposals":[{"task_id":"schema-ticket","file_scopes":[{"path":"src/lib.rs","access":"read"}]}]},
+    "work_wait_list":{"triage_id":"schema-triage","waiter_session_id":"core-a-worker"},
+    "work_wait_record":{
+        "target_triage_id":"schema-triage",
+        "waiter_session_id":"core-a-worker",
+        "responsible_party":{"kind":"role","role":"coordinator"},
+        "responsible_party.role":{"kind":"role","role":"coordinator"},
+        "responsible_party.session":{"kind":"session","session_id":"core-a-reviewer"}
+    },
     "work_recover":{"action":"mark_uncertain"},
     "policy_propose":{"mode":"future_attempts"},
     "policy_preview":{"mode":"future_attempts"}

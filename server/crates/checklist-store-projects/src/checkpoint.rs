@@ -209,6 +209,20 @@ fn clean_text(
     Ok(trimmed.to_owned())
 }
 
+/// Public wrapper rejecting credentials or secret markers in any durable handoff/wait text.
+pub fn reject_credentials_in_text(text: &str, field: &str) -> Result<(), Fault> {
+    reject_credentials(text, field, None)
+}
+
+/// Public wrapper rejecting credentials including a live claim token.
+pub fn reject_credentials_with_token(
+    text: &str,
+    field: &str,
+    live_token: Option<&str>,
+) -> Result<(), Fault> {
+    reject_credentials(text, field, live_token)
+}
+
 fn reject_credentials(text: &str, field: &str, live_token: Option<&str>) -> Result<(), Fault> {
     if let Some(tok) = live_token.filter(|t| t.len() >= 16)
         && text.contains(tok)
@@ -237,18 +251,80 @@ fn reject_credentials(text: &str, field: &str, live_token: Option<&str>) -> Resu
     Ok(())
 }
 
-fn credential_fault(field: &str) -> Fault {
-    Fault::Rule(
-        "INVALID_INPUT",
-        json!({"field": field, "reason": "credentials_not_allowed_in_handoff"}),
+/// Return message IDs whose `message_saved` event hides them from `caller_session`.
+/// Uses an explicit `occurred_at` window over `checklist.events` for partition pruning.
+pub async fn hidden_message_ids(
+    db: &mut sqlx::PgConnection,
+    project: &str,
+    caller_owner: bool,
+    caller_session: &str,
+    windows: &[(String, String, String)],
+) -> Result<std::collections::BTreeSet<String>, checklist_store_core::Error> {
+    if caller_owner || windows.is_empty() {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let min_at = windows.iter().map(|(_, s, _)| s.as_str()).min().unwrap_or("");
+    let max_at = windows.iter().map(|(_, _, e)| e.as_str()).max().unwrap_or("");
+    let ids: Vec<String> = windows.iter().map(|(id, _, _)| id.clone()).collect();
+    let hidden: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT e.entity_id::text
+         FROM checklist.events e
+         WHERE e.project_id=$1
+           AND e.occurred_at >= $2::timestamptz AND e.occurred_at <= $3::timestamptz
+           AND e.entity_id=ANY($4::text[])
+           AND e.entity_kind='message' AND e.kind='message_saved'
+           AND NOT (e.visibility='project' OR (e.visibility='session' AND e.visibility_key=$5))",
     )
+    .bind(project)
+    .bind(min_at)
+    .bind(max_at)
+    .bind(&ids)
+    .bind(caller_session)
+    .fetch_all(db)
+    .await?;
+    Ok(hidden.into_iter().collect())
 }
 
-fn invalid(field: &str, expected: &str) -> Fault {
-    Fault::Rule(
-        "INVALID_INPUT",
-        json!({"field": field, "expected": expected}),
+/// Load a session's project-scoped authorization state (INNER JOIN project_grants).
+#[derive(sqlx::FromRow)]
+pub struct ProjectSessionRow {
+    pub session_id: String,
+    pub provider: String,
+    pub state: String,
+    pub ended: bool,
+    pub grant_active: bool,
+    pub authorization_generation: i64,
+    pub workspace_id: Option<String>,
+    pub actor_display: Option<String>,
+}
+
+/// Lookup a session within `project`; returns `None` if the session has no grant in `project`.
+pub async fn load_project_session(
+    db: &mut sqlx::PgConnection,
+    project: &str,
+    session_id: &str,
+) -> Result<Option<ProjectSessionRow>, checklist_store_core::Error> {
+    Ok(sqlx::query_as(
+        "SELECT s.id::text AS session_id, s.provider, s.state, s.ended_at IS NOT NULL AS ended,
+                g.revoked_at IS NULL AS grant_active, s.authorization_generation::bigint,
+                g.workspace_id::text, s.details->>'label' AS actor_display
+         FROM checklist.sessions s
+         JOIN checklist.project_grants g ON g.project_id=$1 AND g.issuer_id=s.id
+         WHERE s.id=$2",
     )
+    .bind(project)
+    .bind(session_id)
+    .fetch_optional(db)
+    .await?)
+}
+
+fn credential_fault(field: &str) -> Fault {
+    Fault::Rule("INVALID_INPUT", json!({"field": field, "reason": "credentials_not_allowed_in_handoff"}))
+}
+
+/// Standard `INVALID_INPUT` refusal naming the field and expected shape.
+pub fn invalid(field: &str, expected: &str) -> Fault {
+    Fault::Rule("INVALID_INPUT", json!({"field": field, "expected": expected}))
 }
 
 #[cfg(test)]

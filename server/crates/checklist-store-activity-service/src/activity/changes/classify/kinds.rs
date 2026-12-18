@@ -29,7 +29,9 @@ fn classify_work_kind(kind: &str, payload: &Value) -> Option<ChangeCategory> {
         | "human_request_visibility_changed" => ChangeCategory::Answer,
         "relation_added" | "relation_removed" | "task_transitioned" | "work_health_alert"
         | "work_health_changed" | "work_health_request_changed"
-        | "work_health_responded" => ChangeCategory::Blocker,
+        | "work_health_responded" | "coordination_wait_registered"
+        | "coordination_wait_updated" | "coordination_wait_withdrawn"
+        | "coordination_wait_released" => ChangeCategory::Blocker,
         "work_checkpoint" => classify_checkpoint(payload),
         _ => return None,
     })

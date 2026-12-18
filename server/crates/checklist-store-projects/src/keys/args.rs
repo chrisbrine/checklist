@@ -45,9 +45,13 @@ async fn resolve_top_fields(
     for (field, kind) in [
         ("task_id", KeyKind::Task),
         ("target_task_id", KeyKind::Task),
+        ("waiting_task_id", KeyKind::Task),
+        ("source_task_id", KeyKind::Task),
         ("epic_id", KeyKind::Epic),
         ("from_epic_id", KeyKind::Epic),
         ("triage_id", KeyKind::Triage),
+        ("target_triage_id", KeyKind::Triage),
+        ("source_triage_id", KeyKind::Triage),
     ] {
         resolve_string_field(db, project, map, field, kind).await?;
     }

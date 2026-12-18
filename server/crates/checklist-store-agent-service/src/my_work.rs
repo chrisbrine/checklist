@@ -103,34 +103,51 @@ async fn load_my_work_input<'a>(
         load_message_inputs(db, caller, &active_ids, cap).await?;
     let (answered_requests, blocked_coworkers, returned_reviews) =
         load_attention_rows(db, q).await?;
-    let waits =
-        queue_queries::load_waits(db, caller.session_id, &active_ids, &active_claims).await?;
+    let (waits, coordination_waits) = load_wait_inputs(
+        db,
+        caller.session_id,
+        &active_ids,
+        (&active_claims, &active_reviews, &coordination),
+    )
+    .await?;
     let planned_assignments = queue_queries::load_planned_assignments(db, q, &projects).await?;
     let eligible_reviews = queue_queries::load_eligible_reviews(db, q, &projects).await?;
     let (suggestions, has_more) =
         load_suggestions(db, query.include_suggestions, q, &projects, offset).await?;
-    let next_cursor = has_more
-        .then(|| page.seal_offset(offset + suggestions.len() as i64))
-        .transpose()?;
+    let next_cursor = has_more.then(|| page.seal_offset(offset + suggestions.len() as i64)).transpose()?;
     Ok(rank::AssembleInput {
-        explicit_project: query.project_id,
-        projects,
-        active_claims,
-        active_reviews,
-        eligible_reviews,
-        coordination,
-        messages,
-        outstanding_replies,
-        pending_replies_owed,
-        answered_requests,
-        blocked_coworkers,
-        returned_reviews,
-        waits,
-        planned_assignments,
-        suggestions,
-        has_more,
-        next_cursor,
+        explicit_project: query.project_id, projects, active_claims, active_reviews,
+        eligible_reviews, coordination, messages, outstanding_replies, pending_replies_owed,
+        answered_requests, blocked_coworkers, returned_reviews, waits, coordination_waits,
+        planned_assignments, suggestions, has_more, next_cursor,
     })
+}
+
+async fn load_wait_inputs(
+    db: &mut PgConnection,
+    session_id: &str,
+    active_ids: &[String],
+    (active_claims, active_reviews, coordination): (&[Value], &[Value], &[Value]),
+) -> Result<(Vec<Value>, Value), ReadError> {
+    let active_tasks: Vec<String> = active_claims
+        .iter()
+        .chain(active_reviews)
+        .filter_map(|item| item["task_id"].as_str().map(str::to_owned))
+        .collect();
+    let orchestrated_triages: Vec<String> = coordination
+        .iter()
+        .filter_map(|item| item["triage_id"].as_str().map(str::to_owned))
+        .collect();
+    let (coord_out, coord_in) = checklist_store_projects::waits::load_session_waits(
+        db,
+        active_ids,
+        session_id,
+        &active_tasks,
+        &orchestrated_triages,
+    )
+    .await?;
+    let waits = queue_queries::load_waits(db, session_id, active_ids, active_claims, &coord_out).await?;
+    Ok((waits, json!({"outgoing": coord_out, "incoming": coord_in})))
 }
 
 async fn load_message_inputs(

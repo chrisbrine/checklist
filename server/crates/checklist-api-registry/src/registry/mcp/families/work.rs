@@ -15,25 +15,23 @@ pub(super) fn extend(tools: &mut Vec<Tool>) {
 fn authority(tools: &mut Vec<Tool>) {
     let pickup = ["worker", "reviewer", "orchestrator"];
     tools.extend([
-        Tool::read(
-            "my_work",
-            &["project_id", "limit", "cursor", "include_suggestions"],
-            &[],
-        )
-        .with_actions(read_roles(worker_read("my_work"), pickup)),
-        Tool::read(
-            "work_resume",
-            &[
-                "project_id",
-                "task_id",
-                "triage_id",
-                "attempt_id",
-                "expected_revision",
-                "expected_policy_revision",
-            ],
-            &["project_id"],
-        )
-        .with_actions(read_roles(worker_read("work_resume"), pickup)),
+        Tool::read("my_work", &["project_id", "limit", "cursor", "include_suggestions"], &[])
+            .with_actions(read_roles(worker_read("my_work"), pickup)),
+        Tool::read("work_resume", &["project_id", "task_id", "triage_id", "attempt_id", "expected_revision", "expected_policy_revision"], &["project_id"])
+            .with_actions(read_roles(worker_read("work_resume"), pickup)),
+        Tool::read("triage_overview", &["project_id", "triage_id"], &["project_id", "triage_id"])
+            .with_actions(read_roles(worker_read("triage_overview"), pickup)),
+        Tool::read("triage_parallel_suggest", &["project_id", "triage_id"], &["project_id", "triage_id"])
+            .with_actions(read_roles(worker_read("triage_parallel_suggest"), pickup)),
+        Tool::read("triage_outcome", &["project_id", "triage_id"], &["project_id", "triage_id"])
+            .with_actions(read_roles(worker_read("triage_outcome"), pickup)),
+        Tool::read("work_wait_list", &["project_id"], &["project_id"])
+            .with_actions(read_roles(worker_read("work_wait_list"), pickup)),
+        Tool::read("work_reservations_preview", &["project_id"], &["project_id"])
+            .with_actions(read_roles(worker_read("work_reservations_preview"), pickup)),
+        Tool::read("work_handoff_prepare", &["project_id"], &["project_id"])
+            .with_actions(read_roles(worker_read("work_handoff_prepare"), pickup)),
+        Tool::workflow("work_wait_record", &[]),
         Tool::read(
             "source_execution_get",
             &["project_id", "execution_id"],

@@ -2,7 +2,10 @@
 
 mod membership;
 mod orchestration;
+pub mod overview;
+mod parallel_suggest;
 pub mod projection;
+pub mod waits;
 
 pub use membership::{WorkAttribution, add_new_task, reconcile_work};
 pub use orchestration::{
@@ -15,6 +18,38 @@ use checklist_store_events::EventDraft;
 use checklist_store_projects::{Actor, Fault, id, new_id, revision, string};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+
+/// Dispatch Pass 33 coordination read projections (`work_wait_list`, `triage_overview`, `work_reservations_preview`, `triage_parallel_suggest`).
+pub async fn read_coordination(
+    db: &mut PgConnection,
+    method: &str,
+    caller: overview::OverviewCaller<'_>,
+    project: &str,
+    args: &Value,
+    cursor_seed: &[u8],
+) -> Result<Value, checklist_store_projects::ReadError> {
+    match method {
+        "work_wait_list" => {
+            let who = (!caller.owner).then_some(caller.session_id);
+            Ok(waits::list_waits(db, project, who, args).await?)
+        }
+        "triage_overview" => {
+            let key: [u8; 32] = checklist_domain::identity::Digest::hash(cursor_seed)
+                .as_bytes()
+                .try_into()
+                .expect("SHA-256 key");
+            overview::read_triage_overview(db, caller, project, args, &key).await
+        }
+        "work_reservations_preview" => Ok(
+            checklist_store_tickets::coordination::reservations_preview::preview_reservations(
+                db, project, args,
+            )
+            .await?,
+        ),
+        "triage_parallel_suggest" => parallel_suggest::read_parallel_suggest(db, project, args).await,
+        _ => Err(Error::NotFound.into()),
+    }
+}
 
 pub async fn lock_project(db: &mut PgConnection, project: &str) -> Result<(), Error> {
     // Match the ordering of package 3A's ticket and Epic writers.

@@ -19,6 +19,7 @@ pub(super) struct AssembleInput<'a> {
     pub(super) blocked_coworkers: Vec<Value>,
     pub(super) returned_reviews: Vec<Value>,
     pub(super) waits: Vec<Value>,
+    pub(super) coordination_waits: Value,
     pub(super) planned_assignments: Vec<Value>,
     pub(super) suggestions: Vec<Value>,
     pub(super) has_more: bool,
@@ -66,6 +67,7 @@ pub(super) fn assemble_reply(mut input: AssembleInput<'_>) -> Value {
         "eligible_reviews": input.eligible_reviews,
         "coordination": input.coordination,
         "waits": input.waits,
+        "coordination_waits": input.coordination_waits,
         "outstanding_replies": input.outstanding_replies,
         "messages": {
             "needs_attention": needs_attention,
@@ -107,6 +109,8 @@ fn build_counts(
         "eligible_reviews": input.eligible_reviews.len(),
         "coordination_triages": input.coordination.len(),
         "waits": input.waits.len(),
+        "coordination_waits_outgoing": input.coordination_waits["outgoing"].as_array().map_or(0, Vec::len),
+        "coordination_waits_incoming": input.coordination_waits["incoming"].as_array().map_or(0, Vec::len),
         "planned_assignments": input.planned_assignments.len(),
         "eligible_suggestions": input.suggestions.len(),
         "unread_messages_attention": needs_attention.len(),
@@ -307,6 +311,7 @@ mod tests {
                 json!({"kind": "returned_review", "priority_rank": 3, "project_id": "p1", "task_id": "t5", "key": "CL-5", "title": "Returned", "responsible_role": "implementer", "reason": "returned", "next_action": {"tool": "task_context"}}),
             ],
             waits: vec![],
+            coordination_waits: json!({"outgoing": [], "incoming": []}),
             planned_assignments: vec![
                 json!({"claim_state": "planned_unclaimed", "project_id": "p1", "task_id": "t6", "key": "CL-6", "title": "Planned", "pickup_eligible": true, "responsible_role": "implementer", "reason": "planned", "next_action": {"tool": "work_claim"}}),
             ],
@@ -324,14 +329,8 @@ mod tests {
         assert_eq!(reply["messages"]["attention_count"], 1);
         assert_eq!(reply["messages"]["ordinary_count"], 1);
         assert_eq!(reply["active_claims"][0]["claim_state"], "active_claim");
-        assert_eq!(
-            reply["planned_assignments"][0]["claim_state"],
-            "planned_unclaimed"
-        );
-        assert_eq!(
-            reply["eligible_suggestions"]["items"][0]["claim_state"],
-            "unclaimed_suggestion"
-        );
+        assert_eq!(reply["planned_assignments"][0]["claim_state"], "planned_unclaimed");
+        assert_eq!(reply["eligible_suggestions"]["items"][0]["claim_state"], "unclaimed_suggestion");
     }
 
     #[test]
@@ -350,6 +349,7 @@ mod tests {
             blocked_coworkers: vec![],
             returned_reviews: vec![],
             waits: vec![],
+            coordination_waits: json!({"outgoing": [], "incoming": []}),
             planned_assignments: vec![],
             suggestions: vec![],
             has_more: false,

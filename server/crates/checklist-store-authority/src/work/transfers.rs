@@ -124,6 +124,7 @@ pub(super) async fn accept(
     );
     let mut value = claims::claim_view(work, &attempt, &scopes, token);
     if !child {
+        value["transfer_kind"] = json!("accepted_transfer");
         let recipients = holders(work, &[source]);
         value[TRANSFER_NOTICE_KEY] = notice(
             work,

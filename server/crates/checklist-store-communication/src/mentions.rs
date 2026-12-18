@@ -299,15 +299,7 @@ async fn incarnation(db: &mut PgConnection) -> Result<Uuid, Fault> {
 
 async fn sender(db: &mut PgConnection, work: &Write<'_>) -> Result<Value, Fault> {
     if let Some(proof) = work.actor.proof {
-        Ok(sqlx::query_scalar(
-            "SELECT jsonb_build_array(p.device_id,p.device_generation,g.generation)
-             FROM checklist.owner_proofs p JOIN checklist.project_grants g
-               ON g.project_id=p.project_id AND g.issuer_id=p.device_id
-             WHERE p.challenge_id=$1 AND g.revoked_at IS NULL",
-        )
-        .bind(proof)
-        .fetch_one(db)
-        .await?)
+        checklist_store_routing::wait_notices::owner_proof_identity(db, proof).await
     } else {
         Ok(json!([
             work.actor.session,

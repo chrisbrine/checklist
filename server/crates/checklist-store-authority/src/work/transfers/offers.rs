@@ -36,7 +36,7 @@ pub(in crate::work) async fn withdraw(
     );
     Ok(
         json!({"id":offer.id,"project_id":work.project,"task_id":work.task,"attempt_id":source.id,
-        "state":"withdrawn","revision":revision,"reason":reason}),
+        "state":"withdrawn","transfer_kind":"withdrawn_transfer","revision":revision,"reason":reason}),
     )
 }
 pub(super) async fn delegation(
@@ -81,39 +81,66 @@ pub(in crate::work) async fn create_offer(
     let target = recipient(db, work, &source, args, child).await?;
     let offer = new_id();
     let mut details = offer_details(&target, args, child)?;
-    if child {
-        let scopes = bounded_scopes(
-            db,
-            work,
-            &source,
-            &ancestors,
-            scope_input(args, proof, Scopes::default())?,
-        )
-        .await?;
-        delegation(db, work, &source, &scopes, &offer, &mut details).await?;
-    } else {
-        handoff(db, work, &source, &target, &offer, &details).await?;
-    }
-    work.event(
-        method,
-        work.ticket["revision"].as_i64().ok_or(Error::Conflict)?,
-        json!({"offer_id":offer}),
-    );
-    details
-        .as_object_mut()
-        .expect("offer details")
-        .extend(serde_json::Map::from_iter([
-            ("id".into(), json!(offer)),
-            ("attempt_id".into(), json!(source.id)),
-            ("task_id".into(), json!(work.task)),
-            ("project_id".into(), json!(work.project)),
-            ("state".into(), json!("offered")),
-            ("revision".into(), json!(1)),
-        ]));
-    if !child {
-        details[TRANSFER_NOTICE_KEY] = offer_notice(db, work, &target, &details).await?;
-    }
+    persist_offer_kind(db, work, (&source, &ancestors, &target, &offer), (child, args, proof), &mut details).await?;
+    work.event(method, work.ticket["revision"].as_i64().ok_or(Error::Conflict)?, json!({"offer_id":offer}));
+    finalize_offer_details(db, work, (&source.id, &offer, &target, child), &mut details).await?;
     Ok(details)
+}
+
+async fn persist_offer_kind(
+    db: &mut PgConnection,
+    work: &mut Work<'_>,
+    (source, ancestors, target, offer): (&Attempt, &[Attempt], &Binding, &str),
+    (child, args, proof): (bool, &Value, Option<&VerifiedFiles>),
+    details: &mut Value,
+) -> Result<()> {
+    if child {
+        let scopes = bounded_scopes(db, work, source, ancestors, scope_input(args, proof, Scopes::default())?).await?;
+        delegation(db, work, source, &scopes, offer, details).await
+    } else {
+        revalidate_handoff(work, source, target, args)?;
+        handoff(db, work, source, target, offer, details).await
+    }
+}
+
+async fn finalize_offer_details(
+    db: &mut PgConnection,
+    work: &mut Work<'_>,
+    (attempt_id, offer, target, child): (&str, &str, &Binding, bool),
+    details: &mut Value,
+) -> Result<()> {
+    details.as_object_mut().expect("offer details").extend(serde_json::Map::from_iter([
+        ("id".into(), json!(offer)),
+        ("attempt_id".into(), json!(attempt_id)),
+        ("task_id".into(), json!(work.task)),
+        ("project_id".into(), json!(work.project)),
+        ("state".into(), json!("offered")),
+        ("revision".into(), json!(1)),
+    ]));
+    if !child {
+        details["transfer_kind"] = json!("proposed_transfer");
+        details[TRANSFER_NOTICE_KEY] = offer_notice(db, work, target, details).await?;
+    }
+    Ok(())
+}
+
+fn revalidate_handoff(work: &Work<'_>, source: &Attempt, target: &Binding, args: &Value) -> Result<()> {
+    if args.get("expected_revision").is_some() {
+        arg_revision(args, &work.ticket)?;
+    }
+    if let Some(raw) = args.get("expected_attempt_revision") {
+        let exp = raw.as_i64().filter(|&v| v >= 1).ok_or_else(|| Fault::Rule("INVALID_INPUT", json!({"field":"expected_attempt_revision"})))?;
+        if exp != source.revision {
+            return Err(Fault::Rule("REVISION_CONFLICT", json!({"field":"expected_attempt_revision","expected":exp,"actual":source.revision})));
+        }
+    }
+    if let Some(raw) = args.get("expected_target_generation") {
+        let exp = raw.as_i64().filter(|&v| v >= 1).ok_or_else(|| Fault::Rule("INVALID_INPUT", json!({"field":"expected_target_generation"})))?;
+        if exp != target.generation {
+            return Err(Fault::Rule("TARGET_CHANGED", json!({"field":"expected_target_generation","expected":exp,"actual":target.generation})));
+        }
+    }
+    Ok(())
 }
 
 async fn offering_attempt(
@@ -141,9 +168,26 @@ fn offer_details(target: &Binding, args: &Value, child: bool) -> Result<Value> {
             details["brief"] = json!(checklist_store_projects::string(brief, 65536, true)?);
         }
     } else {
-        details["summary"] = json!(required_text(args, "summary", 32000)?);
+        let summary = required_text(args, "summary", 32000)?;
+        let token = args["claim_token"].as_str();
+        checklist_store_projects::checkpoint::reject_credentials_with_token(summary, "summary", token)?;
+        details["summary"] = json!(summary);
+        attach_handoff_details(&mut details, args, token)?;
     }
     Ok(details)
+}
+
+fn attach_handoff_details(details: &mut Value, args: &Value, token: Option<&str>) -> Result<()> {
+    let Some(extra) = args.get("handoff_details").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let bytes = serde_json::to_string(extra).map_err(|_| Error::InvalidInput)?;
+    if !extra.is_object() || bytes.len() > 16_384 {
+        return Err(Fault::Rule("INVALID_INPUT", json!({"field":"handoff_details","expected":"JSON object up to 16384 bytes"})));
+    }
+    checklist_store_projects::checkpoint::reject_credentials_with_token(&bytes, "handoff_details", token)?;
+    details["handoff_details"] = extra.clone();
+    Ok(())
 }
 
 async fn offer_notice(

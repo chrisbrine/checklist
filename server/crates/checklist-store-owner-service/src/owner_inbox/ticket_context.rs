@@ -142,8 +142,7 @@ async fn extend_worker_context(
         .bind(ticket["current_manifest_id"].as_str())
         .fetch_one(&mut *db)
         .await?;
-    checklist_store_projects::checkpoint::attach_checkpoint_summary(db, project, &mut summary).await?;
-    checklist_store_projects::checkpoint::hydrate_recent_messages(db, project, &mut summary).await?;
+    attach_summary_extras(db, project, task, &mut summary).await?;
     let open = result["open_review_requests"].as_array().ok_or(Error::Conflict)?;
     let has_applicable_pins = context["pinned_decisions"].as_array().is_some_and(|pins| !pins.is_empty());
     let evaluated = eligibility::evaluate_worker(
@@ -167,15 +166,17 @@ async fn extend_worker_context(
     version_context(&worker.versions(), project, ticket, &mut context, args)?;
     summary["project"] = context;
     summary["source_revisions"] = revisions(&settings, ticket);
-    summary["history_ref"] = json!({"method":"history_list",
-                                    "project_id":project,"task_id":task});
-    summary["records_ref"] =
-        json!({"method":"task_context","project_id":project,"task_id":task,"detail_level":"full"});
+    summary["history_ref"] = json!({"method":"history_list","project_id":project,"task_id":task});
+    summary["records_ref"] = json!({"method":"task_context","project_id":project,"task_id":task,"detail_level":"full"});
     summary["context_version"] = json!(1);
-    result
-        .as_object_mut()
-        .ok_or(Error::Conflict)?
-        .append(summary.as_object_mut().ok_or(Error::Conflict)?);
+    result.as_object_mut().ok_or(Error::Conflict)?.append(summary.as_object_mut().ok_or(Error::Conflict)?);
+    Ok(())
+}
+
+async fn attach_summary_extras(db: &mut PgConnection, project: &str, task: &str, summary: &mut Value) -> Result<(), ReadError> {
+    checklist_store_projects::checkpoint::attach_checkpoint_summary(db, project, summary).await?;
+    checklist_store_projects::checkpoint::hydrate_recent_messages(db, project, summary).await?;
+    summary["coordination_waits"] = checklist_store_projects::waits::load_task_waits(db, project, task).await?;
     Ok(())
 }
 

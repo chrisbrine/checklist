@@ -14,6 +14,8 @@ pub(super) async fn resolve_special_arrays(
 ) -> Result<(), Fault> {
     resolve_task_item_field(db, project, map, "checks", "cause_task_id").await?;
     resolve_task_item_field(db, project, map, "links", "target_task_id").await?;
+    resolve_task_item_field(db, project, map, "proposals", "task_id").await?;
+    resolve_task_item_field(db, project, map, "proposed_scopes", "task_id").await?;
     resolve_selections(db, project, map).await?;
     resolve_roles(db, project, map).await?;
     if method == "relation_import" {

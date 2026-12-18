@@ -45,56 +45,55 @@ pub async fn apply(
     context: ApplyContext<'_>,
     work: &mut TriageWrite<'_>,
 ) -> CommandResult {
-    let ApplyContext {
-        condition_scope,
-        discovered,
-        complete,
-    } = context;
+    let ApplyContext { condition_scope, discovered, complete } = context;
     let p = work.project;
     let project = project(db, p).await?;
     if project["archived"] == true {
         return Err(Fault::code("PROJECT_ARCHIVED"));
     }
-    if let Some(tag) = args.get("if_match") {
-        let tag = tag.as_str().ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-        let triage = group_id(args)?;
-        let selector = json!({"triage_id":triage});
-        let mut data = super::projection::list(db, p, &selector).await?;
-        let (binding, include_owner_destination) = match condition_scope {
-            #[cfg(feature = "difftest-fixture")]
-            ConditionScope::Fragment(binding) => (binding, false),
-            ConditionScope::Resource(binding) => (binding, work.actor.proof.is_some()),
-        };
-        if include_owner_destination && data["groups"][0]["id"] == triage {
-            data["owner_note_destination"] =
-                checklist_store_communication::destination::owner_note_destination(
-                    db, p, triage, false,
-                )
-                .await?;
-        }
-        if tag != super::etag(binding, p, &selector, &data)? {
-            return Err(Fault::code("REVISION_CONFLICT"));
-        }
-    }
+    check_if_match(db, p, args, condition_scope, work.actor.proof.is_some()).await?;
     let triage = match method {
-        "triage_create" => {
-            let mut details = metadata(args)?;
-            let map = details
-                .as_object_mut()
-                .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-            map.entry("purpose").or_insert(json!(""));
-            work.create(db, string(&args["name"], 200, false)?, details)
-                .await?
-        }
+        "triage_create" => create_triage(db, work, args).await?,
         "triage_edit" => work.edit(db, args).await?,
-        "triage_orchestrate" => {
-            return takeover::project_orchestration(db, work, args, &project).await;
-        }
+        "triage_orchestrate" => return takeover::project_orchestration(db, work, args, &project).await,
         "group_membership" => work.membership(db, args).await?,
-        "triage_transition" => {
-            return super::transition::transition(work, db, args, discovered, complete).await;
-        }
+        "triage_transition" => return super::transition::transition(work, db, args, discovered, complete).await,
+        "work_wait_record" => return checklist_store_triage::waits::apply_wait_record(db, work, args).await,
         _ => return Err(Fault::code("INVALID_INPUT")),
     };
     project_view(db, p, &triage).await
+}
+
+async fn create_triage(db: &mut PgConnection, work: &mut TriageWrite<'_>, args: &Value) -> Result<String, Fault> {
+    let mut details = metadata(args)?;
+    let map = details.as_object_mut().ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    map.entry("purpose").or_insert(json!(""));
+    work.create(db, string(&args["name"], 200, false)?, details).await
+}
+
+async fn check_if_match(
+    db: &mut PgConnection,
+    p: &str,
+    args: &Value,
+    condition_scope: ConditionScope<'_>,
+    has_proof: bool,
+) -> Result<(), Fault> {
+    let Some(tag) = args.get("if_match") else { return Ok(()); };
+    let tag = tag.as_str().ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    let triage = group_id(args)?;
+    let selector = json!({"triage_id":triage});
+    let mut data = super::projection::list(db, p, &selector).await?;
+    let (binding, include_owner_destination) = match condition_scope {
+        #[cfg(feature = "difftest-fixture")]
+        ConditionScope::Fragment(binding) => (binding, false),
+        ConditionScope::Resource(binding) => (binding, has_proof),
+    };
+    if include_owner_destination && data["groups"][0]["id"] == triage {
+        data["owner_note_destination"] =
+            checklist_store_communication::destination::owner_note_destination(db, p, triage, false).await?;
+    }
+    if tag != super::etag(binding, p, &selector, &data)? {
+        return Err(Fault::code("REVISION_CONFLICT"));
+    }
+    Ok(())
 }

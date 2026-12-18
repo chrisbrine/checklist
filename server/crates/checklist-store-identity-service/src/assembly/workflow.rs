@@ -56,14 +56,8 @@ const BATCH: &[&str] = &[
     "batch_retriage_remaining",
 ];
 pub const TRIAGE: &[&str] = &[
-    "triage_create",
-    "triage_edit",
-    "triage_transition",
-    "triage_orchestrate",
-    "group_membership",
-    "group_edit",
-    "triage_membership",
-    "triage_save",
+    "triage_create", "triage_edit", "triage_transition", "triage_orchestrate",
+    "group_membership", "group_edit", "triage_membership", "triage_save", "work_wait_record",
 ];
 
 pub fn workflow_method(method: &str) -> Option<&'static str> {

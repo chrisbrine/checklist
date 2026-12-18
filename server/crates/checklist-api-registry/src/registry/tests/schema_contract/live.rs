@@ -18,6 +18,7 @@ enum Recipe {
     Status,
     Tag,
     Ticket,
+    WaitTicket,
 }
 
 fn recipe(name: &str) -> Option<Recipe> {
@@ -25,6 +26,7 @@ fn recipe(name: &str) -> Option<Recipe> {
         "work_checkpoint" | "work_scope_adjust" | "work_release" | "work_delegate"
         | "work_handoff_offer" | "work_submit" | "policy_acknowledge" => Recipe::Claim,
         "work_recover" | "work_takeover" => Recipe::ClaimedTicket,
+        "work_wait_record" => Recipe::WaitTicket,
         "human_request_cancel"
         | "human_request_get"
         | "human_request_revise"
@@ -74,6 +76,7 @@ fn fields(recipe: Recipe) -> &'static [&'static str] {
         Recipe::Project => &["expected_revision"],
         Recipe::Status => &["status_id"],
         Recipe::Tag => &["tag_id"],
+        Recipe::WaitTicket => &["waiting_task_id"],
     }
 }
 
@@ -87,6 +90,7 @@ async fn create(mcp: &Mcp<'_>, recipe: Recipe) -> Value {
             json!({"task_id":task,"expected_revision":ticket_revision(mcp, task).await})
         }
         Recipe::Ticket => json!({"task_id":fresh_ticket(mcp).await,"expected_revision":1}),
+        Recipe::WaitTicket => json!({"waiting_task_id":fresh_ticket(mcp).await}),
         Recipe::HumanRequest => {
             let args = json!({"task_id":TICKET,"blocking":false,
                 "questions":[{"id":"live","prompt":"Live fixture?"}]});

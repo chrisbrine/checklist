@@ -314,9 +314,12 @@ pub mod checkpoint;
 pub mod compatibility_policy;
 pub mod context;
 pub mod context_versions;
+pub mod cursor_token;
 pub mod detail;
 pub mod epics;
 pub mod keys;
 pub mod resolution;
+pub mod triage_deltas;
+pub mod waits;
 
 pub use actor::{Actor, ReadState};

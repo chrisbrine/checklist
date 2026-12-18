@@ -96,20 +96,24 @@ impl IdentityService {
         match input.method {
             "task_context" => self.task_context_projection(db, input).await,
             "work_resume" => self.work_resume_projection(db, input).await,
+            "work_wait_list" | "triage_overview" | "work_reservations_preview"
+            | "triage_parallel_suggest" | "triage_outcome" => {
+                self.coordination_projection(db, input).await
+            }
+            "work_handoff_prepare" => checklist_store_agent_service::handoff_prepare::read_handoff_prepare(db, (input.owner, input.subject.issuer_id()), input.project, input.args).await,
             "review_context" | "review_prepare" => self.review_context_projection(db, input).await,
-            "review_request_get" => {
-                crate::review::request_view(
-                    db,
-                    input.project,
-                    required_field(input.args, "review_request_id")?,
-                )
-                .await
-            }
-            "batch_list" | "batch_get" | "review_batch_inputs" => {
-                self.batch_projection(db, input).await
-            }
+            "review_request_get" => crate::review::request_view(db, input.project, required_field(input.args, "review_request_id")?).await,
+            "batch_list" | "batch_get" | "review_batch_inputs" => self.batch_projection(db, input).await,
             _ => Err(Error::NotFound.into()),
         }
+    }
+    async fn coordination_projection(&self, db: &mut PgConnection, i: &WorkflowRead<'_>) -> Result<Value, ReadError> {
+        let s = self.store.admission_key.mint_observation(self.store.identity, "checklist:coord-cursor:v1");
+        let c = checklist_store_projects::triage_deltas::TriageReadCaller { session_id: i.subject.issuer_id(), generation: i.subject.generation(), grant_generation: i.grant, authority_epoch: i.subject.authority_epoch(), server_id: self.store.identity.server_id, incarnation: self.store.identity.incarnation, owner: i.owner };
+        if i.method == "triage_outcome" {
+            return checklist_store_activity_service::triage_outcome::read_triage_outcome(db, c, i.project, i.args, s.proof().as_bytes()).await;
+        }
+        checklist_store_triage::read_coordination(db, i.method, c, i.project, i.args, s.proof().as_bytes()).await
     }
     async fn direction_cursor(&self, db: &mut PgConnection, i: &WorkflowRead<'_>, task: &str) -> Result<String, ReadError> {
         if i.owner { crate::review::owner_direction_cursor(&self.store, db, i.project, task, i.subject.principal()).await }

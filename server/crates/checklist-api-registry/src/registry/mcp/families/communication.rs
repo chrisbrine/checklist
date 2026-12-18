@@ -23,12 +23,11 @@ fn messages(tools: &mut Vec<Tool>) {
             .described("Preview recipients and delivery capabilities and resolve ordinary ticket-note tags without sending.")
             .property("selections", mention_selections()),
         Tool::write("message_ack", &["command_id", "project_id", "delivery_id", "stage", "reaction"], &["command_id", "project_id", "delivery_id"]).with_actions(pickup_actions("message_ack")),
-        Tool::read("message_delivery_list", &["project_id", "message_id", "task_id", "triage_id"], &["project_id", "message_id"])
-            .roles(&["worker", "reviewer"]),
-        Tool::read("history_list", &["project_id", "task_id", "triage_id", "epic_id", "conversation_id", "entity", "cursor", "limit"], &["project_id"])
-            .roles(&["worker", "reviewer"]),
-        Tool::read("changes_list", &["project_id", "task_id", "triage_id", "scope", "cursor", "limit"], &[])
-            .with_actions(read_roles(worker_read("changes_list"), PICKUP_ROLES)),
+        Tool::write("wait_notice_prepare", &["command_id", "project_id", "source_task_id", "source_triage_id", "event_kind", "event_id", "result_summary", "evidence_refs", "wait_ids", "next_step"], &["command_id", "project_id", "event_kind"]).roles(&PICKUP_ROLES),
+        Tool::write("wait_notice_send", &["command_id", "project_id", "notice_plan_id", "destination_keys", "body_overrides"], &["command_id", "project_id", "notice_plan_id"]).roles(&PICKUP_ROLES),
+        Tool::read("message_delivery_list", &["project_id", "message_id", "task_id", "triage_id"], &["project_id", "message_id"]).roles(&["worker", "reviewer"]),
+        Tool::read("history_list", &["project_id", "task_id", "triage_id", "epic_id", "conversation_id", "entity", "cursor", "limit"], &["project_id"]).roles(&["worker", "reviewer"]),
+        Tool::read("changes_list", &["project_id", "task_id", "triage_id", "scope", "cursor", "limit"], &[]).with_actions(read_roles(worker_read("changes_list"), PICKUP_ROLES)),
     ]);
 }
 
@@ -283,17 +282,11 @@ mod capability_tests {
             [false, false, false],
         ),
         ("message_send", "message_send", [true, true, false]),
-        (
-            "message_mentions_prepare",
-            "message_mentions_prepare",
-            [true, true, false],
-        ),
+        ("message_mentions_prepare", "message_mentions_prepare", [true, true, false]),
         ("message_ack", "message_ack", [true, true, true]),
-        (
-            "message_delivery_list",
-            "message_delivery_list",
-            [true, true, false],
-        ),
+        ("wait_notice_prepare", "wait_notice_prepare", [true, true, true]),
+        ("wait_notice_send", "wait_notice_send", [true, true, true]),
+        ("message_delivery_list", "message_delivery_list", [true, true, false]),
         ("history_list", "history_list", [true, true, false]),
         ("changes_list", "changes_list", [true, true, true]),
         ("session_inbox", "session_inbox", [true, true, true]),

@@ -158,6 +158,8 @@ async fn record_checkpoint(
     .execute(&mut *db)
     .await?;
     let required_dependencies = load_required_dependencies(db, work.project, work.task).await?;
+    let coordination_waits =
+        checklist_store_projects::waits::load_task_waits(db, work.project, work.task).await?;
     let changes_since_prior = load_changes_since_prior(db, work, attempt, prior).await?;
     sanitize_ordinary_reply(value);
     value["checkpoint_id"] = json!(checkpoint);
@@ -168,6 +170,7 @@ async fn record_checkpoint(
     value["remaining_steps"] = parsed.remaining_steps.clone();
     value["open_issues"] = parsed.open_issues.clone();
     value["waits"] = parsed.waits.clone();
+    value["coordination_waits"] = coordination_waits;
     value["required_dependencies"] = json!(required_dependencies);
     value["evidence_refs"] = parsed.evidence_refs.clone();
     value["handoff"] = parsed.handoff.clone();

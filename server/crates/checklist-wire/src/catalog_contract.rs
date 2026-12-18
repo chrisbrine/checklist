@@ -9,16 +9,11 @@ pub fn ignored_revision(name: &str, read_only: bool) -> bool {
     (read_only && !matches!(name, "policy_preview" | "review_prepare" | "work_resume"))
         || matches!(
             name,
-            "attachment_cleanup_preview"
-                | "attachment_read_release"
-                | "backup_create"
-                | "backup_incomplete_preview"
-                | "backup_incomplete_retire"
-                | "backup_retention_apply_answer"
-                | "import_preview"
-                | "message_mentions_prepare"
-                | "message_send"
-                | "session_attach_task"
+            "attachment_cleanup_preview" | "attachment_read_release" | "backup_create"
+                | "backup_incomplete_preview" | "backup_incomplete_retire"
+                | "backup_retention_apply_answer" | "import_preview"
+                | "message_mentions_prepare" | "message_send" | "session_attach_task"
+                | "wait_notice_prepare" | "wait_notice_send"
         )
 }
 
@@ -107,7 +102,13 @@ fn workflow_input_rule(name: &str) -> Option<&'static str> {
         "changes_list" => Some(
             "Give task_id or triage_id with project_id, or use scope=my_work (project_id optional).",
         ),
+        "wait_notice_prepare" => Some("Give exactly one of source_task_id or source_triage_id."),
+        "work_handoff_prepare" => Some("Give exactly one of task_id or triage_id."),
+        "work_reservations_preview" => Some("Give proposals or triage_id."),
         "work_resume" => Some("Give exactly one of task_id or triage_id."),
+        "work_wait_record" => Some(
+            "action=register needs a waiter (waiting_task_id or waiter_session_id), one target (target_task_id, target_triage_id or target_session_id), reason, responsible_party and release_event; update, withdraw and release need wait_id and expected_revision.",
+        ),
         _ => None,
     }
 }
@@ -249,6 +250,10 @@ const REQUIRED_FIELDS: &[(&[&str], &[&str])] = &[
         &["review_request"],
         &["task_id", "expected_revision", "target_manifest_id", "gate"],
     ),
+    (&["triage_overview", "triage_parallel_suggest", "triage_outcome"], &["triage_id"]),
+    (&["wait_notice_prepare"], &["event_kind"]),
+    (&["wait_notice_send"], &["notice_plan_id"]),
+    (&["work_wait_record"], &["action"]),
     (&["work_claim"], &["task_id", "expected_revision"]),
     (
         &["work_health_respond"],

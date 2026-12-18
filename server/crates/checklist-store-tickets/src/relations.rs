@@ -38,7 +38,7 @@ pub async fn prerequisites(
         .unwrap_or_default())
 }
 
-pub(crate) async fn prerequisites_many(
+pub async fn prerequisites_many(
     db: &mut PgConnection,
     p: &str,
     tasks: &[&str],

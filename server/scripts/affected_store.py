@@ -58,6 +58,8 @@ STORE_GATE_SPECS = {
         "backup-records", "records-service", "cursors",
     )),
     "pass31": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "authority", "activity", "activity-service", "agent-service", "project-service", "owner-service", "communication-service")),
+    "pass32": ("registry", ("checklist-client",), ("routing", "communication", "communication-service", "activity", "activity-service", "agent-service", "native-service", "owner-service", "project-service")),
+    "pass33": ("registry", ("checklist-client",), ("projects", "tickets", "triage", "routing", "communication", "communication-service", "activity-service", "agent-service", "authority", "owner-service", "project-service", "review-mutations")),
     "scenarios": ("assembled", ("checklist-cli", "object_operations", "edge"), (
         "tickets", "triage", "authority", "review", "review-mutations", "communication",
         "communication-service", "media-authoring", "media-decisions", "media-intake",
@@ -191,16 +193,10 @@ STORE_GATE_SPECS = {
     )),
     "attachment_read_replay": ("api", ("object_operations",), ("records-service", "retention-effects")),
     "upload_reissue_parity": ("registry", ("object_operations",), ("media-intake", "media-service")),
-    "move_import": ("identity", ("checklist-api-registry", "checklist-cli", "cli_move"), (
-        "records", "activity", "activity-service", "media-decisions",
-    )),
+    "move_import": ("identity", ("checklist-api-registry", "checklist-cli", "cli_move"), ("records", "activity", "activity-service", "media-decisions")),
     "move_verify": ("identity", ("checklist-cli", "cli_move"), ("records",)),
-    "native_capture": ("asm_native", (), (
-        "native", "native-service", "authority", "project-access", "owner-service",
-    )),
-    "native_cli": ("asm_native", (), (
-        "native", "native-service", "agent-service", "project-access", "owner-service",
-    )),
+    "native_capture": ("asm_native", (), ("native", "native-service", "authority", "project-access", "owner-service")),
+    "native_cli": ("asm_native", (), ("native", "native-service", "agent-service", "project-access", "owner-service")),
     "native_desktop": ("registry", ("checklist-cli", "native", "checklist-client", "checklist-server"), (
         "native", "native-service", "agent-service", "project-access", "activity-service",
     )),

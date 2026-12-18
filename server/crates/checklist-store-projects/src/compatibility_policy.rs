@@ -107,19 +107,10 @@ pub async fn preview_policy(
 
 fn validate_raw_policy(raw: &Value, current: &Value) -> Result<(), Fault> {
     let allowed_fields = [
-        "routing_preset",
-        "allowed_providers",
-        "roles",
-        "required_gates",
-        "task_kind_overrides",
-        "review_batch_policy",
-        "lane_capacities",
-        "assistant_relay_grants",
-        "coordinator_session_id",
-        "allow_human_decision_evidence",
-        "review_requirements",
-        "agent_rule_changes",
-        "release_set_holds",
+        "routing_preset", "allowed_providers", "roles", "required_gates", "task_kind_overrides",
+        "review_batch_policy", "lane_capacities", "max_parallel", "assistant_relay_grants",
+        "coordinator_session_id", "allow_human_decision_evidence", "review_requirements",
+        "agent_rule_changes", "release_set_holds",
     ];
     let fields = raw.as_object().ok_or(Error::InvalidInput)?;
     if !fields
@@ -190,6 +181,9 @@ fn validate_policy_values(raw: &Value) -> Result<(), Fault> {
         || raw
             .get("task_kind_overrides")
             .is_some_and(|v| !v.is_array())
+        || raw
+            .get("max_parallel")
+            .is_some_and(|v| !v.as_i64().is_some_and(|n| (1..=20).contains(&n)))
     {
         return Err(Fault::code("INVALID_INPUT"));
     }

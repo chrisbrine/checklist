@@ -1,6 +1,7 @@
 //! Ticket records and prerequisite projections over an admitted connection.
 
 pub mod compact;
+pub mod coordination;
 mod projection;
 mod relations;
 
@@ -11,7 +12,7 @@ use sqlx::PgConnection;
 use std::collections::HashMap;
 
 pub use projection::{ProjectionFields, project_many};
-pub use relations::{prerequisites, relation_list};
+pub use relations::{prerequisites, prerequisites_many, relation_list};
 
 macro_rules! sql_ticket_select { () => { "SELECT t.details || jsonb_strip_nulls(jsonb_build_object(
     'id',t.id,'project_id',t.project_id,'key',t.key,'epic_id',t.epic_id,'status_id',t.status_id,'title',t.title,
