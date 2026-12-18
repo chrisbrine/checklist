@@ -70,6 +70,65 @@ async fn mac_delivery_hint_claims_only_its_exact_committed_note() {
     );
 }
 
+#[tokio::test]
+async fn transport_check_preserves_admission_token_revocation_and_primary_fences() {
+    let case = Case::new(DesktopProvider::Codex, true).await;
+    let access = &case.machine.access_token;
+    let service = case.fixture.service.access_handle();
+    let (scope, before) = service.delivery_hint_page(access, None).await.unwrap();
+    let _note = case.note(false).await;
+    let (_, page) = service
+        .delivery_hint_page(access, Some((&scope, before.checkpoint)))
+        .await
+        .unwrap();
+    let witnesses = [page.hints[0].1.authority.clone()];
+
+    // Exclusive ADMISSION_LOCK (recover_owner / fence) must still serialize transport checks.
+    let maint_primary = checklist_store_core::Primary::for_verified_primary(
+        case.fixture.pool.clone(),
+        case.fixture.store.identity(),
+    );
+    let (maint_tx, _) = maint_primary.begin_maintenance(None).await.unwrap();
+    assert!(
+        service
+            .check_delivery_hint_transport(access, &scope, &witnesses)
+            .await
+            .is_err()
+    );
+    maint_tx.rollback().await.unwrap();
+
+    // Token revocation and primary block must both fail closed immediately.
+    let token_id: Uuid = access.split('.').nth(2).unwrap().parse().unwrap();
+    sqlx::query("UPDATE checklist.auth_tokens SET revoked_at=clock_timestamp() WHERE id=$1")
+        .bind(token_id)
+        .execute(&case.fixture.pool)
+        .await
+        .unwrap();
+    assert!(
+        service
+            .check_delivery_hint_transport(access, &scope, &witnesses)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE checklist.auth_tokens SET revoked_at=NULL WHERE id=$1")
+        .bind(token_id)
+        .execute(&case.fixture.pool)
+        .await
+        .unwrap();
+    service
+        .check_delivery_hint_transport(access, &scope, &witnesses)
+        .await
+        .unwrap();
+
+    case.fixture.service.block_primary();
+    assert!(
+        service
+            .check_delivery_hint_transport(access, &scope, &witnesses)
+            .await
+            .is_err()
+    );
+}
+
 async fn assert_desktop_frame(case: &Case, note: &Value, frame: Value) {
     assert_eq!(
         frame,

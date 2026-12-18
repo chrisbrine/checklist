@@ -33,15 +33,16 @@ pub(super) async fn database_at(
 ) -> Result<Arc<PgPool>, &'static str> {
     // SQLx snapshots these variables when parsing a URL. The service uses only
     // the configured endpoint, trust roots and startup options.
-    if [
+    const BLOCKED_ENV: [&str; 5] = [
         "PGHOSTADDR",
         "PGOPTIONS",
         "PGSSLROOTCERT",
         "PGSSLCERT",
         "PGSSLKEY",
-    ]
-    .iter()
-    .any(|name| env::var_os(name).is_some())
+    ];
+    if BLOCKED_ENV
+        .into_iter()
+        .any(|name| env::var_os(name).is_some())
     {
         return Err("unmanaged PostgreSQL environment options");
     }
@@ -76,7 +77,7 @@ pub(super) async fn database_at(
         }
     }
     let limit = if settings.identity_key_file.is_some() {
-        32
+        28
     } else {
         8
     };
@@ -136,9 +137,7 @@ pub(super) async fn migration_ledger(
     let matches = found.len() == expected.clone().count()
         && expected
             .zip(&found)
-            .all(|(migration, (version, checksum, success))| {
-                *success && *version == migration.version && checksum == migration.checksum.as_ref()
-            });
+            .all(|(m, (v, c, ok))| *ok && *v == m.version && c == m.checksum.as_ref());
     Ok(matches.then_some(found))
 }
 
@@ -158,11 +157,11 @@ pub(super) async fn object_client(
     }
     if [&settings.s3_region, &access, &secret]
         .into_iter()
-        .any(|value| {
-            value.trim().is_empty()
-                || header::HeaderValue::from_str(value)
+        .any(|v| {
+            v.trim().is_empty()
+                || header::HeaderValue::from_str(v)
                     .ok()
-                    .and_then(|value| value.to_str().ok().map(|_| ()))
+                    .and_then(|h| h.to_str().ok().map(|_| ()))
                     .is_none()
         })
     {
@@ -225,10 +224,9 @@ async fn object_transport(
 
 fn parse_roots(pem: &[u8]) -> Result<Vec<Certificate>, &'static str> {
     let certs = Certificate::from_pem_bundle(pem).map_err(|_| "invalid CA bundle")?;
-    if certs.is_empty() {
-        return Err("invalid CA bundle");
-    }
-    Ok(certs)
+    (!certs.is_empty())
+        .then_some(certs)
+        .ok_or("invalid CA bundle")
 }
 
 fn valid_bucket(bucket: &str) -> bool {
@@ -248,14 +246,12 @@ fn valid_bucket(bucket: &str) -> bool {
 }
 
 pub(super) async fn object_readiness(objects: &AmazonS3) -> bool {
+    let opts = PaginatedListOptions {
+        max_keys: Some(1),
+        ..PaginatedListOptions::default()
+    };
     objects
-        .list_paginated(
-            Some("_checklist_readiness"),
-            PaginatedListOptions {
-                max_keys: Some(1),
-                ..PaginatedListOptions::default()
-            },
-        )
+        .list_paginated(Some("_checklist_readiness"), opts)
         .await
         .is_ok()
 }
@@ -294,8 +290,6 @@ impl HttpService for BoundedProbeHttp {
 }
 
 fn probe_body_limit() -> HttpError {
-    HttpError::new(
-        HttpErrorKind::Decode,
-        io::Error::other("S3 readiness response exceeds limit"),
-    )
+    let err = io::Error::other("S3 readiness response exceeds limit");
+    HttpError::new(HttpErrorKind::Decode, err)
 }

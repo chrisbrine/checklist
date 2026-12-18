@@ -6,7 +6,7 @@ use tokio::time::{sleep, timeout};
 #[tokio::test]
 async fn main_pools_start_empty_and_keep_their_limits() {
     let mut settings = Settings::default();
-    for (key, limit) in [(None, 8), (Some("identity".into()), 32)] {
+    for (key, limit) in [(None, 8), (Some("identity".into()), 28)] {
         settings.identity_key_file = key;
         let url = Url::parse("postgres://127.0.0.1:1/unused").unwrap();
         let pool = database_at(&settings, url).await.unwrap();

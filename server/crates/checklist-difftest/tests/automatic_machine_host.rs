@@ -202,6 +202,87 @@ async fn mac_hint_open_associates_only_a_current_machine_credential() {
     );
 }
 
+#[tokio::test]
+async fn unchanged_host_report_avoids_physical_host_row_lock_while_conflicts_and_renames_hold() {
+    let fixture = Fixture::new().await;
+    let machine = fixture.machine("automatic-lockfree-hints").await;
+    let _agent = fixture
+        .identity
+        .agent(&machine.key, &machine.credentials, &machine.binding)
+        .await;
+    let service = fixture.identity.service.access_handle();
+    let access = &machine.credentials.access_token;
+    let computer_id = Uuid::new_v4();
+    let report = MachineHost {
+        computer_id,
+        name: "Nalgrove".into(),
+        platform: MachinePlatform::Linux,
+    };
+    service
+        .open_delivery_hints(access, Some(&report))
+        .await
+        .unwrap();
+
+    let mut lock_tx = fixture.identity.pool.begin().await.unwrap();
+    let locked: Uuid = sqlx::query_scalar(
+        "SELECT computer_id FROM checklist.roster_physical_hosts WHERE computer_id=$1 FOR NO KEY UPDATE",
+    )
+    .bind(computer_id)
+    .fetch_one(&mut *lock_tx)
+    .await
+    .unwrap();
+    assert_eq!(locked, computer_id);
+
+    tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        service.open_delivery_hints(access, Some(&report)),
+    )
+    .await
+    .expect("unchanged host report must not block on roster_physical_hosts FOR NO KEY UPDATE")
+    .unwrap();
+    assert_host_conflicts(&service, access, &report).await;
+    lock_tx.rollback().await.unwrap();
+
+    let renamed = MachineHost {
+        name: "Nalgrove Two".into(),
+        ..report
+    };
+    service
+        .open_delivery_hints(access, Some(&renamed))
+        .await
+        .unwrap();
+    assert_eq!(fixture.roster_computers().await[0]["name"], "Nalgrove Two");
+    assert_eq!(fixture.history().await.len(), 2);
+}
+
+async fn assert_host_conflicts(
+    service: &checklist_store_runtime::desktop_observations::HintIdentity,
+    access: &str,
+    report: &MachineHost,
+) {
+    use checklist_store_core::{AuthError, Error};
+    let wrong_platform = MachineHost {
+        platform: MachinePlatform::Macos,
+        ..report.clone()
+    };
+    assert!(matches!(
+        service
+            .open_delivery_hints(access, Some(&wrong_platform))
+            .await,
+        Err(AuthError::Store(Error::Conflict))
+    ));
+    let wrong_computer = MachineHost {
+        computer_id: Uuid::new_v4(),
+        ..report.clone()
+    };
+    assert!(matches!(
+        service
+            .open_delivery_hints(access, Some(&wrong_computer))
+            .await,
+        Err(AuthError::Store(Error::Conflict))
+    ));
+}
+
 fn host(id: Uuid, name: &str) -> Value {
     json!({"computer_id":id,"name":name,"platform":"macos"})
 }

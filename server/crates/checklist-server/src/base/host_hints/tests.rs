@@ -27,3 +27,33 @@ fn wake_context_header_is_optional_single_and_strict() {
         );
     }
 }
+
+#[tokio::test]
+async fn wait_for_shutdown_resolves_only_on_true_and_never_spins_on_dropped_sender() {
+    let (_tx, mut dropped_rx) = watch::channel(false);
+    drop(_tx);
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(30),
+        wait_for_shutdown(&mut dropped_rx),
+    )
+    .await;
+    assert!(dropped.is_err(), "dropped false sender must stay pending");
+
+    let (tx, mut rx) = watch::channel(false);
+    let _ = tx.send(false);
+    let still_open =
+        tokio::time::timeout(Duration::from_millis(30), wait_for_shutdown(&mut rx)).await;
+    assert!(still_open.is_err(), "false update must stay pending");
+
+    let waiter = tokio::spawn(async move { wait_for_shutdown(&mut rx).await });
+    let _ = tx.send(true);
+    tokio::time::timeout(Duration::from_millis(200), waiter)
+        .await
+        .expect("true update must wake shutdown waiter")
+        .unwrap();
+
+    let (_tx2, mut already) = watch::channel(true);
+    tokio::time::timeout(Duration::from_millis(50), wait_for_shutdown(&mut already))
+        .await
+        .expect("already-true receiver must resolve immediately");
+}

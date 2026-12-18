@@ -51,15 +51,9 @@ async fn assert_bad_context_headers_rejected(client: &reqwest::Client, url: &str
     assert_eq!(dup.status(), 400);
 }
 
-#[tokio::test]
-async fn http_hint_stream_preserves_legacy_clients_and_serves_opted_in_context() {
-    let case = container_case().await;
-    let (wake_tx, wake_rx) = watch::channel(());
-    let router = checklist_server::base::hint_router_for_fixture(
-        case.fixture.service.access_handle(),
-        wake_rx,
-        CursorKey::new(1, [7; 32]),
-    );
+async fn serve_hint_router(
+    router: axum::Router,
+) -> (String, tokio::task::JoinHandle<()>, reqwest::Client) {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -69,6 +63,20 @@ async fn http_hint_stream_preserves_legacy_clients_and_serves_opted_in_context()
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    (url, server, client)
+}
+
+#[tokio::test]
+async fn http_hint_stream_preserves_legacy_clients_and_serves_opted_in_context() {
+    let case = container_case().await;
+    let (wake_tx, wake_rx) = watch::channel(());
+    let router = checklist_server::base::hint_router_for_fixture(
+        case.fixture.service.access_handle(),
+        wake_rx,
+        None,
+        CursorKey::new(1, [7; 32]),
+    );
+    let (url, server, client) = serve_hint_router(router).await;
     let token = &case.machine.access_token;
 
     assert_bad_context_headers_rejected(&client, &url, token).await;
@@ -198,4 +206,45 @@ async fn hints_sql_explain_uses_pk_index_lookups_for_wake_context() {
     assert!(!plan.contains("Seq Scan on epics"), "{plan}");
     assert!(!plan.contains("Seq Scan on messages m"), "{plan}");
     assert!(!plan.contains("Seq Scan on sessions a"), "{plan}");
+}
+
+#[tokio::test]
+async fn http_hint_stream_closes_cleanly_on_shutdown_and_rejects_new_connects() {
+    let case = container_case().await;
+    let (_wake_tx, wake_rx) = watch::channel(());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let router = checklist_server::base::hint_router_for_fixture(
+        case.fixture.service.access_handle(),
+        wake_rx,
+        Some(shutdown_rx),
+        CursorKey::new(1, [9; 32]),
+    );
+    let (url, server, client) = serve_hint_router(router).await;
+    let token = &case.machine.access_token;
+
+    let mut sse = open_sse(&client, &url, token, true).await;
+    let _ = shutdown_tx.send(true);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(2), sse.next())
+        .await
+        .expect("hint stream must close promptly on shutdown")
+        .expect("shutdown must end stream cleanly without network error");
+    assert!(ended.is_none(), "expected clean SSE EOF on shutdown");
+
+    let unauth = client
+        .get(&url)
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    let refused = client
+        .get(&url)
+        .bearer_auth(token)
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 503);
+    server.abort();
 }

@@ -1,6 +1,6 @@
 //! Proactive hint-stream renewal helpers (CL-710).
 
-use super::{HintStream, PAUSE};
+use super::HintStream;
 use crate::hint::HintFrame;
 use checklist_client::commands::{Error, Machine};
 use std::time::Duration;
@@ -24,19 +24,15 @@ pub fn hint_renewal_window(
         (secs / 2).max(1)
     };
     let limit = rotate_after.min(Duration::from_secs(safe));
-    let renew_at = if lead.is_zero() {
-        limit
-    } else if limit > lead {
+    if lead.is_zero() {
+        return (limit, limit);
+    }
+    let renew_at = if limit > lead {
         limit - lead
     } else {
         (limit / 2).max(Duration::from_secs(1))
     };
-    let rotate_at = if lead.is_zero() {
-        renew_at
-    } else {
-        renew_at.saturating_sub(margin)
-    };
-    (renew_at, rotate_at)
+    (renew_at, renew_at.saturating_sub(margin))
 }
 
 /// Machine credential for a hint stream with its proactive renewal window and rotation watch.
@@ -67,32 +63,24 @@ pub(super) enum NextFrame {
     Renew,
 }
 
-pub(super) fn renew_sleep(lasted: Duration) -> Duration {
-    if lasted >= MIN_RENEW_AGE {
-        Duration::ZERO
-    } else {
-        PAUSE
-    }
-}
-
-pub(super) async fn sleep_if_nonzero(sleep: Duration) {
-    if !sleep.is_zero() {
-        tokio::time::sleep(sleep).await;
-    }
-}
-
 pub(super) async fn next_or_renew<S: HintStream>(
     stream: &mut S,
     deadline: Option<Instant>,
     rotated: Option<&mut watch::Receiver<u64>>,
 ) -> Result<NextFrame, Error> {
     let step = next_or_rotated(stream, rotated);
-    let Some(at) = deadline else {
-        return step.await;
-    };
-    tokio::time::timeout_at(at, step)
-        .await
-        .unwrap_or(Ok(NextFrame::Renew))
+    match deadline {
+        Some(at) => tokio::time::timeout_at(at, step)
+            .await
+            .unwrap_or(Ok(NextFrame::Renew)),
+        None => step.await,
+    }
+}
+
+pub(super) fn rotated_disconnect(error: &Error, rx: &watch::Receiver<u64>, before: u64) -> bool {
+    let disconnected = matches!(error, Error::Network)
+        || matches!(error, Error::Http(status) if status.as_u16() == 401);
+    disconnected && (rx.has_changed().unwrap_or(false) || *rx.borrow() != before)
 }
 
 async fn next_or_rotated<S: HintStream>(
@@ -102,31 +90,33 @@ async fn next_or_rotated<S: HintStream>(
     let Some(rx) = rotated else {
         return read_frame(stream).await;
     };
+    let before = *rx.borrow();
+    let result = race_read_and_rotation(stream, rx).await;
+    if let Err(error) = &result
+        && rotated_disconnect(error, rx, before)
+    {
+        return Ok(NextFrame::Renew);
+    }
+    result
+}
+
+async fn race_read_and_rotation<S: HintStream>(
+    stream: &mut S,
+    rx: &mut watch::Receiver<u64>,
+) -> Result<NextFrame, Error> {
     let mut watch_open = true;
     let mut watch = std::pin::pin!(rx.changed());
     let mut read = std::pin::pin!(read_frame(stream));
     std::future::poll_fn(|cx| {
-        if watch_open && poll_watch_rotated(watch.as_mut(), cx, &mut watch_open) {
-            return std::task::Poll::Ready(Ok(NextFrame::Renew));
+        if watch_open && let std::task::Poll::Ready(changed) = watch.as_mut().poll(cx) {
+            if changed.is_ok() {
+                return std::task::Poll::Ready(Ok(NextFrame::Renew));
+            }
+            watch_open = false;
         }
         read.as_mut().poll(cx)
     })
     .await
-}
-
-fn poll_watch_rotated(
-    watch: std::pin::Pin<&mut impl Future<Output = Result<(), watch::error::RecvError>>>,
-    cx: &mut std::task::Context<'_>,
-    watch_open: &mut bool,
-) -> bool {
-    match watch.poll(cx) {
-        std::task::Poll::Ready(Ok(())) => true,
-        std::task::Poll::Ready(Err(_)) => {
-            *watch_open = false;
-            false
-        }
-        std::task::Poll::Pending => false,
-    }
 }
 
 async fn read_frame<S: HintStream>(stream: &mut S) -> Result<NextFrame, Error> {
@@ -135,3 +125,6 @@ async fn read_frame<S: HintStream>(stream: &mut S) -> Result<NextFrame, Error> {
         .await?
         .map_or(NextFrame::Ended, |f| NextFrame::Frame(Box::new(f))))
 }
+
+#[cfg(test)]
+mod tests;

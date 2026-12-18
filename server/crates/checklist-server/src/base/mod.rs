@@ -30,9 +30,9 @@ use health::Probes;
 #[cfg(feature = "difftest-fixture")]
 pub use host_hints::hint_router_for_fixture;
 use listener::{LimitedListener, Peer, TransportOutput};
-pub use private_backup::{run as run_private_backup_worker, seal_object_delta};
 #[cfg(feature = "difftest-fixture")]
 pub use private_backup::seal_object_delta_for_fixture;
+pub use private_backup::{run as run_private_backup_worker, seal_object_delta};
 pub use protect_upgrade::protect_upgrade_backup;
 #[cfg(feature = "difftest-fixture")]
 pub use protect_upgrade::protect_upgrade_backup_for_fixture;
@@ -99,8 +99,9 @@ async fn serve(
     let mut probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
     let (client, operator, client_authority, operator_authority) = bind_listeners(&config).await?;
 
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runtime = if composed {
-        application::Application::open(&config, &postgres, &client_authority).await?
+        application::Application::open(&config, &postgres, &client_authority, shutdown_rx).await?
     } else {
         None
     };
@@ -135,6 +136,7 @@ async fn serve(
         _result = &mut serve => { _result?; }
         () = shutdown => {
             probes.start_quiescing();
+            let _ = shutdown_tx.send(true);
             control.graceful_shutdown(Some(DRAIN_TIMEOUT));
             if let Ok(result) = timeout(DRAIN_TIMEOUT, &mut serve).await {
                 result?;
@@ -305,7 +307,15 @@ fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
     }
 }
 
-fn log_listening() { tracing::info!("server listening"); }
-fn log_stopped() { tracing::info!("server stopped"); }
-fn log_interrupt_received() { tracing::info!(signal = "SIGINT", "shutting down"); }
-fn log_interrupt_unavailable() { tracing::error!("could not listen for SIGINT"); }
+fn log_listening() {
+    tracing::info!("server listening");
+}
+fn log_stopped() {
+    tracing::info!("server stopped");
+}
+fn log_interrupt_received() {
+    tracing::info!(signal = "SIGINT", "shutting down");
+}
+fn log_interrupt_unavailable() {
+    tracing::error!("could not listen for SIGINT");
+}

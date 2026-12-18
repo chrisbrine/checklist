@@ -4725,6 +4725,18 @@
       ]
     },
     {
+      "id": "2d1014562d80",
+      "sql": "SELECT m.physical_host_id, h.name, h.platform FROM checklist.identity_machines m LEFT JOIN checklist.roster_physical_hosts h ON h.computer_id = m.physical_host_id WHERE m.issuer_id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-identity",
+          "file": "server/crates/checklist-store-identity/src/host_report.rs",
+          "function": "check_unchanged",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "2d1079b1a502",
       "sql": "UPDATE checklist.relations r SET state='removed', revision=revision+1,details=details || jsonb_build_object('removed_at',statement_timestamp()) WHERE project_id=$1 AND id=$5 AND source_task_id=$2 AND state<>'removed' AND ($3::text IS NULL OR target_task_id=$3) AND ($4::text IS NULL OR relation=$4) RETURNING r.details || jsonb_strip_nulls(jsonb_build_object( 'id',r.id,'project_id',r.project_id,'revision',r.revision,'source_task_id',r.source_task_id, 'target_task_id',CASE WHEN r.state <> 'unresolved' AND r.details->>'original_target_task_id' IS NULL THEN r.target_task_id END, 'relation',r.relation,'required',r.required,'state',r.state,'created_at',r.created_at))",
       "sites": [
@@ -12969,7 +12981,7 @@
         {
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/host_report.rs",
-          "function": "authorize_association",
+          "function": "lock_association",
           "kind": "query_scalar"
         }
       ]
@@ -15385,7 +15397,7 @@
         {
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/host_report.rs",
-          "function": "report_machine_host",
+          "function": "apply_host_report",
           "kind": "query"
         },
         {
@@ -22657,7 +22669,7 @@
         {
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/host_report.rs",
-          "function": "report_machine_host",
+          "function": "apply_host_report",
           "kind": "query"
         },
         {

@@ -10,6 +10,7 @@ pub(super) struct Startup {
     pub(super) origin: Origin,
     pub(super) store: Arc<Store>,
     pub(super) worker_store: Arc<Store>,
+    pub(super) hint_store: Arc<Store>,
     pub(super) listener_pool: PgPool,
     pub(super) primary: PoolConnection<Postgres>,
 }
@@ -42,19 +43,19 @@ impl Startup {
             return Err("remote production primary requires pinned store identity");
         }
         let background_pool = pool_lane(pool, 8);
+        let hint_pool = pool_lane(pool, 4);
         let listener_pool = pool_lane(pool, 1 + u32::from(settings.web_gateway_peer.is_some()));
         let primary = primary_guard(&background_pool).await?;
         let identity = store_identity(settings, pool, configured).await?;
-        let store = Arc::new(Store::for_verified_primary(
-            pool.clone(),
-            identity,
-            AdmissionKey::new(&admission_key),
-        ));
-        let worker_store = Arc::new(Store::for_verified_primary(
-            background_pool,
-            identity,
-            AdmissionKey::new(&admission_key),
-        ));
+        let open = |l| {
+            Arc::new(Store::for_verified_primary(
+                l,
+                identity,
+                AdmissionKey::new(&admission_key),
+            ))
+        };
+        let (store, worker_store, hint_store) =
+            (open(pool.clone()), open(background_pool), open(hint_pool));
         verify_stores(&store, &worker_store).await?;
         Ok(Self {
             verifier,
@@ -62,6 +63,7 @@ impl Startup {
             origin,
             store,
             worker_store,
+            hint_store,
             listener_pool,
             primary,
         })
@@ -79,10 +81,9 @@ async fn primary_guard(background_pool: &PgPool) -> Result<PoolConnection<Postgr
         .fetch_one(&mut *primary)
         .await
         .map_err(|_| "primary guard unavailable")?;
-    if !owned {
-        return Err("another application runtime holds writer startup authority");
-    }
-    Ok(primary)
+    owned
+        .then_some(primary)
+        .ok_or("another application runtime holds writer startup authority")
 }
 
 async fn store_identity(
@@ -99,21 +100,18 @@ async fn store_identity(
             .await
             .map_err(|_| "application store initialization failed")?;
     }
-    let identity = match configured {
-        Some(identity) => identity,
-        None => {
-            let (server_id, incarnation): (Uuid, Uuid) =
-                sqlx::query_as("SELECT server_id,incarnation FROM checklist.installation")
-                    .fetch_one(pool)
-                    .await
-                    .map_err(|_| "application store identity unavailable")?;
-            Identity {
-                server_id,
-                incarnation,
-            }
-        }
-    };
-    Ok(identity)
+    if let Some(identity) = configured {
+        return Ok(identity);
+    }
+    let (server_id, incarnation): (Uuid, Uuid) =
+        sqlx::query_as("SELECT server_id,incarnation FROM checklist.installation")
+            .fetch_one(pool)
+            .await
+            .map_err(|_| "application store identity unavailable")?;
+    Ok(Identity {
+        server_id,
+        incarnation,
+    })
 }
 
 pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
@@ -121,7 +119,9 @@ pub(in crate::base) fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
     PgPoolOptions::new()
         .max_connections(connections)
         .acquire_timeout(Duration::from_secs(2))
-        .connect_lazy_with(checklist_store_core::postgres::configure_connect_options(options))
+        .connect_lazy_with(checklist_store_core::postgres::configure_connect_options(
+            options,
+        ))
 }
 
 async fn verify_stores(store: &Store, worker_store: &Store) -> Result<(), &'static str> {
@@ -136,6 +136,42 @@ async fn verify_stores(store: &Store, worker_store: &Store) -> Result<(), &'stat
     worker_store
         .restart_http_operations()
         .await
-        .map_err(|_| "operation restart reconciliation failed")?;
-    Ok(())
+        .map_err(|_| "operation restart reconciliation failed")
+}
+
+pub(super) type Identities = (
+    IdentityService,
+    Arc<IdentityService>,
+    Arc<HintIdentity>,
+    OperatorAuthority,
+);
+
+pub(super) fn bind_identities(
+    settings: &Settings,
+    startup: &Startup,
+) -> Result<Identities, &'static str> {
+    let bind = |store: &Arc<Store>, msg| {
+        IdentityService::new(
+            store.clone(),
+            startup.origin.clone(),
+            &startup.verifier,
+            settings.key_version,
+        )
+        .map_err(|_| msg)
+    };
+    let (identity_service, operator) = bind(&startup.store, "could not bind application identity")?;
+    let t3_origin = settings
+        .t3_origin
+        .as_deref()
+        .map(Origin::parse)
+        .transpose()
+        .map_err(|_| "invalid approved T3 origin")?;
+    let (worker_identity, _) = bind(&startup.worker_store, "could not bind worker identity")?;
+    let (hint_identity, _) = bind(&startup.hint_store, "could not bind hint identity")?;
+    Ok((
+        identity_service.with_t3_origin(t3_origin),
+        Arc::new(worker_identity),
+        hint_identity.access_handle(),
+        operator,
+    ))
 }

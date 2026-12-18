@@ -1,9 +1,9 @@
 //! The hint consumer of one container issuer.
 
 mod renewal;
-pub use renewal::{HintMachine, hint_renewal_window};
 pub(crate) use renewal::{Connected, Opened};
-use renewal::{NextFrame, next_or_renew, renew_sleep, sleep_if_nonzero};
+pub use renewal::{HintMachine, hint_renewal_window};
+use renewal::{MIN_RENEW_AGE, NextFrame, next_or_renew, rotated_disconnect};
 
 use crate::{
     hint::{DeliveryHint, DeliveryHints, HintFrame},
@@ -90,20 +90,8 @@ impl HintStream for DeliveryHints {
 
 struct MachineServer<M>(M);
 
-impl<M: MachineSource> MachineServer<M> {
-    async fn machine(&self) -> Result<Option<Machine>, Error> {
-        self.0
-            .machine()
-            .await
-            .map_err(|_| Error::Protocol("container machine state unavailable"))
-    }
-
-    async fn hint_machine(&self) -> Result<Option<HintMachine>, Error> {
-        self.0
-            .hint_machine()
-            .await
-            .map_err(|_| Error::Protocol("container machine state unavailable"))
-    }
+fn state_unavailable(_: io::Error) -> Error {
+    Error::Protocol("container machine state unavailable")
 }
 
 impl<M: MachineSource> Server for MachineServer<M> {
@@ -113,19 +101,29 @@ impl<M: MachineSource> Server for MachineServer<M> {
         &self,
         checkpoint: Option<&str>,
     ) -> Result<Option<Opened<DeliveryHints>>, Error> {
-        let Some(lease) = self.hint_machine().await? else {
-            return Ok(None);
-        };
-        let stream = DeliveryHints::connect(&lease.machine, checkpoint).await?;
-        Ok(Some(Opened {
-            stream,
-            renew_after: Some(lease.renew_after),
-            rotated: Some(lease.rotated),
-        }))
+        for attempt in 0..2 {
+            let Some(lease) = self.0.hint_machine().await.map_err(state_unavailable)? else {
+                return Ok(None);
+            };
+            let before = *lease.rotated.borrow();
+            match DeliveryHints::connect(&lease.machine, checkpoint).await {
+                Ok(stream) => {
+                    return Ok(Some(Opened {
+                        stream,
+                        renew_after: Some(lease.renew_after),
+                        rotated: Some(lease.rotated),
+                    }));
+                }
+                Err(error)
+                    if attempt == 0 && rotated_disconnect(&error, &lease.rotated, before) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
     async fn inactive(&self, hint: &DeliveryHint) -> Result<(), Error> {
-        let Some(machine) = self.machine().await? else {
+        let Some(machine) = self.0.machine().await.map_err(state_unavailable)? else {
             return Ok(());
         };
         machine.inactive_delivery_hint(&hint.inactive_body()).await
@@ -133,14 +131,15 @@ impl<M: MachineSource> Server for MachineServer<M> {
 
     async fn result(&self, delivery: Uuid, body: Value) -> Result<(), Error> {
         let machine = self
+            .0
             .machine()
-            .await?
+            .await
+            .map_err(state_unavailable)?
             .ok_or(Error::Protocol("container issuer unpaired"))?;
         let reply = machine.delivery_result(&delivery.to_string(), body).await?;
-        if reply["data"]["recorded"] == true {
-            return Ok(());
-        }
-        Err(Error::Protocol("container result was not recorded"))
+        (reply["data"]["recorded"] == true)
+            .then_some(())
+            .ok_or(Error::Protocol("container result was not recorded"))
     }
 }
 
@@ -196,7 +195,9 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
             let outcome = self.connection().await;
             let (sleep, next) = self.next_pause(outcome, started.elapsed(), pause);
             pause = next;
-            sleep_if_nonzero(sleep).await;
+            if !sleep.is_zero() {
+                tokio::time::sleep(sleep).await;
+            }
         }
     }
 
@@ -284,7 +285,14 @@ impl<S: Server, P: ProcessProbe> Consumer<S, P> {
     ) -> (Duration, Duration) {
         match outcome {
             Ok(Connected::Unpaired) => return (UNPAIRED_PAUSE, PAUSE),
-            Ok(Connected::Renewed) => return (renew_sleep(lasted), PAUSE),
+            Ok(Connected::Renewed) => {
+                let sleep = if lasted >= MIN_RENEW_AGE {
+                    Duration::ZERO
+                } else {
+                    PAUSE
+                };
+                return (sleep, PAUSE);
+            }
             Ok(Connected::Ended) => {}
             Err(Error::Http(status)) if status.as_u16() == STALE_CHECKPOINT => {
                 self.checkpoint = None;

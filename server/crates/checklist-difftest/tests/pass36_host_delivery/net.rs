@@ -71,6 +71,7 @@ impl Net {
         let hints = checklist_server::base::hint_router_for_fixture(
             fixture.service.access_handle(),
             changes,
+            None,
             CursorKey::new(1, [36; 32]),
         );
         let (base, server) = fixture.serve_registry(Some(hints)).await;
