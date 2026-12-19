@@ -9,6 +9,7 @@ difftest-fixture = []
 
 [dependencies]
 axum.workspace = true
+checklist-wire = { path = "../checklist-wire" }
 futures-util.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

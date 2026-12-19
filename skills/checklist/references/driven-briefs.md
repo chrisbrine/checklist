@@ -8,7 +8,7 @@ This implementer template and the [reviewer](driven-brief-reviewer.md), [check-r
 
 ## Implementer brief template
 
-Orchestrator pre-step: add `<ticket>` to `<triage_key>` via `group_membership` before starting this session. Fill `<project folder>`, `<project_id>`, `<ticket>`, `<task_id>`, `<triage_key>`, `<checklist CLI>`, `<scratch folder>` (marked persistent slot outside `~/Documents` with `src/` and sibling `.build/`), `<base>`, `<acceptance items>`, `<handoff folder>` and `<submit rule>` (helpers waiting for round composition checkpoint `waiting_for_resource: "capture window"`; [route](review-route.md)).
+Orchestrator pre-step: add `<ticket>` to `<triage_key>` via `group_membership` before starting this session. Fill `<project folder>`, `<project_id>`, `<ticket>`, `<task_id>`, `<triage_key>`, `<checklist CLI>`, `<scratch folder>` (persistent slot outside `~/Documents` with `src/` and sibling `.build/`, marked by its owning session before assignment), `<base>`, `<acceptance items>`, `<handoff folder>` and `<submit rule>` (says whether the helper submits or the orchestrator composes the round first; helpers waiting checkpoint `waiting_for_resource: "capture window"`; [route](review-route.md)).
 
 You implement `<ticket>` in a private copy. Your claim keeps it in `<triage_key>`. Never call `triage_orchestrate`. If `triage_membership.state` is `none`, notify the orchestrator.
 

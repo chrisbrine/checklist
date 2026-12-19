@@ -264,6 +264,46 @@ mod tests {
         assert!(decode_stdio_request(&frame, false).is_err());
     }
 
+    // The server's /mcp route allows these claim and transfer tools 4 MiB.
+    const TRANSFER_TOOLS: [&str; 10] = [
+        "work_claim",
+        "work_checkpoint",
+        "work_scope_adjust",
+        "work_takeover",
+        "work_delegate",
+        "work_handoff_offer",
+        "work_handoff_accept",
+        "work_child_accept",
+        "batch_prepare",
+        "batch_claim",
+    ];
+
+    #[test]
+    fn stdio_mcp_forwards_transfer_tools_up_to_the_server_frame() {
+        for name in TRANSFER_TOOLS {
+            assert_frame_limit("tools/call", name, MAX_MCP_REQUEST_BYTES);
+        }
+        assert_frame_limit("tools/call", "work_submit", ORDINARY_MCP_REQUEST_BYTES);
+        assert_frame_limit("tools/list", "work_claim", ORDINARY_MCP_REQUEST_BYTES);
+    }
+
+    fn assert_frame_limit(method: &str, name: &str, limit: usize) {
+        let mut request = serde_json::to_vec(&json!({
+            "jsonrpc":"2.0","id":1,"method":method,"params":{"name":name}
+        }))
+        .unwrap();
+        request.resize(limit, b' ');
+        assert!(
+            decode_stdio_request(&request, false).is_ok(),
+            "{method} {name}"
+        );
+        request.push(b' ');
+        assert!(
+            decode_stdio_request(&request, false).is_err(),
+            "{method} {name}"
+        );
+    }
+
     #[test]
     fn stdio_mcp_respects_each_frame_budget() {
         for (method, name, limit) in [
@@ -278,14 +318,7 @@ mod tests {
             ("tools/call", "message_send", MESSAGE_MCP_REQUEST_BYTES),
             ("tools/list", "", ORDINARY_MCP_REQUEST_BYTES),
         ] {
-            let mut request = serde_json::to_vec(&json!({
-                "jsonrpc":"2.0","id":1,"method":method,"params":{"name":name}
-            }))
-            .unwrap();
-            request.resize(limit, b' ');
-            assert!(decode_stdio_request(&request, false).is_ok(), "{name}");
-            request.push(b' ');
-            assert!(decode_stdio_request(&request, false).is_err(), "{name}");
+            assert_frame_limit(method, name, limit);
         }
     }
 

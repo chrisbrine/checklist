@@ -1,6 +1,6 @@
 # Messages and queued writes
 
-Use `message_send` for attributed notes/replies and `session_list` for enrolled coworkers in scope ([coworker contact](coordinate-contact.md)). Keep the current ticket as context, omit `command_id` on new writes, ack deliveries with `message_ack`, and address requires-action directions before submit. Never change assignment just to send a note.
+Use `message_send` for attributed notes/replies and `session_list` for enrolled coworkers in scope ([coworker contact](coordinate-contact.md)). Keep the current ticket as context, omit `command_id` on new writes, ack deliveries with `message_ack`, and address requires-action directions before submit. Never change assignment just to send a note or send unrelated external communications.
 
 ### Scoped lookup and direct notes
 

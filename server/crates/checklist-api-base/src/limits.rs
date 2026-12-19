@@ -1,8 +1,11 @@
+pub use checklist_wire::json_input::mcp::mcp_tool_request_bytes as mcp_tool_body_limit;
+use checklist_wire::json_input::mcp::{MAX_MCP_REQUEST_BYTES, REVIEW_MCP_TOOLS};
+
 pub const KIB: usize = 1024;
 pub const MIB: usize = 1024 * KIB;
 
 pub const MAX_REQUEST_TARGET: usize = 16 * KIB;
-pub const ORDINARY_FRAME_BYTES: usize = 4 * MIB;
+pub const ORDINARY_FRAME_BYTES: usize = MAX_MCP_REQUEST_BYTES;
 pub const DOCUMENT_FRAME_BYTES: usize = 8 * MIB;
 pub const ORDINARY_REQUESTS: usize = 64;
 pub const DOCUMENT_REQUESTS: usize = 4;
@@ -31,10 +34,12 @@ pub enum LimitError {
 
 /// Count the authenticated review route against the existing ordinary frame.
 pub fn command_body_limit(method: &str) -> usize {
-    match method {
-        "message_send" => 2 * MIB,
-        "review_record" | "review_draft_save" | "batch_review_record" => ORDINARY_FRAME_BYTES,
-        _ => MIB,
+    if method == "message_send" {
+        2 * MIB
+    } else if REVIEW_MCP_TOOLS.contains(&method) {
+        ORDINARY_FRAME_BYTES
+    } else {
+        MIB
     }
 }
 
@@ -47,16 +52,6 @@ pub fn check_review_input(bytes: &[u8], limit: usize) -> Result<(), LimitError> 
         decoded_json_charge(bytes, command_decode_budget(limit))?;
     }
     Ok(())
-}
-
-pub fn mcp_tool_body_limit(name: &str) -> usize {
-    match name {
-        "message_send" => 2 * MIB + 4 * KIB,
-        "work_claim" | "work_checkpoint" | "work_scope_adjust" | "work_takeover"
-        | "work_delegate" | "work_handoff_offer" | "work_handoff_accept"
-        | "work_child_accept" | "batch_prepare" | "batch_claim" => ORDINARY_FRAME_BYTES,
-        _ => command_body_limit(name),
-    }
 }
 
 const EMPTY_RAW_RESULT_LEN: usize =
@@ -378,6 +373,21 @@ mod tests {
             decoded_json_charge(&oversized, 4095),
             Err(LimitError::DecodedBytes)
         );
+    }
+
+    #[test]
+    fn mcp_route_shares_the_stdio_tool_limits() {
+        use checklist_wire::json_input::mcp::TRANSFER_MCP_TOOLS;
+        for name in TRANSFER_MCP_TOOLS.into_iter().chain(REVIEW_MCP_TOOLS) {
+            assert_eq!(mcp_tool_body_limit(name), ORDINARY_FRAME_BYTES, "{name}");
+        }
+        for name in TRANSFER_MCP_TOOLS {
+            assert_eq!(command_body_limit(name), MIB, "{name}");
+        }
+        assert_eq!(mcp_tool_body_limit("message_send"), 2 * MIB + 4 * KIB);
+        assert_eq!(command_body_limit("message_send"), 2 * MIB);
+        assert_eq!(mcp_tool_body_limit("work_submit"), MIB);
+        assert_eq!(ORDINARY_FRAME_BYTES, 4 * MIB);
     }
 
     #[tokio::test]
