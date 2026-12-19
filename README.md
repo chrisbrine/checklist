@@ -19,10 +19,10 @@ Repository instructions do not authorize installation, deploys, enrollments, ext
 ## Architecture
 
 ```
- macOS app (SwiftUI) ──┐                       ┌── PostgreSQL 19 (domain state)
- web browser ── Authelia/Caddy ── web gateway ─┤
- agent CLI/MCP brokers ─────── HTTPS :8443 ── checklist-server
-                                               └── Garage 2.6 S3 ── checklist-transfer-edge (file bytes)
+ macOS app (SwiftUI) ───────────────────────────┐
+ web browser ── Authelia/Caddy ── web gateway ──┼── HTTPS :8443 ── checklist-server ─┬─ PostgreSQL 19 (domain state)
+ agent CLI/MCP brokers ─────────────────────────┘                                    └─ Garage 2.6 S3 (objects)
+ file bytes: clients ── presigned URLs ── checklist-transfer-edge ── Garage 2.6 S3
 ```
 
 The server owns records, policy, identity and authority. PostgreSQL holds domain state. The private S3 store holds immutable file bytes, which move through presigned URLs and the transfer edge rather than through the server process. Clients and brokers use the same HTTPS API, MCP endpoint and event stream. A connection failure never creates a local store. See [server architecture](docs/server/architecture.md), the [server plan](docs/server/plan.md) and [stack decisions](docs/server/decisions.md).
@@ -36,14 +36,14 @@ The server owns records, policy, identity and authority. PostgreSQL holds domain
 | `checklist-web-gateway` | `server/crates/checklist-web-gateway` | Private browser session proxy between the Authelia-protected web origin and the server. [Web client](docs/server/web-client.md) |
 | `checklist` CLI and brokers | `server/crates/checklist-cli*` | Command line, stdio MCP shim, macOS machine host and the Linux container host (`checklist-cli-container-host`) that proves container, provider and conversation identity. [Auth](docs/server/auth.md#machines-and-sessions) |
 | macOS client | `apps/macos/` | `ChecklistApp` (SwiftUI, package `ChecklistRemoteMac`, macOS 14+). The bundle ships the signed Rust `checklist` CLI and machine host and no local database. Owner signing uses a device-only Secure Enclave key. [macOS client](docs/server/ui.md) |
-| Private web client | `apps/web/` | One static frontend plus the `checklist-web-core` WebAssembly decoder. It reads projects, tickets, Needs You, media and Agents, and follows live events. When enabled, it offers four basic owner writes (answer, snooze or cancel a Needs You request, and send a note or agent message). The same frontend also builds into the Mac `ChecklistWebShell` WKWebView shell. [Web client](docs/server/web-client.md#shared-web-and-mac-interface) |
+| Private web client | `apps/web/`, `server/crates/checklist-web-core` | One static frontend plus the `checklist-web-core` WebAssembly decoder. It reads projects, tickets, Needs You, media and Agents, and follows live events. When enabled, it offers four basic owner writes (answer, snooze or cancel a Needs You request, and send a note or agent message). The same frontend also builds into the Mac `ChecklistWebShell` WKWebView shell. [Web client](docs/server/web-client.md#shared-web-and-mac-interface) |
 | Worker skill | `skills/checklist/` | The `checklist` agent skill: quick start, worker, coordinator and reviewer guides, deploy and diagnosis references. [SKILL.md](skills/checklist/SKILL.md) |
 | Quality checker | `server/crates/checklist-quality*`, `quality/` | Enforces file size, complexity, crate, dead-code and copy limits on `server/` and `apps/macos/`, and keeps the frozen legacy baseline. [Code quality limits](docs/agents/code-quality-limits.md) |
 
 ## Agents and connections
 
 - **Providers**: Claude, Codex and Gemini (Antigravity) each connect through the Rust `checklist` broker with verified host, session and workspace provenance. Agent containers on Nalgrove use the container host, and Macs use the bundled machine host ([client pre-setup](docs/server/ui.md#client-pre-setup)).
-- **Read-only CLI**: in enrolled containers, scripts can call the read-only tools through `/shared/bin/checklist connect|tools|call`. Mutating calls refuse with `READ_ONLY_CLI_CHANNEL`.
+- **Read-only CLI**: in enrolled containers, scripts can call the read-only tools through the host-provided command `/shared/bin/checklist connect|tools|call` (not a repository path). Mutating calls refuse with `READ_ONLY_CLI_CHANNEL`.
 - **Projects**: `project_resolve` resolves the caller's bound workspace and refuses `workspace_path`. Container workers create projects with `project_create` and bind their `/workspaces/<slug>` folder with `project_workspace_bind` ([setup](skills/checklist/references/setup.md)).
 - **Tool sets**: every MCP tool belongs to Work, Coordination, Review or Admin. Agents use only discovered tools and omit `command_id` on new writes ([MCP usage](skills/checklist/references/mcp-usage.md), [tool sets](skills/checklist/references/tool-sets.md)).
 - **Started turns**: live enrolled Claude and Gemini threads in the T3 container can be woken by the bounded T3 wake route. Codex container threads use MCP pickup, inbox and acknowledgement. On macOS, the Codex app queue route delivers notes, and an enrolled agent may start a visible Codex ticket conversation with `codex_thread_start`. **Start in T3** and **Open in T3** stay off. No hidden runtime, scheduled pickup or model polling exists ([runtime rules](docs/agents/project-rules-runtimes.md), [integrations](docs/integrations.md)).
@@ -56,7 +56,7 @@ The server owns records, policy, identity and authority. PostgreSQL holds domain
 4. Run the affected checks, then `work_source_capture` and `work_submit` into `Review`.
 5. An independent reviewer claims the review and records a verdict with `review_record`. Push `origin/main` only when every net change in `origin/main..HEAD` passed review, then deploy the reviewed tip.
 
-The [quick start](skills/checklist/references/quick-start.md) and the [review route](skills/checklist/references/review-route.md) give exact arguments. Orchestrators follow the [coordinator guide](skills/checklist/references/coordinator-guide.md) and [combined build rounds](skills/checklist/references/coordinate-rounds.md). The skill installs per host. `service_info` reports its version, and `python3 script/install_skill.py --status` checks a container copy.
+The [quick start](skills/checklist/references/quick-start.md) and the [review route](skills/checklist/references/review-route.md) give exact arguments. Orchestrators follow the [coordinator guide](skills/checklist/references/coordinator-guide.md) and [combined build rounds](skills/checklist/references/coordinate-rounds.md). The skill installs per host. `service_info` reports its version, and `python3 script/install_skill.py --status` checks the installed skill copies on the current host (a container or a Mac).
 
 ## Repository layout
 
@@ -90,7 +90,6 @@ Use warm, incremental builds and run only the affected checks. Never create a fr
 | Web bundle (or the Mac shell's WebApp) | `./apps/web/build.sh --target web` (or `--target macos`) |
 | Skill references, repository links and private identifiers | `python3 scripts/skill_references.py` |
 | Skill install and package tests | `python3 -m unittest discover -s scripts -p 'test_install_skill*.py'` |
-| Contracts, examples and plan checks (needs `uv`) | `uv run --no-project --with jsonschema --with pyyaml python scripts/validate-plan.py` |
 | Code and instruction quality ratchet (Nalgrove hosts) | `/shared/quality/fleet-quality check --changed` |
 | Whitespace errors | `git diff --check` |
 
@@ -98,7 +97,7 @@ Use warm, incremental builds and run only the affected checks. Never create a fr
 
 ## Deploy
 
-- **Server (Nalgrove)**: `/shared/bin/checklist-deploy <40-char sha> --wait` deploys a reviewed `origin/main` tip. A deploy closes Checklist web and is finished only when the web is open again (`web=open`) ([deploy](skills/checklist/references/deploy.md), [Fleet runbook](deploy/nalgrove/README.md)).
+- **Server (Nalgrove)**: the Nalgrove host command `/shared/bin/checklist-deploy <40-char sha> --wait` deploys a reviewed `origin/main` tip. A deploy closes Checklist web and is finished only when the web is open again (`web=open`) ([deploy](skills/checklist/references/deploy.md), [Fleet runbook](deploy/nalgrove/README.md)).
 - **macOS client**: `apps/macos/scripts/deploy_mac.sh <commit>` builds, signs and installs `/Applications/Checklist.app` on the owner's Mac and retires old bundles to Trash. `--cli` also builds the Mac CLI ([Mac app flow](docs/mac-app-flow.md)).
 - **Web client**: `./apps/web/build.sh --target web` packages the frontend, and the server deploy stages and qualifies the web release.
 - **Linux agent CLI**: [Linux client release](deploy/clients/linux/README.md). **Mac machine host**: [Mac client templates](deploy/clients/macos/README.md).
@@ -108,6 +107,7 @@ Deploys, enrollments and schedules need the owner's authorization. Never edit Po
 ## Retired and cancelled parts
 
 - **Local Swift/SQLite app**: the root SwiftPM package (`Package.swift`, `Sources/`, `Tests/`), its `ChecklistService` XPC bundle and the `script/build_and_run.sh` and `script/test_instances.py` tools were the product until cutover 10B. They are frozen under `quality/baseline.toml` for differential parity and rollback only. Pages such as [monorepo workspace](docs/monorepo-workspace.md), [database storage](docs/database-storage.md), [test instances](docs/test-instances.md) and [build plan](docs/build-plan.md), and the historical half of [implementation status](docs/implementation-status.md), describe that app.
+- **Pre-cutover plan check**: `scripts/validate-plan.py` (run as `uv run --no-project --with jsonschema --with pyyaml python scripts/validate-plan.py`) checked the retired app's contracts, examples, Swift catalog and assistant plugin. It no longer passes against the current skill text and public-file list and is kept only as history.
 - **Personal-assistant integration** (Dot access, named contact and notifications): cancelled by the owner on 22 October 2026 (CL-3 and CL-22). Its contracts and source remain as history, and assistant UI and grants stay disabled. See the [cancellation decision](docs/assistant-plugin.md#cancellation-decision).
 
 ## Documentation

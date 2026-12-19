@@ -80,18 +80,24 @@ Agent sessions on Nalgrove run tests as `studio` (which has no Docker access), s
 `./scripts/service-gates.sh` cannot launch containers directly. Outside the full
 service-gate layout:
 
-- `incremental_backups` skips any test whose required environment variable
+- `incremental_backups` skips only when a required gate environment variable
   (`CHECKLIST_TEST_DATABASE_URL`, `CHECKLIST_TEST_S3_ADDR`,
-  `CHECKLIST_TEST_S3_SCRATCH_DIR`, or `CHECKLIST_4B_PG_TOOLS`) or PostgreSQL
-  utility (`pg_dump`, `pg_restore`, `psql`, `pg_basebackup`, `pg_ctl`) is
-  missing, printing `incremental_backups::<case> skipped: <reason>` to stderr.
-  When `PGDATA` is not directly visible to the test process, `b3` falls back to
-  copying WAL segments over SQL (`pg_ls_waldir()` + `pg_read_binary_file()`).
+  `CHECKLIST_TEST_S3_SCRATCH_DIR`, or `CHECKLIST_4B_PG_TOOLS`) is unset,
+  emitting `incremental_backups::<case> skipped: <reason>` on stderr (visible
+  even without `--nocapture`). Inside `service-gates-remote.sh`
+  (`CHECKLIST_GATE_RUN_DIR` set), any missing prerequisite fails instead of
+  skipping; setting `CHECKLIST_4B_PG_TOOLS` without the required PostgreSQL 19
+  utilities (`pg_dump`, `pg_restore` for `b4`; `psql` for `b5`;
+  `pg_basebackup`, `pg_ctl`, and `postgres` for `b3`) also fails loudly rather
+  than skipping. When `PGDATA` is not directly visible to the test process, `b3`
+  falls back to copying WAL segments over SQL (`pg_ls_waldir()` +
+  `pg_read_binary_file()`). Note that `b3` asserts WAL capture finishes within
+  5 s, which can be sensitive to heavy concurrent host disk I/O.
 - `move_verify` runs its 6 non-destination cases everywhere and skips its 11
-  destination cases with an explicit stderr reason unless all gate variables
-  (`CHECKLIST_TEST_DATABASE_URL`, `CHECKLIST_TEST_S3_ADDR`,
-  `CHECKLIST_TEST_S3_SCRATCH_DIR`, `CHECKLIST_5B_SHIM`,
-  `CHECKLIST_7AB_S3_ACCESS`, `CHECKLIST_7AB_S3_SECRET`,
+  destination cases with an explicit stderr reason (visible even without
+  `--nocapture`) unless all gate variables (`CHECKLIST_TEST_DATABASE_URL`,
+  `CHECKLIST_TEST_S3_ADDR`, `CHECKLIST_TEST_S3_SCRATCH_DIR`,
+  `CHECKLIST_5B_SHIM`, `CHECKLIST_7AB_S3_ACCESS`, `CHECKLIST_7AB_S3_SECRET`,
   `CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN`,
   `CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE`) and `python3` `boto3` are
   available. Inside `service-gates-remote.sh` (`CHECKLIST_GATE_RUN_DIR` set),

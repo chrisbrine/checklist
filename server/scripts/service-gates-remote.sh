@@ -1116,6 +1116,7 @@ has_stdio_fixture=false
 has_assembly=false
 has_edge=false
 has_pg_tools=false
+has_pg_cluster_tools=false
 has_recovery_probe=false
 has_move_import=false
 has_move_admin=false
@@ -1142,7 +1143,7 @@ for gate; do
         parity_projects) has_assembly=true; has_s3=true; has_db=true ;;
         parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
         s3_backend) has_s3=true; has_db=true; has_edge=true ;;
-        object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true ;;
+        object_lifecycle|object_retention|media_intake|incremental_backups) has_s3=true; has_db=true ;;
         activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages|workflow_effort_compare|job_wakeups|reference_layout|workload_budgets) has_db=true ;;
         native_cli)
             has_assembly=true; has_s3=true; has_db=true; has_client=true; has_native_cli=true ;;
@@ -1160,6 +1161,7 @@ for gate; do
     esac
     case $gate in
         parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow|object_retention) has_pg_tools=true ;;
+        incremental_backups) has_pg_tools=true; has_pg_cluster_tools=true ;;
     esac
     case $gate in
         catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop) root_gates+=("$gate") ;;
@@ -1281,7 +1283,8 @@ if $has_pg_tools; then
     pg_tools="$work/pg19"
     mkdir -p "$pg_tools/bin"
     utilities=(pg_dump pg_restore)
-    if $has_s5; then utilities+=(psql); fi
+    if $has_s5 || $has_pg_cluster_tools; then utilities+=(psql); fi
+    if $has_pg_cluster_tools; then utilities+=(pg_basebackup pg_ctl postgres); fi
     timeout -k 2 15 docker exec "$pg" sh -ec '
         for utility; do
             tool=$(command -v "$utility")
@@ -1292,16 +1295,37 @@ if $has_pg_tools; then
                 $2 == "=>" && $3 ~ /^\// { print substr($3,2) }'"'"' |
             sort -u | tar -C / -chf - -T -
     ' -- "${utilities[@]}" | tar -xf - -C "$pg_tools"
+    if $has_pg_cluster_tools; then
+        timeout -k 2 15 docker exec "$pg" tar -C / -chf - \
+            usr/local/share/postgresql usr/local/lib/postgresql | tar -xf - -C "$pg_tools"
+    fi
     loaders=("$pg_tools"/lib/ld-musl-*.so.1)
     [[ ${#loaders[@]} == 1 && -f ${loaders[0]} ]]
     loader=${loaders[0]##*/}
+    if $has_pg_cluster_tools; then
+        pg_bin=$(timeout 5 docker exec "$pg" sh -c 'command -v postgres')
+        [[ $pg_bin == /* && -f $pg_tools$pg_bin ]]
+        mv "$pg_tools$pg_bin" "$pg_tools$pg_bin.real"
+        cat > "$pg_tools$pg_bin" <<SCRIPT
+#!/bin/sh
+exec /pg19/lib/$loader --library-path /pg19/lib:/pg19/usr/lib:/pg19/usr/local/lib /pg19$pg_bin.real "\$@"
+SCRIPT
+        chmod 700 "$pg_tools$pg_bin"
+    fi
     for utility in "${utilities[@]}"; do
         tool=$(timeout 5 docker exec "$pg" sh -c 'command -v "$1"' -- "$utility")
         [[ $tool == /* && -f $pg_tools$tool ]]
-        cat > "$pg_tools/bin/$utility" <<SCRIPT
+        if [[ $utility == postgres ]]; then
+            cat > "$pg_tools/bin/postgres" <<SCRIPT
+#!/bin/sh
+exec /pg19$tool "\$@"
+SCRIPT
+        else
+            cat > "$pg_tools/bin/$utility" <<SCRIPT
 #!/bin/sh
 exec /pg19/lib/$loader --library-path /pg19/lib:/pg19/usr/lib:/pg19/usr/local/lib /pg19$tool "\$@"
 SCRIPT
+        fi
         chmod 700 "$pg_tools/bin/$utility"
     done
     cargo_mounts+=(-v "$pg_tools:/pg19:ro")

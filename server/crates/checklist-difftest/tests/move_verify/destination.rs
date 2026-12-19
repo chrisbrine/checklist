@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgConnectOptions};
 use std::{
     env, fs,
-    io::Write,
+    io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -67,7 +67,10 @@ fn require_gate(case: &str) -> Option<PgConnectOptions> {
         if env::var_os("CHECKLIST_GATE_RUN_DIR").is_some() {
             panic!("move_verify destination ({case}) missing gate prerequisite: {reason}");
         }
-        eprintln!("move_verify destination skipped ({case}): {reason}");
+        let _ = writeln!(
+            io::stderr(),
+            "move_verify destination skipped ({case}): {reason}"
+        );
         return None;
     }
     Some(

@@ -714,7 +714,7 @@ class ServiceGateArtifactTests(unittest.TestCase):
             "configure_gates() {" + config + '\nrole=single\nconfigure_gates "$@"\n'
             'printf "%s %s %s\\n" "$has_s3" "$has_db" "$has_edge"\n'
         )
-        for gate in ("s3_backend", "object_lifecycle", "object_retention", "media_intake"):
+        for gate in ("s3_backend", "object_lifecycle", "object_retention", "media_intake", "incremental_backups"):
             with self.subTest(gate=gate):
                 result = subprocess.run(["bash", "-ec", script, "--", gate], capture_output=True,
                                         text=True, timeout=12)

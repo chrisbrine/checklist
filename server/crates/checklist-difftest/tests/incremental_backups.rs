@@ -56,7 +56,7 @@ async fn b3_wal_snapshot_exact_under_concurrent_writes() {
     if gate_env::require_env(
         "b3_wal_snapshot_exact_under_concurrent_writes",
         gate_env::S3_VARS,
-        &["pg_basebackup", "pg_ctl"],
+        &["pg_basebackup", "pg_ctl", "postgres"],
     ) {
         pg19_wal::b3_wal_snapshot_exact_under_concurrent_writes().await;
     }

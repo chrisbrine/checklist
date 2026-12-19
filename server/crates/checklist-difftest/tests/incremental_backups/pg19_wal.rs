@@ -225,6 +225,10 @@ async fn copy_wal_segment_sql(pool: &PgPool, dst_wal: &Path, name: &str, size: i
             .fetch_one(pool)
             .await
             .unwrap();
+        assert!(
+            !bytes.is_empty(),
+            "pg_read_binary_file({rel}) returned 0 bytes at offset {offset}/{size}"
+        );
         file.write_all(&bytes).await.unwrap();
         offset += bytes.len() as i64;
     }
