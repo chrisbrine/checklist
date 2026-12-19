@@ -1813,9 +1813,10 @@ object identity, its version, size and digest. Read those bytes through the exis
 scoped `attachment_read` command. Claim credentials stay in the claim protocol.
 
 The first page omits `history_cursor`. Later pages use `next_history_cursor` while
-`has_more_records` is true. Pages walk records newest first and return up to 50
-complete records within the ordinary response budget. On the owner route a single
-record that cannot fit returns `TICKET_CONTEXT_RECORD_TOO_LARGE`. Worker pages keep
+`has_more_records` is true. Pages walk records newest first, with records that have
+no stored time (`created_at` null) last, and return up to 50 complete records
+within the ordinary response budget. On the owner route a single record that
+cannot fit returns `TICKET_CONTEXT_RECORD_TOO_LARGE`. Worker pages keep
 a records budget separate from their bounded context and always return at least
 one remaining record. The cursor expires after
 24 hours and is bound to the ticket and record revisions, project, live grant generation,

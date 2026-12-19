@@ -1,5 +1,6 @@
-//! Offline unit tests for memory separation, release/reset attribution, sanitizer, and labels.
+//! Offline unit tests for memory separation, release/reset attribution, budgets, and sanitizer.
 
+use super::budget_table::{MEASURED_BASELINES, WORKFLOW_BUDGETS};
 use super::budgets::{verify_bounded_labels, verify_report_sanitized};
 use super::fixture::{CANARY_RAW_ARG, CANARY_TICKET_BODY};
 use super::memory::{
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 
 #[test]
 fn memory_separation_parsers_handle_container_host_and_unavailable() {
+    let _guard = crate::lock_suite();
     let status = "VmHWM:\t   32000 kB\nVmRSS:\t   24000 kB\nRssAnon:\t   16000 kB\nRssFile:\t    8000 kB\nRssShmem:\t       0 kB\n";
     let smaps = "Pss:                20000 kB\nPss_Anon:           16000 kB\nPss_File:            4000 kB\nPrivate_Dirty:      15500 kB\n";
     let rss = parse_proc_status(status, Some(smaps));
@@ -75,23 +77,28 @@ fn make_dec18_snapshot(
 }
 
 fn dec18_builds_and_resets() -> (BuildIdentity, BuildIdentity, ResetBoundaries) {
+    // Both builds report build_commit="development" (no --build-arg in deploy runner);
+    // self-determined executable_sha256 + process_started_at distinguish the release.
     let base_build = BuildIdentity {
         service_version: "0.1.0".into(),
-        build_commit: "release-dec17-old-preseal".into(),
+        build_commit: "development".into(),
+        executable_sha256: Some("aa".repeat(32)),
+        process_started_at: Some("2026-12-17T04:00:00Z".into()),
         build_profile: "release",
         transfer_edge_sha256: None,
         postgres_version: "19.0".into(),
         latest_migration: "070233".into(),
     };
     let new_build = BuildIdentity {
-        build_commit: "release-dec18-bounded-preseal".into(),
+        executable_sha256: Some("bb".repeat(32)),
+        process_started_at: Some("2026-12-17T19:00:00Z".into()),
         ..base_build.clone()
     };
     let resets = ResetBoundaries {
         db_stats_reset: None,
         pg_stat_statements_reset: Some("2026-12-17T04:48:24.109809Z".into()),
         pg_stat_statements_dealloc: Some(0),
-        deploy_started_at: Some("2026-12-17T19:00:00Z".into()),
+        deploy_started_at: None,
     };
     (base_build, new_build, resets)
 }
@@ -152,6 +159,7 @@ fn dec18_fixture_snapshots() -> (
 
 #[test]
 fn release_boundary_and_counter_reset_refuse_historical_misattribution() {
+    let _guard = crate::lock_suite();
     let (snap_old, snap_new_start, snap_new_end) = dec18_fixture_snapshots();
     assert_eq!(
         attribute_window(&snap_old, &snap_new_start).status,
@@ -169,6 +177,14 @@ fn release_boundary_and_counter_reset_refuse_historical_misattribution() {
     assert_eq!(bounded.active_statements[0].calls, 15);
     assert_eq!(bounded.active_statements[0].temp_blks_written, 0);
 
+    // Same build_commit="development" and same executable_sha256, but window predates server start.
+    let mut pre_restart_start = snap_new_start.clone();
+    pre_restart_start.observed_at_utc = "2026-12-17T18:59:59Z".into();
+    assert_eq!(
+        attribute_window(&pre_restart_start, &snap_new_end).status,
+        AttributionStatus::Invalidated("window_predates_process_start")
+    );
+
     let mut snap_after_reset = snap_new_end;
     snap_after_reset.resets.pg_stat_statements_reset = Some("2026-12-18T11:30:00Z".into());
     assert_eq!(
@@ -178,7 +194,37 @@ fn release_boundary_and_counter_reset_refuse_historical_misattribution() {
 }
 
 #[test]
+fn shipped_budgets_catch_query_and_doubling_regressions() {
+    let _guard = crate::lock_suite();
+    assert_eq!(MEASURED_BASELINES.len(), WORKFLOW_BUDGETS.len());
+    for (base, budget) in MEASURED_BASELINES.iter().zip(WORKFLOW_BUDGETS.iter()) {
+        assert_eq!(base.id, budget.id);
+        assert!(
+            base.queries + 2 > budget.max_queries,
+            "{}: +2 queries must fail shipped ceiling {}",
+            base.id,
+            budget.max_queries
+        );
+        assert!(
+            base.pg_result_bytes * 2 > budget.max_pg_result_bytes,
+            "{}: 2x PG bytes ({}) must fail shipped ceiling {}",
+            base.id,
+            base.pg_result_bytes * 2,
+            budget.max_pg_result_bytes
+        );
+        assert!(
+            base.buffer_reads * 2 > budget.max_buffer_reads,
+            "{}: 2x buffer reads ({}) must fail shipped ceiling {}",
+            base.id,
+            base.buffer_reads * 2,
+            budget.max_buffer_reads
+        );
+    }
+}
+
+#[test]
 fn privacy_sanitizer_and_bounded_labels_reject_leaks() {
+    let _guard = crate::lock_suite();
     assert!(verify_report_sanitized("{\"workflow\":\"read_task_context\"}").is_ok());
     assert!(verify_report_sanitized(CANARY_TICKET_BODY).is_err());
     assert!(verify_report_sanitized(CANARY_RAW_ARG).is_err());

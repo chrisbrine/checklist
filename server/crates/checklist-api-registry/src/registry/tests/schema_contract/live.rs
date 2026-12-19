@@ -3,7 +3,7 @@
 //! and proves nothing about the other required fields, so the probe replaces
 //! each placeholder selector with a new live record before every call.
 
-use super::samples::example;
+use super::samples::{LIVE_COUNCIL, LIVE_TRIAGE, example};
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -48,6 +48,7 @@ fn recipe(name: &str) -> Option<Recipe> {
 /// record. An omitted selector stays omitted.
 pub(super) async fn refresh(mcp: &Mcp<'_>, name: &str, args: &mut Value) {
     super::live_policy::refresh(mcp, args).await;
+    refresh_triage(mcp, args).await;
     let Some(recipe) = recipe(name) else {
         return;
     };
@@ -66,6 +67,37 @@ pub(super) async fn refresh(mcp: &Mcp<'_>, name: &str, args: &mut Value) {
             args[field] = value.clone();
         }
     }
+    refresh_council(mcp, name, args).await;
+}
+
+async fn refresh_triage(mcp: &Mcp<'_>, args: &mut Value) {
+    if args.get("triage_id") != Some(&json!(LIVE_TRIAGE)) {
+        return;
+    }
+    let label = format!("Live triage {}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let created = done(mcp.write("triage_create", json!({"name": label})).await);
+    args["triage_id"] = created["id"].clone();
+}
+
+async fn refresh_council(mcp: &Mcp<'_>, name: &str, args: &mut Value) {
+    if name != "work_checkpoint" || args.get("supersedes_council") != Some(&json!(LIVE_COUNCIL)) {
+        return;
+    }
+    let (Some(attempt), Some(token)) = (args["attempt_id"].as_str(), args["claim_token"].as_str())
+    else {
+        return;
+    };
+    let setup = json!({
+        "attempt_id": attempt,
+        "claim_token": token,
+        "progress": "Pin council",
+        "council": {"profile": "mini"}
+    });
+    let pinned = done(mcp.write("work_checkpoint", setup).await);
+    let request_id = pinned["council"]["request_id"]
+        .as_str()
+        .expect("pending council request_id");
+    args["supersedes_council"] = json!(request_id);
 }
 
 fn fields(recipe: Recipe) -> &'static [&'static str] {

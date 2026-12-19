@@ -378,8 +378,18 @@ regular probes through all the connections left by a burst. On return, the
 pool also sheds capacity above the last minute's observed peak concurrent
 use plus one spare. The spare is eligible for normal idle retirement too.
 This leaves checked-out work, advisory locks, agent sessions and streams
-intact. The separate worker, delivery-hint, listener and transfer-edge pools
-keep total connection capacity unchanged.
+intact. The other pools add fixed ceilings. The API process also opens an
+8-connection worker pool (one connection holds the primary guard), the
+4-connection delivery-hint pool and a listener pool with one connection each for
+change wakes, routed job-ready wakes (CL-714) and, with a web gateway, browser
+authority. The private recovery process adds one job-ready listener connection,
+and each transfer edge keeps 2. With an identity key and a web gateway the API
+process can reach 43 connections, the recovery process 9 (29 with an identity
+key) and one edge 2: more than the 47 non-superuser slots of the production
+primary (max_connections 50, 3 reserved for superusers). Steady use is far lower:
+20 at idle on 19 December 2026 before CL-714 (15 API including 2 listeners,
+3 recovery, 2 edge), 22 with its two listeners. Keep the sum of observed peaks
+under 47, and raise max_connections before adding pools or instances.
 Keep the services running for first requests, delivery and scheduled backups.
 
 Use `GET /health/live` for process liveness. Keep the phase-0b `/healthz` and `/readyz`

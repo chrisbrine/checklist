@@ -9,6 +9,8 @@ mod bench;
 mod bench_stats;
 #[path = "job_wakeups/bench_workers.rs"]
 mod bench_workers;
+#[path = "job_wakeups/deletion.rs"]
+mod deletion;
 #[path = "job_wakeups/horizon.rs"]
 mod horizon;
 #[path = "identity/fixtures.rs"]
@@ -94,4 +96,14 @@ async fn other_queues_do_not_wake_a_lane() {
 #[ignore = "measurement: several minutes; run with --ignored --nocapture"]
 async fn legacy_and_routed_under_one_workload() {
     bench::legacy_and_routed_under_one_workload().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parked_job_sleeps_until_it_is_unparked() {
+    deletion::a_parked_job_sleeps_until_it_is_unparked().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deletion_follower_wakes_when_its_head_ends_elsewhere() {
+    deletion::a_deletion_follower_wakes_when_its_head_ends_elsewhere().await;
 }

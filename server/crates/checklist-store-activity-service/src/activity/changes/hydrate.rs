@@ -70,27 +70,28 @@ impl HydratedContext {
         msg: Option<&'a MessageMeta>,
         scope: &'a BTreeMap<RecordKey, Value>,
     ) -> (&'a str, Option<&'a Value>) {
-        let get = |m: &'a BTreeMap<RecordKey, Value>, id: &str| {
+        let get = |m: &'a BTreeMap<RecordKey, Value>, id: &str, kind: &str| {
             let k = (row.project_id.clone(), id.to_owned());
-            m.get(&k).or_else(|| scope.get(&k))
+            m.get(&k)
+                .or_else(|| scope.get(&k).filter(|v| v["kind"] == kind))
         };
         if let Some(tid) = msg
             .and_then(|m| m.task_id.as_deref())
             .or_else(|| row.payload["task_id"].as_str())
         {
-            return (tid, get(&self.tasks, tid));
+            return (tid, get(&self.tasks, tid, "task"));
         }
         if let Some(trid) = msg
             .and_then(|m| m.triage_id.as_deref())
             .or_else(|| row.payload["triage_id"].as_str())
         {
-            return (trid, get(&self.triages, trid));
+            return (trid, get(&self.triages, trid, "triage"));
         }
         let id = row.entity_id.as_str();
         let hit = match row.entity_kind.as_str() {
-            "triage" => get(&self.triages, id),
-            "task" => get(&self.tasks, id),
-            _ => get(&self.tasks, id).or_else(|| get(&self.triages, id)),
+            "triage" | "group" => get(&self.triages, id, "triage"),
+            "task" | "ticket" => get(&self.tasks, id, "task"),
+            _ => get(&self.tasks, id, "task").or_else(|| get(&self.triages, id, "triage")),
         };
         (id, hit)
     }
@@ -151,7 +152,7 @@ pub(super) async fn hydrate_retained(
     Ok(ctx)
 }
 
-fn collect_row_keys(
+pub(super) fn collect_row_keys(
     row: &RawEvent,
     msgs: &mut BTreeSet<RecordKey>,
     tasks: &mut BTreeSet<RecordKey>,
@@ -173,10 +174,10 @@ fn collect_row_keys(
     let has_tr = put(triages, p, row.payload["triage_id"].as_str());
     if !has_t && !has_tr && !is_msg {
         let id = Some(row.entity_id.as_str());
-        if matches!(row.entity_kind.as_str(), "task" | "") {
+        if matches!(row.entity_kind.as_str(), "task" | "ticket" | "") {
             put(tasks, p, id);
         }
-        if matches!(row.entity_kind.as_str(), "triage" | "") {
+        if matches!(row.entity_kind.as_str(), "triage" | "group" | "") {
             put(triages, p, id);
         }
     }

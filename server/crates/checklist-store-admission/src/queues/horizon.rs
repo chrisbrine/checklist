@@ -49,7 +49,10 @@ pub struct OpenJobs {
 
 impl AdmissionStore {
     /// Read when the open jobs of these kinds can next be claimed. A worker
-    /// claims, in a write transaction, only a lane whose wait has passed.
+    /// claims, in a write transaction, only a lane whose wait has passed. Jobs
+    /// parked at `available_at = 'infinity'` (a media deletion waiting for an
+    /// import) have no due time: only the write that unparks them, which
+    /// notifies the routed channel, makes them claimable.
     pub async fn open_jobs(&self, kinds: &[&str]) -> Result<Vec<OpenJobs>, Error> {
         let (mut tx, _) = self.begin(Lane::Read).await?;
         let rows: Vec<(String, Option<String>, f64)> = sqlx::query_as(include_str!("horizon.sql"))
@@ -59,10 +62,9 @@ impl AdmissionStore {
         tx.commit().await?;
         Ok(rows
             .into_iter()
-            .map(|(kind, method, wait)| OpenJobs {
-                kind,
-                method,
-                wait: Duration::try_from_secs_f64(wait).unwrap_or_default(),
+            .filter_map(|(kind, method, wait)| {
+                let wait = Duration::try_from_secs_f64(wait).ok()?;
+                Some(OpenJobs { kind, method, wait })
             })
             .collect())
     }

@@ -2,17 +2,19 @@
 
 `checklist-difftest/tests/workload_budgets.rs` adds runtime cost checks alongside the static [SQL plan guard](../agents/code-quality-limits.md#sql-plan-build-guard-cl-691) (`sql_plans`) and end-to-end [workflow timing](workflow-effort-comparison.md) (`workflow_effort_compare`).
 
-Query-plan shape checks catch sequential scans, external sorts, and unindexed filters, but a valid `Index Scan` plan can still regress production through N+1 round trips, wide result payloads, empty queue polling, long transactions, or heap bloat. Runtime workload budgets measure those costs directly on disposable PostgreSQL 19 fixtures and bind every observation window to a build identity and counter-reset boundaries.
+Query-plan shape checks catch sequential scans, external sorts, and unindexed filters, but a valid `Index Scan` plan can still regress production through N+1 round trips, wide result payloads, empty queue polling, long transactions, or heap bloat. Runtime workload budgets measure those costs directly on disposable PostgreSQL 19 fixtures and bind every observation window to a self-determined release identity and counter-reset boundaries.
 
 ## Release Attribution and Reset Boundaries
 
 On 18 December 2026, production `pg_stat_statements` still showed the superseded backup preseal query (`queryid = 7421542751093763443`, `calls = 9,138`, `temp_blks_written = 76,645,572`) at rank 1 even after the 17 December 19:00 UTC bounded-preseal deploy stopped running it, because `pg_stat_statements_info.stats_reset` was `2026-12-17 04:48:24 UTC` and `pg_stat_database.stats_reset` was `NULL` (`temp_files = 276,445`, `temp_bytes = 1,034,339,274,977`).
 
-To prevent historical work from being misattributed to a current release:
+To prevent historical work from being misattributed to a current release even when the deploy route builds without `--build-arg CHECKLIST_BUILD_COMMIT`:
 
-- **Build identity:** Every report records `service_version`, `build_commit`, `build_profile`, `transfer_edge_sha256` (or explicit `not_bundled_in_dev_build`), `postgres_version`, and `latest_migration` (`public._sqlx_migrations`). The server runtime (`diagnostics_summary.service.build_id`) now reports `CHECKLIST_BUILD_COMMIT` when set at build time (falling back to `"development"`).
-- **Bounded observation windows:** Cost attribution computes deltas between a `start` and `end` snapshot (`attribute_window`).
-- **Hard invalidation on boundaries:** Any window whose start/end snapshots differ in `build_commit`, `service_version`, `postgres_version`, `latest_migration`, `deploy_started_at`, `db_stats_reset`, `pg_stat_statements_reset`, `pg_stat_statements_dealloc`, or show counter regression returns `invalidated` (`release_boundary_crossed`, `counter_reset_detected`, `statement_eviction_detected`, or `counter_regression_detected`) with `db_delta = null` instead of fabricating a delta.
+- **Self-determined runtime identity (`diagnostics_summary.service`):** `build_id` reads `CHECKLIST_BUILD_COMMIT` when supplied at build time and reports `"development"` when unset (including current production builds until the Fleet deploy runner passes `--build-arg CHECKLIST_BUILD_COMMIT`). Alongside `build_id`, the server always determines and exposes two per-release/per-process fields itself without external build args:
+  - `executable_sha256`: 64-character lowercase hex SHA-256 of the running server binary (`std::env::current_exe()`), matching the deploy record's native binary digest and changing on every compiled release.
+  - `started_at`: UTC RFC3339 process start timestamp read from `/proc/self` metadata on Linux (fallback: cached first-init UTC time on non-Linux).
+- **Build identity in reports:** Every workload report records `service_version`, `build_commit`, `executable_sha256`, `process_started_at`, `build_profile`, `transfer_edge_sha256` (or explicit `not_bundled_in_dev_build`), `postgres_version`, and `latest_migration` (`public._sqlx_migrations`).
+- **Hard invalidation on boundaries (`attribute_window`):** Any window whose `start` and `end` snapshots differ in `executable_sha256`, `process_started_at`, `build_commit`, `service_version`, `postgres_version`, `latest_migration`, `deploy_started_at`, `db_stats_reset`, `pg_stat_statements_reset`, `pg_stat_statements_dealloc`, show counter regression, OR whose `start.observed_at_utc` predates `process_started_at` / `deploy_started_at` returns `invalidated` (`release_boundary_crossed`, `window_predates_process_start`, `counter_reset_detected`, `statement_counter_reset_detected`, or `counter_regression_detected`) with `db_delta = null`.
 
 ## Separated Memory Model
 
@@ -28,41 +30,55 @@ Any missing source (for example `pg_stat_statements` on a disposable instance wi
 
 Reports never contain ticket titles/briefs/notes, secrets, tokens, private keys, host/workspace paths, raw SQL bind arguments, or unbounded project/ticket/session IDs. The harness seeds both a ticket-content canary (`SYNTH_TICKET_CONTENT_CANARY_CL717`) and a raw-argument search canary (`SYNTH_RAW_ARGUMENT_CANARY_CL717`), asserts neither appears anywhere in serialized JSON output, and enforces closed allowlists for `category` (6 classes) and `workflow` (13 IDs).
 
-## Disposable Corpus and Calibrated Budgets
+## Disposable Corpus and Budget Derivation Rule
 
-Fixture corpus `wl_disposable_120t_180m_154j_12o`: 2 projects, 120 tickets (60 queued, 20 active, 40 closed >300 days), 180 messages, 60 events, 12 managed S3 objects (in-process stub + local age-encrypted backup root), 154 completed `storage_jobs`, and 4 queued `worker_jobs`. Seeding runs on a dedicated connection that closes after `VACUUM ANALYZE` so seeding and autovacuum buffer hits do not leak into measurement windows.
+Fixture corpus `wl_disposable_120t_180m_154j_12o`: 2 projects, 120 tickets (60 queued, 20 active, 40 closed >300 days), 180 messages, 60 events, 12 managed S3 objects (in-process stub + local age-encrypted backup root), 154 completed `storage_jobs`, and 4 queued `worker_jobs`. The template sets `autovacuum_enabled = false` on disposable `checklist.*` leaf tables and runs `VACUUM ANALYZE` before cloning; seeding runs on a dedicated connection that closes after `VACUUM ANALYZE` (including `pg_catalog.pg_statistic` and `pg_catalog.pg_class`). Buffer reads and hits are read per workload backend via PostgreSQL 19 `pg_stat_get_backend_io(pid)` (`object IN ('relation', 'temp relation')`), isolating workload I/O from background autovacuum worker scans while `pg_stat_database` continues tracking commits, temp writes, deadlocks, conflicts, and `stats_reset`.
 
-The table below shows 3-run measured values on disposable PostgreSQL 19.0 (`nalgrove`, Pass 38 integrated working tree at migration `70235`, debug build) alongside the enforced ceilings in `tests/workload_budgets/budget_table.rs`. Pass 38 sibling work in retention (CL-713), background queues (CL-714), compact lists (CL-715), and change feeds (CL-716) lowers costs under these ceilings.
+**Harness-supplied vs row-derived counts:** `useful_results` is counted from returned rows for `read_ticket_page_compact` (50 tasks), `read_browser_rich_tickets` (25 units), `change_feed_initial` (returned changes), `queue_claim_productive` (4 claimed leases), and `backup_preseal_batch` (`counts.encrypted` = 10). For single-operation or refusal scenarios, `useful_results` and `empty_claims` are asserted harness constants: `read_task_context` (1), `claim_work_productive` and `claim_work_lock_wait` (1 succeeded claim, 0 empty), `claim_work_contended` (0 useful, 1 asserted refusal), `change_feed_steady_empty` (0 returned changes), `retention_scan_turn` (1 completed turn), `queue_claim_empty_poll` (0 useful, 5 asserted empty polls), and `backup_incremental_capture` (1 verified capture).
 
-| Workflow | Category | Measured Queries | Budget Queries | Measured PG Bytes | Budget PG Bytes | Measured Buf Reads | Budget Buf Reads | Measured Buf/Useful | Measured Temp B | Measured Peak Alloc | Budget Peak Alloc | Sibling Sensitivity |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `read_ticket_page_compact` | `reads` | 10 | <= 30 | 17,453 | <= 120,000 | 129 | <= 4,000 | 2.6 | 0 | 0.8 MiB | <= 16 MiB | CL-715 lowers bytes/buffers |
-| `read_task_context` | `reads` | 23 | <= 32 | 5,751-5,752 | <= 25,000 | 1,139-1,163 | <= 2,500 | 1,139-1,163 | 0 | 0.8 MiB | <= 16 MiB | - |
-| `read_browser_rich_tickets` | `reads` | 14 | <= 30 | 28,225-28,226 | <= 100,000 | 223 | <= 2,500 | 8.9 | 0 | 1.1 MiB | <= 16 MiB | CL-715 may lower |
-| `claim_work_productive` | `claims` | 70 | <= 90 | 6,575-6,578 | <= 25,000 | 2,743-2,748 | <= 4,500 | 2,743-2,748 | 0 | 0.9 MiB | <= 16 MiB | - |
-| `claim_work_contended` | `claims` | 49 | <= 65 | 4,944 | <= 20,000 | 320-321 | <= 1,500 | n/a (empty=1) | 0 | 0.9 MiB | <= 16 MiB | - |
-| `claim_work_lock_wait` | `claims` | 70 | <= 90 | 6,578 | <= 25,000 | 1,653-1,654 | <= 12,000 | 1,653-1,654 | 0 | 0.9 MiB | <= 16 MiB | Lock probe (45-52 ms) |
-| `change_feed_initial` | `change_feeds` | 18 | <= 40 | 2,931-2,932 | <= 100,000 | 438-440 | <= 4,000 | 219-220 | 0 | 0.9 MiB | <= 16 MiB | CL-716 lowers queries/bytes |
-| `change_feed_steady_empty` | `change_feeds` | 15 | <= 30 | 1,519 | <= 25,000 | 95 | <= 1,500 | n/a | 0 | 0.9 MiB | <= 16 MiB | CL-716 lowers queries/bytes |
-| `retention_scan_turn` | `retention` | 17 | <= 120 | 409 | <= 200,000 | 1,125 | <= 20,000 | 1,125 | 0 | 0.9 MiB | <= 16 MiB | CL-713/CL-714 lower work |
-| `queue_claim_productive` | `background_queues` | 24 | <= 36 | 1,040 | <= 16,000 | 150 | <= 1,000 | 37.5 | 0 | 0.9 MiB | <= 16 MiB | CL-714 lowers wakeups |
-| `queue_claim_empty_poll` | `background_queues` | 20 | <= 30 | 460 | <= 12,000 | 368 | <= 1,200 | n/a (empty=5) | 0 | 0.9 MiB | <= 16 MiB | CL-714 reduces empty polls |
-| `backup_preseal_batch` | `backups` | 24 | <= 36 | 1,970 | <= 20,000 | 1,061-1,062 | <= 6,000 | 106.1-106.2 | 0 | 2.2-2.6 MiB | <= 16 MiB | - |
-| `backup_incremental_capture` | `backups` | 175 | <= 220 | 14,617 | <= 60,000 | 2,706-2,723 | <= 12,000 | 2,706-2,723 | 0 | 1.4-1.5 MiB | <= 16 MiB | - |
+**Uniform derivation rule (`tests/workload_budgets/budget_table.rs`, `const fn derive_budget`):** Every shipped ceiling is derived programmatically from the observed maximum `M` across 5 consecutive runs on the combined Pass 38 rework tree (base `ed433c48` + CL-713 retention proof pass + CL-716 change-feed hydration + sibling Pass 38 reworks through migration `70240`, disposable PG 19.0, debug build):
 
-All 13 workflows enforce `temp_bytes <= 0`, bounded `tx_max_ms` (`500 ms` reads/claims/feeds/queues, `1,000-2,000 ms` lock-wait/retention/backups), `lock_wait_ms <= 0` except the intentional `claim_work_lock_wait` probe (`<= 1,000 ms`), and `empty_claims` matching the scenario (`1` for contended claim, `5` for the 5-poll empty queue probe, `0` elsewhere).
+- **Queries:** `M + 1` (observed variance: `0` across all 5 runs; catches any `+2` query regression).
+- **PG DataRow bytes:** `ceil(1.20 * M) + 256` (observed variance: `0-15 B`; every workflow fails on a `2x` byte regression).
+- **App payload bytes:** `0` when `M == 0`, else `ceil(1.20 * M) + 256`.
+- **Temporary writes:** `0` bytes for all 13 workflows.
+- **Buffer reads:** `ceil(1.25 * M) + 64` (observed per-backend variance: `0-24` buffers, `<= 2.1%`; every workflow fails on a `2x` buffer regression).
+- **Buffer reads per useful result:** `ceil_1dp(max_buffer_reads / useful_results)` when `useful_results > 0`, else `null` (`zero_useful_results`).
+- **Empty claims:** exact scenario count (`1` contended claim, `5` empty queue polls, `0` elsewhere).
+- **Max transaction duration:** `3 * ceil(M_ms) + 200 ms` (absorbs debug-build and shared-host jitter).
+- **Lock wait:** `0 ms` on uncontended workflows; `3 * M + 200 ms` (`374 ms`) on the intentional 80 ms `claim_work_lock_wait` probe.
+- **Window peak allocator bytes:** `(ceil(1.50 * M_kib) + 512) KiB` (observed variance `<= 444 KiB`).
 
-## Negative Proofs and Monitoring Overhead
+| Workflow | Category | 5-Run `q` | Budget `q` | 5-Run PG B | Budget PG B | 5-Run Buf | Budget Buf | Budget Buf/r | 5-Run Peak Alloc | Budget Peak Alloc |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `read_ticket_page_compact` | `reads` | 10 | <= 11 | 17,453 | <= 21,200 | 129 | <= 226 | <= 4.6 | 827-847 KiB | <= 1,783 KiB |
+| `read_task_context` | `reads` | 23 | <= 24 | 5,750-5,752 | <= 7,159 | 1,139-1,163 | <= 1,518 | <= 1,518.0 | 802-829 KiB | <= 1,756 KiB |
+| `read_browser_rich_tickets` | `reads` | 14 | <= 15 | 28,216-28,231 | <= 34,134 | 223 | <= 343 | <= 13.8 | 1,119-1,122 KiB | <= 2,195 KiB |
+| `claim_work_productive` | `claims` | 70 | <= 71 | 6,572-6,578 | <= 8,150 | 2,724-2,741 | <= 3,491 | <= 3,491.0 | 905-909 KiB | <= 1,876 KiB |
+| `claim_work_contended` | `claims` | 49 | <= 50 | 4,941-4,944 | <= 6,189 | 321-323 | <= 468 | n/a | 901-904 KiB | <= 1,868 KiB |
+| `claim_work_lock_wait` | `claims` | 70 | <= 71 | 6,573-6,578 | <= 8,150 | 1,650-1,662 | <= 2,142 | <= 2,142.0 | 912-913 KiB | <= 1,882 KiB |
+| `change_feed_initial` | `change_feeds` | 18 | <= 19 | 2,932 | <= 3,775 | 441-442 | <= 617 | <= 308.5 | 898-899 KiB | <= 1,861 KiB |
+| `change_feed_steady_empty` | `change_feeds` | 15 | <= 16 | 1,519 | <= 2,079 | 95 | <= 183 | n/a | 894 KiB | <= 1,853 KiB |
+| `retention_scan_turn` | `retention` | 17 | <= 18 | 409 | <= 747 | 1,123 | <= 1,468 | <= 1,468.0 | 896-906 KiB | <= 1,871 KiB |
+| `queue_claim_productive` | `background_queues` | 24 | <= 25 | 1,040 | <= 1,504 | 150 | <= 252 | <= 63.0 | 898-901 KiB | <= 1,864 KiB |
+| `queue_claim_empty_poll` | `background_queues` | 20 | <= 21 | 460 | <= 808 | 368 | <= 524 | n/a | 900-901 KiB | <= 1,864 KiB |
+| `backup_preseal_batch` | `backups` | 24 | <= 25 | 1,970 | <= 2,620 | 684-685 | <= 921 | <= 92.1 | 2,237-2,681 KiB | <= 4,534 KiB |
+| `backup_incremental_capture` | `backups` | 175 | <= 176 | 14,617 | <= 17,797 | 2,668-2,678 | <= 3,412 | <= 3,412.0 | 1,438-1,470 KiB | <= 2,717 KiB |
 
-`tests/workload_budgets.rs` includes three live PostgreSQL 19 proofs plus three offline unit tests:
+## Shipped-Budget Negative Proofs and Monitoring Overhead
 
-- **Acceptable-plan regression detection** (`acceptable_plan_excess_queries_and_excess_bytes_are_detected`): verifies with `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` that both an N+1 primary-key lookup loop (30 queries) and a wide-column `Index Scan` (`ORDER BY id LIMIT 40`, `8,321` PG bytes) execute with `Index Scan`, zero `Seq Scan`, zero `Sort`, and zero temp blocks, yet are caught by the query-count and byte-count budgets.
-- **Release boundary and counter reset** (`live_pg_reset_and_deploy_boundary_prevent_historical_misattribution`): triggers real PostgreSQL temporary writes (`1,470,832` bytes under `SET LOCAL work_mem = '64kB'`) in simulated release R1, verifies cross-release windows return `release_boundary_crossed`, verifies a bounded post-deploy window in R2 attributes `0` historical temp bytes, then calls real `pg_stat_reset()` and verifies straddling windows return `counter_reset_detected`.
-- **Monitoring overhead** (`monitoring_overhead_is_measured_and_bounded`): compares 10 iterations of direct uninstrumented `read_ticket_page_compact` + empty queue poll against full wire proxy + `pg_stat_database` + lock-wait sampler + memory snapshot + sanitizer. Measured across 3 runs: `baseline = 230.9-304.3 ms`, `instrumented = 315.8-392.2 ms`, `overhead = 7.32-9.09 ms/iter` (`28.9-39.4%`), allocator overhead `+837-917 KiB` across 10 windows (`~84-92 KiB/window`), well under the `50 ms/iter` guard ceiling.
+`tests/workload_budgets.rs` includes three live PostgreSQL 19 proofs plus four offline unit tests:
+
+- **Acceptable-plan regression detection against shipped ceilings** (`acceptable_plan_excess_queries_and_excess_bytes_are_detected`): verifies via `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` that every injected query executes with `Index Scan`, zero `Seq Scan`, zero `Sort`, and zero temp blocks, then evaluates the real workflow plus injected regression directly against `find_budget(...)` from `WORKFLOW_BUDGETS`:
+  1. Real `read_task_context` + 10 PK lookups (`33 > 24` shipped `queries` ceiling).
+  2. Real `read_ticket_page_compact` + 40-row wide `Index Scan` (`25,774 > 21,200` shipped `pg_result_bytes` ceiling).
+  3. Real `retention_scan_turn` + 154-row `storage_jobs` `Index Scan` (`11,966 > 747` shipped `pg_result_bytes` ceiling).
+- **Release boundary and counter reset** (`live_pg_reset_and_deploy_boundary_prevent_historical_misattribution`): triggers real PostgreSQL temporary writes (`1,470,832` bytes under `SET LOCAL work_mem = '64kB'`) in simulated release R1 while keeping `build_commit = "development"` constant on both R1 and R2; verifies changing `executable_sha256` / `process_started_at` invalidates cross-release windows (`release_boundary_crossed`), verifies a window starting before `process_started_at` is refused (`window_predates_process_start`), verifies a bounded post-deploy window in R2 attributes `0` historical temp bytes, and verifies real `pg_stat_reset()` invalidates straddling windows (`counter_reset_detected`).
+- **Monitoring overhead** (`monitoring_overhead_is_measured_and_bounded`, and included directly in `monitoring_overhead` of the main sanitized JSON report): compares 10 iterations of direct uninstrumented `read_ticket_page_compact` + empty queue poll against full fixture instrumentation (wire proxy + `pg_stat_force_next_flush` + start/end `pg_stat_database` + `pg_stat_get_backend_io` snapshots + 5 ms lock-wait sampler + `/proc` + cgroup reads + sanitizer). Across the 5 combined-tree calibration runs, measured signed delta ranged from `+2.26 ms/iter` (`+7.8%`) to `+16.72 ms/iter` (`+62.6%`) with `+847-1,047 KiB` allocator delta across 10 windows (`~85-105 KiB/window`); across all 14 live runs (including 5 `ed433c48` runs `5.61-9.56 ms/iter` / `24.3-39.1%`, 3 earlier calibration runs down to `-4.51 ms/iter` / `-11.7%` under host jitter, and 1 independent reviewer run at `10.22 ms/iter` / `43.7%`), observed delta spanned `-4.51 to +16.72 ms/iter` (`-11.7%` to `+62.6%`), well under the `50 ms/iter` guard ceiling. This measures **per-window fixture harness overhead**, not production runtime overhead (production runs neither the wire relay nor per-request `pg_stat` snapshots).
 
 ## Running the Guard
 
-Offline unit tests (memory parsers, release/reset boundary logic, privacy sanitizer):
+Offline unit tests (memory parsers, release/reset boundary logic, shipped-budget doubling checks, privacy sanitizer):
 
 ```sh
 cd server
@@ -80,9 +96,9 @@ CHECKLIST_WORKLOAD_OUT_PATH=/path/to/workload-report.json \
 
 ## Production Diagnostics Procedure (Host Step)
 
-Production observation stays strictly read-only and never touches Fleet configuration from this repository. To capture a release-attributed production window without misattributing pre-deploy statement history:
+Production observation stays strictly read-only and requires no Fleet repository changes. Because the current Fleet deploy runner builds without `--build-arg CHECKLIST_BUILD_COMMIT`, `diagnostics_summary.service.build_id` reports `"development"` until that follow-up is made; production windows therefore bind to the server's self-determined `executable_sha256` and `started_at`:
 
-1. Record the running build identity (`diagnostics_summary.service.build_id`, deployed commit, migration version) and take a `start` snapshot with `ssh nalgrove-admin sudo -n /opt/fleet/stacks/checklist/diagnose.sh db-inspect --stats`. Record `pg_stat_statements_info.stats_reset`, `pg_stat_statements_info.dealloc`, and `pg_stat_database.stats_reset`.
+1. Record `start_time_utc`, `diagnostics_summary.service.executable_sha256`, `diagnostics_summary.service.started_at`, `build_id`, and `latest_migration` (`public._sqlx_migrations`), and take a `start` DB snapshot with `ssh nalgrove-admin sudo -n /opt/fleet/stacks/checklist/diagnose.sh db-inspect --stats` (recording `pg_stat_statements_info.stats_reset`, `pg_stat_statements_info.dealloc`, and `pg_stat_database.stats_reset`). Verify `start_time_utc >= started_at`; if not, restart the window after the current server start.
 2. In parallel on the host, record separated container memory for `checklist-server`, `checklist-postgres`, and `checklist-garage` (`docker stats --no-stream` paired with `/sys/fs/cgroup/.../memory.stat` `file`, `active_file`, `inactive_file`, `anon`, `slab`, `kernel` and process `/proc/<pid>/status` `VmRSS`/`VmHWM`/`RssAnon`/`RssFile`), keeping process RSS, allocator usage, and container file cache distinct.
-3. After the observation interval (e.g., 15-60 minutes), take an `end` snapshot with the same command and compute deltas only if `build_id`, `stats_reset`, and `dealloc` are unchanged between `start` and `end`. Discard and restart the window if a deploy or counter reset intervened.
-4. Optional Fleet deploy-hook improvement (for the Fleet repository, outside this repo): capture a pre-deploy `diagnose.sh db-inspect --stats` snapshot and record the post-deploy baseline timestamp (or an authorized `pg_stat_statements_reset()` after archival) at the end of `/shared/bin/checklist-deploy` so single-snapshot dashboards also start clean per release.
+3. After the observation interval (e.g., 15-60 minutes), re-read `diagnostics_summary.service` and take an `end` DB snapshot with the same command. **Refuse and discard the window** if any of `executable_sha256`, `started_at`, `build_id`, `latest_migration`, `stats_reset`, or `dealloc` changed between `start` and `end`, OR if `start_time_utc < end.service.started_at` (which catches any deploy or server restart inside the window even when `build_id == "development"` and `pg_stat_statements` was not reset).
+4. Optional Fleet deploy-hook follow-up (outside this repo): pass `--build-arg CHECKLIST_BUILD_COMMIT=<sha>` in `/opt/fleet/stacks/checklist/deploy_runner.py`, and optionally archive a pre-deploy `diagnose.sh db-inspect --stats` snapshot at the end of `/shared/bin/checklist-deploy`.

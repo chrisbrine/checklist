@@ -54,14 +54,18 @@ fn owner_caller() -> Caller<'static> {
     }
 }
 
+pub(crate) async fn run_retention_step(wf: &WorkloadFixture) {
+    wf.f.store.retention_scan_turn().await.unwrap();
+    let _ =
+        wf.f.store
+            .closed_evidence_turn(Uuid::new_v4())
+            .await
+            .unwrap();
+}
+
 pub(crate) async fn run_retention(wf: &WorkloadFixture) -> Vec<WorkflowMeasurement> {
     let m_scan = measure_workflow(wf, "retention_scan_turn", "retention", || async {
-        wf.f.store.retention_scan_turn().await.unwrap();
-        let _ =
-            wf.f.store
-                .closed_evidence_turn(Uuid::new_v4())
-                .await
-                .unwrap();
+        run_retention_step(wf).await;
         StepOutcome {
             useful_results: 1,
             empty_claims: 0,

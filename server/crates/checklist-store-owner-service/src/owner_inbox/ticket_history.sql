@@ -118,4 +118,7 @@ SELECT basis.basis,family, record_id::text, occurred::text,
         'created_at', CASE WHEN isfinite(occurred) THEN occurred END) AS data
 FROM normalized CROSS JOIN basis
 WHERE $4::text IS NULL OR (occurred, family, record_id) < ($4::timestamptz, $5::text, $6::text)
-ORDER BY occurred DESC, family DESC, record_id DESC LIMIT $7
+-- Order by the stored time, as the cursor predicate compares it. A bare
+-- `occurred` names the occurred::text output column, whose collation order
+-- puts an undated (-infinity) record first and strands the cursor (CL-766).
+ORDER BY normalized.occurred DESC, normalized.family DESC, normalized.record_id DESC LIMIT $7

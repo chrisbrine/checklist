@@ -54,35 +54,29 @@ fn find_change<'a>(reply: &'a Value, proj: &str, kind: &str, entity: &str) -> &'
         .unwrap_or_else(|| panic!("missing ({proj}, {kind}, {entity}) in {reply}"))
 }
 
+fn assert_subject(change: &Value, (kind, key, title, proj): (&str, &str, &str, &str)) {
+    let s = &change["subject"];
+    assert_eq!(
+        (&s["kind"], &s["key"], &s["title"], &s["project_id"]),
+        (&json!(kind), &json!(key), &json!(title), &json!(proj))
+    );
+}
+
 fn assert_repeated_task_and_triage_subjects(reply: &Value) {
-    let task_a = find_change(reply, PROJ_A, "work_claimed", SHARED_TASK);
-    let task_b = find_change(reply, PROJ_B, "work_claimed", SHARED_TASK);
-    assert_eq!(
-        (
-            &task_a["subject"]["key"],
-            &task_a["subject"]["title"],
-            &task_a["subject"]["project_id"]
-        ),
-        (&json!("PA-1"), &json!("Alpha Rocket"), &json!(PROJ_A))
+    assert_subject(
+        find_change(reply, PROJ_A, "work_claimed", SHARED_TASK),
+        ("task", "PA-1", "Alpha Rocket", PROJ_A),
     );
-    assert_eq!(
-        (
-            &task_b["subject"]["key"],
-            &task_b["subject"]["title"],
-            &task_b["subject"]["project_id"]
-        ),
-        (&json!("PB-1"), &json!("Beta Submarine"), &json!(PROJ_B))
+    assert_subject(
+        find_change(reply, PROJ_B, "work_claimed", SHARED_TASK),
+        ("task", "PB-1", "Beta Submarine", PROJ_B),
     );
-    let tr_a = find_change(reply, PROJ_A, "triage_member_added", SHARED_TRIAGE);
-    let tr_b = find_change(reply, PROJ_B, "triage_member_added", SHARED_TRIAGE);
-    assert_eq!(
-        (&tr_a["subject"]["key"], &tr_a["subject"]["title"]),
-        (&json!("PA-T1"), &json!("Alpha Triage"))
-    );
-    assert_eq!(
-        (&tr_b["subject"]["key"], &tr_b["subject"]["title"]),
-        (&json!("PB-T1"), &json!("Beta Triage"))
-    );
+    let tr_a = find_change(reply, PROJ_A, "triage_orchestration_start", SHARED_TRIAGE);
+    let tr_b = find_change(reply, PROJ_B, "triage_orchestration_start", SHARED_TRIAGE);
+    assert_eq!(tr_a["source_ref"]["entity_kind"], "group");
+    assert_eq!(tr_b["source_ref"]["entity_kind"], "group");
+    assert_subject(tr_a, ("triage", "PA-T1", "Alpha Triage", PROJ_A));
+    assert_subject(tr_b, ("triage", "PB-T1", "Beta Triage", PROJ_B));
 }
 
 fn assert_repeated_message_attribution(reply: &Value) {
@@ -125,7 +119,15 @@ async fn assert_visibility_isolation(env: &BoundedEnv, worker_reply: &Value) -> 
     assert!(serialized.contains("ALPHA_CONV_VISIBLE"), "{worker_reply}");
     assert!(
         !serialized.contains("BETA_CONV_TOP_SECRET"),
-        "leaked private conv"
+        "hydrate_messages conversation guard must block non-participant even on project-visible message_saved"
+    );
+    let worker_b_reply = env
+        .call_changes(&env.worker_b, my_work(Some(PROJ_B), None, 50))
+        .await
+        .unwrap();
+    assert!(
+        worker_b_reply.to_string().contains("BETA_CONV_TOP_SECRET"),
+        "participant worker_b must see its own project-visible conversation message: {worker_b_reply}"
     );
     let items = worker_reply["changes"].as_array().unwrap();
     assert!(

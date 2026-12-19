@@ -904,7 +904,8 @@ the owner UI modes, returns `INVALID_INPUT` with `details.field` `detail_level`.
 up to 50 scoped records within a 240 KiB records budget. The bounded live and
 historical context does not consume that budget, and every page that has records
 left returns at least one, so paging always advances. Rows identify their
-`record_type`. A trashed ticket returns no messages and no records, as worker
+`record_type`; a record with no stored time (`created_at` null) comes after every
+dated record. A trashed ticket returns no messages and no records, as worker
 `history_list` and `attachment_list` exclude it. The page includes `has_more_records` and `next_history_cursor` (null
 at the end). A continuation can be reused for the same ticket, caller, current
 authorization and record snapshot. A stale, expired or mismatched cursor returns

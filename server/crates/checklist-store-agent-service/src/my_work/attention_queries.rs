@@ -12,8 +12,8 @@ pub(super) struct QueueScope<'a> {
 }
 
 type AnsweredRow = (String, String, Option<String>, Option<String>, Option<String>, String, String, String);
-type CoworkerRow = (String, String, String, String, String, String, Option<String>, String);
-type ReturnedRow = (String, String, String, String, String, i64, i64);
+type CoworkerRow = (String, String, String, String, Option<String>, String, Option<String>, String);
+type ReturnedRow = (String, String, String, String, Option<String>, i64, i64);
 
 pub(super) async fn load_answered_requests(db: &mut PgConnection, s: QueueScope<'_>) -> Result<Vec<Value>, ReadError> {
     if s.project_ids.is_empty() { return Ok(Vec::new()); }
@@ -87,6 +87,7 @@ pub(super) async fn load_blocked_coworkers(db: &mut PgConnection, s: QueueScope<
 fn format_coworker(
     (project_id, task_id, key, title, priority, triage_key, waiting, status_cat): CoworkerRow,
 ) -> Value {
+    let priority = priority.as_deref().unwrap_or("normal");
     let reason = match waiting.as_deref() {
         Some(resource) => format!("Coworker in {triage_key} is waiting for resource: {resource}"),
         None => format!("Ticket in {triage_key} is in status category {status_cat}."),
@@ -130,6 +131,7 @@ pub(super) async fn load_returned_reviews(db: &mut PgConnection, s: QueueScope<'
 fn format_returned(
     (project_id, task_id, key, title, priority, revision, open_findings): ReturnedRow,
 ) -> Value {
+    let priority = priority.as_deref().unwrap_or("normal");
     json!({
         "kind": "returned_review", "priority_rank": 3, "project_id": project_id,
         "task_id": task_id, "key": key, "title": title, "priority": priority,

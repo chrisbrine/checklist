@@ -74,6 +74,64 @@ removal of its containers on exit, including failure and Ctrl-C. The remote
 Cargo target and downloaded dependencies stay warm between runs. Local
 `check.sh` prints the command to run skipped service gates.
 
+### Running `incremental_backups` and `move_verify` from an agent session
+
+Agent sessions on Nalgrove run tests as `studio` (which has no Docker access), so
+`./scripts/service-gates.sh` cannot launch containers directly. Outside the full
+service-gate layout:
+
+- `incremental_backups` skips any test whose required environment variable
+  (`CHECKLIST_TEST_DATABASE_URL`, `CHECKLIST_TEST_S3_ADDR`,
+  `CHECKLIST_TEST_S3_SCRATCH_DIR`, or `CHECKLIST_4B_PG_TOOLS`) or PostgreSQL
+  utility (`pg_dump`, `pg_restore`, `psql`, `pg_basebackup`, `pg_ctl`) is
+  missing, printing `incremental_backups::<case> skipped: <reason>` to stderr.
+  When `PGDATA` is not directly visible to the test process, `b3` falls back to
+  copying WAL segments over SQL (`pg_ls_waldir()` + `pg_read_binary_file()`).
+- `move_verify` runs its 6 non-destination cases everywhere and skips its 11
+  destination cases with an explicit stderr reason unless all gate variables
+  (`CHECKLIST_TEST_DATABASE_URL`, `CHECKLIST_TEST_S3_ADDR`,
+  `CHECKLIST_TEST_S3_SCRATCH_DIR`, `CHECKLIST_5B_SHIM`,
+  `CHECKLIST_7AB_S3_ACCESS`, `CHECKLIST_7AB_S3_SECRET`,
+  `CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN`,
+  `CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE`) and `python3` `boto3` are
+  available. Inside `service-gates-remote.sh` (`CHECKLIST_GATE_RUN_DIR` set),
+  missing prerequisites fail instead of skipping.
+
+To reproduce the full service-gate layout on Nalgrove from an agent session
+(using disposable containers as root, matching `server/scripts/service-gates-remote.sh`):
+
+1. Create a disposable scratch directory under `/srv/scratch/studio/<run>` and an
+   isolated Docker bridge network outside gate slots 1–4 (for example
+   `--subnet 198.19.255.128/29`).
+2. Start disposable `postgres:19.0-alpine` on that network with `-v <work>/pgdata:/fixture-pg`,
+   `-e PGDATA=/fixture-pg/data`, `-e POSTGRES_HOST_AUTH_METHOD=trust`,
+   `-e POSTGRES_DB=checklist_2b`, and `-c listen_addresses=127.0.0.1 -p <pg_port>`.
+3. Write `<work>/garage-admin-token` (`checklist-service-gates-fixture`, mode
+   `0600` owned by the test UID, e.g. `1002:1002`) and `<work>/garage.toml` with
+   `[s3_api]` on `127.0.0.1:<s3_port>`, `rpc_bind_addr` on `127.0.0.1:<rpc_port>`,
+   and `[admin]` on `127.0.0.1:<admin_port>` pointing to
+   `admin_token_file = "/run/checklist-gate-garage-admin"`. Start
+   `dxflrs/garage:v2.6.0` with `--network container:<pg-container>`,
+   `GARAGE_RPC_SECRET=$(printf '%064x' 1)`, `--tmpfs /var/lib/garage`, and
+   read-only bind mounts for `garage.toml` and `garage-admin-token`; then assign
+   a single-node layout, import the public qualification key (`GK...2c`), and
+   create/allow `checklist-exports` and `checklist-managed`.
+4. For `incremental_backups`, extract `pg_dump`, `pg_restore`, `psql`,
+   `pg_basebackup`, `pg_ctl`, `postgres` (plus musl loader/shared libraries and
+   `usr/local/{lib,share}/postgresql`) from the PG container into `<work>/pg19`,
+   wrapping `usr/local/bin/postgres` so `pg_ctl` can invoke it via `ld-musl`.
+5. Build in the warm tree (`cargo test --locked -p checklist-difftest --test
+   incremental_backups --test move_verify --no-run` and `cargo build --locked
+   -p checklist-cli --bin checklist`), then run both prebuilt binaries inside an
+   ephemeral `--rm` container (`fleet/agent:latest`, `--network
+   container:<pg-container>`, `-v /srv/ai/workspaces/checklist:/workspaces/checklist:ro`,
+   installing `python3-boto3` for `move_verify` and dropping to UID `1002:1002`
+   via `setpriv`).
+6. Always clean up after the run (including on failure): stop and remove all
+   disposable containers (`docker rm -f`), remove the disposable network
+   (`docker network rm`), and retire host scratch with `sudo fleet-trash <work>`.
+   Record root actions in `/evidence/nalgrove/`.
+
 ## Build timings
 
 Measured 1 December 2026 on an arm64 MacBook Pro with Rust 1.96.0. The final

@@ -114,7 +114,7 @@ STORE_AREA_CASES = (
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 61),
+     "checklist-store-backup-records", 62),
 )
 
 

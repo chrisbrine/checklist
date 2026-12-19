@@ -51,45 +51,24 @@ async fn assert_direct_single_tx(fx: &PgFixture, token: &str) {
 }
 
 async fn assert_fast_success_wake(fx: &PgFixture, agent: &str, token: &str) {
-    let (_, op_ok) = fx.enqueue_agent_op(token, "task_bulk_edit").await;
-    let wait_before = fx.tx_count();
-    let waiter = fx.spawn_wait(token, op_ok, Duration::from_secs(10));
-    fx.wait_for_tx_count(wait_before + 2).await;
-    assert_eq!(
-        fx.tx_count() - wait_before,
-        2,
-        "1 read tx + 1 one-time cover tx"
-    );
-    fx.complete_op(
+    let ((receipt, _, finished, _), proof, latency, post_wake_tx) = complete_while_waiting(
+        fx,
         agent,
-        op_ok,
+        token,
         Terminal::Success(ReceiptBody::Inline(json!({"ok": true}))),
     )
     .await;
-    let committed_at = StdInstant::now();
-    let after_worker = fx.tx_count();
-    let (reply, proof) = timeout(Duration::from_secs(2), waiter)
-        .await
-        .unwrap()
-        .unwrap();
-    let latency = committed_at.elapsed();
-    let (receipt, _, finished, _) = reply.unwrap();
     assert!(proof.is_some());
     assert_eq!(finished, Some(true));
     eprintln!(
-        "cl669_pg_success_wake: latency_ms={:.2} post_wake_tx={}",
+        "cl669_pg_success_wake: latency_ms={:.2} post_wake_tx={post_wake_tx}",
         latency.as_secs_f64() * 1000.0,
-        fx.tx_count() - after_worker
     );
     assert!(
         latency < Duration::from_millis(150),
         "PG wake latency {latency:?} exceeded wake budget"
     );
-    assert_eq!(
-        fx.tx_count() - after_worker,
-        1,
-        "post-wake re-check must run in 1 tx"
-    );
+    assert_eq!(post_wake_tx, 1, "post-wake re-check must run in 1 tx");
     assert!(matches!(
         receipt.outcome,
         ReceiptOutcome::Operation(op) if matches!(op.state, OperationState::Succeeded(_))
@@ -97,39 +76,60 @@ async fn assert_fast_success_wake(fx: &PgFixture, agent: &str, token: &str) {
 }
 
 async fn assert_fast_failure_wake(fx: &PgFixture, agent: &str, token: &str) {
-    let (_, op_fail) = fx.enqueue_agent_op(token, "task_bulk_edit").await;
-    let wait_before = fx.tx_count();
-    let waiter = fx.spawn_wait(token, op_fail, Duration::from_secs(10));
-    fx.wait_for_tx_count(wait_before + 2).await;
-    fx.complete_op(
+    let ((receipt, _, done, _), _, latency, post_wake_tx) = complete_while_waiting(
+        fx,
         agent,
-        op_fail,
+        token,
         Terminal::Failure {
             code: "CONFLICT".into(),
             body: None,
         },
     )
     .await;
-    let committed_at = StdInstant::now();
-    let (reply, _) = timeout(Duration::from_secs(2), waiter)
-        .await
-        .unwrap()
-        .unwrap();
-    let latency = committed_at.elapsed();
     eprintln!(
-        "cl669_pg_failure_wake: latency_ms={:.2}",
+        "cl669_pg_failure_wake: latency_ms={:.2} post_wake_tx={post_wake_tx}",
         latency.as_secs_f64() * 1000.0
     );
     assert!(
         latency < Duration::from_millis(150),
         "failure wake latency {latency:?} exceeded wake budget"
     );
-    let (receipt, _, done, _) = reply.unwrap();
+    assert_eq!(
+        post_wake_tx, 1,
+        "post-wake failure re-check must run in 1 tx"
+    );
     assert_eq!(done, Some(true));
     assert!(matches!(
         receipt.outcome,
         ReceiptOutcome::Operation(op) if matches!(op.state, OperationState::Failed(_))
     ));
+}
+
+async fn complete_while_waiting(
+    fx: &PgFixture,
+    agent: &str,
+    token: &str,
+    terminal: Terminal,
+) -> (WaitedReceipt, Option<StreamAuthority>, Duration, u64) {
+    let (_, op_id) = fx.enqueue_agent_op(token, "task_bulk_edit").await;
+    let wait_before = fx.tx_count();
+    let waiter = fx.spawn_wait(token, op_id, Duration::from_secs(10));
+    fx.wait_until_parked(wait_before + 2).await;
+    assert_eq!(
+        fx.tx_count() - wait_before,
+        2,
+        "1 read tx + 1 one-time cover tx"
+    );
+    let before_wake = fx.tx_count();
+    fx.complete_op(agent, op_id, terminal).await;
+    let committed_at = StdInstant::now();
+    let (reply, proof) = timeout(Duration::from_secs(2), waiter)
+        .await
+        .unwrap()
+        .unwrap();
+    let latency = committed_at.elapsed();
+    let post_wake_tx = fx.tx_count() - before_wake;
+    (reply.unwrap(), proof, latency, post_wake_tx)
 }
 
 async fn assert_payload_and_message_single_tx(fx: &PgFixture, token: &str) {

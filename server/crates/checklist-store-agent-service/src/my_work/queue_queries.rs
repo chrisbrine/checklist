@@ -86,7 +86,7 @@ macro_rules! prereqs_satisfied_sql {
     };
 }
 
-type PlannedRow = (String, String, String, String, String, i64, String, bool);
+type PlannedRow = (String, String, String, String, Option<String>, i64, String, bool);
 
 pub(super) async fn load_planned_assignments(db: &mut PgConnection, s: QueueScope<'_>, projects: &BTreeMap<String, ProjectMeta>) -> Result<Vec<Value>, ReadError> {
     if s.project_ids.is_empty() { return Ok(Vec::new()); }
@@ -115,6 +115,7 @@ fn format_planned(
     projects: &BTreeMap<String, ProjectMeta>,
 ) -> Value {
     let policy_rev = projects.get(&project_id).map_or(1, |p| p.policy_revision);
+    let priority = priority.as_deref().unwrap_or("normal");
     let ready = readiness == "ready" && prereqs_ok;
     let next_action = if ready {
         json!({"tool": "work_claim", "kind": "command", "arguments": {"project_id": project_id, "task_id": task_id, "expected_revision": rev, "phase": "implementation", "policy_revision": policy_rev}})
@@ -132,7 +133,7 @@ fn format_planned(
 
 pub(super) async fn load_eligible_reviews(db: &mut PgConnection, s: QueueScope<'_>, projects: &BTreeMap<String, ProjectMeta>) -> Result<Vec<Value>, ReadError> {
     if s.project_ids.is_empty() { return Ok(Vec::new()); }
-    type ReviewQueueRow = (String, String, String, String, i64, String, String, String, String);
+    type ReviewQueueRow = (String, String, String, String, i64, Option<String>, String, String, String);
     let rows: Vec<ReviewQueueRow> = sqlx::query_as(
         "SELECT rr.project_id::text, t.id::text, t.key, t.title, t.revision::bigint,
                     t.priority, rr.id::text, rr.manifest_id::text, rr.gate
@@ -156,6 +157,7 @@ pub(super) async fn load_eligible_reviews(db: &mut PgConnection, s: QueueScope<'
         .into_iter()
         .map(|(project_id, task_id, key, title, rev, priority, req_id, manifest_id, gate)| {
             let policy_rev = projects.get(&project_id).map_or(1, |p| p.policy_revision);
+            let priority = priority.as_deref().unwrap_or("normal");
             json!({
                 "claim_state": "unclaimed_review", "project_id": project_id, "task_id": task_id,
                 "key": key, "title": title, "task_revision": rev, "priority": priority,
@@ -177,7 +179,7 @@ pub(super) async fn load_eligible_suggestions(
     if s.project_ids.is_empty() {
         return Ok((Vec::new(), false));
     }
-    let rows: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(concat!(
+    let rows: Vec<(String, String, String, String, Option<String>, i64)> = sqlx::query_as(concat!(
         "SELECT t.project_id::text, t.id::text, t.key, t.title, t.priority, t.revision::bigint
          FROM checklist.tickets t
          JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
@@ -207,6 +209,7 @@ pub(super) async fn load_eligible_suggestions(
         .take(s.limit as usize)
         .map(|(project_id, task_id, key, title, priority, rev)| {
             let policy_rev = projects.get(&project_id).map_or(1, |p| p.policy_revision);
+            let priority = priority.as_deref().unwrap_or("normal");
             json!({
                 "claim_state": "unclaimed_suggestion", "project_id": project_id,
                 "task_id": task_id, "key": key, "title": title, "task_revision": rev,

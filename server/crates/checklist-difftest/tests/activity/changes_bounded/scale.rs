@@ -41,12 +41,9 @@ pub(super) async fn scale_64_projects_full_scope() {
         metrics.rows.events
     );
     assert!(
-        metrics
-            .mem_after
-            .vm_hwm_kb
-            .saturating_sub(metrics.mem_before.vm_hwm_kb)
-            < 25_000,
-        "peak RSS spike must stay bounded (<25 MiB vs ~90 MiB before)"
+        metrics.call_peak_live_bytes > 0 && metrics.call_peak_live_bytes < 25 * 1024 * 1024,
+        "per-call peak live heap must stay bounded (<25 MiB vs ~90 MiB before), got {} bytes",
+        metrics.call_peak_live_bytes
     );
     log_metric("full_64_interleaved", 64, &reply, metrics);
 }

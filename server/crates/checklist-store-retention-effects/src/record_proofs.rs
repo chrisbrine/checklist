@@ -88,7 +88,9 @@ pub async fn unproven_keys(
 }
 
 /// The proved records whose envelope digest and payload identity are still
-/// current, read again by primary key under the corpus fence.
+/// current, read again by primary key under the corpus fence. It leaves out the
+/// part fingerprint on purpose: it reads no `payload_parts` under the fence
+/// (CL-680), and the prescan that proved these records compared it.
 pub async fn unchanged(
     db: &mut PgConnection,
     proved: &HashMap<&SourceKey, &ProvedLarge>,
@@ -166,15 +168,33 @@ pub async fn fingerprints(
     Ok(rows.into_iter().collect())
 }
 
-/// The stored token hashes among `hashes`, per source whose proof holds any.
-/// The probe runs in a savepoint whose rollback restores the planner settings.
-pub async fn hits(
+/// A trusted proof as its page read it: source, payload identity and part fingerprint.
+pub struct ReadProof<'p> {
+    pub project: &'p str,
+    pub source: &'p str,
+    pub payload: Uuid,
+    pub sha: &'p [u8],
+    pub fingerprint: &'p [u8],
+}
+
+/// Each of `read` that is still the proof its page read, with its stored token hashes
+/// among `hashes` (empty when it holds none). Proofs and hashes come from one statement,
+/// so from one snapshot even under READ COMMITTED: a proof missing from the result
+/// changed or disappeared since its page was read, and the caller reads that body
+/// exactly. The probe runs in a savepoint whose rollback restores the planner settings.
+pub async fn confirmed_hits(
     db: &mut PgConnection,
+    read: &[ReadProof<'_>],
     hashes: &[i64],
 ) -> Result<HashMap<SourceKey, Vec<i64>>, sqlx::Error> {
-    if hashes.is_empty() {
+    if read.is_empty() {
         return Ok(HashMap::new());
     }
+    let projects: Vec<&str> = read.iter().map(|proof| proof.project).collect();
+    let sources: Vec<&str> = read.iter().map(|proof| proof.source).collect();
+    let payloads: Vec<Uuid> = read.iter().map(|proof| proof.payload).collect();
+    let shas: Vec<&[u8]> = read.iter().map(|proof| proof.sha).collect();
+    let fingerprints: Vec<&[u8]> = read.iter().map(|proof| proof.fingerprint).collect();
     let mut probe = db.begin().await?;
     sqlx::raw_sql("SET LOCAL enable_seqscan=off; SET LOCAL enable_indexscan=off")
         .execute(&mut *probe)
@@ -183,6 +203,11 @@ pub async fn hits(
         sqlx::query_as(include_str!("record_proofs/large_record_proof_hits.sql"))
             .bind(hashes)
             .bind(EXTRACTION_VERSION)
+            .bind(&projects)
+            .bind(&sources)
+            .bind(&payloads)
+            .bind(&shas)
+            .bind(&fingerprints)
             .fetch_all(&mut *probe)
             .await?;
     probe.rollback().await?;

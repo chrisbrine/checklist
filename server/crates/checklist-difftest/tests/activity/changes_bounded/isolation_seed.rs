@@ -236,123 +236,48 @@ async fn seed_shared_conversations(pool: &PgPool, worker_a: &str, worker_b: &str
         .unwrap();
         insert_delivery(pool, proj, del_id, SHARED_CONV_MSG, worker_a).await;
     }
+    insert_delivery(pool, PROJ_B, "del-conv-b-wb", SHARED_CONV_MSG, worker_b).await;
 }
 
-type EventSpec = (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    bool,
-);
-
-const BASE_SPECS: &[EventSpec] = &[
-    (
-        PROJ_A,
-        SHARED_TASK,
-        "task",
-        "work_claimed",
-        "project",
-        None,
-        false,
-    ),
-    (
-        PROJ_B,
-        SHARED_TASK,
-        "task",
-        "work_claimed",
-        "project",
-        None,
-        false,
-    ),
-    (
-        PROJ_A,
-        SHARED_MSG,
-        "message",
-        "message_saved",
-        "project",
-        None,
-        false,
-    ),
-    (
-        PROJ_B,
-        SHARED_MSG,
-        "message",
-        "message_saved",
-        "project",
-        None,
-        false,
-    ),
-    (
-        PROJ_A,
-        SHARED_TRIAGE,
-        "triage",
-        "triage_member_added",
-        "project",
-        None,
-        true,
-    ),
-    (
-        PROJ_B,
-        SHARED_TRIAGE,
-        "triage",
-        "triage_member_added",
-        "project",
-        None,
-        true,
-    ),
-    (
-        PROJ_A,
-        SHARED_CONV_MSG,
-        "message",
-        "message_saved",
-        "conversation",
-        Some(SHARED_CONV),
-        false,
-    ),
-    (
-        PROJ_B,
-        SHARED_CONV_MSG,
-        "message",
-        "message_saved",
-        "conversation",
-        Some(SHARED_CONV),
-        false,
-    ),
-    (
-        PROJ_A,
-        SHARED_TASK,
-        "task",
-        "work_submitted",
-        "owner",
-        None,
-        false,
-    ),
-];
+fn push_shared_project_events<'a>(
+    out: &mut Vec<SeedEvent<'a>>,
+    proj: &'static str,
+    tk_kind: &'static str,
+) {
+    let task_msg = json!({"task_id": SHARED_TASK, "triage_id": null});
+    let orch = json!({"orchestration_id": "shared-orch"});
+    let rows = [
+        (SHARED_TASK, tk_kind, "work_claimed", json!({})),
+        (SHARED_MSG, "message", "message_saved", task_msg.clone()),
+        (SHARED_TRIAGE, "group", "triage_orchestration_start", orch),
+        (SHARED_CONV_MSG, "message", "message_saved", task_msg),
+    ];
+    for (entity, ekind, kind, payload) in rows {
+        out.push(SeedEvent {
+            proj,
+            entity,
+            ekind,
+            kind,
+            vis: "project",
+            vkey: None,
+            payload,
+        });
+    }
+}
 
 fn build_isolation_events<'a>(worker_a: &'a str, worker_b: &'a str) -> Vec<SeedEvent<'a>> {
-    let task_p = json!({"task_id": SHARED_TASK});
-    let tri_p = json!({"triage_id": SHARED_TRIAGE});
-    let mut out: Vec<SeedEvent<'a>> = BASE_SPECS
-        .iter()
-        .map(
-            |&(proj, entity, ekind, kind, vis, vkey, is_triage)| SeedEvent {
-                proj,
-                entity,
-                ekind,
-                kind,
-                vis,
-                vkey,
-                payload: if is_triage {
-                    tri_p.clone()
-                } else {
-                    task_p.clone()
-                },
-            },
-        )
-        .collect();
+    let mut out = Vec::new();
+    push_shared_project_events(&mut out, PROJ_A, "task");
+    push_shared_project_events(&mut out, PROJ_B, "ticket");
+    out.push(SeedEvent {
+        proj: PROJ_A,
+        entity: SHARED_TASK,
+        ekind: "task",
+        kind: "work_submitted",
+        vis: "owner",
+        vkey: None,
+        payload: json!({}),
+    });
     for (kind, target) in [
         ("review_recorded", worker_b),
         ("review_requested", worker_a),
@@ -364,7 +289,7 @@ fn build_isolation_events<'a>(worker_a: &'a str, worker_b: &'a str) -> Vec<SeedE
             kind,
             vis: "session",
             vkey: Some(target),
-            payload: task_p.clone(),
+            payload: json!({}),
         });
     }
     out

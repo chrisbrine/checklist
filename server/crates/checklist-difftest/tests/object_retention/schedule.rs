@@ -1,6 +1,10 @@
 use super::*;
 use checklist_object_recovery::cleanup::Page;
 
+#[path = "reason_parity.rs"]
+mod reason_parity;
+pub(crate) use reason_parity::reason_parity;
+
 pub(super) async fn retirement_order(g: &Gear, generation: Uuid, object: Uuid, worker: Uuid) {
     let id = generation.to_string();
     let (generation_order,job):(i64,String)=sqlx::query_as(

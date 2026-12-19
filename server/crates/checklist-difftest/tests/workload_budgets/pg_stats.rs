@@ -25,31 +25,36 @@ pub(crate) struct PgStatProbe {
     pub(crate) statements_unavailable: Option<&'static str>,
 }
 
-pub(crate) async fn flush_workload_backend(pool: &PgPool, proxy: &WorkloadWireProxy) {
+pub(crate) async fn flush_workload_backend(pool: &PgPool, proxy: &WorkloadWireProxy) -> i32 {
     proxy.metrics.set_recording(false);
-    sqlx::query("SELECT pg_stat_force_next_flush()")
-        .execute(pool)
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM pg_stat_force_next_flush()")
+        .fetch_one(pool)
         .await
         .expect("flush workload backend stats");
     proxy.metrics.set_recording(true);
+    pid
 }
 
 pub(crate) async fn observe_database(
     control: &mut PgConnection,
     db_name: &str,
+    workload_pid: i32,
     deploy_started_at: Option<String>,
 ) -> PgStatProbe {
     sqlx::query("SELECT pg_stat_clear_snapshot()")
         .execute(&mut *control)
         .await
         .expect("clear pg_stat snapshot");
-    let row = read_db_counters(control, db_name).await;
+    let (mut db_counters, db_stats_reset) = read_db_counters(control, db_name).await;
+    let (blks_read, blks_hit) = read_backend_buffer_io(control, workload_pid).await;
+    db_counters.blks_read = blks_read;
+    db_counters.blks_hit = blks_hit;
     let (stmts_reset, stmts_dealloc, statements, unavailable) =
         probe_pg_stat_statements(control, db_name).await;
     PgStatProbe {
-        db_counters: row.0,
+        db_counters,
         reset_boundaries: ResetBoundaries {
-            db_stats_reset: row.1,
+            db_stats_reset,
             pg_stat_statements_reset: stmts_reset,
             pg_stat_statements_dealloc: stmts_dealloc,
             deploy_started_at,
@@ -189,6 +194,19 @@ async fn read_db_counters(
         conflicts: r.12.max(0) as u64,
     };
     (counters, r.13)
+}
+
+async fn read_backend_buffer_io(control: &mut PgConnection, workload_pid: i32) -> (u64, u64) {
+    let (reads, hits): (i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(reads), 0)::bigint, COALESCE(SUM(hits), 0)::bigint
+         FROM pg_stat_get_backend_io($1)
+         WHERE object IN ('relation', 'temp relation')",
+    )
+    .bind(workload_pid)
+    .fetch_one(control)
+    .await
+    .expect("read pg_stat_get_backend_io");
+    (reads.max(0) as u64, hits.max(0) as u64)
 }
 
 async fn probe_pg_stat_statements(

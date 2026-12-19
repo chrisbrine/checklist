@@ -32,6 +32,8 @@ mod record_proofs;
 mod record_proofs_fixture;
 #[path = "retention_records/record_proofs_measure.rs"]
 mod record_proofs_measure;
+#[path = "retention_records/record_proofs_races.rs"]
+mod record_proofs_races;
 #[path = "retention_records/s3_loopback.rs"]
 mod s3_loopback;
 #[path = "retention_records/table_gate.rs"]

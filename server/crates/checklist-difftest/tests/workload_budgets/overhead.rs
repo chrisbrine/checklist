@@ -76,7 +76,7 @@ pub(crate) async fn measure_monitoring_overhead(
         run_instrumented_loop(wf, tok, &list_args, &empty_lane, iterations).await;
     direct_pool.close().await;
 
-    let overhead_ms = (instrumented_ms - baseline_ms).max(0.0);
+    let overhead_ms = instrumented_ms - baseline_ms;
     let overhead_pct = if baseline_ms > 0.0 {
         (overhead_ms / baseline_ms) * 100.0
     } else {

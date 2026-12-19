@@ -1,4 +1,7 @@
-use crate::gear::{Gear, expire_object, sealed_locator, submit_backup_op};
+use crate::{
+    gate_env::{S3_VARS, require_env},
+    gear::{Gear, expire_object, sealed_locator, submit_backup_op},
+};
 use checklist_domain::backup_records::Method;
 use serde_json::json;
 use uuid::Uuid;
@@ -22,7 +25,11 @@ async fn seed_ineligible_prefix(g: &Gear) {
 
 #[tokio::test]
 async fn empty_page_advances_copy_limit_resumes_and_low_ids_wrap() {
-    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+    if !require_env(
+        "preseal::empty_page_advances_copy_limit_resumes_and_low_ids_wrap",
+        S3_VARS,
+        &[],
+    ) {
         return;
     }
     let g = Gear::new().await;
@@ -54,7 +61,11 @@ async fn empty_page_advances_copy_limit_resumes_and_low_ids_wrap() {
 
 #[tokio::test]
 async fn idle_delay_preserves_orphan_cleanup_and_queued_capture() {
-    if std::env::var_os("CHECKLIST_4B_PG_TOOLS").is_none() {
+    if !require_env(
+        "preseal::idle_delay_preserves_orphan_cleanup_and_queued_capture",
+        S3_VARS,
+        &["pg_dump"],
+    ) {
         return;
     }
     let g = Gear::new().await;
@@ -87,7 +98,11 @@ async fn idle_delay_preserves_orphan_cleanup_and_queued_capture() {
 
 #[tokio::test]
 async fn orphan_sweep_never_removes_the_lookahead_and_reaches_the_tail() {
-    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+    if !require_env(
+        "preseal::orphan_sweep_never_removes_the_lookahead_and_reaches_the_tail",
+        S3_VARS,
+        &[],
+    ) {
         return;
     }
     let g = Gear::new().await;

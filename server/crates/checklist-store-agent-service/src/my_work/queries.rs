@@ -49,7 +49,7 @@ struct ActiveAttemptRow {
     req_id: Option<String>,
     manifest_id: Option<String>,
     gate: Option<String>,
-    priority: String,
+    priority: Option<String>,
     auth_gen: Option<i64>,
     returned_from_review: bool,
 }
@@ -134,9 +134,10 @@ fn format_active_attempt(row: ActiveAttemptRow, caller_generation: i64, is_revie
     let role = if is_review { "reviewer" } else { "implementer" };
     let (claim_state, reason, next_action) =
         classify_attempt_action(&row, caller_generation, is_review);
+    let priority = row.priority.as_deref().unwrap_or("normal");
     json!({
         "claim_state": claim_state, "project_id": row.project_id, "task_id": row.task_id,
-        "key": row.key, "title": row.title, "task_revision": row.task_rev, "priority": row.priority,
+        "key": row.key, "title": row.title, "task_revision": row.task_rev, "priority": priority,
         "attempt_id": row.attempt_id, "attempt_revision": row.attempt_rev, "phase": row.phase,
         "progress": row.progress.unwrap_or_default(), "waiting_for_resource": row.waiting,
         "pending_policy_revision": row.pending_policy, "review_request_id": row.req_id,

@@ -1,7 +1,7 @@
 //! Deterministic synthetic corpus seeder for workload budget runs.
 
 use super::fixture::CANARY_TICKET_BODY;
-use super::window::CorpusIdentity;
+use super::report::CorpusIdentity;
 use crate::identity_fixture::{OTHER_PROJECT, PROJECT, grant_owner_project};
 use checklist_domain::retention_records::ClosedPolicy;
 use checklist_object_operations::backups::ExactStorage;
@@ -25,6 +25,10 @@ pub(crate) async fn seed_corpus(pool: &PgPool, managed: &ExactStorage) -> Corpus
         .execute(pool)
         .await
         .expect("vacuum analyze seeded workload corpus");
+    sqlx::query("VACUUM ANALYZE pg_catalog.pg_statistic, pg_catalog.pg_class")
+        .execute(pool)
+        .await
+        .expect("vacuum catalog stats after seed analyze");
     CorpusIdentity {
         name: CORPUS_NAME,
         projects: 2,

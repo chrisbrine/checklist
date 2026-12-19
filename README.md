@@ -1,83 +1,124 @@
 # Checklist
 
-A single-owner production ticketing and review system for independent game and app work, built for coordinated AI agents with a deployed Rust service, native macOS and private web clients, and authenticated CLI/MCP brokers.
+Checklist is a single-owner ticketing and review system built for AI agents. It coordinates independent game and app work across Claude, Codex and Gemini (Antigravity) sessions. Agents make routine changes through MCP. The owner watches the work, writes notes, answers requests and approves decisions in the macOS app or the private web client. Checklist is not a multi-tenant team system.
 
-**Status: deployed Rust server and remote clients.** The active production stack consists of:
+**Status (December 2026):** pre-alpha (`VERSION` 0.0.1). Production runs the Rust server with PostgreSQL 19 and Garage 2.6 on Nalgrove. The owner uses the native macOS client and the private web client, and agents connect through authenticated CLI/MCP brokers. The original local Swift/SQLite app retired at cutover 10B and stays frozen in the repository for parity and rollback only. [Implementation status](docs/implementation-status.md) lists the deployed capabilities and the work not yet deployed.
 
-- **Rust server (`server/`)**: `checklist-server` (HTTPS API, Streamable HTTP MCP, SSE events, domain rules and background workers over PostgreSQL 19), `checklist-transfer-edge` (exact-hash object serving over S3-compatible Garage 2.6), `checklist-web-gateway` (private browser session proxy) and the `checklist` CLI/MCP/container-host broker.
-- **macOS client (`apps/macos/`)**: `ChecklistApp` (`ChecklistRemoteMac`, SwiftUI front end with Secure Enclave signing and no local SQLite database) bundled with the signed Rust `checklist` CLI and machine host.
-- **Private web client (`apps/web/`)**: static frontend + `checklist-web-core` WebAssembly decoder behind Authelia, Caddy and `checklist-web-gateway`.
-- **Retained legacy local Swift app (`Sources/`, `Tests/`, `Package.swift` at repo root)**: the pre-cutover local macOS/SQLite `ChecklistService` + SMAppService Mach XPC bundle. It retired at cutover 10B and stays frozen under `quality/baseline.toml` for differential parity and rollback only.
+Repository instructions do not authorize installation, deploys, enrollments, external messages or source-board migration for any installation. Agents working in this repository follow [AGENTS.md](AGENTS.md).
 
-See [implementation status](docs/implementation-status.md) for current deployed capabilities, observed verification and the separated historical October–November 2026 local-Swift record. Repository instructions do not authorize installation, external messages, source-board migration or automatic builds for another user.
+## Product
 
-## Active connection, workspace and evidence paths
+- **Projects** keep separate tickets, statuses, tags, rules, policy and history. Tickets, Epics and Triages have stable internal IDs and project display keys (`KEY-123`, `KEY-E1`, `KEY-T1`) ([domain](docs/domain.md), [customization](docs/project-customization.md), [workflow policy](docs/policies.md)).
+- **Tickets** move from Draft (needs refinement) to Ready, then through claim, checkpoints, source capture, submission, independent review and Done. Prerequisites gate claim, pickup and completion, but never Ready or queueing.
+- **Epics** are stable subprojects (one primary Epic per ticket). A **Triage** is the work list of one orchestrator conversation, or an unstarted plan. A ticket is in at most one Triage, and status changes keep membership ([Triage orchestrators](docs/triage-orchestrators.md)).
+- **Review gates**: every implementation package passes Checklist `Review` before push or deploy. A genuinely separate, non-contributor session reviews it. Passing tickets complete independently, and only failed or materially affected work returns for rework ([work rules](docs/agents/project-rules-work.md), [work authority](docs/work-authority.md)).
+- **Communication**: scoped notes and messages, the owner's **Needs You** inbox for Human Requests, approvals and owner reviews, and media review rounds. A message never grants authority, and silence never releases a claim ([session rules](docs/agents/project-rules-sessions.md)).
+- **Files and evidence** live outside the repository and attach to tickets as managed objects in the S3 store. Closed tickets get retention dates and cleanup, and the server publishes incremental, encrypted backups ([objects](docs/server/objects.md), [attachments](docs/attachments.md)).
+- **Agents section** (Mac and web): each agent, its machine, state, current ticket or Triage and received notes. It is read-only and grants no authority.
 
-- **Supported work providers**: **Claude**, **Codex**, and **Gemini (Antigravity)**. Conversations connect through the Rust `checklist` CLI/MCP broker (`checklist-cli-container-host` in containers or the bundled `checklist` machine host on macOS) using observed host/session/workspace provenance. In enrolled containers, read-only scripts also reach the 45 read-only tools through `/shared/bin/checklist` over `/shared/run/checklist-host-ro.sock` (mutating calls refuse with `READ_ONLY_CLI_CHANNEL`).
-- **Project binding**: `project_resolve` resolves the caller's actual bound workspace and refuses `workspace_path`. Enrolled workers create projects with `project_create` (no `project_id` or `root_path`; CL-585) and bind their top-level `/workspaces/<slug>` folder with `project_workspace_bind` (CL-586).
-- **Commands and keys**: Omit `command_id` on new MCP writes so the broker obtains a server-issued ID (`COMMAND_ADMISSION_REQUIRED` on client-generated UUIDs); reuse an existing `command_id` only for exact unknown-outcome retries. Project-scoped tools accept canonical UUIDs or project-scoped keys (`KEY-123`, `KEY-E1`, `KEY-T1`), returning `NOT_FOUND` with `details.field` on unknown keys.
-- **Evidence**: Write ticket output (reports, logs, screenshots, captures) outside the repository and attach cited files via `attachment_add` (`report_text` for bounded UTF-8 reports or managed copies). Move retired temporary files to `/workspaces/.trash/` in containers or `~/.Trash` on macOS, never by permanent delete.
+## Architecture
 
-## Work model and boundaries
+```
+ macOS app (SwiftUI) ──┐                       ┌── PostgreSQL 19 (domain state)
+ web browser ── Authelia/Caddy ── web gateway ─┤
+ agent CLI/MCP brokers ─────── HTTPS :8443 ── checklist-server
+                                               └── Garage 2.6 S3 ── checklist-transfer-edge (file bytes)
+```
 
-Triages coordinate one orchestrator conversation's work list across Claude, Codex, or Gemini (Antigravity) sessions, or hold an unstarted plan. A ticket is in at most one Triage, status changes keep membership, and Active shows only tickets whose own status category is In progress. Submission routes a ticket to independent non-contributor review. Passing tickets complete independently, and only failed or remaining tickets return for rework unless an explicit project policy overrides the default. Ticket claims and exact review gates remain per ticket.
+The server owns records, policy, identity and authority. PostgreSQL holds domain state. The private S3 store holds immutable file bytes, which move through presigned URLs and the transfer edge rather than through the server process. Clients and brokers use the same HTTPS API, MCP endpoint and event stream. A connection failure never creates a local store. See [server architecture](docs/server/architecture.md), the [server plan](docs/server/plan.md) and [stack decisions](docs/server/decisions.md).
 
-Projects keep separate tickets, statuses, tags, rules and history. Epics are stable subprojects by task type (one primary Epic per ticket); temporary Triages handle tickets across Epics. The current Mac and web clients expose **Tickets**, **Epics**, **Needs You**, **Media** and the read-only **Agents** section (showing each agent, machine, state, ticket/Triage and received messages without granting authority); there is no Orchestrators tab and no manual worker pairing catalog. Checklist is single-owner, not a multi-tenant team system.
+## Components
 
-Personal-assistant integration, including Dot access, named contact and notifications, was **cancelled by the owner on 22 October 2026**. CL-3 "Revisit local personal-assistant access" and CL-22 "Revisit direct assistant identity and ticket notifications" are Canceled after the investigation did not qualify a supported, terms-compliant direct route under the required local-only constraints. Generic contracts, preparatory source and prior component evidence remain as historical reference, not planned work or release requirements. The app exposes no assistant settings/sidebar/grant controls; assistant grants remain disabled and the assistant plugin uninstalled. See the [cancellation record](docs/assistant-plugin.md#cancellation-decision).
+| Component | Where | What it is |
+| --- | --- | --- |
+| `checklist-server` | `server/crates/checklist-server` | HTTPS API, Streamable HTTP MCP, SSE events, domain rules and leased background workers over PostgreSQL 19 (SQLx). [API & MCP](docs/server/api.md), [schema](docs/server/schema.md) |
+| `checklist-transfer-edge` | `server/crates/checklist-transfer-edge` | Exact-hash object serving over S3-compatible Garage 2.6. [Objects](docs/server/objects.md) |
+| `checklist-web-gateway` | `server/crates/checklist-web-gateway` | Private browser session proxy between the Authelia-protected web origin and the server. [Web client](docs/server/web-client.md) |
+| `checklist` CLI and brokers | `server/crates/checklist-cli*` | Command line, stdio MCP shim, macOS machine host and the Linux container host (`checklist-cli-container-host`) that proves container, provider and conversation identity. [Auth](docs/server/auth.md#machines-and-sessions) |
+| macOS client | `apps/macos/` | `ChecklistApp` (SwiftUI, package `ChecklistRemoteMac`, macOS 14+). The bundle ships the signed Rust `checklist` CLI and machine host and no local database. Owner signing uses a device-only Secure Enclave key. [macOS client](docs/server/ui.md) |
+| Private web client | `apps/web/` | One static frontend plus the `checklist-web-core` WebAssembly decoder. It reads projects, tickets, Needs You, media and Agents, and follows live events. When enabled, it offers four basic owner writes (answer, snooze or cancel a Needs You request, and send a note or agent message). The same frontend also builds into the Mac `ChecklistWebShell` WKWebView shell. [Web client](docs/server/web-client.md#shared-web-and-mac-interface) |
+| Worker skill | `skills/checklist/` | The `checklist` agent skill: quick start, worker, coordinator and reviewer guides, deploy and diagnosis references. [SKILL.md](skills/checklist/SKILL.md) |
+| Quality checker | `server/crates/checklist-quality*`, `quality/` | Enforces file size, complexity, crate, dead-code and copy limits on `server/` and `apps/macos/`, and keeps the frozen legacy baseline. [Code quality limits](docs/agents/code-quality-limits.md) |
 
-Active host wake/start boundaries: container Claude and Gemini (Antigravity) threads in the pinned T3 container support the bounded T3 wake route with structured, sanitized note context (owner directions, 8 and 16 December 2026, CL-711; non-instruction framing with `session_inbox`/`message_ack` authority and `checklist-hint-wake-context: 1` opt-in for rolling-upgrade compatibility); Codex container threads use MCP pickup/inbox/ack. **Start in T3** (`T3_START_UNAVAILABLE`) and **Open in T3** remain off in this release. On macOS hosts, the versioned [bundled provider-plugin boundary](docs/provider-plugins.md) and historical local-mode Codex composer / `codex_thread_start` / `CodexQueueRelay` behavior remain documented with their exact limits in [integrations](docs/integrations.md).
+## Agents and connections
 
-## Start here
+- **Providers**: Claude, Codex and Gemini (Antigravity) each connect through the Rust `checklist` broker with verified host, session and workspace provenance. Agent containers on Nalgrove use the container host, and Macs use the bundled machine host ([client pre-setup](docs/server/ui.md#client-pre-setup)).
+- **Read-only CLI**: in enrolled containers, scripts can call the read-only tools through `/shared/bin/checklist connect|tools|call`. Mutating calls refuse with `READ_ONLY_CLI_CHANNEL`.
+- **Projects**: `project_resolve` resolves the caller's bound workspace and refuses `workspace_path`. Container workers create projects with `project_create` and bind their `/workspaces/<slug>` folder with `project_workspace_bind` ([setup](skills/checklist/references/setup.md)).
+- **Tool sets**: every MCP tool belongs to Work, Coordination, Review or Admin. Agents use only discovered tools and omit `command_id` on new writes ([MCP usage](skills/checklist/references/mcp-usage.md), [tool sets](skills/checklist/references/tool-sets.md)).
+- **Started turns**: live enrolled Claude and Gemini threads in the T3 container can be woken by the bounded T3 wake route. Codex container threads use MCP pickup, inbox and acknowledgement. On macOS, the Codex app queue route delivers notes, and an enrolled agent may start a visible Codex ticket conversation with `codex_thread_start`. **Start in T3** and **Open in T3** stay off. No hidden runtime, scheduled pickup or model polling exists ([runtime rules](docs/agents/project-rules-runtimes.md), [integrations](docs/integrations.md)).
 
-### Current server and clients
-1. [Server plan and status](docs/server/plan.md) and [stack decisions](docs/server/decisions.md)
-2. [Server architecture](docs/server/architecture.md), [API & MCP](docs/server/api.md) and [auth & container binding](docs/server/auth.md)
-3. [Local server development](docs/server/dev-setup.md), [macOS client](docs/server/ui.md) and [private web client](docs/server/web-client.md)
-4. [Implementation status](docs/implementation-status.md) and [project instructions](AGENTS.md)
+## Agent workflow
 
-### Domain, contracts and retained reference
-1. [Product brief](docs/brief.md) and [interface](docs/interface.md)
-2. [Domain](docs/domain.md), [MCP contract](docs/mcp-contract.md) and [Triage orchestrators](docs/triage-orchestrators.md)
-3. [Project setup](docs/project-setup.md), [customization](docs/project-customization.md) and [workflow rules](docs/policies.md)
-4. [Task operations](docs/operations.md), [statuses/tags/live updates](docs/statuses-tags-live.md) and [attachments](docs/attachments.md)
-5. [Worker skill](skills/checklist/SKILL.md), [full workflow reference](docs/agents/checklist-workflow.md) and [code quality limits](docs/agents/code-quality-limits.md)
-6. [Cancelled assistant integration](docs/assistant-plugin.md) and [retained package](plugins/checklist/README.md)
-7. [Retained legacy local Swift workspace](docs/monorepo-workspace.md), [database/storage](docs/database-storage.md), [test instances](docs/test-instances.md) and [build plan](docs/build-plan.md)
-8. [Integration evidence and limits](docs/integrations.md), [acceptance scenarios](docs/acceptance.md), [validation status](docs/preparation-review.md) and [public source boundaries](docs/public-source.md)
+1. Discover the project with `project_resolve` and `my_work`. Read the ticket with `task_context`.
+2. Claim at once with `work_claim` (reserve `file_scopes`), before exploring the code.
+3. Record progress with `work_checkpoint`. Keep reports and logs outside the repository and attach them with `attachment_add`.
+4. Run the affected checks, then `work_source_capture` and `work_submit` into `Review`.
+5. An independent reviewer claims the review and records a verdict with `review_record`. Push `origin/main` only when every net change in `origin/main..HEAD` passed review, then deploy the reviewed tip.
 
-Private source-project audits, native conversation receipts, old project-specific concepts and local authorization records are retained locally and excluded from the public source set. Public examples and screenshots use fictional projects.
+The [quick start](skills/checklist/references/quick-start.md) and the [review route](skills/checklist/references/review-route.md) give exact arguments. Orchestrators follow the [coordinator guide](skills/checklist/references/coordinator-guide.md) and [combined build rounds](skills/checklist/references/coordinate-rounds.md). The skill installs per host. `service_info` reports its version, and `python3 script/install_skill.py --status` checks a container copy.
 
-## Project checks
+## Repository layout
 
-### Active stack checks and deploys
+| Path | Status | Contents |
+| --- | --- | --- |
+| `server/` | Active | Cargo workspace (`server/crates/`, Rust 1.96.0 pinned by `rust-toolchain.toml`), check scripts, SQL catalog and plan guard (`server/sql/`), Dockerfile |
+| `apps/macos/` | Active | `ChecklistRemoteMac` Swift package, bundle files, tests and build, stage and deploy scripts |
+| `apps/web/` | Active | Web frontend modules, `node --test` suites and `build.sh` |
+| `skills/checklist/` | Active | Worker skill and references |
+| `deploy/` | Active | `deploy/local/` Compose bundle (server, PostgreSQL, Garage) for one computer, `deploy/nalgrove/` source for the Fleet stack, `deploy/clients/` Mac and Linux client templates and release builders |
+| `docs/` | Active and historical | `docs/server/` server, client and deployment contracts, `docs/agents/` project rules, and domain and MCP contracts at the top level. Some top-level pages describe the retired local app (see below) |
+| `contracts/`, `examples/` | Active | Closed JSON Schemas and matching synthetic examples (assistant schemas are historical) |
+| `quality/` | Active | Quality baseline, exceptions, inventory and the frozen legacy digest |
+| `templates/project/` | Active | Instruction blocks merged during an authorized Checklist project setup |
+| `scripts/`, `script/` | Mixed | Skill reference, install, public-source and plan checks, plus legacy local-app build, test-instance and cleanup tools |
+| `Package.swift`, `Sources/`, `Tests/`, `Packages/`, `Resources/` | Frozen legacy | Retired local Swift/SQLite app, service and shared package |
+| `plugins/checklist/` | Cancelled | Retained personal-assistant plugin package |
 
-| Component | Command |
-| --- | --- |
-| Rust server (affected Clippy, fmt, quality, tests) | `cd server && ./scripts/check.sh` |
-| Rust server service gates (PostgreSQL / Garage) | `cd server && ./scripts/service-gates.sh` |
-| Current macOS client (`apps/macos/`) | `./apps/macos/scripts/check.sh` |
-| Private web client tests (`apps/web/`) | `node --test apps/web/*.test.js` |
-| Private web / macOS WebApp bundle build | `./apps/web/build.sh --target web` (or `--target macos`) |
-| Skill install and standalone package tests | `python3 -m unittest discover -s scripts -p 'test_install_skill*.py'` |
-| Skill references and link check | `python3 scripts/skill_references.py` |
-| Instruction and code quality ratchet | `/shared/quality/fleet-quality check --changed` |
-| Whitespace errors | `git diff --check` |
+## Build and test
 
-Authorized deploys use `/shared/bin/checklist-deploy <40-char sha> --wait` for the Nalgrove Rust server (which closes Checklist web until reopened; see [deploy](skills/checklist/references/deploy.md)) and `apps/macos/scripts/deploy_mac.sh <commit>` for the macOS client on adama.
-
-### Retained legacy local Swift checks (retired at cutover 10B)
-
-The root SwiftPM package (`Package.swift`, `Sources/`, `Tests/`) and its local scripts (`./script/build_and_run.sh`, `./script/test_instances.py`) are frozen for parity and rollback only:
+Use warm, incremental builds and run only the affected checks. Never create a fresh worktree, `/tmp` checkout or new Cargo target for speed ([build and check efficiency](docs/agents/project-rules-cleanup.md#build-and-check-efficiency-owner-direction-29-november-2026)).
 
 | Check | Command |
 | --- | --- |
-| Legacy root Swift products (macOS) | `swift build --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache --target ChecklistProducts` |
-| Legacy root Swift tests (macOS) | `CHECKLIST_STORAGE_PROBE="$(swift build --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache --show-bin-path)/StorageCrashProbe" swift test --cache-path "$HOME/Library/Caches/ChecklistSwiftPM" --enable-dependency-cache` |
-| Plan, schemas and examples | `uv run --no-project --with jsonschema --with pyyaml python scripts/validate-plan.py` |
+| Rust server: quality, format, affected Clippy and tests | `cd server && ./scripts/check.sh` |
+| Rust server: affected build or test plan | `cd server && ./scripts/affected.sh` |
+| Rust service gates (disposable PostgreSQL 19 and Garage) | `cd server && ./scripts/service-gates.sh` |
+| Static Linux binaries | `cd server && ./scripts/build-linux.sh` |
+| macOS client (on a Mac, fixed warm build) | `./apps/macos/scripts/check.sh` |
+| Web client tests | `node --test apps/web/*.test.js` |
+| Web bundle (or the Mac shell's WebApp) | `./apps/web/build.sh --target web` (or `--target macos`) |
+| Skill references, repository links and private identifiers | `python3 scripts/skill_references.py` |
+| Skill install and package tests | `python3 -m unittest discover -s scripts -p 'test_install_skill*.py'` |
+| Contracts, examples and plan checks (needs `uv`) | `uv run --no-project --with jsonschema --with pyyaml python scripts/validate-plan.py` |
+| Code and instruction quality ratchet (Nalgrove hosts) | `/shared/quality/fleet-quality check --changed` |
+| Whitespace errors | `git diff --check` |
+
+[Local server development](docs/server/dev-setup.md) covers toolchains, the local HTTPS bundle in `deploy/local/` and the service gates. [Differential tests](docs/server/difftest.md) compare the server with the retained Swift reference.
+
+## Deploy
+
+- **Server (Nalgrove)**: `/shared/bin/checklist-deploy <40-char sha> --wait` deploys a reviewed `origin/main` tip. A deploy closes Checklist web and is finished only when the web is open again (`web=open`) ([deploy](skills/checklist/references/deploy.md), [Fleet runbook](deploy/nalgrove/README.md)).
+- **macOS client**: `apps/macos/scripts/deploy_mac.sh <commit>` builds, signs and installs `/Applications/Checklist.app` on the owner's Mac and retires old bundles to Trash. `--cli` also builds the Mac CLI ([Mac app flow](docs/mac-app-flow.md)).
+- **Web client**: `./apps/web/build.sh --target web` packages the frontend, and the server deploy stages and qualifies the web release.
+- **Linux agent CLI**: [Linux client release](deploy/clients/linux/README.md). **Mac machine host**: [Mac client templates](deploy/clients/macos/README.md).
+
+Deploys, enrollments and schedules need the owner's authorization. Never edit PostgreSQL or another live store by hand.
+
+## Retired and cancelled parts
+
+- **Local Swift/SQLite app**: the root SwiftPM package (`Package.swift`, `Sources/`, `Tests/`), its `ChecklistService` XPC bundle and the `script/build_and_run.sh` and `script/test_instances.py` tools were the product until cutover 10B. They are frozen under `quality/baseline.toml` for differential parity and rollback only. Pages such as [monorepo workspace](docs/monorepo-workspace.md), [database storage](docs/database-storage.md), [test instances](docs/test-instances.md) and [build plan](docs/build-plan.md), and the historical half of [implementation status](docs/implementation-status.md), describe that app.
+- **Personal-assistant integration** (Dot access, named contact and notifications): cancelled by the owner on 22 October 2026 (CL-3 and CL-22). Its contracts and source remain as history, and assistant UI and grants stay disabled. See the [cancellation decision](docs/assistant-plugin.md#cancellation-decision).
+
+## Documentation
+
+- Current system: [server plan](docs/server/plan.md), [architecture](docs/server/architecture.md), [API & MCP](docs/server/api.md), [auth](docs/server/auth.md), [macOS client](docs/server/ui.md), [web client](docs/server/web-client.md), [dev setup](docs/server/dev-setup.md), [implementation status](docs/implementation-status.md)
+- Domain and contracts: [domain](docs/domain.md), [MCP contract](docs/mcp-contract.md), [project customization](docs/project-customization.md), [integrations](docs/integrations.md), [acceptance](docs/acceptance.md), [prepared contracts](contracts/README.md)
+- Agent rules: [AGENTS.md](AGENTS.md), [work](docs/agents/project-rules-work.md), [sessions](docs/agents/project-rules-sessions.md), [runtimes](docs/agents/project-rules-runtimes.md), [cleanup and builds](docs/agents/project-rules-cleanup.md), [code quality limits](docs/agents/code-quality-limits.md), [worker skill](skills/checklist/SKILL.md)
+- Publishing: [public source boundaries](docs/public-source.md)
 
 ## License
 
-Checklist is pre-alpha software and is early in construction. Features, the store format and the MCP contract can change between versions.
+Checklist is pre-alpha software. Features, the store format and the MCP contract can change between versions.
 
 The source is available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, change and fork it for any noncommercial purpose. Commercial use needs a separate written agreement with the copyright holder, chrisbrine; contact chrisbrine on GitHub. Dependencies keep their own MIT or Apache-2.0 licenses.

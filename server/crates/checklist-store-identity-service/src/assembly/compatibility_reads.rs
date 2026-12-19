@@ -168,54 +168,55 @@ async fn diagnostics(db: &mut PgConnection, project: Option<&str>) -> Result<Val
     };
     let observed_at: String = sqlx::query_scalar("SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
         .fetch_one(db).await?;
+    let proc_id = process_identity();
     let mut body = json!({"schema_version":1,"observed_at":observed_at,"record_counts":counts,
-        "service":{"version":env!("CARGO_PKG_VERSION"),"build_id":service_build_id(option_env!("CHECKLIST_BUILD_COMMIT")),"build_number":0,"state":"responsive"}});
+        "service":{"version":env!("CARGO_PKG_VERSION"),"build_id":service_build_id(option_env!("CHECKLIST_BUILD_COMMIT")),
+            "executable_sha256":proc_id.executable_sha256,"started_at":proc_id.started_at,"build_number":0,"state":"responsive"}});
     if let Some(backup) = backup {
         body["backup"] = backup;
     }
     Ok(body)
 }
 
+struct ProcessIdentity { executable_sha256: Option<String>, started_at: String }
+
+fn process_identity() -> &'static ProcessIdentity {
+    static ID: std::sync::OnceLock<ProcessIdentity> = std::sync::OnceLock::new();
+    ID.get_or_init(|| ProcessIdentity {
+        executable_sha256: std::env::current_exe().ok().and_then(|p| std::fs::File::open(p).ok()).and_then(hash_reader),
+        started_at: process_started_at(),
+    })
+}
+
+fn hash_reader(mut reader: impl std::io::Read) -> Option<String> {
+    let (mut ctx, mut buf) = (ring::digest::Context::new(&ring::digest::SHA256), [0u8; 65_536]);
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut buf).ok()?;
+        if n == 0 { break; }
+        ctx.update(&buf[..n]);
+    }
+    Some(ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn process_started_at() -> String {
+    std::fs::metadata("/proc/self").and_then(|m| m.modified()).map(time::OffsetDateTime::from)
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+        .format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+
 fn service_build_id(commit: Option<&str>) -> &str {
-    commit
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("development")
+    commit.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("development")
 }
 
 fn add_family_counts(counts: &mut serde_json::Map<String, Value>, families: Vec<(String, i64)>) {
     const LABELS: &[&str] = &[
-        "message",
-        "request",
-        "attachment",
-        "review",
-        "review_request",
-        "finding",
-        "finding_resolution",
-        "manifest",
-        "source_capture",
-        "source_execution",
-        "checkpoint",
-        "direction_disposition",
-        "task_alias",
-        "policy_revision",
-        "taxonomy_revision",
-        "project_context_revision",
-        "batch_disposition",
-        "storage_hold",
-        "cleanup_preview",
-        "handoff",
-        "delegation",
-        "media_review_type",
-        "media_review_type_revision",
-        "media_round",
-        "media_review_context",
-        "media_context_attention",
-        "media_item",
-        "media_candidate",
-        "media_item_target",
-        "media_round_manifest",
-        "media_suggestion",
+        "message", "request", "attachment", "review", "review_request", "finding",
+        "finding_resolution", "manifest", "source_capture", "source_execution", "checkpoint",
+        "direction_disposition", "task_alias", "policy_revision", "taxonomy_revision",
+        "project_context_revision", "batch_disposition", "storage_hold", "cleanup_preview",
+        "handoff", "delegation", "media_review_type", "media_review_type_revision",
+        "media_round", "media_review_context", "media_context_attention", "media_item",
+        "media_candidate", "media_item_target", "media_round_manifest", "media_suggestion",
         "media_decision",
     ];
     for &label in LABELS.iter().chain(&["other"]) {

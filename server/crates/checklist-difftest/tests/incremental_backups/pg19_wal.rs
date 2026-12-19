@@ -26,6 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 const PG19_TICKET: &str = "cl704-pg19";
@@ -172,14 +173,60 @@ async fn load_captured_checkpoint(g: &Gear, op: Uuid) -> (WalCheckpoint, i64, Ve
 }
 
 async fn copy_live_wal(pool: &PgPool, dst_wal: &Path) {
-    let data_dir: String = sqlx::query_scalar("SHOW data_directory").fetch_one(pool).await.unwrap();
-    let mut entries = tokio::fs::read_dir(Path::new(&data_dir).join("pg_wal")).await.unwrap();
+    let data_dir: String = sqlx::query_scalar("SHOW data_directory")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    if let Ok(entries) = tokio::fs::read_dir(Path::new(&data_dir).join("pg_wal")).await {
+        copy_wal_entries(entries, dst_wal).await;
+        return;
+    }
+    // PGDATA is often in another container; copy segments over SQL instead.
+    copy_wal_via_sql(pool, dst_wal).await;
+}
+
+async fn copy_wal_entries(mut entries: tokio::fs::ReadDir, dst_wal: &Path) {
     while let Some(entry) = entries.next_entry().await.unwrap() {
         let name = entry.file_name();
         let text = name.to_string_lossy();
         if text.len() == 24 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
-            tokio::fs::copy(entry.path(), dst_wal.join(&name)).await.unwrap();
+            tokio::fs::copy(entry.path(), dst_wal.join(&name))
+                .await
+                .unwrap();
         }
+    }
+}
+
+async fn copy_wal_via_sql(pool: &PgPool, dst_wal: &Path) {
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT name, size::bigint FROM pg_ls_waldir() WHERE length(name) = 24")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    for (name, size) in rows {
+        if !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        copy_wal_segment_sql(pool, dst_wal, &name, size).await;
+    }
+}
+
+async fn copy_wal_segment_sql(pool: &PgPool, dst_wal: &Path, name: &str, size: i64) {
+    let rel = format!("pg_wal/{name}");
+    let mut file = tokio::fs::File::create(dst_wal.join(name)).await.unwrap();
+    let mut offset = 0i64;
+    let chunk = 4 * 1024 * 1024i64;
+    while offset < size {
+        let len = chunk.min(size - offset);
+        let bytes: Vec<u8> = sqlx::query_scalar("SELECT pg_read_binary_file($1, $2, $3)")
+            .bind(&rel)
+            .bind(offset)
+            .bind(len)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        file.write_all(&bytes).await.unwrap();
+        offset += bytes.len() as i64;
     }
 }
 

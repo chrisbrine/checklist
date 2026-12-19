@@ -1,4 +1,4 @@
-use super::fixture::{python, workspace};
+use super::fixture::{manifest_dir, python, workspace};
 use checklist_store_core::{Identity, InitialMode};
 use checklist_store_records::importer::{
     ApprovedBundle, CaptureProof, Destination, ImportStorage, Importer, digest, hex,
@@ -12,15 +12,76 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::OnceLock,
 };
 use uuid::Uuid;
 
+const GATE_VARS: &[&str] = &[
+    "CHECKLIST_TEST_DATABASE_URL",
+    "CHECKLIST_TEST_S3_ADDR",
+    "CHECKLIST_TEST_S3_SCRATCH_DIR",
+    "CHECKLIST_5B_SHIM",
+    "CHECKLIST_7AB_S3_ACCESS",
+    "CHECKLIST_7AB_S3_SECRET",
+    "CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN",
+    "CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE",
+];
+
+fn has_boto3() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        Command::new("python3")
+            .args(["-B", "-c", "import boto3"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+fn missing_gate_requirement() -> Option<String> {
+    for var in GATE_VARS {
+        if env::var_os(var).is_none_or(|v| v.is_empty()) {
+            return Some(format!("{var} unset"));
+        }
+    }
+    if !Path::new(&env::var_os("CHECKLIST_TEST_S3_SCRATCH_DIR").unwrap()).is_dir() {
+        return Some("CHECKLIST_TEST_S3_SCRATCH_DIR is not an existing directory".to_owned());
+    }
+    for var in [
+        "CHECKLIST_5B_SHIM",
+        "CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE",
+    ] {
+        if !Path::new(&env::var_os(var).unwrap()).is_file() {
+            return Some(format!("{var} is not an existing file"));
+        }
+    }
+    if !has_boto3() {
+        return Some("python3 boto3 unavailable".to_owned());
+    }
+    None
+}
+
+fn require_gate(case: &str) -> Option<PgConnectOptions> {
+    if let Some(reason) = missing_gate_requirement() {
+        if env::var_os("CHECKLIST_GATE_RUN_DIR").is_some() {
+            panic!("move_verify destination ({case}) missing gate prerequisite: {reason}");
+        }
+        eprintln!("move_verify destination skipped ({case}): {reason}");
+        return None;
+    }
+    Some(
+        env::var("CHECKLIST_TEST_DATABASE_URL")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    )
+}
+
 pub(crate) async fn run_destination(case: &str, source: &str) {
-    let Some(base) = env::var_os("CHECKLIST_TEST_DATABASE_URL") else {
-        eprintln!("move_verify destination needs the disposable PostgreSQL and Garage gate");
+    let Some(base) = require_gate(case) else {
         return;
     };
-    let base: PgConnectOptions = base.to_str().unwrap().parse().unwrap();
     assert_eq!(base.get_host(), "127.0.0.1");
     assert_eq!(base.get_database(), Some("checklist_2b"));
     let id = Uuid::new_v4().simple().to_string();
@@ -91,7 +152,7 @@ async fn configure_event_defaults(pool: &PgPool) {
 }
 
 fn garage_fixture() -> Command {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir();
     let mut command = Command::new("python3");
     command
         .arg("-B")
@@ -133,7 +194,7 @@ fn checked(command: &mut Command, purpose: &str) {
 fn export(root: &Path, case: &str) -> PathBuf {
     let source = root.join("source");
     let output = root.join("bundle");
-    let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/7Ab/make_projection.py");
+    let generator = manifest_dir().join("fixtures/7Ab/make_projection.py");
     checked(
         Command::new("python3")
             .args(["-B"])

@@ -3,6 +3,9 @@ use checklist_domain::identity::{KeyPurpose, Permission};
 use checklist_store_identity::Credentials;
 use identity_fixture::{Key, machine_approval, native_binding};
 
+#[path = "worker/undated_records.rs"]
+mod undated_records;
+
 struct WorkerContext {
     fixture: Fixture,
     client: Client,

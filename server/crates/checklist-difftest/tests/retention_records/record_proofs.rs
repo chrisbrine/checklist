@@ -316,7 +316,7 @@ async fn publish_behind_the_fence(f: &Fixture, ticket: &str, token: &str) -> Val
 }
 
 /// Until another session waits for a lock that backend `pid` holds.
-async fn blocked_by(pool: &sqlx::PgPool, pid: i32) {
+pub(crate) async fn blocked_by(pool: &sqlx::PgPool, pid: i32) {
     for _ in 0..2_000 {
         let waiting: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",

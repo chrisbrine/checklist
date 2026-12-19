@@ -2,7 +2,102 @@
 
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::fs;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ThreadAlloc {
+    active: bool,
+    alloc_bytes: usize,
+    live_bytes: usize,
+    peak_live_bytes: usize,
+}
+
+impl ThreadAlloc {
+    const ZERO: Self = Self {
+        active: false,
+        alloc_bytes: 0,
+        live_bytes: 0,
+        peak_live_bytes: 0,
+    };
+}
+
+thread_local! {
+    static THREAD_ALLOC: Cell<ThreadAlloc> = const { Cell::new(ThreadAlloc::ZERO) };
+}
+
+struct ThreadCountingAlloc;
+
+#[global_allocator]
+static ACTIVITY_TEST_ALLOC: ThreadCountingAlloc = ThreadCountingAlloc;
+
+fn update_thread_alloc(update: impl FnOnce(&mut ThreadAlloc)) {
+    let _ = THREAD_ALLOC.try_with(|slot| {
+        let mut s = slot.get();
+        if s.active {
+            update(&mut s);
+            slot.set(s);
+        }
+    });
+}
+
+fn on_thread_alloc(n: usize) {
+    update_thread_alloc(|s| {
+        s.alloc_bytes = s.alloc_bytes.saturating_add(n);
+        s.live_bytes = s.live_bytes.saturating_add(n);
+        s.peak_live_bytes = s.peak_live_bytes.max(s.live_bytes);
+    });
+}
+
+// SAFETY: forwards allocations directly to `System` while updating thread-local counters only.
+unsafe impl GlobalAlloc for ThreadCountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: caller upholds `GlobalAlloc::alloc` layout invariants.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            on_thread_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        update_thread_alloc(|s| s.live_bytes = s.live_bytes.saturating_sub(layout.size()));
+        // SAFETY: caller upholds `GlobalAlloc::dealloc` pointer and layout invariants.
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+pub(super) struct ThreadAllocGuard;
+
+impl ThreadAllocGuard {
+    pub(super) fn begin() -> Self {
+        let _ = THREAD_ALLOC.try_with(|slot| {
+            slot.set(ThreadAlloc {
+                active: true,
+                ..ThreadAlloc::ZERO
+            });
+        });
+        Self
+    }
+
+    pub(super) fn finish(self) -> (usize, usize) {
+        let mut out = (0, 0);
+        let _ = THREAD_ALLOC.try_with(|slot| {
+            let s = slot.get();
+            out = (s.alloc_bytes, s.peak_live_bytes);
+            slot.set(ThreadAlloc::ZERO);
+        });
+        std::mem::forget(self);
+        out
+    }
+}
+
+impl Drop for ThreadAllocGuard {
+    fn drop(&mut self) {
+        let _ = THREAD_ALLOC.try_with(|slot| slot.set(ThreadAlloc::ZERO));
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct MemSnapshot {
@@ -32,6 +127,8 @@ pub(super) struct CallMetrics {
     pub(super) elapsed_ms: f64,
     pub(super) mem_before: MemSnapshot,
     pub(super) mem_after: MemSnapshot,
+    pub(super) call_alloc_bytes: usize,
+    pub(super) call_peak_live_bytes: usize,
     pub(super) rows: TableRows,
     pub(super) db: DbStats,
 }
@@ -141,6 +238,8 @@ pub(super) fn log_metric(scenario: &str, projects: usize, reply: &Value, m: Call
         "hwm_after_kb": m.mem_after.vm_hwm_kb,
         "hwm_delta_kb": m.mem_after.vm_hwm_kb.saturating_sub(m.mem_before.vm_hwm_kb),
         "rss_anon_delta_kb": m.mem_after.rss_anon_kb.saturating_sub(m.mem_before.rss_anon_kb),
+        "call_alloc_bytes": m.call_alloc_bytes,
+        "call_peak_live_bytes": m.call_peak_live_bytes,
         "tbl_events_rows": m.rows.events,
         "tbl_messages_rows": m.rows.messages,
         "tbl_tickets_rows": m.rows.tickets,

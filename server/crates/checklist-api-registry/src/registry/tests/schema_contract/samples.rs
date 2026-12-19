@@ -7,6 +7,14 @@ type FieldSamples = &'static [(&'static str, &'static str)];
 /// new live proposal before the call.
 pub(super) const LIVE_PROPOSAL: &str = "live-policy-proposal";
 
+/// A council request placeholder that the probe replaces with a live pending
+/// council request on the freshly claimed attempt before the call.
+pub(super) const LIVE_COUNCIL: &str = "live-council-request";
+
+/// A Triage placeholder that the probe replaces with a newly created Triage
+/// at revision 1 so `task_create.expected_triage_revision` leaves `TRIAGE` intact.
+pub(super) const LIVE_TRIAGE: &str = "live-triage";
+
 const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
     (&["agent_resolve"], &[("name", "Fixture")]),
     (&["epic_edit"], &[("epic_id", EPIC)]),
@@ -39,7 +47,7 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
         &["triage_edit", "triage_transition"],
         &[("triage_id", TRIAGE)],
     ),
-    (&["work_handoff_prepare"], &[("task_id", TICKET)]),
+    (&["work_handoff_prepare", "work_resume"], &[("task_id", TICKET)]),
     (&["work_reservations_preview"], &[("triage_id", TRIAGE)]),
     (&["wait_notice_prepare"], &[("source_task_id", TICKET)]),
     (
@@ -105,7 +113,14 @@ pub(super) fn example(name: &str, field: &str, schema: &Value) -> Value {
 }
 
 fn by_type(schema: &Value) -> Value {
-    match schema["type"].as_str() {
+    let kind = schema["type"].as_str().or_else(|| {
+        schema["type"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|kind| *kind != "null")
+    });
+    match kind {
         Some("boolean") => json!(false),
         Some("integer" | "number") => json!(schema["minimum"].as_i64().unwrap_or(1).max(1)),
         Some("array") => json!([]),
@@ -156,9 +171,14 @@ pub(super) fn add_optional(name: &str, field: &str, schema: &Value, args: &mut V
 
 fn add_communication_optional(name: &str, field: &str, args: &mut Value) {
     match (name, field) {
+        ("changes_list", "task_id" | "triage_id") => args["project_id"] = json!(PROJECT),
         ("message_send", "expected_reply_from") => args["expects_reply"] = json!(true),
         ("message_send", "expected_reply_action") => args["reply_to"] = json!("fixture-reply"),
         ("session_inbox", "delivery_id" | "message_id") => args["project_id"] = json!(PROJECT),
+        ("task_create", "expected_triage_revision") => args["triage_id"] = json!(LIVE_TRIAGE),
+        ("work_checkpoint", "supersedes_council") => {
+            args["council"] = json!({"profile": "mini"});
+        }
         _ => {}
     }
 }
@@ -182,6 +202,7 @@ const REPLACED: &[(&str, &[&str], &str)] = &[
     ("media_round_publish", &["selection"], "items"),
     ("media_intake_preview", &["sources", "tsv"], "text"),
     ("work_handoff_prepare", &["triage_id"], "task_id"),
+    ("work_resume", &["triage_id"], "task_id"),
     ("work_reservations_preview", &["proposals"], "triage_id"),
     ("wait_notice_prepare", &["source_triage_id"], "source_task_id"),
     ("work_wait_record", &["target_triage_id", "target_session_id"], "target_task_id"),
@@ -199,6 +220,7 @@ const SAMPLE_JSON: &str = r#"{
         "target_session_id":"core-a-reviewer","child_session_id":"core-a-reviewer"
     },
     "batch_prepare":{"triage_id":"schema-triage","tasks":[{"task_id":"schema-other-ticket","expected_revision":1}]},
+    "changes_list":{"triage_id":"schema-triage"},
     "project_settings":{"accent":"teal","icon":"checklist","alert_override":"inherit","key_prefix":"CORE",
         "brief":"","pinned_decisions":[],"default_view":{"group_by":"status","order_by":"manual"},
         "capture_defaults":{"enabled_kinds":["work","bug"],"default_kind":"work","starter_overrides":[]},
@@ -246,8 +268,10 @@ const SAMPLE_JSON: &str = r#"{
     "triage_transition":{"action":"queue","group_id":"schema-triage","target_status_id":"schema-ready"},
     "wait_notice_prepare":{"source_triage_id":"schema-triage","evidence_refs":[{"kind":"attachment","id":"fixture"}],"wait_ids":["fixture-wait"]},
     "wait_notice_send":{"destination_keys":["ticket:schema-ticket"],"body_overrides":{"ticket:schema-ticket":"Prepared notice update"}},
+    "work_checkpoint":{"council":{"profile":"mini"},"handoff":{"summary":"Catalog probe handoff"},"supersedes_council":"live-council-request"},
     "work_handoff_offer":{"handoff_details":{"context_notes":"Prepared handoff"}},
     "work_handoff_prepare":{"triage_id":"schema-triage","summary_overrides":{"summary":"Prepared handoff"}},
+    "work_resume":{"triage_id":"schema-triage"},
     "work_reservations_preview":{"proposals":[{"task_id":"schema-ticket","file_scopes":[{"path":"src/lib.rs","access":"read"}]}]},
     "work_wait_list":{"triage_id":"schema-triage","waiter_session_id":"core-a-worker"},
     "work_wait_record":{

@@ -28,6 +28,14 @@ async fn schedule_20000_objects_bounded_pages() {
 }
 
 #[tokio::test]
+async fn schedule_reasons_match_clear_object_reason_v2() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::reason_parity().await;
+}
+
+#[tokio::test]
 async fn restart_before_protected_copy() {
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
         return;

@@ -396,6 +396,14 @@ writes proofs in a savepoint, only while the installation is writable, and skips
 for) a proof another transaction writes (advisory lock 713). Proofs are derived. Move import
 leaves the table empty, and the planner deletes proofs whose source is gone. A missing, stale or
 unreadable proof means an exact read. An invalid body still refuses with `PURGE_LIMIT`.
+Prescans save and delete proofs without the corpus fence, and under READ COMMITTED each
+statement of a fenced pass has its own snapshot. A page therefore reads the target hashes in the
+same statement that confirms each trusted proof is still the proof the page read (extraction
+version, payload ID, digest, part fingerprint). It never treats a missing confirmation as no hits:
+an unconfirmed source is read exactly (CL-713 rework). A fence that reuses its own prescan
+compares each prescanned record's envelope digest and payload identity, but not the part
+fingerprint. That check reads no `payload_parts` under the corpus fence (CL-680), and the prescan
+compared the fingerprint moments before.
 
 Within 250 ms and at most 10,000 own history events, prove no current tickets
 (`EPIC_HAS_TICKETS`), no prior members or member events (`EPIC_HELD_TICKETS`), and

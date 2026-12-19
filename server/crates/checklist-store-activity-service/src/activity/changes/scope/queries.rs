@@ -35,6 +35,8 @@ pub(super) async fn collect_triage_targets(
 
 /// Collect entity IDs across all `project_ids` for `my_work` in bounded batched queries,
 /// deferring subject hydration until after global event candidate selection.
+/// `session_one_current_triage_idx` caps active orchestrations to <=1 per (project, session),
+/// so `SCOPE_TRIAGE_MEMBERS_SQL`'s LIMIT 200 per triage stays <=200 members per project.
 pub(super) async fn collect_session_targets_batch(
     db: &mut PgConnection,
     project_ids: &[String],

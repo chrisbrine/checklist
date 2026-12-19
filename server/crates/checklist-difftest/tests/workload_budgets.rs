@@ -58,21 +58,46 @@ use memory::MemorySeparation;
 use pg_stats::{flush_workload_backend, observe_database};
 use report::{ReportInputs, build_report};
 use serde_json::json;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 use window::utc_now_rfc3339;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn workload_budgets_six_workflows_pass_and_stay_sanitized() {
+// Process-global COUNTING_ALLOCATOR, /proc/self RSS, and overhead timing require
+// non-overlapping windows even under default `cargo test` parallelism.
+static SUITE_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lock_suite() -> MutexGuard<'static, ()> {
+    SUITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn run_serialized_pg_test<F, Fut>(body: F)
+where
+    F: FnOnce(sqlx::postgres::PgConnectOptions) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let _guard = lock_suite();
     let Some(endpoint) = test_database_endpoint() else {
         eprintln!("workload_budgets skipped: CHECKLIST_TEST_DATABASE_URL unset");
         return;
     };
-    let wf = WorkloadFixture::new(&endpoint).await;
-    let started_utc = utc_now_rfc3339();
-    let started = Instant::now();
-    let measurements = run_all_six_workflow_classes(&wf).await;
-    verify_lock_and_build_identity(&wf, &measurements).await;
-    finalize_and_assert_report(&wf, &started_utc, started, &measurements).await;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build workload_budgets tokio runtime");
+    rt.block_on(body(endpoint));
+}
+
+#[test]
+fn workload_budgets_six_workflows_pass_and_stay_sanitized() {
+    run_serialized_pg_test(|endpoint| async move {
+        let wf = WorkloadFixture::new(&endpoint).await;
+        let started_utc = utc_now_rfc3339();
+        let started = Instant::now();
+        let measurements = run_all_six_workflow_classes(&wf).await;
+        verify_lock_and_build_identity(&wf, &started_utc, &measurements).await;
+        finalize_and_assert_report(&endpoint, &wf, &started_utc, started, &measurements).await;
+    });
 }
 
 async fn run_all_six_workflow_classes(wf: &WorkloadFixture) -> Vec<runner::WorkflowMeasurement> {
@@ -88,6 +113,7 @@ async fn run_all_six_workflow_classes(wf: &WorkloadFixture) -> Vec<runner::Workf
 
 async fn verify_lock_and_build_identity(
     wf: &WorkloadFixture,
+    window_started_utc: &str,
     measurements: &[runner::WorkflowMeasurement],
 ) {
     let lock_row = measurements
@@ -110,29 +136,53 @@ async fn verify_lock_and_build_identity(
             .await
             .unwrap();
     assert_eq!(diag["service"]["build_id"], wf.build.build_commit);
+    let exe_sha = diag["service"]["executable_sha256"]
+        .as_str()
+        .expect("diagnostics_summary.service.executable_sha256");
+    assert_eq!(exe_sha.len(), 64);
+    assert_eq!(wf.build.executable_sha256.as_deref(), Some(exe_sha));
+    let proc_started = diag["service"]["started_at"]
+        .as_str()
+        .expect("diagnostics_summary.service.started_at");
+    assert_eq!(wf.build.process_started_at.as_deref(), Some(proc_started));
+    let rfc = &time::format_description::well_known::Rfc3339;
+    let t_proc = time::OffsetDateTime::parse(proc_started, rfc).expect("valid started_at");
+    let t_win = time::OffsetDateTime::parse(window_started_utc, rfc).expect("valid window start");
+    assert!(
+        t_proc <= t_win,
+        "process started_at ({proc_started}) must not postdate window start ({window_started_utc})"
+    );
 }
 
 async fn finalize_and_assert_report(
+    endpoint: &sqlx::postgres::PgConnectOptions,
     wf: &WorkloadFixture,
     started_utc: &str,
     started: Instant,
     measurements: &[runner::WorkflowMeasurement],
 ) {
-    flush_workload_backend(&wf.f.pool, &wf.proxy).await;
+    let pid = flush_workload_backend(&wf.f.pool, &wf.proxy).await;
     let mut ctrl = wf.control_pool.acquire().await.unwrap();
-    let end_probe = observe_database(&mut ctrl, &wf.db_name, None).await;
+    let end_probe = observe_database(&mut ctrl, &wf.db_name, pid, None).await;
     let summary_mem = MemorySeparation::capture(&COUNTING_ALLOCATOR);
+    let ended_utc = utc_now_rfc3339();
+    let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let overhead_summary = overhead::measure_monitoring_overhead(endpoint, wf, 10).await;
     let report = build_report(&ReportInputs {
         build: &wf.build,
         corpus: &wf.corpus,
         started_at_utc: started_utc,
-        ended_at_utc: &utc_now_rfc3339(),
-        duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+        ended_at_utc: &ended_utc,
+        duration_ms,
         resets: &end_probe.reset_boundaries,
         summary_memory: &summary_mem,
         measurements,
-        overhead: None,
+        overhead: Some(&overhead_summary),
     });
+    assert!(
+        report["monitoring_overhead"].is_object(),
+        "main sanitized report must include monitoring_overhead"
+    );
     let serialized = serde_json::to_string_pretty(&report).unwrap();
     verify_report_sanitized(&serialized).expect("report must be sanitized");
     verify_bounded_labels(&report).expect("report must use bounded labels");
@@ -145,51 +195,45 @@ async fn finalize_and_assert_report(
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn acceptable_plan_excess_queries_and_excess_bytes_are_detected() {
-    let Some(endpoint) = test_database_endpoint() else {
-        eprintln!("workload_budgets skipped: CHECKLIST_TEST_DATABASE_URL unset");
-        return;
-    };
-    let wf = WorkloadFixture::new(&endpoint).await;
-    proofs::prove_acceptable_plan_excess_queries_and_bytes(&wf).await;
+#[test]
+fn acceptable_plan_excess_queries_and_excess_bytes_are_detected() {
+    run_serialized_pg_test(|endpoint| async move {
+        let wf = WorkloadFixture::new(&endpoint).await;
+        proofs::prove_acceptable_plan_excess_queries_and_bytes(&wf).await;
+    });
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn live_pg_reset_and_deploy_boundary_prevent_historical_misattribution() {
-    let Some(endpoint) = test_database_endpoint() else {
-        eprintln!("workload_budgets skipped: CHECKLIST_TEST_DATABASE_URL unset");
-        return;
-    };
-    let wf = WorkloadFixture::new(&endpoint).await;
-    proofs::prove_live_reset_and_deploy_boundary(&wf).await;
+#[test]
+fn live_pg_reset_and_deploy_boundary_prevent_historical_misattribution() {
+    run_serialized_pg_test(|endpoint| async move {
+        let wf = WorkloadFixture::new(&endpoint).await;
+        proofs::prove_live_reset_and_deploy_boundary(&wf).await;
+    });
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn monitoring_overhead_is_measured_and_bounded() {
-    let Some(endpoint) = test_database_endpoint() else {
-        eprintln!("workload_budgets skipped: CHECKLIST_TEST_DATABASE_URL unset");
-        return;
-    };
-    let wf = WorkloadFixture::new(&endpoint).await;
-    let summary = overhead::measure_monitoring_overhead(&endpoint, &wf, 10).await;
-    eprintln!(
-        "CL-717 monitoring overhead ({} iters): baseline={:.2}ms instrumented={:.2}ms overhead={:.2}ms ({:.1}%, {:.2}ms/iter) alloc_base={} alloc_inst={}",
-        summary.iterations,
-        summary.baseline_ms,
-        summary.instrumented_ms,
-        summary.overhead_ms,
-        summary.overhead_pct,
-        summary.overhead_per_iteration_ms,
-        summary.baseline_alloc_bytes,
-        summary.instrumented_alloc_bytes,
-    );
-    assert!(summary.baseline_ms > 0.0 && summary.instrumented_ms > 0.0);
-    assert!(
-        summary.overhead_per_iteration_ms < 50.0,
-        "monitoring overhead exceeded 50ms/iter ceiling: {:.2}ms",
-        summary.overhead_per_iteration_ms
-    );
+#[test]
+fn monitoring_overhead_is_measured_and_bounded() {
+    run_serialized_pg_test(|endpoint| async move {
+        let wf = WorkloadFixture::new(&endpoint).await;
+        let summary = overhead::measure_monitoring_overhead(&endpoint, &wf, 10).await;
+        eprintln!(
+            "CL-717 monitoring overhead ({} iters): baseline={:.2}ms instrumented={:.2}ms overhead={:.2}ms ({:.1}%, {:.2}ms/iter) alloc_base={} alloc_inst={}",
+            summary.iterations,
+            summary.baseline_ms,
+            summary.instrumented_ms,
+            summary.overhead_ms,
+            summary.overhead_pct,
+            summary.overhead_per_iteration_ms,
+            summary.baseline_alloc_bytes,
+            summary.instrumented_alloc_bytes,
+        );
+        assert!(summary.baseline_ms > 0.0 && summary.instrumented_ms > 0.0);
+        assert!(
+            summary.overhead_per_iteration_ms < 50.0,
+            "monitoring overhead exceeded 50ms/iter ceiling: {:.2}ms",
+            summary.overhead_per_iteration_ms
+        );
+    });
 }
 
 fn print_summary(measurements: &[runner::WorkflowMeasurement], db_name: &str) {

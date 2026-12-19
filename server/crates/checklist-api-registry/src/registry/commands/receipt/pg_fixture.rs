@@ -36,11 +36,14 @@ pub(super) type WaitJoin = JoinHandle<(
 
 pub(super) struct PgFixture {
     pub(super) pool: PgPool,
+    reader_pool: PgPool,
     pub(super) store: Arc<Store>,
+    worker_store: Arc<Store>,
     pub(super) service: Arc<IdentityService>,
     pub(super) registry: Registry,
     pub(super) identity: Identity,
     wakes: JoinHandle<()>,
+    wakes_rx: watch::Receiver<()>,
 }
 
 impl Drop for PgFixture {
@@ -69,18 +72,21 @@ impl PgFixture {
             eprintln!("cl669 pg test skipped: CHECKLIST_TEST_DATABASE_URL unset");
             return None;
         };
-        let pool = create_disposable_db(&dsn).await;
-        let (identity, store) = init_store(&pool).await;
+        let (pool, reader_pool) = create_disposable_db(&dsn).await;
+        let (identity, store, worker_store) = init_store(&pool, &reader_pool).await;
         seed_project(&pool).await;
         let (wakes, wakes_rx) = spawn_wake_forwarder(&pool).await;
-        let (service, registry) = build_registry(&pool, store.clone(), wakes_rx);
+        let (service, registry) = build_registry(&reader_pool, store.clone(), wakes_rx.clone());
         Some(Self {
             pool,
+            reader_pool,
             store,
+            worker_store,
             service,
             registry,
             identity,
             wakes,
+            wakes_rx,
         })
     }
 
@@ -88,16 +94,22 @@ impl PgFixture {
         self.store.pool_begin_metrics().0
     }
 
-    pub(super) async fn wait_for_tx_count(&self, target: u64) {
-        tokio::time::timeout(Duration::from_secs(5), self.poll_tx_count(target))
+    pub(super) async fn wait_until_parked(&self, target: u64) {
+        tokio::time::timeout(Duration::from_secs(5), self.poll_until_parked(target))
             .await
             .expect("timed out waiting for initial receipt wait checks");
+        tokio::task::yield_now().await;
     }
 
-    async fn poll_tx_count(&self, target: u64) {
-        while self.tx_count() < target {
+    async fn poll_until_parked(&self, target: u64) {
+        while self.tx_count() < target || !self.reader_pool_idle() {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
+    }
+
+    fn reader_pool_idle(&self) -> bool {
+        usize::try_from(self.reader_pool.size())
+            .is_ok_and(|size| size > 0 && self.reader_pool.num_idle() == size)
     }
 
     pub(super) async fn submit_payload_command(
@@ -109,9 +121,8 @@ impl PgFixture {
         let (cmd_id, _) = self
             .submit_agent_work(token, method, async move |db| {
                 let id = checklist_store_admission::save_payload(db, bytes).await?;
-                Ok(TransactionWork::new(CommandOutcome::Complete(
-                    Terminal::Success(ReceiptBody::Payload(id)),
-                )))
+                let body = Terminal::Success(ReceiptBody::Payload(id));
+                Ok(TransactionWork::new(CommandOutcome::Complete(body)))
             })
             .await;
         cmd_id
@@ -119,16 +130,8 @@ impl PgFixture {
 
     pub(super) fn spawn_wait(&self, token: &str, op_id: Uuid, wait: Duration) -> WaitJoin {
         let (reg, tok) = (self.registry.clone(), token.to_owned());
-        tokio::spawn(async move {
-            reg.await_receipt(
-                &tok,
-                ReceiptLocator::Operation(op_id),
-                Some(PROJECT),
-                Some(wait),
-                None,
-            )
-            .await
-        })
+        let (loc, p) = (ReceiptLocator::Operation(op_id), Some(PROJECT));
+        tokio::spawn(async move { reg.await_receipt(&tok, loc, p, Some(wait), None).await })
     }
 
     pub(super) async fn seed_agent(&self, id: &str, caps: &[&str]) -> String {
@@ -150,6 +153,8 @@ impl PgFixture {
         token: &str,
         method: &'static str,
     ) -> (String, Uuid) {
+        let mut wakes = self.wakes_rx.clone();
+        wakes.borrow_and_update();
         let (cmd_id, receipt) = self
             .submit_agent_work(token, method, async |_| {
                 Ok(TransactionWork::new(CommandOutcome::Queue {
@@ -160,6 +165,10 @@ impl PgFixture {
         let ReceiptOutcome::Operation(op) = receipt.outcome else {
             panic!("expected queued operation");
         };
+        tokio::time::timeout(Duration::from_secs(2), wakes.changed())
+            .await
+            .expect("timed out waiting for enqueue wake notification")
+            .expect("wake forwarder stopped");
         (cmd_id.to_string(), op.id)
     }
 
@@ -193,11 +202,8 @@ impl PgFixture {
             },
             args: &args,
         };
-        let receipt = self
-            .service
-            .submit_agent(token, command, apply)
-            .await
-            .unwrap();
+        let svc = &self.service;
+        let receipt = svc.submit_agent(token, command, apply).await.unwrap();
         (admitted.command_id.as_uuid(), receipt)
     }
 
@@ -207,10 +213,12 @@ impl PgFixture {
             machine_id: None,
             owner: Uuid::new_v4(),
         };
-        let leases = self.store.claim_jobs(&lane, 8).await.unwrap();
+        let worker = &self.worker_store;
+        let leases = worker.claim_jobs(&lane, 8).await.unwrap();
+        let target = op_id.to_string();
         let lease = leases
             .into_iter()
-            .find(|lease| lease.target_id == op_id.to_string())
+            .find(|l| l.target_id == target)
             .expect("queued operation lease");
         let caller = Caller::Issuer {
             principal: agent_id,
@@ -223,12 +231,11 @@ impl PgFixture {
             id: PROJECT,
             grant_generation: 1,
         };
-        let run = self
-            .store
+        let run = worker
             .start_operation(caller, scope, op_id, &lease, &AllowAll)
             .await
             .unwrap();
-        self.store
+        worker
             .finish_operation((caller, scope), &run, &lease, &AllowAll, async move |_| {
                 Ok(TransactionWork::new(terminal))
             })
@@ -237,41 +244,40 @@ impl PgFixture {
     }
 }
 
-async fn create_disposable_db(dsn: &str) -> PgPool {
+async fn connect_pool(options: PgConnectOptions) -> PgPool {
+    PgPoolOptions::new().connect_with(options).await.unwrap()
+}
+
+async fn create_disposable_db(dsn: &str) -> (PgPool, PgPool) {
     let options = PgConnectOptions::from_str(dsn).expect("valid disposable PG URL");
     assert_eq!(options.get_host(), "127.0.0.1");
-    let control = PgPoolOptions::new()
-        .connect_with(options.clone())
-        .await
-        .unwrap();
+    let control = connect_pool(options.clone()).await;
     let db_name = format!("cl669_{}", Uuid::new_v4().simple());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
         .execute(&control)
         .await
         .unwrap();
     control.close().await;
-    PgPoolOptions::new()
-        .connect_with(options.database(&db_name))
-        .await
-        .unwrap()
+    let opts = options.database(&db_name);
+    (connect_pool(opts.clone()).await, connect_pool(opts).await)
 }
 
-async fn init_store(pool: &PgPool) -> (Identity, Arc<Store>) {
-    let identity = Identity {
+async fn init_store(pool: &PgPool, reader_pool: &PgPool) -> (Identity, Arc<Store>, Arc<Store>) {
+    let id = Identity {
         server_id: Uuid::new_v4(),
         incarnation: Uuid::new_v4(),
     };
     Store::migrate(pool).await.unwrap();
-    Store::initialize(pool, identity, InitialMode::Writable)
+    Store::initialize(pool, id, InitialMode::Writable)
         .await
         .unwrap();
-    let store = Arc::new(Store::for_verified_primary(
-        pool.clone(),
-        identity,
-        AdmissionKey::new(&ADMISSION_KEY),
-    ));
-    store.prepare_event_window().await.unwrap();
-    (identity, store)
+    let open = |p: &PgPool| {
+        let key = AdmissionKey::new(&ADMISSION_KEY);
+        Arc::new(Store::for_verified_primary(p.clone(), id, key))
+    };
+    let (worker_store, store) = (open(pool), open(reader_pool));
+    worker_store.prepare_event_window().await.unwrap();
+    (id, store, worker_store)
 }
 
 async fn spawn_wake_forwarder(pool: &PgPool) -> (JoinHandle<()>, watch::Receiver<()>) {

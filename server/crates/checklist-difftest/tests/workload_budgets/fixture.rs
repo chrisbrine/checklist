@@ -3,7 +3,8 @@
 use super::fixture_env::{S3Stub, enroll_agents, enroll_browser, init_local_recovery};
 use super::fixture_seed::seed_corpus;
 use super::pg_stats::{read_latest_migration, read_postgres_version};
-use super::window::{BuildIdentity, CorpusIdentity};
+use super::report::CorpusIdentity;
+use super::window::BuildIdentity;
 use super::wire::WorkloadWireProxy;
 use crate::identity_fixture::Fixture;
 use checklist_object_recovery::backups::Captures;
@@ -75,7 +76,7 @@ impl WorkloadFixture {
         seed_pool.close().await;
         let (agent_a, agent_b) = enroll_agents(&f).await;
         let (browser, browser_session) = enroll_browser(&f).await;
-        let build = read_build_identity(endpoint, &side_pool).await;
+        let build = read_build_identity(endpoint, &side_pool, &f).await;
         sqlx::query("SELECT pg_stat_force_next_flush()")
             .execute(&side_pool)
             .await
@@ -142,6 +143,25 @@ async fn create_migrated_template(endpoint: &PgConnectOptions) -> String {
         .await
         .unwrap();
     Store::migrate(&pool).await.unwrap();
+    sqlx::query(
+        "DO $$ DECLARE r record; BEGIN \
+           FOR r IN SELECT n.nspname, c.relname FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'checklist' AND c.relkind = 'r' LOOP \
+             EXECUTE format( \
+               'ALTER TABLE %I.%I SET (autovacuum_enabled = false)', \
+               r.nspname, r.relname \
+             ); \
+           END LOOP; \
+         END $$",
+    )
+    .execute(&pool)
+    .await
+    .expect("disable autovacuum on workload template tables");
+    sqlx::query("VACUUM ANALYZE")
+        .execute(&pool)
+        .await
+        .expect("vacuum analyze workload template");
     pool.close().await;
     for _ in 0..100 {
         let active: i64 =
@@ -189,10 +209,28 @@ async fn init_pools(
     (side_pool, workload_pool, control_pool, proxy, identity)
 }
 
-async fn read_build_identity(endpoint: &PgConnectOptions, side_pool: &PgPool) -> BuildIdentity {
+async fn read_build_identity(
+    endpoint: &PgConnectOptions,
+    side_pool: &PgPool,
+    f: &Fixture,
+) -> BuildIdentity {
     let mut ctrl = PgConnection::connect_with(endpoint).await.unwrap();
     let pg_ver = read_postgres_version(&mut ctrl).await;
     let _ = ctrl.close().await;
     let latest_mig = read_latest_migration(side_pool).await;
-    BuildIdentity::current(pg_ver, latest_mig)
+    let diag = f
+        .service
+        .compatibility_read(
+            &f.owner.access_token,
+            None,
+            "diagnostics_summary",
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    let exe_sha = diag["service"]["executable_sha256"]
+        .as_str()
+        .map(str::to_owned);
+    let started_at = diag["service"]["started_at"].as_str().map(str::to_owned);
+    BuildIdentity::current(pg_ver, latest_mig, exe_sha, started_at)
 }

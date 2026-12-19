@@ -137,7 +137,7 @@ STORE_GATE_SPECS = {
     "communication": ("registry", ("checklist-client",), (
         "communication", "communication-service", "activity-service", "project-service",
     )),
-    "activity": ("registry", (), ("activity", "activity-service", "communication", "communication-service")),
+    "activity": ("registry", (), ("activity", "activity-service", "communication", "communication-service", "project-service")),
     "media_authoring": ("registry", (), (
         "media-authoring", "media-service", "project-access", "activity-service", "operations",
     )),

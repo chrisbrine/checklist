@@ -67,9 +67,9 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = StepOutcome>,
 {
-    flush_workload_backend(&wf.f.pool, &wf.proxy).await;
+    let start_pid = flush_workload_backend(&wf.f.pool, &wf.proxy).await;
     let mut ctrl = wf.control_pool.acquire().await.unwrap();
-    let before = observe_database(&mut ctrl, &wf.db_name, None).await;
+    let before = observe_database(&mut ctrl, &wf.db_name, start_pid, None).await;
     let start_snap = ObservationSnapshot {
         observed_at_utc: utc_now_rfc3339(),
         build: wf.build.clone(),
@@ -89,9 +89,13 @@ where
     let wire = wf.proxy.metrics.snapshot();
     let memory = MemorySeparation::capture(&COUNTING_ALLOCATOR);
 
-    flush_workload_backend(&wf.f.pool, &wf.proxy).await;
+    let end_pid = flush_workload_backend(&wf.f.pool, &wf.proxy).await;
+    assert_eq!(
+        start_pid, end_pid,
+        "workload backend PID changed mid-window for {id}"
+    );
     let mut ctrl = wf.control_pool.acquire().await.unwrap();
-    let after = observe_database(&mut ctrl, &wf.db_name, None).await;
+    let after = observe_database(&mut ctrl, &wf.db_name, end_pid, None).await;
     let end_snap = ObservationSnapshot {
         observed_at_utc: utc_now_rfc3339(),
         build: wf.build.clone(),

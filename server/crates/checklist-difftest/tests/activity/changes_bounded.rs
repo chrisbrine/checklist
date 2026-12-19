@@ -10,6 +10,8 @@ mod isolation;
 mod isolation_seed;
 #[path = "changes_bounded/oracle.rs"]
 mod oracle;
+#[path = "changes_bounded/orchestration.rs"]
+mod orchestration;
 #[path = "changes_bounded/scale.rs"]
 mod scale;
 
@@ -51,4 +53,9 @@ async fn cl716_oracle_paged_feed_under_concurrent_writes() {
 #[tokio::test]
 async fn cl716_isolation_repeated_ids_visibility_grants_and_zero_ack() {
     isolation::isolation_repeated_ids_visibility_grants_and_zero_ack().await;
+}
+
+#[tokio::test]
+async fn cl716_my_work_live_orchestration_group_subjects() {
+    orchestration::my_work_live_orchestration_group_subjects().await;
 }

@@ -4,9 +4,34 @@ use super::budgets::{evaluate_measurement, find_budget};
 use super::memory::MemorySeparation;
 use super::overhead::OverheadSummary;
 use super::runner::WorkflowMeasurement;
-use super::window::{BuildIdentity, CorpusIdentity, ResetBoundaries};
+use super::window::{BuildIdentity, ResetBoundaries};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CorpusIdentity {
+    pub(crate) name: &'static str,
+    pub(crate) projects: u64,
+    pub(crate) tickets: u64,
+    pub(crate) messages: u64,
+    pub(crate) objects: u64,
+    pub(crate) storage_jobs: u64,
+    pub(crate) worker_jobs: u64,
+}
+
+impl CorpusIdentity {
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "projects": self.projects,
+            "tickets": self.tickets,
+            "messages": self.messages,
+            "objects": self.objects,
+            "storage_jobs": self.storage_jobs,
+            "worker_jobs": self.worker_jobs,
+        })
+    }
+}
 
 pub(crate) struct ReportInputs<'a> {
     pub(crate) build: &'a BuildIdentity,

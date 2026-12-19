@@ -132,3 +132,53 @@ fn separates_repeated_task_and_message_ids_across_projects() {
     assert_eq!((&items[0]["category"], &items[0]["subject"]["key"], &items[0]["message"]["excerpt"]), (&json!("direction"), &json!("P1-1"), &json!("Alpha direction")));
     assert_eq!((&items[1]["category"], &items[1]["subject"]["key"], &items[1]["message"]["excerpt"]), (&json!("note"), &json!("P2-1"), &json!("Beta note")));
 }
+
+#[test]
+fn hydrates_and_resolves_production_group_and_imported_ticket_entity_kinds() {
+    use super::super::hydrate::collect_row_keys;
+    use std::collections::BTreeSet;
+    let mut g1 = raw(30, "triage_orchestration_start", "tr-1", json!({"orchestration_id": "o1"}));
+    g1.entity_kind = "group".into();
+    let mut g2 = raw(31, "triage_orchestration_start", "tr-1", json!({"orchestration_id": "o2"}));
+    g2.project_id = "p2".into();
+    g2.entity_kind = "group".into();
+    let mut t1 = raw(32, "work_claimed", "tk-1", json!({}));
+    t1.entity_kind = "ticket".into();
+    let (mut msgs, mut tasks, mut triages) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for r in [&g1, &g2, &t1] {
+        collect_row_keys(r, &mut msgs, &mut tasks, &mut triages);
+    }
+    assert!(msgs.is_empty());
+    assert_eq!(tasks, BTreeSet::from([("p1".into(), "tk-1".into())]));
+    assert_eq!(
+        triages,
+        BTreeSet::from([("p1".into(), "tr-1".into()), ("p2".into(), "tr-1".into())])
+    );
+    let mut hydrated = HydratedContext::default();
+    hydrated.triages.insert(
+        ("p1".into(), "tr-1".into()),
+        json!({"kind": "triage", "id": "tr-1", "key": "P1-T1", "title": "Alpha Triage", "project_id": "p1"}),
+    );
+    hydrated.triages.insert(
+        ("p2".into(), "tr-1".into()),
+        json!({"kind": "triage", "id": "tr-1", "key": "P2-T1", "title": "Beta Triage", "project_id": "p2"}),
+    );
+    hydrated.tasks.insert(
+        ("p1".into(), "tk-1".into()),
+        json!({"kind": "task", "id": "tk-1", "key": "P1-1", "title": "Imported Task", "project_id": "p1"}),
+    );
+    let (items, _, _) = build_page(vec![g1, g2, t1], &BTreeMap::new(), &hydrated, "sess-1", false, 10);
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        (&items[0]["subject"]["kind"], &items[0]["subject"]["key"], &items[0]["subject"]["title"]),
+        (&json!("triage"), &json!("P1-T1"), &json!("Alpha Triage"))
+    );
+    assert_eq!(
+        (&items[1]["subject"]["kind"], &items[1]["subject"]["key"], &items[1]["subject"]["title"]),
+        (&json!("triage"), &json!("P2-T1"), &json!("Beta Triage"))
+    );
+    assert_eq!(
+        (&items[2]["subject"]["kind"], &items[2]["subject"]["key"], &items[2]["subject"]["title"]),
+        (&json!("task"), &json!("P1-1"), &json!("Imported Task"))
+    );
+}

@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 
-from epic_references import EpicReferences, source_status
+from epic_references import EpicReferences, epic_row_doc_sql, mask_epic_row, source_status
 from evidence import canonical, decode, exact, require, sha
 from generations import GENERATION_FIELDS, Generations
 from move_limits import LIMITS
@@ -491,7 +491,7 @@ class Ledger:
         if table == "sessions":
             full += f" || {SESSION_PROOF_JSON}"
         if table in EPIC_TRIGGER_TABLES:
-            full += " || jsonb_build_object('_epic_bytes',octet_length(to_jsonb(r)::text))"
+            full += f" || jsonb_build_object('_epic_bytes',octet_length({epic_row_doc_sql(table)}::text))"
         join = ""
         if layout.payload:
             full += " || jsonb_build_object('_payload',encode(p.sha256,'hex'))"
@@ -525,7 +525,7 @@ class Ledger:
         if reason is not None:
             self.row("epic_unproven_sources", "epic_source_proof", key | {"reason": reason}, identical=True)
             return
-        doc = {name: value for name, value in raw.items() if not name.startswith("_")}
+        doc = mask_epic_row(table, raw)
         targets = set(text_members(doc))
         if payload is not None:
             targets.update(text_members(decode(bytes.fromhex(payload))))

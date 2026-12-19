@@ -507,14 +507,14 @@ ticket = "CL-691"
 max_worst_cost = 5450.0
 
 [[allow]]
-id = "a71a92ee214c"
+id = "2f1a67e2a1df"
 rule = "unpruned_partitions"
 reason = "Pre-B7/CL-695 owner inbox read (unpruned_partitions) at ticket_history.rs"
 ticket = "CL-691"
 max_worst_cost = 642.0
 
 [[allow]]
-id = "a71a92ee214c"
+id = "2f1a67e2a1df"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop objects (uuid_text_cast) at ticket_history.rs"
 ticket = "CL-691"

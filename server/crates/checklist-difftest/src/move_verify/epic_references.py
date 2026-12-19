@@ -18,6 +18,24 @@ ORDER BY source_project_id,source_kind,source_id
 # Families the importer stores in `storage_jobs`, which the structural index leaves out.
 # Import walks each whole body for Epic IDs, so an oversized one records no unproven row.
 STORAGE_JOB_FAMILIES = {"storage_job", "cleanup_job"}
+# Lifecycle columns masked to null by maintain_epic_reference_row() (CL-693 / 070220).
+EPIC_TRIGGER_MASKED = {
+    "objects": ("retain_until",),
+}
+
+
+def epic_row_doc_sql(table):
+    masked = EPIC_TRIGGER_MASKED.get(table)
+    if not masked:
+        return "to_jsonb(r)"
+    cols = ",".join(repr(column) for column in masked)
+    return f"checklist.epic_reference_masked(to_jsonb(r),ARRAY[{cols}])"
+
+
+def mask_epic_row(table, raw):
+    masked = EPIC_TRIGGER_MASKED.get(table, ())
+    return {name: (None if name in masked else value)
+            for name, value in raw.items() if not name.startswith("_")}
 
 
 def source_status(family, line):

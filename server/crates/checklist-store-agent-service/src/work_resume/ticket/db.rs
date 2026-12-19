@@ -12,8 +12,8 @@ pub(super) struct TicketRow {
     pub id: String,
     pub key: String,
     pub title: String,
-    pub kind: String,
-    pub priority: String,
+    kind: Option<String>,
+    priority: Option<String>,
     pub readiness: String,
     pub revision: i64,
     pub acceptance_revision: i64,
@@ -28,6 +28,16 @@ pub(super) struct TicketRow {
     pub active_attempt_id: Option<String>,
     pub current_manifest_id: Option<String>,
     pub tag_ids: Value,
+}
+
+impl TicketRow {
+    pub(super) fn kind(&self) -> &str {
+        self.kind.as_deref().unwrap_or("work")
+    }
+
+    pub(super) fn priority(&self) -> &str {
+        self.priority.as_deref().unwrap_or("normal")
+    }
 }
 
 #[derive(sqlx::FromRow)]

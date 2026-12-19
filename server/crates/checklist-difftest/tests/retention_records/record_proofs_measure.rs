@@ -347,7 +347,12 @@ async fn warm_plans(f: &Fixture) -> Value {
         .unwrap();
     let hits = HITS
         .replace("$1::bigint[]", "ARRAY[1,2,3]::bigint[]")
-        .replace("$2", "1");
+        .replace("$2", "1::smallint")
+        .replace("$3::text[]", "ARRAY['project']")
+        .replace("$4::text[]", "ARRAY['source']")
+        .replace("$5::uuid[]", "ARRAY[gen_random_uuid()]")
+        .replace("$6::bytea[]", "ARRAY[sha256('payload'::bytea)]")
+        .replace("$7::bytea[]", "ARRAY[sha256('parts'::bytea)]");
     let probe: Vec<String> =
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (COSTS OFF) {hits}")))
             .fetch_all(&mut *tx)

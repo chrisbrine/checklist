@@ -46,7 +46,7 @@ async fn assert_wrong_project_and_grant_revoke(
 
     let wait_before = fx.tx_count();
     let waiter = fx.spawn_wait(token, op_id, Duration::from_secs(10));
-    fx.wait_for_tx_count(wait_before + 2).await;
+    fx.wait_until_parked(wait_before + 2).await;
     sqlx::query(
         "UPDATE checklist.project_grants SET generation=generation+1,capabilities='[]'::jsonb
          WHERE project_id=$1 AND issuer_id=$2",
@@ -82,7 +82,7 @@ async fn assert_token_revoke_fallback(fx: &PgFixture, agent: &str, token: &str, 
     .unwrap();
     let wait_before = fx.tx_count();
     let waiter = fx.spawn_wait(token, op_id, Duration::from_secs(10));
-    fx.wait_for_tx_count(wait_before + 2).await;
+    fx.wait_until_parked(wait_before + 2).await;
     sqlx::query("UPDATE checklist.auth_tokens SET revoked_at=clock_timestamp() WHERE issuer_id=$1")
         .bind(agent)
         .execute(&fx.pool)

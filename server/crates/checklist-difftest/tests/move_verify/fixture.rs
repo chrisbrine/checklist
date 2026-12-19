@@ -1,14 +1,24 @@
-use std::{
-    env,
-    fs::DirBuilder,
-    os::unix::fs::DirBuilderExt,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, fs::DirBuilder, os::unix::fs::DirBuilderExt, path::PathBuf, process::Command};
 use uuid::Uuid;
 
+pub(super) fn manifest_dir() -> PathBuf {
+    let compiled = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if compiled.is_dir() {
+        return compiled;
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(server) = exe.ancestors().nth(4)
+    {
+        let candidate = server.join("crates/checklist-difftest");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    compiled
+}
+
 pub(super) fn python(case: &str) -> Command {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest_dir();
     let mut command = Command::new("python3");
     command
         .args(["-B", "-m", "unittest", case])

@@ -1,11 +1,15 @@
 //! One pass over the oversized record sources with stored proofs (migration
 //! 070234); see `docs/server/schema.md`. Envelopes are always scanned exactly.
+//! Under READ COMMITTED each statement has its own snapshot and prescans save and
+//! delete proofs without the corpus fence, so a page reuses a proof only if the
+//! statement that reads its token hashes also confirms it is the proof the page read.
 
 use super::proof_store::{self, ProofRow};
 use super::{PAGE, Strings, read_body, token_limit};
 use checklist_store_projects::Fault;
 use checklist_store_retention_effects::record_proofs::{
-    self as proofs, Body, EXTRACTION_VERSION, LargeRecord, NewProof, SourceKey, TargetHashes,
+    self as proofs, Body, EXTRACTION_VERSION, LargeRecord, NewProof, ReadProof, SourceKey,
+    TargetHashes,
 };
 use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
@@ -28,7 +32,6 @@ pub(super) struct Plan<'t, 'a> {
     targets: &'t HashSet<&'a str>,
     limit: usize,
     hashes: TargetHashes<'a>,
-    hits: Option<HashMap<SourceKey, Vec<i64>>>,
 }
 
 pub(super) fn plan<'t, 'a>(targets: &'t HashSet<&'a str>) -> Plan<'t, 'a> {
@@ -36,7 +39,6 @@ pub(super) fn plan<'t, 'a>(targets: &'t HashSet<&'a str>) -> Plan<'t, 'a> {
         targets,
         limit: token_limit(targets),
         hashes: TargetHashes::new(targets),
-        hits: None,
     }
 }
 
@@ -47,7 +49,7 @@ pub(super) async fn pass<'a>(
     targets: &HashSet<&'a str>,
     on: &mut impl FnMut(Outcome<'a>) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
-    let mut plan = plan(targets);
+    let plan = plan(targets);
     let mut cursor = SourceKey::default();
     let (mut bound, mut stored) = (0, None);
     loop {
@@ -58,7 +60,7 @@ pub(super) async fn pass<'a>(
             stored = Some(last.proofs);
         }
         bound += rows.iter().filter(|row| row.version.is_some()).count() as i64;
-        page(&mut plan, db, rows, on).await?;
+        page(&plan, db, rows, on).await?;
         if done {
             return Ok(proofs::collect_orphans(db, bound, stored).await?);
         }
@@ -66,7 +68,7 @@ pub(super) async fn pass<'a>(
 }
 
 async fn page<'a>(
-    plan: &mut Plan<'_, 'a>,
+    plan: &Plan<'_, 'a>,
     db: &mut PgConnection,
     rows: Vec<ProofRow>,
     on: &mut impl FnMut(Outcome<'a>) -> Result<(), Fault>,
@@ -77,21 +79,40 @@ async fn page<'a>(
         .filter_map(|row| row.record.body.payload)
         .collect();
     let current = proofs::fingerprints(db, &fresh).await?;
+    let read: Vec<ReadProof<'_>> = rows
+        .iter()
+        .filter(|row| trusted(row, &current))
+        .filter_map(read_proof)
+        .collect();
+    let confirmed = proofs::confirmed_hits(db, &read, &plan.hashes.hashes()).await?;
+    drop(read);
     for row in rows {
-        let outcome = if trusted(&row, &current) {
-            reuse(plan, db, row).await?
-        } else {
-            rebuild(plan, db, row.record).await?
+        let key = (row.record.project.clone(), row.record.source.clone());
+        let outcome = match confirmed.get(&key) {
+            Some(hits) => reuse(plan, db, row, hits).await?,
+            None => rebuild(plan, db, row.record).await?,
         };
         on(outcome)?;
     }
     Ok(())
 }
 
+/// The proof a trusted row read, to confirm in the same snapshot as its hashes.
+fn read_proof(row: &ProofRow) -> Option<ReadProof<'_>> {
+    Some(ReadProof {
+        project: &row.record.project,
+        source: &row.record.source,
+        payload: row.record.body.payload?,
+        sha: row.record.body.sha.as_deref()?,
+        fingerprint: row.fingerprint.as_deref()?,
+    })
+}
+
 async fn reuse<'a>(
-    plan: &mut Plan<'_, 'a>,
+    plan: &Plan<'_, 'a>,
     db: &mut PgConnection,
     row: ProofRow,
+    hits: &[i64],
 ) -> Result<Outcome<'a>, Fault> {
     let record = row.record;
     let (Some(inline), Some(family), Some(record_id)) =
@@ -108,10 +129,9 @@ async fn reuse<'a>(
             .iter()
             .filter_map(|t| plan.targets.get(t.as_str()).copied()),
     );
-    let hits = hits(plan, db).await?.get(&key).cloned().unwrap_or_default();
     if plan
         .hashes
-        .candidates(&hits)
+        .candidates(hits)
         .any(|target| !found.contains(target))
     {
         let Some(body) = read_matches(plan, db, &key, &record.body, &row.matched).await? else {
@@ -127,16 +147,6 @@ async fn reuse<'a>(
         body: record.body,
         found,
     }))
-}
-
-async fn hits<'p>(
-    plan: &'p mut Plan<'_, '_>,
-    db: &mut PgConnection,
-) -> Result<&'p HashMap<SourceKey, Vec<i64>>, Fault> {
-    if plan.hits.is_none() {
-        plan.hits = Some(proofs::hits(db, &plan.hashes.hashes()).await?);
-    }
-    Ok(plan.hits.get_or_insert_default())
 }
 
 /// Read a reused proof's body exactly and keep the tokens it found.

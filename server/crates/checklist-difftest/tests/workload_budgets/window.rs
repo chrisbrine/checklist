@@ -2,11 +2,14 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BuildIdentity {
     pub(crate) service_version: String,
     pub(crate) build_commit: String,
+    pub(crate) executable_sha256: Option<String>,
+    pub(crate) process_started_at: Option<String>,
     pub(crate) build_profile: &'static str,
     pub(crate) transfer_edge_sha256: Option<String>,
     pub(crate) postgres_version: String,
@@ -14,7 +17,12 @@ pub(crate) struct BuildIdentity {
 }
 
 impl BuildIdentity {
-    pub(crate) fn current(postgres_version: String, latest_migration: String) -> Self {
+    pub(crate) fn current(
+        postgres_version: String,
+        latest_migration: String,
+        executable_sha256: Option<String>,
+        process_started_at: Option<String>,
+    ) -> Self {
         let commit = option_env!("CHECKLIST_BUILD_COMMIT")
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -27,6 +35,8 @@ impl BuildIdentity {
         Self {
             service_version: env!("CARGO_PKG_VERSION").to_owned(),
             build_commit: commit,
+            executable_sha256,
+            process_started_at,
             build_profile: if cfg!(debug_assertions) {
                 "debug"
             } else {
@@ -42,35 +52,12 @@ impl BuildIdentity {
         json!({
             "service_version": self.service_version,
             "build_commit": self.build_commit,
+            "executable_sha256": self.executable_sha256,
+            "process_started_at": self.process_started_at,
             "build_profile": self.build_profile,
             "transfer_edge_sha256": self.transfer_edge_sha256,
             "postgres_version": self.postgres_version,
             "latest_migration": self.latest_migration,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CorpusIdentity {
-    pub(crate) name: &'static str,
-    pub(crate) projects: u64,
-    pub(crate) tickets: u64,
-    pub(crate) messages: u64,
-    pub(crate) objects: u64,
-    pub(crate) storage_jobs: u64,
-    pub(crate) worker_jobs: u64,
-}
-
-impl CorpusIdentity {
-    pub(crate) fn to_json(&self) -> Value {
-        json!({
-            "name": self.name,
-            "projects": self.projects,
-            "tickets": self.tickets,
-            "messages": self.messages,
-            "objects": self.objects,
-            "storage_jobs": self.storage_jobs,
-            "worker_jobs": self.worker_jobs,
         })
     }
 }
@@ -178,6 +165,9 @@ pub(crate) fn attribute_window(
     if start.build != end.build {
         return invalid("release_boundary_crossed");
     }
+    if window_predates_process_start(start, end) {
+        return invalid("window_predates_process_start");
+    }
     if resets_changed(&start.resets, &end.resets) {
         return invalid("counter_reset_detected");
     }
@@ -200,6 +190,23 @@ pub(crate) fn attribute_window(
         db_delta: Some(db_delta),
         active_statements,
     }
+}
+
+fn window_predates_process_start(start: &ObservationSnapshot, end: &ObservationSnapshot) -> bool {
+    let Ok(window_start) = OffsetDateTime::parse(&start.observed_at_utc, &Rfc3339) else {
+        return false;
+    };
+    let boundaries = [
+        start.build.process_started_at.as_deref(),
+        end.build.process_started_at.as_deref(),
+        start.resets.deploy_started_at.as_deref(),
+        end.resets.deploy_started_at.as_deref(),
+    ];
+    boundaries
+        .into_iter()
+        .flatten()
+        .filter_map(|raw| OffsetDateTime::parse(raw, &Rfc3339).ok())
+        .any(|boundary| boundary > window_start)
 }
 
 fn resets_changed(before: &ResetBoundaries, after: &ResetBoundaries) -> bool {
@@ -272,15 +279,7 @@ fn subtract_statements(
 }
 
 pub(crate) fn utc_now_rfc3339() -> String {
-    let now = time::OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}Z",
-        now.year(),
-        now.month() as u8,
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-        now.microsecond()
-    )
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .expect("format UTC RFC3339 timestamp")
 }

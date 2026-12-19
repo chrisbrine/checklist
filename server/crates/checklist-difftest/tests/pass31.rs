@@ -10,6 +10,8 @@ mod checkpoints_and_resume;
 mod harness;
 #[path = "pass31/server.rs"]
 mod server;
+#[path = "pass31/null_ticket_fields.rs"]
+mod null_ticket_fields;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "pass31/shim_and_worktree.rs"]

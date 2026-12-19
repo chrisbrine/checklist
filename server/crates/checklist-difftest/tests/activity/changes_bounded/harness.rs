@@ -1,8 +1,8 @@
 //! Shared PostgreSQL 19 fixture and bulk seeding helpers for CL-716 change-feed tests.
 
 use super::harness_metrics::{
-    CallMetrics, diff_db_stats, diff_table_rows, read_db_stats, read_mem_snapshot, read_table_rows,
-    reset_pg_stats, single_conn_pool,
+    CallMetrics, ThreadAllocGuard, diff_db_stats, diff_table_rows, read_db_stats,
+    read_mem_snapshot, read_table_rows, reset_pg_stats, single_conn_pool,
 };
 use crate::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding,
@@ -136,12 +136,14 @@ impl BoundedEnv {
         let rows_before = read_table_rows(&self.fixture.pool).await;
         let db_before = read_db_stats(&self.fixture.pool).await;
         let mem_before = read_mem_snapshot();
+        let alloc_guard = ThreadAllocGuard::begin();
         let started = Instant::now();
         let value = one_store
             .activity_changes(&auth, &self.key, query)
             .await
             .unwrap();
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (call_alloc_bytes, call_peak_live_bytes) = alloc_guard.finish();
         let mem_after = read_mem_snapshot();
         one_pool.close().await;
         let rows_after = read_table_rows(&self.fixture.pool).await;
@@ -150,6 +152,8 @@ impl BoundedEnv {
             elapsed_ms,
             mem_before,
             mem_after,
+            call_alloc_bytes,
+            call_peak_live_bytes,
             rows: diff_table_rows(rows_before, rows_after),
             db: diff_db_stats(db_before, db_after),
         };

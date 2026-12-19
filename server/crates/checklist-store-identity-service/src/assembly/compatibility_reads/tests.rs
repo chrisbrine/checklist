@@ -62,3 +62,37 @@ fn diagnostics_service_build_id_uses_release_commit_when_present() {
     assert_eq!(service_build_id(Some("   ")), "development");
     assert_eq!(service_build_id(Some(" 18b1e45f ")), "18b1e45f");
 }
+
+#[test]
+fn diagnostics_process_identity_exposes_self_executable_digest_and_start_time() {
+    assert_eq!(
+        hash_reader(&b""[..]).as_deref(),
+        Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    );
+    assert_ne!(
+        hash_reader(&b"release-v1"[..]),
+        hash_reader(&b"release-v2"[..])
+    );
+
+    let first = process_identity();
+    let second = process_identity();
+    let digest = first
+        .executable_sha256
+        .as_deref()
+        .expect("current_exe sha256");
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert_eq!(first.executable_sha256, second.executable_sha256);
+    assert_eq!(first.started_at, second.started_at);
+
+    let parsed = time::OffsetDateTime::parse(
+        &first.started_at,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .expect("started_at must be valid RFC3339");
+    assert!(parsed <= time::OffsetDateTime::now_utc());
+}

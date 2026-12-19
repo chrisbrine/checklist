@@ -57,7 +57,7 @@ async fn gather_ticket_facts(
     let last_checkpoint = load_latest_checkpoint(db, query.project_id, &ticket.id).await?;
     let tags = json!({"tag_ids": ticket.tag_ids});
     let relevant_decisions =
-        applicable_decisions(pins(&settings)?, &ticket.kind, array(&tags, "tag_ids")?)?;
+        applicable_decisions(pins(&settings)?, ticket.kind(), array(&tags, "tag_ids")?)?;
     load_ticket_activity(
         db,
         caller,
@@ -209,7 +209,7 @@ fn ticket_target_view(t: &TicketRow, policy_rev: i64) -> Value {
         "kind": "ticket", "id": t.id, "key": t.key, "title": t.title,
         "revision": t.revision, "acceptance_revision": t.acceptance_revision,
         "status": t.status_name, "status_category": t.status_category,
-        "readiness": t.readiness, "priority": t.priority,
+        "readiness": t.readiness, "priority": t.priority(),
         "epic_id": t.epic_id, "epic_key": t.epic_key, "policy_revision": policy_rev
     })
 }
