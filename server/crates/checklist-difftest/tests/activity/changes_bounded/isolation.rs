@@ -1,0 +1,301 @@
+//! Cross-project repeated-ID attribution, visibility, cursor reset, and zero-ack proof (CL-716 item 3).
+
+use super::harness::{BoundedEnv, revoke_default_projects};
+use super::isolation_seed::{
+    PROJ_A, PROJ_B, SHARED_MSG, SHARED_TASK, SHARED_TRIAGE, seed_two_projects_with_repeated_ids,
+};
+use checklist_store_activity_service::activity::ChangesQuery;
+use checklist_store_core::Identity;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::Store;
+use checklist_store_runtime::identity::ActivityAuthority;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::sync::Arc;
+
+pub(super) async fn isolation_repeated_ids_visibility_grants_and_zero_ack() {
+    let env = BoundedEnv::new().await;
+    revoke_default_projects(&env.fixture.pool, &env.worker_a.issuer_id).await;
+    seed_two_projects_with_repeated_ids(&env).await;
+
+    let full = env
+        .call_changes(&env.worker_a, my_work(None, None, 50))
+        .await
+        .unwrap();
+    assert_eq!(full["scope"]["project_count"], 2, "{full}");
+    assert_repeated_task_and_triage_subjects(&full);
+    assert_repeated_message_attribution(&full);
+    let owner_cursor = assert_visibility_isolation(&env, &full).await;
+    assert_zero_implicit_acks(&env.fixture.pool).await;
+    assert_grant_changes_reset_cursor(&env).await;
+    assert_incarnation_change_resets_cursor(&env, &owner_cursor).await;
+    assert_zero_implicit_acks(&env.fixture.pool).await;
+}
+
+fn my_work<'a>(project: Option<&'a str>, cursor: Option<&'a str>, limit: i64) -> ChangesQuery<'a> {
+    ChangesQuery {
+        project,
+        task: None,
+        triage: None,
+        scope: Some("my_work"),
+        cursor,
+        limit: Some(limit),
+    }
+}
+
+fn find_change<'a>(reply: &'a Value, proj: &str, kind: &str, entity: &str) -> &'a Value {
+    reply["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["project_id"] == proj && c["kind"] == kind && c["source_ref"]["entity_id"] == entity
+        })
+        .unwrap_or_else(|| panic!("missing ({proj}, {kind}, {entity}) in {reply}"))
+}
+
+fn assert_repeated_task_and_triage_subjects(reply: &Value) {
+    let task_a = find_change(reply, PROJ_A, "work_claimed", SHARED_TASK);
+    let task_b = find_change(reply, PROJ_B, "work_claimed", SHARED_TASK);
+    assert_eq!(
+        (
+            &task_a["subject"]["key"],
+            &task_a["subject"]["title"],
+            &task_a["subject"]["project_id"]
+        ),
+        (&json!("PA-1"), &json!("Alpha Rocket"), &json!(PROJ_A))
+    );
+    assert_eq!(
+        (
+            &task_b["subject"]["key"],
+            &task_b["subject"]["title"],
+            &task_b["subject"]["project_id"]
+        ),
+        (&json!("PB-1"), &json!("Beta Submarine"), &json!(PROJ_B))
+    );
+    let tr_a = find_change(reply, PROJ_A, "triage_member_added", SHARED_TRIAGE);
+    let tr_b = find_change(reply, PROJ_B, "triage_member_added", SHARED_TRIAGE);
+    assert_eq!(
+        (&tr_a["subject"]["key"], &tr_a["subject"]["title"]),
+        (&json!("PA-T1"), &json!("Alpha Triage"))
+    );
+    assert_eq!(
+        (&tr_b["subject"]["key"], &tr_b["subject"]["title"]),
+        (&json!("PB-T1"), &json!("Beta Triage"))
+    );
+}
+
+fn assert_repeated_message_attribution(reply: &Value) {
+    let msg_a = find_change(reply, PROJ_A, "message_saved", SHARED_MSG);
+    let msg_b = find_change(reply, PROJ_B, "message_saved", SHARED_MSG);
+    assert_eq!(
+        (
+            &msg_a["category"],
+            &msg_a["actionable"],
+            &msg_a["message"]["origin"],
+            &msg_a["message"]["excerpt"]
+        ),
+        (
+            &json!("direction"),
+            &json!(true),
+            &json!("human_ui"),
+            &json!("ALPHA_OWNER_DIRECTION")
+        )
+    );
+    assert_eq!(
+        (
+            &msg_b["category"],
+            &msg_b["actionable"],
+            &msg_b["message"]["origin"],
+            &msg_b["message"]["excerpt"]
+        ),
+        (
+            &json!("note"),
+            &json!(false),
+            &json!("agent"),
+            &json!("BETA_AGENT_NOTE")
+        )
+    );
+    assert_eq!(msg_a["subject"]["project_id"], PROJ_A);
+    assert_eq!(msg_b["subject"]["project_id"], PROJ_B);
+}
+
+async fn assert_visibility_isolation(env: &BoundedEnv, worker_reply: &Value) -> String {
+    let serialized = worker_reply.to_string();
+    assert!(serialized.contains("ALPHA_CONV_VISIBLE"), "{worker_reply}");
+    assert!(
+        !serialized.contains("BETA_CONV_TOP_SECRET"),
+        "leaked private conv"
+    );
+    let items = worker_reply["changes"].as_array().unwrap();
+    assert!(
+        !items.iter().any(|c| c["kind"] == "work_submitted"),
+        "leaked owner-only event"
+    );
+    assert!(
+        !items.iter().any(|c| c["kind"] == "review_recorded"),
+        "leaked worker_b event"
+    );
+    assert!(
+        items.iter().any(|c| c["kind"] == "review_requested"),
+        "missing worker_a event"
+    );
+
+    let owner_reply = env
+        .call_changes(
+            &env.fixture.owner,
+            ChangesQuery {
+                project: Some(PROJ_A),
+                task: Some(SHARED_TASK),
+                triage: None,
+                scope: Some("task"),
+                cursor: None,
+                limit: Some(50),
+            },
+        )
+        .await
+        .unwrap();
+    let owner_items = owner_reply["changes"].as_array().unwrap();
+    assert!(owner_items.iter().any(|c| c["kind"] == "work_submitted"));
+    assert!(owner_items.iter().any(|c| c["kind"] == "review_recorded"));
+    owner_reply["next_cursor"].as_str().unwrap().to_owned()
+}
+
+async fn mutate_grant_and_expect_reset(env: &BoundedEnv, sql: &'static str) {
+    let page = env
+        .call_changes(&env.worker_a, my_work(None, None, 2))
+        .await
+        .unwrap();
+    let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+    assert!(!cursor.contains(PROJ_A) && !cursor.contains(&env.worker_a.issuer_id));
+    sqlx::query(sql)
+        .bind(PROJ_B)
+        .bind(&env.worker_a.issuer_id)
+        .execute(&env.fixture.pool)
+        .await
+        .unwrap();
+    assert_read_code(
+        env.call_changes(&env.worker_a, my_work(None, Some(&cursor), 2))
+            .await,
+        "CURSOR_RESET",
+    );
+}
+
+async fn assert_grant_changes_reset_cursor(env: &BoundedEnv) {
+    mutate_grant_and_expect_reset(
+        env,
+        "UPDATE checklist.project_grants SET generation=generation+1 WHERE project_id=$1 AND issuer_id=$2",
+    )
+    .await;
+    mutate_grant_and_expect_reset(
+        env,
+        "UPDATE checklist.project_grants SET revoked_at=clock_timestamp() WHERE project_id=$1 AND issuer_id=$2",
+    )
+    .await;
+    assert_read_code(
+        env.call_changes(&env.worker_a, my_work(Some(PROJ_B), None, 10))
+            .await,
+        "FORBIDDEN",
+    );
+    let after = env
+        .call_changes(&env.worker_a, my_work(None, None, 50))
+        .await
+        .unwrap();
+    assert_eq!(after["scope"]["project_count"], 1);
+    assert!(
+        after["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["project_id"] == PROJ_A)
+    );
+}
+
+async fn assert_incarnation_change_resets_cursor(env: &BoundedEnv, old_owner_cursor: &str) {
+    let prev = env.fixture.store.identity();
+    let next_id = Identity {
+        server_id: prev.server_id,
+        incarnation: uuid::Uuid::new_v4(),
+    };
+    sqlx::query("UPDATE checklist.installation SET incarnation=$1")
+        .bind(next_id.incarnation)
+        .execute(&env.fixture.pool)
+        .await
+        .unwrap();
+    let next_store = Store::for_verified_primary(
+        env.fixture.pool.clone(),
+        next_id,
+        checklist_store_admission::proof::AdmissionKey::new(&[53; 32]),
+    );
+    let (next_svc, _) = crate::identity_fixture::service(&env.fixture.pool, next_id);
+    let next_svc = Arc::new(next_svc);
+    let stale_auth = ActivityAuthority::new(next_svc.clone(), &env.worker_a.access_token).unwrap();
+    assert_read_code(
+        next_store
+            .activity_changes(&stale_auth, &env.key, my_work(None, None, 10))
+            .await,
+        "FORBIDDEN",
+    );
+    let issuer = &env.fixture.owner.issuer_id;
+    let mut envelope = next_svc.reauth_challenge(issuer).await.unwrap().envelope;
+    envelope.command_id = uuid::Uuid::new_v4();
+    let fresh = next_svc
+        .finish_reauth(checklist_store_identity::ReauthenticateFinish {
+            issuer_id: issuer.to_owned(),
+            challenge_id: envelope.challenge_id,
+            command_id: envelope.command_id,
+            signature: env.fixture.owner_key.sign(&envelope),
+        })
+        .await
+        .unwrap();
+    let owner_auth = ActivityAuthority::new(next_svc, &fresh.access_token).unwrap();
+    let task_query = ChangesQuery {
+        project: Some(PROJ_A),
+        task: Some(SHARED_TASK),
+        triage: None,
+        scope: Some("task"),
+        cursor: Some(old_owner_cursor),
+        limit: Some(10),
+    };
+    assert_read_code(
+        next_store
+            .activity_changes(&owner_auth, &env.key, task_query)
+            .await,
+        "CURSOR_RESET",
+    );
+}
+
+async fn assert_zero_implicit_acks(pool: &PgPool) {
+    let acked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.deliveries
+         WHERE project_id IN ($1,$2) AND (acknowledged_at IS NOT NULL OR state <> 'queued')",
+    )
+    .bind(PROJ_A)
+    .bind(PROJ_B)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        acked, 0,
+        "changes_list must never acknowledge or mutate deliveries"
+    );
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.messages
+         WHERE project_id IN ($1,$2) AND id=$3 AND pickup_pending",
+    )
+    .bind(PROJ_A)
+    .bind(PROJ_B)
+    .bind(SHARED_MSG)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, 2, "changes_list must not clear pickup_pending");
+}
+
+fn assert_read_code(result: Result<Value, ReadError>, expected: &str) {
+    let code = match result.expect_err("expected error") {
+        ReadError::Auth(e) => e.code(),
+        ReadError::Rule(c, _) => c,
+    };
+    assert_eq!(code, expected);
+}

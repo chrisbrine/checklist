@@ -26,6 +26,14 @@ mod mock_s3;
 mod recheck_fence;
 #[path = "retention_records/recheck_fixture.rs"]
 mod recheck_fixture;
+#[path = "retention_records/record_proofs.rs"]
+mod record_proofs;
+#[path = "retention_records/record_proofs_fixture.rs"]
+mod record_proofs_fixture;
+#[path = "retention_records/record_proofs_measure.rs"]
+mod record_proofs_measure;
+#[path = "retention_records/s3_loopback.rs"]
+mod s3_loopback;
 #[path = "retention_records/table_gate.rs"]
 mod table_gate;
 

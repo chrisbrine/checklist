@@ -1,0 +1,20 @@
+//! CL-712: compact reference index layouts proved against the production
+//! `epic_incoming_refs` trigger on a disposable PostgreSQL 19 store. Each
+//! layout is maintained by a shadow trigger in the same statements and must
+//! match the oracle's edge sets, lookups and deletion decisions after every step.
+#[path = "reference_layout/fixture.rs"]
+mod fixture;
+#[path = "identity/fixtures.rs"]
+pub mod identity_fixture;
+#[path = "reference_layout/oracle.rs"]
+mod oracle;
+
+#[tokio::test]
+async fn compact_layouts_match_oracle_edge_cases() {
+    fixture::edge_cases().await;
+}
+
+#[tokio::test]
+async fn compact_layouts_match_oracle_random_documents() {
+    fixture::random_documents().await;
+}

@@ -1,7 +1,7 @@
 //! Worker leases and delivery admission through the compatibility Store API.
 
 pub use checklist_store_admission::queues::{
-    FailureDisposition, Job, Lease, WorkerLane, enqueue_job,
+    FailureDisposition, Job, LaneSpec, Lease, OpenJobs, WorkerLane, enqueue_job,
 };
 pub(crate) use checklist_store_admission::queues::{finish_lease, lock_lease};
 

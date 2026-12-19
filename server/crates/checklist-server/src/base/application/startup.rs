@@ -44,7 +44,8 @@ impl Startup {
         }
         let background_pool = pool_lane(pool, 8);
         let hint_pool = pool_lane(pool, 4);
-        let listener_pool = pool_lane(pool, 1 + u32::from(settings.web_gateway_peer.is_some()));
+        // Change wakes, job lane wakes and, with the web gateway, browser authority.
+        let listener_pool = pool_lane(pool, 2 + u32::from(settings.web_gateway_peer.is_some()));
         let primary = primary_guard(&background_pool).await?;
         let identity = store_identity(settings, pool, configured).await?;
         let open = |l| {

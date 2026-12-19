@@ -1,11 +1,14 @@
 mod json_parts;
 mod large_scan;
+mod proof_pass;
+mod proof_store;
 mod scan;
 mod strings;
 
 use super::failure;
 use checklist_domain::identity::Digest;
 use checklist_store_projects::Fault;
+use checklist_store_retention_effects::record_proofs::Body;
 use futures_util::TryStreamExt;
 use json_parts::JsonParts;
 use ring::digest::{Context, SHA256};
@@ -15,7 +18,6 @@ use sqlx::PgConnection;
 use std::collections::HashSet;
 use std::io::Cursor;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 const PAGE: i64 = 64;
 
@@ -30,25 +32,6 @@ struct Preview {
     body: Body,
     row_xmin: String,
     is_recent: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct LargeRecord {
-    project: String,
-    source: String,
-    family: Option<String>,
-    record_id: Option<String>,
-    inline: Option<Vec<u8>>,
-    #[sqlx(flatten)]
-    body: Body,
-}
-
-#[derive(sqlx::FromRow)]
-struct Body {
-    payload: Option<Uuid>,
-    bytes: Option<i64>,
-    sha: Option<Vec<u8>>,
-    parts: Option<i32>,
 }
 
 /// Read `cleanup_previews` against `targets`. With a covering `earlier`
@@ -98,9 +81,10 @@ pub(super) async fn matches<'a>(
 }
 
 /// The Epic index has a lower inline parsing budget than the payload schema.
-/// Prove these detached records against this retention plan's exact tokens,
-/// reusing a covering snapshot prescan when available so unchanged >2 MB
-/// payloads are never re-streamed under `epic_reference_fence FOR UPDATE`.
+/// Prove these detached records against this retention plan's exact tokens.
+/// A covering snapshot prescan lets unchanged >2 MB payloads skip any reread
+/// under `epic_reference_fence FOR UPDATE`; otherwise stored proofs
+/// (migration 070234) spare the reread of every unchanged body.
 pub(super) async fn large_records<'a>(
     db: &mut PgConnection,
     targets: &HashSet<&'a str>,
@@ -113,38 +97,7 @@ pub(super) async fn large_records<'a>(
     if let Some(scan) = earlier.filter(|scan| scan.covers(targets)) {
         return large_scan::large_records_since(db, scan, targets, &mut visit).await;
     }
-    let token_limit = token_limit(targets);
-    let mut cursor = (String::new(), String::new());
-    loop {
-        let page = fetch_large_record_page(db, &cursor.0, &cursor.1).await?;
-        let Some(last) = page.last() else {
-            return Ok(());
-        };
-        cursor = (last.project.clone(), last.source.clone());
-        for row in page {
-            let inline = row.inline.as_deref().ok_or_else(|| unproved(()))?;
-            let found = scan_document(db, inline, &row.body, targets, token_limit, true).await?;
-            if !found.is_empty() {
-                let hash = source_hash(inline, &row.body, "")?;
-                visit(row.project, row.source, hash, found)?;
-            }
-        }
-    }
-}
-
-async fn fetch_large_record_page(
-    db: &mut PgConnection,
-    project: &str,
-    source: &str,
-) -> Result<Vec<LargeRecord>, Fault> {
-    Ok(
-        sqlx::query_as::<_, LargeRecord>(include_str!("large_record_refs.sql"))
-            .bind(project)
-            .bind(source)
-            .bind(PAGE)
-            .fetch_all(&mut *db)
-            .await?,
-    )
+    large_scan::large_records_direct(db, targets, &mut visit).await
 }
 
 async fn scan_document<'a>(
@@ -177,14 +130,17 @@ fn source_hash(inline: &[u8], body: &Body, alias: &str) -> Result<Digest, Fault>
     Digest::from_slice(hash.finish().as_ref()).map_err(unproved)
 }
 
+/// Stream the detached body into `finder` and check it against its metadata.
+/// Returns the part-version fingerprint of what it read (see
+/// `large_record_parts.sql`), empty when there is no detached body.
 async fn read_body(
     db: &mut PgConnection,
     body: &Body,
     finder: &mut Strings<'_, '_>,
     validate_json: bool,
-) -> Result<(), Fault> {
+) -> Result<Vec<u8>, Fault> {
     let Some(payload) = body.payload else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     // The overflow body did not pass the index's JSON parse. Check its
     // syntax with an iterative parser and at most one queued payload part.
@@ -199,17 +155,18 @@ async fn read_body(
         });
         (send, task)
     });
-    let mut parts = sqlx::query_as::<_, (i32, Vec<u8>)>(
-        "SELECT ordinal,data FROM checklist.payload_parts WHERE payload_id=$1 ORDER BY ordinal",
+    let mut parts = sqlx::query_as::<_, (i32, String, Vec<u8>)>(
+        "SELECT ordinal,xmin::text,data FROM checklist.payload_parts WHERE payload_id=$1 ORDER BY ordinal",
     )
     .bind(payload)
     .fetch(db);
-    let mut hash = Context::new(&SHA256);
+    let (mut hash, mut versions) = (Context::new(&SHA256), Context::new(&SHA256));
     let (mut count, mut bytes) = (0, 0);
-    while let Some((ordinal, data)) = parts.try_next().await? {
+    while let Some((ordinal, xmin, data)) = parts.try_next().await? {
         if ordinal != count {
             return Err(unproved(()));
         }
+        versions.update(format!(",{ordinal}:{xmin}").as_bytes());
         count += 1;
         bytes += data.len() as i64;
         hash.update(&data);
@@ -218,17 +175,21 @@ async fn read_body(
             send.send(data).await.map_err(unproved)?;
         }
     }
-    if body.parts != Some(count)
-        || body.bytes != Some(bytes)
-        || body.sha.as_deref() != Some(hash.finish().as_ref())
-    {
-        return Err(unproved(()));
-    }
+    check_parts(body, count, bytes, hash)?;
     if let Some((send, task)) = validator {
         drop(send);
         task.await.map_err(unproved)?.map_err(unproved)?;
     }
-    finder.end_document()
+    finder.end_document()?;
+    Ok(versions.finish().as_ref().to_vec())
+}
+
+/// The streamed parts must match the body's stored part count, size and digest.
+fn check_parts(body: &Body, count: i32, bytes: i64, hash: Context) -> Result<(), Fault> {
+    let intact = body.parts == Some(count)
+        && body.bytes == Some(bytes)
+        && body.sha.as_deref() == Some(hash.finish().as_ref());
+    intact.then_some(()).ok_or_else(|| unproved(()))
 }
 
 fn unproved<T>(_: T) -> Fault {
@@ -246,6 +207,8 @@ struct Strings<'a, 'b> {
     quoted: bool,
     escape: Escape,
     has_escape: bool,
+    /// The token hash of every decoded string, once `collect_hashes` is on.
+    hashes: Option<HashSet<i64>>,
 }
 
 #[derive(Clone, Copy)]

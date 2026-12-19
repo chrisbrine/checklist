@@ -3,6 +3,7 @@ mod archive;
 mod fences;
 mod lifecycle;
 mod preview_payloads;
+pub mod record_proofs;
 
 pub use archive::{cancel_archive_job, cancel_for_unarchive};
 pub use fences::{advance_removal, lock_corpus, lock_project_removal, lock_removal};

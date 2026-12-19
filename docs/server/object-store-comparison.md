@@ -14,7 +14,9 @@ Garage has no S3 object tagging and its 200 MiB GET rate was the lowest of the t
 SeaweedFS if S3 tags become a requirement. It also led the 1 MiB PUT and 1 KiB GET cases.
 RustFS gave the fastest 200 MiB GET and supported tags, with a 25.569 s prefix deletion
 in this run. Garage's daily lifecycle worker means a production check should measure
-the lag for a normal relative-age rule.
+the lag for a normal relative-age rule. For post-deployment Garage memory-limit sizing
+(256 vs 384 vs 512 MiB under attachment and backup workloads), see
+[Garage 2.6.0 memory sizing on Nalgrove](garage-memory-sizing.md).
 
 ## Versions
 

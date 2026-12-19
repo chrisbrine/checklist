@@ -2,9 +2,11 @@
 
 #[cfg(feature = "difftest-fixture")]
 mod delivery;
+mod horizon;
 
 #[cfg(feature = "difftest-fixture")]
 pub use delivery::{DeliveryDisposition, DeliveryPermit};
+pub use horizon::{JOB_READY_CHANNEL, LaneSpec, OpenJobs};
 
 use crate::AdmissionStore;
 use crate::base::{Error, Identity, Lane};

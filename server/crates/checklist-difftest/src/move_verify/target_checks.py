@@ -328,7 +328,7 @@ for reason, names in (
         backup_capture_barriers backup_capture_locators backup_generation_deltas backup_object_pins backup_objects
         backup_retention_confirmations backup_sealed_objects clear_schedule_items clear_schedules delivery_effect_attempts
         media_terminal_grant_changes media_terminal_grant_epoch object_removal_intents portable_export_items portable_exports
-        query_snapshots reservation_path_prefixes reservation_storage reservations transfer_admissions transfer_grants uploads worker_jobs"""),
+        query_snapshots reservation_path_prefixes reservation_storage reservations retention_record_proofs transfer_admissions transfer_grants uploads worker_jobs"""),
 ):
     EMPTY_RELATIONS.update(dict.fromkeys(names.split(), reason))
 RELATION_EXCLUSIONS = FRESH_SEQUENCES | EMPTY_RELATIONS

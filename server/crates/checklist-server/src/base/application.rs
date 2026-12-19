@@ -26,7 +26,7 @@ use checklist_store_runtime::{
     identity::{IdentityService, OperatorAuthority},
     media_decisions::MediaDecisions,
     media_intake::{MediaIntake, MediaObjects},
-    production::OperationServices,
+    production::{JobLane, LaneDriver, OperationServices},
     project_transfer::{ObjectStageReader, ProjectTransfer},
     retention_records::Retention,
 };
@@ -107,8 +107,9 @@ impl Application {
             &startup,
             (identity, hint_identity),
             (settings.key_version, (objects, None, transfer_origin)),
-            (wakes.clone(), shutdown),
+            (wakes, shutdown),
         );
+        let lanes = JobLane::driver(services.stages.is_some(), startup.listener_pool.clone());
         let (mut handles, browser_wakes) = listen::start(
             startup.store.clone(),
             startup.listener_pool,
@@ -126,7 +127,7 @@ impl Application {
             worker_identity,
             services,
             startup.primary,
-            wakes,
+            lanes,
         )));
         Ok(Self {
             registry,
@@ -318,41 +319,56 @@ async fn workers(
     identity: Arc<IdentityService>,
     services: OperationServices,
     mut primary: PoolConnection<Postgres>,
-    mut wakes: watch::Receiver<()>,
+    mut lanes: LaneDriver,
 ) {
     let owner = Uuid::new_v4();
     let day = Duration::from_secs(24 * 60 * 60);
-    let mut timer = skip_tick(interval(Duration::from_secs(5)));
-    let mut maintenance = skip_tick(interval(Duration::from_secs(30)));
-    let mut partitions = skip_tick(tokio::time::interval_at(
-        tokio::time::Instant::now() + day,
-        day,
-    ));
+    let tomorrow = tokio::time::Instant::now() + day;
+    let mut timers = [
+        skip_tick(interval(Duration::from_secs(5))),
+        skip_tick(interval(Duration::from_secs(30))),
+        skip_tick(tokio::time::interval_at(tomorrow, day)),
+    ];
     let mut schedule = backup_schedule::ScheduleTurns::new(services.backup_schedule);
     loop {
-        let (maintenance_due, partitions_due) = tokio::select! {
-            _ = timer.tick() => (false, false),
-            _ = maintenance.tick() => (true, false),
-            _ = partitions.tick() => (false, true),
-            _wake = wakes.changed() => {
-                if _wake.is_err() { return; }
-                (false, false)
-            }
-        };
+        let tick = next_tick(&mut timers, &lanes).await;
         if !check_primary(&stores, &mut primary).await {
             return;
         }
         let worker = &stores[1];
-        operation_turn(&identity, &services, worker, owner).await;
-        if partitions_due {
-            log_err(
+        match tick {
+            Tick::Verify => (),
+            Tick::Jobs => log_all(identity.job_pass(&mut lanes, owner, &services).await),
+            Tick::Partitions => log_err(
                 worker.prepare_event_window().await,
                 "event window maintenance refused",
-            );
+            ),
+            Tick::Maintenance => maintenance_turn(worker, &mut schedule).await,
         }
-        if maintenance_due {
-            maintenance_turn(worker, &mut schedule).await;
-        }
+    }
+}
+
+enum Tick {
+    Verify,
+    Maintenance,
+    Partitions,
+    Jobs,
+}
+
+/// The 5 s timer keeps verifying the primary; job lanes wake on their own.
+async fn next_tick(timers: &mut [tokio::time::Interval; 3], lanes: &LaneDriver) -> Tick {
+    let [verify, maintenance, partitions] = timers;
+    tokio::select! {
+        _ = verify.tick() => Tick::Verify,
+        _ = maintenance.tick() => Tick::Maintenance,
+        _ = partitions.tick() => Tick::Partitions,
+        () = lanes.ready() => Tick::Jobs,
+    }
+}
+
+fn log_all(errors: Vec<checklist_store_core::Error>) {
+    for error in errors {
+        tracing::warn!(code = error.code(), "job worker turn refused");
     }
 }
 
@@ -366,26 +382,6 @@ async fn check_primary(stores: &[Arc<Store>; 3], primary: &mut PoolConnection<Po
         return false;
     }
     true
-}
-
-async fn operation_turn(
-    identity: &IdentityService,
-    services: &OperationServices,
-    store: &Store,
-    owner: Uuid,
-) {
-    log_err(
-        identity.production_operation_turn(owner, services).await,
-        "operation worker turn refused",
-    );
-    log_err(
-        store.closed_evidence_turn(owner).await,
-        "closed evidence worker turn refused",
-    );
-    log_err(
-        store.terminal_media_turn(owner).await,
-        "terminal media warning worker turn refused",
-    );
 }
 
 async fn maintenance_turn(store: &Store, schedule: &mut backup_schedule::ScheduleTurns) {

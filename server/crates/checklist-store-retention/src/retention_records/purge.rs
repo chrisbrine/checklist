@@ -5,7 +5,7 @@ mod ownership;
 mod planning;
 mod removal;
 
-pub(super) use graph::{references, target_tokens, unproven_large_record_keys};
+pub(super) use graph::{references, target_tokens};
 use history::{History, event_history};
 pub(super) use ownership::{
     Exclusive, PurgePrescan, exclusive, owned_rows, prescan, prescan_ticket_previews,

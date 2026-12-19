@@ -1,6 +1,6 @@
 use super::*;
 use checklist_store_cursors::seal_page;
-use checklist_store_tickets::{ProjectionFields, project_many, raw_many};
+use checklist_store_tickets::{ProjectionFields, projected_many};
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) async fn hydrate(
@@ -110,18 +110,11 @@ async fn project_ticket_rows(
     context: &QueryContext<'_>,
     owner: bool,
 ) -> Result<HashMap<String, Value>, Fault> {
-    let fields = ProjectionFields::from_selected(context.fields);
     let mut by_id = if context.input.http_summary.is_some() {
+        let fields = ProjectionFields::from_selected(context.fields);
         summary::read_many(db, project, tasks, owner, fields).await?
     } else {
-        let raw = raw_many(db, project, tasks).await?;
-        let projected = project_many(db, project, raw.into_values().collect(), fields).await?;
-        let mut map = HashMap::with_capacity(projected.len());
-        for row in projected {
-            let id = row["id"].as_str().ok_or(Error::Conflict)?.to_owned();
-            map.insert(id, row);
-        }
-        map
+        projected_many(db, project, tasks, context.fields).await?
     };
     if !context.fields.is_empty() {
         for value in by_id.values_mut() {

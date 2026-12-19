@@ -23,7 +23,8 @@ fn media_error(error: Fault) -> Error {
 }
 
 impl Store {
-    pub async fn terminal_media_turn(&self, owner: Uuid) -> Result<(), Error> {
+    /// Dispatch one terminal media trigger or warning page; true when claimed.
+    pub async fn terminal_media_turn(&self, owner: Uuid) -> Result<bool, Error> {
         self.terminal_media_turn_with(owner, &TerminalNotes).await
     }
 
@@ -31,14 +32,14 @@ impl Store {
         &self,
         owner: Uuid,
         notes: &impl TerminalMediaNotes,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let lane = WorkerLane {
             kind: JOB_KIND,
             machine_id: None,
             owner,
         };
         let Some(lease) = self.claim_jobs(&lane, 1).await?.into_iter().next() else {
-            return Ok(());
+            return Ok(false);
         };
         let result = self.dispatch_terminal_media(&lease, notes).await;
         if let Err(error) = &result
@@ -47,7 +48,7 @@ impl Store {
             self.fail_job(&lease, error.code(), FailureDisposition::SafeRetry)
                 .await?;
         }
-        result
+        result.map(|()| true)
     }
 
     async fn dispatch_terminal_media(

@@ -177,8 +177,12 @@ STORE_GATE_SPECS = {
     # and retention SQL they include; the identity fixture brings the registry, as for
     # retention_records.
     "retention_job_scope": ("registry", (), (
-        "admission", "retention", "backup-records", "records-service",
+        "admission", "retention", "backup-records", "records-service", "activity", "activity-service", "communication",
     )),
+    # CL-712/CL-714/CL-717: reference-layout oracle, routed job wakeups and workload budgets.
+    "job_wakeups": (None, (STORE_CORE, STORE_RUNTIME, "checklist-api-registry"), ("admission", "production-service")),
+    "reference_layout": ("registry", (), ("cursors", "projects", "queues", "routing")),
+    "workload_budgets": ("registry", ("object_operations", "object_recovery"), ("admission", "projects", "tickets", "project-service", "activity-service", "retention", "retention-effects", "backup-records", "production-service", "authority", "communication-service", "native", "owner", "owner-service", "project-access", "review", "review-mutations")),
     # CL-682: opt-in purge fence measurements over the retention SQL and runtime fence.
     "retention_measure": ("registry", (), (
         "retention", "runtime", "activity", "activity-service", "backup-records", "communication",

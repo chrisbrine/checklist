@@ -53,22 +53,22 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # ticket rows through project-access to prove active-attempt wait and progress.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 75),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 76),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 74),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 75),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 82),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 85),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 74),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 75),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 80),
+     _COMM_EXCLUDED, "checklist-store-tickets", 82),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "incremental_backups", "store_admission", "parity_storage", "identity", "mcp_error_recovery",
       "browser_owner_writes", "catalog", "sql_plans"},
      {"projects", "triages", "review", "media_authoring", "communication", "owner_inbox"},
-     "checklist-store-tickets", 33),
+     "checklist-store-tickets", 35),
     ("checklist-store-media-intake",
      {"media_intake", "media_decisions", "media_example_read_parity", "media_schema_contract",
       "upload_reissue_parity", "parity_media", "scenarios", "owner_inbox", "catalog"},
@@ -98,7 +98,7 @@ STORE_AREA_CASES = (
       "owner_workspace_binding", "store_admission", "catalog"},
      {"backup_records", "media_intake", "media_decisions", "project_transfer",
       "automatic_machine_host", "existing_machine_host"},
-     "checklist-store-tickets", 37),
+     "checklist-store-tickets", 38),
     ("checklist-store-project-access",
      {"triages", "native_capture", "native_handoff", "workflow_effort", "workflow_effort_compare",
       "retention_records", "media_authoring", "identity", "native_container",
@@ -107,14 +107,14 @@ STORE_AREA_CASES = (
       "parity_workflow", "review", "projects", "project_transfer", "authority", "catalog"},
      {"backup_records", "media_intake", "media_decisions", "owner_inbox", "owner_slice",
       "automatic_machine_host", "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 42),
+     "checklist-store-backup-records", 43),
     ("checklist-store-project-service",
      {"native_container", "owner_workspace_binding", "existing_machine_grants", "native_capture",
       "native_handoff", "retention_records", "browser_owner_writes", "projects", "triages",
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 60),
+     "checklist-store-backup-records", 61),
 )
 
 
@@ -187,9 +187,9 @@ class AffectedStoreTests(unittest.TestCase):
         _, _, gates = self.routes.for_path(f"{self.crate_dirs['checklist-api-registry']}/src/lib.rs", build_only=False)
         self.assertLessEqual(registry_required, gates)
         for crate, expected, max_gates in (
-            ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 18),
-            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 22),
-            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 29),
+            ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 20),
+            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 24),
+            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 31),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
             ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 24),
         ):

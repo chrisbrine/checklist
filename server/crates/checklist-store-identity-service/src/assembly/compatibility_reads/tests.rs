@@ -55,3 +55,10 @@ fn compatibility_routes_keep_snapshot_grants_before_projection() {
     assert!(body.contains("agent_rule_changes='allowed'"));
     assert!(body.contains("WHERE project_id=$1 AND id=$2 AND family='source_execution'"));
 }
+
+#[test]
+fn diagnostics_service_build_id_uses_release_commit_when_present() {
+    assert_eq!(service_build_id(None), "development");
+    assert_eq!(service_build_id(Some("   ")), "development");
+    assert_eq!(service_build_id(Some(" 18b1e45f ")), "18b1e45f");
+}

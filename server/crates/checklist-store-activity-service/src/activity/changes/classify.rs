@@ -4,9 +4,9 @@ mod kinds;
 #[cfg(test)]
 mod tests;
 
-pub(super) use kinds::summarize_delta;
-use super::queries::{HydratedContext, MessageMeta, RawEvent};
-use kinds::{classify_kind, is_meaningful_project_event};
+pub(super) use kinds::{classify_kind, summarize_delta};
+use super::queries::{HydratedContext, MessageMeta, RawEvent, RecordKey};
+use kinds::is_meaningful_project_event;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -61,7 +61,7 @@ struct PendingGroup {
 /// Returns `(changes, last_emitted_seq_and_epoch, truncated)`.
 pub(super) fn build_page(
     rows: Vec<RawEvent>,
-    scope_subjects: &BTreeMap<String, Value>,
+    scope_subjects: &BTreeMap<RecordKey, Value>,
     hydrated: &HydratedContext,
     caller_session: &str,
     owner: bool,
@@ -76,7 +76,7 @@ pub(super) fn build_page(
         let Some((category, msg)) = classify_event(&row, hydrated, caller_session, owner) else {
             continue;
         };
-        let subject = resolve_subject(&row, msg, scope_subjects, &hydrated.subjects);
+        let subject = hydrated.resolve_subject(&row, msg, scope_subjects);
         if !step_page_row(
             &mut pending,
             &mut out,
@@ -201,11 +201,7 @@ fn classify_event<'a>(
         return None;
     }
     if row.kind == "message_saved" || row.entity_kind == "message" {
-        let msg = hydrated.messages.get(&row.entity_id).or_else(|| {
-            row.payload["message_id"]
-                .as_str()
-                .and_then(|id| hydrated.messages.get(id))
-        })?;
+        let msg = hydrated.lookup_message(row)?;
         let cat = if msg.origin == "human_ui" || msg.kind == "direction" || msg.requires_action {
             ChangeCategory::Direction
         } else {
@@ -215,30 +211,6 @@ fn classify_event<'a>(
     }
     let cat = classify_kind(row.kind.as_str(), &row.payload)?;
     Some((cat, None))
-}
-
-fn resolve_subject(
-    row: &RawEvent,
-    msg: Option<&MessageMeta>,
-    scope_subjects: &BTreeMap<String, Value>,
-    hydrated_subjects: &BTreeMap<String, Value>,
-) -> Value {
-    let target_id = msg
-        .and_then(|m| m.task_id.as_deref().or(m.triage_id.as_deref()))
-        .or_else(|| row.payload["task_id"].as_str())
-        .or_else(|| row.payload["triage_id"].as_str())
-        .unwrap_or(&row.entity_id);
-    scope_subjects
-        .get(target_id)
-        .or_else(|| hydrated_subjects.get(target_id))
-        .cloned()
-        .unwrap_or_else(|| {
-            json!({
-                "kind": if row.entity_kind.is_empty() { "entity" } else { &row.entity_kind },
-                "id": target_id,
-                "project_id": row.project_id
-            })
-        })
 }
 
 fn build_change_item(
@@ -281,17 +253,11 @@ fn source_ref(row: &RawEvent, msg: Option<&MessageMeta>) -> Value {
     if let Some(m) = msg {
         reference["message_id"] = json!(m.id);
     }
-    for key in [
-        "attempt_id",
-        "request_id",
-        "review_id",
-        "review_request_id",
-        "attachment_id",
-        "relation_id",
-        "manifest_id",
-        "task_id",
-        "triage_id",
-    ] {
+    let keys = [
+        "attempt_id", "request_id", "review_id", "review_request_id",
+        "attachment_id", "relation_id", "manifest_id", "task_id", "triage_id",
+    ];
+    for key in keys {
         if let Some(val) = row.payload[key].as_str() {
             reference[key] = json!(val);
         }
@@ -301,13 +267,12 @@ fn source_ref(row: &RawEvent, msg: Option<&MessageMeta>) -> Value {
 
 fn describe_change(row: &RawEvent, category: ChangeCategory, msg: Option<&MessageMeta>) -> String {
     if let Some(m) = msg {
-        return match category {
-            ChangeCategory::Direction => format!(
-                "Owner/actionable direction ({}): {}",
-                m.origin, m.body_excerpt
-            ),
-            _ => format!("Note ({}): {}", m.origin, m.body_excerpt),
+        let prefix = if category == ChangeCategory::Direction {
+            "Owner/actionable direction"
+        } else {
+            "Note"
         };
+        return format!("{prefix} ({}): {}", m.origin, m.body_excerpt);
     }
     format!("{}: {}", category.as_str(), row.kind.replace('_', " "))
 }

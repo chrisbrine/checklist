@@ -12,7 +12,7 @@ impl Store {
     pub async fn rearm_backup_waiters(&self) -> Result<(), Error> {
         service::rearm_backup_waiters(&self.primary).await
     }
-    pub async fn closed_evidence_turn(&self, owner: Uuid) -> Result<(), Error> {
+    pub async fn closed_evidence_turn(&self, owner: Uuid) -> Result<bool, Error> {
         service::closed_evidence_turn(&self.primary, &self.admission, owner).await
     }
     pub async fn retention_scan_turn(&self) -> Result<(), Error> {

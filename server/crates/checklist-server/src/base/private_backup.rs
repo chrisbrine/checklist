@@ -1,15 +1,18 @@
 use super::{
-    application::key,
+    application::{key, startup::pool_lane},
     dependencies,
     settings::{PEM_BYTES, Settings, read_file, read_secret},
 };
-use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};
+use checklist_api_registry::registry::private_backup::{BackupLanes, BackupWorker, WorkerStorage};
 use checklist_object_operations::backups::{
     DEFAULT_BACKUP_ROOT, ExactStorage, publish_recovery_ready,
 };
 use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::Identity;
-use checklist_store_runtime::Store;
+use checklist_store_runtime::{
+    Store,
+    production::{LaneDriver, Outcome, Timing, Turn},
+};
 use std::{error::Error, ffi::OsStr, os::fd::OwnedFd, path::Path, time::Duration};
 
 const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
@@ -19,8 +22,11 @@ pub async fn run(root: Option<OwnedFd>) -> Res<()> {
     let settings = Settings::load()?;
     let (pool, id, store, recovery, descriptor_mode) = open_verified(&settings, root).await?;
     let mut guard = private_guard(&pool).await?;
+    let listener = pool_lane(&pool, 1);
+    let lanes = LaneDriver::spawn(BackupLanes::specs(), listener, Timing::PRODUCTION)
+        .with_housekeeping(Duration::from_secs(5));
     let (mut worker, _scratch_owner) = build_worker(pool, id.incarnation, settings, recovery)?;
-    serve_worker(&mut worker, &store, &mut guard, descriptor_mode).await
+    serve_worker(&mut worker, &store, &mut guard, (descriptor_mode, lanes)).await
 }
 
 fn build_worker(
@@ -102,11 +108,11 @@ async fn serve_worker(
     worker: &mut BackupWorker,
     store: &Store,
     guard: &mut sqlx::PgConnection,
-    descriptor_mode: bool,
+    lanes: (bool, LaneDriver),
 ) -> Res<()> {
     let shutdown = super::shutdown_signal()?;
     tokio::pin!(shutdown);
-    let worker_loop = worker_loop(worker, store, guard, descriptor_mode);
+    let worker_loop = worker_loop(worker, store, guard, lanes);
     tokio::select! {
         _result = worker_loop => _result?,
         () = &mut shutdown => (),
@@ -114,11 +120,12 @@ async fn serve_worker(
     Ok(())
 }
 
+/// Housekeeping runs 5 s after an idle turn as before; job lanes wake on their own.
 async fn worker_loop(
     worker: &mut BackupWorker,
     store: &Store,
     guard: &mut sqlx::PgConnection,
-    descriptor_mode: bool,
+    (descriptor_mode, mut lanes): (bool, LaneDriver),
 ) -> Result<(), &'static str> {
     check_guard(guard).await?;
     if descriptor_mode {
@@ -127,15 +134,30 @@ async fn worker_loop(
             .map_err(|_| "private backup readiness could not be published")?;
     }
     loop {
-        let active = worker.turn(store).await.unwrap_or_else(|e| {
-            eprintln!("private worker turn refused [{}]", e.code());
-            false
-        });
-        if !active {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+        lanes.ready().await;
+        match lanes.due_turn(store).await {
+            Ok(Some(turn)) => private_turn(worker, store, &mut lanes, turn).await,
+            Ok(None) => (),
+            Err(e) => eprintln!("private worker horizon refused [{}]", e.code()),
         }
         check_guard(guard).await?;
     }
+}
+
+async fn private_turn(
+    worker: &mut BackupWorker,
+    store: &Store,
+    lanes: &mut LaneDriver,
+    turn: Turn,
+) {
+    let result = match &turn {
+        Turn::All => worker.turn(store).await,
+        Turn::Lanes(due) => worker.turn_lanes(store, BackupLanes::select(due)).await,
+    };
+    if let Err(e) = &result {
+        eprintln!("private worker turn refused [{}]", e.code());
+    }
+    lanes.record_turn(&turn, Outcome::of(&result));
 }
 
 async fn check_guard(guard: &mut sqlx::PgConnection) -> Result<(), &'static str> {

@@ -1,0 +1,263 @@
+//! CL-712 oracle: every compact layout against `checklist.epic_incoming_refs`,
+//! which the production trigger maintains in the same transaction.
+use crate::identity_fixture::disposable_pool;
+use sqlx::PgPool;
+
+pub(crate) const LAYOUTS: [&str; 4] =
+    ["l1_edges", "l2_arrays", "l3_shape_edges", "l4_shape_arrays"];
+const SHAPED: [&str; 2] = ["l3_shape_edges", "l4_shape_arrays"];
+const CURRENT: &str = "l0_current";
+
+/// Per-source proof rows in the form of `move_verify/epic_references.py`
+/// REFERENCE_PROOFS: kind, source, project, count, sha256 of sorted hex targets.
+const PROOFS: &str = r#"SELECT json_build_array(source_kind, source_id, source_project_id, count(*),
+    encode(sha256(convert_to(string_agg(encode(convert_to(target, 'UTF8'), 'hex'), ','
+        ORDER BY target COLLATE "C"), 'UTF8')), 'hex'))::text
+FROM @schema@.all_edges GROUP BY source_project_id, source_kind, source_id
+ORDER BY source_project_id COLLATE "C", source_kind COLLATE "C", source_id COLLATE "C""#;
+
+const REFS_FROM_DIFF: &str = r#"WITH src AS (
+    SELECT source_project_id p, source_kind k, source_id s FROM l0_current.all_edges
+    UNION SELECT source_project_id, source_kind, source_id FROM @schema@.all_edges)
+SELECT count(*) FROM src
+WHERE ARRAY(SELECT x FROM l0_current.refs_from(k, s, p) x ORDER BY x COLLATE "C")
+      IS DISTINCT FROM ARRAY(SELECT x FROM @schema@.refs_from(k, s, p) x ORDER BY x COLLATE "C")"#;
+
+const EDGE_DIFF: &str = r#"SELECT count(*) FROM (
+    (SELECT * FROM l0_current.all_edges EXCEPT ALL SELECT * FROM @schema@.all_edges)
+    UNION ALL
+    (SELECT * FROM @schema@.all_edges EXCEPT ALL SELECT * FROM l0_current.all_edges)) d"#;
+
+const DECISION_DIFF: &str = r#"SELECT count(*) FROM (
+    (SELECT consumer, probe, result FROM refproto.decisions WHERE layout = 'l0_current'
+     EXCEPT ALL SELECT consumer, probe, result FROM refproto.decisions WHERE layout = '@schema@')
+    UNION ALL
+    (SELECT consumer, probe, result FROM refproto.decisions WHERE layout = '@schema@'
+     EXCEPT ALL SELECT consumer, probe, result FROM refproto.decisions WHERE layout = 'l0_current')) d"#;
+
+const UNPROVEN_DIFF: &str = r#"SELECT count(*) FROM (
+    (SELECT source_kind::text, source_id::text, source_project_id::text, reason::text FROM checklist.epic_unproven_sources
+     EXCEPT ALL SELECT source_kind::text, source_id::text, source_project_id::text, reason::text FROM refproto.unproven_sources)
+    UNION ALL
+    (SELECT source_kind::text, source_id::text, source_project_id::text, reason::text FROM refproto.unproven_sources
+     EXCEPT ALL SELECT source_kind::text, source_id::text, source_project_id::text, reason::text FROM checklist.epic_unproven_sources)) d"#;
+
+/// Every distinct target (current edges, retired targets, every dictionary
+/// string including orphans, one absent string) in every project scope, plus
+/// each source's whole target set as one multi-key probe.
+const PROBES: &str = r#"TRUNCATE refproto.probes RESTART IDENTITY;
+DELETE FROM refproto.decisions;
+INSERT INTO refproto.probes (project, keys)
+SELECT p.id, ARRAY[t.target] FROM (
+    SELECT target FROM l0_current.all_edges
+    UNION SELECT target::text FROM checklist.retired_epic_targets
+    UNION SELECT target::text FROM l1_edges.targets UNION SELECT target::text FROM l2_arrays.targets
+    UNION SELECT target::text FROM l3_shape_edges.targets UNION SELECT target::text FROM l4_shape_arrays.targets
+    UNION SELECT 'absent-target') t
+CROSS JOIN (SELECT id::text FROM checklist.projects UNION ALL SELECT NULL) p;
+INSERT INTO refproto.probes (project, keys)
+SELECT source_project_id, array_agg(target ORDER BY target COLLATE "C")
+FROM l0_current.all_edges GROUP BY source_project_id, source_kind, source_id;"#;
+
+const COVERAGE: &str = r#"SELECT (SELECT count(*) FROM checklist.epic_incoming_refs),
+    (SELECT count(*) FROM (SELECT DISTINCT source_project_id, source_kind, source_id FROM checklist.epic_incoming_refs) s),
+    (SELECT count(*) FROM checklist.epic_unproven_sources),
+    (SELECT count(*) FROM refproto.probes),
+    (SELECT count(*) FROM refproto.decisions
+     WHERE layout = 'l0_current' AND result IS NOT NULL AND result <> 'false/false')"#;
+
+/// Counts behind one oracle comparison, printed so a run shows it was not vacuous.
+#[derive(Debug)]
+pub(crate) struct Coverage {
+    pub(crate) edges: i64,
+    pub(crate) sources: i64,
+    pub(crate) unproven: i64,
+    pub(crate) probes: i64,
+    pub(crate) blocking_decisions: i64,
+}
+
+pub(crate) async fn open() -> PgPool {
+    let pool = disposable_pool("reference-layout").await;
+    checklist_store_core::migrate(&pool)
+        .await
+        .expect("migrate through latest");
+    install(&pool).await;
+    pool
+}
+
+async fn install(pool: &PgPool) {
+    exec(pool, include_str!("l0_current.sql")).await;
+    for layout in LAYOUTS {
+        exec(
+            pool,
+            &include_str!("dictionary.sql").replace("@schema@", layout),
+        )
+        .await;
+    }
+    for layout in SHAPED {
+        exec(
+            pool,
+            &include_str!("shapes.sql").replace("@schema@", layout),
+        )
+        .await;
+    }
+    for body in [
+        include_str!("l1_edges.sql"),
+        include_str!("l2_arrays.sql"),
+        include_str!("l3_shape_edges.sql"),
+        include_str!("l4_shape_arrays.sql"),
+        include_str!("shadow.sql"),
+        include_str!("shadow_trigger.sql"),
+        include_str!("random_docs.sql"),
+    ] {
+        exec(pool, body).await;
+    }
+    install_decisions(pool, CURRENT, "checklist.epic_unproven_sources").await;
+    for layout in LAYOUTS {
+        install_decisions(pool, layout, "refproto.unproven_sources").await;
+    }
+}
+
+async fn install_decisions(pool: &PgPool, schema: &str, unproven: &str) {
+    let sql = include_str!("decisions.sql")
+        .replace("@schema@", schema)
+        .replace("@unproven@", unproven);
+    exec(pool, &sql).await;
+}
+
+pub(crate) async fn exec(pool: &PgPool, sql: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(pool)
+        .await
+        .unwrap_or_else(|err| panic!("SQL failed: {err}\n{sql}"));
+}
+
+pub(crate) async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|err| panic!("SQL failed: {err}\n{sql}"))
+}
+
+async fn proofs(pool: &PgPool, schema: &str) -> Vec<String> {
+    let sql = PROOFS.replace("@schema@", schema);
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
+        .expect("reference proofs")
+}
+
+async fn record_decisions(pool: &PgPool, schema: &str) {
+    let sql = format!(
+        "INSERT INTO refproto.decisions SELECT '{schema}', * FROM {schema}.decision_rows()"
+    );
+    exec(pool, &sql).await;
+}
+
+/// Compare every layout with the oracle: complete edge sets, per-source proof
+/// digests, both lookup directions, unproven sources and consumer decisions.
+pub(crate) async fn assert_layouts_match(pool: &PgPool, step: &str) -> Coverage {
+    exec(pool, PROBES).await;
+    record_decisions(pool, CURRENT).await;
+    let oracle_proofs = proofs(pool, CURRENT).await;
+    assert_eq!(
+        count(pool, UNPROVEN_DIFF).await,
+        0,
+        "unproven sources differ at {step}"
+    );
+    for layout in LAYOUTS {
+        assert_layout_matches(pool, layout, step, &oracle_proofs).await;
+    }
+    let coverage = coverage(pool).await;
+    println!(
+        "CL-712 oracle step={step} layouts={} {coverage:?}",
+        LAYOUTS.len()
+    );
+    coverage
+}
+
+async fn assert_layout_matches(pool: &PgPool, layout: &str, step: &str, oracle_proofs: &[String]) {
+    record_decisions(pool, layout).await;
+    let edges = count(pool, &EDGE_DIFF.replace("@schema@", layout)).await;
+    assert_eq!(edges, 0, "{layout} edge set differs at {step}");
+    let layout_proofs = proofs(pool, layout).await;
+    assert_eq!(
+        layout_proofs, oracle_proofs,
+        "{layout} proofs differ at {step}"
+    );
+    let from = count(pool, &REFS_FROM_DIFF.replace("@schema@", layout)).await;
+    assert_eq!(from, 0, "{layout} source->target lookups differ at {step}");
+    let decided = count(pool, &DECISION_DIFF.replace("@schema@", layout)).await;
+    assert_eq!(decided, 0, "{layout} deletion decisions differ at {step}");
+}
+
+async fn coverage(pool: &PgPool) -> Coverage {
+    let (edges, sources, unproven, probes, blocking_decisions): (i64, i64, i64, i64, i64) =
+        sqlx::query_as(COVERAGE)
+            .fetch_one(pool)
+            .await
+            .expect("oracle coverage");
+    Coverage {
+        edges,
+        sources,
+        unproven,
+        probes,
+        blocking_decisions,
+    }
+}
+
+/// Negative control: one compact edge dropped behind the trigger's back must
+/// show in the edge set, the proof digests and at least one deletion decision.
+pub(crate) async fn assert_detects_lost_edge(pool: &PgPool) {
+    exec(
+        pool,
+        "DELETE FROM l1_edges.edges WHERE (source, target) IN (
+             SELECT e.source, e.target FROM l1_edges.edges e
+             JOIN l1_edges.targets t ON t.id = e.target WHERE t.target = 'e-1' LIMIT 1)",
+    )
+    .await;
+    exec(pool, PROBES).await;
+    record_decisions(pool, CURRENT).await;
+    record_decisions(pool, "l1_edges").await;
+    let edges = count(pool, &EDGE_DIFF.replace("@schema@", "l1_edges")).await;
+    let decided = count(pool, &DECISION_DIFF.replace("@schema@", "l1_edges")).await;
+    let digests_differ = proofs(pool, CURRENT).await != proofs(pool, "l1_edges").await;
+    println!(
+        "CL-712 negative control: edge_diff={edges} decision_diff={decided} digests_differ={digests_differ}"
+    );
+    assert!(
+        edges == 1 && decided > 0 && digests_differ,
+        "the oracle missed a lost edge"
+    );
+}
+
+/// A write that must fail with `code` in the production trigger (and so for
+/// every layout, which runs in the same statement).
+pub(crate) async fn assert_rejected(pool: &PgPool, sql: &str, code: &str) {
+    let err = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(pool)
+        .await
+        .expect_err(sql);
+    let got = err.as_database_error().and_then(|db| db.code());
+    assert_eq!(got.as_deref(), Some(code), "{sql}: {err}");
+}
+
+/// While any source is unproven, every layout keeps every deletion blocked:
+/// Epic deletion refuses, and the purge and media proofs name the source.
+pub(crate) async fn assert_unproven_blocks(pool: &PgPool, event: &str, record: &str) {
+    for schema in std::iter::once(CURRENT).chain(LAYOUTS) {
+        let sql = format!(
+            "SELECT (SELECT unproven FROM {schema}.epic_delete_blocked('proj-a', 'e-1', '{{}}'))::int
+              + (SELECT count(*) FROM {schema}.history_candidates('proj-a', ARRAY['absent-target']) c
+                 WHERE c = '{event}')::int
+              + (SELECT count(*) FROM {schema}.media_unknown_sources('proj-a', ARRAY['absent-target']) c
+                 WHERE c = 'proj-a|' || checklist.epic_reference_source_id(
+                     'workflow_records', 'record', jsonb_build_object('id', '{record}')))::int"
+        );
+        let blocked: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(pool)
+            .await
+            .expect("unproven decisions");
+        assert_eq!(blocked, 3, "{schema} must keep unproven sources blocking");
+    }
+}

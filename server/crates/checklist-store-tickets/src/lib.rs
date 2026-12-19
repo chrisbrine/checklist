@@ -2,6 +2,7 @@
 
 pub mod compact;
 pub mod coordination;
+mod narrow;
 mod projection;
 mod relations;
 
@@ -11,6 +12,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::HashMap;
 
+pub use narrow::projected_many;
 pub use projection::{ProjectionFields, project_many};
 pub use relations::{prerequisites, prerequisites_many, relation_list};
 
@@ -51,15 +53,7 @@ pub async fn raw_many(
     .bind(tasks)
     .fetch_all(db)
     .await?;
-    let mut by_id = HashMap::with_capacity(rows.len());
-    for row in rows {
-        let id = row["id"].as_str().ok_or(Error::Conflict)?.to_owned();
-        by_id.insert(id, row);
-    }
-    if tasks.iter().any(|task| !by_id.contains_key(*task)) {
-        return Err(Error::NotFound);
-    }
-    Ok(by_id)
+    narrow::by_id(rows, tasks)
 }
 
 pub async fn get(db: &mut PgConnection, p: &str, id_or_key: &str) -> Result<Value, Error> {

@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_retention_effects::record_proofs::{COLLECT_LIMIT, collects, token_hash};
 
 impl<'a, 'b> Strings<'a, 'b> {
     pub(super) fn new(targets: &'b HashSet<&'a str>, limit: usize) -> Self {
@@ -10,7 +11,14 @@ impl<'a, 'b> Strings<'a, 'b> {
             quoted: false,
             escape: Escape::None,
             has_escape: false,
+            hashes: None,
         }
+    }
+
+    /// Also keep the token hash of every decoded string of 1 to 512 bytes.
+    pub(super) fn collect_hashes(&mut self) {
+        self.limit = self.limit.max(COLLECT_LIMIT);
+        self.hashes = Some(HashSet::new());
     }
 
     pub(super) fn read(&mut self, data: &[u8]) -> Result<(), Fault> {
@@ -90,6 +98,11 @@ impl<'a, 'b> Strings<'a, 'b> {
         };
         if let Some(&target) = self.targets.get(value) {
             self.found.insert(target);
+        }
+        if let Some(hashes) = &mut self.hashes
+            && collects(value)
+        {
+            hashes.insert(token_hash(value));
         }
         Ok(())
     }

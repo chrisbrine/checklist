@@ -62,7 +62,7 @@ pub(in super::super) async fn prescan(
     let refs: HashSet<&str> = targets.iter().map(String::as_str).collect();
     let limit = token_limit(&refs);
     let previews = prescan_previews(db, &horizon, &refs, limit).await?;
-    let large_records = prescan_large_records(db, &refs, limit).await?;
+    let large_records = prescan_large_records(db, &refs).await?;
     Ok(PreviewScan {
         horizon,
         targets,

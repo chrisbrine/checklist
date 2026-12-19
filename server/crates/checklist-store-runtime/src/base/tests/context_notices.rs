@@ -159,7 +159,7 @@ async fn save(fixture: &Fixture, args: Value) {
     assert_eq!(version, (2, 2));
 }
 
-async fn turn(fixture: &Fixture) -> Result<(), Error> {
+async fn turn(fixture: &Fixture) -> Result<bool, Error> {
     sqlx::query(
         "UPDATE checklist.worker_jobs SET available_at=clock_timestamp()
                  WHERE kind='project_context_notice' AND state='ready'",

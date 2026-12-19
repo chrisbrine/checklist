@@ -43,7 +43,10 @@
     "checklist-store-retention/src/retention_records/history_candidates.sql",
     "checklist-store-retention/src/retention_records/large_record_refs.sql",
     "checklist-store-retention/src/retention_records/objects.sql",
-    "checklist-store-retention/src/retention_records/purge/graph.rs"
+    "checklist-store-retention/src/retention_records/purge/graph.rs",
+    "checklist-store-retention-effects/src/record_proofs/large_record_proof_gc.sql",
+    "checklist-store-retention-effects/src/record_proofs/large_record_proof_save.sql",
+    "checklist-store-retention-effects/src/record_proofs.rs"
   ],
   "event_fence_counters": [
     "checklist-store-communication-service/src/communication/reads/received_fence.sql",

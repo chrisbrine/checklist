@@ -177,6 +177,12 @@ library. Native discovery and signed Mac supervisor checks have separate fixture
 The database-only `media_decisions_terminal` gate contains the two terminal cases
 previously in `media_decisions`. It uses the shared media round fixtures.
 
+Runtime database workload and memory budgets (`workload_budgets`) complement the
+static SQL plan guard (`sql_plans`) and end-to-end [workflow timing](workflow-effort-comparison.md)
+on disposable PostgreSQL 19 fixtures. See [runtime workload and memory budgets](workload-budgets.md)
+for the corpus, separated memory layers, release/reset attribution rules, calibrated
+ceilings, and production read-only observation procedure.
+
 | Suite | Required differential proofs |
 |---|---|
 | 2D | Worker read and denial, in-process Swift owner saves, and Rust signed owner saves with exact command/result/event correlation and worker readback. |

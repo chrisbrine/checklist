@@ -22,27 +22,6 @@ pub(in super::super) struct References {
 
 const EDGE_LIMIT: i64 = LIMIT * 8;
 
-/// Page of `payload_too_large` source keys kept inside `purge/graph.rs` so
-/// `epic_unproven_sources` consumers match the derived-reader inventory.
-pub(in super::super) async fn unproven_large_record_keys(
-    db: &mut PgConnection,
-    after_project: &str,
-    after_source: &str,
-    limit: i64,
-) -> Result<Vec<(String, String)>, Fault> {
-    Ok(sqlx::query_as(
-        "SELECT source_project_id::text,source_id::text FROM checklist.epic_unproven_sources
-         WHERE source_kind='record' AND reason='payload_too_large'
-           AND (source_project_id,source_id)>($1::text COLLATE \"C\",$2::text COLLATE \"C\")
-         ORDER BY source_project_id,source_id LIMIT $3",
-    )
-    .bind(after_project)
-    .bind(after_source)
-    .bind(limit)
-    .fetch_all(db)
-    .await?)
-}
-
 /// All owned target tokens (row IDs, distinct aliases, and optional task ID).
 pub(in super::super) fn target_tokens(owned: &[Owned], task: Option<&str>) -> HashSet<String> {
     let by_token = tokens(owned);

@@ -8,7 +8,6 @@ use axum::response::{IntoResponse, Response};
 use checklist_object_operations::backups::ExactStorage;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 pub(crate) const MANAGED_BUCKET: &str = "managed";
@@ -45,13 +44,9 @@ impl MockS3 {
         let app = axum::Router::new()
             .fallback(handle_s3)
             .with_state(state.clone());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let (origin, handle) = crate::s3_loopback::serve(app).await;
         Self {
-            origin: format!("http://{addr}"),
+            origin,
             state,
             handle,
         }

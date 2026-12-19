@@ -1,7 +1,20 @@
 //! CL-695 large-board server regressions: live `ticket_category_counters`,
 //! keyset forward/backward equivalence, `?ids=` row-delta reads, `facets=none`,
-//! browser SSE ticket delta fields, and index-backed query plans.
+//! browser SSE ticket delta fields, and index-backed query plans. CL-715 `compact_*`:
+//! compact and named `task_list` rows read only the values they need.
 
+#[path = "large_board/alloc_meter.rs"]
+mod alloc_meter;
+#[path = "large_board/compact_measure.rs"]
+mod compact_measure;
+#[path = "large_board/compact_oracle.rs"]
+mod compact_oracle;
+#[path = "large_board/compact_plan.rs"]
+mod compact_plan;
+#[path = "large_board/compact_reads.rs"]
+mod compact_reads;
+#[path = "large_board/compact_seed.rs"]
+mod compact_seed;
 #[path = "large_board/delta.rs"]
 mod delta;
 #[path = "identity_support/core.rs"]
@@ -14,6 +27,8 @@ pub mod reader;
 pub mod seed;
 #[path = "scenario_support/generic_plan.rs"]
 mod generic_plan;
+#[path = "large_board/wire_meter.rs"]
+mod wire_meter;
 
 use axum::http::StatusCode;
 use checklist_domain::{browser_selector, identity::encode_secret};

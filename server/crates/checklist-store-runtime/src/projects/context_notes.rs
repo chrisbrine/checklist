@@ -13,7 +13,7 @@ use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-const KIND: &str = "project_context_notice";
+const KIND: &str = checklist_store_production_service::production::CONTEXT_NOTICE_KIND;
 
 pub(super) async fn enqueue(
     db: &mut PgConnection,
@@ -57,18 +57,19 @@ pub(super) async fn enqueue(
     Ok(())
 }
 
-pub(crate) async fn turn(store: &Store, owner: Uuid) -> Result<(), Error> {
+/// Deliver one context notice page; true when it claimed a notice.
+pub(crate) async fn turn(store: &Store, owner: Uuid) -> Result<bool, Error> {
     let lane = WorkerLane {
         kind: KIND,
         machine_id: None,
         owner,
     };
     let Some(lease) = store.claim_jobs(&lane, 1).await?.pop() else {
-        return Ok(());
+        return Ok(false);
     };
     match dispatch(store, &lease).await {
-        Ok(true) => Ok(()),
-        Ok(false) => store.defer_job(&lease).await,
+        Ok(true) => Ok(true),
+        Ok(false) => store.defer_job(&lease).await.map(|()| true),
         Err(error) => {
             if !matches!(error, Error::LeaseLost) {
                 store

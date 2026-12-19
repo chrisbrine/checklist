@@ -169,11 +169,18 @@ async fn diagnostics(db: &mut PgConnection, project: Option<&str>) -> Result<Val
     let observed_at: String = sqlx::query_scalar("SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
         .fetch_one(db).await?;
     let mut body = json!({"schema_version":1,"observed_at":observed_at,"record_counts":counts,
-        "service":{"version":env!("CARGO_PKG_VERSION"),"build_id":"development","build_number":0,"state":"responsive"}});
+        "service":{"version":env!("CARGO_PKG_VERSION"),"build_id":service_build_id(option_env!("CHECKLIST_BUILD_COMMIT")),"build_number":0,"state":"responsive"}});
     if let Some(backup) = backup {
         body["backup"] = backup;
     }
     Ok(body)
+}
+
+fn service_build_id(commit: Option<&str>) -> &str {
+    commit
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("development")
 }
 
 fn add_family_counts(counts: &mut serde_json::Map<String, Value>, families: Vec<(String, i64)>) {

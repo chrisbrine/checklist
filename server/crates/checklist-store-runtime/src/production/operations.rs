@@ -24,11 +24,13 @@ pub struct OperationServices {
 use crate::queues::Lease;
 use checklist_store_production_service::production::{self as service, OperationRunner};
 impl IdentityService {
+    /// Run every operation lane once, settle orphaned request operations and
+    /// deliver one context notice. True when any of them claimed a job.
     pub async fn production_operation_turn(
         &self,
         owner: Uuid,
         services: &OperationServices,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let ordinary = service::production_operation_turn(
             &self.store.admission,
             owner,
@@ -40,12 +42,12 @@ impl IdentityService {
         )
         .await;
         let notices = crate::projects::context_notes::turn(&self.store, owner).await;
-        ordinary.and(notices)
+        Ok(ordinary? | notices?)
     }
 }
-struct Runner<'a> {
-    identity: &'a IdentityService,
-    services: &'a OperationServices,
+pub(super) struct Runner<'a> {
+    pub(super) identity: &'a IdentityService,
+    pub(super) services: &'a OperationServices,
 }
 impl OperationRunner for Runner<'_> {
     async fn run_bound_operation(&self, lease: &mut Lease) -> Result<(), Error> {

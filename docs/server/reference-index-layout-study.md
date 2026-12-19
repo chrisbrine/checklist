@@ -1,0 +1,276 @@
+# Reference index layout study (CL-712)
+
+**Status:** measured design decision, 19 December 2026. No production code, schema, migration or live
+store changed. It supersedes the size and write estimates of
+[epic-reference-index-design.md](epic-reference-index-design.md) §3 with measurements; that document's
+invariants (§2) still apply.
+
+**Decision:** replace `checklist.epic_incoming_refs` with layout **L3, shape-factored dictionary
+edges**: exact target strings stored once, a bigint per source, each source's JSON key set stored
+once per distinct set, and one B-tree edge row per remaining string value, indexed in both
+directions. On a production-shaped corpus it is 85.5% smaller than the current table, writes 5.7
+times less WAL per new source, and keeps every single-target and single-source lookup under 0.3 ms
+at p99 (a 10,000-key Epic proof takes 0.12 s). It stays exact, so no consumer needs a hash recheck. The migration plan is in §6.
+
+## 1. Production baseline (read-only, 19 December 2026)
+
+Every figure below is an aggregate from `diagnose.sh db-inspect` (read-only session, 15 s per
+statement, block samples only). No production row or ticket content left the server. Queries and
+outputs: `/evidence/checklist/2026-12-19-nalgrove-cl-712/prod-stats/`.
+
+| Fact | Value |
+| --- | --- |
+| `epic_incoming_refs` rows (reltuples) | 31,313,820 (ticket snapshot of 18 Dec: about 31.3 M) |
+| Table + indexes | 17.99 GB (heap 5.09 GB, unique source index 7.86 GB, target index 5.02 GB) |
+| Share of database | 60.6% of 29.69 GB (ticket snapshot of 18 Dec: 60.5% of 27 GB) |
+| Bytes per edge | 574 |
+| Indexed sources | ~1.2 M: 581,758 events + ~617,000 records in 33 tables (reltuples) |
+| Edges per source | 23.1 (events), 27.9 (records), unbiased means of 400 sampled sources |
+| Lifetime index churn | 34.33 M rows inserted, 1.60 M deleted |
+| Top 100 targets (pg_stats MCV) | 72.7% of all rows; 88 of them snake_case identifiers |
+| Token classes (1% block sample, 325,643 rows) | identifiers 69.9%, UUIDs 13.2%, long strings 5.4%, timestamps 4.2%, short strings 3.4%, SHA-256 hex 2.8%, object keys 0.7%, display keys 0.3% |
+| Distinct targets | 38,425 in the 1% sample; ≤ 3.4 M estimated for the table (linear extrapolation of the 0.25% → 1% discovery rate, an upper bound) |
+| JSON object keys | ~62% of all edges (per-family sample of up to 300 rows each, 18 families) |
+| Distinct key sets | 1 per table at the top level; 1–114 per family including nested keys (in 300-row samples) |
+| Settings | shared_buffers 256 MB, work_mem 4 MB, max_wal_size 1 GB, wal_compression lz4, gin_pending_list_limit 4 MB |
+
+Two consequences drive the design. Most bytes repeat: the same few hundred column names and enum
+values are stored, with a 60–120-byte source identity, in a heap row and two B-tree entries for every
+source. And the planner misjudges wide probes: with ~1,280 estimated rows per key, a plan-only
+EXPLAIN of the Epic deletion predicate (`delete.rs`) with absent keys picks a sequential scan of the
+whole table at 568 keys and a full index-only scan at 2,000 and 10,000 keys (`q9_epic_plan.out`).
+
+## 2. Layouts compared
+
+All layouts keep `epic_unproven_sources`, `retired_epic_targets`, the `epic_reference_fence` and the
+token walk of `index_epic_reference_source` (070218) and `maintain_epic_reference_row` (070220)
+unchanged. Only the physical store of the edge set differs. Prototype SQL:
+`server/crates/checklist-difftest/tests/reference_layout/`.
+
+| Layout | Physical form | Target -> source | Source -> target |
+| --- | --- | --- | --- |
+| L0 current | one row per (project, kind, source_id, target) text tuple | B-tree (target, kind, source_id) | unique B-tree (project, kind, source_id, target) |
+| L1 dictionary edges | `targets(id, target UNIQUE)`, `sources(id, project, kind, source_id)`, `edges(source, target)` bigint pairs | B-tree (target, source) | PK (source, target) |
+| L2 dictionary arrays | `sources(..., targets bigint[])` sorted dictionary IDs | GIN (targets) | the row's array |
+| L3 shape-factored edges | L1, plus `shapes(id, digest, keys bigint[])` and `shape_keys(shape, target)`; a source names its key set, and `edges` holds only values that are not keys of that source | B-tree on edges and on shape_keys, B-tree `sources(shape)` | PK (source, target) + the shape's keys |
+| L4 shape-factored arrays | L2 with the same shapes; the array holds values only | GIN (targets) + shape B-trees | array + shape keys |
+
+The hashed `bigint[]` GIN layout of the earlier proposal (Option B) was not built. L2 is the same
+array-and-GIN shape with exact dictionary IDs instead of 64-bit hashes. Option B would drop the
+dictionary (166 MiB at scale 0.25, about 0.7 GiB projected) but needs an exact recheck of every
+candidate and has L2's GIN write and pending-list behavior. Partitioning by source kind was not
+measured.
+
+## 3. Method
+
+- **Store.** Disposable container `checklist-p38-cl712-pg19` (postgres:19.0, 8 CPUs, 16 GB, data on
+  disk), with production's settings above; root changes in
+  `/evidence/nalgrove/2026-12-19-nalgrove-cl-712-bench-pg.md`.
+- **Corpus.** `bench/corpus.py` builds synthetic token sets from the aggregates of §1 only: rows per
+  family (reltuples), each family's top-level and nested key counts and key-set pool, its value class
+  mix and lengths, project skew and null scope (0.05%). Value classes draw fresh strings or shared
+  Zipf pools sized from the 0.25% → 1% distinct-discovery rate. Runs at scale 0.0625 (1.90 M edges)
+  and 0.25 (7.23 M edges; ×4 = 28.9 M, 92% of production).
+- **Corpus check** (`bench/validate_corpus.py`, the same aggregates on a 4.5% block sample of the
+  scale 0.25 corpus, 321,423 rows, against production's 1% sample, 325,643 rows): top-100 targets
+  74.2% (production 72.7%); identifiers 76.2% (69.9%) with 1,290 distinct (809); UUIDs 11.7% (13.2%);
+  timestamps 4.8% (4.2%); 43,143 distinct targets (38,425); 83.9% of rows on targets seen more than
+  10 times (82.5%); average widths source_id 57 (57), project 37 (37), target 19 (21). Known gap: the
+  per-family sample walked row JSON only, not detached payload bodies, so SHA-256 hex (0.8% vs 2.8%)
+  and long strings (3.4% vs 5.4%) are under-represented.
+- **Load.** Set-based backfill in arrival order, 2,000 sources per transaction, indexes present (the
+  production route of §6), then `VACUUM (ANALYZE)`. L0 rows come from the same corpus.
+- **Writes.** Per-source calls inside one transaction after a `CHECKPOINT`, under
+  `EXPLAIN (ANALYZE, BUFFERS, WAL)`: L0 runs the production `index_epic_reference_source`, the
+  prototypes run `refproto.index_source`, which walks the same envelope. 1,000 never-loaded sources
+  (insert), 1,000 records with 3 of their values replaced (update), 1,000 sources removed (delete).
+  WAL bytes include full-page images (first touch after the checkpoint), so they are an upper bound.
+- **Lookups.** Through each layout's `refs_to` / `refs_from`, cached plans in PL/pgSQL, second pass
+  timed. Probe sets from the loaded L0 counts: 200 targets with 1–3 edges, 200 with 10–1,000,
+  the 20 most common (with LIMIT 100), 5 batches of 568 targets, 200 sources (complete target set),
+  and one 10,000-key Epic worst case. Pages: shared blocks touched under `EXPLAIN (ANALYZE, BUFFERS)`.
+- **Memory.** Each phase's backend reads `/proc/self/status` (VmHWM, RssShmem, RssAnon) at its end.
+
+## 4. Results
+
+### Size
+
+| Layout | Scale 0.0625 | Scale 0.25 | Bytes per edge | vs L0 | Projected for 31.31 M edges | Database share after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0 current | 956.4 MiB | 3,659.8 MiB | 530.7 | 100% | 15.48 GiB (production: 16.75 GiB) | 60.6% |
+| L1 dictionary edges | 269.4 MiB | 1,023.7 MiB | 148.5 | 28.0% | 4.33–4.69 GiB | 30.1% |
+| L2 dictionary arrays | 101.9 MiB | 377.6 MiB | 54.8 | 10.3% | 1.60–1.73 GiB | 13.7% |
+| **L3 shape-factored edges** | 147.1 MiB | 529.8 MiB | 76.8 | **14.5%** | **2.24–2.42 GiB** | 18.2% |
+| L4 shape-factored arrays | 93.6 MiB | 339.1 MiB | 49.2 | 9.3% | 1.43–1.55 GiB | 12.5% |
+
+Projections: the lower bound is bytes per edge × 31,313,820; the upper bound is the ratio to L0 ×
+production's 17.99 GB (the corpus L0 is 7.6% denser than production's, which carries 1.6 M deletes of
+churn). The database share assumes the rest of the database is unchanged. The under-represented hex
+and long strings (§3) would add at most about 0.4 GB to L3 if every one of them were a new dictionary
+string (1.3 M × ~310 bytes; computed, not measured).
+
+L3 at scale 0.25: `edges` 2,411,779 rows (102 MiB heap, 161 MiB indexes), `targets` 763,448 strings
+(71 + 95 MiB), `sources` 298,397 (42 + 57 MiB), 435 shapes with 24,764 shape keys (3 MiB). Shapes
+removed 67% of the edges (4,810,757 key edges in 7,230,648).
+
+### Write amplification (scale 0.25, per source, after a checkpoint)
+
+| Layout | Insert ms | Insert WAL | Insert pages dirtied | Update ms | Update WAL | Delete ms | Delete WAL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| JSON walk only | 0.055 | — | — | 0.055 | — | — | — |
+| L0 current | 1.411 | 110,798 B | 26.62 | 0.209 | 5,514 B | 0.045 | 3,340 B |
+| L1 | 0.473 | 24,590 B | 5.54 | 0.338 | 7,972 B | 0.104 | 7,930 B |
+| L2 (GIN fastupdate on) | 0.360 | 13,601 B | 3.34 | 0.423 | 10,852 B | 0.118 | 3,290 B |
+| L2 (fastupdate off) | 0.587 | 20,563 B | 4.43 | 0.563 | 21,658 B | 0.058 | 3,290 B |
+| **L3** | 0.619 | 19,572 B | 4.80 | 0.477 | 7,943 B | 0.127 | 7,050 B |
+| L4 (GIN fastupdate on) | 0.376 | 13,556 B | 3.34 | 0.438 | 11,262 B | 0.051 | 3,988 B |
+| L4 (fastupdate off) | 0.509 | 17,658 B | 4.18 | 0.495 | 18,722 B | 0.054 | 3,994 B |
+
+A new source writes 26 to 27 random B-tree leaf pages in L0 and 3 to 6 in the compact layouts. An
+update that changes 3 of ~30 tokens costs L3 1.4 times L0's WAL (dictionary rows for new strings),
+and a delete 2.1 times (a source row and its edges live in two heaps). Production's index churn is 21
+inserted rows per deleted row, so inserts dominate the total.
+
+### Lookup latency (scale 0.25, ms; p50 / p95, mean pages touched)
+
+| Probe | L0 | L1 | L2 | L3 | L4 |
+| --- | --- | --- | --- | --- | --- |
+| target, 1–3 edges | 0.004 / 0.007, 5 | 0.012 / 0.015, 13 | 0.009 / 0.012, 10 | 0.014 / 0.017, 20 | 0.013 / 0.015, 17 |
+| target, 10–1,000 edges | 0.009 / 0.020, 35 | 0.036 / 0.111, 129 | 0.024 / 0.091, 48 | 0.031 / 0.093, 134 | 0.022 / 0.072, 54 |
+| 20 most common (LIMIT 100) | 0.017 / 0.022, 83 | 0.058 / 0.084, 311 | 6.7 / 12.1, 55 | 0.022 / 0.066, 77 | 0.024 / 7.4, 24 |
+| 568-key batch | 3.4 / 3.5, 11,650 | 13.7 / 15.4, 41,061 | 9.6 / 11.3, 16,707 | 13.2 / 13.4, 32,976 | 9.4 / 10.2, 15,478 |
+| source -> all its targets | 0.010 / 0.014, 6.5 | 0.025 / 0.037, 74 | 0.024 / 0.036, 74 | 0.031 / 0.045, 99 | 0.023 / 0.035, 77 |
+| **After 3,000 writes, GIN fastupdate on:** target, 1–3 edges | 0.006 / 0.009 | 0.009 / 0.014 | 0.255 / 0.284 | 0.020 / 0.029 | 0.202 / 0.234 |
+| same, 568-key batch | 4.2 / 5.0 | 17.5 / 19.5 | 181.8 / 192.7 | 21.3 / 25.9 | 97.5 / 100.1 |
+| same, GIN fastupdate off: 1–3 edges / 568-key batch | — | — | 0.016 / 18.0 | — | 0.014 / 15.6 |
+
+The 10,000-key Epic worst case (targets with 1–3 edges, nothing foreign, so every edge is read),
+warm median on an idle store: L0 as `delete.rs` writes it 648 ms (sequential scan, 135,787 pages);
+L0 probed once per key through `LATERAL` 44 ms (47,940 pages); L1 257 ms; L2 133 ms; **L3 118 ms
+(81,222 pages)**; L4 128 ms. After the write workload with GIN fastupdate on: L2 3.3 s, L4 1.5 s
+(measured while another benchmark database was loading in the same instance); with fastupdate off:
+145 ms and 148 ms.
+
+### Peak memory (scale 0.25)
+
+Every backend's private memory stayed between 3.0 and 16.1 MiB RssAnon (highest: the L4 backfill).
+VmHWM (69–301 MiB) is the shared buffers each backend touched, not private memory: lookup sessions
+touched L0 69 MiB, L1 140, L2 240, L3 134, L4 242 MiB. The memory pressure that differs is the cached
+working set: 15.5 GiB of L0 against 2.2 GiB of L3 for the same edges, with 256 MB shared_buffers.
+Backfill of 298,397 sources: L0 314 s and 9,203 MiB WAL; L3 50 s and 1,348 MiB WAL.
+
+## 5. Exactness against the oracle
+
+`server/crates/checklist-difftest/tests/reference_layout.rs` migrates a disposable store to the latest
+schema, installs all four prototypes and a second row trigger (`epic_ref_row_proto`) on every table
+that has `epic_ref_row`, so the production trigger and the prototypes index the same rows in the
+same statements. After every step it compares, for each layout: the complete edge multiset
+(`EXCEPT ALL` both ways); the per-source proof rows of `move_verify/epic_references.py`
+(`REFERENCE_PROOFS`: count and SHA-256 of hex-sorted targets); both lookup directions for every source;
+`epic_unproven_sources`; and the decisions of the five consumers (Epic deletion, purge history
+candidates, ticket purge edges, object cleanup, media deletion), for every distinct target in every
+project scope and null scope, every dictionary string including orphans, retired targets, one absent
+string and each source's whole target set.
+
+Cases: identical IDs in two projects (`e-1`, `t-1`) and in four families (`same-id` as an Epic, a
+ticket, a workflow record, a media record and an event); null-scope records and events; project moves
+null → A → B → null; a source ID change; keys equal to values; empty keys and values; 512- and
+513-byte keys and values; NFC and NFD forms; quotes, backslashes, an emoji; numeric and boolean
+values; oversized (2,000,100-byte) record and event documents and an invalid detached payload
+(unproven, then repaired); a valid detached payload; a retired target masked in `epic_deleted` and
+refused (23503) on write, including an oversized write; deletes; then 300 random records and 150
+random events over a hostile vocabulary with three rounds of random updates, project moves and
+deletes. While sources are unproven, every layout's Epic deletion reports `unproven`, and the history
+and media proofs name the unproven event and record. A negative control removes one L1 edge behind the
+trigger and must change the edge set, the digests and at least one decision.
+
+Result (debug test binary `reference_layout-74db947fecdcd7a3`, 2 passed in 157.7 s): 0 differences
+at all 20 checkpoints for all four layouts, up to 9,708 edges, 460 sources and 2,743 probes per check;
+the negative control showed 1 edge difference, 34 decision differences and different digests. At
+benchmark scale, the edge multiset fingerprint (count, XOR and sum of two 64-bit hashes) of every layout
+matched the corpus for 7,206,372 edges.
+
+## 6. Recommendation and migration plan
+
+**Adopt L3.** It removes about 14.3 GiB of the 16.75 GiB table, cuts the write cost of a new source
+5.7 times in WAL and 5.5 times in dirtied pages, and turns every probe key into an exact unique-index
+lookup, which keeps wide Epic proofs at 118 ms instead of a full-table plan. It is plain B-tree: no
+hash recheck contract, index-only scans, no GIN pending list.
+
+Trade-offs accepted:
+
+- Single-target lookups take three index descents (dictionary, edges, sources): 3–4 times L0's
+  latency and pages, still under 0.3 ms at p99 after writes. A 568-key batch takes 13–26 ms against
+  L0's 3–5 ms in the benchmark (for an absent 568-key EXISTS probe the production planner chose a full
+  scan, §1).
+- Updates write 1.4 times and deletes 2.1 times L0's WAL per source.
+- New moving parts: dictionary and shape rows, their concurrent-insert retry (40001), and orphan
+  garbage collection.
+
+Not chosen: L4 is 36% smaller than L3 but needs GIN with `fastupdate = off` (with the default pending
+list, lookups slowed 10–28× after 3,000 writes) and then writes 2.4 times L3's update WAL. L1 is 1.9
+times L3's size for no gain. L2 has L4's costs and is larger. Retaining L0 keeps 60% of the database in
+one table and its 27 dirtied pages per new source.
+
+Migration (no step runs against the live store without its own ticket and authorization):
+
+1. **Schema (one short migration).** Create the empty L3 tables and indexes next to
+   `epic_incoming_refs`, a backfill watermark table, and `source_kind COLLATE "C"` (which also
+   removes the CL-682 collation mismatch for the new index). Empty `CREATE INDEX` keeps it far below
+   the CL-697 20 s ceiling.
+2. **Dual write.** `index_epic_reference_source` walks the envelope once, splits keys from values
+   (`refproto.document_tokens`), and writes both layouts in the same transaction under the same
+   shared `epic_reference_fence`; L0 stays authoritative. Measured cost: L0 + L3 per source.
+3. **Backfill (online, resumable).** A leased maintenance job walks each structural table and event
+   partition in primary-key ranges, `SELECT … FOR SHARE` of up to 500–2,000 rows, computes tokens with
+   the same walk and detached-payload checks, and inserts set-based as in the benchmark; it skips
+   sources that are already present (the trigger wrote them) and records unproven sources exactly as
+   the trigger does. Row share locks stop a concurrent update or delete from landing between the read
+   and the write; rows inserted later are covered by step 2. Measured at quarter scale: 298,397
+   sources in 50 s with 1,348 MiB WAL; scaled to 1.2 M sources that is about 3.4 minutes of set-based
+   writes and 5.3 GiB of WAL, plus the JSON walk (0.055 ms per source, about 1.1 minutes), to be
+   spread out (pause on host or WAL-archiver load). L0 cannot seed it: it does not record which
+   tokens are keys.
+4. **Validation (online, before any read moves).** In REPEATABLE READ chunks by source key, compare
+   each source's L0 and L3 proof rows (the oracle of §5); run every consumer predicate against both
+   layouts in shadow and log any difference, failing closed to L0's answer. Require zero differences
+   over the full table and a soak period.
+5. **Cutover.** One deploy switches the five consumers, `move_verify` and the importer
+   (`epic_proof_insert_epic_incoming_refs.sql` must classify keys and values) to L3 through a
+   `refs_to`-style relation, with keys in a `MATERIALIZED` CTE as today and probed per key. Dual write
+   continues, so either code version reads a consistent layout at any snapshot.
+6. **Retire L0.** After the soak and a verified backup generation that contains L3, stop writing L0
+   and drop it in a later migration (instant; reclaims about 16 GiB, shrinks `pg_dump` and base
+   backups accordingly).
+7. **Garbage collection.** Orphaned dictionary strings and shapes are harmless to correctness (a probe
+   finds the ID and no edges). Remove them in small batches under the exclusive fence, rarely; the
+   orphan growth rate is not measured.
+
+Rollback: up to step 6, redeploy the previous consumers (L0 is still maintained) and drop the new
+tables. After step 6, rebuild L0 from the source documents with the same backfill tooling; that is why
+step 6 waits for a soak and a backup generation.
+
+## 7. Not measured
+
+Concurrency (contention on hot dictionary rows and on the edge-index leaves of hot targets, the 40001
+retry rate), cold-cache latency at full production size, orphan growth, `int4` IDs (would shrink edge
+rows further), per-key `LATERAL` plans for the compact layouts, partitioning by kind or by event month,
+and the real backfill walk over production documents with detached payloads.
+
+## 8. Reproduce
+
+Harness: `/evidence/checklist/2026-12-19-nalgrove-cl-712/bench/` (sha256 in the CL-712 report);
+production aggregates: `…/prod-stats/`; results JSON: `…/bench/results/`.
+
+```sh
+# Oracle (host; disposable PostgreSQL 19; never DATABASE_URL)
+cd server && cargo test --locked -p checklist-difftest --test reference_layout --no-run
+CHECKLIST_TEST_DATABASE_URL=postgresql://postgres:<pw>@127.0.0.1:<port>/postgres \
+  target/debug/deps/reference_layout-<hash> --test-threads 2 --nocapture
+# Benchmark (host; CL712_PG_PASSWORD set; bench container on 127.0.0.1:55439)
+cd /srv/ai/evidence/checklist/2026-12-19-nalgrove-cl-712/bench
+./run_scale.sh bench_s0625 0.0625 && ./run_scale.sh bench_s25 0.25 && ./run_gin_off.sh bench_s25g 0.25
+python3 -I epic_probe.py bench_s25 vacuumed-quiet
+python3 -I validate_corpus.py bench_s25 4.5
+python3 -I report.py bench_s0625 bench_s25 bench_s25g
+```

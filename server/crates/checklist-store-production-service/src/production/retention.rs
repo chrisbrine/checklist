@@ -12,7 +12,7 @@ use checklist_store_records_service::retention_records::{
 use std::ops::ControlFlow;
 use uuid::Uuid;
 
-const CLOSED_EVIDENCE: &str = "closed_evidence";
+pub const CLOSED_EVIDENCE: &str = "closed_evidence";
 
 pub fn recheck_retention_object<'db>(
     db: &'db mut sqlx::PgConnection,
@@ -115,26 +115,26 @@ pub async fn rearm_backup_waiters(primary: &Primary) -> Result<(), Error> {
     Ok(())
 }
 
-/// One exact close wake. Slow or held tickets leave room for other jobs.
+/// One exact close wake, true when claimed. Slow or held tickets leave room for other jobs.
 pub async fn closed_evidence_turn(
     primary: &Primary,
     admission: &AdmissionStore,
     owner: Uuid,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let lane = WorkerLane {
         kind: CLOSED_EVIDENCE,
         machine_id: None,
         owner,
     };
     let Some(lease) = admission.claim_jobs(&lane, 1).await?.into_iter().next() else {
-        return Ok(());
+        return Ok(false);
     };
     let (mut tx, _) = primary.begin(Lane::Write).await?;
     let job = lock_lease(&mut tx, primary.identity(), &lease).await?;
     tx.commit().await?;
     let project = job.project_id.ok_or(Error::Conflict)?;
     match closed_turn_bound(primary, &project, &job.target_id, Some(&lease)).await {
-        Ok(_) => admission.complete_job(&lease).await,
+        Ok(_) => admission.complete_job(&lease).await.map(|()| true),
         Err(Error::LeaseLost) => Err(Error::LeaseLost),
         Err(error) => {
             admission

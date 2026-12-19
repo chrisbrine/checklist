@@ -2,6 +2,8 @@
 
 mod classify;
 mod delta;
+mod hydrate;
+mod merge;
 mod queries;
 mod scope;
 
@@ -76,13 +78,7 @@ async fn read_changes(
         window.now,
         "changes_list",
         &coverage.binding(identity),
-        &json!([
-            resolved.mode,
-            resolved.project_binding,
-            resolved.subject_binding,
-            window.epoch,
-            window.floor
-        ]),
+        &json!([resolved.mode, resolved.project_binding, resolved.subject_binding, window.epoch, window.floor]),
     )?;
     let after_seq = open_cursor(&cursor_ctx, parsed.cursor, &window)?;
     let limit = parsed.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
@@ -91,25 +87,14 @@ async fn read_changes(
 
     let (raw_rows, hydrated) = match bounds {
         Some((ref min_at, ref max_at)) => {
-            queries::fetch_scoped_events(
-                db,
-                &resolved,
-                coverage,
-                (after_seq, window.head, min_at, max_at, raw_limit),
-            )
-            .await?
+            queries::fetch_scoped_events(db, &resolved, coverage, (after_seq, window.head, min_at, max_at, raw_limit)).await?
         }
         None => (Vec::new(), queries::HydratedContext::default()),
     };
     let raw_hit_cap = raw_rows.len() as i64 >= raw_limit;
     let last_raw_seq = raw_rows.last().map(|r| r.seq);
     let (changes, last_emitted, emitted_truncated) = classify::build_page(
-        raw_rows,
-        &resolved.subjects,
-        &hydrated,
-        coverage.subject.issuer_id(),
-        coverage.owner(),
-        limit as usize,
+        raw_rows, &resolved.subjects, &hydrated, coverage.subject.issuer_id(), coverage.owner(), limit as usize,
     );
     let has_more = emitted_truncated || raw_hit_cap;
     let next_seq = if emitted_truncated {

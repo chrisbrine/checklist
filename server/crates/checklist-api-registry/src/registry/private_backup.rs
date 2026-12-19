@@ -2,8 +2,11 @@
 
 mod export;
 mod idle;
+mod lanes;
 mod restore;
 mod retention;
+
+pub use lanes::BackupLanes;
 
 use checklist_domain::{
     backup_records::{Method, RestoreSource},
@@ -107,16 +110,9 @@ impl BackupWorker {
         self
     }
 
+    /// One worker turn that may claim from every lane.
     pub async fn turn(&mut self, store: &Store) -> Result<bool, Error> {
-        self.periodic_cleanup(store).await?;
-        if self.reconcile_exhausted_capture(store).await? || self.drain_retiring(store).await? {
-            return Ok(true);
-        }
-        let Some(mut operation) = store.claim_private_operation(self.owner).await? else {
-            return self.idle_turn(store).await;
-        };
-        self.dispatch_operation(store, &mut operation).await?;
-        Ok(true)
+        self.turn_lanes(store, BackupLanes::ALL).await
     }
 
     async fn dispatch_operation(

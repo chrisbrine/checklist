@@ -18,6 +18,8 @@ mod purge_measure;
 mod recheck_fixture;
 #[path = "retention_records/recheck_measure.rs"]
 mod recheck_measure;
+#[path = "retention_records/s3_loopback.rs"]
+mod s3_loopback;
 #[path = "retention_records/support.rs"]
 mod support;
 

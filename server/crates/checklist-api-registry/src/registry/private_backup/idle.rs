@@ -1,17 +1,21 @@
+use super::lanes::{BYTES_JOB, BackupLanes};
 use super::{BackupWorker, Duration, Error, StorageError, Store};
 
 const PRESEAL_BATCH: i64 = 64;
 const IDLE_PRESEAL_INTERVAL: Duration = Duration::from_secs(15);
 
 impl BackupWorker {
-    pub(super) async fn idle_turn(&mut self, store: &Store) -> Result<bool, Error> {
-        if self.automatic_retention(store).await? {
+    pub(super) async fn idle_turn(
+        &mut self,
+        store: &Store,
+        due: BackupLanes,
+    ) -> Result<bool, Error> {
+        if due.retention && self.automatic_retention(store).await? {
             return Ok(true);
         }
-        let scheduled = self
-            .cleanup_turn(store, checklist_api::object_retention::CLEAR_JOB)
-            .await;
-        let exact = self.cleanup_turn(store, "retention_bytes").await;
+        let clear = checklist_api::object_retention::CLEAR_JOB;
+        let scheduled = self.lane_cleanup(store, due.clear, clear).await;
+        let exact = self.lane_cleanup(store, due.bytes, BYTES_JOB).await;
         if scheduled? || exact? {
             return Ok(true);
         }
@@ -19,6 +23,13 @@ impl BackupWorker {
             eprintln!("private object preseal deferred [{}]", error.code());
             false
         }))
+    }
+
+    async fn lane_cleanup(&self, store: &Store, due: bool, kind: &str) -> Result<bool, Error> {
+        match due {
+            true => self.cleanup_turn(store, kind).await,
+            false => Ok(false),
+        }
     }
 
     async fn preseal_turn(&mut self) -> Result<bool, StorageError> {

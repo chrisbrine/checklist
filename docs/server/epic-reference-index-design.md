@@ -2,6 +2,16 @@
 
 **Status:** Design proposal awaiting an explicit owner decision. No schema or contract change to `epic_incoming_refs` is implemented in this batch.
 
+**Superseded in part (CL-712, 19 December 2026):** [reference-index-layout-study.md](reference-index-layout-study.md)
+measured the layouts on a production-shaped PostgreSQL 19 corpus and proved them against the current
+trigger. Its measurements replace the size, write and latency estimates of §3 and §6, and its
+migration plan replaces §4. It recommends an exact layout (dictionary of target strings, bigint source
+IDs, shared JSON key sets and B-tree edges in both directions) at 14.5% of the current size. Option B's
+hashed GIN form was not built; its exact twin (dictionary IDs in a GIN array) slowed lookups 10–28×
+after writes with the default pending list and raised update WAL 1.7–2.0× with `fastupdate = off`, and Option
+B adds a recheck contract. Option C (dropping tokens) is not needed for the size goal and is not
+recommended. §1 and §2 still apply.
+
 **Scope & related tickets:** CL-691 (SQL survey finding F5), CL-532 (completion trigger timeout on `objects.retain_until` & strict reference-proof contract), CL-682 (purge history and receipt planning under `epic_reference_fence`), CL-693 (`070220` lifecycle masking), CL-696 / CL-698 (`070221` / `070223` GIN hashed-token index pattern on `storage_jobs` / `storage_job_items`), and CL-697 (20 s migration ceiling / async backup deploys).
 
 ---

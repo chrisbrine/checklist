@@ -5,6 +5,8 @@
 pub mod identity_fixture;
 #[path = "activity/scenarios.rs"]
 mod scenarios;
+#[path = "activity/changes_bounded.rs"]
+mod changes_bounded;
 
 const EXPECTED: &str = include_str!("../fixtures/3F/scenarios.json");
 

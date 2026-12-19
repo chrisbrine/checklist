@@ -3,7 +3,7 @@
 use super::ChangeCategory;
 use serde_json::{Value, json};
 
-pub(super) fn classify_kind(kind: &str, payload: &Value) -> Option<ChangeCategory> {
+pub(in super::super) fn classify_kind(kind: &str, payload: &Value) -> Option<ChangeCategory> {
     classify_work_kind(kind, payload).or_else(|| classify_record_kind(kind))
 }
 
