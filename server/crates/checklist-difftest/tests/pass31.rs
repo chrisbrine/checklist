@@ -14,6 +14,8 @@ mod server;
 mod null_ticket_fields;
 #[path = "pass31/orchestration_recovery.rs"]
 mod orchestration_recovery;
+#[path = "pass31/orchestration_recovery_bulk.rs"]
+mod orchestration_recovery_bulk;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "pass31/shim_and_worktree.rs"]

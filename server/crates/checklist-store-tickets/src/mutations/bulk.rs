@@ -2,6 +2,7 @@ mod conflicts;
 mod operation;
 mod phases;
 mod preview;
+mod recovery;
 mod triage;
 mod validation;
 use super::{

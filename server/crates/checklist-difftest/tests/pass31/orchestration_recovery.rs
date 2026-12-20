@@ -80,26 +80,46 @@ fn start_args() -> Value {
     json!({"project_id": PROJECT, "triage_id": TRIAGE_A, "action": "start", "expected_revision": 1})
 }
 
-/// A Claude T3 container machine with its own approved workspace (workspace IDs are global).
+/// A Claude T3 container machine with its own approved workspace.
 async fn claude_machine(env: &Pass31Env) -> (Key, Credentials, BrokerBinding) {
+    let capabilities = ALL_CAPS.iter().map(|s| (*s).to_owned());
     let binding = BrokerBinding {
         provider: "claude".into(),
         native_installation: "t3code-claude".into(),
-        workspace_id: "cl779-claude-workspace".into(),
-        root_ref: "cl779-claude-root".into(),
-        root_fingerprint: Digest::hash(b"cl779 claude root"),
         binding_scope: "claude_container".into(),
         conversation: "t3-thread-1".into(),
+        ..container_binding("claude", capabilities)
+    };
+    enroll_container_machine(env, binding).await
+}
+
+/// A worker and orchestrator binding with its own workspace (workspace IDs are global).
+pub(super) fn container_binding(
+    label: &str,
+    capabilities: impl IntoIterator<Item = String>,
+) -> BrokerBinding {
+    BrokerBinding {
+        workspace_id: format!("cl779-{label}-workspace"),
+        root_ref: format!("cl779-{label}-root"),
+        root_fingerprint: Digest::hash(format!("cl779 {label} root").as_bytes()),
         roles: ["worker", "reviewer", "orchestrator"]
             .map(str::to_owned)
             .into(),
-        capabilities: ALL_CAPS.iter().map(|s| (*s).to_owned()).collect(),
+        capabilities: capabilities.into_iter().collect(),
         ..native_binding()
-    };
+    }
+}
+
+/// Approve and enroll a machine for exactly this binding's workspace.
+pub(super) async fn enroll_container_machine(
+    env: &Pass31Env,
+    binding: BrokerBinding,
+) -> (Key, Credentials, BrokerBinding) {
     let mut approval = approve_bound_workspace(&binding, Permission::Write);
     approval.all_projects = true;
     let key = Key::new();
-    let target = key.target("cl779-claude-machine", KeyPurpose::MachineAttestation);
+    let machine_id = format!("{}-machine", binding.workspace_id);
+    let target = key.target(&machine_id, KeyPurpose::MachineAttestation);
     let machine = env
         .fixture
         .enroll_machine_target(&key, target, approval)

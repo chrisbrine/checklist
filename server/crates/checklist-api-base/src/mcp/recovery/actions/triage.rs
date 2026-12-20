@@ -4,10 +4,15 @@ use super::super::{CallHint, builders::action, targets::safe_id};
 use serde_json::{Map, Value, json};
 
 const RESUME_REASON: &str = "Resume the same verified native conversation";
+const RECOVERY_CODE: &str = "TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED";
 
 /// Point the orchestrator's own re-enrolled session at resume, and a different session's
-/// refused resume at reasoned takeover. Other refusals keep the generic read.
+/// refused resume at reasoned takeover. A `task_bulk_edit` `BULK_CONFLICT` carries the
+/// recovery on its refused rows. Other refusals keep the generic read.
 pub(super) fn next_action(hint: &CallHint<'_>, code: &str, details: &Value) -> Option<Value> {
+    if code == "BULK_CONFLICT" {
+        return next_action(hint, RECOVERY_CODE, bulk_recovery_row(details)?);
+    }
     let project = safe_id(&hint.args["project_id"])?;
     let triage = safe_id(&details["triage_id"])?;
     let mut args = Map::new();
@@ -46,6 +51,14 @@ pub(super) fn next_action(hint: &CallHint<'_>, code: &str, details: &Value) -> O
     }
 }
 
+/// The first `task_bulk_edit` row refused for orchestration recovery (CL-779).
+fn bulk_recovery_row(details: &Value) -> Option<&Value> {
+    details["rows"]
+        .as_array()?
+        .iter()
+        .find(|row| row["code"] == RECOVERY_CODE)
+}
+
 fn revision(value: &Value) -> Option<i64> {
     value.as_i64().filter(|revision| *revision >= 0)
 }
@@ -69,7 +82,7 @@ mod tests {
         let details = json!({"triage_id": "triage-1", "expected_revision": 7,
             "orchestrator_session_id": "session-1"});
         let code = "TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED";
-        for tool in ["group_membership", "task_create", "task_bulk_edit"] {
+        for tool in ["group_membership", "task_create"] {
             let next = dispatch(&hint(tool, &args), code, &details, &Value::Null).unwrap();
             assert_eq!(next["tool"], "triage_orchestrate");
             assert_eq!(next["kind"], "command");
@@ -123,6 +136,31 @@ mod tests {
             &Value::Null,
         )
         .unwrap();
+        assert_ne!(generic["tool"], "triage_orchestrate");
+    }
+
+    #[test]
+    fn bulk_conflict_with_a_recovery_row_points_at_its_resume() {
+        let args = json!({"project_id": "proj-1", "preview": false,
+            "changes": {"kind": "triage", "triage_id": "TRI-T1", "action": "add"},
+            "tasks": [{"task_id": "TRI-1", "expected_revision": 2, "expected_membership": "m"}]});
+        let resume = json!({"project_id": "proj-1", "triage_id": "triage-1",
+            "expected_revision": 7, "action": "resume", "reason": RESUME_REASON});
+        // The exact shape phases::run returns: every row, with the store's recovery fields.
+        let details = json!({"affected_count": 1, "rows": [
+            {"task_id": "task-0", "key": "TRI-0", "current_revision": 3, "eligible": true},
+            {"task_id": "task-1", "key": "TRI-1", "current_revision": 2, "eligible": false,
+             "row": 1, "code": RECOVERY_CODE, "reason": "resume first", "next_step": "resume",
+             "current_membership": "m", "triage_id": "triage-1",
+             "orchestrator_session_id": "session-1", "expected_revision": 7,
+             "resume_command": {"method": "triage_orchestrate", "arguments": resume}}]});
+        let bulk = hint("task_bulk_edit", &args);
+        let next = dispatch(&bulk, "BULK_CONFLICT", &details, &Value::Null).unwrap();
+        assert_eq!(next["tool"], "triage_orchestrate");
+        assert_eq!(next["arguments"], resume);
+        let other = json!({"affected_count": 0, "rows": [{"task_id": "task-1", "eligible": false,
+            "row": 0, "code": "MEMBERSHIP_CONFLICT", "reason": "r", "next_step": "n"}]});
+        let generic = dispatch(&bulk, "BULK_CONFLICT", &other, &Value::Null).unwrap();
         assert_ne!(generic["tool"], "triage_orchestrate");
     }
 }

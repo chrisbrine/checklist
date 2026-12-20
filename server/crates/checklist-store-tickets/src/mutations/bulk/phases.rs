@@ -63,12 +63,13 @@ async fn preview_row(
     };
     match result {
         Ok(()) => row["eligible"] = json!(true),
-        Err(Fault::Rule(code, _)) => {
+        Err(Fault::Rule(code, details)) => {
             let (reason, next_step) = conflicts::row_failure(code, kind, mutation.original.is_some());
             row["row"] = json!(index);
             row["code"] = json!(code);
             row["reason"] = json!(reason);
             row["next_step"] = json!(next_step);
+            recovery::copy_details(code, &details, &mut row);
         }
         Err(Fault::Store(error)) => return Err(Fault::Store(error)),
     }
