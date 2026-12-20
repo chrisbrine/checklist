@@ -1,9 +1,9 @@
 use super::super::FileProof;
 use super::{
-    CAPTURE_TIMEOUT, Captures, Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, Res,
-    StoredObject, acquire_effect_within, lock,
+    CAPTURE_TIMEOUT, Captures, Error, ExplicitEffect, Locator, MANIFEST_BUFFER_BYTES,
+    MAX_CAPTURE_OBJECTS, Res, StoredObject, acquire_effect_within, lock,
     manifest::{ManifestHeader, expect_line},
-    primary, release_effect, unproved,
+    primary, unproved,
 };
 use checklist_object_delta::incremental::verify_retire_batch_unreferenced;
 use serde::Deserialize;
@@ -108,14 +108,15 @@ impl Captures {
         let source = binding.manifest.source(generation, self.recovery.bucket())?;
         let receipt = format!("backup-trash:{}", binding.intent_id);
         let run = RetirementRun { generation, receipt, intent };
-        let mut db =
-            acquire_effect_within(&self.primary, generation, deadline, Error::Unproved).await?;
-        let work = Box::pin(self.retire_inner(&mut db, &run, &binding.manifest, &source));
+        let mut db = ExplicitEffect::new(
+            acquire_effect_within(&self.primary, generation, deadline, Error::Unproved).await?,
+        );
+        let work = Box::pin(self.retire_inner(db.conn_mut()?, &run, &binding.manifest, &source));
         let result = tokio::time::timeout_at(deadline, work)
             .await
             .map_err(unproved)
             .and_then(|res| res);
-        release_effect(db).await;
+        db.release().await;
         result.map(|()| VerifiedRetirement::new(generation, intent))
     }
 

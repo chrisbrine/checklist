@@ -2,7 +2,7 @@
 use super::CAPTURE_TIMEOUT;
 use super::{CAPTURE_PER_BODY, Error, MAX_CAPTURE_OBJECTS, Res, exclusive_effect, unproved};
 pub(super) use checklist_object_delta::incremental::{
-    CaptureEffect, CaptureLease, release_capture, release_effect, within,
+    CaptureEffect, CaptureLease, ExplicitEffect, release_capture, release_effect, within,
 };
 use sqlx::{PgPool, Postgres, pool::PoolConnection, postgres::PgAdvisoryLockGuard};
 use std::time::Duration;

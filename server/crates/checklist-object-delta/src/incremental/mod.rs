@@ -16,7 +16,8 @@ mod wal_ledger;
 
 pub use freeze::{DeltaFreeze, freeze_incremental};
 pub use lease::{
-    CaptureEffect, CaptureLease, acquire_effect_within, release_capture, release_effect, within,
+    CaptureEffect, CaptureLease, ExplicitEffect, acquire_effect_within, release_capture,
+    release_effect, within,
 };
 pub use manifest_stream::stream_manifest_pages;
 pub use manifest_v2::{

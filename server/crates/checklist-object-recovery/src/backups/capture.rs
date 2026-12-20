@@ -23,8 +23,8 @@ mod staging;
 mod wal_snapshot;
 
 use lease::{
-    CaptureEffect, CaptureLease, acquire_effect_within, materialization_timeout_from,
-    release_capture, release_effect, within,
+    CaptureEffect, CaptureLease, ExplicitEffect, acquire_effect_within,
+    materialization_timeout_from, release_capture, release_effect, within,
 };
 use publication::RecoveryFile;
 pub use retirement::VerifiedRetirement;
@@ -288,6 +288,9 @@ impl Captures {
 #[cfg(test)]
 #[path = "capture/callsite_fixture.rs"]
 mod callsite_fixture;
+#[cfg(test)]
+#[path = "capture/callsite_schema.rs"]
+mod callsite_schema;
 #[cfg(test)]
 #[path = "capture/callsite_tests.rs"]
 mod callsite_tests;
