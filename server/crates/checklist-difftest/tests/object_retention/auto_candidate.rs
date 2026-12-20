@@ -1,11 +1,14 @@
-//! CL-772: the automatic clear candidate (checklist-store-operations maintenance)
-//! computes `clear_object_reason_v2` set-based. It must pick exactly the ticket the
-//! CL-761 per-object statement picks.
+//! CL-772 and CL-778: the automatic clear candidate (checklist-store-operations
+//! maintenance) computes `clear_object_reason_v2` set-based. It must pick exactly
+//! the ticket the per-object reference statement picks, including a purged ticket
+//! with NULL status when `closed_at IS NOT NULL` (matching `schedule.sql` and
+//! `trash/journal.rs`).
 use super::*;
 
-/// The CL-761 production statement, which calls `clear_object_reason_v2` per object.
+/// Per-object reference statement calling `clear_object_reason_v2` per object,
+/// aligned with `schedule.sql` (`LEFT JOIN checklist.statuses`) per CL-778.
 const PER_OBJECT: &str = "SELECT t.project_id::text,t.id::text,statement_timestamp()
-     FROM checklist.tickets t JOIN checklist.statuses s
+     FROM checklist.tickets t LEFT JOIN checklist.statuses s
        ON (s.project_id,s.id)=(t.project_id,t.status_id)
      JOIN checklist.projects p ON p.id=t.project_id AND NOT p.archived
      WHERE ($1::text IS NULL OR (t.project_id,t.id)>($1,$2)) AND t.closed_at IS NOT NULL
@@ -24,9 +27,8 @@ const HELD: usize = 5_000;
 type Pick = Option<(String, String)>;
 
 /// Each object alone decides its ticket: both statements agree, and the ticket is
-/// picked exactly when the object has no reason. A purged ticket without a status
-/// is closed for schedules, but the automatic statements join a status and skip it.
-/// Returns every object for which that does not hold.
+/// picked exactly when the object has no reason (including a purged ticket with
+/// NULL status when `closed_at IS NOT NULL`, matching schedules).
 pub(super) async fn candidates(g: &Gear, phase: &str, reasons: Reasons) -> Vec<String> {
     let objects: Vec<(String, Uuid, String)> = sqlx::query_as(
         "SELECT display_name,id,ticket_id::text FROM checklist.objects
@@ -40,7 +42,7 @@ pub(super) async fn candidates(g: &Gear, phase: &str, reasons: Reasons) -> Vec<S
     let mut problems = Vec::new();
     for ((name, id, ticket), (label_name, reason)) in objects.iter().zip(reasons) {
         let (set_based, per_object) = alone(g, *id).await;
-        let expected = reason.is_none() && name != "purged";
+        let expected = reason.is_none();
         let picked = set_based == Some((MIX.into(), ticket.clone()));
         if set_based != per_object || name != label_name || picked != expected {
             problems.push(format!(

@@ -320,6 +320,10 @@ generation or expiration change resets before any further disclosure.
 The signed apply route binds schedule ID and digest to the reviewed selection.
 An accepted apply pins those rows until its terminal per-item receipts. Any
 automatic cleanup takes its own bounded scheduled set and has the same rechecks.
+A purged ticket with `status_id IS NULL` still counts as closed whenever
+`closed_at IS NOT NULL`, so clear schedules, automatic candidate selection and
+per-item worker rechecks treat it identically (live purges clear `closed_at`
+and handle bytes via their own deletion job).
 Under each removal fence compare exact versions, ticket and policy revisions,
 current dates, holds and eligibility. Record removed, changed, newly held or skipped
 against each reviewed item. Report actual removed sizes from those receipts.
