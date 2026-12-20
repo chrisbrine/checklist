@@ -95,7 +95,7 @@ fn server_lines_follow_statement_log_checks_on_the_same_thread() {
 }
 
 #[test]
-fn server_startup_process_identity_caches_running_executable() {
+fn process_identity_init_caches_the_running_executable_digest() {
     let first = checklist_store_runtime::identity::init_process_identity();
     let second = checklist_store_runtime::identity::init_process_identity();
     assert_eq!(first, second);
@@ -120,15 +120,70 @@ fn server_startup_process_identity_caches_running_executable() {
     }
 }
 
-#[test]
-fn serve_initializes_process_identity_before_opening_dependencies() {
+/// The code of one `base/mod.rs` function, from `signature` to its matching closing brace,
+/// with comments and string literals removed: a call in another function, a comment or a
+/// string does not count as this function's call.
+fn function_code(signature: &str) -> String {
     let source = include_str!("mod.rs");
-    let serve_body = source.split("async fn serve(").nth(1).unwrap();
-    let init_pos = serve_body.find("initialize_process();").unwrap();
-    let db_pos = serve_body.find("dependencies::database(").unwrap();
-    let bind_pos = serve_body.find("bind_listeners(").unwrap();
-    assert!(init_pos < db_pos);
-    assert!(init_pos < bind_pos);
-    let init_body = source.split("fn initialize_process()").nth(1).unwrap();
-    assert!(init_body.contains("init_process_identity()"));
+    let start = source
+        .find(signature)
+        .unwrap_or_else(|| panic!("no `{signature}` in base/mod.rs"));
+    let mut chars = source[start..].chars().peekable();
+    let (mut code, mut depth) = (String::new(), 0_usize);
+    while let Some(next) = chars.next() {
+        match next {
+            '/' if chars.peek() == Some(&'/') => skip_line(&mut chars),
+            '"' => skip_string(&mut chars),
+            _ => code.push(next),
+        }
+        match next {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => (),
+        }
+        if next == '}' && depth == 0 {
+            return code;
+        }
+    }
+    panic!("`{signature}` has no closing brace in base/mod.rs")
+}
+
+fn skip_line(chars: &mut impl Iterator<Item = char>) {
+    let _newline = chars.find(|&next| next == '\n');
+}
+
+fn skip_string(chars: &mut impl Iterator<Item = char>) {
+    let mut escaped = false;
+    let _closing = chars.find(|&next| {
+        let closing = !escaped && next == '"';
+        escaped = !escaped && next == '\\';
+        closing
+    });
+}
+
+/// The HTTP startup path is `run` -> `serve` -> `initialize_process` -> `init_process_identity`,
+/// and `serve` caches the identity before it opens the database or binds a listener. Each
+/// search covers one function's own code, so removing a call, moving it into another function
+/// or leaving it only in a comment fails.
+#[test]
+fn startup_path_caches_process_identity_before_opening_dependencies() {
+    assert!(function_code("pub async fn run()").contains("serve("));
+    let serve = function_code("async fn serve(");
+    let initialized = serve
+        .find("initialize_process();")
+        .expect("serve must call initialize_process");
+    for dependency in ["dependencies::database(", "bind_listeners("] {
+        let opened = serve
+            .find(dependency)
+            .unwrap_or_else(|| panic!("serve no longer calls {dependency}"));
+        assert!(
+            initialized < opened,
+            "initialize_process must run before {dependency}"
+        );
+    }
+    let initialize = function_code("fn initialize_process()");
+    assert!(
+        initialize.contains("init_process_identity()"),
+        "initialize_process must cache the process identity: {initialize}"
+    );
 }
