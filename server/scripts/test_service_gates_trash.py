@@ -1,12 +1,14 @@
-"""Tests for the shared server/scripts fixture directory helper (CL-795)."""
+"""Tests for the shared server/scripts fixture directory helper (CL-795, CL-797)."""
 
 import errno
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+import service_gates_trash
 from service_gates_trash import make_fixture_dir, retire_sync_fixture
 
 
@@ -91,7 +93,9 @@ class FixtureTrashTests(unittest.TestCase):
     def test_cross_mount_rename_leaves_fixture_without_deleting_or_using_home_trash(self):
         fixture, workspace_trash, fake_home = self._layout("plain-tmp/checklist-sqlx-watch-mno")
 
-        with mock.patch.object(Path, "rename", side_effect=OSError(errno.EXDEV, "cross-device")):
+        with mock.patch.object(
+            service_gates_trash, "_rename_noreplace", side_effect=OSError(errno.EXDEV, "cross-device"),
+        ):
             moved = retire_sync_fixture(
                 fixture, workspace_trash=workspace_trash, home=fake_home, platform="linux",
             )
@@ -99,6 +103,74 @@ class FixtureTrashTests(unittest.TestCase):
         self.assertTrue(fixture.is_dir())
         self.assertEqual(list(workspace_trash.iterdir()), [])
         self.assertFalse((fake_home / ".Trash").exists())
+
+    def _collision_layout(self, suffix: str):
+        fixture, workspace_trash, fake_home = self._layout(f"plain-tmp/checklist-gate-sync-{suffix}")
+        (fixture / "marker.txt").write_text("fixture")
+        existing = workspace_trash / fixture.name
+        existing.mkdir()
+        return fixture, workspace_trash, fake_home, existing, existing.stat()
+
+    def _assert_collision_kept_both(self, moved, fixture, existing, before):
+        after = existing.stat()
+        self.assertTrue(existing.is_dir())
+        self.assertEqual((after.st_ino, after.st_dev), (before.st_ino, before.st_dev))
+        self.assertEqual(list(existing.iterdir()), [])
+        if moved is None:
+            self.assertEqual((fixture / "marker.txt").read_text(), "fixture")
+            return
+        self.assertNotEqual(moved, existing)
+        self.assertFalse(moved.is_relative_to(existing))
+        self.assertTrue(moved.is_relative_to(existing.parent))
+        self.assertFalse(fixture.exists())
+        self.assertEqual((moved / "marker.txt").read_text(), "fixture")
+
+    def test_collision_with_existing_empty_trash_dir_never_replaces_it(self):
+        fixture, workspace_trash, fake_home, existing, before = self._collision_layout("pqr")
+
+        moved = retire_sync_fixture(
+            fixture, workspace_trash=workspace_trash, home=fake_home, platform=sys.platform,
+        )
+        self._assert_collision_kept_both(moved, fixture, existing, before)
+        self.assertIsNotNone(moved)
+        self.assertTrue(moved.parent.name.startswith(f"{fixture.name}-"))
+
+    def test_collision_without_native_noreplace_uses_unique_folder(self):
+        fixture, workspace_trash, fake_home, existing, before = self._collision_layout("stu")
+
+        with mock.patch.object(service_gates_trash, "_native_noreplace", return_value=None):
+            moved = retire_sync_fixture(
+                fixture, workspace_trash=workspace_trash, home=fake_home, platform="linux",
+            )
+        self._assert_collision_kept_both(moved, fixture, existing, before)
+        self.assertEqual(moved.parent.parent, workspace_trash)
+
+    def test_native_noreplace_refuses_an_existing_empty_dir(self):
+        if service_gates_trash._native_noreplace(sys.platform) is None:
+            self.skipTest("no no-replace rename on this platform")
+        source = self.sandbox / "source-dir"
+        target = self.sandbox / "target-dir"
+        source.mkdir()
+        target.mkdir()
+        before = target.stat().st_ino
+        try:
+            with self.assertRaises(FileExistsError):
+                service_gates_trash._rename_noreplace(source, target)
+        finally:
+            self.assertTrue(source.is_dir())
+            self.assertEqual(target.stat().st_ino, before)
+
+    def test_unique_folder_cross_mount_leaves_fixture_in_place(self):
+        fixture, workspace_trash, fake_home = self._layout("plain-tmp/checklist-sqlx-watch-vwx")
+        (fixture / "marker.txt").write_text("fixture")
+
+        with mock.patch.object(service_gates_trash, "_native_noreplace", return_value=None), \
+                mock.patch.object(os, "rename", side_effect=OSError(errno.EXDEV, "cross-device")):
+            moved = retire_sync_fixture(
+                fixture, workspace_trash=workspace_trash, home=fake_home, platform="linux",
+            )
+        self.assertIsNone(moved)
+        self.assertEqual((fixture / "marker.txt").read_text(), "fixture")
 
     def test_missing_fixture_returns_none(self):
         missing = self.sandbox / "does-not-exist"
