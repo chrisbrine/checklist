@@ -143,13 +143,16 @@ class FixtureBatchTests(unittest.TestCase):
         return result.stdout.strip()
 
     def test_gates_reaching_durability_guards_keep_default_durability(self):
-        # protect_upgrade (backup_records), the move importer and the cutover
-        # owner grant (assembled server gates) refuse fsync/full_page_writes off.
-        for gate in ("backup_records", "move_import", "move_verify", "scenarios", "server_base", "catalog",
-                     "catalog_scoped", "parity_storage", "parity_workflow", "native_cli"):
+        # protect_upgrade (backup_records), the move importer (move_import,
+        # move_verify, scenarios) and move_verify's PostgreSQL readiness check
+        # refuse fsync, full_page_writes or synchronous_commit off (CL-775, CL-790).
+        for gate in ("backup_records", "move_import", "move_verify", "scenarios"):
             with self.subTest(gate=gate):
                 self.assertEqual(self.durable(gate), "durable=true")
-        for gate in ("identity", "owner_slice", "store_admission", "object_retention", "triages"):
+        for gate in ("identity", "owner_slice", "store_admission", "object_retention", "triages",
+                     "server_base", "catalog", "catalog_scoped", "parity_projects",
+                     "parity_communication", "parity_media", "parity_storage",
+                     "parity_storage_access", "parity_streams", "parity_workflow", "native_cli"):
             with self.subTest(gate=gate):
                 self.assertEqual(self.durable(gate), "durable=false")
         switch = REMOTE.index("if ! $has_durable_pg; then")

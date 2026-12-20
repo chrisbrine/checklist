@@ -131,11 +131,12 @@ PostgreSQL data directory and any multi-GB fixture files there; the caps
 include a write cap on the HDD array (`/dev/md127`) too. Start disposable
 PostgreSQL with the arguments from `disposable_caps.py pg-args`
 (`-c fsync=off -c synchronous_commit=off -c full_page_writes=off`) unless the
-run reaches the production durability guards, which refuse such a server:
-protected upgrade (`backup_records`), the move importer (`move_import`,
-`move_verify`, `scenarios`) and the cutover owner grant (`server_base` and the
-assembled server gates). The gate runner keeps this list in
-`service-gates-remote.sh` (`has_durable_pg`).
+run reaches a production PostgreSQL durability guard, which refuses such a
+server: protected upgrade (`backup_records`), the move importer (`move_import`,
+`move_verify`, `scenarios`), and `move_verify`'s PostgreSQL readiness check
+(`move_verify`, `scenarios`). The cutover owner grant is tested in
+`checklist-server` unit tests rather than in `service-gates-remote.sh`. The
+gate runner keeps this list in `service-gates-remote.sh` (`has_durable_pg`).
 
 1. Create a disposable scratch directory under `/srv/scratch/studio/<run>` (`<work>`)
    for small files and inspect existing Docker bridges (`docker network ls` and

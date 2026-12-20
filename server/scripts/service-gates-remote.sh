@@ -1218,12 +1218,14 @@ for gate; do
     case $gate in
         catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop) root_gates+=("$gate") ;;
     esac
-    # Gates that reach a production durability guard keep PostgreSQL defaults:
-    # protect_upgrade (backup_records), the move importer (move_*, scenarios)
-    # and the cutover owner grant (server_base and the assembled server gates)
-    # refuse fsync or full_page_writes off (CL-775).
+    # Gates that reach a production PostgreSQL durability guard keep default
+    # durability: protect_upgrade (backup_records), the move importer
+    # (move_import, move_verify, scenarios) and move_verify's PostgreSQL
+    # readiness check (move_verify, scenarios) refuse fsync, full_page_writes
+    # or synchronous_commit off (CL-775, CL-790). The cutover owner grant is
+    # tested in checklist-server unit tests, not in service-gates-remote.sh.
     case $gate in
-        backup_records|move_import|move_verify|scenarios|server_base|catalog|catalog_scoped|parity_*|native_cli)
+        backup_records|move_import|move_verify|scenarios)
             has_durable_pg=true ;;
     esac
     test_flags+=(--test "$gate")

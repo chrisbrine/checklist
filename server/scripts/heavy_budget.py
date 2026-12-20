@@ -65,6 +65,17 @@ def _coerce(name, current, text):
     return int(value) if isinstance(current, int) and value.is_integer() else value
 
 
+def _validate_document(document, source):
+    if not isinstance(document, dict) or not isinstance(document.get("default"), dict) \
+            or not isinstance(document.get("hosts", {}), dict):
+        raise BudgetError(f"budget {source} needs a \"default\" object and an optional \"hosts\" object")
+    hosts = document.get("hosts", {})
+    for name, entry in hosts.items():
+        if not isinstance(entry, dict):
+            raise BudgetError(f"budget {source} host {name!r} must be an object")
+    return document["default"], hosts
+
+
 def load(env=None, path=None):
     """Return the merged budget for this host, with environment overrides."""
     env = os.environ if env is None else env
@@ -73,11 +84,9 @@ def load(env=None, path=None):
         document = json.loads(source.read_text())
     except (OSError, ValueError) as error:
         raise BudgetError(f"cannot read budget {source}: {error}") from error
-    if not isinstance(document, dict) or not isinstance(document.get("default"), dict) \
-            or not isinstance(document.get("hosts", {}), dict):
-        raise BudgetError(f"budget {source} needs a \"default\" object and an optional \"hosts\" object")
+    defaults, hosts = _validate_document(document, source)
     host = host_name(env)
-    budget = _merge(document["default"], document.get("hosts", {}).get(host, {}))
+    budget = _merge(defaults, hosts.get(host, {}))
     for name, value in list(budget.items()):
         override = env.get(ENV_PREFIX + name.upper())
         if override is not None and not isinstance(value, dict):

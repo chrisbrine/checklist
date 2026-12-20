@@ -113,12 +113,14 @@ class ParsingTests(Fixture):
             heavy_budget.load({"CHECKLIST_HEAVY_HOST": "x", "CHECKLIST_HEAVY_POLL_SECONDS": "soon"})
 
     def test_malformed_budget_file_is_a_budget_error(self):
-        for body in ('{"hosts": {}}', '[]', '{"default": 3}', '{"default": {}, "hosts": []}', 'not json'):
+        for body in ('{"hosts": {}}', '[]', '{"default": 3}', '{"default": {}, "hosts": []}',
+                     '{"default": {}, "hosts": {"nalgrove": null}}',
+                     '{"default": {}, "hosts": {"test-host": ["bad"]}}', 'not json'):
             with self.subTest(body=body):
                 path = Path(self.tmp.name, "budget.json")
                 path.write_text(body)
                 with self.assertRaises(heavy_budget.BudgetError):
-                    heavy_budget.load({"CHECKLIST_HEAVY_BUDGET": str(path)})
+                    heavy_budget.load({"CHECKLIST_HEAVY_BUDGET": str(path), "CHECKLIST_HEAVY_HOST": "nalgrove"})
 
     def test_sizes(self):
         self.assertEqual(heavy_budget.parse_size("48mb"), 48 << 20)
@@ -312,6 +314,11 @@ class CommandTests(Fixture):
         _out, err = refused.communicate(timeout=30)
         self.assertEqual(refused.returncode, heavy_job.EXIT_REFUSED, err)
         self.assertIn("needs a \"default\" object", err)
+        bad.write_text('{"default": {}, "hosts": {"test-host": null}}')
+        bad_host = self.launch("--", "true", env={"CHECKLIST_HEAVY_BUDGET": str(bad)})
+        _out, err = bad_host.communicate(timeout=30)
+        self.assertEqual(bad_host.returncode, heavy_job.EXIT_REFUSED, err)
+        self.assertIn("host 'test-host' must be an object", err)
         (self.host.root / "pressure/io").write_text("some avg10=1 avg60=1\n\n")
         blank = self.launch("--", "true")
         _out, err = blank.communicate(timeout=30)
