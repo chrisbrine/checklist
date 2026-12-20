@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -20,7 +21,7 @@ RUST_NON_CODE = re.compile(
     r"//[^\n]*"
     r"|/\*"
     r'|(?<![A-Za-z0-9_])[bc]?r(#*)"'
-    r'|"(?:[^"\\]+|\\.)*"'
+    r'|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?\Z)'
     r"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'",
     re.DOTALL,
 )
@@ -117,44 +118,70 @@ class SqlxWatcherTests(unittest.TestCase):
             with self.subTest(snippet=snippet):
                 self.assertIsNotNone(QUERY_MACRO.search(strip_rust_comments_and_literals(snippet)))
 
-    def test_fixture_crate_requires_watcher_for_real_macro_but_not_string_fixture(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "scripts").mkdir()
-            shutil.copyfile(SCRIPTS / "watch-sqlx.rs", root / "scripts" / "watch-sqlx.rs")
-            crates = root / "crates"
-
-            fixture_only = crates / "fixture-only"
-            (fixture_only / "src").mkdir(parents=True)
-            (fixture_only / "Cargo.toml").write_text('[package]\nname = "fixture-only"\nversion = "1.0.0"\n')
-            (fixture_only / "src" / "tests.rs").write_text(
-                'const FIXTURE: &str = r#"\n'
-                'let _ = query_as_unchecked!(Row, "SELECT 5 FROM checklist.messages");\n'
-                'let _ = dbx::query_unchecked!("SELECT 6 FROM checklist.commands");\n'
-                '"#;\n'
-            )
-            self.assertEqual(watcher_mismatches(crates), [])
-
-            unwatched = crates / "unwatched-macro"
-            (unwatched / "src").mkdir(parents=True)
-            manifest = '[package]\nname = "unwatched-macro"\nversion = "1.0.0"\n'
-            (unwatched / "Cargo.toml").write_text(manifest)
-            (unwatched / "src" / "lib.rs").write_text('pub fn q() { let _ = sqlx::query!("SELECT 1"); }\n')
-            self.assertEqual(watcher_mismatches(crates), [("unwatched-macro", True, False)])
-
-            (unwatched / "Cargo.toml").write_text(manifest + 'build = "../../scripts/watch-sqlx.rs"\n')
-            self.assertEqual(watcher_mismatches(crates), [])
-
-            (fixture_only / "Cargo.toml").write_text(
-                '[package]\nname = "fixture-only"\nversion = "1.0.0"\nbuild = "../../scripts/watch-sqlx.rs"\n'
-            )
-            self.assertEqual(watcher_mismatches(crates), [("fixture-only", False, True)])
-
-    def test_add_edit_delete_and_retry_preserve_warm_unaffected_crates(self):
+    def make_fixture_dir(self) -> Path:
         trash = Path.home() / ".Trash"
         trash.mkdir(exist_ok=True)
         fixture = Path(tempfile.mkdtemp(prefix="checklist-sqlx-watch-", dir=Path.home()))
         self.addCleanup(fixture.rename, trash / fixture.name)
+        return fixture
+
+    def test_unclosed_quote_strips_linearly_within_one_second(self):
+        prefix = 'const S: &str = "'
+        cases = [
+            prefix + "a" * 20_000,
+            prefix + '\\"' * 10_000,
+            prefix + "\\\\" * 10_000,
+            prefix + "a" * 20_000 + "\\",
+        ]
+        for source in cases:
+            with self.subTest(length=len(source), sample=source[:24]):
+                start = time.monotonic()
+                stripped = strip_rust_comments_and_literals(source)
+                elapsed = time.monotonic() - start
+                self.assertLess(elapsed, 1.0)
+                self.assertEqual(stripped, "const S: &str =  ")
+
+        mixed = 'fn q() { sqlx::query!("SELECT 1"); let _ = "' + "a" * 20_000
+        start = time.monotonic()
+        stripped = strip_rust_comments_and_literals(mixed)
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 1.0)
+        self.assertIsNotNone(QUERY_MACRO.search(stripped))
+
+    def test_fixture_crate_requires_watcher_for_real_macro_but_not_string_fixture(self):
+        root = self.make_fixture_dir()
+        (root / "scripts").mkdir()
+        shutil.copyfile(SCRIPTS / "watch-sqlx.rs", root / "scripts" / "watch-sqlx.rs")
+        crates = root / "crates"
+
+        fixture_only = crates / "fixture-only"
+        (fixture_only / "src").mkdir(parents=True)
+        (fixture_only / "Cargo.toml").write_text('[package]\nname = "fixture-only"\nversion = "1.0.0"\n')
+        (fixture_only / "src" / "tests.rs").write_text(
+            'const FIXTURE: &str = r#"\n'
+            'let _ = query_as_unchecked!(Row, "SELECT 5 FROM checklist.messages");\n'
+            'let _ = dbx::query_unchecked!("SELECT 6 FROM checklist.commands");\n'
+            '"#;\n'
+        )
+        self.assertEqual(watcher_mismatches(crates), [])
+
+        unwatched = crates / "unwatched-macro"
+        (unwatched / "src").mkdir(parents=True)
+        manifest = '[package]\nname = "unwatched-macro"\nversion = "1.0.0"\n'
+        (unwatched / "Cargo.toml").write_text(manifest)
+        (unwatched / "src" / "lib.rs").write_text('pub fn q() { let _ = sqlx::query!("SELECT 1"); }\n')
+        self.assertEqual(watcher_mismatches(crates), [("unwatched-macro", True, False)])
+
+        (unwatched / "Cargo.toml").write_text(manifest + 'build = "../../scripts/watch-sqlx.rs"\n')
+        self.assertEqual(watcher_mismatches(crates), [])
+
+        (fixture_only / "Cargo.toml").write_text(
+            '[package]\nname = "fixture-only"\nversion = "1.0.0"\nbuild = "../../scripts/watch-sqlx.rs"\n'
+        )
+        self.assertEqual(watcher_mismatches(crates), [("fixture-only", False, True)])
+
+    def test_add_edit_delete_and_retry_preserve_warm_unaffected_crates(self):
+        fixture = self.make_fixture_dir()
         inputs, lane = fixture / "input", fixture / "lane"
         lane.mkdir()
         write_fixture(inputs)
