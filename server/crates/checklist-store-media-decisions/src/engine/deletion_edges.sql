@@ -107,18 +107,18 @@ WITH journal AS NOT MATERIALIZED (
     FROM (SELECT DISTINCT id FROM selected) s
     CROSS JOIN LATERAL (
         SELECT r.source_id,r.source_project_id
-        FROM checklist.epic_incoming_refs r
-        WHERE r.target=s.id AND r.source_kind='record'
+        FROM checklist.epic_refs_to(s.id) r
+        WHERE r.source_kind='record'
         OFFSET 0
     ) r
 ), referencing_media AS (
     SELECT 'media_round' AS family,m.id::text AS id FROM checklist.media_records m
     WHERE m.project_id=$1 AND m.family='media_round' AND m.state IS DISTINCT FROM 'tombstone'
         AND (SELECT o.id FROM owned o WHERE o.id=m.id LIMIT 1) IS NULL
-        AND EXISTS(SELECT FROM checklist.epic_incoming_refs r
-            WHERE r.source_project_id=m.project_id AND r.source_kind='record'
-              AND r.source_id=checklist.epic_reference_source_id('media_records','record',jsonb_build_object('id',m.id))
-              AND r.target IN (SELECT id FROM selected))
+        AND EXISTS(SELECT FROM checklist.epic_refs_from('record',
+                checklist.epic_reference_source_id('media_records','record',jsonb_build_object('id',m.id)),
+                m.project_id) r
+            WHERE r.target IN (SELECT id FROM selected))
     ORDER BY m.id COLLATE "C" LIMIT 1
 ), unknown_sources AS (
     SELECT r.source_id,r.source_project_id FROM incoming r

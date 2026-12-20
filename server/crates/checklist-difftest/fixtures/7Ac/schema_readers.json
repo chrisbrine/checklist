@@ -31,14 +31,7 @@
     "checklist-store-retention/src/retention_records/bytes.rs",
     "checklist-store-retention/src/retention_records/objects.sql"
   ],
-  "epic_incoming_refs": [
-    "checklist-store-media-decisions/src/engine/deletion_edges.sql",
-    "checklist-store-operations/src/maintenance/clear_candidate.sql",
-    "checklist-store-projects/src/epics/delete_proof.sql",
-    "checklist-store-retention/src/retention_records/history_candidates.sql",
-    "checklist-store-retention/src/retention_records/objects.sql",
-    "checklist-store-retention/src/retention_records/purge_edges.sql"
-  ],
+  "epic_incoming_refs": [],
   "epic_unproven_sources": [
     "checklist-store-media-decisions/src/engine/deletion_edges.sql",
     "checklist-store-operations/src/maintenance/clear_candidate.sql",

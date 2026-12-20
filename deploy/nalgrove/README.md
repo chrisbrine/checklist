@@ -248,6 +248,10 @@ REVOKE ALL ON checklist.event_partition_retirement_approvals FROM :"api", :"api_
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON checklist.backup_generations,
     checklist.backup_sealed_objects, checklist.backup_generation_deltas FROM :"api", :"api_login";
 GRANT UPDATE (revision, details, pinned, upgrade_protection) ON checklist.backup_generations TO :"api";
+-- CL-782: the compact reference layout's rollout state is written only by operator commands.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON checklist.epic_ref_layout, checklist.epic_ref_backfill,
+    checklist.epic_ref_validation_runs, checklist.epic_ref_validation_diffs,
+    checklist.epic_ref_retirement_receipts FROM :"api", :"api_login";
 -- The objects trigger protects both old and new recovery rows. Its EXECUTE grant identifies the backup writer.
 REVOKE EXECUTE ON FUNCTION checklist.guard_recovery_object_writes() FROM PUBLIC, :"api", :"api_login", :"dump";
 GRANT EXECUTE ON FUNCTION checklist.guard_recovery_object_writes() TO :"recovery";

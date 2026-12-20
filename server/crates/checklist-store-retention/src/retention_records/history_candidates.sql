@@ -4,13 +4,14 @@
 -- the index could not prove (`epic_unproven_sources`) is a candidate too.
 -- The only token the index leaves out of an event is a retired Epic ID in an
 -- `epic_deleted` payload; the caller refuses keys that are retired targets.
+-- Each key is one probe of the reference layout that `epic_refs_to` selects (CL-782).
 WITH keys AS MATERIALIZED (
     SELECT DISTINCT key COLLATE "C" AS key FROM unnest($2::text[]) AS input(key)
 )
-SELECT r.source_id::text AS id
+SELECT r.source_id AS id
 FROM keys
-JOIN checklist.epic_incoming_refs r ON r.target=keys.key AND r.source_kind='event'
-WHERE r.source_project_id=$1::text COLLATE "C"
+CROSS JOIN LATERAL checklist.epic_refs_to(keys.key) r
+WHERE r.source_kind='event' AND r.source_project_id=$1::text COLLATE "C"
 UNION
 SELECT u.source_id::text
 FROM checklist.epic_unproven_sources u

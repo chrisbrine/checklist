@@ -146,8 +146,9 @@ epic_ref_targets id target
     routes={"verify_compact_layout": set(COMPACT_REFERENCE_TABLES)},
     sequences=dict.fromkeys(("epic_ref_shapes_id_seq", "epic_ref_sources_id_seq", "epic_ref_targets_id_seq"),
                             "Identity allocator of the compact reference layout, which its proof verifies."),
-    fresh_sequences={"epic_ref_validation_runs_id_seq": "Destination-only allocator for compact reference validation runs."},
+    fresh_sequences={"epic_ref_validation_runs_id_seq": "Destination-only allocator for compact reference validation runs.",
+                     "epic_ref_retirement_receipts_id_seq": "Destination-only allocator for L0 retirement receipts (CL-782)."},
     empty_relations=dict.fromkeys(
-        "epic_ref_backfill epic_ref_layout epic_ref_validation_diffs epic_ref_validation_runs".split(),
+        "epic_ref_backfill epic_ref_layout epic_ref_retirement_receipts epic_ref_validation_diffs epic_ref_validation_runs".split(),
         "Operator rollout state of the compact reference layout starts empty."),
 )

@@ -1,8 +1,11 @@
 -- Indexed edges only. Storage-job documents are outside the structural index;
 -- `job_edges.sql` matches them through their own token indexes.
+-- Each key is one probe of the reference layout that `epic_refs_to` selects (CL-782).
 WITH edges AS (
-    SELECT e.source_id::text, e.source_project_id::text AS project, e.target::text
-      FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target=ANY($1)
+    SELECT e.source_id, e.source_project_id AS project, e.target
+      FROM unnest($1::text[]) AS keys(key)
+      CROSS JOIN LATERAL checklist.epic_refs_to(keys.key) e
+     WHERE e.source_kind='record'
     UNION
     -- Keep an archive descriptor page and the job that owns it together.
     SELECT checklist.epic_reference_source_id('storage_jobs','record',jsonb_build_object('id',p.job_id))::text,

@@ -282,11 +282,60 @@ full-page images of random leaves in the dictionary and the reverse edge index; 
 about 2.7 GB, including its row locks. Re-measuring steady-state WAL is part of CL-782 before the
 reader cutover. Evidence: `/evidence/checklist/2026-12-19-nalgrove-cl-769/`.
 
+### 6.2 Reader cutover and retirement gate as built (CL-782, 19 December 2026)
+
+Steps 5 and 6 of the plan, changed as follows. **Readers switch at run time, not by deploy:**
+migration `070255` adds `epic_ref_layout.readers` and two relation functions the planner inlines,
+`epic_refs_to(target)` and `epic_refs_from(kind, source, project)`, each with one arm per layout
+behind a one-time filter on `epic_ref_reads_l3()`. Every reader (Epic deletion proof,
+`clear_object_reason` via `070256`, media deletion edges, retention history candidates, purge edges
+and object inventory, automatic clear candidate, cleanup schedule) calls them, so one deploy ships
+both paths and `epic_ref_set_readers('l3')` (refused without a completed backfill and a passing
+latest validation) or `'l0'` (the rollback) moves every reader at once; a failing validation, a
+disable, a rebuild or a retire moves them back to L0. Inside the L3 arm the dictionary probe and the
+per-shape source probe are `OFFSET 0` subqueries: a common JSON key fans out to most sources, and
+without that fence the estimate made a sequential dictionary scan look cheap under a caller's
+`LIMIT 1`. **Step 6 is gated, not yet done:** `070257` adds `epic_ref_retire_l0(soak)`, which records
+a receipt only after readers have used L3 for the soak, a validation that started after the move
+passed, and a verified backup completed after it; dropping L0 is the follow-up CL-803.
+
+Production-shaped store (HDD scratch, container capped at 4 GB memory and 96 MiB/s writes,
+`shared_buffers` 256 MB as production): CL-712 corpus at scale 1.0, 1,197,592 sources, 29.43 M L0
+rows (94 % of production), L3 filled through `epic_ref_l3_apply` in the backfill's order, validated
+by `epic_ref_validate_run` with 0 differences over 29,476,537 edges (20.7 min on the HDD).
+
+| Measure | Result | Study / earlier |
+| --- | --- | --- |
+| L3 size | 2.50 GB, **84.9 B per edge**; 20.1 % of this store's freshly built L0 (422 B per edge), about 14.7 % of production's L0 (576 B per edge) | 76.8 B per edge, 14.5 %; projection 2.24-2.42 GiB (+0.4 GB for long strings); this store projects to 2.48 GiB |
+| Single target, warm, through `epic_refs_to` (p50 / p99) | rare 0.155 / 0.183 ms; 10-1,000 edges 0.188 / 0.464 ms (L0 0.21 / 0.26-0.28) | under 0.3 ms p99 (rare holds; mid is 1.5 times that) |
+| Source -> targets, warm | 0.022 / 0.030 ms (L0 0.027 / 0.044) | 0.031 ms |
+| 568-key batch, warm | 4.0 ms (L0 1.9 ms) | 13.2 ms |
+| 10,001-key Epic deletion proof, warm | 81-140 ms (L0 37-86 ms), 148,000-179,000 buffer hits | 118 ms |
+| same, first run after `shared_buffers` were emptied, OS page cache kept | **99-146 ms** quiet host, 189-248 ms under host load 20-33 (L0 69-146 ms); 21,049 pages read from the OS | budget 250 ms |
+| same, disk-cold (container restart, page cache of the data files dropped) | 50-66 s on the HDD (L0 95-102 s); about 21,000 random page reads | CL-768: L0 4.7 s on the SSD |
+| Reader statements, warm, L3 / L0 | history candidates (568 keys) 6.0 / 2.9 ms; purge edges (568 keys) 4.3 / 2.9 ms; media deletion edges (50 keys) 0.82 / 0.63 ms; retained-object probe 0.07 / 0.08 ms | |
+| Migrations `070254`-`070257` | 17 + 15 + 13 + 14 ms; no table rewrite or index build | 20 s ceiling, 1-2 min fence |
+| WAL per new source through `index_epic_reference_source` (full_page_writes on, lz4; after a checkpoint / steady) | L0 alone 55.1 / 12.9 KB; dual write 75.0 / 17.6 KB, so **L3 adds 19.9 / 4.7 KB** | L3 19.6 KB, L0 110.8 KB after a checkpoint (no WAL compression) |
+| WAL per update of three values (same) | L0 alone 19.2 / 2.0 KB; dual 36.9 / 4.3 KB, so L3 adds 17.7 / 2.3 KB | L3 7.9 KB, L0 5.5 KB |
+| Decision parity at scale (production reader statements, readers on L0 then L3) | 20,201 single-target probes x 4 readers and the 10,000 history events proved alone and against another event: 0 differences | not run in CL-769 |
+
+CL-769's 333 KB against 170 KB per new source included the structural row and its own indexes;
+the index-only numbers above match the study for L3, and L0's full-page images are halved by lz4.
+
+A proof of 10,000 history events touches about 21,000 random pages in either layout (dictionary,
+edge index and source row per key in L3; target index and heap in L0), so no index layout meets
+250 ms from disk; L3 halves the disk-cold time and keeps the budget whenever its 2.5 GB working set
+is in the page cache, which production's 16 GB container limit holds and its 18 GB L0 does not. A
+first proof that still spends the budget refuses as `reference_budget_exceeded` and is repeated
+(CL-702). L3 is slower than L0 when everything is cached (about 18 against 5 buffer touches per key).
+Evidence: `/evidence/checklist/2026-12-19-nalgrove-cl-782/`.
+
 ## 7. Not measured
 
 Concurrency (contention on hot dictionary rows and on the edge-index leaves of hot targets, the 40001
-retry rate), cold-cache latency at full production size, orphan growth, `int4` IDs (would shrink edge
-rows further), per-key `LATERAL` plans for the compact layouts, partitioning by kind or by event month,
+retry rate; CL-782 saw cross-statement dictionary deadlocks only in a loader that wrote 2,000 sources per
+transaction from four sessions, which commands retry as 40P01), orphan growth, `int4` IDs (would shrink edge
+rows further), partitioning by kind or by event month,
 and the real backfill walk over production documents with detached payloads.
 
 ## 8. Reproduce

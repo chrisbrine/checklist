@@ -13,7 +13,7 @@ const IMPORTER: &str = include_str!(
 
 /// Writes interleaved with backfill batches: token changes, project moves, inserts and
 /// deletes on rows the backfill has already passed and on rows it has not reached yet.
-const CHURN: [&str; 6] = [
+pub(crate) const CHURN: [&str; 6] = [
     "UPDATE checklist.workflow_records SET revision = revision + 1,
          details = jsonb_build_object('rev', (revision + 1)::text, 'e-1', 'PB-E1') WHERE id = 'wf-null'",
     "UPDATE checklist.workflow_records SET project_id = CASE WHEN project_id IS NULL THEN 'proj-a'
@@ -31,7 +31,7 @@ const CHURN: [&str; 6] = [
      WHERE id = (SELECT max(id) FROM checklist.workflow_records WHERE id LIKE 'wr-%' AND id NOT LIKE 'wr-live-%')",
 ];
 
-async fn import_proof(
+pub(crate) async fn import_proof(
     pool: &PgPool,
     (kind, id, project): (&str, &str, Option<&str>),
     candidates: &[&str],
@@ -161,7 +161,7 @@ async fn interleaved_backfill(pool: &PgPool) {
     );
 }
 
-async fn validate(pool: &PgPool) -> (i64, bool) {
+pub(crate) async fn validate(pool: &PgPool) -> (i64, bool) {
     exec(
         pool,
         "CALL checklist.epic_ref_validate_run(batch => 4, pause_ratio => 0)",
@@ -203,7 +203,7 @@ async fn validation_runs(pool: &PgPool) {
 }
 
 /// Rebuild L3, backfill it completely and validate it at 0 differences.
-async fn rebuild_and_validate(pool: &PgPool, step: &str) {
+pub(crate) async fn rebuild_and_validate(pool: &PgPool, step: &str) {
     exec(pool, "SELECT checklist.epic_ref_l3_rebuild()").await;
     exec(
         pool,
@@ -239,7 +239,7 @@ async fn disabled_writes(pool: &PgPool) {
     rebuild_and_validate(pool, "re-enabled").await;
 }
 
-const L0_FINGERPRINT: &str =
+pub(crate) const L0_FINGERPRINT: &str =
     "SELECT (count(*) + coalesce(sum(hashtext(coalesce(source_project_id::text, '~')
     || '|' || source_kind || '|' || source_id::text || '|' || target::text)::bigint), 0))::bigint
     FROM checklist.epic_incoming_refs";

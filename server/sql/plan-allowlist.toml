@@ -59,13 +59,6 @@ ticket = "CL-691"
 max_worst_cost = 665.0
 
 [[allow]]
-id = "0bb809c3487b"
-rule = "index_filter_heavy"
-reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy; re-hashed from a7057f62212c) at inventory.rs"
-ticket = "CL-691"
-max_worst_cost = 3520.0
-
-[[allow]]
 id = "0d00dac59de9"
 rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at operation.rs"
@@ -185,18 +178,18 @@ ticket = "CL-691"
 max_worst_cost = 46.0
 
 [[allow]]
-id = "504a0f085171"
+id = "d932e91e9a61"
 rule = "large_sort"
 reason = "Post-B1/B5 media deletion inventory (large_sort) at inventory.rs"
 ticket = "CL-691"
-max_worst_cost = 2380249.0
+max_worst_cost = 2566000.0
 
 [[allow]]
-id = "504a0f085171"
+id = "d932e91e9a61"
 rule = "uuid_text_cast"
 reason = "Post-B1/B5 media deletion inventory (uuid_text_cast) at inventory.rs"
 ticket = "CL-691"
-max_worst_cost = 2380249.0
+max_worst_cost = 2566000.0
 
 [[allow]]
 id = "5247f1ebd9e3"
@@ -290,11 +283,11 @@ ticket = "CL-691"
 max_worst_cost = 2995.0
 
 [[allow]]
-id = "73e1a32c23ab"
+id = "30fffde275bf"
 rule = "limit_hope"
 reason = "Epic deletion proof probes each key once under LIMIT 1 (CL-768; re-hashed from 8fddf03942d2, whose index_filter_heavy no longer fires) at epics/delete.rs"
 ticket = "CL-768"
-max_worst_cost = 1300.0
+max_worst_cost = 1800.0
 
 [[allow]]
 id = "75ab99b5f3bb.3"
@@ -568,13 +561,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop operations (uuid_text_cast) at access.rs"
 ticket = "CL-691"
 max_worst_cost = 22.0
-
-[[allow]]
-id = "bf4cd912fb45"
-rule = "index_filter_heavy"
-reason = "Post-B1/B5 retention bytes query awaiting F5 epic_incoming_refs redesign (index_filter_heavy; re-hashed from 0b2f8d700793) at inventory.rs"
-ticket = "CL-691"
-max_worst_cost = 3520.0
 
 [[allow]]
 id = "c424ddd44ff0"

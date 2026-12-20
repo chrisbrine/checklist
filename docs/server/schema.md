@@ -371,12 +371,13 @@ role-grant changes) for ticket ownership walks (`workflow_records_task_idx`,
 (`operations_intent_idx`), missing-object capture lookups
 (`object_references_capture_idx`), media-deletion history events
 (`events_media_kind_idx`), and project-export media storage jobs
-(`storage_jobs_media_owner_idx`). Any future redesign of `epic_incoming_refs` itself
-awaits an explicit owner decision; see
-[epic-reference-index-design.md](epic-reference-index-design.md).
+(`storage_jobs_media_owner_idx`). The compact L3 layout below replaces `epic_incoming_refs`
+in stages (CL-712 [layout study](reference-index-layout-study.md) section 6; earlier designs:
+[epic-reference-index-design.md](epic-reference-index-design.md)).
 Migrations `070243`-`070247` (CL-769, phase A of the
 [layout study](reference-index-layout-study.md) section 6) add the compact L3 layout next to
-`epic_incoming_refs`, which stays authoritative and is still the only table any reader uses.
+`epic_incoming_refs`, which both layouts keep equal and which readers use until the reader
+switch below moves them.
 L3 stores each target string once (`epic_ref_targets`), each source once with a bigint ID
 (`epic_ref_sources`, keyed by project, kind and source like the old unique index), each
 distinct JSON key set once (`epic_ref_shapes` with `epic_ref_shape_keys`) and one
@@ -390,6 +391,31 @@ and `epic_ref_validation_runs`/`_diffs` record that state and start empty. Comma
 and rollback (`epic_ref_l3_disable`, `epic_ref_l3_rebuild`, `epic_ref_l3_retire`):
 [reference-l3-backfill.md](../../deploy/nalgrove/reference-l3-backfill.md). Move verification
 requires L3's per-source proof to equal the verified `epic_incoming_refs` proof.
+Migration `070254` (CL-782) fixes the phase A review advice: a backfill run stops when L3 is
+rebuilt, retired or disabled under it (it never stamps an emptied L3 complete), a reindex that
+leaves a source without keys and values removes its L3 row, new dictionary strings are inserted
+in bytewise order (no 40P01 between writers adding the same strings), and only the migration
+role writes the four rollout tables (the deploy grant block repeats the revoke).
+Migration `070255` (CL-782, phase B) adds the reader switch `epic_ref_layout.readers` (`l0` by
+default) and `readers_since`. Every reader reads through `epic_refs_to(target)` (who names one
+string) or `epic_refs_from(kind, source, project)` (what one source names): SQL functions the
+planner inlines into the calling statement, with one arm per layout behind a one-time filter on
+`epic_ref_reads_l3()`, so each statement probes exactly one layout through its indexes. The
+readers are the Epic deletion proof, `clear_object_reason` (`070256` splits it into named branch
+predicates), the media deletion edges, the retention history candidates, purge edges and object
+inventory, the automatic clear candidate and the cleanup schedule. `epic_ref_set_readers('l3')`
+refuses (55000) unless L3 is maintained, its backfill completed and the latest finished
+validation passed against that backfill; `epic_ref_set_readers('l0')` is the instant rollback
+(no deploy, L0 is still written). A validation that fails, `epic_ref_l3_disable()`,
+`epic_ref_l3_rebuild()` and `epic_ref_l3_retire()` also send readers back to L0, and a rebuild
+restarts the L3 identities. Migration `070257` (phase C, first step) adds the retirement gate:
+`epic_ref_retire_l0(soak)` records a receipt in `epic_ref_retirement_receipts` only when readers have
+used L3 for the soak (default 7 days, at least 1), the latest finished validation passed on the
+current backfill and started after the move, and a verified complete backup generation finished
+after it; otherwise it refuses (55000) and names what is missing. Dropping `epic_incoming_refs`,
+its indexes and its writers is a later migration (CL-803) that requires such a receipt and calls
+`epic_ref_l0_retirement_check()`; until then L0 stays dual-written and `l0` stays the rollback.
+After that drop, rollback rebuilds L0 from L3 (a pure projection of it) before readers return.
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed. Migration `070233`

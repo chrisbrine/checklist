@@ -90,12 +90,30 @@ SELECT recipient FROM checklist.agents_ticket_recipients WHERE project_id=$1::te
 -- @function: capability_intersection/2
 -- @migration_hash: 3b778c9addad7dee
 -- @prosrc_hash: 3e7b2ad07dd42037
+-- @function: clear_object_backup_present/1
+-- @migration_hash: 9064d4fe544200a0
+-- @prosrc_hash: abab0324c06eb383
+-- @function: clear_object_hold_active/2
+-- @migration_hash: 0787b042d3431580
+-- @prosrc_hash: 4e6254b06629a436
+-- @function: clear_object_reader_active/2
+-- @migration_hash: 1861f6f20786f8c8
+-- @prosrc_hash: 758de48c813aaa2a
 -- @function: clear_object_reason/2
--- @migration_hash: 58d4238cf67a8a00
--- @prosrc_hash: 88a49c6fe39e4bd6
+-- @migration_hash: 1d7a394c77380327
+-- @prosrc_hash: f3cff01a8e929bc3
 -- @function: clear_object_reason_v2/2
 -- @migration_hash: e57c8a4db55f67b0
 -- @prosrc_hash: 9f974cc1d0f1ebe5
+-- @function: clear_object_reference_active/1
+-- @migration_hash: 3f5bbeec6f076e7d
+-- @prosrc_hash: 11f27251efa082ca
+-- @function: clear_object_reference_retained/1
+-- @migration_hash: 5392a9d78de9ed14
+-- @prosrc_hash: 90452abf7d1574e1
+-- @function: clear_object_work_pending/1
+-- @migration_hash: 77ade892b3722004
+-- @prosrc_hash: e69d0f82811bb519
 -- @function: close_media_original_grants/0
 -- @migration_hash: 8d8408b08ed5cc97
 -- @prosrc_hash: 4721811ec5ae4fb7
@@ -115,9 +133,18 @@ DELETE FROM checklist.payloads p WHERE p.id=ANY($1::uuid[]) AND NOT EXISTS (SELE
 -- @function: enforce_object_copy_target/5
 -- @migration_hash: a9cabd44c224fb75
 -- @prosrc_hash: 2af36e74d4b46e1a
+-- @function: epic_ref_backfill_current/1
+-- @migration_hash: aecf5f22ec34a5ae
+-- @prosrc_hash: 776a20d1093619c8
 -- @function: epic_ref_backfill_orphans/1
 -- @migration_hash: d4a0c786bc3b14f6
 -- @prosrc_hash: df7940eac54ac8ad
+-- @function: epic_ref_backfill_pause/4
+-- @migration_hash: 9903f577b3f46e03
+-- @prosrc_hash: 50e1492a90eb0464
+-- @function: epic_ref_backfill_paused/2
+-- @migration_hash: 334efc8b22529787
+-- @prosrc_hash: fc404998174c81d1
 -- @function: epic_ref_backfill_prepare/0
 -- @migration_hash: ea41ca8c48270b7a
 -- @prosrc_hash: 2666b6635ae58118
@@ -125,7 +152,7 @@ DELETE FROM checklist.payloads p WHERE p.id=ANY($1::uuid[]) AND NOT EXISTS (SELE
 -- @migration_hash: cedff63bb49a2dc7
 -- @prosrc_hash: 58495c1444963a8d
 -- @function: epic_ref_backfill_run/4
--- @prosrc_hash: 73fa535a96a317c9
+-- @prosrc_hash: d7735cbf7353295e
 -- @function: epic_ref_backfill_source/4
 -- @migration_hash: 5fe52314e541e894
 -- @prosrc_hash: 5da5b732860d4b73
@@ -160,6 +187,9 @@ SELECT array_agg(e.target::text) FROM checklist.epic_incoming_refs e WHERE e.sou
 -- @function: epic_ref_l0_next_source/1
 -- @migration_hash: 763311db2091477c
 -- @prosrc_hash: 65a0af90b3468bbd
+-- @function: epic_ref_l0_retirement_check/1
+-- @migration_hash: 642d10cff5db1f5a
+-- @prosrc_hash: 96b01700a7095b9d
 -- @function: epic_ref_l0_targets/1
 -- @migration_hash: b103252abb85f847
 -- @prosrc_hash: dad1f1d0d637883b
@@ -172,8 +202,8 @@ SELECT array_agg(e.target::text) FROM checklist.epic_incoming_refs e WHERE e.sou
 -- @stmt: epic_ref_l3_apply.have
 SELECT coalesce(array_agg(e.target ORDER BY e.target), ARRAY[]::bigint[]) FROM checklist.epic_ref_edges e WHERE e.source=$1::bigint;
 -- @function: epic_ref_l3_disable/0
--- @migration_hash: 21e42d982aea7b6d
--- @prosrc_hash: 628b339754f74127
+-- @migration_hash: 7b76ddd0340d7a82
+-- @prosrc_hash: 5ca2701cd27db441
 -- @function: epic_ref_l3_enabled/0
 -- @migration_hash: fc6f9f4f50c25ed7
 -- @prosrc_hash: ae2a1ac5028829bc
@@ -181,8 +211,8 @@ SELECT coalesce(array_agg(e.target ORDER BY e.target), ARRAY[]::bigint[]) FROM c
 -- @migration_hash: 7b39179aa392cfc7
 -- @prosrc_hash: 1bd21feaf96f3694
 -- @function: epic_ref_l3_reset/1
--- @migration_hash: 6190b076d568f22e
--- @prosrc_hash: 7c3454db8c694471
+-- @migration_hash: a11435d708a4ac7f
+-- @prosrc_hash: 9460c54be4b757f7
 -- @function: epic_ref_l3_retire/0
 -- @migration_hash: de46edbdbc1b337d
 -- @prosrc_hash: 6882d702e4129918
@@ -194,16 +224,25 @@ SELECT t.target::text FROM checklist.epic_ref_edges e JOIN checklist.epic_ref_ta
 -- @stmt: epic_ref_l3_targets.keys
 SELECT t.target::text FROM checklist.epic_ref_sources s JOIN checklist.epic_ref_shape_keys k ON k.shape=s.shape JOIN checklist.epic_ref_targets t ON t.id=k.target WHERE s.id=$1::bigint;
 -- @function: epic_ref_l3_update/7
--- @migration_hash: 21b1d845977ba192
--- @prosrc_hash: a5d0dce772dc3d15
+-- @migration_hash: f8660f218c132347
+-- @prosrc_hash: 62da7e2a7a98cbff
 -- @stmt: epic_ref_l3_update.delete
 DELETE FROM checklist.epic_ref_edges e USING checklist.epic_ref_targets t WHERE e.source=$1::bigint AND e.target=t.id AND t.target=ANY($2::text[]);
 -- @function: epic_ref_proof/1
 -- @migration_hash: aec587b5a6ea7d40
 -- @prosrc_hash: b15fa9e897c306e8
+-- @function: epic_ref_reads_l3/0
+-- @migration_hash: d0c5364ec634b813
+-- @prosrc_hash: 9be69e7aeda7aae1
 -- @function: epic_ref_record_diff/4
 -- @migration_hash: 6ca34b20df5e7036
 -- @prosrc_hash: 09433a79f9057838
+-- @function: epic_ref_retire_l0/1
+-- @migration_hash: 04f73b317b9cf26d
+-- @prosrc_hash: 51c30e44a70430b0
+-- @function: epic_ref_set_readers/1
+-- @migration_hash: b6d4a3ab4ba2cbfa
+-- @prosrc_hash: aaf0626b1070fe57
 -- @function: epic_ref_shape_id/1
 -- @migration_hash: db4e1f02ed4dea64
 -- @prosrc_hash: 8a18659421b602e5
@@ -218,8 +257,8 @@ SELECT s.id, s.shape FROM checklist.epic_ref_sources s WHERE s.source_project_id
 -- @migration_hash: 536782b21aa54eb5
 -- @prosrc_hash: 67db4a64e1fd8403
 -- @function: epic_ref_target_ids/1
--- @migration_hash: 98b9ff686d7d8f1a
--- @prosrc_hash: f86f4b014a4f6afb
+-- @migration_hash: 0fbe47be107fd68b
+-- @prosrc_hash: 208ad57f3b351ff9
 -- @stmt: epic_ref_target_ids.lookup
 SELECT coalesce(array_agg(t.id), ARRAY[]::bigint[]) FROM checklist.epic_ref_targets t WHERE t.target=ANY($1::text[]);
 -- @function: epic_ref_unproven_set/4
@@ -237,8 +276,8 @@ SELECT coalesce(array_agg(t.id), ARRAY[]::bigint[]) FROM checklist.epic_ref_targ
 -- @migration_hash: 5a77cf0366614623
 -- @prosrc_hash: 787834193fb4d409
 -- @function: epic_ref_validation_close/1
--- @migration_hash: 341a7d9f507418ef
--- @prosrc_hash: f43fc6bdf87118b8
+-- @migration_hash: b62b92c1ed2daf6e
+-- @prosrc_hash: a0f4cd20d65b8df5
 -- @function: epic_ref_validation_open/0
 -- @migration_hash: c4f4e3721ad46c9e
 -- @prosrc_hash: fb954cff97f5a472
@@ -257,6 +296,16 @@ SELECT coalesce(array_agg(t.id), ARRAY[]::bigint[]) FROM checklist.epic_ref_targ
 -- @function: epic_reference_tokens/1
 -- @migration_hash: b1f3ac8590772271
 -- @prosrc_hash: 64304bdcf7c66944
+-- @function: epic_refs_from/3
+-- @migration_hash: 7bfa874a3257927a
+-- @prosrc_hash: 6b8637a94913f103
+-- @stmt: epic_refs_from.source
+SELECT * FROM checklist.epic_refs_from($1::text, $2::text, $3::text);
+-- @function: epic_refs_to/1
+-- @migration_hash: ef0827225868a1ad
+-- @prosrc_hash: f93c7169f4b07ad7
+-- @stmt: epic_refs_to.probe
+SELECT * FROM checklist.epic_refs_to($1::text);
 -- @function: event_month_retirement_age/2
 -- @migration_hash: 4b77ff5b3a07f7ee
 -- @prosrc_hash: 5d653a9bd7c006f7

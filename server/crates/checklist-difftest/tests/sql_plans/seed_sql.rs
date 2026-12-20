@@ -119,6 +119,28 @@ pub(super) const SEED_STATEMENTS: &[(&str, &str)] = &[
          SELECT CASE WHEN g%3=0 THEN 'record' ELSE 'event' END,'src-'||g,'p'||(1+(g%20)),'E'||(1+(g%200))
          FROM generate_series(1, 40000) g",
     ),
+    // CL-782: the compact L3 layout, so its restored production statistics land on real
+    // pages and indexes (fresh identities, so source, target and shape IDs are 1..n).
+    (
+        "epic_ref_targets",
+        "INSERT INTO checklist.epic_ref_targets (target)
+         SELECT CASE WHEN g<=200 THEN 'E'||g ELSE 'T'||g END FROM generate_series(1, 40000) g",
+    ),
+    (
+        "epic_ref_shapes",
+        "INSERT INTO checklist.epic_ref_shapes (digest,key_strings)
+         SELECT sha256(convert_to('shape-'||g,'UTF8')),ARRAY['k'||g] FROM generate_series(1, 40) g;
+         INSERT INTO checklist.epic_ref_shape_keys (shape,target)
+         SELECT 1+(g%40),201+(g%2000) FROM generate_series(1, 2000) g ON CONFLICT DO NOTHING",
+    ),
+    (
+        "epic_ref_sources",
+        "INSERT INTO checklist.epic_ref_sources (source_kind,source_id,source_project_id,shape)
+         SELECT CASE WHEN g%3=0 THEN 'record' ELSE 'event' END,'src-'||g,'p'||(1+(g%20)),1+(g%40)
+         FROM generate_series(1, 40000) g;
+         INSERT INTO checklist.epic_ref_edges (source,target)
+         SELECT 1+(g%40000),1+((g*7)%40000) FROM generate_series(1, 80000) g ON CONFLICT DO NOTHING",
+    ),
     (
         "storage_jobs",
         "INSERT INTO checklist.storage_jobs (id,project_id,task_id,storage_order,revision,kind,state,item_count,processed_count,created_at,updated_at)

@@ -75,8 +75,8 @@ WITH mark AS MATERIALIZED (
            WHEN proof.unproved THEN 'reference_unproved'
            WHEN EXISTS (
                SELECT FROM (VALUES (o.id::text),(o.object_key)) named(target)
-               JOIN checklist.epic_incoming_refs e ON e.target=named.target AND e.source_kind='record'
-               WHERE e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
+               CROSS JOIN LATERAL checklist.epic_refs_to(named.target) e
+               WHERE e.source_kind='record' AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
                  AND NOT EXISTS (
                      SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id
                        AND e.source_id=checklist.epic_reference_source_id('storage_holds','record',to_jsonb(h))
