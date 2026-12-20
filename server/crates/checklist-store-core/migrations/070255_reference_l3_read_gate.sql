@@ -9,7 +9,8 @@ SET LOCAL search_path TO checklist, pg_catalog;
 
 ALTER TABLE epic_ref_layout
     ADD COLUMN readers text NOT NULL DEFAULT 'l0' CHECK (readers IN ('l0', 'l3')),
-    ADD COLUMN readers_since timestamptz;
+    ADD COLUMN readers_since timestamptz,
+    ADD CONSTRAINT epic_ref_layout_readers_since_check CHECK (readers = 'l0' OR readers_since IS NOT NULL);
 
 -- Whether readers use L3: chosen by the operator, L3 maintained and its validation still
 -- standing (a later failing run or a disable sends every reader back to L0 at once).
@@ -89,7 +90,7 @@ DECLARE
     state record;
     latest record;
 BEGIN
-    IF layout NOT IN ('l0', 'l3') THEN
+    IF layout IS NULL OR layout NOT IN ('l0', 'l3') THEN
         RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'readers must be l0 or l3';
     END IF;
     INSERT INTO epic_ref_layout DEFAULT VALUES ON CONFLICT DO NOTHING;
@@ -97,13 +98,14 @@ BEGIN
     SELECT * INTO latest FROM epic_ref_validation_runs r WHERE r.finished_at IS NOT NULL
     ORDER BY r.id DESC LIMIT 1;
     IF layout = 'l3' AND (NOT state.l3_writes OR state.backfill_completed_at IS NULL
-        OR latest.id IS DISTINCT FROM state.validated_run OR latest.differences <> 0
+        OR state.validated_run IS NULL OR latest.id IS DISTINCT FROM state.validated_run
+        OR latest.differences IS DISTINCT FROM 0
         OR latest.backfill_completed_at IS DISTINCT FROM state.backfill_completed_at) THEN
         RAISE EXCEPTION USING ERRCODE = '55000',
             MESSAGE = 'L3 readers need a completed backfill and a passing latest validation run';
     END IF;
     UPDATE epic_ref_layout l SET readers = layout,
-        readers_since = CASE WHEN l.readers = layout THEN l.readers_since ELSE now() END
+        readers_since = CASE WHEN l.readers = layout THEN coalesce(l.readers_since, now()) ELSE now() END
     WHERE l.singleton;
     RETURN layout;
 END
@@ -139,14 +141,15 @@ CREATE OR REPLACE FUNCTION epic_ref_validation_close(run bigint) RETURNS bigint
 LANGUAGE sql SET search_path = checklist, pg_catalog AS $$
     UPDATE epic_ref_validation_runs r SET finished_at = now() WHERE r.id = run AND r.walk = 'done';
     UPDATE epic_ref_layout l
-    SET validated_run = v.passed,
-        readers = CASE WHEN v.passed IS NULL THEN 'l0' ELSE l.readers END,
-        readers_since = CASE WHEN v.passed IS NULL AND l.readers = 'l3' THEN now() ELSE l.readers_since END
-    FROM (SELECT r.id, CASE WHEN m.l3_writes AND r.differences = 0
-                             AND r.backfill_completed_at = m.backfill_completed_at THEN r.id END AS passed
-          FROM epic_ref_validation_runs r CROSS JOIN epic_ref_layout m
-          WHERE m.singleton AND r.id = run AND r.walk = 'done') v
-    WHERE l.singleton;
+    SET validated_run = CASE WHEN l.l3_writes AND r.differences = 0
+                                  AND r.backfill_completed_at = l.backfill_completed_at THEN r.id END,
+        readers = CASE WHEN l.l3_writes AND r.differences = 0
+                            AND r.backfill_completed_at = l.backfill_completed_at THEN l.readers ELSE 'l0' END,
+        readers_since = CASE WHEN l.l3_writes AND r.differences = 0
+                                  AND r.backfill_completed_at = l.backfill_completed_at THEN l.readers_since
+                             WHEN l.readers = 'l3' THEN now() ELSE l.readers_since END
+    FROM epic_ref_validation_runs r
+    WHERE l.singleton AND r.id = run AND r.walk = 'done';
     SELECT r.differences FROM epic_ref_validation_runs r WHERE r.id = run;
 $$;
 

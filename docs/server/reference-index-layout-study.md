@@ -311,7 +311,7 @@ by `epic_ref_validate_run` with 0 differences over 29,476,537 edges (20.7 min on
 | Source -> targets, warm | 0.022 / 0.030 ms (L0 0.027 / 0.044) | 0.031 ms |
 | 568-key batch, warm | 4.0 ms (L0 1.9 ms) | 13.2 ms |
 | 10,001-key Epic deletion proof, warm | 81-140 ms (L0 37-86 ms), 148,000-179,000 buffer hits | 118 ms |
-| same, first run after `shared_buffers` were emptied, OS page cache kept | **99-146 ms** quiet host, 189-248 ms under host load 20-33 (L0 69-146 ms); 21,049 pages read from the OS | budget 250 ms |
+| same, first run after `shared_buffers` were emptied, OS page cache kept | **110-146 ms** quiet host (124-139 ms with `EXPLAIN ANALYZE`; 99-101 ms was a dropped covering-index trial), 189-248 ms under host load 20-33 (L0 69-146 ms); 21,049 pages read from the OS | budget 250 ms |
 | same, disk-cold (container restart, page cache of the data files dropped) | 50-66 s on the HDD (L0 95-102 s); about 21,000 random page reads | CL-768: L0 4.7 s on the SSD |
 | Reader statements, warm, L3 / L0 | history candidates (568 keys) 6.0 / 2.9 ms; purge edges (568 keys) 4.3 / 2.9 ms; media deletion edges (50 keys) 0.82 / 0.63 ms; retained-object probe 0.07 / 0.08 ms | |
 | Migrations `070254`-`070257` | 17 + 15 + 13 + 14 ms; no table rewrite or index build | 20 s ceiling, 1-2 min fence |

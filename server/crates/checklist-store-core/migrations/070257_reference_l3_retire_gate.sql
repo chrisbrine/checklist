@@ -29,13 +29,14 @@ BEGIN
     WHERE b.state = 'complete' AND b.verified_at IS NOT NULL AND b.completed_at > run.finished_at
     ORDER BY b.completed_at, b.id LIMIT 1;
     missing := CASE
-        WHEN soak < interval '1 day' THEN 'the soak must be at least one day'
+        WHEN soak IS NULL OR soak < interval '1 day' THEN 'the soak must be at least one day'
         WHEN state.readers IS DISTINCT FROM 'l3' OR NOT epic_ref_reads_l3() THEN 'readers do not use L3'
-        WHEN state.readers_since > now() - soak THEN 'readers have used L3 for less than the soak'
-        WHEN run.id IS DISTINCT FROM state.validated_run OR run.differences <> 0
+        WHEN state.readers_since IS NULL OR state.readers_since > now() - soak THEN 'readers have used L3 for less than the soak'
+        WHEN state.backfill_completed_at IS NULL OR state.validated_run IS NULL
+             OR run.id IS DISTINCT FROM state.validated_run OR run.differences IS DISTINCT FROM 0
              OR run.backfill_completed_at IS DISTINCT FROM state.backfill_completed_at
             THEN 'the latest finished validation run did not pass on the current backfill'
-        WHEN run.started_at < state.readers_since THEN 'no passing validation started after readers moved to L3'
+        WHEN run.started_at IS NULL OR run.started_at < state.readers_since THEN 'no passing validation started after readers moved to L3'
         WHEN backup.id IS NULL THEN 'no verified backup generation completed after that validation'
     END;
     IF missing IS NOT NULL THEN

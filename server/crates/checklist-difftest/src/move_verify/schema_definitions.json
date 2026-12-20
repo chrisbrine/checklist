@@ -1281,7 +1281,7 @@
   "routine:epic_ref_validate_l3(run bigint, batch integer)": "68af95ca5d5bc6520cf62fe5eee3740ffb344bb47fe47f8db681c0673aa882c6",
   "routine:epic_ref_validate_run(IN batch integer, IN pause_ratio double precision, IN max_seconds integer)": "aa3e2fce25798c5b9d1f573202bf133e4dffc29f883853d51951f771e7c4241a",
   "routine:epic_ref_validate_step(run bigint, batch integer)": "c3bb8cde5309d83a0715227cf9721f3501979c2804b721555f84fcc343b4aef7",
-  "routine:epic_ref_validation_close(run bigint)": "430f3b7943abe8869f90f2e6f1395c4b5858390ca37bded67e1b5628ef850f51",
+  "routine:epic_ref_validation_close(run bigint)": "356b72eff79510ac60bb9095bf666f908f472ea68cebf6b8089ec7288f06e39c",
   "routine:epic_ref_validation_open()": "89fc47e659f34ff270f5af489b9e02fa8ccd591001adb5afa0f7363b6d9cb2c5",
   "routine:epic_reference_document(kind text, doc jsonb)": "0919e16576ac127d521593861703d37551b0d4e96970f9e132b5f6c637a726c8",
   "routine:epic_reference_masked(doc jsonb, masked text[])": "a1beafe2329a0812cc64a68e414ea8c129edd7435f620782ad2817bb9d346358",
@@ -2577,12 +2577,13 @@
   "routine:epic_ref_backfill_current(generation timestamp with time zone)": "cf1f806c3f7685e600261940316d967fba8205f9c12c8b3fd2ede495432652de",
   "routine:epic_ref_backfill_pause(batch_start timestamp with time zone, wal_start pg_lsn, pause_ratio double precision, max_wal_mb_per_s double precision)": "0e4fe897ce9f164df0c998252e1fbfbb09d6ce88ab33bde41bf712543ecd4ebb",
   "routine:epic_ref_backfill_paused(started timestamp with time zone, max_seconds integer)": "6081c3636098ccff75264445aa24ad4c179d16d1912aa8995299557604b60a0a",
-  "routine:epic_ref_l0_retirement_check(soak interval)": "54440801f5ec6de860f72879860509273dec4eae7a49151cd339d2fa9b5cc7aa",
+  "routine:epic_ref_l0_retirement_check(soak interval)": "0612dd8f2ba297a0704706eb6a8f1849e10ac63c81dcc23c2927ad6d6afa0083",
   "routine:epic_ref_reads_l3()": "d8c366fefed4a7a96bfc15787a08f1581a0b6753672257618b8f03b655bf3e9e",
   "routine:epic_ref_retire_l0(soak interval)": "193a33a2839ac3bdda867bfaa1f26934b51597ab7539015e183aa587b7f9af95",
-  "routine:epic_ref_set_readers(layout text)": "9b4d3a1b4ed2b2f2b70fd2234dedc415069d6d1a4758e902c25f9a52fbf7e63d",
+  "routine:epic_ref_set_readers(layout text)": "9b4631f4452f71b6b51a3f64228d5322f4362bc6a7c286d033159d5e20d533ea",
   "routine:epic_refs_from(kind text, source text, project text)": "f704fce103d172ebb121f92a67f1085fb46a4ef5916f693b4af095e3bc174688",
   "routine:epic_refs_to(wanted text)": "302389dd27c720bc9dad2fbdd1cd35018185f44b311646b94f62d1ae13ca6596",
   "sequence:epic_ref_retirement_receipts_id_seq": "f60b21f3507b3a0d6cef673f99c866067feaec270a65d804073dfa1c7832db75",
-  "table:epic_ref_retirement_receipts": "28ddd46eff444c96a66eddc6e4b261244e8106ec25a8168146f681d6b7bb9fc6"
+  "table:epic_ref_retirement_receipts": "28ddd46eff444c96a66eddc6e4b261244e8106ec25a8168146f681d6b7bb9fc6",
+  "constraint:epic_ref_layout.epic_ref_layout_readers_since_check": "ad4660ea0957a8d85856996f880618def3019f18912871a60b719d14ad95ac07"
 }

@@ -46,6 +46,13 @@ async fn reader_switch(pool: &PgPool) {
         "l0 or l3",
     )
     .await;
+    assert_refused(
+        pool,
+        "SELECT checklist.epic_ref_set_readers(NULL)",
+        "22023",
+        "l0 or l3",
+    )
+    .await;
     assert_refused(pool, SET_L3, "55000", "completed backfill").await;
     exec(pool, "SELECT checklist.epic_ref_l3_rebuild()").await;
     exec(pool, "CALL checklist.epic_ref_backfill_run(batch => 50, pause_ratio => 0, max_wal_mb_per_s => 1000)").await;
@@ -89,6 +96,49 @@ async fn retirement_receipt(pool: &PgPool) {
     assert_refused(pool, RETIRE, "55000", "readers do not use L3").await;
 }
 
+/// NULL arguments and NULL readers_since never bypass the reader or retirement gates.
+async fn null_gate_guards(pool: &PgPool) {
+    for sql in [
+        "SELECT checklist.epic_ref_l0_retirement_check(NULL)",
+        "SELECT checklist.epic_ref_retire_l0(NULL)",
+    ] {
+        assert_refused(pool, sql, "55000", "at least one day").await;
+    }
+    let receipts = count(
+        pool,
+        "SELECT count(*) FROM checklist.epic_ref_retirement_receipts",
+    )
+    .await;
+    assert_eq!(receipts, 0, "NULL soak must record no retirement receipt");
+    assert_refused(
+        pool,
+        "UPDATE checklist.epic_ref_layout SET readers_since = NULL",
+        "23514",
+        "epic_ref_layout_readers_since_check",
+    )
+    .await;
+    let mut tx = pool.begin().await.expect("null readers_since tx");
+    sqlx::raw_sql(
+        "ALTER TABLE checklist.epic_ref_layout DROP CONSTRAINT epic_ref_layout_readers_since_check;
+         UPDATE checklist.epic_ref_layout SET readers_since = NULL",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("simulate null readers_since");
+    let err = sqlx::raw_sql("SELECT checklist.epic_ref_l0_retirement_check(interval '7 days')")
+        .execute(&mut *tx)
+        .await
+        .expect_err("null readers_since must refuse retirement");
+    let db = err.as_database_error().expect("database refusal");
+    assert_eq!(db.code().as_deref(), Some("55000"));
+    assert!(
+        db.message().contains("less than the soak"),
+        "{}",
+        db.message()
+    );
+    tx.rollback().await.expect("rollback null readers_since tx");
+}
+
 /// The reader switch refuses without a completed, validated backfill; phase C refuses
 /// until every piece of recorded parity is there, then records a receipt with it.
 pub(crate) async fn reader_and_retirement_gates() {
@@ -104,6 +154,7 @@ pub(crate) async fn reader_and_retirement_gates() {
         "at least one day",
     )
     .await;
+    null_gate_guards(&pool).await;
     exec(
         &pool,
         "UPDATE checklist.epic_ref_layout SET readers_since = now() - interval '8 days'",

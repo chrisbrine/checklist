@@ -77,7 +77,10 @@ run with zero differences against the current backfill is recorded in
   maintenance and empties L3 under the same fence; `epic_incoming_refs` is untouched and writes
   keep working. `epic_ref_l3_rebuild()` and a new backfill undo it.
 - Each of these commands also sends readers back to L0 (section 5), so stopping or retiring L3
-  changes no answer. Dropping the empty tables needs a later forward migration.
+  changes no answer. When readers currently use L3, run `SELECT checklist.epic_ref_set_readers('l0');`
+  first before calling `epic_ref_l3_rebuild()` or `epic_ref_l3_retire()` so `TRUNCATE` does not
+  contend with in-flight `REPEATABLE READ` readers. Dropping the empty tables needs a later forward
+  migration.
 
 ## 5. Reader cutover (phase B) and its rollback
 
