@@ -1,5 +1,6 @@
 //! Bounded maintenance queries and effects within the caller's transaction.
 
+mod clear_candidate;
 mod media_wait;
 mod private;
 
@@ -30,7 +31,7 @@ pub async fn automatic_clear(
     let bookmark = after
         .as_ref()
         .map(|(project, task)| (project.as_str(), task.as_str()));
-    let candidate = cleanup::automatic_candidate(db, bookmark)
+    let candidate = clear_candidate::automatic_candidate(db, bookmark)
         .await
         .map_err(|_| Error::RetentionUnproved)?;
     let Some((project, task, at)) = candidate else {

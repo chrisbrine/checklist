@@ -115,6 +115,118 @@ DELETE FROM checklist.payloads p WHERE p.id=ANY($1::uuid[]) AND NOT EXISTS (SELE
 -- @function: enforce_object_copy_target/5
 -- @migration_hash: a9cabd44c224fb75
 -- @prosrc_hash: 2af36e74d4b46e1a
+-- @function: epic_ref_backfill_orphans/1
+-- @migration_hash: d4a0c786bc3b14f6
+-- @prosrc_hash: df7940eac54ac8ad
+-- @function: epic_ref_backfill_prepare/0
+-- @migration_hash: ea41ca8c48270b7a
+-- @prosrc_hash: 2666b6635ae58118
+-- @function: epic_ref_backfill_rows/2
+-- @migration_hash: cedff63bb49a2dc7
+-- @prosrc_hash: 58495c1444963a8d
+-- @function: epic_ref_backfill_run/4
+-- @prosrc_hash: 73fa535a96a317c9
+-- @function: epic_ref_backfill_source/4
+-- @migration_hash: 5fe52314e541e894
+-- @prosrc_hash: 5da5b732860d4b73
+-- @function: epic_ref_backfill_step/2
+-- @migration_hash: b1b4deb646396719
+-- @prosrc_hash: 5492e3810134cdb6
+-- @function: epic_ref_l0_delete/4
+-- @migration_hash: 02f63ae66e62229a
+-- @prosrc_hash: cff00805c7dc9c1a
+-- @stmt: epic_ref_l0_delete.delete
+DELETE FROM checklist.epic_incoming_refs WHERE source_project_id=$1::text AND source_kind=$2::text AND source_id=$3::text AND target=ANY($4::text[]);
+-- @function: epic_ref_l0_existing/3
+-- @migration_hash: 84ce73358614b55a
+-- @prosrc_hash: 249e673e3fac25d8
+-- @stmt: epic_ref_l0_existing.existing
+SELECT array_agg(e.target::text) FROM checklist.epic_incoming_refs e WHERE e.source_project_id=$1::text AND e.source_kind=$2::text AND e.source_id=$3::text;
+-- @function: epic_ref_l0_next_source/1
+-- @migration_hash: 763311db2091477c
+-- @prosrc_hash: 65a0af90b3468bbd
+-- @function: epic_ref_l0_targets/1
+-- @migration_hash: b103252abb85f847
+-- @prosrc_hash: dad1f1d0d637883b
+-- @function: epic_ref_l3_add_values/4
+-- @migration_hash: d70ca3d900cc8e9f
+-- @prosrc_hash: f5eecac9416f533d
+-- @function: epic_ref_l3_apply/5
+-- @migration_hash: 54b0a13e6d969d69
+-- @prosrc_hash: 51026ff8fdf14683
+-- @stmt: epic_ref_l3_apply.have
+SELECT coalesce(array_agg(e.target ORDER BY e.target), ARRAY[]::bigint[]) FROM checklist.epic_ref_edges e WHERE e.source=$1::bigint;
+-- @function: epic_ref_l3_disable/0
+-- @migration_hash: 21e42d982aea7b6d
+-- @prosrc_hash: 628b339754f74127
+-- @function: epic_ref_l3_enabled/0
+-- @migration_hash: fc6f9f4f50c25ed7
+-- @prosrc_hash: ae2a1ac5028829bc
+-- @function: epic_ref_l3_rebuild/0
+-- @migration_hash: 7b39179aa392cfc7
+-- @prosrc_hash: 1bd21feaf96f3694
+-- @function: epic_ref_l3_reset/1
+-- @migration_hash: 6190b076d568f22e
+-- @prosrc_hash: 7c3454db8c694471
+-- @function: epic_ref_l3_retire/0
+-- @migration_hash: de46edbdbc1b337d
+-- @prosrc_hash: 6882d702e4129918
+-- @function: epic_ref_l3_targets/1
+-- @migration_hash: 83b5260f870d19eb
+-- @prosrc_hash: 946b23ce3eed1e22
+-- @stmt: epic_ref_l3_targets.values
+SELECT t.target::text FROM checklist.epic_ref_edges e JOIN checklist.epic_ref_targets t ON t.id=e.target WHERE e.source=$1::bigint;
+-- @stmt: epic_ref_l3_targets.keys
+SELECT t.target::text FROM checklist.epic_ref_sources s JOIN checklist.epic_ref_shape_keys k ON k.shape=s.shape JOIN checklist.epic_ref_targets t ON t.id=k.target WHERE s.id=$1::bigint;
+-- @function: epic_ref_l3_update/7
+-- @migration_hash: 21b1d845977ba192
+-- @prosrc_hash: a5d0dce772dc3d15
+-- @stmt: epic_ref_l3_update.delete
+DELETE FROM checklist.epic_ref_edges e USING checklist.epic_ref_targets t WHERE e.source=$1::bigint AND e.target=t.id AND t.target=ANY($2::text[]);
+-- @function: epic_ref_proof/1
+-- @migration_hash: aec587b5a6ea7d40
+-- @prosrc_hash: b15fa9e897c306e8
+-- @function: epic_ref_record_diff/4
+-- @migration_hash: 6ca34b20df5e7036
+-- @prosrc_hash: 09433a79f9057838
+-- @function: epic_ref_shape_id/1
+-- @migration_hash: db4e1f02ed4dea64
+-- @prosrc_hash: 8a18659421b602e5
+-- @stmt: epic_ref_shape_id.lookup
+SELECT s.id FROM checklist.epic_ref_shapes s WHERE s.digest=$1::bytea AND s.key_strings=$2::text[];
+-- @function: epic_ref_source/3
+-- @migration_hash: 36aceed0be0a35b1
+-- @prosrc_hash: 9304571d1618ee79
+-- @stmt: epic_ref_source.scoped
+SELECT s.id, s.shape FROM checklist.epic_ref_sources s WHERE s.source_project_id=$1::text AND s.source_kind=$2::text AND s.source_id=$3::text;
+-- @function: epic_ref_source_insert/4
+-- @migration_hash: 536782b21aa54eb5
+-- @prosrc_hash: 67db4a64e1fd8403
+-- @function: epic_ref_target_ids/1
+-- @migration_hash: 98b9ff686d7d8f1a
+-- @prosrc_hash: f86f4b014a4f6afb
+-- @stmt: epic_ref_target_ids.lookup
+SELECT coalesce(array_agg(t.id), ARRAY[]::bigint[]) FROM checklist.epic_ref_targets t WHERE t.target=ANY($1::text[]);
+-- @function: epic_ref_unproven_set/4
+-- @migration_hash: b83d464f50e0cc22
+-- @prosrc_hash: d795e504a21baa8c
+-- @function: epic_ref_validate_l0/2
+-- @migration_hash: 3432e1fb8d720dab
+-- @prosrc_hash: c3a63623cb537bfb
+-- @function: epic_ref_validate_l3/2
+-- @migration_hash: 2a8d2b70e455dfd8
+-- @prosrc_hash: 0dcf0405322974a8
+-- @function: epic_ref_validate_run/3
+-- @prosrc_hash: 82783648776dbfcc
+-- @function: epic_ref_validate_step/2
+-- @migration_hash: 5a77cf0366614623
+-- @prosrc_hash: 787834193fb4d409
+-- @function: epic_ref_validation_close/1
+-- @migration_hash: 341a7d9f507418ef
+-- @prosrc_hash: f43fc6bdf87118b8
+-- @function: epic_ref_validation_open/0
+-- @migration_hash: c4f4e3721ad46c9e
+-- @prosrc_hash: fb954cff97f5a472
 -- @function: epic_reference_document/2
 -- @migration_hash: 66ca038ea6a7f2f7
 -- @prosrc_hash: a8c487097e885ffc
@@ -127,6 +239,9 @@ DELETE FROM checklist.payloads p WHERE p.id=ANY($1::uuid[]) AND NOT EXISTS (SELE
 -- @function: epic_reference_token_shape/1
 -- @migration_hash: 977616ac06695712
 -- @prosrc_hash: 47da9ab2465c3e68
+-- @function: epic_reference_tokens/1
+-- @migration_hash: b1f3ac8590772271
+-- @prosrc_hash: 64304bdcf7c66944
 -- @function: event_month_retirement_age/2
 -- @migration_hash: 4b77ff5b3a07f7ee
 -- @prosrc_hash: 5d653a9bd7c006f7
@@ -146,12 +261,8 @@ SELECT FROM checklist.object_removal_intents i WHERE i.object_id=$1::uuid AND (i
 -- @migration_hash: ae3b4f5b42e1703f
 -- @prosrc_hash: 26200c6422a9edde
 -- @function: index_epic_reference_source/4
--- @migration_hash: e85f713bdb97297d
--- @prosrc_hash: c2d945b770c29a00
--- @stmt: index_epic_reference_source.existing
-SELECT array_agg(e.target::text) FROM checklist.epic_incoming_refs e WHERE e.source_project_id=$1::text AND e.source_kind=$2::text AND e.source_id=$3::text;
--- @stmt: index_epic_reference_source.delete
-DELETE FROM checklist.epic_incoming_refs WHERE source_project_id=$1::text AND source_kind=$2::text AND source_id=$3::text AND target=ANY($4::text[]);
+-- @migration_hash: 5f26756cb2148cc1
+-- @prosrc_hash: 832bee6aea0311d2
 -- @stmt: index_epic_reference_source.retired
 SELECT 1 FROM checklist.retired_epic_targets WHERE target=ANY($1::text[]);
 -- @function: invalidate_portable_scope/0

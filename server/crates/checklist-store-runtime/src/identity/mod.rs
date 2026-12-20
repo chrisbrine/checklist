@@ -44,6 +44,7 @@ use crate::base::{Error, Store};
 use checklist_domain::identity::Origin;
 use std::sync::Arc;
 
+pub use checklist_store_identity_service::assembly::process_identity::init_process_identity;
 pub use checklist_store_core::AuthError;
 
 /// The token and code verifier key is purpose-specific and stays outside SQL.
@@ -62,6 +63,7 @@ impl IdentityService {
         verifier_key: &[u8; 32],
         key_version: i32,
     ) -> Result<(Self, OperatorAuthority), Error> {
+        let _ = init_process_identity();
         let store = store.into();
         let (access, authority) = checklist_store_identity_access::IdentityService::new(
             store.primary.clone(),

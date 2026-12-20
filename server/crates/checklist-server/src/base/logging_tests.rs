@@ -93,3 +93,18 @@ fn server_lines_follow_statement_log_checks_on_the_same_thread() {
     // The filters refuse foreign records before the `log` crate formats them.
     assert_eq!([startup_checks, request_checks], [[false; 2]; 2]);
 }
+
+#[test]
+fn serve_initializes_process_identity_before_opening_dependencies() {
+    let id = checklist_store_runtime::identity::init_process_identity();
+    assert!(id.executable_sha256.is_some());
+    let source = include_str!("mod.rs");
+    let serve_body = source.split("async fn serve(").nth(1).unwrap();
+    let init_pos = serve_body.find("initialize_process();").unwrap();
+    let db_pos = serve_body.find("dependencies::database(").unwrap();
+    let bind_pos = serve_body.find("bind_listeners(").unwrap();
+    assert!(init_pos < db_pos);
+    assert!(init_pos < bind_pos);
+    let init_body = source.split("fn initialize_process()").nth(1).unwrap();
+    assert!(init_body.contains("init_process_identity()"));
+}

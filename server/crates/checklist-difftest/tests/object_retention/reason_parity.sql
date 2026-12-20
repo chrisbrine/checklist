@@ -1,4 +1,4 @@
--- CL-761: one object for each clear_object_reason_v2 branch in project reason-mix.
+-- CL-761, CL-772, CL-774: one object for each clear_object_reason_v2 branch in project reason-mix.
 -- The caller sets checklist.fixture_owner to the owner issuer in this transaction.
 INSERT INTO checklist.projects (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,
     settings_revision,context_revision,closed_days,next_ticket_number,next_epic_number,next_triage_number)
@@ -9,12 +9,14 @@ VALUES ('reason-mix',current_setting('checklist.fixture_owner'),1,'[]');
 INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
 VALUES ('reason-mix','done',1,'Done','done',1),('reason-mix','open',1,'Open','active',2);
 INSERT INTO checklist.epics(project_id,id,key,revision,name) VALUES ('reason-mix','epic','RMIX-E1',1,'Fixture');
-INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness,closed_at,details)
+-- CL-774: a purged ticket without a status still counts as closed.
+INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness,closed_at,details,purged)
 SELECT 'reason-mix',t.id,'RMIX-'||t.id,1,'epic',t.status,t.id,'ready',
-       clock_timestamp()-make_interval(days=>t.days),t.details::jsonb
-FROM (VALUES ('due','done',400,'{}'),('future','done',5,'{}'),('reopened','open',NULL,'{}'),
-             ('verify','done',400,'{"active_verification_request_id":"vr-1"}'),('wf','done',400,'{}'),
-             ('human','done',400,'{}')) t(id,status,days,details);
+       clock_timestamp()-make_interval(days=>t.days),t.details::jsonb,t.purged
+FROM (VALUES ('due','done',400,'{}',false),('future','done',5,'{}',false),('reopened','open',NULL,'{}',false),
+             ('verify','done',400,'{"active_verification_request_id":"vr-1"}',false),('wf','done',400,'{}',false),
+             ('human','done',400,'{}',false),('attempt','done',400,'{}',false),('review','done',400,'{}',false),
+             ('purged',NULL,400,'{}',true)) t(id,status,days,details,purged);
 
 INSERT INTO checklist.objects(id,object_series_id,project_id,ticket_id,kind,revision,object_version,
         bucket,object_key,display_name,size,sha256,state,created_at,updated_at)
@@ -41,6 +43,9 @@ FROM (VALUES
     ('00000000-0000-4000-8000-000000000012'::uuid,'verify','verify'),
     ('00000000-0000-4000-8000-000000000013'::uuid,'wf','wf'),
     ('00000000-0000-4000-8000-000000000014'::uuid,'human','human'),
+    ('00000000-0000-4000-8000-000000000015'::uuid,'attempt','attempt'),
+    ('00000000-0000-4000-8000-000000000016'::uuid,'review','review'),
+    ('00000000-0000-4000-8000-000000000017'::uuid,'purged','purged'),
     ('00000000-0000-4000-8000-000000000020'::uuid,'due','backed'),
     ('00000000-0000-4000-8000-000000000021'::uuid,'due','sealed'),
     ('00000000-0000-4000-8000-000000000022'::uuid,'due','sealed_removed')) x(id,ticket,name);
@@ -88,6 +93,13 @@ VALUES ('rm-wf',NULL,NULL,'source_execution',1,NULL,'{"task_id":"wf","state":"ru
 INSERT INTO checklist.human_requests(project_id,id,revision,task_id,requester_kind,requester_label,form_revision,
         blocking,state,created_at,form)
 VALUES ('reason-mix','rm-human',1,'human','system','fixture',1,false,'pending',now(),'{}');
+-- CL-774: an active attempt that is not the ticket's active_attempt_id, and an open review request.
+INSERT INTO checklist.attempts(project_id,id,revision,task_id,session_id,principal,phase,state,authorization_generation)
+VALUES ('reason-mix','rm-attempt',1,'attempt','rm-session','rm-peer','implementation','active',1);
+INSERT INTO checklist.manifests(project_id,id,revision,task_id,digest,acceptance_revision,created_at)
+VALUES ('reason-mix','rm-review-manifest',1,'review',sha256('rm-review'::bytea),1,now());
+INSERT INTO checklist.review_requests(project_id,id,revision,task_id,manifest_id,gate,state,created_at)
+VALUES ('reason-mix','rm-review',1,'review','rm-review-manifest','review','queued',now());
 
 -- Backup proofs: a full_v1 cleanup generation and an incremental_v2 sealed object.
 INSERT INTO checklist.objects(id,object_series_id,kind,revision,object_version,bucket,bucket_role,object_key,
@@ -104,8 +116,11 @@ VALUES ('rm-g1',1,'complete',now(),now(),'00000000-0000-4000-8000-0000000000f1',
         'full_v1'),
        ('rm-g2',1,'complete',now(),now(),'00000000-0000-4000-8000-0000000000f2',sha256('m2'::bytea),1002,now(),
         'incremental_v2');
+-- CL-772: every object except the backup cases has a full_v1 proof, so that only its own
+-- branch keeps it from automatic clearing.
 INSERT INTO checklist.backup_objects(backup_id,object_id,sha256,size,locator,verified_at)
-VALUES ('rm-g1','00000000-0000-4000-8000-000000000020',sha256(convert_to('backed','UTF8')),1,'{}',now());
+SELECT 'rm-g1',o.id,o.sha256,o.size,'{}',now() FROM checklist.objects o
+WHERE o.project_id='reason-mix' AND o.display_name NOT IN ('due','sealed','sealed_removed');
 INSERT INTO checklist.backup_sealed_objects(object_id,sha256,size,locator,source_locator,first_backup_id,
         first_proof_order,removed_before_proof_order,sealed_at,verified_at)
 SELECT x.id,sha256(convert_to(x.name,'UTF8')),1,

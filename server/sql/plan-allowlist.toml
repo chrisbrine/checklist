@@ -290,6 +290,13 @@ ticket = "CL-691"
 max_worst_cost = 2995.0
 
 [[allow]]
+id = "73e1a32c23ab"
+rule = "limit_hope"
+reason = "Epic deletion proof probes each key once under LIMIT 1 (CL-768; re-hashed from 8fddf03942d2, whose index_filter_heavy no longer fires) at epics/delete.rs"
+ticket = "CL-768"
+max_worst_cost = 1300.0
+
+[[allow]]
 id = "75ab99b5f3bb.3"
 rule = "seq_scan_large"
 reason = "One-shot import/migration event_fence_counters backfill (seq_scan_large; re-hashed from 5d752c0e2335.3) at project.rs"
@@ -311,9 +318,9 @@ ticket = "CL-691"
 max_worst_cost = 53.0
 
 [[allow]]
-id = "78a13165f1ce"
+id = "d32d32cdaf9e"
 rule = "unpruned_partitions"
-reason = "Filtered/search ticket_window.sql fallback inner message_saved visibility subquery on events (fast_board.sql has 0 findings; re-hashed from b6a180b573cc) at browser.rs"
+reason = "Filtered/search ticket_window.sql fallback inner message_saved visibility subquery on events (fast_board.sql has 0 findings; re-hashed from b6a180b573cc and 78a13165f1ce (CL-773)) at browser.rs"
 ticket = "CL-691"
 max_worst_cost = 1085.0
 
@@ -421,20 +428,6 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Nested Loop owner_proofs (uuid_text_cast) at portable.rs"
 ticket = "CL-691"
 max_worst_cost = 22.0
-
-[[allow]]
-id = "8fddf03942d2"
-rule = "index_filter_heavy"
-reason = "Pre-B1/B6 epic incoming ref lookup (index_filter_heavy) at epics/delete.rs"
-ticket = "CL-691"
-max_worst_cost = 3708.0
-
-[[allow]]
-id = "8fddf03942d2"
-rule = "limit_hope"
-reason = "Pre-B1/B6 epic incoming ref lookup (limit_hope) at epics/delete.rs"
-ticket = "CL-691"
-max_worst_cost = 3708.0
 
 [[allow]]
 id = "91ad7cc849e7"

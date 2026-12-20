@@ -5,7 +5,8 @@
 //! its first call, and keeps its session for later calls. Before the first enrollment
 //! the catalog offers `service_info` and the host's stored catalog of the workspace,
 //! because Codex lists the tools only once, when its session starts. The host rechecks
-//! the channel before each dispatch; a failed check closes the channel.
+//! the channel before each dispatch; a failed check closes the channel, unless the host
+//! `recovers` and the check failed with an operating error (CL-742).
 
 mod catalog;
 mod dispatch;
@@ -52,6 +53,11 @@ pub trait Host {
 
     /// The shim, the provider and the pipe holders are unchanged.
     fn recheck(&self) -> impl Future<Output = Result<(), Refusal>>;
+
+    /// No refusal is latched: an operating error refuses only its call (CL-742).
+    fn recovers(&self) -> bool {
+        false
+    }
 
     /// Refresh off-thread discovery verification before listing tools on shared channels.
     fn prepare_discovery(&self) -> impl Future<Output = ()> {

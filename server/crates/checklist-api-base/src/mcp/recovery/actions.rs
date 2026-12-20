@@ -1,6 +1,7 @@
 //! Safe scoped next-action builders with strict argument allowlists (CL-636).
 
 mod filters;
+mod triage;
 use filters::copy_cursor_filters;
 
 use super::{
@@ -71,7 +72,8 @@ pub(super) fn next_action(
         | "IDEMPOTENCY_CONFLICT" => command_next_action(hint, code, data),
         "COMMAND_RESULT_EXPIRED" => Some(scoped_project_list_or_tasks(hint.args)),
         "NOT_FOUND" => Some(not_found_next_action(hint, details)),
-        _ => Some(resource_read(hint, code, details, data)),
+        _ => triage::next_action(hint, code, details)
+            .or_else(|| Some(resource_read(hint, code, details, data))),
     }
 }
 

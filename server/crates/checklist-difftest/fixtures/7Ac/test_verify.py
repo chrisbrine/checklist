@@ -477,7 +477,7 @@ class ProjectionTests(Fixture):
             ledger.expect("records", "task", source)
             row = {"project_id": "fixture-project", "title": "altered", "id": "t", "revision": 1,
                    "storage_order": 7, "assigned_owner": False, "archived": False, "trashed": False, "purged": False,
-                   "readiness": "draft",
+                   "kind": "work", "readiness": "draft", "priority": "normal",
                    "details": source["body"]["data"] | {"planned_assignee": None}}
             with self.assertRaisesRegex(Refusal, "title"):
                 ledger.match("tickets", ledger_layout("tickets"), NullFields(row))

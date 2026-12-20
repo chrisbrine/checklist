@@ -406,4 +406,5 @@ assembled_cases! {
     key_lookups => assembled_key_lookups_preserve_field_details,
     tool_sets => listed_tool_sets_follow_live_grants,
     rule_gates => rule_change_refusals_match_the_catalog_markers,
+    null_ticket_fields => assembled_null_priority_and_kind_are_consistent,
 }

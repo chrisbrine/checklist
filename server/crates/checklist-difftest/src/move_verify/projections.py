@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 
-from epic_references import EpicReferences, epic_row_doc_sql, mask_epic_row, source_status
+from epic_references import EpicReferences, epic_row_doc_sql, mask_epic_row, source_status, verify_compact_layout
 from evidence import canonical, decode, exact, require, sha
 from generations import GENERATION_FIELDS, Generations
 from move_limits import LIMITS
@@ -468,7 +468,7 @@ class Ledger:
         for table in ("objects", "object_references"):
             self.verify_table(target, table, proof_only=True)
         self.verify_table(target, "epic_unproven_sources")
-        reference_count, reference_digest = self.epic_references.verify(target)
+        reference_count, reference_digest = verify_compact_layout(target, self.epic_references.verify(target))
         require(self.db.execute("SELECT count(*) FROM expected WHERE seen IS NULL").fetchone() == (0,),
                 "destination is missing projected rows")
         digests = defaultdict(hashlib.sha256)

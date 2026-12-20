@@ -19,7 +19,7 @@ use portable_export::portable;
 #[path = "schedule.rs"]
 mod schedule;
 use schedule::retirement_order;
-pub(crate) use schedule::{large_schedule, reason_parity, schedule_page_bytes};
+pub(crate) use schedule::{held_candidates, large_schedule, reason_parity, schedule_page_bytes};
 #[path = "private_capture.rs"]
 mod private_capture;
 pub(crate) use private_capture::*;

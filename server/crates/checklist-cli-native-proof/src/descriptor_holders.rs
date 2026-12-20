@@ -3,6 +3,13 @@
 //! The Linux machine broker and the container host both use this scan. The broker
 //! admits one socket holder over the whole host; the container host reads only the
 //! processes of one container and checks every stdio object of a channel in one pass.
+//!
+//! A pass that runs out of its time budget is resumed once, with a new budget, at the
+//! first process that it did not finish (CL-742): a short `/proc` slowdown under load
+//! costs one more budget, not an operating error. Each process is still read in full
+//! before it counts, a holder outside a rule still refuses at once, and a missing
+//! required holder refuses only after every process was read. A scan that runs out of
+//! time twice fails as an operating error, never as a pass.
 
 use std::{
     fs::{self, ReadDir},
@@ -29,37 +36,93 @@ pub enum Scope<'a> {
     Only(&'a [i32]),
 }
 
+/// The passes of one check: the first one and one resumed pass after it ran out of time.
+const SCAN_PASSES: usize = 2;
+
+/// The clock of a scan; tests pass a fake one.
+type Clock<'a> = &'a dyn Fn() -> Instant;
+
 /// Refuse when a process outside `allowed` holds the object, or `required` does not hold it.
 pub fn verify_holders(proc: &Path, rule: &HolderRule<'_>, budget: Duration) -> io::Result<()> {
     verify_rules(proc, &Scope::All, std::slice::from_ref(rule), budget)
 }
 
 /// Check every rule in one pass over the processes of `scope`: each descriptor table
-/// is read once, whatever the number of rules.
+/// is read once, whatever the number of rules. Each pass gets `budget`.
 pub fn verify_rules(
     proc: &Path,
     scope: &Scope<'_>,
     rules: &[HolderRule<'_>],
     budget: Duration,
 ) -> io::Result<()> {
-    let deadline = Instant::now() + budget;
-    let links: Vec<&str> = rules.iter().map(|rule| rule.link).collect();
-    let mut found = vec![false; rules.len()];
-    for pid in processes(proc, scope)? {
-        let held = process_holds(proc, pid, &links, deadline)?;
-        let mut holds = rules.iter().zip(&held);
+    verify_rules_on(proc, scope, rules, budget, &Instant::now)
+}
+
+fn verify_rules_on(
+    proc: &Path,
+    scope: &Scope<'_>,
+    rules: &[HolderRule<'_>],
+    budget: Duration,
+    clock: Clock<'_>,
+) -> io::Result<()> {
+    let pids = processes(proc, scope)?;
+    let mut scan = Scan::new(rules, clock);
+    let mut outcome = scan.pass(proc, &pids, budget);
+    for _ in 1..SCAN_PASSES {
+        if !outcome.as_ref().is_err_and(is_out_of_time) {
+            break;
+        }
+        outcome = scan.pass(proc, &pids, budget);
+    }
+    outcome
+}
+
+/// The state of one check across its passes.
+struct Scan<'a> {
+    rules: &'a [HolderRule<'a>],
+    links: Vec<&'a str>,
+    found: Vec<bool>,
+    /// The index of the first process that no pass finished.
+    next: usize,
+    clock: Clock<'a>,
+}
+
+impl<'a> Scan<'a> {
+    fn new(rules: &'a [HolderRule<'a>], clock: Clock<'a>) -> Self {
+        Self {
+            rules,
+            links: rules.iter().map(|rule| rule.link).collect(),
+            found: vec![false; rules.len()],
+            next: 0,
+            clock,
+        }
+    }
+
+    /// Read the processes from `next` on with a new budget.
+    fn pass(&mut self, proc: &Path, pids: &[i32], budget: Duration) -> io::Result<()> {
+        let deadline = (self.clock)() + budget;
+        while let Some(&pid) = pids.get(self.next) {
+            let held = process_holds(proc, pid, &self.links, (deadline, self.clock))?;
+            self.record(pid, &held)?;
+            self.next += 1;
+        }
+        self.found
+            .iter()
+            .all(|found| *found)
+            .then_some(())
+            .ok_or_else(refused)
+    }
+
+    fn record(&mut self, pid: i32, held: &[bool]) -> io::Result<()> {
+        let mut holds = self.rules.iter().zip(held);
         if holds.any(|(rule, held)| *held && !rule.allowed.contains(&pid)) {
             return Err(refused());
         }
-        for ((rule, held), found) in rules.iter().zip(&held).zip(&mut found) {
+        for ((rule, held), found) in self.rules.iter().zip(held).zip(&mut self.found) {
             *found |= *held && pid == rule.required;
         }
+        Ok(())
     }
-    found
-        .iter()
-        .all(|found| *found)
-        .then_some(())
-        .ok_or_else(refused)
 }
 
 fn processes(proc: &Path, scope: &Scope<'_>) -> io::Result<Vec<i32>> {
@@ -97,13 +160,29 @@ pub fn is_refusal(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|inner| inner.is::<Refused>())
 }
 
+/// The payload of a pass that ran out of its time budget.
+#[derive(Debug)]
+struct OutOfTime;
+
+impl std::fmt::Display for OutOfTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("descriptor holder check ran out of time")
+    }
+}
+
+impl std::error::Error for OutOfTime {}
+
+fn is_out_of_time(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<OutOfTime>())
+}
+
 /// Which of `links` the process holds. Threads normally share one descriptor table;
 /// a thread whose table the kernel reports as one already read is skipped.
 fn process_holds(
     proc: &Path,
     pid: i32,
     links: &[&str],
-    deadline: Instant,
+    deadline: (Instant, Clock<'_>),
 ) -> io::Result<Vec<bool>> {
     let mut held = vec![false; links.len()];
     let task = proc.join(pid.to_string()).join("task");
@@ -131,14 +210,11 @@ fn table_holds(
     descriptors: ReadDir,
     links: &[&str],
     held: &mut [bool],
-    deadline: Instant,
+    (deadline, clock): (Instant, Clock<'_>),
 ) -> io::Result<()> {
     for entry in descriptors {
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "descriptor holder check ran out of time",
-            ));
+        if clock() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, OutOfTime));
         }
         let target = match fs::read_link(entry?.path()) {
             Ok(target) => target,
@@ -275,6 +351,81 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert!(ok.is_ok());
         assert!(refused.is_err());
+    }
+
+    /// A clock that moves `step` forward each time a scan reads it.
+    fn stepping(step: Duration) -> impl Fn() -> Instant {
+        let (start, reads) = (Instant::now(), std::cell::Cell::new(0));
+        move || {
+            reads.set(reads.get() + 1);
+            start + step * reads.get()
+        }
+    }
+
+    /// A fake `/proc` tree: one descriptor table for each PID, with its links.
+    fn fake_proc(tables: &[(i32, &[&str])]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
+        for (pid, links) in tables {
+            let fd = root.join(format!("{pid}/task/{pid}/fd"));
+            fs::create_dir_all(&fd).unwrap();
+            let named = links.iter().enumerate();
+            named.for_each(|(number, link)| symlink(link, fd.join(number.to_string())).unwrap());
+        }
+        root
+    }
+
+    const STEP: Duration = Duration::from_millis(10);
+
+    /// CL-742: the first pass runs out of time at PID 20 (each descriptor read takes one
+    /// step); the resumed pass reads only PID 20 with a new budget and passes. A single
+    /// pass, as before CL-742, fails with `TimedOut`.
+    #[test]
+    fn a_pass_that_runs_out_of_time_resumes_and_passes() {
+        let root = fake_proc(&[(10, &["pipe:[9]"]), (20, &["pipe:[9]"])]);
+        let scope = Scope::Only(&[10, 20]);
+        let rules = [rule(&[10, 20], 10)];
+        let budget = STEP + STEP / 2;
+        let clock = stepping(STEP);
+        let single = Scan::new(&rules, &clock).pass(&root, &[10, 20], budget);
+        let resumed = verify_rules_on(&root, &scope, &rules, budget, &stepping(STEP));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(single.is_err_and(|error| is_out_of_time(&error)));
+        assert!(resumed.is_ok(), "{resumed:?}");
+    }
+
+    /// A check that runs out of time in both passes fails as an operating error.
+    #[test]
+    fn a_check_that_runs_out_of_time_twice_is_an_operating_error() {
+        let root = fake_proc(&[(10, &["pipe:[9]"])]);
+        let budget = STEP / 2;
+        let rules = [rule(&[10], 10)];
+        let outcome = verify_rules_on(&root, &Scope::Only(&[10]), &rules, budget, &stepping(STEP));
+        fs::remove_dir_all(&root).unwrap();
+        let error = outcome.unwrap_err();
+        assert!(!is_refusal(&error));
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(error.to_string(), "descriptor holder check ran out of time");
+    }
+
+    /// A resumed pass keeps the refusal semantics: a holder outside the rule refuses, and
+    /// a required holder that no process holds refuses after the last process.
+    #[test]
+    fn a_resumed_pass_still_refuses_an_extra_or_a_missing_holder() {
+        let tables: [(i32, &[&str]); 3] = [
+            (10, &["pipe:[9]"]),
+            (20, &["socket:[1]"]),
+            (30, &["pipe:[9]"]),
+        ];
+        let root = fake_proc(&tables);
+        let budget = STEP * 2 + STEP / 2;
+        let check = |rules: &[HolderRule<'_>], pids: &[i32]| {
+            verify_rules_on(&root, &Scope::Only(pids), rules, budget, &stepping(STEP))
+        };
+        let extra = check(&[rule(&[10], 10)], &[10, 20, 30]);
+        let missing = check(&[rule(&[10, 20, 30, 40], 40)], &[10, 20, 30]);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(extra.is_err_and(|error| is_refusal(&error)));
+        assert!(missing.is_err_and(|error| is_refusal(&error)));
     }
 
     /// Run as root on the target host: `--ignored --nocapture measure_full_proc_scan`.

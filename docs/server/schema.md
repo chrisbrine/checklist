@@ -374,6 +374,22 @@ role-grant changes) for ticket ownership walks (`workflow_records_task_idx`,
 (`storage_jobs_media_owner_idx`). Any future redesign of `epic_incoming_refs` itself
 awaits an explicit owner decision; see
 [epic-reference-index-design.md](epic-reference-index-design.md).
+Migrations `070243`-`070247` (CL-769, phase A of the
+[layout study](reference-index-layout-study.md) section 6) add the compact L3 layout next to
+`epic_incoming_refs`, which stays authoritative and is still the only table any reader uses.
+L3 stores each target string once (`epic_ref_targets`), each source once with a bigint ID
+(`epic_ref_sources`, keyed by project, kind and source like the old unique index), each
+distinct JSON key set once (`epic_ref_shapes` with `epic_ref_shape_keys`) and one
+`epic_ref_edges` row per remaining string value, indexed both ways. A source's edge set is its
+shape's keys plus its edge rows. `index_epic_reference_source` writes both layouts in the same
+call under the same shared `epic_reference_fence`, and the move importer's Epic proofs write
+both in one statement. Rows written before the migration reach L3 only through the
+operator-run backfill, which copies each source's exact `epic_incoming_refs` set, and the
+validation compares the two layouts source by source; `epic_ref_layout`, `epic_ref_backfill`
+and `epic_ref_validation_runs`/`_diffs` record that state and start empty. Commands, throttles
+and rollback (`epic_ref_l3_disable`, `epic_ref_l3_rebuild`, `epic_ref_l3_retire`):
+[reference-l3-backfill.md](../../deploy/nalgrove/reference-l3-backfill.md). Move verification
+requires L3's per-source proof to equal the verified `epic_incoming_refs` proof.
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed. Migration `070233`

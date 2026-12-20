@@ -5,7 +5,7 @@ use crate::oracle::{
 };
 use sqlx::PgPool;
 
-const SEED: &str = r#"
+pub(crate) const SEED: &str = r#"
 INSERT INTO checklist.projects (id, revision, name, key_prefix, agent_rule_changes, policy_revision,
     taxonomy_revision, settings_revision, context_revision, closed_days, next_ticket_number,
     next_epic_number, next_triage_number, details)
@@ -27,7 +27,7 @@ VALUES ('proj-a', 't-1', 'PA-1', 1, 'e-1', 'st-a', 'names e-1', 'brief', 'work',
 
 /// Identical IDs across projects and record families, null scope, and
 /// arbitrary keys and values at the 512-byte boundary and in both normal forms.
-const ARBITRARY: &str = r#"
+pub(crate) const ARBITRARY: &str = r#"
 INSERT INTO checklist.workflow_records (id, project_id, family, revision, state, details) VALUES
  ('same-id', 'proj-a', 'note', 1, 'open', jsonb_build_object(
     e'é', e'é', e'é', 'e-1', 'key with spaces', 'value "quoted" \ slash',
@@ -125,7 +125,7 @@ pub(crate) async fn edge_cases() {
     assert_detects_lost_edge(&pool).await;
 }
 
-const RANDOM_INSERTS: &str = r#"
+pub(crate) const RANDOM_INSERTS: &str = r#"
 SELECT setseed(0.712);
 INSERT INTO checklist.workflow_records (id, project_id, family, revision, state, details)
 SELECT 'wr-' || g, (ARRAY['proj-a', 'proj-b', NULL])[1 + g % 3], 'note', 1, 'open', refproto.random_doc(2)
@@ -138,7 +138,7 @@ SELECT 100 + g, '2026-12-19T01:00:00Z'::timestamptz + g * interval '1 second', '
        refproto.random_doc(2)
 FROM generate_series(1, 150) g;"#;
 
-const RANDOM_CHURN: &str = r#"
+pub(crate) const RANDOM_CHURN: &str = r#"
 SELECT setseed(0.1712);
 UPDATE checklist.workflow_records SET details = refproto.random_doc(2) WHERE id LIKE 'wr-%' AND random() < 0.4;
 UPDATE checklist.workflow_records SET project_id = (ARRAY['proj-a', 'proj-b', NULL])[1 + floor(random() * 3)::int]

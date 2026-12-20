@@ -1,5 +1,8 @@
 """Independently rebuild the trigger-owned read models from verified rows."""
 
+from types import SimpleNamespace
+
+from epic_references import COMPACT_REFERENCE_TABLES
 from postgres import relation
 from received import verify_paired
 
@@ -127,3 +130,24 @@ def verify_derived(db):
         """
         reports[name] = verify_paired(db, sql, f"{name} derived parity differs")
     return reports
+
+
+# CL-769: target-schema rules for the compact reference layout, which the reference trigger and
+# the importer dual write. Its tables are verified by verify_compact_layout (their edge sets equal
+# the verified epic_incoming_refs proof); the operator's rollout state starts empty.
+COMPACT_RULES = SimpleNamespace(
+    columns={fields[0]: frozenset(fields[1:]) for fields in map(str.split, """
+epic_ref_edges source target
+epic_ref_shape_keys shape target
+epic_ref_shapes digest id key_strings
+epic_ref_sources id shape source_id source_kind source_project_id
+epic_ref_targets id target
+""".strip().splitlines())},
+    routes={"verify_compact_layout": set(COMPACT_REFERENCE_TABLES)},
+    sequences=dict.fromkeys(("epic_ref_shapes_id_seq", "epic_ref_sources_id_seq", "epic_ref_targets_id_seq"),
+                            "Identity allocator of the compact reference layout, which its proof verifies."),
+    fresh_sequences={"epic_ref_validation_runs_id_seq": "Destination-only allocator for compact reference validation runs."},
+    empty_relations=dict.fromkeys(
+        "epic_ref_backfill epic_ref_layout epic_ref_validation_diffs epic_ref_validation_runs".split(),
+        "Operator rollout state of the compact reference layout starts empty."),
+)

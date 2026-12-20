@@ -102,7 +102,7 @@ pub(super) async fn load_planned_assignments(db: &mut PgConnection, s: QueueScop
            AND s.category='queued'
            AND NOT EXISTS (SELECT 1 FROM checklist.attempts a
                            WHERE a.project_id=t.project_id AND a.task_id=t.id AND a.state='active')
-         ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+         ORDER BY CASE COALESCE(t.priority,'normal') WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                   WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, t.storage_order
          LIMIT $3"
     ))
@@ -148,7 +148,7 @@ pub(super) async fn load_eligible_reviews(db: &mut PgConnection, s: QueueScope<'
                AND NOT EXISTS (SELECT 1 FROM checklist.attempts c
                                WHERE c.project_id=rr.project_id AND c.task_id=rr.task_id
                                  AND c.session_id=$2 AND c.phase='implementation')
-             ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+             ORDER BY CASE COALESCE(t.priority,'normal') WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                       WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, rr.created_at ASC
              LIMIT $3",
     )
@@ -193,7 +193,7 @@ pub(super) async fn load_eligible_suggestions(
                            WHERE a.project_id=t.project_id AND a.task_id=t.id AND a.state='active')
            AND ",
         prereqs_satisfied_sql!(),
-        " ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+        " ORDER BY CASE COALESCE(t.priority,'normal') WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                    WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, t.storage_order
           OFFSET $3 LIMIT $4"
     ))

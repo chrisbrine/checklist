@@ -1,12 +1,13 @@
 //! MCP serving on an admitted channel.
 //!
 //! The shim front end runs on the provider's own stdio; the container broker runs on
-//! the other end of a socket pair. An issuer without stored machine state stays in
-//! diagnostics mode.
+//! the other end of a socket pair, which the front end replaces after a lost exchange
+//! (see `recovery`). An issuer without stored machine state stays in diagnostics mode.
 
 mod enrollment;
 mod folder;
 mod proof;
+mod recovery;
 use proof::{claude, codex, required_thread};
 
 use super::{
@@ -16,7 +17,7 @@ use super::{
 use crate::{
     Refusal,
     admission::ProviderKind,
-    broker::{self, Enrollment, Host},
+    broker::{Enrollment, Host},
     conversation,
     machine::{Issuers, MachineStore},
     procfs::Process,
@@ -28,7 +29,7 @@ use checklist_cli_container_relay::{
 };
 use checklist_cli_host::shim::{
     self,
-    container::{run_diagnostics_on, run_on},
+    container::{run_diagnostics_on, run_on, serve_connections, socket_pairs},
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::mcp::{
@@ -38,8 +39,7 @@ use checklist_client::commands::mcp::{
 use serde_json::Value;
 use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader},
-    net::UnixStream,
+    io::{AsyncBufRead, AsyncRead, AsyncWrite},
     time::Instant,
 };
 use uuid::Uuid;
@@ -122,6 +122,9 @@ async fn serve(
     };
     let shared = workspace.shared.is_some();
     let result = serve_io(&mut host, (store.origin(), shared), input, output).await;
+    if let Err(error) = &result {
+        eprintln!("checklist-container-host: channel ended: {error}");
+    }
     if let Some(key) = channel.channel_key() {
         store.declared.remove(&key);
     }
@@ -135,12 +138,11 @@ async fn serve_io(
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
-    let (front, back) = UnixStream::pair()?;
-    let shim = shim::Channel::from_container_stream(front, origin, shared_codex);
-    let front_end = run_on(shim, shim::DEFAULT_TIMEOUT, input, output);
-    let (reader, mut writer) = back.into_split();
-    let mut reader = BufReader::new(reader);
-    let back_end = broker::serve(host, origin, &mut reader, &mut writer);
+    let (connect, connections) = socket_pairs(origin, shared_codex);
+    let front_end = run_on(connect, shim::DEFAULT_TIMEOUT, input, output);
+    let back_end = serve_connections(connections, async |connection| {
+        recovery::serve_once(host, origin, connection).await
+    });
     tokio::select! {
         _front = front_end => _front,
         _back = back_end => _back,
@@ -186,6 +188,12 @@ impl Host for Sessions<'_> {
     }
 
     async fn recheck(&self) -> Result<(), Refusal> { self.supervisor.check().await }
+
+    /// Only a refusal of the channel latches; `HOST_UNAVAILABLE` never does (CL-742).
+    fn recovers(&self) -> bool {
+        let state = self.supervisor.is_verified_nonblocking();
+        !matches!(state, Err(refusal) if refusal != Refusal::Unavailable)
+    }
 
     async fn prepare_discovery(&self) {
         if self.workspace.shared.is_some() { let _ = self.supervisor.check().await; }
@@ -271,10 +279,19 @@ impl Sessions<'_> {
         Ok(target)
     }
 
+    /// One supervisor check, and one fresh recheck after an operating error that did not
+    /// latch, so one slow scan does not revoke an enrolled conversation (CL-742).
+    async fn verified(&self) -> Result<(), Refusal> {
+        match self.supervisor.check().await {
+            Err(Refusal::Unavailable) if self.recovers() => self.supervisor.check().await,
+            outcome => outcome,
+        }
+    }
+
     /// Recheck the same thread and root before each server request and dispatch.
     async fn current(&self, thread: Uuid, reenroll: bool) -> io::Result<Option<Value>> {
         if reenroll { return Err(io::Error::other("container conversation must enroll again")); }
-        let check = match (self.supervisor.check().await, self.workspace.shared.clone()) {
+        let check = match (self.verified().await, self.workspace.shared.clone()) {
             (Ok(()), Some(shared)) => tokio::task::spawn_blocking(move || shared.check(thread)).await.unwrap_or(Err(Refusal::Unavailable)),
             (outcome, _) => outcome,
         };

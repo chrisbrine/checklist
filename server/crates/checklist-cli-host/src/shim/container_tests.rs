@@ -1,21 +1,26 @@
 use super::{
     Channel,
-    container::{run_diagnostics_on, run_on},
+    container::{Connect, run_diagnostics_on, run_on, serve_connections, socket_pairs},
 };
 use checklist_client::commands::mcp::{
     CATALOG_CHANGED,
     channel::{read_value, write_frame},
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
-use tokio::time::{Duration, timeout};
+use tokio::io::{
+    AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex,
+};
+use tokio::net::{
+    UnixStream,
+    unix::{OwnedReadHalf, OwnedWriteHalf},
+};
+use tokio::time::{Duration, Instant, sleep_until, timeout};
 
 const ORIGIN: &str = "https://checklist.example.test";
 const LINE_WAIT: Duration = Duration::from_secs(10);
 
-/// A broker that answers `tools/list` with a list and each call with `isError`, and,
-/// when marked, adds the mark of a changed tool list.
-async fn fake_broker(socket: tokio::net::UnixStream, replies: &[(bool, bool)]) {
+/// Read the shim's hello on a broker connection and admit it.
+async fn admitted(socket: UnixStream) -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
     assert_eq!(
@@ -25,6 +30,13 @@ async fn fake_broker(socket: tokio::net::UnixStream, replies: &[(bool, bool)]) {
     write_frame(&mut writer, &json!({"ready":true}))
         .await
         .unwrap();
+    (reader, writer)
+}
+
+/// A broker that answers `tools/list` with a list and each call with `isError`, and,
+/// when marked, adds the mark of a changed tool list.
+async fn fake_broker(socket: UnixStream, replies: &[(bool, bool)]) {
+    let (mut reader, mut writer) = admitted(socket).await;
     for (error, marked) in replies {
         let request = read_value(&mut reader).await.unwrap();
         let result = if request["method"] == "tools/list" {
@@ -79,13 +91,13 @@ async fn provider(
 
 /// Serve `requests` on a new container channel and return the lines that came back.
 async fn serve(requests: &[(u64, &str)], lines: usize, replies: &[(bool, bool)]) -> Vec<Value> {
-    let (front, back) = tokio::net::UnixStream::pair().unwrap();
+    let (connect, mut backs) = socket_pairs(ORIGIN, false);
     let (provider_in, shim_in) = duplex(64 * 1024);
     let (shim_out, provider_out) = duplex(64 * 1024);
-    let channel = Channel::from_container_stream(front, ORIGIN, false);
     let requests = provider(provider_in, provider_out, requests, lines);
-    let shim = run_on(channel, 30, shim_in, shim_out);
-    let (seen, served, ()) = tokio::join!(requests, shim, fake_broker(back, replies));
+    let shim = run_on(connect, 30, shim_in, shim_out);
+    let broker = async { fake_broker(backs.recv().await.unwrap(), replies).await };
+    let (seen, served, ()) = tokio::join!(requests, shim, broker);
     served.unwrap();
     seen
 }
@@ -171,17 +183,16 @@ async fn threadless_container_discovers_only_local_diagnostics() {
 
 #[tokio::test]
 async fn shared_container_rejects_duplicate_thread_metadata_before_the_broker() {
-    let (front, _back) = tokio::net::UnixStream::pair().unwrap();
+    let (connect, _backs) = socket_pairs(ORIGIN, true);
     let (mut provider_in, shim_in) = duplex(4096);
     let (shim_out, provider_out) = duplex(4096);
-    let channel = Channel::from_container_stream(front, ORIGIN, true);
     let client = async move {
         provider_in.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"threadId":"11111111-2222-4333-8444-555555555555","threadId":"66666666-7777-4888-8999-aaaaaaaaaaaa"}}}"#).await.unwrap();
         provider_in.write_all(b"\n").await.unwrap();
         let reply = read_value(&mut BufReader::new(provider_out)).await.unwrap();
         assert_eq!(reply["error"]["code"], -32700);
     };
-    let ((), served) = tokio::join!(client, run_on(channel, 30, shim_in, shim_out));
+    let ((), served) = tokio::join!(client, run_on(connect, 30, shim_in, shim_out));
     served.unwrap();
 }
 
@@ -203,4 +214,124 @@ async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
     channel.shared_proof = false;
     channel.pending_proof = true;
     assert!(instructions(Some(&channel)).contains("checklist_conversation_proof"));
+}
+
+async fn next(lines: &mut Lines<BufReader<DuplexStream>>) -> Value {
+    let line = timeout(LINE_WAIT, lines.next_line()).await;
+    serde_json::from_str(&line.expect("a line in time").unwrap().unwrap()).unwrap()
+}
+
+/// CL-742: a reply that is ready only at the end of its 2 s request window (the broker
+/// never answered) still reaches a client that reads after that deadline, through a pipe
+/// too small for it, and the channel keeps serving. Before CL-742 the write used the
+/// expired request deadline, so the shim ended with `Elapsed` and closed the transport.
+#[tokio::test]
+async fn a_late_reply_reaches_a_client_that_reads_after_the_request_deadline() {
+    let (connect, mut backs) = socket_pairs(ORIGIN, false);
+    let (mut provider_in, shim_in) = duplex(4096);
+    let (shim_out, provider_out) = duplex(64);
+    let start = Instant::now();
+    let broker = async move {
+        let (mut reader, _writer) = admitted(backs.recv().await.unwrap()).await;
+        assert_eq!(read_value(&mut reader).await.unwrap()["id"], 1);
+        assert!(
+            read_value(&mut reader).await.is_err(),
+            "the shim drops the pair"
+        );
+    };
+    let client = async move {
+        provider_in
+            .write_all(line(1, "tools/call").as_bytes())
+            .await
+            .unwrap();
+        sleep_until(start + Duration::from_millis(2500)).await;
+        let mut lines = BufReader::new(provider_out).lines();
+        let late = next(&mut lines).await;
+        assert!(late.to_string().contains("CHECKLIST_UNAVAILABLE"), "{late}");
+        provider_in
+            .write_all(line(2, "ping").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(
+            next(&mut lines).await,
+            json!({"jsonrpc":"2.0","id":2,"result":{}})
+        );
+        drop(provider_in);
+        assert!(lines.next_line().await.unwrap().is_none());
+    };
+    let shim = run_on(connect, 2, shim_in, shim_out);
+    let (served, (), ()) = tokio::join!(shim, client, broker);
+    served.unwrap();
+}
+
+/// CL-742: after a lost broker exchange the front end answers that call with
+/// `CHECKLIST_UNAVAILABLE`, serves the next call on a new broker connection and asks the
+/// client to list the tools again. Before CL-742 every later call got `BROKER_REQUIRED`.
+#[tokio::test]
+async fn container_channel_connects_again_after_a_lost_broker_exchange() {
+    let (connect, mut backs) = socket_pairs(ORIGIN, false);
+    let (mut provider_in, shim_in) = duplex(4096);
+    let (shim_out, provider_out) = duplex(64 * 1024);
+    let brokers = async move {
+        let (mut first, _writer) = admitted(backs.recv().await.unwrap()).await;
+        assert_eq!(read_value(&mut first).await.unwrap()["id"], 1);
+        fake_broker(backs.recv().await.unwrap(), &[(false, false)]).await;
+        assert!(
+            read_value(&mut first).await.is_err(),
+            "the lost pair is closed"
+        );
+    };
+    let client = async move {
+        let mut lines = BufReader::new(provider_out).lines();
+        provider_in
+            .write_all(line(1, "tools/call").as_bytes())
+            .await
+            .unwrap();
+        let lost = next(&mut lines).await;
+        assert!(lost.to_string().contains("CHECKLIST_UNAVAILABLE"), "{lost}");
+        provider_in
+            .write_all(line(2, "tools/call").as_bytes())
+            .await
+            .unwrap();
+        let served = next(&mut lines).await;
+        assert_eq!(
+            (served["id"].clone(), served["result"]["isError"].clone()),
+            (json!(2), json!(false))
+        );
+        assert_eq!(
+            next(&mut lines).await["method"],
+            "notifications/tools/list_changed"
+        );
+        drop(provider_in);
+        assert!(lines.next_line().await.unwrap().is_none());
+    };
+    let shim = run_on(connect, 2, shim_in, shim_out);
+    let (served, (), ()) = tokio::join!(shim, client, brokers);
+    served.unwrap();
+}
+
+/// Take a new connection whose front end sends `id` first.
+async fn queue(connect: &mut Connect, id: u8) -> std::io::Result<Channel> {
+    let mut front = connect()?;
+    front.output.write_u8(id).await?;
+    Ok(front)
+}
+
+/// CL-742: the broker side serves only the newest waiting connection (the front end
+/// dropped the older ones), goes on while `serve` allows it and ends when it does not.
+#[tokio::test]
+async fn the_broker_side_serves_the_newest_connection_until_the_channel_ends() {
+    let (mut connect, connections) = socket_pairs(ORIGIN, false);
+    let mut fronts = Vec::new();
+    for id in 0..3 {
+        fronts.push(queue(&mut connect, id).await.unwrap());
+    }
+    let mut served = Vec::new();
+    let brokers = serve_connections(connections, async |mut connection: UnixStream| {
+        served.push(connection.read_u8().await?);
+        fronts.push(queue(&mut connect, 3).await?);
+        Ok(served.len() < 2)
+    });
+    timeout(LINE_WAIT, brokers).await.unwrap().unwrap();
+    assert_eq!(served, [2, 3]);
 }

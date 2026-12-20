@@ -29,14 +29,22 @@ timeout() {
         mkdir -p "$root/lib" "$root/usr/local/bin"
         : > "$root/lib/ld-musl-x86_64.so.1"
         shift 4
-        for u; do : > "$root/usr/local/bin/$u"; done
-        tar -C "$root" -cf - lib usr
-    elif [[ $1 == tar ]]; then
+        printf '%s\n' "$@" > "$work/extracted-utilities.txt"
+        local -a entries=(lib/ld-musl-x86_64.so.1)
+        for u; do
+            : > "$root/usr/local/bin/$u"
+            entries+=("usr/local/bin/$u")
+        done
+        tar -C "$root" -cf - "${entries[@]}"
+    elif [[ $1 == tar && $2 == -C && $3 == / && $4 == -chf && $5 == - ]]; then
+        shift 5
+        (( $# > 0 )) || return 99
         local root="$work/fake-share"
         mkdir -p "$root/usr/local/share/postgresql" "$root/usr/local/lib/postgresql"
         : > "$root/usr/local/share/postgresql/postgres.bki"
         : > "$root/usr/local/lib/postgresql/utf8_and_ascii.so"
-        tar -C "$root" -cf - usr
+        printf '%s\n' "$@" > "$work/extracted-share-paths.txt"
+        tar -C "$root" -cf - "$@"
     else
         return 99
     fi
@@ -75,6 +83,14 @@ class IncrementalBackupGateTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             pg19 = Path(folder) / "pg19"
+            self.assertEqual(
+                (Path(folder) / "extracted-utilities.txt").read_text().splitlines(),
+                ["pg_dump", "pg_restore", "psql", "pg_basebackup", "pg_ctl", "postgres"],
+            )
+            self.assertEqual(
+                (Path(folder) / "extracted-share-paths.txt").read_text().splitlines(),
+                ["usr/local/share/postgresql", "usr/local/lib/postgresql"],
+            )
             for tool in ("pg_dump", "pg_restore", "psql", "pg_basebackup", "pg_ctl", "postgres"):
                 self.assertTrue((pg19 / "bin" / tool).is_file(), tool)
             self.assertTrue((pg19 / "usr/local/bin/postgres.real").is_file())

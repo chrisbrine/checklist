@@ -4,10 +4,14 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from service_gates_trash import retire_sync_fixture
 
 
 REMOTE = Path(__file__).with_name("service-gates-remote.sh").read_text()
@@ -16,11 +20,6 @@ LOCAL = Path(__file__).with_name("service-gates.sh").read_text()
 LIFECYCLE = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index("\n# Use one subnet")]
 ACQUISITION = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index("\n# Preserve unchanged source")]
 
-
-def retire_sync_fixture(fixture):
-    trash = Path.home() / ".Trash"
-    trash.mkdir(exist_ok=True)
-    fixture.rename(trash / fixture.name)
 
 
 INVENTORY_SHIM = r"""

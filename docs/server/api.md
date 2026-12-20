@@ -1996,6 +1996,7 @@ Every Rust MCP tool reply (`POST /mcp` and Rust broker channels) preserves exist
 - `group_membership` with `kind: "epic"` routes to `epic_list` (with `epic_id` when valid) rather than `triage_list`.
 - `CURSOR_RESET` on reads strips the stale cursor and keeps safe filters; on writes (`direction_cursor`) it points to `task_context` (or `batch_get`/`task_list`).
 - `CLAIM_RECOVERY_REQUIRED` and self-held `CLAIM_CONFLICT` suggest `work_takeover` (`kind: "command"`) without echoing `claim_token`; peer-held `CLAIM_CONFLICT` points to read-only `task_context`.
+- `TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED` (the orchestrator's own session after a re-enrollment, on `group_membership`, `task_create` with `triage_id` or bulk membership) suggests `triage_orchestrate` (`kind: "command"`) with `project_id`, `triage_id`, `expected_revision`, `action:"resume"` and a fixed reason. `TRIAGE_ORCHESTRATED` from a `triage_orchestrate` resume by a different session suggests `action:"takeover"` with `project_id`, `triage_id` and the caller's validated `expected_revision`, without a reason (CL-779).
 
 ### Client/broker decoration and safe replay
 

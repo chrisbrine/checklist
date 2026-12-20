@@ -10,6 +10,7 @@ pub mod keys;
 pub mod live_actions;
 pub mod mcp_auth;
 mod messages;
+pub mod process_identity;
 mod projection;
 mod receipts;
 pub mod reenrollment;

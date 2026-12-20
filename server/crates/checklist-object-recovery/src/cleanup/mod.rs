@@ -5,8 +5,8 @@ pub(crate) mod trash;
 mod upload_quota;
 
 pub use schedule::{
-    Apply, ClearSchedules, Filter, Page, ScheduledObject, Summary, apply, automatic,
-    automatic_candidate, result_page, retire_expired,
+    Apply, ClearSchedules, Filter, Page, ScheduledObject, Summary, apply, automatic, result_page,
+    retire_expired,
 };
 pub use trash::{
     Cleanup, ExactItem, ExactPrescan, RecheckCall, RecheckExact, Step, Sweep, WorkerPermit,

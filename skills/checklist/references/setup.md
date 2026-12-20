@@ -19,7 +19,7 @@ Full setup and deployment details live in `docs/project-setup.md`.
 ## Work model, Epics, resumed sessions & handoffs
 
 - One work model per project (no per-project edit): the orchestrator holds the Triage and gets its messages; each thread claims its ticket and gets its messages (`docs/triage-orchestrators.md`). Add mid-pass tickets via `task_create` `triage_id` or `group_membership`, or say why not. Never pre-create Epics/Triages; delete an empty Epic via `epic_delete`.
-- **Resumed sessions**: read `service_info` `native_recovery`, then `task_context`, and reclaim eligible tickets. Rebind a recovering Triage via `triage_orchestrate` `action=resume` + `reason`, then page `checkpoint`. Respect `NATIVE_CLOSURE_PENDING`, `NATIVE_SESSION_MISMATCH`, `CONNECTION_REVOKED`.
+- **Resumed sessions**: read `service_info` `native_recovery`, then `task_context`, and reclaim eligible tickets. Rebind a recovering Triage via `triage_orchestrate` `action=resume` + `reason`, then page `checkpoint`. `TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED` on your own Triage: run its `recovery.next_action` (resume), then retry. A new session ID for the same conversation gets `TRIAGE_ORCHESTRATED`: use `action=takeover` + `reason`. Respect `NATIVE_CLOSURE_PENDING`, `NATIVE_SESSION_MISMATCH`, `CONNECTION_REVOKED`.
 - **Handoffs**: never treat an unsent composer draft, copied prompt, or opened app as a running session, attached conversation, or claim; report ambiguous projects, changed revisions, and unavailable native routes honestly. Personal-assistant integration (CL-3/CL-22) is cancelled.
 
 ## Worker skill delivery and drift

@@ -181,6 +181,13 @@ deploy/nalgrove/pre-070230-concurrent-indexes.sql`). Every statement is idempote
 before the deploy fence and `070230_schema_hygiene_fk_indexes.sql` finishes in
 under 1 s during `--migrate-only` (well inside the CL-697 20 s migration ceiling).
 
+Migrations `070243`-`070247` (CL-769) add the empty compact L3 reference layout and
+start dual writing it; they need no pre-fence step. They copy the explicit
+`epic_incoming_refs` write grants (the recovery role's) onto the new tables. After
+the deploy, an operator fills L3 online and validates it with
+[reference-l3-backfill.md](reference-l3-backfill.md); readers keep using
+`epic_incoming_refs` until a later validated cutover.
+
 The embedded migrations create schema objects without deployment role grants.
 After every successful migration, apply the following in the target database
 as its PostgreSQL administrator. Supply psql variables `api`, `recovery`,
@@ -258,6 +265,9 @@ GRANT INSERT, UPDATE ON checklist.commands, checklist.worker_jobs,
 GRANT INSERT ON checklist.event_ids, checklist.events, checklist.portable_exports,
     checklist.portable_export_items, checklist.payloads, checklist.payload_parts TO :"recovery";
 GRANT INSERT, DELETE ON checklist.epic_incoming_refs, checklist.epic_unproven_sources TO :"recovery";
+-- CL-769: the same trigger call also maintains the compact L3 reference layout.
+GRANT INSERT, UPDATE, DELETE ON checklist.epic_ref_targets, checklist.epic_ref_shapes,
+    checklist.epic_ref_shape_keys, checklist.epic_ref_sources, checklist.epic_ref_edges TO :"recovery";
 GRANT INSERT, UPDATE, DELETE ON checklist.ticket_category_counters TO :"recovery";
 GRANT UPDATE ON checklist.installation, checklist.object_references, checklist.operations,
     checklist.promotion_boundary, checklist.tickets TO :"recovery";
@@ -719,3 +729,55 @@ directory. Move the printed scratch folder to the Trash after the check.
 ```sh
 python3 -B deploy/nalgrove/check-preparation.py /path/to/Fleet/stacks/checklist
 ```
+
+
+## Copy budgets and heavy-job coordination (CL-777)
+
+Owner direction, 19 December 2026, 2:48 PM MST: backups must never take every
+resource on the host and must be far more efficient. Fleet `stacks/checklist`
+(`copy_budget.py`, README "Copy budgets") gives every backup and deploy copy a
+budget:
+
+- The deploy runner runs in its own scope `checklist-deploy-run-<run>.scope`
+  with a 64 MiB/s write cap on md0 and on the HDD pool, `MemoryHigh=8G`, nice 10
+  and best-effort I/O priority 7. It lifts the budget right before the switch,
+  so the backup check and the fence run as before.
+- Restore witness, drill, standby and dump-check containers, `pg_combinebackup`
+  and `pg_verifybackup` write at most 64 MiB/s to their work directory's device
+  and get 4 GiB of memory without swap. The rehearsal PostgreSQL that times the
+  migration gets 8 GiB and no write cap, so the forecast measures what
+  production will see.
+- The rehearsal snapshot and base backups read production at
+  `pg_basebackup --max-rate=64M`. The scheduled base, standby-dump, standby and
+  scrub units carry the same caps (`IOWriteBandwidthMax`/`IOReadBandwidthMax`,
+  `MemoryHigh`).
+
+Fewer full copies: the runner parks a completed restore witness at
+`/srv/scratch/checklist-witness-parked`, and a retry or a later migration deploy
+with the same sealed base resumes it and replays only new WAL. Since CL-781,
+`checklist-witness-prestage.service` restores each new nightly base into the park
+right after `checklist-wal-base.service` succeeds (about 51 GiB at 64 MiB/s, idle
+priority, about 3:20 AM), so the first deploy against a new base resumes it too and
+writes one full copy, the rehearsal snapshot. A deploy that finds no prestaged
+park of its base still restores inside its prepare and says so in its log. The
+rehearsal keeps its own writable copy because the witness must stay an untouched
+restore of the sealed archive until the fence.
+
+The deploy no longer refuses itself on its own load. The fence forecast waits
+up to 180 s for the copy load to decay before it judges host I/O pressure
+(still refusing above 40 %), and the rehearsal waits for the snapshot's load to
+settle before it times the migration (still refusing above 20 s).
+`manage.sh check-backup` resumes from a btrfs anchor of the backup subvolume and
+re-verifies only the files and directories changed since its last verified state
+(CL-781); a daily sweep at 2:30 AM walks the whole pool and re-anchors it. Without a
+usable anchor the runner walks the pool's metadata once before the switch, as
+before; the check keeps its own deadline and still refuses when it runs out.
+
+Heavy disposable test jobs run only through `server/scripts/heavy-job`
+(CL-775). The launcher admits no new job while the deploy status file shows an
+active run. A migration deploy holds the same lock,
+`/srv/scratch/studio/checklist-heavy.lock`, from its rehearsal until its switch
+ends. A job that was already running is waited out for at most 15 minutes; after
+that the deploy goes on beside it, since both run under their caps. The deploy
+log records when it holds and releases the lock, in Vancouver time; it releases
+the lock on every exit path, refusals included.

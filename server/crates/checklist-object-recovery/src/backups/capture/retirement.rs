@@ -3,7 +3,7 @@ use super::{
     CAPTURE_TIMEOUT, Captures, Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, Res,
     StoredObject, exclusive_effect, lock,
     manifest::{ManifestHeader, expect_line},
-    primary, unproved,
+    primary, release_effect, unproved,
 };
 use checklist_object_delta::incremental::verify_retire_batch_unreferenced;
 use serde::Deserialize;
@@ -27,10 +27,8 @@ pub struct VerifiedRetirement {
 
 impl VerifiedRetirement {
     fn new(generation: Uuid, intent: &Value) -> Self {
-        Self {
-            generation,
-            intent: intent.clone(),
-        }
+        let intent = intent.clone();
+        Self { generation, intent }
     }
     pub fn into_binding(self) -> (Uuid, Value) {
         (self.generation, self.intent)
@@ -102,50 +100,52 @@ impl Captures {
     async fn retire_inner(&self, generation: Uuid, intent: &Value) -> Res<VerifiedRetirement> {
         let binding: RetirementBinding =
             serde_json::from_value(intent.clone()).map_err(unproved)?;
-        let source = binding
-            .manifest
-            .source(generation, self.recovery.bucket())?;
-        let run = RetirementRun {
-            generation,
-            receipt: format!("backup-trash:{}", binding.intent_id),
-            intent,
-        };
+        let source = binding.manifest.source(generation, self.recovery.bucket())?;
+        let receipt = format!("backup-trash:{}", binding.intent_id);
+        let run = RetirementRun { generation, receipt, intent };
         let mut db = exclusive_effect(&self.primary, generation).await?;
-        let (done, next, objects) =
-            start_retirement(&mut db, &run, &binding.manifest, source.proof).await?;
+        let mut result = Box::pin(self.retire_steps(&mut db, &run, &binding.manifest, &source)).await;
+        if let Ok(Some(objects)) = result {
+            let rows = sqlx::query(
+                "UPDATE checklist.internal_receipts SET state='complete',revision=revision+1
+                 WHERE id=$1 AND (details->>'next')::bigint=$2 AND NOT details ? 'dispatch'",
+            )
+            .bind(&run.receipt)
+            .bind(objects + 2)
+            .execute(&mut *db)
+            .await;
+            result = rows
+                .map_err(Error::from)
+                .and_then(|r| (r.rows_affected() == 1).then_some(None).ok_or(Error::Unproved));
+        }
+        release_effect(db).await;
+        result.map(|_| VerifiedRetirement::new(generation, intent))
+    }
+
+    async fn retire_steps(
+        &self,
+        db: &mut PgConnection,
+        run: &RetirementRun<'_>,
+        manifest: &ManifestLocator,
+        source: &StoredObject,
+    ) -> Res<Option<i64>> {
+        let (done, next, objects) = start_retirement(db, run, manifest, source.proof).await?;
         if done {
-            return Ok(VerifiedRetirement::new(generation, intent));
+            return Ok(None);
         }
         let objects = match objects {
             Some(count) if next > count => count,
-            expected => {
-                self.retire_payload(&mut db, &run, &source, next, expected)
-                    .await?
-            }
+            expected => self.retire_payload(db, run, source, next, expected).await?,
         };
         if !(0..=MAX_CAPTURE_OBJECTS).contains(&objects) || !(0..=objects + 2).contains(&next) {
             return Err(Error::Unproved);
         }
         if next <= objects + 1 {
             let one = std::slice::from_ref(&source.locator);
-            self.retire_batch(&mut db, &run, objects + 1, one, objects)
-                .await?;
+            self.retire_batch(db, run, objects + 1, one, objects).await?;
         }
-        self.recovery
-            .finish_retirement(generation, &source.locator)
-            .await?;
-        let changed = sqlx::query(
-            "UPDATE checklist.internal_receipts SET state='complete',revision=revision+1
-             WHERE id=$1 AND (details->>'next')::bigint=$2 AND NOT details ? 'dispatch'",
-        )
-        .bind(&run.receipt)
-        .bind(objects + 2)
-        .execute(&mut *db)
-        .await?
-        .rows_affected();
-        (changed == 1)
-            .then(|| VerifiedRetirement::new(generation, intent))
-            .ok_or(Error::Unproved)
+        self.recovery.finish_retirement(run.generation, &source.locator).await?;
+        Ok(Some(objects))
     }
 
     async fn retire_payload(
@@ -158,27 +158,21 @@ impl Captures {
     ) -> Res<i64> {
         self.recovery.verify(manifest).await?;
         let file = self.recovery.open_backup_file(&manifest.locator).await?;
-        let (mut input, mut line) = (
-            BufReader::with_capacity(MANIFEST_BUFFER_BYTES, file),
-            Vec::with_capacity(512),
-        );
+        let mut input = BufReader::with_capacity(MANIFEST_BUFFER_BYTES, file);
+        let mut line = Vec::with_capacity(512);
         expect_line(&mut input, &mut line).await?;
         let header = ManifestHeader::parse(&line, run.generation, MAX_CAPTURE_OBJECTS)?;
         if header.database.locator.bucket() != self.recovery.bucket() {
             return Err(Error::Unproved);
         }
         if header.version == 2 {
-            return self
-                .retire_incremental_payload(db, run, &header.database.locator, next, expected)
-                .await;
+            let db_loc = &header.database.locator;
+            return self.retire_incremental_payload(db, run, db_loc, next, expected).await;
         }
-        if !(0..=header.objects).contains(&next)
-            || expected.is_some_and(|n| header.objects != n)
-        {
+        if !(0..=header.objects).contains(&next) || expected.is_some_and(|n| header.objects != n) {
             return Err(Error::Unproved);
         }
-        self.retire_v1_payload(db, run, &header, &mut input, next)
-            .await
+        self.retire_v1_payload(db, run, &header, &mut input, next).await
     }
 
     async fn push_retire_item(
@@ -196,8 +190,7 @@ impl Captures {
         }
         win.items.push(loc);
         if win.items.len() == RETIRE_BATCH {
-            self.retire_batch(db, run, win.start, &win.items, win.objects)
-                .await?;
+            self.retire_batch(db, run, win.start, &win.items, win.objects).await?;
             win.items.clear();
         }
         Ok(())

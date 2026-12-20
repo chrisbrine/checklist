@@ -88,7 +88,7 @@ async fn serve(
     documents: Router,
     composed: bool,
 ) -> Result<(), Box<dyn Error>> {
-    initialize_logging();
+    initialize_process();
     let config = Settings::load()?;
     let tls = tls::configure(&config).await?;
     let (database, objects) = tokio::try_join!(
@@ -186,10 +186,13 @@ fn log_interrupt(result: std::io::Result<()>) {
     }
 }
 
-fn initialize_logging() {
+fn initialize_process() {
     let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     log_subscriber(std::io::stdout, level).init();
     std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
+    if let Some(reason) = checklist_store_runtime::identity::init_process_identity().fallback_reason() {
+        tracing::warn!(reason, "server executable identity fell back from /proc/self/exe");
+    }
 }
 
 /// Global filters only. A per-layer filter's thread-local mark, left by a `log` check that never

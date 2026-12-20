@@ -1,11 +1,12 @@
 #[path = "pg_seed.rs"]
 mod pg_seed;
+#[path = "pg_wakes.rs"]
+mod pg_wakes;
 
 use super::super::super::{Config, Registry};
 use axum::response::IntoResponse;
 use checklist_api::activity::StreamAuthority;
 use checklist_domain::identity::{Audience, Origin, Permission};
-use checklist_store_activity_service::events::{Wake, WakeListener};
 use checklist_store_admission::{
     Access, Authorize, Caller, CommandOutcome, IssuerKind, ReceiptBody, ReceiptOutcome, Scope,
     Terminal, TransactionWork, proof::AdmissionKey,
@@ -22,7 +23,14 @@ use sqlx::{
     PgConnection, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{str::FromStr, sync::Arc, time::Duration};
+use std::{
+    str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{sync::watch, task::JoinHandle};
 use uuid::Uuid;
 
@@ -44,6 +52,7 @@ pub(super) struct PgFixture {
     pub(super) identity: Identity,
     wakes: JoinHandle<()>,
     wakes_rx: watch::Receiver<()>,
+    cache_advances: Arc<AtomicU64>,
 }
 
 impl Drop for PgFixture {
@@ -75,7 +84,8 @@ impl PgFixture {
         let (pool, reader_pool) = create_disposable_db(&dsn).await;
         let (identity, store, worker_store) = init_store(&pool, &reader_pool).await;
         seed_project(&pool).await;
-        let (wakes, wakes_rx) = spawn_wake_forwarder(&pool).await;
+        let (wakes, wakes_rx, cache_advances) =
+            pg_wakes::spawn_wake_forwarder(&pool, worker_store.clone()).await;
         let (service, registry) = build_registry(&reader_pool, store.clone(), wakes_rx.clone());
         Some(Self {
             pool,
@@ -87,11 +97,16 @@ impl PgFixture {
             identity,
             wakes,
             wakes_rx,
+            cache_advances,
         })
     }
 
     pub(super) fn tx_count(&self) -> u64 {
         self.store.pool_begin_metrics().0
+    }
+
+    pub(super) fn cache_advance_count(&self) -> u64 {
+        self.cache_advances.load(Ordering::Relaxed)
     }
 
     pub(super) async fn wait_until_parked(&self, target: u64) {
@@ -278,20 +293,6 @@ async fn init_store(pool: &PgPool, reader_pool: &PgPool) -> (Identity, Arc<Store
     let (worker_store, store) = (open(pool), open(reader_pool));
     worker_store.prepare_event_window().await.unwrap();
     (id, store, worker_store)
-}
-
-async fn spawn_wake_forwarder(pool: &PgPool) -> (JoinHandle<()>, watch::Receiver<()>) {
-    let (notify, wakes_rx) = watch::channel(());
-    let listener = WakeListener::connect_pool(pool).await.unwrap();
-    (tokio::spawn(forward_wakes(listener, notify)), wakes_rx)
-}
-
-async fn forward_wakes(mut listener: WakeListener, notify: watch::Sender<()>) {
-    while let Ok(wake) = listener.next().await {
-        if matches!(wake, Wake::Changes | Wake::Jobs) {
-            notify.send_replace(());
-        }
-    }
 }
 
 fn build_registry(

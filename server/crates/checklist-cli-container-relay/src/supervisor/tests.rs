@@ -132,18 +132,20 @@ async fn overdue_recheck_times_out_fail_closed_and_ignores_late_success() {
     assert_eq!(supervisor.check().await, Ok(()));
     gate.wait_entered().await;
 
-    // Once the bound passes, the channel treats the peer as unverified.
+    // Once the bound passes, the channel treats the peer as unverified; the overdue
+    // recheck keeps its slot, so no second one starts.
     tokio::time::sleep(bound + Duration::from_millis(40)).await;
     assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
-    assert_eq!(
-        supervisor.is_verified_nonblocking(),
-        Err(Refusal::Unavailable)
-    );
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 1);
 
-    // Releasing the late recheck with Ok(()) must never restore trust.
+    // Releasing the late recheck with Ok(()) must never restore trust. CL-742: the
+    // error did not latch, so the next call runs a fresh recheck that verifies.
     gate.release();
     gate.wait_finished().await;
-    assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
+    let late = supervisor.is_verified_nonblocking();
+    assert_eq!(late, Err(Refusal::Unavailable));
+    assert_eq!(supervisor.check().await, Ok(()));
+    assert_eq!(gate.calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -164,7 +166,8 @@ async fn late_completed_ok_recheck_never_silently_extends_trust() {
     tokio::time::sleep(bound + Duration::from_millis(40)).await;
     gate.release();
     gate.wait_finished().await;
-    assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
+    let late = supervisor.is_verified_nonblocking();
+    assert_eq!(late, Err(Refusal::Unavailable));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -196,8 +199,29 @@ async fn unverified_waiter_times_out_while_runtime_stays_responsive() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn panicking_recheck_latches_fail_closed() {
+async fn panicking_recheck_fails_closed() {
     let supervisor = Supervisor::new(|| panic!("simulated recheck panic"), RECHECK_BOUND, false);
     assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
     assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
+}
+
+/// CL-742: an operating error refuses only its call; the next call runs a fresh
+/// recheck that verifies. A refusal of the channel after it still latches.
+#[tokio::test(flavor = "current_thread")]
+async fn an_operating_error_refuses_one_call_and_a_refusal_still_latches() {
+    let results = [Err(Refusal::Unavailable), Ok(()), Err(Refusal::ExtraHolder)];
+    let runs = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&runs);
+    let recheck = move || results[seen.fetch_add(1, Ordering::SeqCst).min(2)];
+    let supervisor = Supervisor::new(recheck, Duration::from_millis(50), false);
+    assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
+    assert_eq!(supervisor.check().await, Ok(()));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(supervisor.check().await, Err(Refusal::ExtraHolder));
+    assert_eq!(supervisor.check().await, Err(Refusal::ExtraHolder));
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        3,
+        "a latched refusal runs no recheck"
+    );
 }

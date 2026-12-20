@@ -188,7 +188,7 @@ class AffectedStoreTests(unittest.TestCase):
         self.assertLessEqual(registry_required, gates)
         for crate, expected, max_gates in (
             ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 20),
-            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring"}, 24),
+            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring", "triages"}, 25),
             ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 31),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
             ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 24),

@@ -67,10 +67,7 @@ impl TriageWrite<'_> {
             && !owner
             && !coordinator.held_by(self.actor)
         {
-            return Err(Fault::Rule(
-                "TRIAGE_ORCHESTRATED",
-                json!({"orchestrator_session_id":coordinator.session}),
-            ));
+            return Err(coordinator.membership_refusal(self.actor, row_revision(&group)?));
         }
         Ok(coordinator)
     }

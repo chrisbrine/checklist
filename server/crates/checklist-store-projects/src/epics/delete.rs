@@ -185,12 +185,13 @@ async fn proven_references<'a>(
     let mut targets = history_ids.clone();
     targets.push(eid);
     deadline(db, begin).await?;
-    let (unproven, referenced): (bool,bool) = sqlx::query_as("SELECT
-        EXISTS(SELECT 1 FROM checklist.epic_unproven_sources),
-        EXISTS(SELECT 1 FROM checklist.epic_incoming_refs
-            WHERE target=ANY($3::text[]) AND NOT (source_project_id IS NOT DISTINCT FROM $1::text AND
-              ((source_kind='record' AND source_id=$2) OR (source_kind='event' AND source_id=ANY($4::text[])))))")
-        .bind(p).bind(eid).bind(&targets).bind(&history_ids).fetch_one(&mut *db).await?;
+    let (unproven, referenced): (bool, bool) = sqlx::query_as(include_str!("delete_proof.sql"))
+        .bind(p)
+        .bind(eid)
+        .bind(&targets)
+        .bind(&history_ids)
+        .fetch_one(&mut *db)
+        .await?;
     if unproven {
         return Err(Fault::code("EPIC_HISTORY_UNPROVEN"));
     }

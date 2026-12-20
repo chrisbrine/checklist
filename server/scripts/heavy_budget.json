@@ -1,0 +1,44 @@
+{
+  "about": "Per-host budgets for heavy disposable test jobs (CL-775). heavy_job.py reads the admission fields; disposable_caps.py reads the container fields. Sizes use Docker units (k, m, g). Override one field with CHECKLIST_HEAVY_<FIELD> (upper case), the host with CHECKLIST_HEAVY_HOST and the file with CHECKLIST_HEAVY_BUDGET.",
+  "default": {
+    "lock_path": "/tmp/checklist-heavy.lock",
+    "proc_root": "/proc",
+    "io_some_avg10_max": 30,
+    "io_some_avg60_max": 40,
+    "memory_some_avg10_max": 10,
+    "mem_available_min_mib": 4096,
+    "swap_free_min_mib": 1024,
+    "poll_seconds": 15,
+    "wait_timeout_seconds": 3600,
+    "deploy_status_files": [
+      "/shared/run/checklist-deploy-status.json",
+      "/opt/fleet/stacks/ai-agents/shared/run/checklist-deploy-status.json"
+    ],
+    "deploy_max_age_hours": 6,
+    "write_device": "auto",
+    "write_device_probe": "/var/lib/docker",
+    "write_bps": "48mb",
+    "bulk_data_root": "",
+    "bulk_write_device": "",
+    "bulk_write_bps": "96mb",
+    "pg_fast_settings": ["fsync=off", "synchronous_commit=off", "full_page_writes=off"],
+    "memory": "4g",
+    "tmpfs_size": "1g",
+    "roles": {
+      "pg": {"memory": "4g", "tmpfs_size": "256m"},
+      "garage": {"memory": "512m", "tmpfs_size": "448m"},
+      "runner": {"memory": "6g", "tmpfs_size": "4g"},
+      "build": {"memory": "6g", "tmpfs_size": "1g", "write_cap": false}
+    }
+  },
+  "hosts": {
+    "nalgrove": {
+      "lock_path": "/srv/scratch/studio/checklist-heavy.lock",
+      "mem_available_min_mib": 8192,
+      "swap_free_min_mib": 4096,
+      "write_device": "/dev/md0",
+      "bulk_data_root": "/mnt/pool/scratch/checklist-tests",
+      "bulk_write_device": "/dev/md127"
+    }
+  }
+}

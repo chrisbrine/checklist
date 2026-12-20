@@ -123,7 +123,7 @@ class DerivedDefinitions(base.Fixture):
         root = Path(__file__).resolve().parents[3]
         migrations = root / "checklist-store-core/migrations"
         reference = decode((root / "checklist-difftest/src/move_verify/schema_definitions.json").read_bytes())
-        pattern = r"(?im)^CREATE (?:OR REPLACE )?(FUNCTION|AGGREGATE|VIEW|MATERIALIZED VIEW) (?:checklist[.])?(\w+)"
+        pattern = r"(?im)^CREATE (?:OR REPLACE )?(FUNCTION|PROCEDURE|AGGREGATE|VIEW|MATERIALIZED VIEW) (?:checklist[.])?(\w+)"
         seen = {(kind.lower() if "VIEW" not in kind else "view", name)
                 for path in migrations.glob("*.sql") for kind, name in re.findall(pattern, path.read_text())}
         routines = {("routine", name) for kind, name in seen if kind != "view"}

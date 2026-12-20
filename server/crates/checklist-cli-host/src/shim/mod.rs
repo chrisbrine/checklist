@@ -3,6 +3,7 @@ pub mod container;
 mod container_tests;
 mod pending_channel;
 mod reconnect;
+mod reply_write;
 #[cfg(target_os = "macos")]
 pub mod supervised;
 
@@ -348,13 +349,7 @@ async fn serve_on(
         let list_changed = channel
             .as_mut()
             .is_some_and(|channel| channel.notice_due(reply.as_mut()));
-        if let Some(reply) = &reply {
-            timeout_at(deadline, write_frame(&mut output, reply)).await??;
-        }
-        if list_changed {
-            let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
-            timeout_at(deadline, write_frame(&mut output, &notice)).await??;
-        }
+        reply_write::write_replies(&mut output, reply.as_ref(), list_changed, deadline).await?;
         input.shared_proof = channel.as_ref().is_some_and(|channel| channel.shared_proof);
     }
 }

@@ -31,10 +31,10 @@ async fn seed(pool: &PgPool) {
                INSERT INTO checklist.epics (project_id, id, key, revision, name)
                VALUES ('p1', 'epic-a', 'PA-E1', 1, 'A'), ('p1', 'epic-b', 'PA-E2', 1, 'B');
                INSERT INTO checklist.tickets (project_id, id, key, revision, epic_id, status_id, title,
-                   readiness, created_at, updated_at)
-               VALUES ('p1', 't-many', 'PA-1', 1, 'epic-a', 'review', 'many', 'ready',
+                   kind, priority, readiness, created_at, updated_at)
+               VALUES ('p1', 't-many', 'PA-1', 1, 'epic-a', 'review', 'many', 'work', 'normal', 'ready',
                        '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
-                      ('p1', 't-one', 'PA-2', 1, 'epic-a', 'review', 'one', 'ready',
+                      ('p1', 't-one', 'PA-2', 1, 'epic-a', 'review', 'one', 'work', 'normal', 'ready',
                        '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
                -- Every string column names an Epic or the ticket. The last object's
                -- display name is the text its retain_until will have.

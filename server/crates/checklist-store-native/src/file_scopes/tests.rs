@@ -1,17 +1,12 @@
 use super::*;
 use checklist_domain::{
     authority::{FileScopeBinding, FileScopeReport},
-    identity::{Digest, Signature, encode_secret},
-};
-use ring::{
-    rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+    identity::{Attestor, Digest, Signature, encode_secret},
 };
 use serde_json::json;
 
 struct TestFixture {
-    random: SystemRandom,
-    key: EcdsaKeyPair,
+    key: Attestor,
     binding: Binding,
     command: String,
     nonce: String,
@@ -20,12 +15,8 @@ struct TestFixture {
 
 impl TestFixture {
     fn new() -> Self {
-        let random = SystemRandom::new();
-        let keyfile =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
-        let key =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, keyfile.as_ref(), &random)
-                .unwrap();
+        let keyfile = Attestor::generate_key().unwrap();
+        let key = Attestor::from_pkcs8(&keyfile).unwrap();
         let binding = Binding {
             server_id: Uuid::new_v4(),
             incarnation: Uuid::new_v4(),
@@ -33,10 +24,9 @@ impl TestFixture {
             machine: "machine".into(),
             machine_generation: 1,
             workspace_revision: 2,
-            key: key.public_key().as_ref().to_vec(),
+            key: key.public_key().as_bytes().to_vec(),
         };
         Self {
-            random,
             key,
             binding,
             command: Uuid::new_v4().to_string(),
@@ -77,12 +67,11 @@ fn file_scope_signature_binds_live_session_revision_and_exact_arguments() {
             &fixture.binding,
             fixture.request("work_claim", &args),
             &fixture.key,
-            &fixture.random,
         );
         fixture
             .binding
             .authenticate(
-                &subject(generation),
+                subject(generation),
                 fixture.request("work_claim", actual),
                 proof,
                 vec![vec![Access::Write]],
@@ -109,7 +98,7 @@ fn assert_expiry_rules(fixture: &mut TestFixture, args: &Value) {
         fixture
             .binding
             .authenticate(
-                &subject(3),
+                subject(3),
                 fixture.request("work_claim", args),
                 proof,
                 vec![vec![Access::Write]],
@@ -121,7 +110,6 @@ fn assert_expiry_rules(fixture: &mut TestFixture, args: &Value) {
             &fixture.binding,
             fixture.request("work_claim", args),
             &fixture.key,
-            &fixture.random,
         )
     };
     let proof = fresh(fixture);
@@ -135,27 +123,19 @@ fn assert_expiry_rules(fixture: &mut TestFixture, args: &Value) {
     assert_eq!(check(fixture, far_future), Err("file_scope_proof_invalid"));
 }
 
-fn subject(generation: i64) -> CredentialIdentity {
-    CredentialIdentity {
+fn subject(generation: i64) -> FileScopeSubject<'static> {
+    FileScopeSubject {
         audience: Audience::Agent,
-        id: "session".into(),
-        principal: "session".into(),
+        id: "session",
         generation,
-        epoch: 1,
     }
 }
 
-fn signed(
-    binding: &Binding,
-    request: Request<'_>,
-    key: &EcdsaKeyPair,
-    random: &SystemRandom,
-) -> SignedFileScopes {
+fn signed(binding: &Binding, request: Request<'_>, key: &Attestor) -> SignedFileScopes {
     signed_files(
         binding,
         request,
         key,
-        random,
         vec![FileScope {
             storage_id: "fleet-ext4-0000000000000001".into(),
             canonical_path: "/repo/app.rs".into(),
@@ -168,8 +148,7 @@ fn signed(
 fn signed_files(
     binding: &Binding,
     request: Request<'_>,
-    key: &EcdsaKeyPair,
-    random: &SystemRandom,
+    key: &Attestor,
     files: Vec<FileScope>,
 ) -> SignedFileScopes {
     let mut proof = SignedFileScopes {
@@ -188,13 +167,8 @@ fn signed_files(
         expires_at: "1970-01-01T00:00:30Z".into(),
         signature: Signature::parse(&encode_secret(&[0; 64])).unwrap(),
     };
-    let bytes = binding
-        .envelope(&request, &proof)
-        .unwrap()
-        .message()
-        .unwrap();
-    proof.signature =
-        Signature::parse(&encode_secret(key.sign(random, &bytes).unwrap().as_ref())).unwrap();
+    let envelope = binding.envelope(&request, &proof).unwrap();
+    proof.signature = key.sign_canonical(&envelope).unwrap();
     proof
 }
 
@@ -216,7 +190,6 @@ fn handoff_and_child_accept_methods_are_supported_and_bind_offer_arguments() {
             .supported()
     );
     assert!(!fixture.request("work_release", &handoff_args).supported());
-
     assert_transfer_method_binds(
         &fixture,
         "work_handoff_accept",
@@ -238,7 +211,6 @@ fn assert_transfer_method_binds(
             &fixture.binding,
             fixture.request(method, args),
             &fixture.key,
-            &fixture.random,
             files,
         )
     };
@@ -246,7 +218,7 @@ fn assert_transfer_method_binds(
         fixture
             .binding
             .authenticate(
-                &subject(3),
+                subject(3),
                 fixture.request(method, req_args),
                 proof,
                 groups.clone(),
@@ -257,7 +229,6 @@ fn assert_transfer_method_binds(
         &fixture.binding,
         fixture.request(method, args),
         &fixture.key,
-        &fixture.random,
     );
     assert!(matches(&groups, &ok_proof));
     assert!(!matches(&[vec![Access::Read]], &ok_proof));
@@ -267,7 +238,6 @@ fn assert_transfer_method_binds(
         &fixture.binding,
         fixture.request(method, args),
         &fixture.key,
-        &fixture.random,
     );
     assert_eq!(auth(other, tampered), Err("file_scope_proof_invalid"));
 

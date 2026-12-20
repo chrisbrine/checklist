@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from bundle import Bundle
 from capture import check_sidecars, compare_sqlite, open_capture, read_legacy_file, read_managed, uuid_text
-from epic_references import read_reference_proof
+from epic_references import COMPACT_REFERENCE_TABLES, read_compact_reference_proof, read_reference_proof
 from evidence import Directory, Refusal, canonical, decode, exact, require, sha
 from schema_audit import verify_definitions
 from derived import VIEW_READS
@@ -183,6 +183,10 @@ def database_graph(db, schema, reference_proof=None):
         if name == "epic_incoming_refs":
             proof = reference_proof if reference_proof is not None else read_reference_proof(db)
             graph.update(canonical([name, kind, proof]) + b"\n")
+            continue
+        if name in COMPACT_REFERENCE_TABLES:
+            if name == "epic_ref_sources":
+                graph.update(canonical([name, kind, read_compact_reference_proof(db)]) + b"\n")
             continue
         table = "checklist." + identifier(name)
         if kind in {"r", "p", "m"}:

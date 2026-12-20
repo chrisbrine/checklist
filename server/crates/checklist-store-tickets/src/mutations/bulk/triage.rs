@@ -60,6 +60,9 @@ pub(super) fn failure_reason(code: &str, undo: bool) -> Option<&'static str> {
         ("TRIAGE_ORCHESTRATED", _) => {
             "Only the Triage orchestrator or the owner can add members here."
         }
+        ("TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED", _) => {
+            "You orchestrate this Triage from a changed authorization generation; resume it first."
+        }
         ("TRIAGE_MEMBERSHIP_CONFLICT", _) => {
             "Only an orchestrator of one of the two Triages or the owner can move this ticket."
         }

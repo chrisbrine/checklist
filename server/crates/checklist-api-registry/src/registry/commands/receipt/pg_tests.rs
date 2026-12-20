@@ -10,6 +10,8 @@ use std::time::{Duration, Instant as StdInstant};
 use tokio::time::timeout;
 use uuid::Uuid;
 
+const WAKE_BUDGET: Duration = Duration::from_millis(50);
+
 #[tokio::test]
 async fn pg_operation_wait_wakes_within_50ms_and_reads_receipts_in_one_tx() {
     let Some(fx) = PgFixture::open().await else {
@@ -19,35 +21,41 @@ async fn pg_operation_wait_wakes_within_50ms_and_reads_receipts_in_one_tx() {
     let token = fx
         .seed_agent(agent, &["task_bulk_edit", "message_send"])
         .await;
+    sqlx::query("ANALYZE").execute(&fx.pool).await.unwrap();
     assert_direct_single_tx(&fx, &token).await;
     assert_fast_success_wake(&fx, agent, &token).await;
     assert_fast_failure_wake(&fx, agent, &token).await;
+    assert_changes_wake_advances_cache(&fx, &token).await;
     assert_payload_and_message_single_tx(&fx, &token).await;
 }
 
 async fn assert_direct_single_tx(fx: &PgFixture, token: &str) {
     let (_, op_id) = fx.enqueue_agent_op(token, "task_bulk_edit").await;
-    let before = fx.tx_count();
-    let direct = fx
-        .service
-        .read_bound_receipt(
-            BoundReceiptQuery {
-                access: token,
-                locator: ReceiptLocator::Operation(op_id),
-                project_hint: Some(PROJECT),
-            },
-            agent_actions,
-            || {},
-        )
-        .await
-        .map_err(|failure| failure.error)
-        .unwrap();
-    assert_eq!(
-        fx.tx_count() - before,
-        1,
-        "read_bound_receipt must run in 1 tx"
-    );
-    assert_eq!(direct.address.method, "task_bulk_edit");
+    // Warm PostgreSQL's generic plan cache (plan_cache_mode=auto switches on
+    // execution 6) while proving each read_bound_receipt runs in 1 tx.
+    for _ in 0..6 {
+        let before = fx.tx_count();
+        let direct = fx
+            .service
+            .read_bound_receipt(
+                BoundReceiptQuery {
+                    access: token,
+                    locator: ReceiptLocator::Operation(op_id),
+                    project_hint: Some(PROJECT),
+                },
+                agent_actions,
+                || {},
+            )
+            .await
+            .map_err(|failure| failure.error)
+            .unwrap();
+        assert_eq!(
+            fx.tx_count() - before,
+            1,
+            "read_bound_receipt must run in 1 tx"
+        );
+        assert_eq!(direct.address.method, "task_bulk_edit");
+    }
 }
 
 async fn assert_fast_success_wake(fx: &PgFixture, agent: &str, token: &str) {
@@ -65,8 +73,8 @@ async fn assert_fast_success_wake(fx: &PgFixture, agent: &str, token: &str) {
         latency.as_secs_f64() * 1000.0,
     );
     assert!(
-        latency < Duration::from_millis(150),
-        "PG wake latency {latency:?} exceeded wake budget"
+        latency < WAKE_BUDGET,
+        "PG wake latency {latency:?} exceeded {WAKE_BUDGET:?} wake budget"
     );
     assert_eq!(post_wake_tx, 1, "post-wake re-check must run in 1 tx");
     assert!(matches!(
@@ -91,8 +99,8 @@ async fn assert_fast_failure_wake(fx: &PgFixture, agent: &str, token: &str) {
         latency.as_secs_f64() * 1000.0
     );
     assert!(
-        latency < Duration::from_millis(150),
-        "failure wake latency {latency:?} exceeded wake budget"
+        latency < WAKE_BUDGET,
+        "failure wake latency {latency:?} exceeded {WAKE_BUDGET:?} wake budget"
     );
     assert_eq!(
         post_wake_tx, 1,
@@ -130,6 +138,76 @@ async fn complete_while_waiting(
     let latency = committed_at.elapsed();
     let post_wake_tx = fx.tx_count() - before_wake;
     (reply.unwrap(), proof, latency, post_wake_tx)
+}
+
+async fn assert_changes_wake_advances_cache(fx: &PgFixture, token: &str) {
+    let (cmd_id, op_id) = fx.enqueue_agent_op(token, "task_bulk_edit").await;
+    let wait_before = fx.tx_count();
+    let waiter = fx.spawn_wait(token, op_id, Duration::from_secs(10));
+    fx.wait_until_parked(wait_before + 2).await;
+    let before_wake = fx.tx_count();
+    let advances_before = fx.cache_advance_count();
+    complete_via_changes_notify(fx, &cmd_id, op_id).await;
+    let notified_at = StdInstant::now();
+    let (reply, _) = timeout(Duration::from_secs(2), waiter)
+        .await
+        .unwrap()
+        .unwrap();
+    let latency = notified_at.elapsed();
+    let (receipt, _, finished, _) = reply.unwrap();
+    eprintln!(
+        "cl669_pg_changes_wake: latency_ms={:.2} post_wake_tx={} cache_advances={}",
+        latency.as_secs_f64() * 1000.0,
+        fx.tx_count() - before_wake,
+        fx.cache_advance_count() - advances_before,
+    );
+    assert_eq!(finished, Some(true));
+    assert_eq!(
+        fx.cache_advance_count(),
+        advances_before + 1,
+        "Wake::Changes must advance the store cache before waking operation_wait"
+    );
+    assert!(
+        latency < WAKE_BUDGET,
+        "changes wake latency {latency:?} exceeded {WAKE_BUDGET:?} wake budget"
+    );
+    assert_eq!(
+        fx.tx_count() - before_wake,
+        1,
+        "post-wake changes re-check must run in 1 tx"
+    );
+    assert!(matches!(
+        receipt.outcome,
+        ReceiptOutcome::Operation(op) if matches!(op.state, OperationState::Succeeded(_))
+    ));
+}
+
+async fn complete_via_changes_notify(fx: &PgFixture, cmd_id: &str, op_id: Uuid) {
+    let mut tx = fx.pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE checklist.commands
+         SET state='succeeded',result='{\"ok\":true}'::jsonb,
+             terminal_at=clock_timestamp(),semantic_committed=true
+         WHERE command_id=$1",
+    )
+    .bind(cmd_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE checklist.operations
+         SET state='succeeded',revision=revision+1,terminal_at=clock_timestamp()
+         WHERE id=$1",
+    )
+    .bind(op_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("SELECT pg_notify('checklist_changes','')")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
 }
 
 async fn assert_payload_and_message_single_tx(fx: &PgFixture, token: &str) {

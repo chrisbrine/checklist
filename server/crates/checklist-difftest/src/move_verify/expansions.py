@@ -140,6 +140,15 @@ def finish_orchestrations(ledger):
                     "prior_id": record.get("previous_orchestration_id"), "_body": JsonBody(record)})
 
 
+def _ticket_default(data, field, default, purged):
+    value = data.get(field)
+    if purged:
+        return value if type(value) is str else None
+    resolved = default if value is None else value
+    require(type(resolved) is str, f"invalid source ticket {field}")
+    return resolved
+
+
 def ticket(ledger, data, row):
     planned = data.get("planned_assignee")
     kind = planned.get("kind") if isinstance(planned, dict) else planned
@@ -153,6 +162,8 @@ def ticket(ledger, data, row):
     else:
         row["readiness"] = data.get("readiness", "draft")
         require(type(row["readiness"]) is str, "invalid source ticket readiness")
+    row["kind"] = _ticket_default(data, "kind", "work", row["purged"])
+    row["priority"] = _ticket_default(data, "priority", "normal", row["purged"])
     for tag in data.get("tag_ids") or []:
         ledger.row("ticket_tags", "task", {"project_id": row["project_id"], "ticket_id": row["id"], "tag_id": tag})
 

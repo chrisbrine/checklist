@@ -1,5 +1,6 @@
 //! CL-712 oracle: every compact layout against `checklist.epic_incoming_refs`,
-//! which the production trigger maintains in the same transaction.
+//! which the production trigger maintains in the same transaction. CL-769 adds the
+//! production L3 layout (`l3_live`), which the production trigger itself dual writes.
 use crate::identity_fixture::disposable_pool;
 use sqlx::PgPool;
 
@@ -7,6 +8,15 @@ pub(crate) const LAYOUTS: [&str; 4] =
     ["l1_edges", "l2_arrays", "l3_shape_edges", "l4_shape_arrays"];
 const SHAPED: [&str; 2] = ["l3_shape_edges", "l4_shape_arrays"];
 const CURRENT: &str = "l0_current";
+/// The production L3 tables (migrations 070243-070247) behind the same interface.
+pub(crate) const LIVE: &str = "l3_live";
+const COMPARED: [&str; 5] = [
+    "l1_edges",
+    "l2_arrays",
+    "l3_shape_edges",
+    "l4_shape_arrays",
+    LIVE,
+];
 
 /// Per-source proof rows in the form of `move_verify/epic_references.py`
 /// REFERENCE_PROOFS: kind, source, project, count, sha256 of sorted hex targets.
@@ -53,7 +63,7 @@ SELECT p.id, ARRAY[t.target] FROM (
     UNION SELECT target::text FROM checklist.retired_epic_targets
     UNION SELECT target::text FROM l1_edges.targets UNION SELECT target::text FROM l2_arrays.targets
     UNION SELECT target::text FROM l3_shape_edges.targets UNION SELECT target::text FROM l4_shape_arrays.targets
-    UNION SELECT 'absent-target') t
+    UNION SELECT target::text FROM checklist.epic_ref_targets UNION SELECT 'absent-target') t
 CROSS JOIN (SELECT id::text FROM checklist.projects UNION ALL SELECT NULL) p;
 INSERT INTO refproto.probes (project, keys)
 SELECT source_project_id, array_agg(target ORDER BY target COLLATE "C")
@@ -109,10 +119,12 @@ async fn install(pool: &PgPool) {
         include_str!("shadow.sql"),
         include_str!("shadow_trigger.sql"),
         include_str!("random_docs.sql"),
+        include_str!("l3_live.sql"),
     ] {
         exec(pool, body).await;
     }
     install_decisions(pool, CURRENT, "checklist.epic_unproven_sources").await;
+    install_decisions(pool, LIVE, "checklist.epic_unproven_sources").await;
     for layout in LAYOUTS {
         install_decisions(pool, layout, "refproto.unproven_sources").await;
     }
@@ -157,6 +169,16 @@ async fn record_decisions(pool: &PgPool, schema: &str) {
 /// Compare every layout with the oracle: complete edge sets, per-source proof
 /// digests, both lookup directions, unproven sources and consumer decisions.
 pub(crate) async fn assert_layouts_match(pool: &PgPool, step: &str) -> Coverage {
+    assert_some_match(pool, step, &COMPARED).await
+}
+
+/// Compare only the production L3 layout, after writes the prototypes do not model
+/// (move-import Epic proofs, rebuild and backfill).
+pub(crate) async fn assert_live_matches(pool: &PgPool, step: &str) -> Coverage {
+    assert_some_match(pool, step, &[LIVE]).await
+}
+
+async fn assert_some_match(pool: &PgPool, step: &str, layouts: &[&str]) -> Coverage {
     exec(pool, PROBES).await;
     record_decisions(pool, CURRENT).await;
     let oracle_proofs = proofs(pool, CURRENT).await;
@@ -165,15 +187,20 @@ pub(crate) async fn assert_layouts_match(pool: &PgPool, step: &str) -> Coverage 
         0,
         "unproven sources differ at {step}"
     );
-    for layout in LAYOUTS {
+    for layout in layouts {
         assert_layout_matches(pool, layout, step, &oracle_proofs).await;
     }
     let coverage = coverage(pool).await;
     println!(
         "CL-712 oracle step={step} layouts={} {coverage:?}",
-        LAYOUTS.len()
+        layouts.len()
     );
     coverage
+}
+
+/// Edge rows in which `layout` and the oracle differ, without the other checks.
+pub(crate) async fn edge_diff(pool: &PgPool, layout: &str) -> i64 {
+    count(pool, &EDGE_DIFF.replace("@schema@", layout)).await
 }
 
 async fn assert_layout_matches(pool: &PgPool, layout: &str, step: &str, oracle_proofs: &[String]) {
@@ -245,7 +272,7 @@ pub(crate) async fn assert_rejected(pool: &PgPool, sql: &str, code: &str) {
 /// While any source is unproven, every layout keeps every deletion blocked:
 /// Epic deletion refuses, and the purge and media proofs name the source.
 pub(crate) async fn assert_unproven_blocks(pool: &PgPool, event: &str, record: &str) {
-    for schema in std::iter::once(CURRENT).chain(LAYOUTS) {
+    for schema in std::iter::once(CURRENT).chain(COMPARED) {
         let sql = format!(
             "SELECT (SELECT unproven FROM {schema}.epic_delete_blocked('proj-a', 'e-1', '{{}}'))::int
               + (SELECT count(*) FROM {schema}.history_candidates('proj-a', ARRAY['absent-target']) c

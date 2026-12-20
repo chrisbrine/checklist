@@ -76,7 +76,7 @@ pub(super) async fn load_blocked_coworkers(db: &mut PgConnection, s: QueueScope<
            AND ((a.session_id IS NOT NULL AND a.session_id<>$2
                  AND a.details->>'waiting_for_resource' IS NOT NULL)
                 OR s.category='blocked')
-         ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+         ORDER BY CASE COALESCE(t.priority,'normal') WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                   WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, t.key
          LIMIT $3",
     )

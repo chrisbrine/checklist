@@ -348,31 +348,6 @@ pub async fn automatic(
     Ok(summary)
 }
 
-/// The caller holds a verified-primary write and enqueues the frozen job in
-/// the same transaction. A keyset advances even when the candidate changes.
-pub async fn automatic_candidate(
-    db: &mut PgConnection,
-    after: Option<(&str, &str)>,
-) -> Result<Option<(String, String, OffsetDateTime)>, Error> {
-    super::lock(db).await?;
-    let (project, ticket) = after.unzip();
-    Ok(sqlx::query_as(
-        "SELECT t.project_id::text,t.id::text,statement_timestamp()
-         FROM checklist.tickets t JOIN checklist.statuses s
-           ON (s.project_id,s.id)=(t.project_id,t.status_id)
-         JOIN checklist.projects p ON p.id=t.project_id AND NOT p.archived
-         WHERE ($1::text IS NULL OR (t.project_id,t.id)>($1,$2)) AND t.closed_at IS NOT NULL
-           AND (t.purged OR s.category IN ('done','completed','canceled','cancelled'))
-           AND EXISTS(SELECT FROM checklist.objects o WHERE (o.project_id,o.ticket_id)=(t.project_id,t.id)
-                AND o.bucket_role='managed' AND o.state='available' AND o.retain_until<=statement_timestamp()
-                AND checklist.clear_object_reason_v2(o,statement_timestamp()) IS NULL)
-           AND NOT EXISTS(SELECT FROM checklist.storage_jobs j WHERE j.project_id=t.project_id
-                AND j.state IN ('queued','running') AND (j.task_id=t.id
-                  OR (j.kind='object_clear_schedule' AND j.details->>'automatic_ticket_id'=t.id)))
-         ORDER BY t.project_id,t.id LIMIT 1",
-    ).bind(project).bind(ticket).fetch_optional(db).await?)
-}
-
 async fn freeze(
     db: &mut PgConnection,
     project: &str,

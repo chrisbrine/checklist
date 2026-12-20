@@ -4,7 +4,7 @@ import hashlib
 from itertools import groupby, zip_longest
 import re
 
-from derived import DERIVED_READS, VIEW_READS, verify_derived
+from derived import COMPACT_RULES, DERIVED_READS, VIEW_READS, verify_derived
 from evidence import canonical, decode, exact, require
 from move_limits import LIMITS
 from postgres import literal, relation
@@ -301,19 +301,19 @@ triage_memberships actor details exit_id exit_reason exited_at id joined_at proj
 triage_orchestrations authorization_generation details ended_at id prior_id project_id revision session_id started_at state triage_id
 triages archived created_at details id key name project_id revision storage_order updated_at
 workflow_records actor created_at details family id parent_id payload_id project_id revision state task_id
-""".strip().splitlines())}
+""".strip().splitlines())} | COMPACT_RULES.columns
 
 
 FRESH_SEQUENCES = {
     "cleanup_backup_proof_order": "Destination-only allocator for fresh cleanup proofs.",
     "roster_machine_host_history_id_seq": "Destination-only allocator for machine host reports.",
-}
+} | COMPACT_RULES.fresh_sequences
 
 EMPTY_RELATIONS = {
     "agents_scope_revision": "Destination-local cursor revisions begin at the empty frontier.",
     "event_partition_retirement_approvals": "Partition retirement approval belongs to this installation.",
     "ticket_search_grams": "Unused derived index starts empty.",
-}
+} | COMPACT_RULES.empty_relations
 for reason, names in (
     ("Fresh native identity and authority only.", """
         auth_challenges auth_enrollments auth_tokens identity_broker_sessions identity_challenge_bindings
@@ -334,8 +334,8 @@ for reason, names in (
 RELATION_EXCLUSIONS = FRESH_SEQUENCES | EMPTY_RELATIONS
 
 SPECIAL_RELATIONS = {"events_default": "Default event partition is required empty.",
-                     "record_storage_order": "Storage frontier checked against source ordinals."}
-SPECIAL_KINDS = dict.fromkeys(VIEW_READS, "v") | dict.fromkeys(FRESH_SEQUENCES, "S") | {
+                     "record_storage_order": "Storage frontier checked against source ordinals."} | COMPACT_RULES.sequences
+SPECIAL_KINDS = dict.fromkeys(VIEW_READS, "v") | dict.fromkeys(FRESH_SEQUENCES | COMPACT_RULES.sequences, "S") | {
     "events": "p", "record_storage_order": "S",
 }
 
@@ -347,7 +347,7 @@ NON_LEDGER_ROUTES = {
     "verify_garage": {"move_import_objects", "objects", "object_references"},
     "verify_payloads": {"payload_parts", "payloads"},
     "verify_authority": {"epic_reference_fence", "retired_epic_targets", "store_removal_fence"},
-}
+} | COMPACT_RULES.routes
 
 SCHEMA_SQL = """
 SELECT json_build_array(c.relname,c.relkind,a.attname,

@@ -116,7 +116,7 @@ STORE_GATE_SPECS = {
         "review", "review-mutations", "communication", "communication-service", "activity",
     )),
     "triages": ("registry", (), (
-        "triage", "tickets", "project-service", "project-access", "owner-service", "agent-service",
+        "triage", "tickets", "project-service", "project-access", "owner-service", "agent-service", "operations", "projects",
     )),
     "authority": ("registry", ("checklist-client",), (
         "authority", "tickets", "triage", "review", "review-mutations", "communication",

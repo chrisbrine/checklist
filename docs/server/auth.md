@@ -704,6 +704,58 @@ command applies at most once. Refusals (`UNKNOWN_SHIM`, `UNKNOWN_PROCESS`,
 next step without bypassing executable or parent-chain checks. An already closed
 provider MCP client still needs its native runtime to reopen it.
 
+#### Channel recovery (CL-742)
+
+A transient fault on a long-lived container channel refuses at most the calls that
+it touches. It does not close the provider's stdio, and recovery never skips a check.
+Before CL-742 one fault closed the channel, and the provider saw `Transport closed`
+for the rest of its turn.
+
+- **Reply writes.** The shim writes each reply and `list_changed` notice within the
+  rest of the request window or 10 s from the moment the reply is ready, whichever
+  ends later. A timeout reply to a request that used its whole window still reaches
+  a client that reads late. Only a client that reads nothing for that whole budget
+  ends the shim, because a frame cut off part way would corrupt every later reply.
+  This applies to every `checklist mcp` shim, on the Mac and in the container host.
+- **Rechecks.** A refusal of the channel itself (`EXTRA_HOLDER`, `UNKNOWN_PROCESS`,
+  `FOLDER_ROUTE_CHANGED` and the other codes that are not `HOST_UNAVAILABLE`)
+  latches, and the broker closes the channel with that code as before. An operating
+  error (`HOST_UNAVAILABLE`) does not latch: a holder scan that ran out of time,
+  unreadable kernel state, or an overdue or panicked recheck. The call that waited on
+  it gets `HOST_UNAVAILABLE` with a prompt to retry, and the call is not sent. The
+  next call starts a fresh recheck; only a passing one verifies the channel again,
+  and the late result of an overdue recheck never does. At most one recheck runs at a
+  time: an overdue one keeps the slot until it ends, and calls in the meantime get
+  `HOST_UNAVAILABLE` at once. While the operating error lasts, every call is refused
+  with no dispatch, each within its own bound, and the channel serves again as soon as
+  one recheck passes, with no new conversation or turn. During a dispatch, the native
+  proof step runs one fresh recheck after an operating error before it fails, so one
+  slow scan does not revoke an enrollment.
+- **Broker connections.** The shim front end and the broker talk over a socket pair
+  inside the host. An exchange can lose the broker: no reply by the end of the
+  window, or a broken pair. The shim then answers that call with
+  `CHECKLIST_UNAVAILABLE`, or with the unknown outcome of a write that may have been
+  dispatched (reconcile it with `command_status`). It drops the pair and takes a new
+  one before the next call, and sends a `list_changed` notice after that reply. The
+  broker serves one connection at a time, and only the newest. A new connection
+  starts with no enrollment. Its first call rechecks the channel and proves its
+  conversation again. It then resumes the enrollment that the old connection returned
+  to the session cache, or enrolls afresh, all before any dispatch. The channel ends
+  with its broker only after a latched refusal, or when the provider closes its stdio.
+  Before CL-742 a lost exchange made every later call answer `BROKER_REQUIRED` until
+  the channel closed.
+- **Holder scans.** A holder pass that runs out of its 750 ms budget resumes once,
+  with a new budget, at the first process that it did not finish. Each process is
+  read in full before it counts. A holder outside a rule still refuses at once
+  (`EXTRA_HOLDER`), and a missing required holder still refuses after the last
+  process. A scan that runs out of time twice is an operating error, never a pass.
+  The Linux machine broker's Codex holder scan resumes in the same way.
+- **Journal.** A channel that ends with an I/O error logs
+  `checklist-container-host: channel ended: <error>` before `refused HOST_UNAVAILABLE`.
+  A lost broker connection logs
+  `broker connection ended (<error>); the next call connects again`, and the
+  front end logs `Checklist broker connected again`.
+
 #### Linked T3 worktrees (CL-572)
 
 Supported container host and CLI releases (`checklist-container-host.service`

@@ -109,7 +109,7 @@ pub(super) async fn load_active_attempts(
          JOIN checklist.tickets t ON t.project_id=a.project_id AND t.id=a.task_id
          WHERE a.session_id=$1 AND a.state='active'
            AND a.project_id=ANY($2::text[]) AND NOT t.purged
-         ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
+         ORDER BY CASE COALESCE(t.priority,'normal') WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                   WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, a.started_at ASC
          LIMIT 50",
     )

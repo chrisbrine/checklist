@@ -3,6 +3,9 @@ use super::*;
 #[path = "epic_move.rs"]
 mod epic_move;
 
+#[path = "epic_delete_keys.rs"]
+mod epic_delete_keys;
+
 impl Server {
     pub(super) async fn task(&self, title: &str, epic: &Value) -> Value {
         self.owner(

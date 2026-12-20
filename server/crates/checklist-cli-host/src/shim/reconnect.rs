@@ -1,5 +1,7 @@
 //! A supervised shim that started before its machine host could admit it
 //! connects again before a later request, at most once in `RETRY_SPACING`.
+//! A container channel, whose broker runs in the host process, connects again
+//! before the next request after it lost its broker connection (CL-742).
 
 use super::{Channel, DISCONNECTED, StdioInput, unavailable};
 use checklist_cli_skill_status::disconnected;
@@ -17,6 +19,7 @@ pub(super) struct Reconnect {
     connect: Option<Connector>,
     // The start-up connection counts as the first attempt.
     last_attempt: Instant,
+    spacing: Duration,
 }
 
 impl Reconnect {
@@ -24,6 +27,7 @@ impl Reconnect {
         Self {
             connect: None,
             last_attempt: Instant::now(),
+            spacing: RETRY_SPACING,
         }
     }
 
@@ -31,7 +35,18 @@ impl Reconnect {
         Self {
             connect: Some(connect),
             last_attempt: Instant::now(),
+            spacing: RETRY_SPACING,
         }
+    }
+
+    /// An in-process broker hands out a new socket pair at once, so the shim connects
+    /// again before the first request after a loss, with no spacing.
+    pub(super) fn in_process(mut connect: impl FnMut() -> io::Result<Channel> + 'static) -> Self {
+        let mut reconnect = Self::with(Box::new(move || {
+            Box::pin(std::future::ready(connect().map(Some)))
+        }));
+        reconnect.spacing = Duration::ZERO;
+        reconnect
     }
 
     /// Only the macOS supervisor socket can admit a shim later. A shim that
@@ -52,7 +67,7 @@ impl Reconnect {
 
     async fn restore(&mut self, channel: &mut Option<Channel>, deadline: Instant) {
         let now = Instant::now();
-        if channel.is_some() || now < self.last_attempt + RETRY_SPACING {
+        if channel.is_some() || now < self.last_attempt + self.spacing {
             return;
         }
         let Some(connect) = self.connect.as_mut() else {

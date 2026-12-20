@@ -185,7 +185,7 @@ async fn an_overdue_unverified_recheck_closes_before_dispatch() {
     assert_recheck_closed_before_dispatch(&mut host, "HOST_UNAVAILABLE").await;
     gate.release();
     gate.wait_finished().await;
-    assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
+    assert_eq!(supervisor.is_verified_nonblocking(), Err(Refusal::Unavailable));
 }
 
 /// CL-710 acceptance 2b: an overdue background recheck on a verified channel closes
@@ -205,7 +205,7 @@ async fn an_overdue_verified_recheck_closes_and_ignores_late_success() {
         assert!(send_and_read(&mut io, &request(3, "tools/call", Some(A))).await.is_none());
         gate.release();
         gate.wait_finished().await;
-        assert_eq!(observed.check().await, Err(Refusal::Unavailable));
+        assert_eq!(observed.is_verified_nonblocking(), Err(Refusal::Unavailable));
     })
     .await;
 }

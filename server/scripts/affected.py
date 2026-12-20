@@ -9,6 +9,7 @@ import subprocess
 
 from affected_inputs import TestInputs
 from affected_paths import git_changed_paths, owns_test_path, within, workspace_packages
+from affected_scripts import add_script_paths, only_script_commands, script_commands
 from affected_store import (
     FULL_CATALOG_GATES, STORE_CORE, STORE_FACADE, STORE_FOUNDATION, STORE_RUNTIME,
     gate_dependents, is_store_area, register_store_gates, reverse_dependents,
@@ -85,34 +86,20 @@ GATE_PATHS = {
         + PARITY_SHARED_PATHS.get(gate, ())
         for gate in PARITY_GATES
     },
-    "backup_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "activity": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "retention_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "communication": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "authority": (IDENTITY_FIXTURE, "crates/checklist-difftest/tests/browser_reader/reader.rs"),
     "media_authoring": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
-    "media_decisions": (IDENTITY_FIXTURE,),
     "media_decisions_terminal": (
         IDENTITY_FIXTURE,
         "crates/checklist-difftest/tests/media_decisions/round_fixture.rs",
         "crates/checklist-difftest/tests/media_decisions/terminal.rs",
     ),
-    "media_intake": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "owner_inbox": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "owner_agents": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "owner_slice": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "project_transfer": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "projects": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
-    "review": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "harness": (IDENTITY_FIXTURE,),
     "s3_backend": ("edge", TRANSFER_QUALIFICATION, *EDGE_QUALIFICATION_SQL),
     "move_export": (MOVE_FIXTURE_ROOTS[0],),
     "move_import": (MOVE_FIXTURE_ROOTS[1],),
     "move_verify": (*MOVE_FIXTURE_ROOTS[1:], "crates/checklist-difftest/src/move_verify"),
     "native_capture": (*ASSEMBLED_INPUTS, TRANSFER_QUALIFICATION),
     "native_cli": ASSEMBLED_INPUTS,
-    "native_desktop": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "native_handoff": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "native_t3": (
         "crates/checklist-difftest/tests/identity/fixtures.rs",
         "crates/checklist-cli-native/src/providers/tests/t3",
@@ -122,6 +109,11 @@ GATE_PATHS = {
     ),
     **dict.fromkeys(("object_retention", "incremental_backups"), (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION)),
     "triages": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
+    **dict.fromkeys((
+        "activity", "backup_records", "communication", "harness", "media_decisions", "media_intake",
+        "native_desktop", "native_handoff", "owner_agents", "owner_inbox", "owner_slice",
+        "project_transfer", "retention_records", "review",
+    ), (IDENTITY_FIXTURE,)),
 }
 FIXTURE_GATES = {
     "3A": ("projects", "parity_projects"),
@@ -360,6 +352,7 @@ class Selection:
         self.library = False
         self.workspace = False
         self.web_app = False
+        self.script_tests = set()
         self.prerequisite_builds = []
         self.ready = ({gate for gate in ASSEMBLED_SERVICE_GATES if not missing_service_input(gate)}
                       if mode != "build" else set())
@@ -375,7 +368,7 @@ class Selection:
         build_only = self.mode == "build"
         if build_only and any(routes.is_edge_qualification_source(path, include_shared=True) for path in paths):
             self.prerequisite_builds.append(cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
-        for path in add_web_paths(self, routes, paths, within):
+        for path in add_web_paths(self, routes, add_script_paths(self, paths), within):
             self.add(*routes.for_path(path, build_only=build_only))
 
     def test_commands(self, whole_assembled, assembled_flags):
@@ -426,6 +419,7 @@ class Selection:
             if op == "test":
                 yield from self.test_commands(whole_assembled, assembled_flags)
         yield from web_commands(self)
+        yield from script_commands(self)
 
 
 def plan(root, paths, mode, all_requested=False, *, routes=None):
@@ -440,7 +434,7 @@ def plan(root, paths, mode, all_requested=False, *, routes=None):
 
     selected.workspace = all_requested or bool(workspace_inputs)
     commands = list(selected.commands())
-    if mode == "check" and commands:
+    if mode == "check" and not only_script_commands(commands):
         # Source caps and limits for the whole workspace (about 25 s warm). The selected Cargo operations below run Clippy for
         # the selected crates; the full gate keeps the workspace-wide strict Clippy and the Linux audit.
         commands.insert(0, ["./scripts/check-quality.sh", "--source-only"])

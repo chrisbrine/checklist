@@ -131,13 +131,22 @@ class LegacyDefaults(unittest.TestCase):
     def test_ticket_and_group_defaults_respect_tombstones_and_nulls(self):
         stub = type("BundleProof", (), {"manifest": {"managed_inventory": []}})()
         with closing(Ledger(":memory:", stub)) as ledger:
-            for ident, data, expected in (("live", {}, "draft"), ("ready", {"readiness": "ready"}, "ready"),
-                                          ("purged", {"purged": True}, None)):
+            for ident, data, expected in (
+                ("live", {}, ("draft", "work", "normal")),
+                ("explicit-null", {"kind": None, "priority": None}, ("draft", "work", "normal")),
+                ("ready", {"readiness": "ready", "kind": "bug", "priority": "high"}, ("ready", "bug", "high")),
+                ("purged", {"purged": True}, (None, None, None)),
+                ("purged-null", {"purged": True, "kind": None, "priority": None}, (None, None, None)),
+            ):
                 ledger.record_ready("task", record("task", ident, data))
-                self.assertEqual(ledger.expected_row("tickets", "fixture-project", ident)["readiness"], expected)
+                projected = ledger.expected_row("tickets", "fixture-project", ident)
+                self.assertEqual((projected["readiness"], projected["kind"], projected["priority"]), expected)
             for field in ("readiness", "archived", "trashed", "purged"):
                 with self.subTest(field=field), self.assertRaises(Refusal):
                     ledger.record_ready("task", record("task", "invalid", {field: None}))
+            for field in ("kind", "priority"):
+                with self.subTest(field=field), self.assertRaises(Refusal):
+                    ledger.record_ready("task", record("task", "invalid-type", {field: 123}))
             ledger.record_ready("group", record("group", "epic", {"kind": "epic"}))
             self.assertIs(ledger.expected_row("epics", "fixture-project", "epic")["archived"], False)
             with self.assertRaises(Refusal):

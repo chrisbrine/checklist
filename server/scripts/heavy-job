@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# Admit one heavy disposable test job at a time per host (CL-775).
+# Usage: server/scripts/heavy-job [--label NAME] [--timeout SECONDS] -- COMMAND [ARGS...]
+#        server/scripts/heavy-job --check
+set -eu
+exec python3 -B "$(dirname "$0")/heavy_job.py" "$@"

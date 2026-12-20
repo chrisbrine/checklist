@@ -15,6 +15,26 @@ GROUP BY source_project_id,source_kind,source_id
 ORDER BY source_project_id,source_kind,source_id
 """
 
+# CL-769: the compact L3 layout that the same trigger and the importer dual write. A
+# source's edge set is its shape's keys plus its edge rows, read as the same proof rows.
+COMPACT_REFERENCE_PROOFS = """
+WITH edges AS (
+  SELECT s.source_kind,s.source_id,s.source_project_id,t.target FROM checklist.epic_ref_edges e
+  JOIN checklist.epic_ref_sources s ON s.id=e.source JOIN checklist.epic_ref_targets t ON t.id=e.target
+  UNION ALL
+  SELECT s.source_kind,s.source_id,s.source_project_id,t.target FROM checklist.epic_ref_sources s
+  JOIN checklist.epic_ref_shape_keys k ON k.shape=s.shape JOIN checklist.epic_ref_targets t ON t.id=k.target)
+SELECT json_build_array(source_kind,source_id,source_project_id,count(*),
+  encode(sha256(convert_to(string_agg(encode(convert_to(target,'UTF8'),'hex'),
+      ',' ORDER BY target COLLATE "C"),'UTF8')),'hex'))
+FROM edges
+GROUP BY source_project_id,source_kind,source_id
+ORDER BY source_project_id,source_kind,source_id
+"""
+COMPACT_REFERENCE_TABLES = frozenset("""
+epic_ref_edges epic_ref_shape_keys epic_ref_shapes epic_ref_sources epic_ref_targets
+""".split())
+
 # Families the importer stores in `storage_jobs`, which the structural index leaves out.
 # Import walks each whole body for Epic IDs, so an oversized one records no unproven row.
 STORAGE_JOB_FAMILIES = {"storage_job", "cleanup_job"}
@@ -59,6 +79,16 @@ def summarize(groups):
 
 def read_reference_proof(target):
     return summarize(target.rows(REFERENCE_PROOFS))
+
+
+def read_compact_reference_proof(target):
+    return summarize(target.rows(COMPACT_REFERENCE_PROOFS))
+
+
+def verify_compact_layout(target, proof):
+    """The dual-written compact layout holds exactly the verified Epic reference sets."""
+    require(exact(read_compact_reference_proof(target), proof), "destination compact Epic reference layout differs")
+    return proof
 
 
 class EpicReferences:

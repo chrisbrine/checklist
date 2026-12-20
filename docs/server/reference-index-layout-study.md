@@ -250,6 +250,38 @@ Rollback: up to step 6, redeploy the previous consumers (L0 is still maintained)
 tables. After step 6, rebuild L0 from the source documents with the same backfill tooling; that is why
 step 6 waits for a soak and a backup generation.
 
+### 6.1 Phase A as built (CL-769, 19 December 2026)
+
+Steps 1-4 are migrations `070243`-`070247`; readers are unchanged (step 5 onward: CL-782). Changes
+from the plan above:
+
+- **Backfill copies L0, not the document.** L0 can hold targets the current document would not
+  produce (move-import Epic proofs, rows indexed by older trigger versions), so each source's L3 set
+  is its exact L0 set; the re-read document (still `FOR SHARE`) only decides which targets are its
+  shape's keys. The rest are values, counted as drift. A last walk copies L0 sources that have no
+  structural row (importer raw record IDs).
+- **Importer.** `epic_proof_insert_epic_incoming_refs.sql` writes both layouts in one statement.
+- **Shapes by key strings.** A shape is found by the SHA-256 of its hex-encoded keys in bytewise
+  order and confirmed by its stored key strings, so known shapes never touch the dictionary; the
+  dual write also skips L3 when L0's token set is unchanged and edits only the changed values when
+  the shape is unchanged. Covering indexes (`targets (target) INCLUDE (id)`, the source key
+  `INCLUDE (id, shape)`) make those lookups index-only.
+- **Operator control.** `epic_ref_backfill_run` and `epic_ref_validate_run` are procedures that
+  commit per batch (200 ms lock timeout, pause ratio, WAL budget, stop flag, resumable);
+  `epic_ref_l3_disable` stops L3 writes at once, `epic_ref_l3_rebuild` empties and restarts it, and
+  `epic_ref_l3_retire` (the phase A rollback) empties it and leaves it off. A passing validation on
+  the current backfill is recorded in `epic_ref_layout.validated_run`.
+
+Rehearsal on a 40 % production-shaped store (480,000 sources, 17.6 M L0 rows; SSD, 48 MiB/s write
+cap, production-like settings): migrations 83 ms; backfill 19 min with concurrent writes and 0
+conflicts; validation 194 s with 0 differences; L3 **14.0 %** of L0 (71.4 vs 508.9 bytes per edge);
+every single-target and single-source lookup under 0.3 ms p99, a 568-key batch 3.1 ms and a
+10,000-key set 49 ms. **WAL did not reproduce section 4:** right after a checkpoint the dual write
+wrote 333 KB per new source against 170 KB for L0 alone (L3 adds about as much as L0), dominated by
+full-page images of random leaves in the dictionary and the reverse edge index; the backfill wrote
+about 2.7 GB, including its row locks. Re-measuring steady-state WAL is part of CL-782 before the
+reader cutover. Evidence: `/evidence/checklist/2026-12-19-nalgrove-cl-769/`.
+
 ## 7. Not measured
 
 Concurrency (contention on hot dictionary rows and on the edge-index leaves of hot targets, the 40001

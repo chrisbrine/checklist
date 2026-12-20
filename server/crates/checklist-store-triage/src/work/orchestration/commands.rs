@@ -237,7 +237,7 @@ impl TriageWrite<'_> {
                 details["resume_reason"] = json!(input.reason);
                 (previous, "progress")
             }
-            _ => return Err(Fault::code("FORBIDDEN")),
+            (_, previous) => return Err(Current::resume_refusal(previous, self.actor)),
         };
         if let Some(progress) = previous.details.get("progress") {
             details[progress_field] = progress.clone();

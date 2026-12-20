@@ -11,7 +11,7 @@ On 18 December 2026, production `pg_stat_statements` still showed the superseded
 To prevent historical work from being misattributed to a current release even when the deploy route builds without `--build-arg CHECKLIST_BUILD_COMMIT`:
 
 - **Self-determined runtime identity (`diagnostics_summary.service`):** `build_id` reads `CHECKLIST_BUILD_COMMIT` when supplied at build time and reports `"development"` when unset (including current production builds until the Fleet deploy runner passes `--build-arg CHECKLIST_BUILD_COMMIT`). Alongside `build_id`, the server always determines and exposes two per-release/per-process fields itself without external build args:
-  - `executable_sha256`: 64-character lowercase hex SHA-256 of the running server binary (`std::env::current_exe()`), matching the deploy record's native binary digest and changing on every compiled release.
+  - `executable_sha256`: 64-character lowercase hex SHA-256 of the running server binary, computed once at server start from `/proc/self/exe` (safe fallback to `std::env::current_exe()` with a recorded reason) and read from cache on `diagnostics_summary` without touching the database connection, matching the deploy record's native binary digest and changing on every compiled release.
   - `started_at`: UTC RFC3339 process start timestamp read from `/proc/self` metadata on Linux (fallback: cached first-init UTC time on non-Linux).
 - **Build identity in reports:** Every workload report records `service_version`, `build_commit`, `executable_sha256`, `process_started_at`, `build_profile`, `transfer_edge_sha256` (or explicit `not_bundled_in_dev_build`), `postgres_version`, and `latest_migration` (`public._sqlx_migrations`).
 - **Hard invalidation on boundaries (`attribute_window`):** Any window whose `start` and `end` snapshots differ in `executable_sha256`, `process_started_at`, `build_commit`, `service_version`, `postgres_version`, `latest_migration`, `deploy_started_at`, `db_stats_reset`, `pg_stat_statements_reset`, `pg_stat_statements_dealloc`, show counter regression, OR whose `start.observed_at_utc` predates `process_started_at` / `deploy_started_at` returns `invalidated` (`release_boundary_crossed`, `window_predates_process_start`, `counter_reset_detected`, `statement_counter_reset_detected`, or `counter_regression_detected`) with `db_delta = null`.
@@ -54,7 +54,7 @@ Fixture corpus `wl_disposable_120t_180m_154j_12o`: 2 projects, 120 tickets (60 q
 | `read_ticket_page_compact` | `reads` | 10 | <= 11 | 17,453 | <= 21,200 | 129 | <= 226 | <= 4.6 | 827-847 KiB | <= 1,783 KiB |
 | `read_task_context` | `reads` | 23 | <= 24 | 5,750-5,752 | <= 7,159 | 1,139-1,163 | <= 1,518 | <= 1,518.0 | 802-829 KiB | <= 1,756 KiB |
 | `read_browser_rich_tickets` | `reads` | 14 | <= 15 | 28,216-28,231 | <= 34,134 | 223 | <= 343 | <= 13.8 | 1,119-1,122 KiB | <= 2,195 KiB |
-| `claim_work_productive` | `claims` | 70 | <= 71 | 6,572-6,578 | <= 8,150 | 2,724-2,741 | <= 3,491 | <= 3,491.0 | 905-909 KiB | <= 1,876 KiB |
+| `claim_work_productive` | `claims` | 70 | <= 71 | 6,572-6,578 | <= 8,150 | 4,143-4,166 (temporary, CL-769 dual write; pre-L3 2,724-2,741, Phase C restores <= 3,491) | <= 5,272 | <= 5,272.0 | 905-909 KiB | <= 1,876 KiB |
 | `claim_work_contended` | `claims` | 49 | <= 50 | 4,941-4,944 | <= 6,189 | 321-323 | <= 468 | n/a | 901-904 KiB | <= 1,868 KiB |
 | `claim_work_lock_wait` | `claims` | 70 | <= 71 | 6,573-6,578 | <= 8,150 | 1,650-1,662 | <= 2,142 | <= 2,142.0 | 912-913 KiB | <= 1,882 KiB |
 | `change_feed_initial` | `change_feeds` | 18 | <= 19 | 2,932 | <= 3,775 | 441-442 | <= 617 | <= 308.5 | 898-899 KiB | <= 1,861 KiB |
@@ -63,7 +63,7 @@ Fixture corpus `wl_disposable_120t_180m_154j_12o`: 2 projects, 120 tickets (60 q
 | `queue_claim_productive` | `background_queues` | 24 | <= 25 | 1,040 | <= 1,504 | 150 | <= 252 | <= 63.0 | 898-901 KiB | <= 1,864 KiB |
 | `queue_claim_empty_poll` | `background_queues` | 20 | <= 21 | 460 | <= 808 | 368 | <= 524 | n/a | 900-901 KiB | <= 1,864 KiB |
 | `backup_preseal_batch` | `backups` | 24 | <= 25 | 1,970 | <= 2,620 | 684-685 | <= 921 | <= 92.1 | 2,237-2,681 KiB | <= 4,534 KiB |
-| `backup_incremental_capture` | `backups` | 175 | <= 176 | 14,617 | <= 17,797 | 2,668-2,678 | <= 3,412 | <= 3,412.0 | 1,438-1,470 KiB | <= 2,717 KiB |
+| `backup_incremental_capture` | `backups` | 175 | <= 176 | 14,617 | <= 17,797 | 3,611-3,620 (temporary, CL-769 dual write; pre-L3 2,668-2,678, Phase C restores <= 3,412) | <= 4,589 | <= 4,589.0 | 1,438-1,470 KiB | <= 2,717 KiB |
 
 ## Shipped-Budget Negative Proofs and Monitoring Overhead
 

@@ -1,29 +1,40 @@
-//! CL-761: a clear schedule computes the reasons for its whole candidate set in
-//! one plan. Each item must keep the reason `clear_object_reason_v2` gives it.
+//! CL-761 and CL-772: a clear schedule and the automatic clear candidate compute
+//! the reasons for their whole candidate set in one plan. Each item must keep the
+//! reason `clear_object_reason_v2` gives it.
 use super::*;
 
+#[path = "auto_candidate.rs"]
+mod auto_candidate;
+pub(crate) use auto_candidate::held_candidates;
+
 const MIX: &str = "reason-mix";
+const OBJECTS: usize = 25;
+
+type Reasons = [(&'static str, Option<&'static str>); OBJECTS];
 
 /// Each fixture object and its reason while the reference index is proved.
-const PROVED: [(&str, Option<&str>); 22] = [
+const PROVED: Reasons = [
     ("attachment_hold", Some("active_hold")),
+    ("attempt", Some("ticket_work_pending")),
     ("backed", None),
     ("due", Some("backup_required")),
     ("flag", Some("active_hold")),
     ("future", Some("not_due")),
-    ("hold_expired", Some("backup_required")),
+    ("hold_expired", None),
     ("hold_row", Some("active_hold")),
-    ("hold_source_ref", Some("backup_required")),
+    ("hold_source_ref", None),
     ("human", Some("ticket_work_pending")),
+    ("purged", None),
     ("reader", Some("active_reader")),
     ("reader_admission", Some("active_reader")),
     ("reference", Some("active_reference")),
     ("reopened", Some("ticket_open")),
     ("retained", Some("retained_reference")),
     ("retained_by_key", Some("retained_reference")),
+    ("review", Some("ticket_work_pending")),
     ("sealed", None),
     ("sealed_removed", Some("backup_required")),
-    ("series_head", Some("backup_required")),
+    ("series_head", None),
     ("trash_pending", Some("removal_in_flight")),
     ("trashed", Some("protected_trash")),
     ("verify", Some("ticket_work_pending")),
@@ -45,7 +56,9 @@ pub(crate) async fn reason_parity() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    assert_reasons(&g, PROVED).await;
+    // Every phase runs before the verdict, so one broken branch shows all it changes.
+    let mut problems = both(&g, "proved", PROVED).await;
+    let unproved_reasons = PROVED.map(|(name, reason)| (name, unproved(reason)));
     sqlx::query(
         "INSERT INTO checklist.epic_unproven_sources(source_kind,source_id,source_project_id,reason)
          VALUES ('record','source:rm-unproven',$1,'invalid_payload')",
@@ -54,7 +67,31 @@ pub(crate) async fn reason_parity() {
     .execute(&g.f.pool)
     .await
     .unwrap();
-    assert_reasons(&g, PROVED.map(|(name, reason)| (name, unproved(reason)))).await;
+    problems.extend(both(&g, "unproven source", unproved_reasons).await);
+    // CL-774: the fence alone, with no unproven source left.
+    sqlx::raw_sql(
+        "DELETE FROM checklist.epic_unproven_sources;
+         UPDATE checklist.epic_reference_fence SET index_ready=false WHERE singleton",
+    )
+    .execute(&g.f.pool)
+    .await
+    .unwrap();
+    let state: (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM checklist.epic_unproven_sources),
+                (SELECT index_ready FROM checklist.epic_reference_fence WHERE singleton)",
+    )
+    .fetch_one(&g.f.pool)
+    .await
+    .unwrap();
+    assert_eq!(state, (0, false));
+    problems.extend(both(&g, "unready fence", unproved_reasons).await);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+async fn both(g: &Gear, phase: &str, expected: Reasons) -> Vec<String> {
+    let mut problems = reasons(g, phase, expected).await;
+    problems.extend(auto_candidate::candidates(g, phase, expected).await);
+    problems
 }
 
 /// Branches after `reference_unproved` in `clear_object_reason` give way to it.
@@ -67,22 +104,27 @@ fn unproved(reason: Option<&str>) -> Option<&str> {
     }
 }
 
-async fn assert_reasons(g: &Gear, expected: [(&str, Option<&str>); 22]) {
+/// Each item whose frozen reason differs from the function or from its label.
+async fn reasons(g: &Gear, phase: &str, expected: Reasons) -> Vec<String> {
     let page = g
         .routes
         .create(&g.f.owner.access_token, MIX, &Filter::default(), Some(200))
         .await
         .unwrap();
-    assert_eq!(page.summary.item_count, 22);
+    assert_eq!(page.summary.item_count as usize, OBJECTS);
     let rows = scheduled_and_function_reasons(g, page.summary.id).await;
-    for (name, scheduled, function) in &rows {
-        assert_eq!(scheduled, function, "{name}: schedule and function differ");
-    }
-    let actual: Vec<_> = rows
-        .iter()
-        .map(|(name, reason, _)| (name.as_str(), reason.as_deref()))
-        .collect();
-    assert_eq!(actual, expected);
+    assert_eq!(rows.len(), OBJECTS);
+    rows.iter()
+        .zip(expected)
+        .filter(|((name, scheduled, function), (label_name, label))| {
+            scheduled != function || name != label_name || scheduled.as_deref() != *label
+        })
+        .map(|((name, scheduled, function), (_, label))| {
+            format!(
+                "{phase}: schedule {name}={scheduled:?}, function {function:?}, label {label:?}"
+            )
+        })
+        .collect()
 }
 
 /// The schedule's frozen reason next to `clear_object_reason_v2` at the

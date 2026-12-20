@@ -1,3 +1,4 @@
+use super::process_identity::{self, ProcessIdentity};
 use super::*;
 use checklist_store_projects::ReadError;
 
@@ -13,7 +14,14 @@ impl ReadContext<'_> {
         let (mut tx, subject) = self.scoped_snapshot(access, audience).await?;
         compatibility_grant(&mut tx, &subject, project, method).await?;
         let data = match method {
-            "diagnostics_summary" => diagnostics(&mut tx, project).await?,
+            "diagnostics_summary" => {
+                let snapshot = diagnostics(&mut tx, project).await?;
+                tx.commit().await?;
+                return Ok(build_diagnostics_response(
+                    snapshot,
+                    process_identity::cached_process_identity(),
+                ));
+            }
             "source_execution_get" => {
                 let execution = args["execution_id"].as_str().ok_or(Error::InvalidInput)?;
                 source_execution(&mut tx, project.ok_or(Error::InvalidInput)?, execution).await?
@@ -118,6 +126,12 @@ const PROJECT_FAMILIES: &str = include_str!("diagnostics_project_families.sql");
 const INSTALL_FAMILIES: &str = include_str!("diagnostics_install_families.sql");
 const BACKUP_TELEMETRY: &str = include_str!("diagnostics_backup_telemetry.sql");
 
+struct DiagnosticsSnapshot {
+    observed_at: String,
+    record_counts: serde_json::Map<String, Value>,
+    backup: Option<Value>,
+}
+
 async fn table_counts(
     db: &mut PgConnection,
     project: Option<&str>,
@@ -137,7 +151,10 @@ async fn table_counts(
     }
 }
 
-async fn diagnostics(db: &mut PgConnection, project: Option<&str>) -> Result<Value, Error> {
+async fn diagnostics(
+    db: &mut PgConnection,
+    project: Option<&str>,
+) -> Result<DiagnosticsSnapshot, Error> {
     let mut counts = table_counts(db, project).await?;
     let (project_count, families): (i64, Vec<(String, i64)>) = match project {
         Some(project) => (
@@ -145,7 +162,10 @@ async fn diagnostics(db: &mut PgConnection, project: Option<&str>) -> Result<Val
                 .bind(project)
                 .fetch_one(&mut *db)
                 .await?,
-            sqlx::query_as(PROJECT_FAMILIES).bind(project).fetch_all(&mut *db).await?,
+            sqlx::query_as(PROJECT_FAMILIES)
+                .bind(project)
+                .fetch_all(&mut *db)
+                .await?,
         ),
         None => (
             sqlx::query_scalar("SELECT count(*)::bigint FROM checklist.projects")
@@ -160,63 +180,95 @@ async fn diagnostics(db: &mut PgConnection, project: Option<&str>) -> Result<Val
         let count: i64 = sqlx::query_scalar(
             "SELECT GREATEST(pg_stat_get_live_tuples(c.oid),COALESCE(NULLIF(c.reltuples,-1)::bigint,0)) \
              FROM pg_catalog.pg_class c WHERE c.oid='checklist.commands'::regclass",
-        ).fetch_one(&mut *db).await?;
+        )
+        .fetch_one(&mut *db)
+        .await?;
         counts.insert("command_receipt".into(), json!(count));
-        Some(sqlx::query_scalar(BACKUP_TELEMETRY).fetch_one(&mut *db).await?)
+        Some(
+            sqlx::query_scalar(BACKUP_TELEMETRY)
+                .fetch_one(&mut *db)
+                .await?,
+        )
     } else {
         None
     };
-    let observed_at: String = sqlx::query_scalar("SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
-        .fetch_one(db).await?;
-    let proc_id = process_identity();
-    let mut body = json!({"schema_version":1,"observed_at":observed_at,"record_counts":counts,
-        "service":{"version":env!("CARGO_PKG_VERSION"),"build_id":service_build_id(option_env!("CHECKLIST_BUILD_COMMIT")),
-            "executable_sha256":proc_id.executable_sha256,"started_at":proc_id.started_at,"build_number":0,"state":"responsive"}});
-    if let Some(backup) = backup {
-        body["backup"] = backup;
-    }
-    Ok(body)
-}
-
-struct ProcessIdentity { executable_sha256: Option<String>, started_at: String }
-
-fn process_identity() -> &'static ProcessIdentity {
-    static ID: std::sync::OnceLock<ProcessIdentity> = std::sync::OnceLock::new();
-    ID.get_or_init(|| ProcessIdentity {
-        executable_sha256: std::env::current_exe().ok().and_then(|p| std::fs::File::open(p).ok()).and_then(hash_reader),
-        started_at: process_started_at(),
+    let observed_at: String = sqlx::query_scalar(
+        "SELECT to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(DiagnosticsSnapshot {
+        observed_at,
+        record_counts: counts,
+        backup,
     })
 }
 
-fn hash_reader(mut reader: impl std::io::Read) -> Option<String> {
-    let (mut ctx, mut buf) = (ring::digest::Context::new(&ring::digest::SHA256), [0u8; 65_536]);
-    loop {
-        let n = std::io::Read::read(&mut reader, &mut buf).ok()?;
-        if n == 0 { break; }
-        ctx.update(&buf[..n]);
+fn build_diagnostics_response(
+    snapshot: DiagnosticsSnapshot,
+    proc_id: Option<&ProcessIdentity>,
+) -> Value {
+    let executable_sha256 = proc_id.and_then(|id| id.executable_sha256.as_deref());
+    let started_at = proc_id.map(|id| id.started_at.as_str());
+    let mut body = json!({
+        "schema_version": 1,
+        "observed_at": snapshot.observed_at,
+        "record_counts": snapshot.record_counts,
+        "service": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "build_id": service_build_id(option_env!("CHECKLIST_BUILD_COMMIT")),
+            "executable_sha256": executable_sha256,
+            "started_at": started_at,
+            "build_number": 0,
+            "state": "responsive",
+        }
+    });
+    if let Some(backup) = snapshot.backup {
+        body["backup"] = backup;
     }
-    Some(ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn process_started_at() -> String {
-    std::fs::metadata("/proc/self").and_then(|m| m.modified()).map(time::OffsetDateTime::from)
-        .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
-        .format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+    body
 }
 
 fn service_build_id(commit: Option<&str>) -> &str {
-    commit.map(str::trim).filter(|value| !value.is_empty()).unwrap_or("development")
+    commit
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("development")
 }
 
 fn add_family_counts(counts: &mut serde_json::Map<String, Value>, families: Vec<(String, i64)>) {
     const LABELS: &[&str] = &[
-        "message", "request", "attachment", "review", "review_request", "finding",
-        "finding_resolution", "manifest", "source_capture", "source_execution", "checkpoint",
-        "direction_disposition", "task_alias", "policy_revision", "taxonomy_revision",
-        "project_context_revision", "batch_disposition", "storage_hold", "cleanup_preview",
-        "handoff", "delegation", "media_review_type", "media_review_type_revision",
-        "media_round", "media_review_context", "media_context_attention", "media_item",
-        "media_candidate", "media_item_target", "media_round_manifest", "media_suggestion",
+        "message",
+        "request",
+        "attachment",
+        "review",
+        "review_request",
+        "finding",
+        "finding_resolution",
+        "manifest",
+        "source_capture",
+        "source_execution",
+        "checkpoint",
+        "direction_disposition",
+        "task_alias",
+        "policy_revision",
+        "taxonomy_revision",
+        "project_context_revision",
+        "batch_disposition",
+        "storage_hold",
+        "cleanup_preview",
+        "handoff",
+        "delegation",
+        "media_review_type",
+        "media_review_type_revision",
+        "media_round",
+        "media_review_context",
+        "media_context_attention",
+        "media_item",
+        "media_candidate",
+        "media_item_target",
+        "media_round_manifest",
+        "media_suggestion",
         "media_decision",
     ];
     for &label in LABELS.iter().chain(&["other"]) {

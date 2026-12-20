@@ -106,36 +106,110 @@ service-gate layout:
 To reproduce the full service-gate layout on Nalgrove from an agent session
 (using disposable containers as root, matching `server/scripts/service-gates-remote.sh`):
 
-1. Create a disposable scratch directory under `/srv/scratch/studio/<run>` and an
-   isolated Docker bridge network outside gate slots 1–4 (for example
-   `--subnet 198.19.255.128/29`).
-2. Start disposable `postgres:19.0-alpine` on that network with `-v <work>/pgdata:/fixture-pg`,
-   `-e PGDATA=/fixture-pg/data`, `-e POSTGRES_HOST_AUTH_METHOD=trust`,
-   `-e POSTGRES_DB=checklist_2b`, and `-c listen_addresses=127.0.0.1 -p <pg_port>`.
-3. Write `<work>/garage-admin-token` (`checklist-service-gates-fixture`, mode
-   `0600` owned by the test UID, e.g. `1002:1002`) and `<work>/garage.toml` with
-   `[s3_api]` on `127.0.0.1:<s3_port>`, `rpc_bind_addr` on `127.0.0.1:<rpc_port>`,
-   and `[admin]` on `127.0.0.1:<admin_port>` pointing to
+Every container below carries the per-host caps from
+`server/scripts/heavy_budget.json` (CL-775), as the gate script does. Get the
+`docker run` arguments from the helper, for example
+`mapfile -t caps <<< "$(python3 -B /srv/ai/workspaces/checklist/server/scripts/disposable_caps.py flags --role pg --tmpfs /var/lib/postgresql)"`
+in a script file (the Fleet delete guard refuses process substitution) and
+start the container with `docker run "${caps[@]}" ...`. On Nalgrove the
+`pg` role gives `--memory 4g --memory-swap 4g --device-write-bps /dev/md0:48mb
+--tmpfs /var/lib/postgresql:size=256m`; use `--role garage` (512 MiB, tmpfs
+448 MiB) and `--role runner` (6 GiB, tmpfs 4 GiB) for the other two, and pass
+each `--tmpfs` through the helper instead of straight to Docker.
+`disposable_caps.py describe --role <role>` prints the caps for your notes and
+`disposable_caps.py readback --pid <container PID>` reads the applied cgroup
+`io.max`, `memory.max` and `memory.swap.max`; record them next to every timing.
+Run fixture loads over about 1 GB, rehearsals and multi-GB copies through
+`server/scripts/heavy-job -- <command>` ([rule](../agents/project-rules-cleanup.md#build-and-check-efficiency-owner-direction-29-november-2026)).
+
+Bulk test data goes on the HDD, not the SSD array or a large tmpfs (owner
+direction, 19 December 2026; tmpfs spills into the swap files on `md0`).
+`disposable_caps.py bulk-dir <run>` creates and prints
+`/mnt/pool/scratch/checklist-tests/<run>` (btrfs, copy-on-write off; its Trash
+is `/mnt/pool/scratch/.trash`, so retire it with `sudo fleet-trash`). Put the
+PostgreSQL data directory and any multi-GB fixture files there; the caps
+include a write cap on the HDD array (`/dev/md127`) too. Start disposable
+PostgreSQL with the arguments from `disposable_caps.py pg-args`
+(`-c fsync=off -c synchronous_commit=off -c full_page_writes=off`) unless the
+run reaches the production durability guards (importer, cutover owner grant,
+protected upgrade: `move_import`, `move_verify`, `scenarios` and the assembled
+server gates), which refuse such a server.
+
+1. Create a disposable scratch directory under `/srv/scratch/studio/<run>` (`<work>`)
+   for small files and inspect existing Docker bridges (`docker network ls` and
+   `docker network inspect`) so you pick an unused `/29` subnet outside gate
+   slots 1–4 (`198.19.255.0/29`–`198.19.255.24/29`) and other active agent runs
+   (for example `--subnet 198.19.254.192/29` if free).
+2. Create `<bulk>/pgdata` (mode `0755`, `<bulk>` from `bulk-dir`) and start disposable
+   `postgres:19.0-alpine` on that network with the `pg` caps (which bound
+   `--tmpfs /var/lib/postgresql`), `-v <bulk>/pgdata:/fixture-pg`, `-e PGDATA=/fixture-pg/data`,
+   `-e POSTGRES_HOST_AUTH_METHOD=trust`, `-e POSTGRES_DB=checklist_2b`, and
+   `-c listen_addresses=127.0.0.1 -p <pg_port>` plus the `pg-args` when allowed. Wait for `pg_isready` on
+   `127.0.0.1:<pg_port>`.
+3. Write `<work>/garage-admin-token` (`checklist-service-gates-fixture`,
+   explicitly `chmod 0600` and owned by the test UID, e.g. `1002:1002`) and
+   `<work>/garage.toml` with `metadata_dir = "/var/lib/garage/meta"`,
+   `data_dir = "/var/lib/garage/data"`, `db_engine = "sqlite"`,
+   `replication_factor = 1`, `rpc_bind_addr` / `rpc_public_addr` on
+   `127.0.0.1:<rpc_port>`, `[s3_api]` (`s3_region = "us-east-1"`) on
+   `127.0.0.1:<s3_port>`, and `[admin]` on `127.0.0.1:<admin_port>` with
    `admin_token_file = "/run/checklist-gate-garage-admin"`. Start
    `dxflrs/garage:v2.6.0` with `--network container:<pg-container>`,
-   `GARAGE_RPC_SECRET=$(printf '%064x' 1)`, `--tmpfs /var/lib/garage`, and
-   read-only bind mounts for `garage.toml` and `garage-admin-token`; then assign
-   a single-node layout, import the public qualification key (`GK...2c`), and
-   create/allow `checklist-exports` and `checklist-managed`.
-4. For `incremental_backups`, extract `pg_dump`, `pg_restore`, `psql`,
-   `pg_basebackup`, `pg_ctl`, `postgres` (plus musl loader/shared libraries and
-   `usr/local/{lib,share}/postgresql`) from the PG container into `<work>/pg19`,
-   wrapping `usr/local/bin/postgres` so `pg_ctl` can invoke it via `ld-musl`.
+   `GARAGE_RPC_SECRET=$(printf '%064x' 1)`, `-e RUST_LOG=off`,
+   `--tmpfs /var/lib/garage`, `-v <work>/garage.toml:/etc/garage.toml:ro`, and
+   `--mount type=bind,src=<work>/garage-admin-token,dst=/run/checklist-gate-garage-admin,readonly`.
+   Assign a single-node layout (`layout assign -z test -c 1G` +
+   `layout apply --version 1`), import the public qualification key and secret
+   (`KEY` and `SECRET` from
+   `server/crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs`),
+   and create/allow `checklist-exports` and `checklist-managed`.
+4. For `incremental_backups`, extract the PostgreSQL 19 tools by running the
+   `if $has_pg_tools; then ... fi` block directly from
+   `server/scripts/service-gates-remote.sh` (from `\nif $has_pg_tools; then\n`
+   up to `\nif $has_client; then\n`) with `work=<work>`, `pg=<pg-container>`,
+   `has_pg_tools=true`, `has_s5=false`, `has_pg_cluster_tools=true`,
+   `cargo_mounts=()`, and `cargo_env=()`. This extracts `pg_dump`, `pg_restore`,
+   `psql`, `pg_basebackup`, `pg_ctl`, `postgres`, the musl loader/libraries, and
+   `usr/local/{share,lib}/postgresql` into `<work>/pg19`, and wraps
+   `usr/local/bin/postgres` (`postgres.real`) so `pg_ctl` invokes it via
+   `ld-musl`. Because root extraction writes `chmod 700` wrapper scripts under
+   `<work>/pg19/{bin,usr/local/bin}`, run `chown -R 1002:1002 <work>/pg19` (the
+   test UID) before starting the runner, or `b3` fails with permission denied.
 5. Build in the warm tree (`cargo test --locked -p checklist-difftest --test
    incremental_backups --test move_verify --no-run` and `cargo build --locked
    -p checklist-cli --bin checklist`), then run both prebuilt binaries inside an
    ephemeral `--rm` container (`fleet/agent:latest`, `--network
-   container:<pg-container>`, `-v /srv/ai/workspaces/checklist:/workspaces/checklist:ro`,
-   installing `python3-boto3` for `move_verify` and dropping to UID `1002:1002`
-   via `setpriv`).
-6. Always clean up after the run (including on failure): stop and remove all
+   container:<pg-container>`) with these mounts:
+   - `--tmpfs /gate-run:exec,mode=1777`
+   - `-v /srv/ai/workspaces/checklist:/workspaces/checklist:ro`
+   - `-v <work>/pg19:/pg19:ro`
+   - `--mount type=bind,src=<work>/garage-admin-token,dst=/run/checklist-gate-garage-admin,readonly`
+
+   Inside the runner, install `python3-boto3` (for `move_verify`), create
+   `/gate-run/home` owned by `1002:1002`, `cd /gate-run`, and execute the
+   prebuilt test binaries with `--test-threads=1` under
+   `setpriv --reuid 1002 --regid 1002 --clear-groups -- env -i` with `PATH`,
+   `HOME=/gate-run/home`, `LANG=C.UTF-8`, and these gate variables:
+   - `CHECKLIST_GATE_RUN_DIR=/gate-run`
+   - `CHECKLIST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:<pg_port>/checklist_2b?sslmode=disable`
+   - `CHECKLIST_TEST_S3_ADDR=127.0.0.1:<s3_port>`
+   - `CHECKLIST_TEST_S3_SCRATCH_DIR=/gate-run`
+   - `CHECKLIST_4B_PG_TOOLS=/pg19/bin`
+   - `CHECKLIST_5B_SHIM=/workspaces/checklist/server/target/debug/checklist`
+   - `CHECKLIST_7AB_S3_ACCESS=<KEY>` and `CHECKLIST_7AB_S3_SECRET=<SECRET>` (from `qualification/mod.rs`)
+   - `CHECKLIST_7AB_S3_BUCKET=checklist-managed`
+   - `CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN=http://127.0.0.1:<admin_port>`
+   - `CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE=/run/checklist-gate-garage-admin`
+6. After each test batch against a PostgreSQL that outlives the batch, drop the
+   idle fixture databases (no connections, no recent writes, never FORCE;
+   templates, `postgres` and `checklist_2b` stay):
+   `python3 -B server/scripts/fixture_db_cleanup.py --dry-run -- docker exec -i <pg-container> psql -h 127.0.0.1 -p <pg_port> -U postgres -d postgres`,
+   then the same without `--dry-run`. The service-gate runner does this after
+   each gate binary.
+7. Always clean up after the run (including on failure): stop and remove all
    disposable containers (`docker rm -f`), remove the disposable network
-   (`docker network rm`), and retire host scratch with `sudo fleet-trash <work>`.
+   (`docker network rm`), and retire host scratch with `sudo fleet-trash <work>`
+   and `sudo fleet-trash <bulk>`.
    Record root actions in `/evidence/nalgrove/`.
 
 ## Build timings

@@ -2,7 +2,8 @@
 
 use super::harness::{BoundedEnv, revoke_default_projects};
 use super::isolation_seed::{
-    PROJ_A, PROJ_B, SHARED_MSG, SHARED_TASK, SHARED_TRIAGE, seed_two_projects_with_repeated_ids,
+    PROJ_A, PROJ_B, SHARED_CONV_MSG, SHARED_MSG, SHARED_TASK, SHARED_TRIAGE,
+    seed_two_projects_with_repeated_ids,
 };
 use checklist_store_activity_service::activity::ChangesQuery;
 use checklist_store_core::Identity;
@@ -32,12 +33,27 @@ pub(super) async fn isolation_repeated_ids_visibility_grants_and_zero_ack() {
     assert_zero_implicit_acks(&env.fixture.pool).await;
 }
 
-fn my_work<'a>(project: Option<&'a str>, cursor: Option<&'a str>, limit: i64) -> ChangesQuery<'a> {
+pub(super) fn my_work<'a>(
+    project: Option<&'a str>,
+    cursor: Option<&'a str>,
+    limit: i64,
+) -> ChangesQuery<'a> {
     ChangesQuery {
         project,
         task: None,
         triage: None,
         scope: Some("my_work"),
+        cursor,
+        limit: Some(limit),
+    }
+}
+
+fn task_query(cursor: Option<&str>, limit: i64) -> ChangesQuery<'_> {
+    ChangesQuery {
+        project: Some(PROJ_A),
+        task: Some(SHARED_TASK),
+        triage: None,
+        scope: Some("task"),
         cursor,
         limit: Some(limit),
     }
@@ -79,37 +95,31 @@ fn assert_repeated_task_and_triage_subjects(reply: &Value) {
     assert_subject(tr_b, ("triage", "PB-T1", "Beta Triage", PROJ_B));
 }
 
+fn assert_msg_meta(msg: &Value, (cat, actionable, origin, excerpt): (&str, bool, &str, &str)) {
+    assert_eq!(
+        (
+            &msg["category"],
+            &msg["actionable"],
+            &msg["message"]["origin"],
+            &msg["message"]["excerpt"]
+        ),
+        (
+            &json!(cat),
+            &json!(actionable),
+            &json!(origin),
+            &json!(excerpt)
+        )
+    );
+}
+
 fn assert_repeated_message_attribution(reply: &Value) {
     let msg_a = find_change(reply, PROJ_A, "message_saved", SHARED_MSG);
     let msg_b = find_change(reply, PROJ_B, "message_saved", SHARED_MSG);
-    assert_eq!(
-        (
-            &msg_a["category"],
-            &msg_a["actionable"],
-            &msg_a["message"]["origin"],
-            &msg_a["message"]["excerpt"]
-        ),
-        (
-            &json!("direction"),
-            &json!(true),
-            &json!("human_ui"),
-            &json!("ALPHA_OWNER_DIRECTION")
-        )
+    assert_msg_meta(
+        msg_a,
+        ("direction", true, "human_ui", "ALPHA_OWNER_DIRECTION"),
     );
-    assert_eq!(
-        (
-            &msg_b["category"],
-            &msg_b["actionable"],
-            &msg_b["message"]["origin"],
-            &msg_b["message"]["excerpt"]
-        ),
-        (
-            &json!("note"),
-            &json!(false),
-            &json!("agent"),
-            &json!("BETA_AGENT_NOTE")
-        )
-    );
+    assert_msg_meta(msg_b, ("note", false, "agent", "BETA_AGENT_NOTE"));
     assert_eq!(msg_a["subject"]["project_id"], PROJ_A);
     assert_eq!(msg_b["subject"]["project_id"], PROJ_B);
 }
@@ -121,15 +131,24 @@ async fn assert_visibility_isolation(env: &BoundedEnv, worker_reply: &Value) -> 
         !serialized.contains("BETA_CONV_TOP_SECRET"),
         "hydrate_messages conversation guard must block non-participant even on project-visible message_saved"
     );
+    let items = worker_reply["changes"].as_array().unwrap();
+    let conv_a = find_change(worker_reply, PROJ_A, "message_saved", SHARED_CONV_MSG);
+    assert_eq!(conv_a["message"]["excerpt"], "ALPHA_CONV_VISIBLE");
+    assert!(
+        !items
+            .iter()
+            .any(|c| item_references_entity(c, PROJ_B, SHARED_CONV_MSG)),
+        "worker_a must get no {PROJ_B} item for repeated conversation message {SHARED_CONV_MSG}: {worker_reply}"
+    );
     let worker_b_reply = env
         .call_changes(&env.worker_b, my_work(Some(PROJ_B), None, 50))
         .await
         .unwrap();
-    assert!(
-        worker_b_reply.to_string().contains("BETA_CONV_TOP_SECRET"),
+    let conv_b = find_change(&worker_b_reply, PROJ_B, "message_saved", SHARED_CONV_MSG);
+    assert_eq!(
+        conv_b["message"]["excerpt"], "BETA_CONV_TOP_SECRET",
         "participant worker_b must see its own project-visible conversation message: {worker_b_reply}"
     );
-    let items = worker_reply["changes"].as_array().unwrap();
     assert!(
         !items.iter().any(|c| c["kind"] == "work_submitted"),
         "leaked owner-only event"
@@ -144,17 +163,7 @@ async fn assert_visibility_isolation(env: &BoundedEnv, worker_reply: &Value) -> 
     );
 
     let owner_reply = env
-        .call_changes(
-            &env.fixture.owner,
-            ChangesQuery {
-                project: Some(PROJ_A),
-                task: Some(SHARED_TASK),
-                triage: None,
-                scope: Some("task"),
-                cursor: None,
-                limit: Some(50),
-            },
-        )
+        .call_changes(&env.fixture.owner, task_query(None, 50))
         .await
         .unwrap();
     let owner_items = owner_reply["changes"].as_array().unwrap();
@@ -251,14 +260,7 @@ async fn assert_incarnation_change_resets_cursor(env: &BoundedEnv, old_owner_cur
         .await
         .unwrap();
     let owner_auth = ActivityAuthority::new(next_svc, &fresh.access_token).unwrap();
-    let task_query = ChangesQuery {
-        project: Some(PROJ_A),
-        task: Some(SHARED_TASK),
-        triage: None,
-        scope: Some("task"),
-        cursor: Some(old_owner_cursor),
-        limit: Some(10),
-    };
+    let task_query = task_query(Some(old_owner_cursor), 10);
     assert_read_code(
         next_store
             .activity_changes(&owner_auth, &env.key, task_query)
@@ -268,22 +270,12 @@ async fn assert_incarnation_change_resets_cursor(env: &BoundedEnv, old_owner_cur
 }
 
 async fn assert_zero_implicit_acks(pool: &PgPool) {
-    let acked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM checklist.deliveries
-         WHERE project_id IN ($1,$2) AND (acknowledged_at IS NOT NULL OR state <> 'queued')",
-    )
-    .bind(PROJ_A)
-    .bind(PROJ_B)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        acked, 0,
-        "changes_list must never acknowledge or mutate deliveries"
-    );
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM checklist.messages
-         WHERE project_id IN ($1,$2) AND id=$3 AND pickup_pending",
+    let (acked, pending): (i64, i64) = sqlx::query_as(
+        "SELECT
+            (SELECT count(*) FROM checklist.deliveries
+             WHERE project_id IN ($1,$2) AND (acknowledged_at IS NOT NULL OR state <> 'queued')),
+            (SELECT count(*) FROM checklist.messages
+             WHERE project_id IN ($1,$2) AND id=$3 AND pickup_pending)",
     )
     .bind(PROJ_A)
     .bind(PROJ_B)
@@ -291,7 +283,16 @@ async fn assert_zero_implicit_acks(pool: &PgPool) {
     .fetch_one(pool)
     .await
     .unwrap();
+    assert_eq!(acked, 0, "changes_list must never acknowledge deliveries");
     assert_eq!(pending, 2, "changes_list must not clear pickup_pending");
+}
+
+fn item_references_entity(change: &Value, proj: &str, entity: &str) -> bool {
+    change["project_id"] == proj
+        && (change["source_ref"]["entity_id"] == entity
+            || change["source_refs"]
+                .as_array()
+                .is_some_and(|refs| refs.iter().any(|r| r["entity_id"] == entity)))
 }
 
 fn assert_read_code(result: Result<Value, ReadError>, expected: &str) {

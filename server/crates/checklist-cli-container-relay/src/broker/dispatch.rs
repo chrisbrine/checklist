@@ -23,6 +23,11 @@ pub(super) async fn recheck_channel<H: Host>(
 ) -> io::Result<ControlFlow<Option<BrokerReply>>> {
     let reply = match io.before_dispatch(id, deadline, host.recheck()).await? {
         BeforeDispatch::Finished(Ok(())) => return Ok(ControlFlow::Continue(())),
+        BeforeDispatch::Finished(Err(Refusal::Unavailable)) if host.recovers() => reject(
+            id.clone(),
+            "HOST_UNAVAILABLE",
+            "Checklist could not verify the channel and did not send the call. Retry it.",
+        ),
         BeforeDispatch::Finished(Err(refusal)) => {
             let reply = reject(
                 id.clone(),

@@ -1,19 +1,18 @@
 use super::{Error, ExactStorage, FileProof, StoredObject};
-use crate::backend::Locator;
-use crate::cleanup::{exclusive_effect, lock, primary};
+use crate::{
+    backend::Locator,
+    cleanup::{exclusive_effect, lock, primary},
+};
 use checklist_object_delta::incremental::{
     CaptureMetadata, CaptureTelemetry, MANIFEST_BUFFER_BYTES, PhaseTimingsMs, PresealCursor,
     WalSnapshotConfig, clear_staged_proof_order, stage_publish_proof_order,
 };
-use sqlx::pool::PoolConnection;
-use sqlx::postgres::PgAdvisoryLockGuard;
-use sqlx::{Connection, PgConnection, PgPool, Postgres, types::Json};
-use std::path::Path;
-use std::{sync::Arc, time::Duration};
-use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio::time::{Instant, timeout_at};
+use sqlx::{Connection, PgConnection, PgPool, types::Json};
+use std::{path::Path, sync::Arc, time::Duration};
+use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
+mod lease;
 mod managed;
 mod manifest;
 mod publication;
@@ -23,6 +22,9 @@ mod spool;
 mod staging;
 mod wal_snapshot;
 
+use lease::{
+    CaptureEffect, CaptureLease, materialization_timeout, release_capture, release_effect, within,
+};
 use publication::{RecoveryFile, reserve_manifest};
 pub use retirement::VerifiedRetirement;
 pub use snapshot::{PgDump, SnapshotWriter};
@@ -37,19 +39,6 @@ const CAPTURE_PER_BODY: Duration = Duration::from_millis(100);
 type Res<T> = Result<T, Error>;
 fn unproved<E>(_: E) -> Error {
     Error::Unproved
-}
-struct CaptureLease {
-    db: Mutex<PgAdvisoryLockGuard<PoolConnection<Postgres>>>,
-    _local: OwnedMutexGuard<PresealCursor>,
-}
-type CaptureEffect = Arc<CaptureLease>;
-
-fn materialization_timeout(objects: i64) -> Res<Duration> {
-    let count = u32::try_from(objects).map_err(unproved)?;
-    if objects > MAX_CAPTURE_OBJECTS {
-        return Err(Error::CaptureObjectCapacity);
-    }
-    Ok(CAPTURE_TIMEOUT + CAPTURE_PER_BODY * count)
 }
 
 /// Captures use a private backup root and an operator-owned scratch directory.
@@ -161,37 +150,39 @@ impl Captures {
         writer: &impl SnapshotWriter,
     ) -> Res<VerifiedCapture> {
         let started = Instant::now();
-        let (effect, metadata, freeze_ms) = timeout_at(started + CAPTURE_TIMEOUT, async {
-            let local = self.materializing.clone().lock_owned().await;
-            let db = Mutex::new(exclusive_effect(&self.primary, operation).await?);
-            let effect = Arc::new(CaptureLease { db, _local: local });
-            let t0 = Instant::now();
-            let metadata = {
-                let mut db = effect.db.lock().await;
-                self.capture_database(&mut db, operation, files.database, writer)
-                    .await?
-            };
-            Ok::<_, Error>((effect, metadata, t0.elapsed().as_millis() as u64))
-        })
-        .await
-        .map_err(|_| Error::CaptureDeadline)??;
-        let deadline = started + materialization_timeout(metadata.objects)?;
-        let result = timeout_at(
-            deadline,
-            self.publish_capture(
-                &effect,
-                operation,
-                files.manifest,
-                metadata,
-                (started, freeze_ms),
-            ),
+        let initial = started + CAPTURE_TIMEOUT;
+        let effect = within(
+            initial,
+            Box::pin(async {
+                let _local = self.materializing.clone().lock_owned().await;
+                let db = Mutex::new(exclusive_effect(&self.primary, operation).await?);
+                Ok(Arc::new(CaptureLease { db, _local }))
+            }),
         )
-        .await
-        .map_err(|_| Error::CaptureDeadline);
-        if let Ok(lease) = Arc::try_unwrap(effect) {
-            let _ = lease.db.into_inner().release_now().await;
-        }
-        result?
+        .await?;
+        let result = Box::pin(self.run_capture(&effect, operation, files, writer, started)).await;
+        release_capture(effect).await;
+        result
+    }
+
+    async fn run_capture(
+        &self,
+        effect: &CaptureEffect,
+        operation: Uuid,
+        files: CaptureFiles<'_>,
+        writer: &impl SnapshotWriter,
+        started: Instant,
+    ) -> Res<VerifiedCapture> {
+        let cap_fut = Box::pin(async {
+            let (t0, mut db) = (Instant::now(), effect.db.lock().await);
+            let fut = self.capture_database(&mut db, operation, files.database, writer);
+            Ok((Box::pin(fut).await?, t0.elapsed().as_millis() as u64))
+        });
+        let (metadata, freeze_ms) = within(started + CAPTURE_TIMEOUT, cap_fut).await?;
+        let deadline = started + materialization_timeout(metadata.objects)?;
+        let args = (started, freeze_ms);
+        let pub_fut = self.publish_capture(effect, operation, files.manifest, metadata, args);
+        within(deadline, Box::pin(pub_fut)).await
     }
 
     async fn publish_capture(
@@ -203,9 +194,8 @@ impl Captures {
         (started, freeze_ms): (Instant, u64),
     ) -> Res<VerifiedCapture> {
         let (mut db, id) = (effect.db.lock().await, operation.to_string());
-        let ((staged, proof, inv_digest), seal, (object_seal_ms, manifest_ms)) = self
-            .write_manifest(&mut db, operation, manifest, &metadata, effect)
-            .await?;
+        let ((staged, proof, inv_digest), seal, (object_seal_ms, manifest_ms)) =
+            Box::pin(self.write_manifest(&mut db, operation, manifest, &metadata, effect)).await?;
         let t_pub = Instant::now();
         let obj =
             reserve_manifest(&mut db, self.incarnation, &self.recovery, operation, proof).await?;
@@ -214,7 +204,7 @@ impl Captures {
             .recovery
             .locator(&format!("system/backups/{operation}/manifest/{obj}"))?;
         let file = StoredObject { locator, proof };
-        self.publish_file(&mut db, &id, RecoveryFile::Manifest(obj), manifest, &file)
+        Box::pin(self.publish_file(&mut db, &id, RecoveryFile::Manifest(obj), manifest, &file))
             .await?;
         if metadata.is_incremental() {
             stage_publish_proof_order(&mut db, self.incarnation, &id).await?;
@@ -260,7 +250,7 @@ impl Captures {
         .await?
         .ok_or(Error::Missing)?;
         if state == "draining" {
-            self.freeze(db, operation, path, writer).await?;
+            Box::pin(self.freeze(db, operation, path, writer)).await?;
         } else if state != "capturing" {
             return Err(Error::Changed);
         }
@@ -277,14 +267,8 @@ impl Captures {
                 complete_file(&staged, path).await?;
             }
         }
-        self.publish_file(
-            db,
-            &id,
-            RecoveryFile::Database(database_id),
-            path,
-            &metadata.database,
-        )
-        .await?;
+        let file = RecoveryFile::Database(database_id);
+        Box::pin(self.publish_file(db, &id, file, path, &metadata.database)).await?;
         Ok(metadata)
     }
 
@@ -293,56 +277,44 @@ impl Captures {
     pub async fn abort(&self, operation: Uuid) -> Res<()> {
         let _local = self.materializing.lock().await;
         let mut db = exclusive_effect(&self.primary, operation).await?;
-        let id = operation.to_string();
-        clear_staged_proof_order(&mut db, self.incarnation, &id).await?;
-        let mut tx = db.begin().await?;
-        primary(&mut tx, self.incarnation).await?;
-        lock(&mut tx).await?;
-        let changed = sqlx::query(
-            "UPDATE checklist.backup_capture_barriers SET state='aborted'
-             WHERE backup_id=$1 AND state IN ('draining','capturing')",
-        )
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if changed != 1 {
-            return Err(Error::Changed);
+        let result = async {
+            let id = operation.to_string();
+            clear_staged_proof_order(&mut db, self.incarnation, &id).await?;
+            let mut tx = db.begin().await?;
+            primary(&mut tx, self.incarnation).await?;
+            lock(&mut tx).await?;
+            let changed = sqlx::query(
+                "UPDATE checklist.backup_capture_barriers SET state='aborted'
+                 WHERE backup_id=$1 AND state IN ('draining','capturing')",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            (changed == 1).then_some(()).ok_or(Error::Changed)?;
+            sqlx::query(
+                "UPDATE checklist.backup_capture_locators SET released_at=clock_timestamp()
+                 WHERE backup_id=$1::checklist.entity_id AND released_at IS NULL",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1
+                 WHERE id=$1 AND state='capturing'",
+            )
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(())
         }
-        for sql in [
-            "UPDATE checklist.backup_capture_locators SET released_at=clock_timestamp()
-             WHERE backup_id=$1::checklist.entity_id AND released_at IS NULL",
-            "UPDATE checklist.backup_generations SET state='incomplete',revision=revision+1
-             WHERE id=$1 AND state='capturing'",
-        ] {
-            sqlx::query(sql).bind(&id).execute(&mut *tx).await?;
-        }
-        tx.commit().await?;
-        Ok(())
+        .await;
+        release_effect(db).await;
+        result
     }
 }
 
 #[cfg(test)]
-mod timeout_tests {
-    use super::*;
-
-    #[test]
-    fn materialization_budget_preserves_base_and_scales_with_captured_count() {
-        assert_eq!(materialization_timeout(0).unwrap(), CAPTURE_TIMEOUT);
-        assert_eq!(
-            materialization_timeout(245_839).unwrap(),
-            Duration::from_millis(26_383_900)
-        );
-        assert_eq!(
-            materialization_timeout(MAX_CAPTURE_OBJECTS).unwrap(),
-            Duration::from_secs(51_800)
-        );
-    }
-
-    #[test]
-    fn materialization_budget_refuses_invalid_counts() {
-        assert!(materialization_timeout(-1).is_err());
-        assert!(materialization_timeout(MAX_CAPTURE_OBJECTS + 1).is_err());
-        assert!(materialization_timeout(i64::MAX).is_err());
-    }
-}
+#[path = "capture/lease_tests.rs"]
+mod lease_tests;

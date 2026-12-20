@@ -12,6 +12,8 @@ mod harness;
 mod server;
 #[path = "pass31/null_ticket_fields.rs"]
 mod null_ticket_fields;
+#[path = "pass31/orchestration_recovery.rs"]
+mod orchestration_recovery;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "pass31/shim_and_worktree.rs"]

@@ -31,6 +31,8 @@ const TRIAGE_NEXT_STEPS: &[(&str, &str)] = &[
      "Unarchive the prior Triage first or exclude this ticket from task_bulk_undo."),
     ("TRIAGE_ORCHESTRATED",
      "Have the Triage orchestrator or the owner apply this membership change."),
+    ("TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED",
+     "Resume your orchestration with triage_orchestrate action=resume, then preview again."),
     ("TRIAGE_MEMBERSHIP_CONFLICT",
      "Have an orchestrator of either Triage or the owner move this ticket, or exclude it from tasks."),
     ("INVALID_TRANSITION",

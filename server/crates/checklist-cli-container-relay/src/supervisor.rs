@@ -4,8 +4,11 @@
 //! Running it synchronously on a channel's single-thread Tokio runtime stalls
 //! MCP calls and prevents the runtime from reading closed upstream sockets.
 //! This supervisor runs each recheck on Tokio's blocking pool with a hard wall
-//! bound so a slow scan never stalls the channel or silently extends trust, and
-//! any failed, timed-out or panicked check latches fail-closed.
+//! bound so a slow scan never stalls the channel or silently extends trust. A
+//! refusal of the channel latches fail-closed. An operating error (`Unavailable`:
+//! a failed, overdue or panicked scan) refuses only the waiting calls (CL-742):
+//! an overdue recheck keeps the one slot until it ends, its late result never
+//! verifies, and a later call starts a fresh recheck.
 
 use crate::Refusal;
 use std::{
@@ -80,12 +83,11 @@ impl Supervisor {
         self.wait_for(generation, rx, deadline).await
     }
 
-    fn check_live_state(&self, inner: &mut Inner, now: Instant) -> Result<(), Refusal> {
+    fn check_live_state(&self, inner: &Inner, now: Instant) -> Result<(), Refusal> {
         if let Some(refusal) = inner.failed {
             return Err(refusal);
         }
         if is_overdue(inner.in_flight, now, self.bound) {
-            self.latch_timeout(inner);
             return Err(Refusal::Unavailable);
         }
         Ok(())
@@ -96,7 +98,7 @@ impl Supervisor {
     ) -> Result<Option<(u64, watch::Receiver<u64>, tokio::time::Instant)>, Refusal> {
         let mut inner = lock_state(&self.inner);
         let now = Instant::now();
-        self.check_live_state(&mut inner, now)?;
+        self.check_live_state(&inner, now)?;
         if inner.in_flight.is_none() {
             self.start_in_flight(&mut inner, now);
         }
@@ -117,9 +119,9 @@ impl Supervisor {
     /// Non-blocking check for catalog discovery: fails closed on any recorded
     /// refusal, overdue in-flight recheck, or stale verification.
     pub fn is_verified_nonblocking(&self) -> Result<(), Refusal> {
-        let mut inner = lock_state(&self.inner);
+        let inner = lock_state(&self.inner);
         let now = Instant::now();
-        self.check_live_state(&mut inner, now)?;
+        self.check_live_state(&inner, now)?;
         is_fresh(inner.verified_at, now, self.bound)
             .then_some(())
             .ok_or(Refusal::Unavailable)
@@ -176,39 +178,28 @@ impl Supervisor {
     }
 
     fn poll_generation(&self, generation: u64) -> Option<Result<(), Refusal>> {
-        let mut inner = lock_state(&self.inner);
-        if let Some(refusal) = inner.failed {
+        let inner = lock_state(&self.inner);
+        if let Err(refusal) = self.check_live_state(&inner, Instant::now()) {
             return Some(Err(refusal));
         }
-        if is_overdue(inner.in_flight, Instant::now(), self.bound) {
-            self.latch_timeout(&mut inner);
-            return Some(Err(Refusal::Unavailable));
-        }
-        let finished = inner
-            .in_flight
-            .is_none_or(|flight| flight.generation != generation);
-        finished.then_some(Ok(()))
+        self.finished(&inner, generation)
     }
 
     fn timeout_generation(&self, generation: u64) -> Result<(), Refusal> {
-        let mut inner = lock_state(&self.inner);
-        if let Some(refusal) = inner.failed {
-            return Err(refusal);
-        }
-        let finished = inner
-            .in_flight
-            .is_none_or(|flight| flight.generation != generation);
-        if finished {
-            return Ok(());
-        }
-        self.latch_timeout(&mut inner);
-        Err(Refusal::Unavailable)
+        let inner = lock_state(&self.inner);
+        let failed = inner.failed.map(Err);
+        failed
+            .or_else(|| self.finished(&inner, generation))
+            .unwrap_or(Err(Refusal::Unavailable))
     }
 
-    fn latch_timeout(&self, inner: &mut Inner) {
-        inner.in_flight = None;
-        inner.failed = Some(Refusal::Unavailable);
-        notify(inner, &self.updates);
+    /// The outcome of a finished recheck generation: only a fresh pass verified it.
+    fn finished(&self, inner: &Inner, generation: u64) -> Option<Result<(), Refusal>> {
+        let fresh = is_fresh(inner.verified_at, Instant::now(), self.bound);
+        let done = inner
+            .in_flight
+            .is_none_or(|flight| flight.generation != generation);
+        done.then_some(fresh.then_some(()).ok_or(Refusal::Unavailable))
     }
 }
 
@@ -226,12 +217,10 @@ fn finish_in_flight(
     let Some(flight) = inner.in_flight.take_if(|f| f.generation == generation) else {
         return;
     };
-    if flight.started_at.elapsed() >= bound {
-        inner.failed = Some(Refusal::Unavailable);
-    } else if let Err(refusal) = result {
-        inner.failed = Some(refusal);
-    } else {
-        inner.verified_at = Some(Instant::now());
+    match result {
+        Ok(()) if flight.started_at.elapsed() < bound => inner.verified_at = Some(Instant::now()),
+        Ok(()) | Err(Refusal::Unavailable) => {}
+        Err(refusal) => inner.failed = Some(refusal),
     }
     notify(&mut inner, updates);
 }

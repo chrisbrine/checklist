@@ -9,6 +9,13 @@
 //! stdio after a host restart, and the provider finished its `initialize` with the
 //! earlier host. The kernel admission of each connection is the proof, not the MCP
 //! handshake, so a new and a reconnected shim get the same service.
+//!
+//! The front end reaches its broker over a socket pair in the same process. After an
+//! exchange that lost the broker (a reply that did not come in time, or a broken pair),
+//! the front end drops the pair, answers that call with `CHECKLIST_UNAVAILABLE` (or the
+//! unknown outcome of a dispatched write), and asks `connect` for a new pair before the
+//! next call (CL-742). The broker rechecks the channel and proves the conversation again
+//! on the new pair before any dispatch, so the stdio stays open without a skipped check.
 
 pub mod control;
 
@@ -19,6 +26,8 @@ use serde_json::Value;
 use std::{io, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
+    net::UnixStream,
+    sync::mpsc::{self, UnboundedReceiver},
     time::Instant,
 };
 
@@ -68,15 +77,53 @@ pub async fn run_diagnostics_on(
     .await
 }
 
-/// Serve MCP on `input` and `output` in place of the process's own stdin and stdout.
+/// Make a new broker connection for a container channel (see the module notes).
+pub type Connect = Box<dyn FnMut() -> io::Result<Channel>>;
+
+/// A connector whose every connection is a new socket pair in this process. The broker
+/// end of each pair goes to the returned receiver, in order.
+pub fn socket_pairs(origin: &str, shared_codex: bool) -> (Connect, UnboundedReceiver<UnixStream>) {
+    let (brokers, receiver) = mpsc::unbounded_channel();
+    let origin = origin.to_owned();
+    let connect: Connect = Box::new(move || {
+        let (front, back) = UnixStream::pair()?;
+        brokers
+            .send(back)
+            .map_err(|_| io::Error::other("the Checklist container broker ended"))?;
+        Ok(Channel::from_container_stream(front, &origin, shared_codex))
+    });
+    (connect, receiver)
+}
+
+/// Serve the broker end of each connection in turn with `serve`, which returns whether
+/// the channel may go on with a new connection. Only the newest waiting connection is
+/// served: the front end dropped each older one before it asked for a new pair.
+pub async fn serve_connections(
+    mut connections: UnboundedReceiver<UnixStream>,
+    mut serve: impl AsyncFnMut(UnixStream) -> io::Result<bool>,
+) -> io::Result<()> {
+    while let Some(mut connection) = connections.recv().await {
+        while let Ok(newer) = connections.try_recv() {
+            connection = newer;
+        }
+        if !serve(connection).await? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Serve MCP on `input` and `output` in place of the process's own stdin and stdout,
+/// with the first broker connection from `connect` and a new one after a lost exchange.
 /// The client may skip `initialize` (see the module notes).
 pub async fn run_on(
-    channel: Channel,
+    mut connect: Connect,
     tool_timeout_secs: u32,
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
-    let reconnect = Reconnect::disabled();
+    let channel = connect()?;
+    let reconnect = Reconnect::in_process(connect);
     let stdio = (input, output);
     let mode = ServeMode::ContainerHost;
     serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, mode).await

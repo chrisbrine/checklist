@@ -16,7 +16,7 @@ use std::{
     },
     path::PathBuf,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, duplex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
 
 const ORIGIN: &str = "https://checklist.example.test";
 const APPROVED: &str = "/approved";

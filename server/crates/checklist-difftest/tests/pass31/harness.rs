@@ -30,7 +30,7 @@ pub(crate) const TRIAGE_B: &str = "p31-triage-b";
 pub(crate) const SEED_TASK_A: &str = "p31-task-a";
 pub(crate) const SEED_TASK_B: &str = "p31-task-b";
 
-const ALL_CAPS: &[&str] = &[
+pub(crate) const ALL_CAPS: &[&str] = &[
     "service_info", "project_list", "project_resolve", "task_list", "task_get", "task_context",
     "task_create", "task_edit", "task_transition", "task_link", "epic_list", "epic_create",
     "epic_edit", "triage_list", "triage_create", "triage_edit", "triage_orchestrate",

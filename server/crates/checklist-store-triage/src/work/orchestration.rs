@@ -1,6 +1,7 @@
 mod authority;
 mod commands;
 mod native_binding;
+mod refusal;
 mod status;
 use super::{TriageWrite, WorkAttribution, group_id, projection, row_revision, touch};
 use checklist_store_core::Error;

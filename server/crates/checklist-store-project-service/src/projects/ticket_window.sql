@@ -138,7 +138,7 @@ WITH triages AS MATERIALIZED (
         CASE WHEN NOT $5::boolean THEN u.storage_order ELSE 0::bigint END AS k_storage_order,
         CASE WHEN $5::boolean AND ($2::jsonb)->>'order_by' = 'updated_desc' THEN u.updated_at END AS k_updated_at,
         (CASE WHEN $5::boolean AND ($2::jsonb)->>'order_by' = 'priority' THEN
-            CASE u.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END
+            CASE COALESCE(u.priority, 'normal') WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END
             ELSE 0 END)::smallint AS k_priority_rank,
         CASE WHEN $5::boolean AND ($2::jsonb)->>'order_by' <> 'updated_desc' THEN COALESCE(u.sort_order, 1) ELSE 0::bigint END AS k_sort_order,
         CASE WHEN $5::boolean AND ($2::jsonb)->>'order_by' <> 'updated_desc' THEN u.created_at END AS k_created_at,

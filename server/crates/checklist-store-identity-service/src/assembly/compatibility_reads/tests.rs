@@ -1,4 +1,6 @@
+use super::process_identity::{ExecutableSource, ProcessIdentity, ProcessIdentityCache};
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn source_execution_metadata_never_contains_local_paths() {
@@ -64,35 +66,71 @@ fn diagnostics_service_build_id_uses_release_commit_when_present() {
 }
 
 #[test]
-fn diagnostics_process_identity_exposes_self_executable_digest_and_start_time() {
-    assert_eq!(
-        hash_reader(&b""[..]).as_deref(),
-        Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-    );
-    assert_ne!(
-        hash_reader(&b"release-v1"[..]),
-        hash_reader(&b"release-v2"[..])
-    );
+fn diagnostics_response_reads_cached_identity_without_hashing_or_db_access() {
+    let cache = ProcessIdentityCache::new();
+    let hash_calls = AtomicUsize::new(0);
+    let make_snapshot = || DiagnosticsSnapshot {
+        observed_at: "2026-12-19T20:05:00.000000Z".into(),
+        record_counts: serde_json::Map::from_iter([("project".into(), json!(1))]),
+        backup: Some(json!({"generations": 2})),
+    };
 
-    let first = process_identity();
-    let second = process_identity();
-    let digest = first
-        .executable_sha256
-        .as_deref()
-        .expect("current_exe sha256");
-    assert_eq!(digest.len(), 64);
-    assert!(
-        digest
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    );
-    assert_eq!(first.executable_sha256, second.executable_sha256);
-    assert_eq!(first.started_at, second.started_at);
+    // Before startup init, reading the cache for diagnostics triggers zero hashing.
+    let uninitialized = build_diagnostics_response(make_snapshot(), cache.get());
+    assert_eq!(hash_calls.load(Ordering::SeqCst), 0);
+    assert!(uninitialized["service"]["executable_sha256"].is_null());
+    assert!(uninitialized["service"]["started_at"].is_null());
+    assert_eq!(uninitialized["backup"]["generations"], 2);
 
-    let parsed = time::OffsetDateTime::parse(
-        &first.started_at,
-        &time::format_description::well_known::Rfc3339,
-    )
-    .expect("started_at must be valid RFC3339");
-    assert!(parsed <= time::OffsetDateTime::now_utc());
+    // Startup computes and caches once.
+    let expected_digest = "a".repeat(64);
+    cache.init_with(|| {
+        hash_calls.fetch_add(1, Ordering::SeqCst);
+        ProcessIdentity {
+            executable_sha256: Some(expected_digest.clone()),
+            started_at: "2026-12-19T20:00:00Z".into(),
+            executable_source: ExecutableSource::ProcSelfExe,
+        }
+    });
+    assert_eq!(hash_calls.load(Ordering::SeqCst), 1);
+
+    // Repeated diagnostics responses read cached values with zero hashing and no DB connection.
+    for _ in 0..3 {
+        let body = build_diagnostics_response(make_snapshot(), cache.get());
+        assert_eq!(body["service"]["executable_sha256"], expected_digest);
+        assert_eq!(body["service"]["started_at"], "2026-12-19T20:00:00Z");
+        assert_eq!(body["service"]["state"], "responsive");
+        assert_eq!(body["record_counts"]["project"], 1);
+    }
+    assert_eq!(hash_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn diagnostics_summary_releases_db_transaction_before_reading_process_identity() {
+    let source = include_str!("../compatibility_reads.rs");
+    let read_body = source
+        .split("pub async fn compatibility_read(")
+        .nth(1)
+        .unwrap()
+        .split("async fn compatibility_grant(")
+        .next()
+        .unwrap();
+    let snapshot_pos = read_body.find("diagnostics(&mut tx").unwrap();
+    let commit_pos = read_body.find("tx.commit().await?").unwrap();
+    let cached_pos = read_body
+        .find("process_identity::cached_process_identity()")
+        .unwrap();
+    assert!(snapshot_pos < commit_pos);
+    assert!(commit_pos < cached_pos);
+
+    let snapshot_body = source
+        .split("async fn diagnostics(")
+        .nth(1)
+        .unwrap()
+        .split("fn build_diagnostics_response(")
+        .next()
+        .unwrap();
+    assert!(!snapshot_body.contains("process_identity"));
+    assert!(!source.contains("init_process_identity"));
+    assert!(!source.contains("hash_reader"));
 }

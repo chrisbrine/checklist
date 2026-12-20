@@ -7,7 +7,7 @@ check_gate_quality() {
     local -a flags=(--clippy-assembled)
     if [[ ${CHECKLIST_GATE_STRICT:-false} == true ]]; then flags+=(--strict-clippy); fi
     # The rustc metadata probe creates a temporary directory in its cwd.
-    create_container 6g --name "$checker" --network "$network" --cgroupns private \
+    create_container 6g --role build --name "$checker" --network "$network" --cgroupns private \
         "${external_mounts[@]}" -v "$lane/server:/scratch/server" \
         -v "$lane/cargo:/scratch/cargo" -w /scratch/server --user "$(id -u):$(id -g)" \
         -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never \
@@ -26,7 +26,7 @@ build_selected_gates() {
     if $has_native_capture; then helpers+=(native-capture); fi
     if $has_assembly || $has_native_component; then features=(--features assembled-3i); fi
 
-    create_container 6g --name "$builder" --network "$network" --cgroupns private \
+    create_container 6g --role build --name "$builder" --network "$network" --cgroupns private \
         "${external_mounts[@]}" -v "$lane/server:/scratch/server" \
         -v "$lane/cargo:/scratch/cargo" \
         -v "$work:/build-run" -w /scratch/server --user "$(id -u):$(id -g)" \
@@ -155,6 +155,10 @@ for gate in "${gates[@]}"; do
     IFS=$'\t' read -r binary source < "/gate-tests/$gate"
     printf '     Running %s (target/%s)\n' "$source" "$binary" >&2
     run_gate_binary "$gate" "$target/$binary" "$@" || failed+=("$gate")
+    # Each gate binary is a batch: the host drops the fixture databases it left idle.
+    if [[ -n ${CHECKLIST_GATE_RUN_DIR:-} ]]; then
+        printf '%s\n' "$gate" >> "$CHECKLIST_GATE_RUN_DIR/batches-done" || true
+    fi
 done
 if (( ${#failed[@]} )); then
     if (( ${#gates[@]} == 1 )); then
@@ -252,6 +256,7 @@ started=$SECONDS
 creating=
 pg_tools=
 s5_helper=
+fixture_watch=
 memory_services=()
 cargo_started=false
 builder_started=false
@@ -272,15 +277,30 @@ create_resource() {
     wait "$!" || return
     creating=
 }
+# Usage: create_container MEMORY [--role ROLE] DOCKER-ARGS... Every container
+# gets memory-swap equal to memory (no swap). With a role, the per-host budget
+# (server/scripts/heavy_budget.json, CL-775) adds the role's backing-device
+# write cap and a bounded size= on every --tmpfs.
 create_container() {
-    local memory=$1
+    local caps_text
+    local -a caps=(--memory "$1" --memory-swap "$1") passed=() request=(flags --memory "$1")
     shift
-    create_resource container create --rm --pull never \
-        --memory "$memory" --memory-swap "$memory" \
+    if [[ ${1-} == --role ]]; then
+        request+=(--role "$2")
+        shift 2
+        while (( $# )); do
+            if [[ $1 == --tmpfs ]]; then request+=(--tmpfs "$2"); shift 2; else passed+=("$1"); shift; fi
+        done
+        caps_text=$(python3 -B "$lane/server/scripts/disposable_caps.py" "${request[@]}") || return
+        mapfile -t caps <<< "$caps_text"
+    else
+        passed=("$@")
+    fi
+    create_resource container create --rm --pull never "${caps[@]}" \
         --label org.checklist.test=1 \
         --label "com.docker.compose.project=$name" \
         --label "checklist.service-gates.run=$name" \
-        --label "checklist.service-gates.slot=$slot" "$@"
+        --label "checklist.service-gates.slot=$slot" "${passed[@]}"
 }
 remove_containers() {
     timeout -k 1 4 docker stop -t 2 "$@" >/dev/null 2>&1 || true
@@ -424,6 +444,29 @@ report_memory() {
     fi
     echo "Service gate slot $slot peak memory: $total bytes (sum of container peaks; $missing unavailable)."
 }
+# PostgreSQL data on the HDD goes to the bulk root's own Trash (same filesystem).
+retire_pgdata() {
+    if [[ -z ${pgdata_bulk:-} ]]; then
+        mv "$pgdata" "$root/.Trash/$run/pgdata"
+        return
+    fi
+    mkdir -p "$pgdata_bulk/.Trash/$run" && mv "$pgdata" "$pgdata_bulk/.Trash/$run/pgdata" &&
+        rmdir "$pgdata_bulk/runs/$run"
+}
+# After each prebuilt gate binary (a batch), drop the fixture databases it left
+# idle on the disposable PostgreSQL, never with FORCE (CL-775).
+watch_fixture_batches() {
+    local seen=0 count
+    while sleep 5; do
+        [[ -f $work/batches-done ]] || continue
+        count=$(wc -l < "$work/batches-done") || continue
+        (( count > seen )) || continue
+        seen=$count
+        python3 -B "$lane/server/scripts/fixture_db_cleanup.py" --min-idle-seconds 120 --quiet-seconds 10 \
+            -- timeout -k 2 60 docker exec -i "$pg" psql -h 127.0.0.1 -p "$pg_port" -U postgres -d postgres ||
+            echo 'Fixture database cleanup failed; the run continues.' >&2
+    done
+}
 cleanup() {
     local status=$? pending launch_verified=true
     trap - EXIT
@@ -438,6 +481,10 @@ cleanup() {
             echo "Could not verify $creating creation for $name." >&2
             launch_verified=false
         fi
+    fi
+    if [[ -n $fixture_watch ]]; then
+        kill "$fixture_watch" 2>/dev/null || true
+        wait "$fixture_watch" 2>/dev/null || true
     fi
     report_memory || true
     if [[ -n ${pgdata:-} ]]; then report_postgres_memory || true; fi
@@ -460,7 +507,7 @@ cleanup() {
             echo 'Could not retire the disposable PostgreSQL tool directory.' >&2
             status=1
         fi
-        if [[ -n ${pgdata:-} ]] && ! mv "$pgdata" "$root/.Trash/$run/pgdata"; then
+        if [[ -n ${pgdata:-} ]] && ! retire_pgdata; then
             echo 'Could not retire disposable PostgreSQL data.' >&2
             status=1
         fi
@@ -1000,6 +1047,10 @@ while IFS= read -r top; do
     external_mounts+=(-v "$lane/$top:/scratch/$top:ro")
 done <<< "$mount_tops"
 echo "Service gate slot $slot synchronized source (run $run)."
+for helper in disposable_caps.py heavy_budget.py heavy_budget.json fixture_db_cleanup.py; do
+    check_host_input "server/scripts/$helper" ||
+        { echo "Unsafe service-gate host input: server/scripts/$helper" >&2; exit 1; }
+done
 
 # Cargo never removes output from an earlier configuration (other features,
 # flags, toolchain or lockfile), so a lane's target folder grows with every run.
@@ -1246,12 +1297,30 @@ if $has_recovery_probe; then
 fi
 
 if $has_db; then
-    mkdir -m 0755 "$work/pgdata"
-    pgdata=$work/pgdata
-    create_container 4096m --name "$pg" --network "$network" \
+    # Bulk PostgreSQL data goes to the HDD scratch volume when this user can
+    # write it (CL-775); durability stays on for gates that exercise the
+    # production guards (importer, cutover, protected upgrade), which refuse
+    # a server with fsync or full_page_writes off.
+    pg_settings=()
+    if pgdata_bulk=$(python3 -B "$lane/server/scripts/disposable_caps.py" bulk-dir gates); then
+        mkdir -p -m 0700 "$pgdata_bulk/runs/$run"
+        pgdata=$pgdata_bulk/runs/$run/pgdata
+    else
+        echo 'PostgreSQL data stays on the SSD scratch (no writable HDD bulk root).' >&2
+        pgdata_bulk=
+        pgdata=$work/pgdata
+    fi
+    mkdir -m 0755 "$pgdata"
+    if ! $has_assembly && ! $has_move_import && ! $has_move_admin && ! $has_s5 && ! $has_server_base; then
+        pg_text=$(python3 -B "$lane/server/scripts/disposable_caps.py" pg-args)
+        mapfile -t pg_settings <<< "$pg_text"
+    fi
+    echo "PostgreSQL data: $pgdata; durability settings: ${pg_settings[*]:-default}."
+    create_container 4096m --role pg --name "$pg" --network "$network" \
         --tmpfs /var/lib/postgresql -v "$pgdata:/fixture-pg" -e PGDATA=/fixture-pg/data \
         -e POSTGRES_HOST_AUTH_METHOD=trust \
-        -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port"
+        -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port" \
+        "${pg_settings[@]}"
     timeout -k 2 30 docker start "$pg" >/dev/null
     memory_services+=("$pg")
     fixture_network=container:$pg
@@ -1374,6 +1443,7 @@ prepare_move_admin() {
     # This bearer value is public fixture data. The listener is reachable only
     # from the private network namespace shared with the disposable database.
     printf '%s\n' checklist-service-gates-fixture > "$work/garage-admin-token"
+    chmod 600 "$work/garage-admin-token"
     cat >> "$work/garage.toml" <<CONFIG
 [admin]
 api_bind_addr = "127.0.0.1:$admin_port"
@@ -1409,7 +1479,7 @@ CONFIG
     # Use a public synthetic RPC value and the existing suite's public S3
     # fixture values. Keep all three out of command output.
     GARAGE_RPC_SECRET=$(printf '%064x' 1) create_container \
-        512m --name "$garage" --network "$fixture_network" \
+        512m --role garage --name "$garage" --network "$fixture_network" \
         -e GARAGE_RPC_SECRET -e RUST_LOG=off \
         "${garage_mounts[@]}" -v "$work/garage.toml:/etc/garage.toml:ro" "$garage_image_id" /garage server
     timeout -k 2 30 docker start "$garage" >/dev/null
@@ -1468,7 +1538,7 @@ if $has_edge; then
     cargo_env+=(-e CHECKLIST_TEST_S3_EDGE_BIN=/scratch/server/target/debug/checklist-transfer-edge)
 fi
 
-create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns private \
+create_container 6g --role runner --name "$cargo" --network "$fixture_network" --cgroupns private \
     "${gate_options[@]}" "${external_mounts[@]}" -v "$lane/cargo:/scratch/cargo" \
     -v "$work:/scratch/runs/$run" "${cargo_mounts[@]}" -w /scratch/server \
     -e "CHECKLIST_GATE_RUN_DIR=/scratch/runs/$run" \
@@ -1572,6 +1642,10 @@ if [[ $role != single ]]; then
     runner=(bash -o pipefail -c '"$@" 2>&1 | awk "{ print; fflush() }"' -- "${runner[@]}")
 fi
 cargo_started=true
+if $has_db && [[ $role != single ]]; then
+    watch_fixture_batches </dev/null &
+    fixture_watch=$!
+fi
 if $has_s3; then
     host_runner=server/crates/checklist-difftest/tests/s3_backend/run-with-garage-log-check.sh
     check_host_input "$host_runner" || { echo "Unsafe service-gate host input: $host_runner" >&2; exit 1; }

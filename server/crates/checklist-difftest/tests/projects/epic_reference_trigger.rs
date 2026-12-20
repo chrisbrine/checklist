@@ -320,6 +320,8 @@ async fn verify_recovery_role_grants(pool: &PgPool) {
              GRANT USAGE ON SCHEMA checklist TO {role};
              GRANT SELECT ON ALL TABLES IN SCHEMA checklist TO {role};
              GRANT INSERT, DELETE ON checklist.epic_incoming_refs, checklist.epic_unproven_sources TO {role};
+             GRANT INSERT, UPDATE, DELETE ON checklist.epic_ref_targets, checklist.epic_ref_shapes,
+                 checklist.epic_ref_shape_keys, checklist.epic_ref_sources, checklist.epic_ref_edges TO {role};
              GRANT UPDATE (singleton) ON checklist.epic_reference_fence TO {role};
              GRANT INSERT, UPDATE, DELETE ON checklist.workflow_records TO {role};
              SET LOCAL ROLE {role};
