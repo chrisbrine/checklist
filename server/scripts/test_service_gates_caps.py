@@ -135,11 +135,26 @@ class FixtureBatchTests(unittest.TestCase):
                 self.assertFalse(pgdata.exists())
                 self.assertEqual(bulk, not (hdd / "runs/run-1").exists() and hdd.exists())
 
-    def test_durability_off_only_without_production_guards(self):
-        guard = REMOTE.index(
-            "if ! $has_assembly && ! $has_move_import && ! $has_move_admin && ! $has_s5 && ! $has_server_base")
-        self.assertLess(REMOTE.index("disposable_caps.py\" pg-args"), REMOTE.index('"${pg_settings[@]}"'))
-        self.assertLess(guard, REMOTE.index("disposable_caps.py\" pg-args"))
+    def durable(self, gate):
+        script = "set -euo pipefail\n" + shell_function("configure_gates") + f"configure_gates {gate}\n"
+        script += 'echo "durable=${has_durable_pg:-unset}"\n'
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_gates_reaching_durability_guards_keep_default_durability(self):
+        # protect_upgrade (backup_records), the move importer and the cutover
+        # owner grant (assembled server gates) refuse fsync/full_page_writes off.
+        for gate in ("backup_records", "move_import", "move_verify", "scenarios", "server_base", "catalog",
+                     "catalog_scoped", "parity_storage", "parity_workflow", "native_cli"):
+            with self.subTest(gate=gate):
+                self.assertEqual(self.durable(gate), "durable=true")
+        for gate in ("identity", "owner_slice", "store_admission", "object_retention", "triages"):
+            with self.subTest(gate=gate):
+                self.assertEqual(self.durable(gate), "durable=false")
+        switch = REMOTE.index("if ! $has_durable_pg; then")
+        self.assertLess(switch, REMOTE.index('disposable_caps.py" pg-args'))
+        self.assertLess(REMOTE.index('disposable_caps.py" pg-args'), REMOTE.index('"${pg_settings[@]}"'))
 
     def test_cleanup_stops_the_watcher_before_reporting(self):
         cleanup = shell_function("cleanup")

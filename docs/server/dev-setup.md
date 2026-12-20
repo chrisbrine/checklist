@@ -113,7 +113,7 @@ Every container below carries the per-host caps from
 in a script file (the Fleet delete guard refuses process substitution) and
 start the container with `docker run "${caps[@]}" ...`. On Nalgrove the
 `pg` role gives `--memory 4g --memory-swap 4g --device-write-bps /dev/md0:48mb
---tmpfs /var/lib/postgresql:size=256m`; use `--role garage` (512 MiB, tmpfs
+--device-write-bps /dev/md127:96mb --tmpfs /var/lib/postgresql:size=256m`; use `--role garage` (512 MiB, tmpfs
 448 MiB) and `--role runner` (6 GiB, tmpfs 4 GiB) for the other two, and pass
 each `--tmpfs` through the helper instead of straight to Docker.
 `disposable_caps.py describe --role <role>` prints the caps for your notes and
@@ -131,9 +131,11 @@ PostgreSQL data directory and any multi-GB fixture files there; the caps
 include a write cap on the HDD array (`/dev/md127`) too. Start disposable
 PostgreSQL with the arguments from `disposable_caps.py pg-args`
 (`-c fsync=off -c synchronous_commit=off -c full_page_writes=off`) unless the
-run reaches the production durability guards (importer, cutover owner grant,
-protected upgrade: `move_import`, `move_verify`, `scenarios` and the assembled
-server gates), which refuse such a server.
+run reaches the production durability guards, which refuse such a server:
+protected upgrade (`backup_records`), the move importer (`move_import`,
+`move_verify`, `scenarios`) and the cutover owner grant (`server_base` and the
+assembled server gates). The gate runner keeps this list in
+`service-gates-remote.sh` (`has_durable_pg`).
 
 1. Create a disposable scratch directory under `/srv/scratch/studio/<run>` (`<work>`)
    for small files and inspect existing Docker bridges (`docker network ls` and

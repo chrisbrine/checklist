@@ -4,10 +4,12 @@
 Usage: heavy-job [--label NAME] [--timeout SECONDS] [--record FILE] -- COMMAND [ARGS...]
        heavy-job --check
 
-The launcher takes the host-wide lock (an flock on the budget's lock_path),
-then waits until host I/O pressure (/proc/pressure/io some avg10 and avg60),
-memory pressure and memory/swap headroom are within the per-host budget in
-heavy_budget.json, then runs COMMAND while still holding the lock. It logs
+The launcher waits, without holding anything, until host I/O pressure
+(/proc/pressure/io some avg10 and avg60), memory pressure and memory/swap
+headroom are within the per-host budget in heavy_budget.json and no deploy run
+is active. Then it takes the host-wide lock (an flock on the budget's
+lock_path), checks again under the lock (releasing it and waiting again if
+anything changed) and runs COMMAND while holding the lock. It logs
 wait and run times in Vancouver time. Heavy jobs are fixture loads or seeds
 over about 1 GB or 1 M rows, migration rehearsals on large stores, Garage
 stress runs, multi-GB copies and large CREATE DATABASE ... TEMPLATE batches.
@@ -46,8 +48,21 @@ class TimedOut(RuntimeError):
     """The lock or headroom did not arrive in time; nothing ran."""
 
 
+def release(fd):
+    """Release the heavy-job lock; a later waiter must not name this job as the holder."""
+    os.ftruncate(fd, 0)
+    os.close(fd)
+
+
 class Admission:
-    """Lock and headroom wait with injectable clock, sleep and /proc root."""
+    """Headroom wait and lock with injectable clock, sleep and /proc root.
+
+    The lock is never held while waiting on host pressure, memory headroom or
+    an active deploy run: admit() waits first, then locks and re-checks, and
+    releases the lock again if the conditions changed meanwhile. A deploy run
+    that publishes its active status before taking the lock (CL-777) therefore
+    never waits behind a heavy job that is itself waiting for that deploy.
+    """
 
     def __init__(self, budget, label, timeout, *, clock=time.time, sleep=time.sleep, log=None):
         self.budget, self.label, self.timeout = budget, label, timeout
@@ -104,18 +119,39 @@ class Admission:
         self.say(f"lock held after {int(self.clock() - self.started)} s")
         return fd
 
+    def current(self):
+        """Return the host reading and every reason to wait right now."""
+        try:
+            reading = heavy_pressure.read_host(self.proc_root)
+        except heavy_pressure.PressureError as error:
+            raise Refused(str(error)) from error
+        return reading, blockers(self.budget, reading, self.clock())
+
     def wait_for_headroom(self):
+        """Wait, without the lock, until pressure, headroom and deploy state allow a job."""
         while True:
-            try:
-                reading = heavy_pressure.read_host(self.proc_root)
-            except heavy_pressure.PressureError as error:
-                raise Refused(str(error)) from error
-            found = blockers(self.budget, reading, self.clock())
+            reading, found = self.current()
             if not found:
-                self.say(f"admitted: {heavy_pressure.describe(reading)}")
                 return reading
             self.say_every("headroom", "waiting: " + "; ".join(found))
-            self.pause("host pressure stayed above the budget (" + "; ".join(found) + ")")
+            self.pause("the host stayed outside the budget (" + "; ".join(found) + ")")
+
+    def admit(self):
+        """Return (lock fd, reading): wait unlocked, lock, re-check under the lock."""
+        while True:
+            self.wait_for_headroom()
+            fd = self.acquire()
+            try:
+                reading, found = self.current()
+            except Refused:
+                release(fd)
+                raise
+            if not found:
+                self.say(f"admitted: {heavy_pressure.describe(reading)}")
+                return fd, reading
+            release(fd)
+            self.say("released the lock again: " + "; ".join(found))
+            self.pause("the host stayed outside the budget (" + "; ".join(found) + ")")
 
 
 def blockers(budget, reading, now=None):
@@ -157,17 +193,15 @@ def record(path, entry):
 
 
 def admit_and_run(args, budget, admission):
-    fd = admission.acquire()
+    fd, reading = admission.admit()
     try:
-        reading = admission.wait_for_headroom()
         waited = admission.clock() - admission.started
         began = admission.clock()
         admission.say(f"starting {' '.join(args.command)}")
         status = run_command(args.command, fd, args.label)
         ran = admission.clock() - began
     finally:
-        os.ftruncate(fd, 0)  # a later waiter must not name this job as the holder
-        os.close(fd)
+        release(fd)
     admission.say(f"finished status {status}; waited {waited:.0f} s, ran {ran:.0f} s "
                   f"({stamp(began)} to {stamp(began + ran)})")
     record(args.record, {

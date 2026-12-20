@@ -16,7 +16,7 @@ def parse_pressure(text):
     """Return {"some": {"avg10": float, ...}, "full": {...}} from a PSI file."""
     lines = {}
     for line in text.splitlines():
-        kind, *fields = line.split()
+        kind, *fields = line.split() or [""]
         if kind not in ("some", "full"):
             raise PressureError(f"unexpected pressure line {line!r}")
         values = {}

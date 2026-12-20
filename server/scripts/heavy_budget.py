@@ -73,6 +73,9 @@ def load(env=None, path=None):
         document = json.loads(source.read_text())
     except (OSError, ValueError) as error:
         raise BudgetError(f"cannot read budget {source}: {error}") from error
+    if not isinstance(document, dict) or not isinstance(document.get("default"), dict) \
+            or not isinstance(document.get("hosts", {}), dict):
+        raise BudgetError(f"budget {source} needs a \"default\" object and an optional \"hosts\" object")
     host = host_name(env)
     budget = _merge(document["default"], document.get("hosts", {}).get(host, {}))
     for name, value in list(budget.items()):

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -82,7 +83,8 @@ class ParsingTests(Fixture):
         self.assertEqual(heavy_pressure.blockers(self.budget, reading), [])
 
     def test_malformed_pressure_is_an_error(self):
-        for text in ("some avg10=x avg60=1\n", "full avg10=1 avg60=1\n", "weird avg10=1\n", "some total=4\n"):
+        for text in ("some avg10=x avg60=1\n", "full avg10=1 avg60=1\n", "weird avg10=1\n", "some total=4\n",
+                     "some avg10=1 avg60=1\n\nfull avg10=1 avg60=1\n", "   \n", ""):
             with self.subTest(text=text), self.assertRaises(heavy_pressure.PressureError):
                 heavy_pressure.parse_pressure(text)
 
@@ -110,6 +112,14 @@ class ParsingTests(Fixture):
         with self.assertRaises(heavy_budget.BudgetError):
             heavy_budget.load({"CHECKLIST_HEAVY_HOST": "x", "CHECKLIST_HEAVY_POLL_SECONDS": "soon"})
 
+    def test_malformed_budget_file_is_a_budget_error(self):
+        for body in ('{"hosts": {}}', '[]', '{"default": 3}', '{"default": {}, "hosts": []}', 'not json'):
+            with self.subTest(body=body):
+                path = Path(self.tmp.name, "budget.json")
+                path.write_text(body)
+                with self.assertRaises(heavy_budget.BudgetError):
+                    heavy_budget.load({"CHECKLIST_HEAVY_BUDGET": str(path)})
+
     def test_sizes(self):
         self.assertEqual(heavy_budget.parse_size("48mb"), 48 << 20)
         self.assertEqual(heavy_budget.parse_size("4g"), 4 << 30)
@@ -125,7 +135,8 @@ class WaitTests(Fixture):
     def test_waits_until_pressure_drops(self):
         self.host.set(BUSY_IO)
         admission = self.admission(on_sleep=lambda count: count == 3 and self.host.set(CALM_IO))
-        reading = admission.wait_for_headroom()
+        fd, reading = admission.admit()
+        heavy_job.release(fd)
         self.assertEqual(reading["io_some_avg10"], 1.5)
         self.assertEqual(len(self.clock.sleeps), 3)
         self.assertTrue(any("waiting: io some avg10 85.0 %" in line for line in self.logs), self.logs)
@@ -175,6 +186,54 @@ class DeployTests(Fixture):
         admission.wait_for_headroom()
         self.assertEqual(len(self.clock.sleeps), 2)
         self.assertTrue(any("waiting: deploy run 45c75101 running" in line for line in self.logs), self.logs)
+
+
+class LockOrderTests(Fixture):
+    """The lock is never held while waiting on pressure, headroom or a deploy run (CL-777 finding 8de32d77)."""
+
+    def lock_is_free(self):
+        probe = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(probe)
+
+    def test_active_deploy_wait_does_not_hold_the_lock(self):
+        self.deploy.write_text(json.dumps({**DEPLOY_RUNNING, "started_at": "2099-01-01T00:00:00Z"}))
+        free = []
+
+        def on_sleep(count):
+            free.append(self.lock_is_free())
+            if count == 3:
+                self.deploy.write_text(json.dumps({**DEPLOY_RUNNING, "state": "succeeded"}))
+
+        fd, _reading = self.admission(on_sleep=on_sleep).admit()
+        self.assertEqual(free, [True, True, True])
+        self.assertFalse(self.lock_is_free())
+        heavy_job.release(fd)
+        self.assertEqual(self.lock.read_text(), "")
+
+    def test_deploy_starting_while_waiting_for_the_lock_releases_it_again(self):
+        holder = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o666)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        free_after_release = []
+
+        def on_sleep(count):
+            if count == 1:  # the deploy starts and the other job ends
+                self.deploy.write_text(json.dumps({**DEPLOY_RUNNING, "started_at": "2099-01-01T00:00:00Z"}))
+                os.close(holder)
+            elif count == 2:
+                free_after_release.append(self.lock_is_free())
+                self.deploy.write_text(json.dumps({**DEPLOY_RUNNING, "state": "succeeded"}))
+
+        fd, _reading = self.admission(on_sleep=on_sleep).admit()
+        heavy_job.release(fd)
+        self.assertEqual(free_after_release, [True])
+        self.assertTrue(any("released the lock again: deploy run 45c75101" in line for line in self.logs), self.logs)
+        self.assertIn("admitted", self.logs[-1])
 
 
 class LockTests(Fixture):
@@ -247,10 +306,37 @@ class CommandTests(Fixture):
         _out, err = busy.communicate(timeout=30)
         self.assertEqual(busy.returncode, heavy_job.EXIT_TIMEOUT, err)
         self.assertIn("timed out, nothing ran", err)
+        bad = Path(self.tmp.name, "bad-budget.json")
+        bad.write_text('{"hosts": {}}')
+        refused = self.launch("--", "true", env={"CHECKLIST_HEAVY_BUDGET": str(bad)})
+        _out, err = refused.communicate(timeout=30)
+        self.assertEqual(refused.returncode, heavy_job.EXIT_REFUSED, err)
+        self.assertIn("needs a \"default\" object", err)
+        (self.host.root / "pressure/io").write_text("some avg10=1 avg60=1\n\n")
+        blank = self.launch("--", "true")
+        _out, err = blank.communicate(timeout=30)
+        self.assertEqual(blank.returncode, heavy_job.EXIT_REFUSED, err)
+        self.assertIn("unexpected pressure line", err)
+        self.host.set(CALM_IO)
         empty = self.launch("--")
         _out, err = empty.communicate(timeout=30)
         self.assertEqual(empty.returncode, heavy_job.EXIT_REFUSED, err)
         self.assertIn("refused: no command", err)
+
+    def test_launcher_waits_for_a_deploy_without_holding_the_lock(self):
+        self.deploy.write_text(json.dumps({**DEPLOY_RUNNING, "started_at": "2099-01-01T00:00:00Z"}))
+        run = self.launch("--label", "waits", "--timeout", "30", "--", "true")
+        time.sleep(0.5)  # startup plus several 0.05 s polls while the deploy is active
+        probe = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(probe, fcntl.LOCK_UN)
+        finally:
+            os.close(probe)
+        self.deploy.write_text(json.dumps({**DEPLOY_RUNNING, "state": "succeeded"}))
+        _out, err = run.communicate(timeout=30)
+        self.assertEqual(run.returncode, 0, err)
+        self.assertIn("waiting: deploy run 45c75101", err)
 
     def test_nested_call_runs_inside_the_held_lock(self):
         inner = [str(SCRIPTS / "heavy-job"), "--timeout", "1", "--", "true"]

@@ -1174,6 +1174,7 @@ has_move_admin=false
 has_s5=false
 s5_case=s5::s5_move_and_catalog
 has_server_base=false
+has_durable_pg=false
 has_native_cli=false
 has_native_desktop=false
 has_native_capture=false
@@ -1216,6 +1217,14 @@ for gate; do
     esac
     case $gate in
         catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop) root_gates+=("$gate") ;;
+    esac
+    # Gates that reach a production durability guard keep PostgreSQL defaults:
+    # protect_upgrade (backup_records), the move importer (move_*, scenarios)
+    # and the cutover owner grant (server_base and the assembled server gates)
+    # refuse fsync or full_page_writes off (CL-775).
+    case $gate in
+        backup_records|move_import|move_verify|scenarios|server_base|catalog|catalog_scoped|parity_*|native_cli)
+            has_durable_pg=true ;;
     esac
     test_flags+=(--test "$gate")
 done
@@ -1298,9 +1307,7 @@ fi
 
 if $has_db; then
     # Bulk PostgreSQL data goes to the HDD scratch volume when this user can
-    # write it (CL-775); durability stays on for gates that exercise the
-    # production guards (importer, cutover, protected upgrade), which refuse
-    # a server with fsync or full_page_writes off.
+    # write it (CL-775); durability stays on for has_durable_pg gates.
     pg_settings=()
     if pgdata_bulk=$(python3 -B "$lane/server/scripts/disposable_caps.py" bulk-dir gates); then
         mkdir -p -m 0700 "$pgdata_bulk/runs/$run"
@@ -1311,7 +1318,7 @@ if $has_db; then
         pgdata=$work/pgdata
     fi
     mkdir -m 0755 "$pgdata"
-    if ! $has_assembly && ! $has_move_import && ! $has_move_admin && ! $has_s5 && ! $has_server_base; then
+    if ! $has_durable_pg; then
         pg_text=$(python3 -B "$lane/server/scripts/disposable_caps.py" pg-args)
         mapfile -t pg_settings <<< "$pg_text"
     fi
