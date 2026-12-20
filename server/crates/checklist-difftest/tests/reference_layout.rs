@@ -5,6 +5,8 @@
 //! CL-769 adds the production L3 layout and its importer, backfill and validation paths.
 #[path = "reference_layout/fixture.rs"]
 mod fixture;
+#[path = "reference_layout/identity.rs"]
+mod identity;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "reference_layout/live.rs"]
@@ -25,4 +27,9 @@ async fn compact_layouts_match_oracle_random_documents() {
 #[tokio::test]
 async fn production_l3_matches_oracle_through_importer_backfill_and_validation() {
     live::importer_backfill_and_validation().await;
+}
+
+#[tokio::test]
+async fn event_identity_changes_refuse_and_layouts_stay_exact() {
+    identity::event_identity_is_immutable().await;
 }

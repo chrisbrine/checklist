@@ -456,6 +456,17 @@ rows, 70,000 L3 edges) takes about 0.1 s instead of 0.4-2 s, so a 10,000-event E
 about 0.18 s of its 250 ms. Like `epic_ref_lock`, the statement trigger sits on the partitioned
 parent. Every event writer goes through `checklist.events`, and partitions are only dropped
 whole (event retirement). Every other table, and event inserts and updates, keep the row trigger.
+An event's identity (`id`, `seq`, `occurred_at`) never changes once written: `event_ids`
+reserves it, `seq` orders the log and `occurred_at` picks the monthly partition. Migration
+`070253` (CL-798) makes that a rule. Its statement trigger `event_identity_immutable` (BEFORE
+UPDATE OF those three columns, on the parent) refuses any UPDATE that names one of them, even
+with an unchanged value, with SQLSTATE 23514. Such a change could move the row to another
+partition, which PostgreSQL runs as a row DELETE on the old partition. `epic_ref_gone` never
+sees that DELETE, so the old source's references would stay behind. An UPDATE issued on a
+partition must keep the row inside it, so moves only happen through the parent. A row trigger
+would lock every updated event before checking its columns (one more WAL record per row). The
+statement trigger leaves inserts, deletes and the payload, visibility and entity scrubs
+untouched.
 
 ### Ticket search
 

@@ -141,6 +141,8 @@ DELETE FROM checklist.epic_incoming_refs WHERE source_project_id=$1::text AND so
 DELETE FROM checklist.epic_incoming_refs WHERE source_project_id IS NULL AND source_kind='event' AND source_id=ANY($1::text[]);
 -- @stmt: epic_ref_forget_events.unproven
 DELETE FROM checklist.epic_unproven_sources WHERE source_project_id=$1::text AND source_kind='event' AND source_id=ANY($2::text[]);
+-- @stmt: epic_ref_forget_events.unproven_projectless
+DELETE FROM checklist.epic_unproven_sources WHERE source_project_id IS NULL AND source_kind='event' AND source_id=ANY($1::text[]);
 -- @stmt: epic_ref_forget_events.l3
 WITH dropped AS (DELETE FROM checklist.epic_ref_sources s WHERE s.source_project_id=$1::text AND s.source_kind='event' AND s.source_id=ANY($2::text[]) RETURNING s.id) DELETE FROM checklist.epic_ref_edges e WHERE e.source=ANY(ARRAY(SELECT d.id FROM dropped d));
 -- @stmt: epic_ref_forget_events.l3_projectless
@@ -383,6 +385,9 @@ INSERT INTO checklist.storage_holds(id,object_id,revision,owner_reference_id,kin
 -- @function: reference_tokens/1
 -- @migration_hash: 4400c42f01d6d432
 -- @prosrc_hash: c7fe7ad5340a728a
+-- @function: refuse_event_identity_change/0
+-- @migration_hash: 520996a74736044e
+-- @prosrc_hash: 46710ce6cd16f816
 -- @function: reject_unverified_move_promotion/0
 -- @migration_hash: 7ceb95d6f7d53f27
 -- @prosrc_hash: 5752bac4ee7297e9
