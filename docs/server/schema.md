@@ -439,6 +439,24 @@ reference is typed historical provenance and never reopens a retired target. Do 
 silently shorten the proof with retention. Keep its history while the proof is needed,
 or explicitly mark the proof unavailable and refuse Epic deletion.
 
+The deletion path inside that budget: lock the fence exclusively, read the Epic and at most
+10,001 of its events, and prove the references with `epics/delete_proof.sql`. That statement
+refuses first on any `epic_unproven_sources` row, then probes each key alone through
+`epic_incoming_target_idx` (CL-768). Then delete the history events in one statement, delete
+the Epic row and reserve every proven key in `retired_epic_targets`. Deleting the events does
+no per-row index work: migration `070251` (CL-776) keeps `epic_ref_row` on `events` for INSERT
+and UPDATE only. Its statement trigger `epic_ref_gone` (AFTER DELETE, transition table `gone`)
+groups the deleted events by project. For each project it calls `epic_ref_forget_events`, which
+removes exactly what the row trigger removed for each row. That is the sources'
+`epic_incoming_refs` rows and `epic_unproven_sources` rows, plus, while L3 is maintained, their
+`epic_ref_sources` rows with their `epic_ref_edges`. It uses one statement per table, so each
+statement walks the unique (project, kind, source) index once for all the sources; the NULL
+project scope has its own statements. Deleting 10,000 history events (200,000 `epic_incoming_refs`
+rows, 70,000 L3 edges) takes about 0.1 s instead of 0.4-2 s, so a 10,000-event Epic deletes in
+about 0.18 s of its 250 ms. Like `epic_ref_lock`, the statement trigger sits on the partitioned
+parent. Every event writer goes through `checklist.events`, and partitions are only dropped
+whole (event retirement). Every other table, and event inserts and updates, keep the row trigger.
+
 ### Ticket search
 
 Use Swift-compatible locale-sensitive case-insensitive substring matching on the exact

@@ -93,6 +93,38 @@ DELETE FROM checklist.workflow_records WHERE id IN ('wf-null', 'wf-big');
 DELETE FROM checklist.events WHERE id IN ('ev-null', 'ev-big');
 DELETE FROM checklist.tickets WHERE project_id = 'proj-b' AND id = 't-1';"#;
 
+/// CL-776: an Epic-shaped history (one entity, many events naming shared keys) next to
+/// events in the other scopes, including an unproven one, then one statement that deletes
+/// them across all three scopes, as the set-based statement trigger sees it.
+const HISTORY: &str = r#"
+INSERT INTO checklist.event_ids (id, seq, occurred_at)
+SELECT 'eh-' || g, 1000 + g, '2026-12-19T02:00:00Z'::timestamptz + g * interval '1 second'
+FROM generate_series(1, 240) g;
+INSERT INTO checklist.events (seq, occurred_at, id, project_id, entity_id, actor, kind, visibility, payload)
+SELECT 1000 + g, '2026-12-19T02:00:00Z'::timestamptz + g * interval '1 second', 'eh-' || g,
+       CASE WHEN g <= 200 THEN 'proj-a' WHEN g <= 220 THEN 'proj-b' END,
+       CASE WHEN g <= 200 THEN 'e-hist' ELSE 'e-1' END, 'agent', 'group_edited', 'project',
+       CASE WHEN g = 7 THEN jsonb_build_object('big', repeat('h', 2000100))
+            ELSE jsonb_build_object('epic_id', 'e-hist', 'names', jsonb_build_array('e-1', 'same-id', 'eh-' || g % 5))
+       END
+FROM generate_series(1, 240) g;"#;
+
+const HISTORY_DELETE: &str = "DELETE FROM checklist.events
+    WHERE id LIKE 'eh-%' AND (entity_id = 'e-hist' OR id IN ('eh-205', 'eh-230', 'eh-233'))";
+
+/// The named deletes, then the Epic-shaped history deleted across all three scopes in one
+/// statement, which removes 202 indexed sources and the unproven one (CL-776).
+async fn deletes(pool: &PgPool) {
+    run_step(pool, "deletes", DELETES).await;
+    let history = run_step(pool, "epic-history", HISTORY).await;
+    let deleted = run_step(pool, "epic-history-delete", HISTORY_DELETE).await;
+    let removed = (
+        history.unproven - deleted.unproven,
+        history.sources - deleted.sources,
+    );
+    assert_eq!(removed, (1, 202), "{history:?} {deleted:?}");
+}
+
 async fn run_step(pool: &PgPool, step: &str, sql: &str) -> Coverage {
     exec(pool, sql).await;
     assert_layouts_match(pool, step).await
@@ -121,7 +153,7 @@ pub(crate) async fn edge_cases() {
     retired_targets(&pool).await;
     let last = assert_layouts_match(&pool, "before-deletes").await;
     assert!(last.edges > 100 && last.blocking_decisions > 50, "{last:?}");
-    run_step(&pool, "deletes", DELETES).await;
+    deletes(&pool).await;
     assert_detects_lost_edge(&pool).await;
 }
 

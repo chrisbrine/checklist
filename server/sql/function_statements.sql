@@ -132,6 +132,19 @@ DELETE FROM checklist.payloads p WHERE p.id=ANY($1::uuid[]) AND NOT EXISTS (SELE
 -- @function: epic_ref_backfill_step/2
 -- @migration_hash: b1b4deb646396719
 -- @prosrc_hash: 5492e3810134cdb6
+-- @function: epic_ref_forget_events/3
+-- @migration_hash: c6bb992d8441c195
+-- @prosrc_hash: 2619659ca6cc24ae
+-- @stmt: epic_ref_forget_events.l0
+DELETE FROM checklist.epic_incoming_refs WHERE source_project_id=$1::text AND source_kind='event' AND source_id=ANY($2::text[]);
+-- @stmt: epic_ref_forget_events.l0_projectless
+DELETE FROM checklist.epic_incoming_refs WHERE source_project_id IS NULL AND source_kind='event' AND source_id=ANY($1::text[]);
+-- @stmt: epic_ref_forget_events.unproven
+DELETE FROM checklist.epic_unproven_sources WHERE source_project_id=$1::text AND source_kind='event' AND source_id=ANY($2::text[]);
+-- @stmt: epic_ref_forget_events.l3
+WITH dropped AS (DELETE FROM checklist.epic_ref_sources s WHERE s.source_project_id=$1::text AND s.source_kind='event' AND s.source_id=ANY($2::text[]) RETURNING s.id) DELETE FROM checklist.epic_ref_edges e WHERE e.source=ANY(ARRAY(SELECT d.id FROM dropped d));
+-- @stmt: epic_ref_forget_events.l3_projectless
+WITH dropped AS (DELETE FROM checklist.epic_ref_sources s WHERE s.source_project_id IS NULL AND s.source_kind='event' AND s.source_id=ANY($1::text[]) RETURNING s.id) DELETE FROM checklist.epic_ref_edges e WHERE e.source=ANY(ARRAY(SELECT d.id FROM dropped d));
 -- @function: epic_ref_l0_delete/4
 -- @migration_hash: 02f63ae66e62229a
 -- @prosrc_hash: cff00805c7dc9c1a
@@ -257,6 +270,9 @@ SELECT o.id,o.state FROM checklist.objects o WHERE o.id=$1::uuid ORDER BY o.id F
 SELECT o.id,o.state FROM checklist.objects o WHERE o.id IN (SELECT $1::uuid WHERE $1::uuid IS NOT NULL UNION SELECT r.object_id FROM checklist.object_references r WHERE r.active AND r.ref_kind='attachment' AND r.project_id=$2::text AND r.ref_id=$3::text) ORDER BY o.id FOR SHARE;
 -- @stmt: fence_retention_reference.removal_intent
 SELECT FROM checklist.object_removal_intents i WHERE i.object_id=$1::uuid AND (i.state='admitted' OR i.release_dispatched_at IS NOT NULL);
+-- @function: forget_epic_reference_events/0
+-- @migration_hash: ae7a84066c1829c7
+-- @prosrc_hash: e64497b46fb346d6
 -- @function: guard_recovery_object_writes/0
 -- @migration_hash: ae3b4f5b42e1703f
 -- @prosrc_hash: 26200c6422a9edde

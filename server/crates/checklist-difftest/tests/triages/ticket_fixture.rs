@@ -6,6 +6,9 @@ mod epic_move;
 #[path = "epic_delete_keys.rs"]
 mod epic_delete_keys;
 
+#[path = "epic_delete_history.rs"]
+mod epic_delete_history;
+
 impl Server {
     pub(super) async fn task(&self, title: &str, epic: &Value) -> Value {
         self.owner(

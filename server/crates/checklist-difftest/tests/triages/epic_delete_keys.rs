@@ -16,7 +16,7 @@ const HISTORY: i64 = 2_999;
 /// A history whose events the deletion also removes inside its budget (601 keys).
 const DELETED: i64 = 599;
 /// The widest history a deletion proves: 10,000 events, 10,001 keys.
-const WIDEST: i64 = 9_999;
+pub(super) const WIDEST: i64 = 9_999;
 /// Sorts after every UUID in `epic_incoming_target_idx`, so the probe must pass every own edge.
 const LAST: &str = "zzzz-not-history";
 
@@ -172,7 +172,7 @@ fn collect_scans(node: &Value, out: &mut Vec<(String, String, String)>) {
 
 /// The deletion succeeds inside its budget, removes the Epic and its history and retires
 /// every proven key.
-async fn assert_deleted(server: &Server, project: &str, epic: &str, history: &[String]) {
+pub(super) async fn assert_deleted(server: &Server, project: &str, epic: &str, history: &[String]) {
     let deleted = delete(server, project, epic, history.len() as i64 - 1).await;
     assert_eq!(deleted["data"]["deleted"], true, "{deleted}");
     assert_eq!(
@@ -192,14 +192,18 @@ async fn assert_deleted(server: &Server, project: &str, epic: &str, history: &[S
     assert_eq!(retired, keys.len() as i64, "every proven key is retired");
 }
 
-async fn new_project(server: &Server, name: &str, prefix: &str) -> String {
+pub(super) async fn new_project(server: &Server, name: &str, prefix: &str) -> String {
     let args = json!({"name":name,"key_prefix":prefix});
     id(&server.owner("project_create", args).await).to_owned()
 }
 
 /// An Epic whose revision equals its `epic_created` event plus `extra` `group_edited`
 /// events, as the proof requires; returns its ID and every history event ID.
-async fn epic_with_history(server: &Server, project: &str, extra: i64) -> (String, Vec<String>) {
+pub(super) async fn epic_with_history(
+    server: &Server,
+    project: &str,
+    extra: i64,
+) -> (String, Vec<String>) {
     let epic = id(&server.epic("Wide").await).to_owned();
     let pool = &server.fixture.pool;
     sqlx::query(
@@ -262,7 +266,7 @@ async fn execute(server: &Server, sql: &'static str, project: &str) {
 
 /// Deletes through the project route: the command is accepted as an operation, which this
 /// test runs on its own worker lease, then reads the terminal operation.
-async fn delete(server: &Server, project: &str, epic: &str, extra: i64) -> Value {
+pub(super) async fn delete(server: &Server, project: &str, epic: &str, extra: i64) -> Value {
     assert_eq!(
         project, server.project,
         "the harness signs for its own project"
@@ -291,7 +295,7 @@ async fn delete(server: &Server, project: &str, epic: &str, extra: i64) -> Value
     .await
 }
 
-async fn kept(server: &Server, epic: &str) -> (i64, i64) {
+pub(super) async fn kept(server: &Server, epic: &str) -> (i64, i64) {
     sqlx::query_as(
         "SELECT (SELECT count(*) FROM checklist.epics WHERE id=$1),
                 (SELECT count(*) FROM checklist.events WHERE entity_id=$1)",

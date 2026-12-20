@@ -62,3 +62,16 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-- CL-776 (070251): events keeps epic_ref_row for INSERT and UPDATE only, and the statement
+-- trigger epic_ref_gone removes deleted events' rows set-based. The shadow still removes
+-- them one row at a time, so the prototypes stay an independent per-row oracle for it.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_trigger t WHERE t.tgrelid = 'checklist.events'::regclass
+                   AND t.tgname = 'epic_ref_row_proto' AND t.tgtype & 8 <> 0) THEN
+        CREATE TRIGGER epic_ref_row_proto_gone AFTER DELETE ON checklist.events
+            FOR EACH ROW EXECUTE FUNCTION refproto.maintain_row('event');
+    END IF;
+END
+$$;
