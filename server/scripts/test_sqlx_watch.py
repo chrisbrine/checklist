@@ -7,10 +7,11 @@ import re
 import shlex
 import shutil
 import subprocess
-import tempfile
-import time
+import sys
 import tomllib
 import unittest
+
+from service_gates_trash import make_fixture_dir
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -25,6 +26,28 @@ RUST_NON_CODE = re.compile(
     r"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\\n])'",
     re.DOTALL,
 )
+UNCLOSED_QUOTE_TIMEOUT_S = 5.0
+UNCLOSED_QUOTE_PROBE = """
+import importlib.util, json, os, sys, time
+subject = sys.argv[1]
+sys.path.insert(0, os.path.dirname(subject))
+spec = importlib.util.spec_from_file_location("_sqlx_watch_subject", subject)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+payload = json.loads(sys.stdin.read())
+results = []
+for source in payload["cases"]:
+    start = time.monotonic()
+    stripped = module.strip_rust_comments_and_literals(source)
+    results.append({"elapsed": time.monotonic() - start, "stripped": stripped})
+start = time.monotonic()
+mixed_stripped = module.strip_rust_comments_and_literals(payload["mixed"])
+print(json.dumps({
+    "results": results,
+    "mixed_elapsed": time.monotonic() - start,
+    "mixed_has_query": module.QUERY_MACRO.search(mixed_stripped) is not None,
+}))
+"""
 
 
 def _skip_block_comment(source: str, pos: int) -> int:
@@ -118,13 +141,6 @@ class SqlxWatcherTests(unittest.TestCase):
             with self.subTest(snippet=snippet):
                 self.assertIsNotNone(QUERY_MACRO.search(strip_rust_comments_and_literals(snippet)))
 
-    def make_fixture_dir(self) -> Path:
-        trash = Path.home() / ".Trash"
-        trash.mkdir(exist_ok=True)
-        fixture = Path(tempfile.mkdtemp(prefix="checklist-sqlx-watch-", dir=Path.home()))
-        self.addCleanup(fixture.rename, trash / fixture.name)
-        return fixture
-
     def test_unclosed_quote_strips_linearly_within_one_second(self):
         prefix = 'const S: &str = "'
         cases = [
@@ -133,23 +149,29 @@ class SqlxWatcherTests(unittest.TestCase):
             prefix + "\\\\" * 10_000,
             prefix + "a" * 20_000 + "\\",
         ]
-        for source in cases:
-            with self.subTest(length=len(source), sample=source[:24]):
-                start = time.monotonic()
-                stripped = strip_rust_comments_and_literals(source)
-                elapsed = time.monotonic() - start
-                self.assertLess(elapsed, 1.0)
-                self.assertEqual(stripped, "const S: &str =  ")
-
         mixed = 'fn q() { sqlx::query!("SELECT 1"); let _ = "' + "a" * 20_000
-        start = time.monotonic()
-        stripped = strip_rust_comments_and_literals(mixed)
-        elapsed = time.monotonic() - start
-        self.assertLess(elapsed, 1.0)
-        self.assertIsNotNone(QUERY_MACRO.search(stripped))
+        payload = json.dumps({"cases": cases, "mixed": mixed})
+        try:
+            run = subprocess.run(
+                [sys.executable, "-B", "-c", UNCLOSED_QUOTE_PROBE, str(Path(__file__).resolve())],
+                input=payload, capture_output=True, text=True, timeout=UNCLOSED_QUOTE_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail(
+                f"strip_rust_comments_and_literals timed out after {UNCLOSED_QUOTE_TIMEOUT_S}s "
+                "on an unclosed quote"
+            )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        report = json.loads(run.stdout)
+        for source, entry in zip(cases, report["results"], strict=True):
+            with self.subTest(length=len(source), sample=source[:24]):
+                self.assertLess(entry["elapsed"], 1.0)
+                self.assertEqual(entry["stripped"], "const S: &str =  ")
+        self.assertLess(report["mixed_elapsed"], 1.0)
+        self.assertTrue(report["mixed_has_query"])
 
     def test_fixture_crate_requires_watcher_for_real_macro_but_not_string_fixture(self):
-        root = self.make_fixture_dir()
+        root = make_fixture_dir(self, "checklist-sqlx-watch-")
         (root / "scripts").mkdir()
         shutil.copyfile(SCRIPTS / "watch-sqlx.rs", root / "scripts" / "watch-sqlx.rs")
         crates = root / "crates"
@@ -181,7 +203,7 @@ class SqlxWatcherTests(unittest.TestCase):
         self.assertEqual(watcher_mismatches(crates), [("fixture-only", False, True)])
 
     def test_add_edit_delete_and_retry_preserve_warm_unaffected_crates(self):
-        fixture = self.make_fixture_dir()
+        fixture = make_fixture_dir(self, "checklist-sqlx-watch-")
         inputs, lane = fixture / "input", fixture / "lane"
         lane.mkdir()
         write_fixture(inputs)

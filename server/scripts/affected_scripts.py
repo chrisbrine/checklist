@@ -25,7 +25,12 @@ SCRIPT_TESTS = {
     "fixture_db_cleanup.py": ("test_fixture_db_cleanup", "test_service_gates_caps"),
     "service-gates-remote.sh": SERVICE_GATE_TESTS,
     "service-gates.sh": SERVICE_GATE_TESTS,
-    "service_gates_trash.py": SERVICE_GATE_TESTS,
+    "service_gates_trash.py": (
+        *SERVICE_GATE_TESTS,
+        "test_affected_inputs",
+        "test_service_gates_trash",
+        "test_sqlx_watch",
+    ),
 }
 
 

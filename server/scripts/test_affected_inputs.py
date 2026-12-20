@@ -6,10 +6,10 @@ from pathlib import Path
 import stat
 import subprocess
 import tarfile
-import tempfile
 import unittest
 
 from affected_inputs import discover
+from service_gates_trash import make_fixture_dir
 
 
 PACKAGE = "server/crates/demo"
@@ -125,9 +125,7 @@ class BuildInputDiscoveryTests(unittest.TestCase):
 
 class BuildInputUploadTests(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix="checklist-gate-inputs-")
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name).resolve()
+        self.root = make_fixture_dir(self, "checklist-gate-inputs-")
         self.files = {
             RUST: b'include_str!("../../../../assets/needed.txt");',
             MANIFEST: DEFAULT_MANIFEST,
@@ -247,8 +245,7 @@ class BuildInputUploadTests(unittest.TestCase):
 
 class ServiceGateSyncLinkTests(unittest.TestCase):
     def setUp(self):
-        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-", dir=Path.home())).resolve()
-        self.addCleanup(self.retire_fixture, fixture)
+        fixture = make_fixture_dir(self, "checklist-gate-sync-")
         self.lane, self.work, self.trash, self.outside = (
             fixture / name for name in ("lane", "work", "run-trash", "outside")
         )
@@ -256,12 +253,6 @@ class ServiceGateSyncLinkTests(unittest.TestCase):
             directory.mkdir()
         self.source = self.work / "source.tar"
         self.quality = self.work / "quality.tar"
-
-    @staticmethod
-    def retire_fixture(fixture):
-        trash = Path.home() / ".Trash"
-        trash.mkdir(exist_ok=True)
-        fixture.rename(trash / fixture.name)
 
     def archive(self, bundle, files, external=None):
         with tarfile.open(bundle, "w") as snapshot:
@@ -527,25 +518,24 @@ class LinuxAuditTests(unittest.TestCase):
                 self.assert_audit(platform, flags, "cargo\n")
 
     def assert_audit(self, platform, flags, expected, linux_status=0):
-        with tempfile.TemporaryDirectory(prefix="checklist-audit-") as directory:
-            root = Path(directory)
-            scripts = root / "server/scripts"
-            scripts.mkdir(parents=True)
-            audit = scripts / "check-quality.sh"
-            audit.write_bytes((SCRIPTS / audit.name).read_bytes())
-            for name, body in {
-                "uname": f"printf '%s\\n' {platform}",
-                "cargo": 'printf "cargo\\n"',
-                "service-gates.sh": 'test "$*" = "--linux-audit --strict-clippy"; '
-                                    f'printf "linux\\n"; exit {linux_status}',
-            }.items():
-                path = scripts / name
-                path.write_text(f"#!/bin/sh\nset -eu\n{body}\n")
-                path.chmod(0o700)
-            result = subprocess.run(["sh", audit, *flags], text=True, capture_output=True, timeout=12,
-                                    env={**os.environ, "PATH": f"{scripts}:{os.environ['PATH']}"})
-            self.assertEqual(result.returncode, linux_status, result.stderr)
-            self.assertEqual(result.stdout, expected)
+        root = make_fixture_dir(self, "checklist-audit-")
+        scripts = root / "server/scripts"
+        scripts.mkdir(parents=True)
+        audit = scripts / "check-quality.sh"
+        audit.write_bytes((SCRIPTS / audit.name).read_bytes())
+        for name, body in {
+            "uname": f"printf '%s\\n' {platform}",
+            "cargo": 'printf "cargo\\n"',
+            "service-gates.sh": 'test "$*" = "--linux-audit --strict-clippy"; '
+                                f'printf "linux\\n"; exit {linux_status}',
+        }.items():
+            path = scripts / name
+            path.write_text(f"#!/bin/sh\nset -eu\n{body}\n")
+            path.chmod(0o700)
+        result = subprocess.run(["sh", audit, *flags], text=True, capture_output=True, timeout=12,
+                                env={**os.environ, "PATH": f"{scripts}:{os.environ['PATH']}"})
+        self.assertEqual(result.returncode, linux_status, result.stderr)
+        self.assertEqual(result.stdout, expected)
 
     def test_worker_mounts_prebuilt_target_and_source_read_only(self):
         setup = REMOTE.split("\ncargo_mounts=()\n", 1)[1].split("\nif $has_recovery_probe", 1)[0]
