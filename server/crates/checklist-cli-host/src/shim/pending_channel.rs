@@ -167,7 +167,7 @@ impl StdioInput {
                 .await?
                 .map(|frame| Request {
                     deadline: Instant::now() + self.budget,
-                    value: decode_stdio_request(&frame, self.shared_proof),
+                    value: decode_stdio_request(&frame, self.policy.shared_proof),
                     bytes: frame.len(),
                 }),
         )

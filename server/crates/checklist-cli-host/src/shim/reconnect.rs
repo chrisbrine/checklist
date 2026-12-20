@@ -105,15 +105,20 @@ impl Channel {
     }
 }
 
-/// Connect again if the channel is missing, then forward the request once.
+/// Connect again if the channel is missing, then forward the request once. A new channel
+/// sets the stdio policy before the request is sent, so frames that arrive during this
+/// exchange are decoded under it (CL-742).
 pub(super) async fn route(
     channel: &mut Option<Channel>,
     reconnect: &mut Reconnect,
     request: &Value,
     deadline: Instant,
-    input: Option<&mut StdioInput>,
+    mut input: Option<&mut StdioInput>,
 ) -> Option<Value> {
     reconnect.restore(channel, deadline).await;
+    if let Some(stdio) = input.as_deref_mut() {
+        stdio.policy.observe(channel.as_ref());
+    }
     forward(channel, request, deadline, input).await
 }
 
@@ -148,6 +153,36 @@ async fn forward(
         local_skills,
         DISCONNECTED,
     ))
+}
+
+/// What the stdio side of a shim takes from its broker channel (CL-742): the raw-wire
+/// `_meta.threadId` check of a shared channel and the attachment byte budget of a channel
+/// without resources (a container channel). Both stay as they were while a lost channel
+/// waits for its reconnect, and the reconnected channel refreshes them before its first
+/// call is sent, so a reconnect never loosens the frame check or shortens an attachment
+/// call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct StdioPolicy {
+    /// Decode each stdio frame with the shared channel's raw duplicate-thread check.
+    pub(super) shared_proof: bool,
+    /// Give attachment byte calls the attachment budget instead of the tool timeout.
+    pub(super) attachments: bool,
+}
+
+impl StdioPolicy {
+    pub(super) fn of(channel: Option<&Channel>) -> Self {
+        let mut policy = Self::default();
+        policy.observe(channel);
+        policy
+    }
+
+    /// Take the policy of the connected channel; keep the last one while none is connected.
+    pub(super) fn observe(&mut self, channel: Option<&Channel>) {
+        if let Some(channel) = channel {
+            self.shared_proof = channel.shared_proof;
+            self.attachments = !channel.resources;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -267,5 +302,24 @@ mod tests {
         assert_eq!(reply["result"]["structuredContent"]["command_id"], command);
         assert!(channel.is_none());
         assert_eq!(calls.get(), 0, "the lost call did not trigger a reconnect");
+    }
+
+    #[tokio::test]
+    async fn a_lost_channel_keeps_the_policy_until_a_new_channel_refreshes_it() {
+        let (shared, _broker) = UnixStream::pair().unwrap();
+        let shared = Channel::from_container_stream(shared, ORIGIN, true);
+        let (local, _peer) = UnixStream::pair().unwrap();
+        let local = Channel::from_verified_stream(local, ORIGIN);
+        let mut policy = StdioPolicy::of(Some(&shared));
+        let container = StdioPolicy {
+            shared_proof: true,
+            attachments: true,
+        };
+        assert_eq!(policy, container);
+        policy.observe(None);
+        assert_eq!(policy, container, "a lost channel keeps its policy");
+        policy.observe(Some(&local));
+        assert_eq!(policy, StdioPolicy::default());
+        assert_eq!(StdioPolicy::of(None), StdioPolicy::default());
     }
 }

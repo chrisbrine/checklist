@@ -8,7 +8,7 @@ use checklist_cli_container_relay::{
     ConversationTarget, RECHECK_BOUND, Refusal, Supervisor, Tools,
     broker::{Enrollment, Host, serve},
 };
-use checklist_cli_host::shim::container::{run_on, serve_connections, socket_pairs};
+use checklist_cli_host::shim::container::serve_channel;
 use checklist_client::commands::mcp::channel::{
     BeforeDispatch, BrokerIo, BrokerReply, Disposition,
 };
@@ -141,26 +141,21 @@ impl Host for RecoveringHost {
     }
 }
 
-/// The container host's channel: the shim front end, and a new broker connection for
-/// each pair that the front end takes, until the host no longer recovers.
-async fn serve_channel(
+/// The container host's channel (`serve_channel`, as in `serve_io`): a new relay broker
+/// connection for each pair that the front end takes, until the host no longer recovers.
+async fn serve_host(
     host: &mut RecoveringHost,
     stdio: (DuplexStream, DuplexStream),
 ) -> io::Result<()> {
-    let (pairs, brokers) = socket_pairs(ORIGIN, false);
-    let shim = run_on(pairs, 60, stdio.0, stdio.1);
-    let broker_side = serve_connections(brokers, async |stream: UnixStream| {
+    serve_channel((ORIGIN, false), 60, stdio, async |stream: UnixStream| {
         let (read, mut write) = stream.into_split();
         let outcome = serve(&mut *host, ORIGIN, &mut BufReader::new(read), &mut write).await;
         match outcome {
             Err(_) if host.recovers() => Ok(true),
             ended => ended.map(|()| host.recovers()),
         }
-    });
-    tokio::select! {
-        _shim = shim => _shim,
-        _broker = broker_side => _broker,
-    }
+    })
+    .await
 }
 
 /// The provider sends each call and reads its reply in turn, then closes its stdin; its
@@ -175,8 +170,7 @@ async fn calls(host: &mut RecoveringHost, ids: &[u64]) -> Vec<Value> {
         }
         (replies, stdout)
     };
-    let ((replies, _stdout), outcome) =
-        tokio::join!(provider, serve_channel(host, (input, output)));
+    let ((replies, _stdout), outcome) = tokio::join!(provider, serve_host(host, (input, output)));
     outcome.unwrap();
     replies
 }
@@ -254,7 +248,8 @@ async fn a_lost_broker_connection_reconnects_and_proves_the_conversation_again()
 }
 
 /// A recheck that latches a refusal of the channel still closes it: the channel ends by
-/// itself while the provider keeps its stdin open, and no call is dispatched.
+/// itself while the provider keeps its stdin open, no call is dispatched, and the provider
+/// gets the refusal before the channel closes (the front end's closing grace).
 #[tokio::test]
 async fn a_latched_refusal_still_ends_the_channel() {
     let mut host = RecoveringHost::new(vec![Err(Refusal::ExtraHolder)], Vec::new());
@@ -266,16 +261,15 @@ async fn a_latched_refusal_still_ends_the_channel() {
             .unwrap();
     }
     let read = read_until_closed(replies);
-    let both = async { tokio::join!(read, serve_channel(&mut host, (input, output))) };
+    let both = async { tokio::join!(read, serve_host(&mut host, (input, output))) };
     let (seen, outcome) = tokio::time::timeout(Duration::from_secs(10), both)
         .await
         .expect("the refused channel ended by itself");
     outcome.unwrap();
-    assert!(
-        seen.iter()
-            .all(|reply| reply.to_string().contains("EXTRA_HOLDER")),
-        "{seen:?}"
-    );
+    let refusal = seen.first().expect("the refusal reached the provider");
+    assert_eq!(refusal["id"], 1);
+    assert!(refusal.to_string().contains("EXTRA_HOLDER"), "{refusal}");
+    assert!(!seen.iter().any(|reply| served(reply, 2)), "{seen:?}");
     assert!(!host.recovers());
     assert_eq!((host.enrollments, host.proofs.get()), (0, 0));
     drop(client);

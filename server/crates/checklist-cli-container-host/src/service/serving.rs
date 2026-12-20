@@ -29,7 +29,7 @@ use checklist_cli_container_relay::{
 };
 use checklist_cli_host::shim::{
     self,
-    container::{run_diagnostics_on, run_on, serve_connections, socket_pairs},
+    container::{run_diagnostics_on, serve_channel},
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::mcp::{
@@ -138,15 +138,8 @@ async fn serve_io(
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
-    let (connect, connections) = socket_pairs(origin, shared_codex);
-    let front_end = run_on(connect, shim::DEFAULT_TIMEOUT, input, output);
-    let back_end = serve_connections(connections, async |connection| {
-        recovery::serve_once(host, origin, connection).await
-    });
-    tokio::select! {
-        _front = front_end => _front,
-        _back = back_end => _back,
-    }
+    let serve = async |connection| recovery::serve_once(host, origin, connection).await;
+    serve_channel((origin, shared_codex), shim::DEFAULT_TIMEOUT, (input, output), serve).await
 }
 
 struct Sessions<'a> {

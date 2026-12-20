@@ -20,7 +20,7 @@ use checklist_client::commands::{
     },
 };
 use pending_channel::listen;
-use reconnect::Reconnect;
+use reconnect::{Reconnect, StdioPolicy};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, io, time::Duration};
 use tokio::{
@@ -257,7 +257,7 @@ struct StdioInput {
     budget: Duration,
     queued: VecDeque<Request>,
     queued_bytes: usize,
-    shared_proof: bool,
+    policy: StdioPolicy,
     local_skills: bool,
 }
 
@@ -317,7 +317,7 @@ async fn serve_on(
         budget: Duration::from_secs(tool_timeout_secs.into()),
         queued: VecDeque::new(),
         queued_bytes: 0,
-        shared_proof: channel.as_ref().is_some_and(|channel| channel.shared_proof),
+        policy: StdioPolicy::of(channel.as_ref()),
         local_skills: mode == ServeMode::Local,
     };
     loop {
@@ -329,7 +329,7 @@ async fn serve_on(
         } else {
             return Ok(());
         };
-        let deadline = container::attachment_deadline(channel.as_ref(), &request, input.budget);
+        let deadline = container::attachment_deadline(input.policy, &request, input.budget);
         let info = checklist_cli_skill_status::is_service_info_call(&request.value);
         let mut reply = match request.value {
             Ok(request) => {
@@ -350,7 +350,7 @@ async fn serve_on(
             .as_mut()
             .is_some_and(|channel| channel.notice_due(reply.as_mut()));
         reply_write::write_replies(&mut output, reply.as_ref(), list_changed, deadline).await?;
-        input.shared_proof = channel.as_ref().is_some_and(|channel| channel.shared_proof);
+        input.policy.observe(channel.as_ref());
     }
 }
 

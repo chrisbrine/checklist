@@ -742,8 +742,15 @@ for the rest of its turn.
   conversation again. It then resumes the enrollment that the old connection returned
   to the session cache, or enrolls afresh, all before any dispatch. The channel ends
   with its broker only after a latched refusal, or when the provider closes its stdio.
-  Before CL-742 a lost exchange made every later call answer `BROKER_REQUIRED` until
-  the channel closed.
+  The shim then has 1 s to deliver the refusal reply to the provider. Before CL-742 a
+  lost exchange made every later call answer `BROKER_REQUIRED` until the channel
+  closed.
+- **Checks that outlive a connection.** What the stdio side takes from its channel
+  stays in force while the shim waits for a new connection, and the new connection
+  refreshes it before its first call is sent. A shared Codex channel keeps checking
+  each raw frame for a duplicate `_meta.threadId` (`-32700`), also for frames that
+  arrive during the call that reconnects. An `attachment_read` byte call keeps the
+  attachment budget instead of the 60 s tool timeout.
 - **Holder scans.** A holder pass that runs out of its 750 ms budget resumes once,
   with a new budget, at the first process that it did not finish. Each process is
   read in full before it counts. A holder outside a rule still refuses at once

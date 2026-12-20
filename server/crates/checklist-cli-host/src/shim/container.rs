@@ -19,17 +19,21 @@
 
 pub mod control;
 
-use super::{Channel, Reconnect, Request, ServeMode, serve_on};
+use super::{Channel, Reconnect, Request, ServeMode, StdioPolicy, serve_on};
 use checklist_client::commands::mcp::channel::{ATTACHMENT_BUDGET, attachment_byte_call};
 use checklist_client::commands::mcp::take_catalog_mark;
 use serde_json::Value;
-use std::{io, time::Duration};
+use std::{io, pin::pin, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::UnixStream,
     sync::mpsc::{self, UnboundedReceiver},
-    time::Instant,
+    time::{Instant, timeout},
 };
+
+/// How long the front end may still answer the provider after the broker side ended the
+/// channel, so the provider gets the refusal that closed it.
+const CLOSING_GRACE: Duration = Duration::from_secs(1);
 
 impl Channel {
     /// A channel to the container broker over a stream that the host made itself.
@@ -77,12 +81,40 @@ pub async fn run_diagnostics_on(
     .await
 }
 
+/// Serve a container channel on the provider's stdio: the front end with in-process broker
+/// connections, and each connection with `serve`, which returns whether the channel may go
+/// on with a new one (see the module notes). When the broker side ends the channel, the
+/// front end gets `CLOSING_GRACE` to deliver the reply that the broker already sent.
+pub async fn serve_channel(
+    (origin, shared_codex): (&str, bool),
+    tool_timeout_secs: u32,
+    (input, output): (
+        impl AsyncRead + Unpin + Send + 'static,
+        impl AsyncWrite + Unpin,
+    ),
+    serve: impl AsyncFnMut(UnixStream) -> io::Result<bool>,
+) -> io::Result<()> {
+    let (connect, connections) = socket_pairs(origin, shared_codex);
+    let mut front_end = pin!(run_on(connect, tool_timeout_secs, input, output));
+    let back_end = serve_connections(connections, serve);
+    tokio::select! {
+        _front = &mut front_end => _front,
+        _back = back_end => {
+            let _ = timeout(CLOSING_GRACE, front_end).await;
+            _back
+        }
+    }
+}
+
 /// Make a new broker connection for a container channel (see the module notes).
-pub type Connect = Box<dyn FnMut() -> io::Result<Channel>>;
+pub(super) type Connect = Box<dyn FnMut() -> io::Result<Channel>>;
 
 /// A connector whose every connection is a new socket pair in this process. The broker
 /// end of each pair goes to the returned receiver, in order.
-pub fn socket_pairs(origin: &str, shared_codex: bool) -> (Connect, UnboundedReceiver<UnixStream>) {
+pub(super) fn socket_pairs(
+    origin: &str,
+    shared_codex: bool,
+) -> (Connect, UnboundedReceiver<UnixStream>) {
     let (brokers, receiver) = mpsc::unbounded_channel();
     let origin = origin.to_owned();
     let connect: Connect = Box::new(move || {
@@ -98,7 +130,7 @@ pub fn socket_pairs(origin: &str, shared_codex: bool) -> (Connect, UnboundedRece
 /// Serve the broker end of each connection in turn with `serve`, which returns whether
 /// the channel may go on with a new connection. Only the newest waiting connection is
 /// served: the front end dropped each older one before it asked for a new pair.
-pub async fn serve_connections(
+pub(super) async fn serve_connections(
     mut connections: UnboundedReceiver<UnixStream>,
     mut serve: impl AsyncFnMut(UnixStream) -> io::Result<bool>,
 ) -> io::Result<()> {
@@ -116,7 +148,7 @@ pub async fn serve_connections(
 /// Serve MCP on `input` and `output` in place of the process's own stdin and stdout,
 /// with the first broker connection from `connect` and a new one after a lost exchange.
 /// The client may skip `initialize` (see the module notes).
-pub async fn run_on(
+pub(super) async fn run_on(
     mut connect: Connect,
     tool_timeout_secs: u32,
     input: impl AsyncRead + Unpin + Send + 'static,
@@ -129,14 +161,14 @@ pub async fn run_on(
     serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, mode).await
 }
 
+/// The deadline of `request`: an attachment byte call on a channel without resources gets
+/// the attachment budget, also while a lost channel waits for its reconnect (CL-742).
 pub(super) fn attachment_deadline(
-    channel: Option<&Channel>,
+    policy: StdioPolicy,
     request: &Request,
     budget: Duration,
 ) -> Instant {
-    if channel.is_some_and(|channel| !channel.resources)
-        && request.value.as_ref().is_ok_and(attachment_byte_call)
-    {
+    if policy.attachments && request.value.as_ref().is_ok_and(attachment_byte_call) {
         request.deadline + ATTACHMENT_BUDGET.saturating_sub(budget)
     } else {
         request.deadline

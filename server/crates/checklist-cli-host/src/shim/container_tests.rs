@@ -18,6 +18,11 @@ use tokio::time::{Duration, Instant, sleep_until, timeout};
 
 const ORIGIN: &str = "https://checklist.example.test";
 const LINE_WAIT: Duration = Duration::from_secs(10);
+/// A shared-channel call whose `_meta.threadId` key appears twice.
+const DUPLICATE_THREAD: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"threadId":"11111111-2222-4333-8444-555555555555","threadId":"66666666-7777-4888-8999-aaaaaaaaaaaa"}}}"#;
+
+#[path = "container_reconnect_tests.rs"]
+mod reconnect;
 
 /// Read the shim's hello on a broker connection and admit it.
 async fn admitted(socket: UnixStream) -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
@@ -187,7 +192,10 @@ async fn shared_container_rejects_duplicate_thread_metadata_before_the_broker() 
     let (mut provider_in, shim_in) = duplex(4096);
     let (shim_out, provider_out) = duplex(4096);
     let client = async move {
-        provider_in.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"threadId":"11111111-2222-4333-8444-555555555555","threadId":"66666666-7777-4888-8999-aaaaaaaaaaaa"}}}"#).await.unwrap();
+        provider_in
+            .write_all(DUPLICATE_THREAD.as_bytes())
+            .await
+            .unwrap();
         provider_in.write_all(b"\n").await.unwrap();
         let reply = read_value(&mut BufReader::new(provider_out)).await.unwrap();
         assert_eq!(reply["error"]["code"], -32700);
@@ -261,52 +269,6 @@ async fn a_late_reply_reaches_a_client_that_reads_after_the_request_deadline() {
     };
     let shim = run_on(connect, 2, shim_in, shim_out);
     let (served, (), ()) = tokio::join!(shim, client, broker);
-    served.unwrap();
-}
-
-/// CL-742: after a lost broker exchange the front end answers that call with
-/// `CHECKLIST_UNAVAILABLE`, serves the next call on a new broker connection and asks the
-/// client to list the tools again. Before CL-742 every later call got `BROKER_REQUIRED`.
-#[tokio::test]
-async fn container_channel_connects_again_after_a_lost_broker_exchange() {
-    let (connect, mut backs) = socket_pairs(ORIGIN, false);
-    let (mut provider_in, shim_in) = duplex(4096);
-    let (shim_out, provider_out) = duplex(64 * 1024);
-    let brokers = async move {
-        let (mut first, _writer) = admitted(backs.recv().await.unwrap()).await;
-        assert_eq!(read_value(&mut first).await.unwrap()["id"], 1);
-        fake_broker(backs.recv().await.unwrap(), &[(false, false)]).await;
-        assert!(
-            read_value(&mut first).await.is_err(),
-            "the lost pair is closed"
-        );
-    };
-    let client = async move {
-        let mut lines = BufReader::new(provider_out).lines();
-        provider_in
-            .write_all(line(1, "tools/call").as_bytes())
-            .await
-            .unwrap();
-        let lost = next(&mut lines).await;
-        assert!(lost.to_string().contains("CHECKLIST_UNAVAILABLE"), "{lost}");
-        provider_in
-            .write_all(line(2, "tools/call").as_bytes())
-            .await
-            .unwrap();
-        let served = next(&mut lines).await;
-        assert_eq!(
-            (served["id"].clone(), served["result"]["isError"].clone()),
-            (json!(2), json!(false))
-        );
-        assert_eq!(
-            next(&mut lines).await["method"],
-            "notifications/tools/list_changed"
-        );
-        drop(provider_in);
-        assert!(lines.next_line().await.unwrap().is_none());
-    };
-    let shim = run_on(connect, 2, shim_in, shim_out);
-    let (served, (), ()) = tokio::join!(shim, client, brokers);
     served.unwrap();
 }
 
