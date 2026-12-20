@@ -49,19 +49,54 @@ async fn handle_wake(
     cache_advances: &AtomicU64,
 ) -> Option<CacheCheckpoint> {
     match wake {
-        Wake::Changes => {
-            let next = store.advance_cache(checkpoint).await.ok();
-            cache_advances.fetch_add(1, Ordering::Relaxed);
-            if next.is_none() {
-                store.flush_cache();
-            }
-            notify.send_replace(());
-            next
-        }
+        Wake::Changes => advance_on_changes(store, checkpoint, notify, cache_advances).await,
         Wake::Jobs => {
             notify.send_replace(());
             checkpoint
         }
         Wake::Reconnected | Wake::BrowserAuthority => checkpoint,
+    }
+}
+
+async fn advance_on_changes(
+    store: &Store,
+    checkpoint: Option<CacheCheckpoint>,
+    notify: &watch::Sender<()>,
+    cache_advances: &AtomicU64,
+) -> Option<CacheCheckpoint> {
+    let next = store.advance_cache(checkpoint).await.ok();
+    if next.is_some() {
+        cache_advances.fetch_add(1, Ordering::Relaxed);
+    } else {
+        store.flush_cache();
+    }
+    notify.send_replace(());
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use checklist_store_admission::proof::AdmissionKey;
+    use checklist_store_core::Identity;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn failed_advance_cache_does_not_increment_cache_advances() {
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/closed").unwrap();
+        pool.close().await;
+        let identity = Identity {
+            server_id: Uuid::new_v4(),
+            incarnation: Uuid::new_v4(),
+        };
+        let store = Store::for_verified_primary(pool, identity, AdmissionKey::new(&[19; 32]));
+        let (notify, mut wakes_rx) = watch::channel(());
+        wakes_rx.borrow_and_update();
+        let cache_advances = AtomicU64::new(0);
+
+        let next = handle_wake(&store, Wake::Changes, None, &notify, &cache_advances).await;
+        assert!(next.is_none());
+        assert_eq!(cache_advances.load(Ordering::Relaxed), 0);
+        assert!(wakes_rx.has_changed().unwrap());
     }
 }

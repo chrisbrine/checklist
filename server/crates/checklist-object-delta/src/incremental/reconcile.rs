@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
-pub struct ManifestLiveRow {
+pub(super) struct ManifestLiveRow {
     pub object_id: Uuid,
     pub source_locator: Json<Locator>,
     pub locator: String,
@@ -22,7 +22,7 @@ pub struct ManifestLiveRow {
 
 /// Keyset-paged read of all live objects belonging to `backup_id` in sorted
 /// `object_id` order (each page runs as a short query).
-pub async fn manifest_live_page(
+pub(super) async fn manifest_live_page(
     db: &mut PgConnection,
     backup_id: &str,
     parent_proof_order: Option<i64>,

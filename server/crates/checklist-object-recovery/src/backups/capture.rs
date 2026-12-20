@@ -4,8 +4,8 @@ use crate::{
     cleanup::{exclusive_effect, lock, primary},
 };
 use checklist_object_delta::incremental::{
-    CaptureMetadata, CaptureTelemetry, MANIFEST_BUFFER_BYTES, PhaseTimingsMs, PresealCursor,
-    WalSnapshotConfig, clear_staged_proof_order, stage_publish_proof_order,
+    CaptureMetadata, CaptureTelemetry, MANIFEST_BUFFER_BYTES, PresealCursor, WalSnapshotConfig,
+    clear_staged_proof_order,
 };
 use sqlx::{Connection, PgConnection, PgPool, types::Json};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -23,9 +23,10 @@ mod staging;
 mod wal_snapshot;
 
 use lease::{
-    CaptureEffect, CaptureLease, materialization_timeout, release_capture, release_effect, within,
+    CaptureEffect, CaptureLease, acquire_effect_within, materialization_timeout_from,
+    release_capture, release_effect, within,
 };
-use publication::{RecoveryFile, reserve_manifest};
+use publication::RecoveryFile;
 pub use retirement::VerifiedRetirement;
 pub use snapshot::{PgDump, SnapshotWriter};
 pub(super) use spool::create_private;
@@ -149,18 +150,36 @@ impl Captures {
         files: CaptureFiles<'_>,
         writer: &impl SnapshotWriter,
     ) -> Res<VerifiedCapture> {
+        self.materialize_within(operation, files, writer, CAPTURE_TIMEOUT)
+            .await
+    }
+
+    pub(super) async fn materialize_within(
+        &self,
+        operation: Uuid,
+        files: CaptureFiles<'_>,
+        writer: &impl SnapshotWriter,
+        budget: Duration,
+    ) -> Res<VerifiedCapture> {
         let started = Instant::now();
-        let initial = started + CAPTURE_TIMEOUT;
-        let effect = within(
+        let initial = started + budget;
+        let local = within(
             initial,
-            Box::pin(async {
-                let _local = self.materializing.clone().lock_owned().await;
-                let db = Mutex::new(exclusive_effect(&self.primary, operation).await?);
-                Ok(Arc::new(CaptureLease { db, _local }))
-            }),
+            Box::pin(async { Ok(self.materializing.clone().lock_owned().await) }),
         )
         .await?;
-        let result = Box::pin(self.run_capture(&effect, operation, files, writer, started)).await;
+        let guard =
+            acquire_effect_within(&self.primary, operation, initial, Error::CaptureDeadline)
+                .await?;
+        let effect = CaptureLease::new(guard, local);
+        let result = Box::pin(self.run_capture(
+            &effect,
+            operation,
+            files,
+            writer,
+            (started, budget),
+        ))
+        .await;
         release_capture(effect).await;
         result
     }
@@ -171,67 +190,18 @@ impl Captures {
         operation: Uuid,
         files: CaptureFiles<'_>,
         writer: &impl SnapshotWriter,
-        started: Instant,
+        (started, budget): (Instant, Duration),
     ) -> Res<VerifiedCapture> {
         let cap_fut = Box::pin(async {
-            let (t0, mut db) = (Instant::now(), effect.db.lock().await);
+            let (t0, mut db) = (Instant::now(), effect.lock_db().await?);
             let fut = self.capture_database(&mut db, operation, files.database, writer);
             Ok((Box::pin(fut).await?, t0.elapsed().as_millis() as u64))
         });
-        let (metadata, freeze_ms) = within(started + CAPTURE_TIMEOUT, cap_fut).await?;
-        let deadline = started + materialization_timeout(metadata.objects)?;
+        let (metadata, freeze_ms) = within(started + budget, cap_fut).await?;
+        let deadline = started + materialization_timeout_from(budget, metadata.objects)?;
         let args = (started, freeze_ms);
         let pub_fut = self.publish_capture(effect, operation, files.manifest, metadata, args);
         within(deadline, Box::pin(pub_fut)).await
-    }
-
-    async fn publish_capture(
-        &self,
-        effect: &CaptureEffect,
-        operation: Uuid,
-        manifest: &Path,
-        metadata: CaptureMetadata,
-        (started, freeze_ms): (Instant, u64),
-    ) -> Res<VerifiedCapture> {
-        let (mut db, id) = (effect.db.lock().await, operation.to_string());
-        let ((staged, proof, inv_digest), seal, (object_seal_ms, manifest_ms)) =
-            Box::pin(self.write_manifest(&mut db, operation, manifest, &metadata, effect)).await?;
-        let t_pub = Instant::now();
-        let obj =
-            reserve_manifest(&mut db, self.incarnation, &self.recovery, operation, proof).await?;
-        complete_file(&staged, manifest).await?;
-        let locator = self
-            .recovery
-            .locator(&format!("system/backups/{operation}/manifest/{obj}"))?;
-        let file = StoredObject { locator, proof };
-        Box::pin(self.publish_file(&mut db, &id, RecoveryFile::Manifest(obj), manifest, &file))
-            .await?;
-        if metadata.is_incremental() {
-            stage_publish_proof_order(&mut db, self.incarnation, &id).await?;
-        }
-        let publish_ms = t_pub.elapsed().as_millis() as u64;
-        let telemetry = metadata.telemetry(
-            &seal,
-            inv_digest,
-            PhaseTimingsMs {
-                begin_ms: 0,
-                freeze_ms,
-                wal_seal_ms: metadata.wal_seal_ms,
-                object_seal_ms,
-                manifest_ms,
-                publish_ms,
-                total_ms: started.elapsed().as_millis() as u64,
-            },
-        );
-        Ok(VerifiedCapture {
-            manifest_object: obj,
-            manifest_sha256: proof.sha256,
-            object_count: metadata.objects,
-            logical_bytes: metadata.logical_bytes,
-            captured_project_ids: metadata.projects,
-            object_manifest_digest: inv_digest,
-            telemetry,
-        })
     }
 
     async fn capture_database(
@@ -315,6 +285,12 @@ impl Captures {
     }
 }
 
+#[cfg(test)]
+#[path = "capture/callsite_fixture.rs"]
+mod callsite_fixture;
+#[cfg(test)]
+#[path = "capture/callsite_tests.rs"]
+mod callsite_tests;
 #[cfg(test)]
 #[path = "capture/lease_tests.rs"]
 mod lease_tests;

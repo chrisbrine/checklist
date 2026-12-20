@@ -1,7 +1,7 @@
 use super::super::FileProof;
 use super::{
     CAPTURE_TIMEOUT, Captures, Error, Locator, MANIFEST_BUFFER_BYTES, MAX_CAPTURE_OBJECTS, Res,
-    StoredObject, exclusive_effect, lock,
+    StoredObject, acquire_effect_within, lock,
     manifest::{ManifestHeader, expect_line},
     primary, release_effect, unproved,
 };
@@ -9,7 +9,8 @@ use checklist_object_delta::incremental::verify_retire_batch_unreferenced;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
-use tokio::io::BufReader;
+use std::time::Duration;
+use tokio::{io::BufReader, time::Instant};
 use uuid::Uuid;
 
 mod payload;
@@ -92,34 +93,51 @@ impl Captures {
     /// Reconcile the already-admitted intent. Keep the manifest until the
     /// managed bytes and dump are gone. An uncertain effect stays retiring.
     pub async fn retire(&self, gen_id: Uuid, intent: &Value) -> Res<VerifiedRetirement> {
-        tokio::time::timeout(CAPTURE_TIMEOUT, self.retire_inner(gen_id, intent))
-            .await
-            .map_err(unproved)?
+        self.retire_within(gen_id, intent, CAPTURE_TIMEOUT).await
     }
 
-    async fn retire_inner(&self, generation: Uuid, intent: &Value) -> Res<VerifiedRetirement> {
+    pub(super) async fn retire_within(
+        &self,
+        generation: Uuid,
+        intent: &Value,
+        budget: Duration,
+    ) -> Res<VerifiedRetirement> {
+        let deadline = Instant::now() + budget;
         let binding: RetirementBinding =
             serde_json::from_value(intent.clone()).map_err(unproved)?;
         let source = binding.manifest.source(generation, self.recovery.bucket())?;
         let receipt = format!("backup-trash:{}", binding.intent_id);
         let run = RetirementRun { generation, receipt, intent };
-        let mut db = exclusive_effect(&self.primary, generation).await?;
-        let mut result = Box::pin(self.retire_steps(&mut db, &run, &binding.manifest, &source)).await;
-        if let Ok(Some(objects)) = result {
-            let rows = sqlx::query(
-                "UPDATE checklist.internal_receipts SET state='complete',revision=revision+1
-                 WHERE id=$1 AND (details->>'next')::bigint=$2 AND NOT details ? 'dispatch'",
-            )
-            .bind(&run.receipt)
-            .bind(objects + 2)
-            .execute(&mut *db)
-            .await;
-            result = rows
-                .map_err(Error::from)
-                .and_then(|r| (r.rows_affected() == 1).then_some(None).ok_or(Error::Unproved));
-        }
+        let mut db =
+            acquire_effect_within(&self.primary, generation, deadline, Error::Unproved).await?;
+        let work = Box::pin(self.retire_inner(&mut db, &run, &binding.manifest, &source));
+        let result = tokio::time::timeout_at(deadline, work)
+            .await
+            .map_err(unproved)
+            .and_then(|res| res);
         release_effect(db).await;
-        result.map(|_| VerifiedRetirement::new(generation, intent))
+        result.map(|()| VerifiedRetirement::new(generation, intent))
+    }
+
+    async fn retire_inner(
+        &self,
+        db: &mut PgConnection,
+        run: &RetirementRun<'_>,
+        manifest: &ManifestLocator,
+        source: &StoredObject,
+    ) -> Res<()> {
+        let Some(objects) = Box::pin(self.retire_steps(db, run, manifest, source)).await? else {
+            return Ok(());
+        };
+        let rows = sqlx::query(
+            "UPDATE checklist.internal_receipts SET state='complete',revision=revision+1
+             WHERE id=$1 AND (details->>'next')::bigint=$2 AND NOT details ? 'dispatch'",
+        )
+        .bind(&run.receipt)
+        .bind(objects + 2)
+        .execute(&mut *db)
+        .await?;
+        (rows.rows_affected() == 1).then_some(()).ok_or(Error::Unproved)
     }
 
     async fn retire_steps(

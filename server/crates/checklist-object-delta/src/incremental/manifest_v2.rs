@@ -1,4 +1,4 @@
-use super::{is_sealed_object_key, manifest_live_page, types::InventoryDigest};
+use super::{is_sealed_object_key, reconcile::manifest_live_page, types::InventoryDigest};
 use crate::{Res, unproved};
 use checklist_object_operations::{
     StorageError as Error,

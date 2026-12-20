@@ -1,36 +1,38 @@
-use super::{CAPTURE_PER_BODY, CAPTURE_TIMEOUT, Error, MAX_CAPTURE_OBJECTS, Res, unproved};
-use checklist_object_delta::incremental::PresealCursor;
-use sqlx::{Postgres, pool::PoolConnection, postgres::PgAdvisoryLockGuard};
-use std::{future::Future, sync::Arc, time::Duration};
-use tokio::{
-    sync::{Mutex, OwnedMutexGuard},
-    time::{Instant, timeout_at},
+#[cfg(test)]
+use super::CAPTURE_TIMEOUT;
+use super::{CAPTURE_PER_BODY, Error, MAX_CAPTURE_OBJECTS, Res, exclusive_effect, unproved};
+pub(super) use checklist_object_delta::incremental::{
+    CaptureEffect, CaptureLease, release_capture, release_effect, within,
 };
+use sqlx::{PgPool, Postgres, pool::PoolConnection, postgres::PgAdvisoryLockGuard};
+use std::time::Duration;
+use tokio::time::Instant;
+use uuid::Uuid;
 
-pub(super) struct CaptureLease {
-    pub(super) db: Mutex<PgAdvisoryLockGuard<PoolConnection<Postgres>>>,
-    pub(super) _local: OwnedMutexGuard<PresealCursor>,
-}
-pub(super) type CaptureEffect = Arc<CaptureLease>;
-pub(super) fn materialization_timeout(objects: i64) -> Res<Duration> {
+pub(super) fn materialization_timeout_from(base: Duration, objects: i64) -> Res<Duration> {
     let count = u32::try_from(objects).map_err(unproved)?;
     if objects > MAX_CAPTURE_OBJECTS {
         return Err(Error::CaptureObjectCapacity);
     }
-    Ok(CAPTURE_TIMEOUT + CAPTURE_PER_BODY * count)
+    Ok(base + CAPTURE_PER_BODY * count)
 }
-pub(super) async fn within<T>(deadline: Instant, fut: impl Future<Output = Res<T>>) -> Res<T> {
-    timeout_at(deadline, fut)
-        .await
-        .map_err(|_| Error::CaptureDeadline)?
+
+#[cfg(test)]
+pub(super) fn materialization_timeout(objects: i64) -> Res<Duration> {
+    materialization_timeout_from(CAPTURE_TIMEOUT, objects)
 }
-/// Release the PG advisory lock before returning; `tokio::spawn` keeps unlock cancel-safe.
-pub(super) async fn release_effect(guard: PgAdvisoryLockGuard<PoolConnection<Postgres>>) {
-    let _ = tokio::spawn(async move { guard.release_now().await }).await;
-}
-pub(super) async fn release_capture(effect: CaptureEffect) {
-    if let Ok(CaptureLease { db, _local }) = Arc::try_unwrap(effect) {
-        release_effect(db.into_inner()).await;
-        drop(_local);
-    }
+
+pub(super) async fn acquire_effect_within(
+    primary: &PgPool,
+    id: Uuid,
+    deadline: Instant,
+    on_timeout: Error,
+) -> Res<PgAdvisoryLockGuard<PoolConnection<Postgres>>> {
+    let pool = primary.clone();
+    checklist_object_delta::incremental::acquire_effect_within(
+        async move { exclusive_effect(&pool, id).await },
+        deadline,
+        on_timeout,
+    )
+    .await
 }

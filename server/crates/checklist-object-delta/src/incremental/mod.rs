@@ -1,6 +1,8 @@
 //! CL-704 incremental backup sealing, WAL checkpoints, delta bookkeeping,
 //! and refcount-safe sealed-object retirement.
 mod freeze;
+mod lease;
+mod manifest_stream;
 mod manifest_v2;
 mod metadata;
 mod preseal;
@@ -13,13 +15,16 @@ mod wal;
 mod wal_ledger;
 
 pub use freeze::{DeltaFreeze, freeze_incremental};
+pub use lease::{
+    CaptureEffect, CaptureLease, acquire_effect_within, release_capture, release_effect, within,
+};
+pub use manifest_stream::stream_manifest_pages;
 pub use manifest_v2::{
     MANIFEST_BUFFER_BYTES, SnapshotManifestHeader, SnapshotManifestObject, SnapshotManifestWriter,
     expect_manifest_line, read_manifest_line, verify_snapshot_manifest,
 };
 pub use metadata::CaptureMetadata;
 pub use preseal::PresealCursor;
-pub use reconcile::{ManifestLiveRow, manifest_live_page};
 pub use retire::{
     claim_unreferenced_sealed_objects, has_conflicting_activity, has_retiring_incremental,
     verify_retire_batch_unreferenced,

@@ -1,9 +1,13 @@
 use super::{
-    Captures, Error, ExactStorage, FileProof, Res, StoredObject, primary,
-    snapshot::reserve_recovery, unproved,
+    CaptureEffect, Captures, Error, ExactStorage, FileProof, Res, StoredObject, VerifiedCapture,
+    complete_file, primary, snapshot::reserve_recovery, unproved,
+};
+use checklist_object_delta::incremental::{
+    CaptureMetadata, PhaseTimingsMs, stage_publish_proof_order,
 };
 use sqlx::{Connection, PgConnection};
 use std::path::Path;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) enum RecoveryFile {
@@ -11,6 +15,55 @@ pub(super) enum RecoveryFile {
     Manifest(Uuid),
 }
 impl Captures {
+    pub(super) async fn publish_capture(
+        &self,
+        effect: &CaptureEffect,
+        operation: Uuid,
+        manifest: &Path,
+        metadata: CaptureMetadata,
+        (started, freeze_ms): (Instant, u64),
+    ) -> Res<VerifiedCapture> {
+        let (mut db, id) = (effect.lock_db().await?, operation.to_string());
+        let ((staged, proof, inv_digest), seal, (object_seal_ms, manifest_ms)) =
+            Box::pin(self.write_manifest(&mut db, operation, manifest, &metadata, effect)).await?;
+        let t_pub = Instant::now();
+        let obj =
+            reserve_manifest(&mut db, self.incarnation, &self.recovery, operation, proof).await?;
+        complete_file(&staged, manifest).await?;
+        let locator = self
+            .recovery
+            .locator(&format!("system/backups/{operation}/manifest/{obj}"))?;
+        let file = StoredObject { locator, proof };
+        Box::pin(self.publish_file(&mut db, &id, RecoveryFile::Manifest(obj), manifest, &file))
+            .await?;
+        if metadata.is_incremental() {
+            stage_publish_proof_order(&mut db, self.incarnation, &id).await?;
+        }
+        let publish_ms = t_pub.elapsed().as_millis() as u64;
+        let telemetry = metadata.telemetry(
+            &seal,
+            inv_digest,
+            PhaseTimingsMs {
+                begin_ms: 0,
+                freeze_ms,
+                wal_seal_ms: metadata.wal_seal_ms,
+                object_seal_ms,
+                manifest_ms,
+                publish_ms,
+                total_ms: started.elapsed().as_millis() as u64,
+            },
+        );
+        Ok(VerifiedCapture {
+            manifest_object: obj,
+            manifest_sha256: proof.sha256,
+            object_count: metadata.objects,
+            logical_bytes: metadata.logical_bytes,
+            captured_project_ids: metadata.projects,
+            object_manifest_digest: inv_digest,
+            telemetry,
+        })
+    }
+
     pub(super) async fn publish_file(
         &self,
         db: &mut PgConnection,
