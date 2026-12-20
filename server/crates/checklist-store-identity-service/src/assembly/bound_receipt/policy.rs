@@ -76,7 +76,9 @@ async fn authorize_designated_candidate(
     if action.method != method {
         return Err(Error::NotFound);
     }
-    scope.check_designation(db, caller(subject), Access::Receipt { method }).await?;
+    scope
+        .check_designation(db, caller(subject), Access::Receipt { method })
+        .await?;
     Ok(observed)
 }
 
@@ -90,8 +92,16 @@ fn matches_subject(caller: Caller<'_>, subject: &CredentialIdentity) -> bool {
 }
 
 pub(super) enum InTxPolicy<'a> {
-    Owner { credentials: &'a CredentialsStore, subject: &'a CredentialIdentity, command_id: CommandId },
-    Agent { subject: &'a CredentialIdentity, action: AgentAction, verified_method: &'a str },
+    Owner {
+        credentials: &'a CredentialsStore,
+        subject: &'a CredentialIdentity,
+        command_id: CommandId,
+    },
+    Agent {
+        subject: &'a CredentialIdentity,
+        action: AgentAction,
+        verified_method: &'a str,
+    },
 }
 
 impl Authorize for InTxPolicy<'_> {
@@ -106,15 +116,28 @@ impl Authorize for InTxPolicy<'_> {
             return Err(Error::Unauthorized);
         };
         match *self {
-            Self::Owner { credentials, subject, command_id } if matches_subject(caller, subject) => {
-                credentials.check_original_device(db, subject, command_id).await
+            Self::Owner {
+                credentials,
+                subject,
+                command_id,
+            } if matches_subject(caller, subject) => {
+                credentials
+                    .check_original_device(db, subject, command_id)
+                    .await
             }
-            Self::Agent { subject, action, verified_method }
-                if matches_subject(caller, subject) && action.method == method && method == verified_method =>
+            Self::Agent {
+                subject,
+                action,
+                verified_method,
+            } if matches_subject(caller, subject)
+                && action.method == method
+                && method == verified_method =>
             {
                 Ok(())
             }
-            Self::Agent { subject, action, .. } if matches_subject(caller, subject) && action.method == method => {
+            Self::Agent {
+                subject, action, ..
+            } if matches_subject(caller, subject) && action.method == method => {
                 check_verified_agent_project(db, subject, scope, action).await
             }
             _ => Err(Error::Unauthorized),

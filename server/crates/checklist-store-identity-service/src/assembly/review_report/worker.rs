@@ -1,5 +1,7 @@
 mod intent;
+mod reservation;
 use intent::{ReportIntent, report_args, report_intent};
+use reservation::{UploadReservation, reserve_report_upload};
 
 use super::*;
 use checklist_object_operations::uploads::{
@@ -71,7 +73,10 @@ impl ReportService<'_> {
         receipt: &Receipt,
     ) -> Result<ReportProgress, ReadError> {
         let args = report_args(run, input.args);
-        let input = &ReportRun { args: &args, ..*input };
+        let input = &ReportRun {
+            args: &args,
+            ..*input
+        };
         let intent = report_intent(run, receipt, operation, input.args)?;
         let (upload, staged) = self
             .stage_report_upload(input, run, lease, operation, &intent)
@@ -311,60 +316,6 @@ async fn stage_report_bytes(
     } else {
         Ok(StagedBytes::Verified(None))
     }
-}
-
-struct UploadReservation<'a> {
-    objects: &'a Objects,
-    project: &'a str,
-    issuer: &'a Issuer<'a>,
-    binding: &'a str,
-    operation: Uuid,
-    target: String,
-    report: &'a review::Report<'a>,
-}
-async fn reserve_report_upload(
-    db: &mut PgConnection,
-    input: UploadReservation<'_>,
-    cleanup: Option<UploadQuotaCleanup>,
-) -> Result<Uuid, Error> {
-    let UploadReservation {
-        objects,
-        project,
-        issuer,
-        binding,
-        operation,
-        target,
-        report,
-    } = input;
-    let previous: Option<Uuid> = sqlx::query_scalar("SELECT (details->>'upload_id')::uuid
-                 FROM checklist.internal_receipts WHERE id=$1 AND family='review_report_upload' AND project_id=$2")
-                .bind(binding).bind(project).fetch_optional(&mut *db).await?;
-    if let Some(upload) = previous {
-        return Ok(upload);
-    }
-    if let Some(cleanup) = cleanup {
-        cleanup
-            .reclaim(db, project, issuer, Some(&target))
-            .await
-            .map_err(object_error)?;
-    }
-    let upload = objects
-        .reserve_report(
-            db,
-            project,
-            issuer,
-            ReportReservation {
-                task: target,
-                size: report.bytes.len() as u64,
-                sha256: report.digest.to_string(),
-            },
-        )
-        .await
-        .map_err(object_error)?;
-    sqlx::query("INSERT INTO checklist.internal_receipts(id,project_id,family,revision,subject_id,created_at,details)
-                    VALUES($1,$2,'review_report_upload',1,$3,clock_timestamp(),jsonb_build_object('upload_id',$4::uuid))")
-                  .bind(binding).bind(project).bind(operation.to_string()).bind(upload).execute(db).await?;
-    Ok(upload)
 }
 
 fn check_report_target(current: &str, target: &str) -> Result<(), Error> {

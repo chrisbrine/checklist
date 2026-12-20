@@ -213,21 +213,37 @@ fn worker_storage(s: &Settings, recovery: ExactStorage) -> Res<WorkerStorage> {
         ExactStorage::connect(origin, reg, &access, &secret, ca.as_deref(), b).map_err(|_| e)
     };
     let managed = conn(&s.s3_bucket, "private S3 configuration refused")?;
-    let export = conn(&s.s3_export_bucket, "private export S3 configuration refused")?;
-    Ok(WorkerStorage { managed, recovery, export })
+    let export = conn(
+        &s.s3_export_bucket,
+        "private export S3 configuration refused",
+    )?;
+    Ok(WorkerStorage {
+        managed,
+        recovery,
+        export,
+    })
 }
 
 fn recovery_storage(s: &Settings, root: Option<OwnedFd>) -> Res<(ExactStorage, bool)> {
-    let key = s.backup_age_identity_file.as_deref().ok_or("private backup age identity is required")?;
+    let key = s
+        .backup_age_identity_file
+        .as_deref()
+        .ok_or("private backup age identity is required")?;
     let fd_mode = root.is_some();
     let recovery = match root {
         Some(fd) => ExactStorage::backup_root_from_fd(fd, key),
         None => {
-            let dir = s.backup_root.as_deref().unwrap_or(Path::new(DEFAULT_BACKUP_ROOT));
+            let dir = s
+                .backup_root
+                .as_deref()
+                .unwrap_or(Path::new(DEFAULT_BACKUP_ROOT));
             ExactStorage::backup_root_with_identity(dir, key)
         }
     };
-    Ok((recovery.map_err(|_| "private backup root unavailable")?, fd_mode))
+    Ok((
+        recovery.map_err(|_| "private backup root unavailable")?,
+        fd_mode,
+    ))
 }
 
 fn pinned_identity(s: &Settings) -> Res<Identity> {
@@ -239,7 +255,10 @@ fn pinned_identity(s: &Settings) -> Res<Identity> {
         .store_incarnation
         .filter(|v| !v.is_nil())
         .ok_or("private worker requires pinned installation incarnation")?;
-    Ok(Identity { server_id, incarnation })
+    Ok(Identity {
+        server_id,
+        incarnation,
+    })
 }
 
 async fn private_guard(pool: &sqlx::PgPool) -> Res<sqlx::pool::PoolConnection<sqlx::Postgres>> {

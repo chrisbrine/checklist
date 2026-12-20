@@ -1287,7 +1287,7 @@
       "sites": [
         {
           "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/review_report/worker.rs",
+          "file": "server/crates/checklist-store-identity-service/src/assembly/review_report/worker/reservation.rs",
           "function": "reserve_report_upload",
           "kind": "query_scalar"
         }
@@ -1815,16 +1815,16 @@
           "kind": "query_scalar!"
         },
         {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/receipt_projection.rs",
+          "function": "lock_receipt_removal",
+          "kind": "query_scalar"
+        },
+        {
           "crate": "checklist-store-agent-service",
           "file": "server/crates/checklist-store-agent-service/src/agents/t3/binding.rs",
           "function": "lock_scope",
           "kind": "query"
-        },
-        {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/projection.rs",
-          "function": "lock_receipt_removal",
-          "kind": "query_scalar"
         },
         {
           "crate": "checklist-store-native-service",
@@ -2477,8 +2477,8 @@
       "sql": "SELECT jsonb_build_object('id',id,'state',state,'cause',cause,'revision',revision, 'project_id',project_id,'task_id',task_id,'not_before',details->'not_before', 'selected_logical_original_bytes',selected_bytes,'retained_bytes',retained_bytes, 'cleared_bytes',cleared_bytes,'summary',summary) FROM checklist.storage_jobs WHERE project_id=$1 AND id=$2 AND task_id=$3 AND cause='task_purge'",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/projection.rs",
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/receipt_projection.rs",
           "function": "project_purge_receipt",
           "kind": "query_scalar"
         }
@@ -5644,8 +5644,8 @@
       "sql": "SELECT intent::jsonb, recoverable, outcome_unknown FROM checklist.operations WHERE principal=$1 AND command_id=$2",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/attachment_recovery.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/attachment_recovery.rs",
           "function": "project",
           "kind": "query_as"
         }
@@ -7048,8 +7048,8 @@
       "sql": "SELECT COALESCE(bool_or(a.finished_at IS NOT NULL), false), COALESCE(bool_or(a.id IS NOT NULL AND a.finished_at IS NULL AND a.deadline > clock_timestamp()), false) FROM checklist.transfer_grants g LEFT JOIN checklist.transfer_admissions a ON a.grant_id=g.id WHERE g.object_id=$1 AND g.upload_id=$2 AND g.method='PUT'",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/attachment_recovery.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/attachment_recovery.rs",
           "function": "load_upload_and_transfer",
           "kind": "query_as"
         }
@@ -12056,8 +12056,8 @@
       "sql": "SELECT g.project_id::text AS project, g.generation::bigint, w.permission, b.attestation->'roles' AS roles, b.attestation->'capabilities' AS attested, b.owner_capabilities, g.capabilities AS agent, wc.capabilities AS workspace, m.capabilities AS machine FROM checklist.identity_broker_sessions b JOIN checklist.sessions s ON s.id = b.session_id JOIN checklist.issuer_bindings caller ON caller.id = s.id AND caller.generation = s.authorization_generation AND caller.principal = s.principal JOIN checklist.workspace_grants bw ON bw.id = b.workspace_id AND bw.machine_id = s.machine_id JOIN checklist.issuer_bindings machine ON machine.id = s.machine_id JOIN checklist.identity_machines im ON im.issuer_id = machine.id JOIN checklist.project_grants mg ON mg.issuer_id = machine.id AND mg.project_id = bw.project_id JOIN checklist.project_grants pg_primary ON pg_primary.issuer_id = s.id AND pg_primary.project_id = bw.project_id JOIN checklist.project_grants g ON g.issuer_id = s.id AND g.project_id = $2 JOIN checklist.workspace_grants w ON w.id = COALESCE(g.workspace_id, b.workspace_id) AND w.machine_id = s.machine_id AND w.binding_scope = bw.binding_scope AND w.revoked_at IS NULL JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id = w.id JOIN checklist.project_grants m ON m.issuer_id = s.machine_id AND m.project_id = g.project_id AND m.revoked_at IS NULL AND (m.workspace_id IS NULL OR m.workspace_id = w.id) WHERE s.id = $1 AND s.state = 'active' AND s.ended_at IS NULL AND caller.kind = 'agent_session' AND caller.revoked_at IS NULL AND bw.revision = b.workspace_revision AND bw.revoked_at IS NULL AND b.attestation->>'workspace_id' = bw.id AND b.attestation->>'root_ref' = bw.root_ref AND b.attestation->>'root_fingerprint' = encode(bw.root_fingerprint, 'hex') AND b.attestation->>'binding_scope' = bw.binding_scope AND im.providers ? (b.attestation->>'provider') AND machine.kind = 'machine' AND machine.revoked_at IS NULL AND machine.generation = b.machine_generation AND mg.generation = b.machine_grant_generation AND mg.revoked_at IS NULL AND (mg.workspace_id IS NULL OR mg.workspace_id = bw.id) AND pg_primary.workspace_id = bw.id AND pg_primary.revoked_at IS NULL AND g.revoked_at IS NULL AND ((g.workspace_id IS NOT NULL AND w.project_id = g.project_id AND (w.id = bw.id OR checklist.container_scope(bw.binding_scope))) OR (g.workspace_id IS NULL AND im.all_projects AND m.workspace_id IS NULL AND checklist.container_scope(bw.binding_scope) AND EXISTS (SELECT FROM checklist.projects p WHERE p.id = g.project_id AND NOT p.archived))) FOR SHARE OF m, w, wc, g",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/live_actions_sql.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/broker_sessions.rs",
           "function": "fetch_locked_project_actions",
           "kind": "query_as"
         }
@@ -13713,8 +13713,8 @@
       "sql": "SELECT primary_project::text AS primary_project, project_id::text AS project,generation::bigint,permission,roles, attested,owner_capabilities,agent,workspace,machine FROM checklist.broker_project_access($1,NULL) ORDER BY project_id LIMIT $2",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/live_actions_sql.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/broker_sessions.rs",
           "function": "fetch_actions_with_primary",
           "kind": "query_as"
         }
@@ -13942,8 +13942,8 @@
       "sql": "SELECT a.project_id::text AS project,a.generation::bigint,a.permission,a.roles, a.attested,a.owner_capabilities,a.agent,a.workspace,a.machine FROM checklist.broker_primary(NULL,$1) bp CROSS JOIN LATERAL checklist.broker_project_access($1,bp.project_id) a",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/live_actions_sql.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/broker_sessions.rs",
           "function": "fetch_actions",
           "kind": "query_as"
         }
@@ -14903,8 +14903,8 @@
       "sql": "SELECT checklist.native_proof_level(s.conversation_proof_location,b.attestation->>'binding_scope'), COALESCE(s.conversation_proof_location->>'binding', CASE WHEN s.conversation_proof_location->>'proof_level'='app_level' AND b.attestation->>'binding_scope'='claude_desktop' THEN 'exclusive_stdio' END) FROM unnest($1::text[]) WITH ORDINALITY input(id,idx) JOIN checklist.sessions s ON s.id=input.id LEFT JOIN checklist.identity_broker_sessions b ON b.session_id=s.id ORDER BY input.idx",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/live_actions_sql.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/broker_sessions.rs",
           "function": "describe_session_proof",
           "kind": "query_as"
         }
@@ -15847,8 +15847,8 @@
       "sql": "SELECT project_id::text AS project,generation::bigint,permission,roles, attested,owner_capabilities,agent,workspace,machine FROM checklist.broker_project_access($1,$2)",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/live_actions_sql.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/broker_sessions.rs",
           "function": "fetch_actions",
           "kind": "query_as"
         }
@@ -17102,8 +17102,8 @@
       "sql": "SELECT u.object_id, o.ticket_id::text, t.key, o.display_name, o.sha256::bytea, o.size::bigint, u.expires_at, u.expires_at <= clock_timestamp(), u.state, COALESCE(u.issuer_id = $4 AND u.issuer_generation <= $5 AND g.generation IS NOT NULL AND u.grant_generation = g.generation AND u.authority_epoch = $6 AND u.incarnation = i.incarnation AND u.capability = 'attachment_add' AND u.staging_version IS NULL AND o.provider_version IS NULL AND o.bucket_role = 'managed', false) FROM checklist.uploads u JOIN checklist.objects o ON o.id = u.object_id JOIN checklist.installation i ON i.singleton LEFT JOIN checklist.tickets t ON t.project_id = o.project_id AND t.id = o.ticket_id LEFT JOIN checklist.project_grants g ON g.project_id = o.project_id AND g.issuer_id = $4 AND g.revoked_at IS NULL WHERE u.id = $1 AND u.principal = $2 AND o.project_id IS NOT DISTINCT FROM $3",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/attachment_recovery.rs",
+          "crate": "checklist-store-native",
+          "file": "server/crates/checklist-store-native/src/attachment_recovery.rs",
           "function": "load_upload_and_transfer",
           "kind": "query_as"
         }
@@ -20844,7 +20844,7 @@
       "sites": [
         {
           "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/review_report/worker.rs",
+          "file": "server/crates/checklist-store-identity-service/src/assembly/review_report/worker/reservation.rs",
           "function": "reserve_report_upload",
           "kind": "query"
         }
@@ -21179,16 +21179,16 @@
           "kind": "query_scalar"
         },
         {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/receipt_projection.rs",
+          "function": "lock_receipt_removal",
+          "kind": "query_scalar"
+        },
+        {
           "crate": "checklist-store-agent-service",
           "file": "server/crates/checklist-store-agent-service/src/agents/t3/binding.rs",
           "function": "lock_scope",
           "kind": "query"
-        },
-        {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/projection.rs",
-          "function": "lock_receipt_removal",
-          "kind": "query_scalar"
         },
         {
           "crate": "checklist-store-media-service",
@@ -21917,8 +21917,8 @@
       "sql": "SELECT EXISTS(SELECT FROM checklist.storage_jobs WHERE project_id=$2 AND cause='media_round_delete' AND state IN ('preparing','deleting') AND summary->>'operation'=$1::uuid::text AND summary->>'phase'='recovery'), EXISTS(SELECT FROM checklist.operations h JOIN checklist.operations o ON o.id=$1 WHERE h.project_id=$2 AND h.method='media_round_delete' AND h.state IN ('queued','running') AND (h.created_at,h.id)<(o.created_at,o.id))",
       "sites": [
         {
-          "crate": "checklist-store-identity-service",
-          "file": "server/crates/checklist-store-identity-service/src/assembly/projection.rs",
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/receipt_projection.rs",
           "function": "deletion_wait",
           "kind": "query_as"
         }

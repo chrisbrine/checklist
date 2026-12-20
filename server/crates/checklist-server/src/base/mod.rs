@@ -4,7 +4,8 @@ mod browser_ingress;
 mod browser_ingress_events;
 mod cutover_owner_grant;
 mod dependencies;
-pub mod framing;
+#[cfg(test)]
+mod framing_number_tests;
 mod health;
 mod host_hints;
 mod listener;
@@ -23,6 +24,7 @@ use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
 pub use browser_admin::run_browser_admin_client;
 #[cfg(feature = "difftest-fixture")]
 pub use browser_ingress::serve_browser_ingress_fixture;
+pub use checklist_api::base::framing;
 use checklist_store_runtime::{Store, identity::init_process_identity};
 pub use cutover_owner_grant::{grant_cutover_owner_project, running::grant_owner_projects};
 use framing::{FrameBudget, FrameKind};

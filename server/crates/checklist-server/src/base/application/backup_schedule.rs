@@ -14,7 +14,10 @@ pub(super) struct ScheduleTurns {
 
 impl ScheduleTurns {
     pub(super) fn new(plan: Option<BackupSchedule>) -> Self {
-        Self { plan, pause: Pause::default() }
+        Self {
+            plan,
+            pause: Pause::default(),
+        }
     }
 
     pub(super) async fn run(&mut self, store: &Store) {
@@ -48,9 +51,10 @@ impl Pause {
 /// schedule threshold (2 h hourly, 26 h legacy 24 h).
 fn report(result: Result<Option<Started>, Error>, wait: Duration) {
     match result {
-        Ok(Some(Started { operation, after_failure: Some((failed, code)) })) => {
-            admitted_after_failure(operation, failed, &code)
-        }
+        Ok(Some(Started {
+            operation,
+            after_failure: Some((failed, code)),
+        })) => admitted_after_failure(operation, failed, &code),
         Ok(Some(started)) => admitted(started.operation),
         Ok(None) => (),
         Err(error) => refused(error, wait),

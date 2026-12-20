@@ -76,6 +76,14 @@ impl Preparation {
         self.resolution_rule = Some((code, details));
         self
     }
+
+    pub fn take(&self) -> Result<Result<Prepared, ReadError>, Error> {
+        self.prepared
+            .lock()
+            .map_err(|_| Error::Conflict)?
+            .take()
+            .ok_or(Error::Conflict)
+    }
 }
 
 /// The arguments each review, batch, Triage or handoff withdrawal command needs.

@@ -118,6 +118,7 @@ mod exhausted;
 mod operation_binding;
 mod operations;
 pub mod queues;
+pub mod receipt_projection;
 
 pub use authority::{Access, Authorize, Caller, CommandScope, IssuerKind, Scope, check_caller};
 pub use command_store::AdmissionStore;

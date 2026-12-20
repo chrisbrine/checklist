@@ -1,6 +1,12 @@
-use super::*;
+//! Receipt projections that read removal fences and storage jobs, moved from
+//! `checklist-store-identity-service` (CL-787). The caller authenticates the receipt first.
 
-pub(super) async fn lock_receipt_removal(
+use checklist_store_core::Error;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+pub async fn lock_receipt_removal(
     db: &mut PgConnection,
     project: Option<&str>,
 ) -> Result<(), Error> {
@@ -18,7 +24,7 @@ pub(super) async fn lock_receipt_removal(
     Ok(())
 }
 
-pub(super) async fn deletion_wait(
+pub async fn deletion_wait(
     db: &mut PgConnection,
     operation: Uuid,
     project: &str,
@@ -39,7 +45,7 @@ pub(super) async fn deletion_wait(
     })
 }
 
-pub(super) async fn project_purge_receipt(
+pub async fn project_purge_receipt(
     db: &mut PgConnection,
     project: &str,
     data: &mut Value,

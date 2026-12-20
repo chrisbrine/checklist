@@ -56,8 +56,15 @@ const BATCH: &[&str] = &[
     "batch_retriage_remaining",
 ];
 pub const TRIAGE: &[&str] = &[
-    "triage_create", "triage_edit", "triage_transition", "triage_orchestrate",
-    "group_membership", "group_edit", "triage_membership", "triage_save", "work_wait_record",
+    "triage_create",
+    "triage_edit",
+    "triage_transition",
+    "triage_orchestrate",
+    "group_membership",
+    "group_edit",
+    "triage_membership",
+    "triage_save",
+    "work_wait_record",
 ];
 
 pub fn workflow_method(method: &str) -> Option<&'static str> {
@@ -220,15 +227,6 @@ impl Preparation {
     }
 }
 
-impl Preparation {
-    pub fn take(&self) -> Result<Result<Prepared, ReadError>, Error> {
-        self.prepared
-            .lock()
-            .map_err(|_| Error::Conflict)?
-            .take()
-            .ok_or(Error::Conflict)
-    }
-}
 pub use checklist_store_admission::map_hydration_error as receipt_projection_error;
 
 pub fn claim_projection_error(error: ReadError) -> AuthError {

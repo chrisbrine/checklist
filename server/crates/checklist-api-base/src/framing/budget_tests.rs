@@ -1,7 +1,7 @@
 //! Transient-budget charges for chunked request bodies and projected outputs.
 
 use super::*;
-use checklist_api::base::limits::{ORDINARY_FRAME_BYTES, ORDINARY_OUTPUT_BYTES, TRANSIENT_BYTES};
+use crate::limits::{ORDINARY_FRAME_BYTES, ORDINARY_OUTPUT_BYTES, TRANSIENT_BYTES};
 use futures_util::stream;
 use serde_json::json;
 use std::convert::Infallible;

@@ -362,7 +362,7 @@ async fn explain_hot_caching_queries() {
         &m.f.pool,
         "project_actions_lock",
         include_str!(
-            "../../../checklist-store-identity-service/src/assembly/project_actions_lock.sql"
+            "../../../checklist-store-native/src/broker_sessions/project_actions_lock.sql"
         ),
         &[&m.agent.issuer_id, PROJECT],
     )

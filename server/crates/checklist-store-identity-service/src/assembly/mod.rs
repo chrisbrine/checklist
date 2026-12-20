@@ -1,5 +1,4 @@
 mod activity_authorization;
-mod attachment_recovery;
 pub mod attachment_sources;
 pub mod authorization;
 mod bound_receipt;
@@ -11,7 +10,6 @@ pub mod live_actions;
 pub mod mcp_auth;
 mod messages;
 pub mod process_identity;
-mod projection;
 mod receipts;
 pub mod reenrollment;
 pub mod session_views;
@@ -22,6 +20,9 @@ pub use authorization::{AgentAction, AgentScope};
 use authorization::{agent_scope, check_agent_project, grants};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::authority::designated_request_method;
+use checklist_store_admission::receipt_projection::{
+    deletion_wait, lock_receipt_removal, project_purge_receipt,
+};
 use checklist_store_admission::{Access, Caller};
 pub use checklist_store_admission::{
     AddressLocator as ReceiptLocator, BoundReceiptError, BoundReceiptQuery, BoundReceiptRead,
@@ -29,7 +30,6 @@ pub use checklist_store_admission::{
 };
 use checklist_store_core::{AuthError, Error, Primary};
 use checklist_store_identity::{CredentialIdentity, CredentialsStore};
-use projection::{deletion_wait, lock_receipt_removal, project_purge_receipt};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;

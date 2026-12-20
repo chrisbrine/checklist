@@ -1,5 +1,6 @@
 //! Limits and framing shared by Checklist transports.
 
+pub mod framing;
 pub mod limits;
 pub mod mcp;
 pub mod read_errors;

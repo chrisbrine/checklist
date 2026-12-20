@@ -1,12 +1,13 @@
 //! Role and capability selection for authenticated read snapshots.
-#[path = "live_actions_sql.rs"]
-mod sql;
 
+use super::authorization::MAX_PROJECTS;
 use super::{AgentAction, Audience, CredentialIdentity, Error, PgConnection, grants};
 use checklist_store_core::agent_actions::workflow_action;
 pub use checklist_store_core::agent_actions::{LiveAgentActions, read_action};
-pub use sql::describe_session_proof;
-use sql::{fetch_actions, fetch_actions_with_primary, fetch_locked_project_actions};
+pub use checklist_store_native::broker_sessions::describe_session_proof;
+use checklist_store_native::broker_sessions::{
+    fetch_actions, fetch_actions_with_primary, fetch_locked_project_actions,
+};
 
 /// Read the capability intersection after validating the live broker binding
 /// in this same transaction.
@@ -43,7 +44,7 @@ pub async fn live_agent_actions_with_primary(
     db: &mut PgConnection,
     issuer: &str,
 ) -> Result<(Option<String>, Vec<LiveAgentActions>), Error> {
-    fetch_actions_with_primary(db, issuer).await
+    fetch_actions_with_primary(db, issuer, MAX_PROJECTS).await
 }
 
 /// Read the live broker capability intersection for every accessible project.
@@ -51,7 +52,9 @@ pub async fn live_agent_actions_all(
     db: &mut PgConnection,
     issuer: &str,
 ) -> Result<Vec<LiveAgentActions>, Error> {
-    Ok(fetch_actions_with_primary(db, issuer).await?.1)
+    Ok(fetch_actions_with_primary(db, issuer, MAX_PROJECTS)
+        .await?
+        .1)
 }
 
 pub async fn authorize_project_read(
