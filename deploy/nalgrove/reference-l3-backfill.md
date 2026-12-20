@@ -76,11 +76,15 @@ run with zero differences against the current backfill is recorded in
 - Phase A rollback: `SET lock_timeout = '5s'; SELECT checklist.epic_ref_l3_retire();` stops L3
   maintenance and empties L3 under the same fence; `epic_incoming_refs` is untouched and writes
   keep working. `epic_ref_l3_rebuild()` and a new backfill undo it.
-- Each of these commands also sends readers back to L0 (section 5), so stopping or retiring L3
-  changes no answer. When readers currently use L3, run `SELECT checklist.epic_ref_set_readers('l0');`
-  first before calling `epic_ref_l3_rebuild()` or `epic_ref_l3_retire()` so `TRUNCATE` does not
-  contend with in-flight `REPEATABLE READ` readers. Dropping the empty tables needs a later forward
-  migration.
+- Before phase C retirement, each of these commands also sends readers back to L0 (section 5),
+  so stopping or retiring L3 changes no answer. After phase C (`070258`-`070261`),
+  `epic_ref_l3_disable()`, `epic_ref_l3_rebuild()`, `epic_ref_l3_retire()`, and
+  `epic_ref_l3_reset(...)` refuse (`55000`) until L0 has been rebuilt, validated, and switched
+  with `SELECT checklist.epic_ref_set_readers('l0');` first (section 6.2), which installs the
+  dual-arm L0/L3 readers before L3 can be disabled or truncated. When readers currently use L3,
+  always run `SELECT checklist.epic_ref_set_readers('l0');` first before calling
+  `epic_ref_l3_rebuild()` or `epic_ref_l3_retire()` so `TRUNCATE` does not contend with in-flight
+  `REPEATABLE READ` readers. Dropping the empty tables needs a later forward migration.
 
 ## 5. Reader cutover (phase B) and its rollback
 
@@ -95,8 +99,10 @@ SELECT checklist.epic_ref_set_readers('l0');   -- rollback: instant, no deploy
   latest finished validation run found no difference on that backfill. Run section 3 first.
 - Every reader statement checks the switch once per statement, and dual write keeps both
   layouts equal, so a switch while the service runs changes no answer and needs no restart.
-- Readers go back to L0 by themselves when a validation run fails, and on
-  `epic_ref_l3_disable()`, `epic_ref_l3_rebuild()` and `epic_ref_l3_retire()`.
+- Before phase C retirement, readers go back to L0 by themselves when a validation run fails,
+  and on `epic_ref_l3_disable()`, `epic_ref_l3_rebuild()` and `epic_ref_l3_retire()`. After
+  phase C (`070258`-`070261`), switch readers explicitly with `epic_ref_set_readers('l0')` after
+  rebuilding and validating L0 (section 6.2) before disabling or resetting L3.
 - Keep validating while readers use L3 (for example weekly, and before phase C).
 
 ## 6. Retiring `epic_incoming_refs` (phase C, CL-803)
@@ -151,12 +157,15 @@ SELECT checklist.epic_ref_set_readers('l0');       -- installs dual-arm readers 
 
 - `epic_ref_set_readers('l0')` refuses (`55000`) until `epic_incoming_refs` exists,
   `epic_ref_l0_rebuild_run` has finished (`l0_rebuild_completed_at` recorded), and the latest
-  validation run passed with zero differences against that completed rebuild.
+  validation run passed with zero differences against that completed rebuild. It is also the
+  required prerequisite before calling `epic_ref_l3_disable()`, `epic_ref_l3_rebuild()`,
+  `epic_ref_l3_retire()`, or `epic_ref_l3_reset(...)` (which all refuse with `55000` while
+  `readers <> 'l0'` so pure L3-only readers are never left pointing at a frozen or empty L3).
 - `epic_ref_l0_rebuild_run` copies every L3 source (its shape's keys plus its value edges) in
-  short batches under the shared `epic_reference_fence` with `lock_timeout = '200ms'`,
-  `pause_ratio`, and `max_wal_mb_per_s` throttling while live dual writes keep new mutations in
-  sync. Stop it cleanly via `UPDATE checklist.epic_ref_layout SET l0_rebuild_stop = true;` and
-  resume by calling it again.
+  short batches under the exclusive `epic_reference_fence` (`FOR UPDATE`) with
+  `lock_timeout = '200ms'`, `pause_ratio`, and `max_wal_mb_per_s` throttling while live dual
+  writes keep new mutations in sync. Stop it cleanly via
+  `UPDATE checklist.epic_ref_layout SET l0_rebuild_stop = true;` and resume by calling it again.
 
 ### 6.3 Orphan dictionary and shape garbage collection
 

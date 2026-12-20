@@ -180,14 +180,14 @@ DECLARE
     cur_readers text;
     grantee text;
 BEGIN
+    PERFORM 1 FROM epic_reference_fence WHERE singleton FOR UPDATE;
     IF NOT epic_ref_l3_enabled() THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'L3 writes must be active to rebuild L0 from L3';
     END IF;
-    SELECT l.readers INTO cur_readers FROM epic_ref_layout l WHERE l.singleton;
+    SELECT l.readers INTO cur_readers FROM epic_ref_layout l WHERE l.singleton FOR UPDATE;
     IF cur_readers = 'l0' THEN
         RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'switch readers to l3 before restarting an L0 rebuild';
     END IF;
-    PERFORM 1 FROM epic_reference_fence WHERE singleton FOR UPDATE;
     IF to_regclass('checklist.epic_incoming_refs') IS NULL THEN
         EXECUTE 'CREATE TABLE checklist.epic_incoming_refs (
             source_kind text NOT NULL CHECK (source_kind IN (''record'', ''event'')),
@@ -222,11 +222,12 @@ BEGIN
     PERFORM epic_ref_install_dual_writers();
     INSERT INTO epic_ref_layout (l3_writes, readers, readers_since, l0_writes,
         l0_rebuild_started_at, l0_rebuild_completed_at, l0_rebuild_after_id,
-        l0_rebuild_stop, l0_validated_run)
-    VALUES (true, 'l3', now(), true, now(), NULL, 0, false, NULL)
+        l0_rebuild_stop, validated_run, l0_validated_run)
+    VALUES (true, 'l3', now(), true, now(), NULL, 0, false, NULL, NULL)
     ON CONFLICT (singleton) DO UPDATE
     SET l0_writes = true, l0_rebuild_started_at = now(), l0_rebuild_completed_at = NULL,
-        l0_rebuild_after_id = 0, l0_rebuild_stop = false, l0_validated_run = NULL;
+        l0_rebuild_after_id = 0, l0_rebuild_stop = false, validated_run = NULL,
+        l0_validated_run = NULL;
 END
 $$;
 

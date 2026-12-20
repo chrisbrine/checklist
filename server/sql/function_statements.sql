@@ -197,8 +197,8 @@ WITH dropped AS (DELETE FROM checklist.epic_ref_sources s WHERE s.source_project
 -- @migration_hash: 3cbff51d1aa9082f
 -- @prosrc_hash: 44fa159f5b24b80f
 -- @function: epic_ref_l0_rebuild_prepare/0
--- @migration_hash: 663f0cdf6454c661
--- @prosrc_hash: eba7829728f8f97e
+-- @migration_hash: 445ad081d251868a
+-- @prosrc_hash: dc8e4fb2e9a8981d
 -- @function: epic_ref_l0_rebuild_run/4
 -- @prosrc_hash: 93aec0e835c2221b
 -- @function: epic_ref_l0_rebuild_step/1
@@ -222,8 +222,8 @@ WITH dropped AS (DELETE FROM checklist.epic_ref_sources s WHERE s.source_project
 -- @stmt: epic_ref_l3_apply.have
 SELECT coalesce(array_agg(e.target ORDER BY e.target), ARRAY[]::bigint[]) FROM checklist.epic_ref_edges e WHERE e.source=$1::bigint;
 -- @function: epic_ref_l3_disable/0
--- @migration_hash: 7389cc210409df02
--- @prosrc_hash: 03a6deadf04694df
+-- @migration_hash: 3e189b6a9227e3ca
+-- @prosrc_hash: 00e603d346b2b77a
 -- @function: epic_ref_l3_enabled/0
 -- @migration_hash: a2e13f2d5cb072f5
 -- @prosrc_hash: 157f44d8ffaba8f0
@@ -231,8 +231,8 @@ SELECT coalesce(array_agg(e.target ORDER BY e.target), ARRAY[]::bigint[]) FROM c
 -- @migration_hash: 7b39179aa392cfc7
 -- @prosrc_hash: 1bd21feaf96f3694
 -- @function: epic_ref_l3_reset/1
--- @migration_hash: c23f30ef03b1ad08
--- @prosrc_hash: 99c4ea54c18fe2ca
+-- @migration_hash: 2b886c51d0ef3653
+-- @prosrc_hash: c85b2fcfc3ee2329
 -- @function: epic_ref_l3_retire/0
 -- @migration_hash: de46edbdbc1b337d
 -- @prosrc_hash: 6882d702e4129918

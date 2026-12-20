@@ -197,7 +197,7 @@ BEGIN
 END
 $$;
 
--- Never allow disabling or emptying L3 unless epic_incoming_refs has been rebuilt and validated.
+-- Never allow disabling or emptying L3 unless epic_incoming_refs is rebuilt and readers use l0.
 CREATE OR REPLACE FUNCTION epic_ref_l3_disable() RETURNS void
 LANGUAGE plpgsql SET search_path = checklist, pg_catalog AS $$
 DECLARE
@@ -207,13 +207,14 @@ BEGIN
     IF to_regclass('checklist.epic_incoming_refs') IS NULL
        OR state.l0_writes IS NOT TRUE
        OR state.l0_rebuild_completed_at IS NULL
-       OR (state.readers IS DISTINCT FROM 'l0' AND state.l0_validated_run IS NULL) THEN
+       OR state.readers IS DISTINCT FROM 'l0' THEN
         RAISE EXCEPTION USING ERRCODE = '55000',
-            MESSAGE = 'cannot disable L3 while epic_incoming_refs is not rebuilt and validated';
+            MESSAGE = 'cannot disable L3 until epic_incoming_refs is rebuilt and readers are switched to l0 via checklist.epic_ref_set_readers(''l0'')';
     END IF;
     UPDATE epic_ref_layout
     SET l3_writes = false, backfill_stop = true, backfill_started_at = NULL, backfill_completed_at = NULL,
-        validated_run = NULL, l0_validated_run = NULL, readers = 'l0', readers_since = now()
+        validated_run = NULL, l0_validated_run = NULL, readers = 'l0',
+        readers_since = coalesce(readers_since, now())
     WHERE singleton;
 END
 $$;
@@ -223,22 +224,22 @@ LANGUAGE plpgsql SET search_path = checklist, pg_catalog AS $$
 DECLARE
     state record;
 BEGIN
+    PERFORM 1 FROM epic_reference_fence WHERE singleton FOR UPDATE;
     SELECT * INTO state FROM epic_ref_layout l WHERE l.singleton FOR UPDATE;
     IF to_regclass('checklist.epic_incoming_refs') IS NULL
        OR state.l0_writes IS NOT TRUE
        OR state.l0_rebuild_completed_at IS NULL
-       OR (state.readers IS DISTINCT FROM 'l0' AND state.l0_validated_run IS NULL) THEN
+       OR state.readers IS DISTINCT FROM 'l0' THEN
         RAISE EXCEPTION USING ERRCODE = '55000',
-            MESSAGE = 'cannot reset L3 while epic_incoming_refs is not rebuilt and validated';
+            MESSAGE = 'cannot reset L3 until epic_incoming_refs is rebuilt and readers are switched to l0 via checklist.epic_ref_set_readers(''l0'')';
     END IF;
-    PERFORM 1 FROM epic_reference_fence WHERE singleton FOR UPDATE;
     TRUNCATE epic_ref_edges, epic_ref_sources, epic_ref_shape_keys, epic_ref_shapes, epic_ref_targets
         RESTART IDENTITY;
     DELETE FROM epic_ref_backfill;
     UPDATE epic_ref_layout
     SET l3_writes = coalesce(keep_writing, false), backfill_stop = NOT coalesce(keep_writing, false),
         backfill_started_at = NULL, backfill_completed_at = NULL, validated_run = NULL,
-        l0_validated_run = NULL, readers = 'l0', readers_since = now()
+        l0_validated_run = NULL, readers = 'l0', readers_since = coalesce(readers_since, now())
     WHERE singleton;
 END
 $$;

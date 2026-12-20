@@ -4,7 +4,7 @@
 use crate::cutover::seeded;
 use crate::fixture::SEED;
 use crate::gates::assert_refused;
-use crate::live::{L3_FINGERPRINT, import_proof};
+use crate::live::{L3_FINGERPRINT, import_proof, rebuild_l0_and_validate};
 use crate::oracle::{assert_layouts_match, count, exec, open};
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
@@ -192,12 +192,97 @@ async fn verify_gc_lock_conflict_retry(pool: &PgPool) {
     assert_zero_orphans(pool, "after-gc-retry").await;
 }
 
+async fn refs_to(pool: &PgPool, target: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM checklist.epic_refs_to($1)")
+        .bind(target)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn rollback_refuses_before_l0_reader_switch(pool: &PgPool) -> i64 {
+    exec(pool, "SELECT checklist.epic_ref_l0_rebuild_prepare()").await;
+    let stale = count(
+        pool,
+        "SELECT count(*) FROM checklist.epic_ref_layout
+         WHERE validated_run IS NOT NULL OR l0_validated_run IS NOT NULL",
+    )
+    .await;
+    assert_eq!(stale, 0, "rebuild_prepare clears validation runs");
+    rebuild_l0_and_validate(pool).await;
+    let before = refs_to(pool, "e-1").await;
+    assert!(before > 0, "expected seeded references to e-1");
+    for (sql, msg) in [
+        (
+            "SELECT checklist.epic_ref_l3_disable()",
+            "cannot disable L3",
+        ),
+        ("SELECT checklist.epic_ref_l3_retire()", "cannot reset L3"),
+        ("SELECT checklist.epic_ref_l3_rebuild()", "cannot reset L3"),
+        (
+            "SELECT checklist.epic_ref_l3_reset(true)",
+            "cannot reset L3",
+        ),
+    ] {
+        assert_refused(pool, sql, "55000", msg).await;
+    }
+    assert_eq!(
+        refs_to(pool, "e-1").await,
+        before,
+        "readers stay intact on L3"
+    );
+    before
+}
+
+async fn verify_l0_readers_after_disable(pool: &PgPool, before: i64) {
+    exec(pool, "SELECT checklist.epic_ref_set_readers('l0')").await;
+    exec(pool, "SELECT checklist.epic_ref_l3_disable()").await;
+    exec(
+        pool,
+        "INSERT INTO checklist.workflow_records (id, project_id, family, revision, state, details)
+         VALUES ('f1-after-disable', 'proj-a', 'note', 1, 'open',
+                 '{\"epic_id\":\"e-1\",\"new_target\":\"f1-live-target\"}')",
+    )
+    .await;
+    assert_eq!(refs_to(pool, "e-1").await, before + 1);
+    let (kind, src, proj): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT source_kind, source_id, source_project_id
+         FROM checklist.epic_refs_to('f1-live-target')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("L0 epic_refs_to returns newly inserted row");
+    let from: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.epic_refs_from($1, $2, $3)")
+        .bind(&kind)
+        .bind(&src)
+        .bind(&proj)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(from >= 2, "epic_refs_from sees L0 write after L3 disable");
+}
+
+async fn verify_l0_readers_after_reset_and_retire(pool: &PgPool) {
+    let set_l3 = "SELECT checklist.epic_ref_set_readers('l3')";
+    assert_refused(pool, set_l3, "55000", "L3").await;
+    exec(pool, "SELECT checklist.epic_ref_l3_reset(true)").await;
+    let sources = count(pool, "SELECT count(*) FROM checklist.epic_ref_sources").await;
+    assert_eq!(sources, 0);
+    assert_eq!(refs_to(pool, "f1-live-target").await, 1);
+    assert_refused(pool, set_l3, "55000", "validation").await;
+    exec(pool, "SELECT checklist.epic_ref_l3_retire()").await;
+    assert_eq!(refs_to(pool, "f1-live-target").await, 1);
+}
+
 pub(crate) async fn phase_c_guards_and_fixes() {
     let pool = seeded().await;
     keyless_reindex(&pool).await;
     dictionary_order(&pool).await;
     masked_retain_until(&pool).await;
     retired_guards_and_privileges(&pool).await;
+    let before = rollback_refuses_before_l0_reader_switch(&pool).await;
+    verify_l0_readers_after_disable(&pool, before).await;
+    verify_l0_readers_after_reset_and_retire(&pool).await;
 }
 
 pub(crate) async fn orphan_gc_reclaims_shapes_and_targets() {
