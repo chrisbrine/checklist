@@ -1,5 +1,4 @@
 use super::{bootstrap::DeadlineFixture, fixture::Tls};
-use axum::{Json, Router, http::HeaderMap, routing::post};
 use checklist_client::commands::mcp::Mcp;
 use serde_json::{Value, json};
 use std::{
@@ -202,9 +201,12 @@ fn unsupported_native_context_only_shows_diagnostics() {
     shim.finish();
 }
 
+#[path = "stdio_forwarding.rs"]
+mod forwarding;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stdio_shim_forwards_to_https_and_measures_added_round_trip_time() {
-    let fixture = forwarding_fixture().await;
+    let fixture = forwarding::forwarding_fixture().await;
     let (child, broker) = StdUnixStream::pair().unwrap();
     let mut shim = Shim::start(&binary(), &fixture.origin, Some(&child));
     drop(child);
@@ -224,9 +226,11 @@ async fn stdio_shim_forwards_to_https_and_measures_added_round_trip_time() {
     let list = json!({"jsonrpc":"2.0","id":"catalog","method":"tools/list"});
     let reply = shim.exchange(&list);
     assert_eq!(reply["result"]["tools"][0]["name"], "service_info");
+    assert_eq!(reply["result"]["tools"][1]["name"], "project_list");
     let mut direct = Mcp::new(fixture.session());
     direct.exchange(list).await;
 
+    forwarding::verify_service_info_enrichment(&mut shim, &mut direct).await;
     let timing = measure_round_trips(&mut shim, &mut direct).await;
     shim.finish();
     timeout(Duration::from_secs(5), broker)
@@ -234,23 +238,6 @@ async fn stdio_shim_forwards_to_https_and_measures_added_round_trip_time() {
         .unwrap()
         .unwrap();
     print_round_trip_stats(timing);
-}
-
-async fn forwarding_fixture() -> Tls {
-    Tls::spawn(|_| Router::new().route("/mcp", post(
-        |headers: HeaderMap, Json(request): Json<Value>| async move {
-            assert!(headers["authorization"].to_str().unwrap().starts_with("Bearer agent.access."));
-            assert_eq!(headers["mcp-method"], request["method"].as_str().unwrap());
-            let result = if request["method"] == "tools/list" {
-                json!({"tools":[{"name":"service_info","annotations":{"readOnlyHint":true}}]})
-            } else {
-                assert_eq!(headers["mcp-name"], "service_info");
-                let data = json!({"connected":true});
-                json!({"structuredContent":data,"content":[{"type":"text","text":data.to_string()}]})
-            };
-            Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
-        }
-    ))).await
 }
 
 async fn forward_broker(
@@ -284,7 +271,7 @@ struct RoundTripSamples {
 async fn measure_round_trips(shim: &mut Shim, direct: &mut Mcp) -> RoundTripSamples {
     let call = |id| {
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
-            "name":"service_info","arguments":{}
+            "name":"project_list","arguments":{}
         }})
     };
     for id in 0..10 {

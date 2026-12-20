@@ -27,9 +27,9 @@ impl Asset {
         }
     }
 
-    fn arguments(self) -> Value {
+    fn arguments(self, attempt: Uuid) -> Value {
         match self {
-            Self::Git => json!({"project_id":"project","task_id":"ticket","attempt_id":"attempt",
+            Self::Git => json!({"project_id":"project","task_id":"ticket","attempt_id":attempt,
                 "ticket_revision":1,"attempt_revision":1}),
             Self::Attachment => json!({"project_id":"project","task_id":"ticket","path":"fixture"}),
             Self::Icon => json!({"project_id":"project","path":"fixture"}),
@@ -121,6 +121,7 @@ struct StageRun {
     lost: AtomicBool,
     admissions: AtomicUsize,
     calls: Mutex<Vec<&'static str>>,
+    attempt: Uuid,
     upload: Uuid,
     object: Uuid,
 }
@@ -150,6 +151,10 @@ impl StageRun {
 }
 
 impl SourceCapture for StageRun {
+    fn verify_capture(&self) -> io::Result<()> {
+        self.current().map(|_| ())
+    }
+
     fn stage(&self, _: &[String], _: tokio::time::Instant) -> io::Result<(StagedFile, Value)> {
         let details = json!({"bytes":BYTES.len(),"archive_sha256":Digest::hash(BYTES)});
         Ok((File::open(INPUT)?.into(), details))
@@ -183,6 +188,7 @@ async fn check_boundary(asset: Asset, boundary: Boundary, expected: &[&str]) {
         lost: AtomicBool::new(false),
         admissions: AtomicUsize::new(0),
         calls: Mutex::default(),
+        attempt: Uuid::new_v4(),
         upload: Uuid::new_v4(),
         object: Uuid::new_v4(),
     });
@@ -210,10 +216,15 @@ async fn serve_channel(
 ) -> io::Result<()> {
     let mut binding = binding();
     binding.binding_scope = "codex_cli".into();
-    binding.capabilities = ["attachment_add", "project_icon_import", "work_submit"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    binding.capabilities = [
+        "attachment_add",
+        "project_icon_import",
+        "task_get",
+        "work_submit",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     let (reader, mut writer) = broker.into_split();
     serve_with_workspace_and_source(
         machine,
@@ -234,7 +245,7 @@ async fn use_channel(shim: UnixStream, run: &StageRun) {
     assert_eq!(read_value(&mut shim).await.unwrap(), json!({"ready":true}));
     let needs_ack =
         run.asset == Asset::Git || matches!(run.boundary, Boundary::Register | Boundary::Replay);
-    let arguments = run.asset.arguments();
+    let arguments = run.asset.arguments(run.attempt);
     send(&mut shim, run, 1, &arguments).await;
     let mut command = None;
     if needs_ack {
@@ -322,6 +333,10 @@ fn routes(origin: &str, installation: Installation, run: Arc<StageRun>) -> Route
         .route("/v1/projects/project/uploads", post(reserve))
         .with_state((run.clone(), origin.to_owned()))
         .route("/v1/command-admissions", post(admit))
+        .route(
+            "/v1/projects/project/tickets/ticket",
+            axum::routing::get(ticket),
+        )
         .route("/fixture-put", axum::routing::put(transfer))
         .route("/v1/projects/project/uploads/{id}/commit", post(commit))
         .route("/v1/commands/source_capture_register", post(register))
@@ -335,6 +350,20 @@ async fn admit(State(run): State<Arc<StageRun>>) -> Json<Value> {
         run.lose_if(Boundary::Reserve);
     }
     Json(json!({"command_id":Uuid::new_v4(),"command_admission":"fixture-proof"}))
+}
+
+async fn ticket(
+    State(run): State<Arc<StageRun>>,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+) -> Json<Value> {
+    assert_eq!(uri.query(), Some("source_attempt=true"));
+    Json(json!({"data":{
+        "id":"ticket","project_id":"project","active_attempt_id":run.attempt,"revision":1,
+        "source_attempt":{
+            "id":run.attempt,"project_id":"project","workspace_id":"workspace-1",
+            "workspace_project_id":"project"
+        }
+    }}))
 }
 
 async fn reserve(
