@@ -23,7 +23,7 @@ use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
 pub use browser_admin::run_browser_admin_client;
 #[cfg(feature = "difftest-fixture")]
 pub use browser_ingress::serve_browser_ingress_fixture;
-use checklist_store_runtime::Store;
+use checklist_store_runtime::{Store, identity::init_process_identity};
 pub use cutover_owner_grant::{grant_cutover_owner_project, running::grant_owner_projects};
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
@@ -190,8 +190,8 @@ fn initialize_process() {
     let level = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     log_subscriber(std::io::stdout, level).init();
     std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
-    if let Some(reason) = checklist_store_runtime::identity::init_process_identity().fallback_reason() {
-        tracing::warn!(reason, "server executable identity fell back from /proc/self/exe");
+    if let Some(reason) = init_process_identity().fallback_reason() {
+        tracing::warn!(reason, "executable identity fell back from /proc/self/exe");
     }
 }
 

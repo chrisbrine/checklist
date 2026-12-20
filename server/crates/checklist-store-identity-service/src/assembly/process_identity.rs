@@ -56,6 +56,7 @@ pub fn init_process_identity() -> &'static ProcessIdentity {
 }
 
 /// Read the startup-cached process identity without hashing or touching the database.
+/// Returns `None` if neither server startup nor `IdentityService::new` initialized the cache.
 pub(super) fn cached_process_identity() -> Option<&'static ProcessIdentity> {
     PROCESS_IDENTITY.get()
 }

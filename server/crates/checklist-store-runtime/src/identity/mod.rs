@@ -44,8 +44,8 @@ use crate::base::{Error, Store};
 use checklist_domain::identity::Origin;
 use std::sync::Arc;
 
-pub use checklist_store_identity_service::assembly::process_identity::init_process_identity;
 pub use checklist_store_core::AuthError;
+pub use checklist_store_identity_service::assembly::process_identity::init_process_identity;
 
 /// The token and code verifier key is purpose-specific and stays outside SQL.
 pub struct IdentityService {

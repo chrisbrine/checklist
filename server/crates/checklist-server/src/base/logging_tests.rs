@@ -95,9 +95,33 @@ fn server_lines_follow_statement_log_checks_on_the_same_thread() {
 }
 
 #[test]
+fn server_startup_process_identity_caches_running_executable() {
+    let first = checklist_store_runtime::identity::init_process_identity();
+    let second = checklist_store_runtime::identity::init_process_identity();
+    assert_eq!(first, second);
+    let digest = first.executable_sha256.as_deref().expect("cached sha256");
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert!(!first.started_at.is_empty());
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(first.fallback_reason(), None);
+        let bytes = std::fs::read("/proc/self/exe").expect("read /proc/self/exe");
+        let expected: String = ring::digest::digest(&ring::digest::SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(digest, expected);
+    }
+}
+
+#[test]
 fn serve_initializes_process_identity_before_opening_dependencies() {
-    let id = checklist_store_runtime::identity::init_process_identity();
-    assert!(id.executable_sha256.is_some());
     let source = include_str!("mod.rs");
     let serve_body = source.split("async fn serve(").nth(1).unwrap();
     let init_pos = serve_body.find("initialize_process();").unwrap();
