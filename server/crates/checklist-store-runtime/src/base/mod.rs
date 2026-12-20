@@ -72,6 +72,12 @@ impl Store {
         self.primary.block();
     }
 
+    /// This verified primary for a service task's own write admission (CL-784), so
+    /// `block_primary` and the store's fences stop that task too.
+    pub fn primary(&self) -> std::sync::Arc<Primary> {
+        self.primary.clone()
+    }
+
     pub(crate) async fn begin(
         &self,
         lane: Lane,

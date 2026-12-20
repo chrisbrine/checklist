@@ -19,8 +19,9 @@ pub(super) enum Decision {
 
 type Refusal = Option<(Rejection, &'static str)>;
 
-/// `observed` is `None` before any storage step. A `copying` upload never published
-/// bytes, so only an expired or refused target settles it before its dispatch.
+/// `observed` is what a read-back or copy showed of a dispatched upload's destination. A
+/// `copying` upload never touched storage, before its dispatch or after the copy fence
+/// refused it (for example a lost issuer), so only an expired or refused target settles it.
 pub(super) async fn decide(
     db: &mut PgConnection,
     project: &str,
@@ -30,12 +31,8 @@ pub(super) async fn decide(
     if row.state == "copy_dispatched" {
         return read_back(db, project, row, observed).await;
     }
-    Ok(match observed {
-        None => verdict(acceptance(db, project, row).await?, Decision::Defer),
-        // The fence refused this dispatch (for example a lost issuer) until expiry.
-        Some(_) if row.expired => Decision::Quarantine(Rejection::Expired, "expired"),
-        Some(_) => Decision::Defer,
-    })
+    let refusal = acceptance(db, project, row).await?;
+    Ok(verdict(refusal, Decision::Defer))
 }
 
 /// A consumed destination: publish its exact bytes or quarantine, never copy again.

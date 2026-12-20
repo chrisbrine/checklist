@@ -181,3 +181,12 @@ pub(in crate::base) fn key(path: &Option<PathBuf>) -> Result<[u8; 32], &'static 
     let value = read_secret(path, "invalid application key file")?;
     decode_secret(&value).map_err(|_| "invalid application key encoding")
 }
+
+/// Starts the interrupted-upload reconciler on the job workers' verified primary, so
+/// every reconcile write passes the store's admission fence (CL-784).
+pub(super) fn upload_reconcile(
+    source: Option<Arc<Maintenance>>,
+    store: &Store,
+) -> Option<tokio::task::JoinHandle<()>> {
+    checklist_api::upload_reconcile::spawn(source, store.primary(), log_all)
+}

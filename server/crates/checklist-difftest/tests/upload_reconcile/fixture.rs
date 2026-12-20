@@ -9,7 +9,9 @@ use checklist_object_operations::{
     uploads::{Reserve, Upload},
     versions::{Issuer, Kind, Objects},
 };
+use checklist_store_core::Primary;
 use checklist_store_native::upload_reconcile;
+use checklist_store_runtime::base::fixture;
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -206,11 +208,23 @@ impl Env {
         operation
     }
 
+    /// The service's verified primary, shared with the fixture's store.
+    pub(crate) fn primary(&self) -> &Primary {
+        fixture::primary(&self.fixture.store)
+    }
+
     pub(crate) async fn reconcile(&self) -> usize {
-        let (settled, refused) = upload_reconcile::turn(self.objects.maintenance()).await;
-        let codes: Vec<&str> = refused.iter().map(|error| error.code()).collect();
+        let (settled, codes) = self.turn(self.primary()).await;
         assert!(codes.is_empty(), "reconcile refused: {codes:?}");
         settled
+    }
+
+    /// One turn on `primary`: (settled uploads, refusal codes).
+    pub(crate) async fn turn(&self, primary: &Primary) -> (usize, Vec<String>) {
+        let maintenance = self.objects.maintenance();
+        let (settled, refused) = upload_reconcile::turn(maintenance, primary).await;
+        let codes = refused.iter().map(|error| error.code().to_owned());
+        (settled, codes.collect())
     }
 
     /// (upload state, object state).

@@ -1,8 +1,9 @@
 -- Only the authenticated request drives these operations; no background worker resumes one.
 -- Reports and batch verdicts lease their job right after admission: the driver has stopped
 -- when the lease, the deferral or the unleased admission ended more than $1 seconds ago.
--- Upload commits never lease their job, and each drive stamps available_at: the driver has
--- stopped when its last drive started more than $2 seconds ago. Settle each as a replayable
+-- Upload commits never lease their job; each drive stamps available_at when it starts and
+-- renews it while its storage work runs (CL-784): the driver has stopped when its job was
+-- last started or renewed more than $2 seconds ago. Settle each as a replayable
 -- interruption. A live driver holds its row locks, so SKIP LOCKED leaves it alone, and the
 -- lease epoch change fences any later write by the old driver.
 WITH orphaned AS (

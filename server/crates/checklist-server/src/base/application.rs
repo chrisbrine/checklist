@@ -117,12 +117,12 @@ impl Application {
             settings.web_gateway_peer.is_some(),
         );
         handles.extend(admin);
-        handles.extend(checklist_api::upload_reconcile::spawn(source, log_all));
         let stores = [
             startup.store.clone(),
             startup.worker_store,
             startup.hint_store,
         ];
+        handles.extend(startup::upload_reconcile(source, &stores[1]));
         handles.push(tokio::spawn(workers(
             stores,
             worker_identity,

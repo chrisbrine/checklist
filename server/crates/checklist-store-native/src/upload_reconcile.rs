@@ -11,9 +11,11 @@
 //! copy-authority trigger as a request drive. The object crate is at its line cap, so this
 //! service-side settlement lives here, beside source archive verification.
 
+mod admission;
 mod decide;
 mod task;
 
+use admission::{Refused, admit};
 use checklist_object_operations::{
     backend::{self, Locator, Maintenance, ObjectProof},
     uploads::{
@@ -22,12 +24,13 @@ use checklist_object_operations::{
     },
     versions::{Error, lock_series},
 };
-use checklist_store_core::Error as StoreError;
+use checklist_store_core::{Error as StoreError, Primary};
 use checklist_store_events::{EventDraft, finish_transaction};
 use decide::{Decision, decide, published_event, quarantine};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+pub use admission::turn;
 pub use task::spawn;
 
 /// Leave the original issuer this long after the interruption to replay its own command.
@@ -93,57 +96,35 @@ impl Plan {
             _ => None,
         }
     }
-}
 
-/// Settle the interrupted upload commits that no request drives any more, oldest first.
-/// Returns how many this turn settled and the refusals to log; one refused upload does not
-/// hold back the others.
-pub async fn turn(maintenance: &Maintenance) -> (usize, Vec<StoreError>) {
-    let candidates = sqlx::query_as(include_str!("upload_reconcile/candidates.sql"))
-        .bind(RECONCILE_GRACE_SECONDS)
-        .bind(TURN_UPLOADS)
-        .fetch_all(maintenance.primary())
-        .await;
-    let candidates: Vec<(Uuid, String)> = match candidates {
-        Ok(candidates) => candidates,
-        Err(error) => return (0, vec![error.into()]),
-    };
-    let (mut settled, mut refused, mut read) = (0, Vec::new(), 0);
-    for (upload, project) in candidates {
-        match reconcile(maintenance, upload, &project).await {
-            Ok((done, bytes)) => (settled, read) = (settled + usize::from(done), read + bytes),
-            Err(error) => refused.push(error),
-        }
-        if read >= TURN_BYTES {
-            break;
+    /// What the storage step read or copied: nothing unless it touched the destination.
+    fn moved(&self) -> u64 {
+        if self.observed.is_some() {
+            self.proof.bytes
+        } else {
+            0
         }
     }
-    (settled, refused)
 }
 
-/// The storage step runs between two short transactions; the settlement and its event
-/// commit together. Returns whether the upload settled and the bytes storage moved.
+/// The storage step runs between two short admitted transactions; the settlement and its
+/// event commit together. Returns whether the upload settled and the bytes storage moved.
 async fn reconcile(
     maintenance: &Maintenance,
+    primary: &Primary,
     upload: Uuid,
     project: &str,
-) -> Result<(bool, u64), StoreError> {
-    let prepared = prepare(maintenance, upload, project)
-        .await
-        .map_err(refusal)?;
-    let Some(plan) = prepared else {
+) -> Result<(bool, u64), Refused> {
+    let Some(plan) = prepare(maintenance, primary, upload, project).await? else {
         return Ok((false, 0));
     };
-    let bytes = if plan.observed.is_some() {
-        plan.proof.bytes
-    } else {
-        0
-    };
-    let mut db = maintenance.primary().begin().await?;
-    let Some(events) = settle(&mut db, plan).await.map_err(refusal)? else {
+    let mut db = admit(primary).await?;
+    let (events, bytes) = settle(&mut db, plan).await.map_err(refusal)?;
+    let Some(events) = events else {
         return Ok((false, bytes));
     };
-    finish_transaction(db, events, false).await?;
+    let finished = finish_transaction(db, events, false).await;
+    finished.map_err(Refused::Upload)?;
     Ok((true, bytes))
 }
 
@@ -151,16 +132,16 @@ async fn reconcile(
 /// `None` when the upload no longer qualifies or has to wait for its expiry.
 async fn prepare(
     maintenance: &Maintenance,
+    primary: &Primary,
     upload: Uuid,
     project: &str,
-) -> Result<Option<Plan>, Error> {
-    let mut db = maintenance.primary().begin().await?;
-    let Some(found) = locked(&mut db, project, upload).await? else {
+) -> Result<Option<Plan>, Refused> {
+    let mut db = admit(primary).await?;
+    let chosen = choose(&mut db, project, upload).await.map_err(refusal)?;
+    db.commit().await.map_err(|error| refusal(error.into()))?;
+    let Some((found, step)) = chosen else {
         return Ok(None);
     };
-    let step = step(&mut db, project, &found).await?;
-    db.commit().await?;
-    let Some(step) = step else { return Ok(None) };
     let row = found.row;
     let mut plan = Plan {
         upload,
@@ -179,25 +160,40 @@ async fn prepare(
     Ok(Some(plan))
 }
 
-/// Apply the decision; `None` leaves the upload for a later turn, or for the replay that
-/// readmitted its operation meanwhile.
-async fn settle(db: &mut PgConnection, plan: Plan) -> Result<Option<Vec<EventDraft>>, Error> {
+/// The settlement's events and the bytes its storage step moved. No events leave the
+/// upload for a later turn, or for the replay that readmitted its operation meanwhile.
+type Settled = (Option<Vec<EventDraft>>, u64);
+
+async fn settle(db: &mut PgConnection, mut plan: Plan) -> Result<Settled, Error> {
     let Some(found) = locked(db, &plan.project, plan.upload).await? else {
-        return Ok(None);
+        return Ok((None, plan.moved()));
     };
     if !plan.matches(&found.row) {
-        return Ok(None);
+        return Ok((None, plan.moved()));
     }
-    let project = plan.project.as_str();
-    match decide(db, project, &found.row, plan.observed.as_ref()).await? {
+    // A dispatch the copy fence refused (for example a lost issuer) left the upload
+    // `copying` before any storage I/O: nothing was read back and nothing is charged.
+    if found.row.state == "copying" {
+        plan.observed = None;
+    }
+    let events = apply(db, &plan, &found).await?;
+    Ok((events, plan.moved()))
+}
+
+async fn apply(
+    db: &mut PgConnection,
+    plan: &Plan,
+    found: &Interrupted,
+) -> Result<Option<Vec<EventDraft>>, Error> {
+    let (project, observed) = (plan.project.as_str(), plan.observed.as_ref());
+    match decide(db, project, &found.row, observed).await? {
         Decision::Defer => Ok(None),
         Decision::Quarantine(reason, cause) => {
-            let observed = plan.observed.as_ref();
-            quarantine(db, project, &found, (reason, cause), observed).await?;
+            quarantine(db, project, found, (reason, cause), observed).await?;
             Ok(Some(Vec::new()))
         }
         Decision::Publish if !found.may_publish() => Ok(None),
-        Decision::Publish => publish_found(db, project, &found, plan.head())
+        Decision::Publish => publish_found(db, project, found, plan.head())
             .await
             .map(Some),
     }
@@ -246,6 +242,19 @@ async fn read_back(maintenance: &Maintenance, plan: &Plan) -> Observed {
         Err(backend::Error::Missing) => Observed::Missing,
         Err(_) => Observed::Unknown,
     }
+}
+
+/// The interrupted upload under the commit locks, and the storage step it needs now.
+async fn choose(
+    db: &mut PgConnection,
+    project: &str,
+    upload: Uuid,
+) -> Result<Option<(Interrupted, Step)>, Error> {
+    let Some(found) = locked(db, project, upload).await? else {
+        return Ok(None);
+    };
+    let step = step(db, project, &found).await?;
+    Ok(step.map(|step| (found, step)))
 }
 
 async fn step(
@@ -321,12 +330,12 @@ async fn load(
 
 /// The worker logs these as store refusals: the commit scope fence, a store or storage
 /// failure, or a row that changed under the turn.
-fn refusal(error: Error) -> StoreError {
-    match error {
+fn refusal(error: Error) -> Refused {
+    Refused::Upload(match error {
         Error::Store(error) => error.into(),
         Error::Forbidden => StoreError::Fenced,
         Error::Missing => StoreError::NotFound,
         Error::Conflict => StoreError::Conflict,
         _ => StoreError::EffectRequiresReconciliation,
-    }
+    })
 }

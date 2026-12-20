@@ -14,7 +14,7 @@ const SETTLED: &str = "11 minutes";
 const BUMP_TICKET: &str =
     "UPDATE checklist.tickets SET revision=revision+1 WHERE id=(SELECT ticket_id
      FROM checklist.objects o JOIN checklist.uploads u ON u.object_id=o.id WHERE u.id=$1)";
-const EXPIRE: &str =
+pub(crate) const EXPIRE: &str =
     "UPDATE checklist.uploads SET expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1";
 
 /// Where the interrupted drive stopped.
@@ -28,13 +28,13 @@ pub(crate) enum Stop {
 
 /// One upload on its own ticket, with the command and operation its drive left behind.
 pub(crate) struct Left {
-    ticket: String,
+    pub(crate) ticket: String,
     pub(crate) upload: Upload,
-    command: Uuid,
-    operation: Uuid,
+    pub(crate) command: Uuid,
+    pub(crate) operation: Uuid,
 }
 
-async fn left(env: &Env, kind: Kind, bytes: &[u8], stop: Stop) -> Left {
+pub(crate) async fn left(env: &Env, kind: Kind, bytes: &[u8], stop: Stop) -> Left {
     left_at(env, (kind, bytes), stop, method(kind)).await
 }
 
@@ -55,7 +55,7 @@ fn method(kind: Kind) -> &'static str {
     }
 }
 
-async fn aged(
+pub(crate) async fn aged(
     env: &Env,
     (kind, bytes): (Kind, &[u8]),
     stop: Stop,
@@ -118,7 +118,7 @@ async fn replay(env: &Env, upload: &Upload, command: Uuid) -> CommitOutcome {
     outcome
 }
 
-async fn assert_published(env: &Env, left: &Left) {
+pub(crate) async fn assert_published(env: &Env, left: &Left) {
     let states = env.states(&left.upload).await;
     assert_eq!(states, ("published".into(), "available".into()));
     assert!(env.cleanup_receipt(&left.upload).await.is_none());
