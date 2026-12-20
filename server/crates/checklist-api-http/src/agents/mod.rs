@@ -1,11 +1,11 @@
 //! The owner-device Agents reads. Application composition lives in the registry.
 
-pub mod t3;
+pub use checklist_api_identity::t3_host as t3;
 
 use crate::{
     base::limits::PART_BYTES,
     base::{BoundedRawOutput, ReserveOutput},
-    identity::{ProjectResponse, field},
+    identity::ProjectResponse,
 };
 use axum::{
     Router,
@@ -15,6 +15,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use checklist_api_identity::identity::{agent_bearer as bearer, agent_error_status, no_store};
 use checklist_store_agent_service::agents::{
     self, GroupedRosterQuery, OverviewQuery, ReceivedQuery, RosterQuery,
 };
@@ -142,21 +143,6 @@ async fn received(
     state.finish(&parts, result)
 }
 
-fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    field(headers, "authorization")
-        .ok()
-        .flatten()
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, token)| {
-            scheme.eq_ignore_ascii_case("bearer")
-                && !token.is_empty()
-                && token.len() <= 256
-                && !token.contains(' ')
-        })
-        .map(|(_, token)| token)
-        .ok_or(AuthError::Unauthenticated)
-}
-
 impl AgentReads {
     fn finish(
         &self,
@@ -214,19 +200,7 @@ impl AgentReads {
             }
             ReadError::Rule(code, details) => (StatusCode::CONFLICT, code, details),
             ReadError::Auth(error) => {
-                let status = match &error {
-                    AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-                    AuthError::Store(Error::Unauthorized) => StatusCode::FORBIDDEN,
-                    AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
-                    AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
-                    AuthError::Store(
-                        Error::Database(_)
-                        | Error::Migration(_)
-                        | Error::Fenced
-                        | Error::ContinuityUnproved,
-                    ) => StatusCode::SERVICE_UNAVAILABLE,
-                    _ => StatusCode::CONFLICT,
-                };
+                let status = agent_error_status(&error);
                 (status, error.code(), json!({}))
             }
         };
@@ -250,10 +224,4 @@ impl AgentReads {
         no_store(&mut response);
         response
     }
-}
-
-fn no_store(response: &mut Response) {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }

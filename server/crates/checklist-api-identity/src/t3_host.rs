@@ -9,9 +9,8 @@ use axum::{
     response::Response,
     routing::post,
 };
-use checklist_store_agent_service::agents::t3::{HostObservation, LeaseRequest};
 use checklist_store_core::{AuthError, Error};
-use checklist_store_runtime::agents::t3::T3;
+use checklist_store_runtime::agents::t3::{HostObservation, LeaseRequest, T3};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -65,7 +64,7 @@ async fn read<T: DeserializeOwned>(body: axum::body::Body) -> Result<T, Error> {
 }
 
 fn machine_bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    let token = super::bearer(headers)?;
+    let token = crate::identity::agent_bearer(headers)?;
     if token.starts_with("owner.access.") || token.starts_with("agent.access.") {
         return Err(Error::Unauthorized.into());
     }
@@ -80,19 +79,7 @@ fn response(
     let (status, value) = match result {
         Ok(data) => (StatusCode::OK, json!({"data":data})),
         Err(error) => {
-            let status = match error {
-                AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-                AuthError::Store(Error::Unauthorized) => StatusCode::FORBIDDEN,
-                AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
-                AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
-                AuthError::Store(
-                    Error::Database(_)
-                    | Error::Migration(_)
-                    | Error::Fenced
-                    | Error::ContinuityUnproved,
-                ) => StatusCode::SERVICE_UNAVAILABLE,
-                AuthError::Store(_) => StatusCode::CONFLICT,
-            };
+            let status = crate::identity::agent_error_status(&error);
             (status, json!({"error":{"code":error.code(),"details":{}}}))
         }
     };
@@ -100,6 +87,6 @@ fn response(
     if response.status().is_success() {
         *response.status_mut() = status;
     }
-    super::no_store(&mut response);
+    crate::identity::no_store(&mut response);
     response
 }

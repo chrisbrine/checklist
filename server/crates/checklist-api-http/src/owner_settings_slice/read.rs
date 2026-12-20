@@ -50,18 +50,17 @@ fn view_response(
     conditional: Option<&str>,
     view: View,
 ) -> Response {
-    let mut response = if conditional
-        .is_some_and(|tags| checklist_api_base::tags_match(tags, &view.etag))
-    {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        let data = if routes.extended {
-            view.projection()
+    let mut response =
+        if conditional.is_some_and(|tags| checklist_api_base::tags_match(tags, &view.etag)) {
+            StatusCode::NOT_MODIFIED.into_response()
         } else {
-            json!(view.data)
+            let data = if routes.extended {
+                view.projection()
+            } else {
+                json!(view.data)
+            };
+            (routes.project)(extensions, &json!({"data":data}))
         };
-        (routes.project)(extensions, &json!({"data":data}))
-    };
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
         response.headers_mut().insert(
             header::ETAG,

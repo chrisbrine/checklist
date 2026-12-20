@@ -1,8 +1,7 @@
 //! HTTP response types shared by Checklist routes.
 
 pub mod agents;
-pub mod desktop_observations;
-pub use checklist_api_identity::{browser, browser_media, host_attestation};
+pub use checklist_api_identity::{browser, browser_media, desktop_observations, host_attestation};
 
 pub mod identity {
     pub use checklist_api_identity::identity::{

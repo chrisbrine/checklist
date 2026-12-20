@@ -1,8 +1,10 @@
 //! Client identity routes and signed command extraction. Local recovery and
 //! first-owner approval are capabilities of the restricted operator channel.
 
+mod agent_routes;
 mod dispatch;
 mod headers;
+pub use agent_routes::{agent_bearer, agent_error_status, no_store};
 pub use headers::{bearer, field, owner_headers};
 mod strict_json;
 use dispatch::dispatch;
@@ -118,7 +120,10 @@ const UNSCOPED_ROUTES: &[(&str, Route)] = &[
     ("/v1/auth/agents/challenge", Route::AgentChallenge),
     ("/v1/auth/agents/enroll", Route::AgentEnroll),
     ("/v1/auth/container-workspaces", Route::ContainerWorkspace),
-    ("/v1/auth/container-route-conflicts", Route::ContainerRouteConflict),
+    (
+        "/v1/auth/container-route-conflicts",
+        Route::ContainerRouteConflict,
+    ),
     ("/v1/auth/token/challenge", Route::RefreshChallenge),
     ("/v1/auth/token/refresh", Route::RefreshFinish),
     ("/v1/command-admissions", Route::Mint),

@@ -193,9 +193,9 @@ STORE_GATE_SPECS = {
     )),
     "object_lifecycle": ("api", ("object_operations", "edge"), ()),
     "upload_reconcile": ("registry", ("object_operations", "edge"), ("native", "admission", "projects", "events", "activity", "activity-service", "communication")),
-    "object_retention": ("registry", ("object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
-        "backup-records", "records-service", "retention", "retention-effects", "production-service",
-    )),
+    **dict.fromkeys(("object_retention", "backup_capture"), ("registry", (
+        "object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
+        "backup-records", "records-service", "retention", "retention-effects", "production-service"))),
     "incremental_backups": ("registry", ("object_operations", "object_recovery", "checklist-object-delta"), (
         "activity-service", "backup-records", "records-service", "retention", "retention-effects",
     )),

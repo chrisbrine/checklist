@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub use checklist_store_native::desktop::{
+pub use checklist_store_runtime::desktop_observations::{
     ClaudeStatus, DeliveryResult, DesktopProvider, Followup, LeaseAction, Observation, OpenOutcome,
     ProcessProof, RegistryProof, RelayResult, Target,
 };
