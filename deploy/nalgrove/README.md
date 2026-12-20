@@ -181,6 +181,20 @@ deploy/nalgrove/pre-070230-concurrent-indexes.sql`). Every statement is idempote
 before the deploy fence and `070230_schema_hygiene_fk_indexes.sql` finishes in
 under 1 s during `--migrate-only` (well inside the CL-697 20 s migration ceiling).
 
+Before upgrading through migration `070252` (CL-778), you may also run
+`deploy/nalgrove/pre-070252-concurrent-indexes.sql` online as the migration role
+outside a transaction block (`psql -X -v ON_ERROR_STOP=1 -f
+deploy/nalgrove/pre-070252-concurrent-indexes.sql`). It heals any invalid prior
+index, builds `storage_jobs_active_ticket_idx` and
+`storage_jobs_active_auto_clear_idx` concurrently, and verifies both have
+`indisvalid = true`. While migration `070241` is still pending (for example on a
+store at `070233` where `objects_retention_idx` is live with ~108k scans and
+`objects_retention_state_idx` is absent), the helper runs CREATE-only and refuses
+to drop `objects_retention_idx` until `070241`'s `objects_retention_state_idx`
+exists and is valid; migration `070252` then drops `objects_retention_idx` inside
+the fence right after `070241`, heals any invalid index if needed, and re-verifies
+both partial indexes are valid.
+
 Migrations `070243`-`070247` (CL-769) add the empty compact L3 reference layout and
 start dual writing it; they need no pre-fence step. They copy the explicit
 `epic_incoming_refs` write grants (the recovery role's) onto the new tables. After

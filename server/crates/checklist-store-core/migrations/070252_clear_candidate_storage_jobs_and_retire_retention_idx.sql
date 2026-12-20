@@ -10,9 +10,30 @@
 -- Both partial indexes hold <= 1 page at rest and build in milliseconds; DROP INDEX
 -- unlinks the redundant 21 MB index. For very large stores, operators can run
 -- deploy/nalgrove/pre-070252-concurrent-indexes.sql online before the deploy fence
--- (once 070241 is present) so this migration is a < 5 ms no-op in --migrate-only.
+-- (CREATE-only while 070241 is pending). Any INVALID same-named index left by an
+-- interrupted CONCURRENTLY build is dropped and rebuilt before validating indisvalid.
 SET LOCAL search_path TO checklist, pg_catalog;
 SET LOCAL maintenance_work_mem = '256MB';
+
+-- Heal any INVALID partial index left by an interrupted pre-fence CONCURRENTLY build.
+DO $$
+DECLARE
+    idx_oid oid;
+BEGIN
+    idx_oid := pg_catalog.to_regclass('checklist.storage_jobs_active_ticket_idx');
+    IF idx_oid IS NOT NULL AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = idx_oid AND NOT indisvalid
+    ) THEN
+        DROP INDEX checklist.storage_jobs_active_ticket_idx;
+    END IF;
+    idx_oid := pg_catalog.to_regclass('checklist.storage_jobs_active_auto_clear_idx');
+    IF idx_oid IS NOT NULL AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = idx_oid AND NOT indisvalid
+    ) THEN
+        DROP INDEX checklist.storage_jobs_active_auto_clear_idx;
+    END IF;
+END
+$$;
 
 CREATE INDEX IF NOT EXISTS storage_jobs_active_ticket_idx
     ON storage_jobs (project_id, task_id)
@@ -24,4 +45,37 @@ CREATE INDEX IF NOT EXISTS storage_jobs_active_auto_clear_idx
       AND kind = 'object_clear_schedule'
       AND (details ->> 'automatic_ticket_id') IS NOT NULL;
 
+-- Never retire objects_retention_idx unless 070241's replacement is present and valid.
+DO $$
+DECLARE
+    state_oid oid := pg_catalog.to_regclass('checklist.objects_retention_state_idx');
+BEGIN
+    IF state_oid IS NULL OR NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = state_oid AND indisvalid
+    ) THEN
+        RAISE EXCEPTION '070252: refusing to drop objects_retention_idx because objects_retention_state_idx is missing or invalid';
+    END IF;
+END
+$$;
+
 DROP INDEX IF EXISTS objects_retention_idx;
+
+-- Fail loudly if either required partial index is missing or not valid.
+DO $$
+DECLARE
+    idx_name text;
+    idx_oid oid;
+BEGIN
+    FOREACH idx_name IN ARRAY ARRAY[
+        'checklist.storage_jobs_active_ticket_idx',
+        'checklist.storage_jobs_active_auto_clear_idx'
+    ] LOOP
+        idx_oid := pg_catalog.to_regclass(idx_name);
+        IF idx_oid IS NULL OR NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_index WHERE indexrelid = idx_oid AND indisvalid
+        ) THEN
+            RAISE EXCEPTION '070252: required index % is missing or invalid', idx_name;
+        END IF;
+    END LOOP;
+END
+$$;
