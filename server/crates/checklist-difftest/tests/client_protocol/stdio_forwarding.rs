@@ -31,6 +31,8 @@ async fn forwarding_mcp(headers: HeaderMap, Json(request): Json<Value>) -> Json<
     Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
 }
 
+/// The stdio shim enriches `service_info` with local `worker_skill` diagnostics, so paired
+/// round-trip timings in `stdio.rs` are measured on unenriched `project_list` calls instead.
 pub(super) async fn verify_service_info_enrichment(shim: &mut Shim, direct: &mut Mcp) {
     let call = json!({"jsonrpc":"2.0","id":"info","method":"tools/call","params":{
         "name":"service_info","arguments":{}
@@ -56,4 +58,17 @@ pub(super) async fn verify_service_info_enrichment(shim: &mut Shim, direct: &mut
     let text: Value =
         serde_json::from_str(local["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&text, structured);
+
+    // Stripping only `worker_skill` from the shim reply must match the direct reply exactly.
+    let mut without_skill = local.clone();
+    assert!(
+        without_skill["result"]["structuredContent"]
+            .as_object_mut()
+            .unwrap()
+            .remove("worker_skill")
+            .is_some()
+    );
+    let plain = without_skill["result"]["structuredContent"].to_string();
+    without_skill["result"]["content"][0]["text"] = json!(plain);
+    assert_eq!(without_skill, remote);
 }

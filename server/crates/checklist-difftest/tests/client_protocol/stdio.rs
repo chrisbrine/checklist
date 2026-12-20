@@ -317,7 +317,7 @@ fn print_round_trip_stats(samples: RoundTripSamples) {
     let (shim_p50, shim_p95) = stats(&mut shim_times);
     let (added_p50, added_p95) = stats(&mut added_times);
     println!(
-        "5B shim samples={SAMPLES} idle_rss_kib_min={} idle_rss_kib_max={} direct_us_p50={direct_p50} direct_us_p95={direct_p95} stdio_us_p50={shim_p50} stdio_us_p95={shim_p95} paired_added_us_p50={added_p50} paired_added_us_p95={added_p95}",
+        "5B shim tool=project_list samples={SAMPLES} idle_rss_kib_min={} idle_rss_kib_max={} direct_us_p50={direct_p50} direct_us_p95={direct_p95} stdio_us_p50={shim_p50} stdio_us_p95={shim_p95} paired_added_us_p50={added_p50} paired_added_us_p95={added_p95}",
         idle_rss.iter().min().unwrap(),
         idle_rss.iter().max().unwrap(),
     );

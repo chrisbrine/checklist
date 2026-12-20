@@ -142,25 +142,19 @@ async fn bulk_triage_reports_membership_guards_and_is_atomic() {
     data(server.change(&foreign, &held, "add", Some(&lead)).await);
     let held = server.task_now(&held).await;
 
-    let forbidden = server
-        .bulk(
-            "task_bulk_edit",
-            edit(&foreign["id"], "add", &[&free], true),
-            &other,
-        )
-        .await;
+    let add = edit(&foreign["id"], "add", &[&free], true);
+    let forbidden = server.bulk("task_bulk_edit", add, &other).await;
     assert_eq!(data(forbidden)["rows"][0]["code"], "TRIAGE_ORCHESTRATED");
-    let forbidden_remove = server
-        .bulk(
-            "task_bulk_edit",
-            edit(&foreign["id"], "remove", &[&held], true),
-            &other,
-        )
+    let rem = edit(&foreign["id"], "remove", &[&held], true);
+    let rem = server.bulk("task_bulk_edit", rem, &other).await;
+    assert_eq!(data(rem)["rows"][0]["code"], "TRIAGE_ORCHESTRATED");
+    let rev = server.list(&foreign).await["revision"].clone();
+    let batch = json!({"triage_id": foreign["id"], "expected_revision": rev,
+        "changes": [{"task_id": held["id"], "expected_task_revision": held["revision"], "action": "remove"}]});
+    let res = server
+        .response("group_membership", batch, Some(&other))
         .await;
-    assert_eq!(
-        data(forbidden_remove)["rows"][0]["code"],
-        "TRIAGE_ORCHESTRATED"
-    );
+    assert_eq!(code(&res), "TRIAGE_ORCHESTRATED");
     let mut args = edit(&plan["id"], "add", &[&free, &held], true);
     let preview = data(server.bulk("task_bulk_edit", args.clone(), &other).await);
     assert_eq!(preview["affected_count"], 1);
