@@ -53,6 +53,8 @@ async fn job_suppression(g: &Gear, backed: Uuid) -> Vec<String> {
     let mut problems = Vec::new();
     for (task, kind, state, details, active) in [
         (Some("due"), del, "queued", "{}", true),
+        (Some("due"), del, "running", "{}", true),
+        (None, sched, "queued", auto, true),
         (None, sched, "running", auto, true),
         (Some("due"), del, "completed", "{}", false),
         (None, sched, "completed", auto, false),
