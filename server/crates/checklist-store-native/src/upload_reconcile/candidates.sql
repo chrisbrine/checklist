@@ -14,7 +14,7 @@ WITH interrupted AS (
     JOIN checklist.uploads u ON u.id = CASE
         WHEN pg_input_is_valid(i.intent->>'upload_id', 'uuid') THEN (i.intent->>'upload_id')::uuid END
     WHERE i.method <> 'review_evidence_add'
-      AND u.principal = i.principal AND u.commit_command_id::text = i.command_id
+      AND u.principal = i.principal AND u.commit_command_id = CASE WHEN pg_input_is_valid(i.command_id, 'uuid') THEN i.command_id::uuid END
       AND u.state IN ('copying', 'copy_dispatched')
 ), reports AS (
     SELECT u.id, i.project_id, i.terminal_at, i.id AS operation
@@ -27,7 +27,7 @@ WITH interrupted AS (
             THEN decode(i.intent->>'sha256', 'hex') END
     JOIN checklist.uploads u ON u.object_id = o.id
     WHERE i.method = 'review_evidence_add'
-      AND u.principal = i.principal AND u.commit_command_id::text = i.command_id
+      AND u.principal = i.principal AND u.commit_command_id = CASE WHEN pg_input_is_valid(i.command_id, 'uuid') THEN i.command_id::uuid END
       AND u.state IN ('copying', 'copy_dispatched')
       -- The service never publishes a review report, so one waits for its replay or expiry.
       AND u.expires_at <= clock_timestamp()
