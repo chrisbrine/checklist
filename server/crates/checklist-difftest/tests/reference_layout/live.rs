@@ -1,9 +1,9 @@
-//! CL-769 phase A: the production L3 layout against `epic_incoming_refs` on the writer
-//! paths the shadow prototypes do not model: the importer's Epic proofs, the rebuild, the
-//! online backfill interleaved with writes, the operator switch and the validation runs.
+//! CL-769 / CL-803: the production L3-only write path (importer proofs, val_digest fast path
+//! and invalidation) and the online L0 rollback rebuild from L3 (interleaved with concurrent
+//! writes, validated against L3, and gated before readers may use L0 again).
 use crate::fixture::{ARBITRARY, RANDOM_CHURN, RANDOM_INSERTS, SEED};
 use crate::oracle::{
-    LIVE, assert_layouts_match, assert_live_matches, assert_rejected, count, edge_diff, exec, open,
+    assert_layouts_match, assert_rejected, count, exec, open, rebuilt_l0_diff, refresh_probes,
 };
 use sqlx::PgPool;
 
@@ -11,8 +11,8 @@ const IMPORTER: &str = include_str!(
     "../../../checklist-store-records/src/importer/statements/epic_proof_insert_epic_incoming_refs.sql"
 );
 
-/// Writes interleaved with backfill batches: token changes, project moves, inserts and
-/// deletes on rows the backfill has already passed and on rows it has not reached yet.
+/// Writes interleaved with L0 rollback rebuild batches: token changes, project moves, inserts
+/// and deletes on rows the rebuild has already passed and on rows it has not reached yet.
 pub(crate) const CHURN: [&str; 6] = [
     "UPDATE checklist.workflow_records SET revision = revision + 1,
          details = jsonb_build_object('rev', (revision + 1)::text, 'e-1', 'PB-E1') WHERE id = 'wf-null'",
@@ -46,16 +46,50 @@ pub(crate) async fn import_proof(
         .expect("importer Epic proof");
 }
 
-async fn scalar(pool: &PgPool, sql: &str) -> Option<String> {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
-        .fetch_one(pool)
-        .await
-        .unwrap_or_else(|err| panic!("SQL failed: {err}\n{sql}"))
+pub(crate) const L3_FINGERPRINT: &str =
+    "SELECT (count(*) + coalesce(sum(hashtext(coalesce(source_project_id, '~')
+    || '|' || source_kind || '|' || source_id || '|' || target)::bigint), 0))::bigint
+    FROM l3_live.all_edges";
+
+async fn e1_val_digest(pool: &PgPool) -> Option<Vec<u8>> {
+    sqlx::query_scalar(
+        "SELECT val_digest FROM checklist.epic_ref_sources
+         WHERE source_project_id = 'proj-a' AND source_kind = 'record' AND source_id = 'e-1'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("e-1 val_digest")
 }
 
-/// Move-import Epic proofs: raw record IDs (no structural row), NULL scope, and extras on
-/// an event and on an Epic record that a later reindex of that row drops again.
-async fn importer_proofs(pool: &PgPool) {
+async fn verify_e1_reindex_after_import(pool: &PgPool) {
+    assert!(
+        e1_val_digest(pool).await.is_none(),
+        "epic_ref_l3_add_values must clear val_digest on an existing source"
+    );
+    let raw_targets = count(
+        pool,
+        "SELECT count(*) FROM checklist.epic_refs_from('record', 'raw-1', 'proj-a')",
+    )
+    .await;
+    assert_eq!(raw_targets, 2, "only existing Epics are imported");
+
+    let before_edges = count(pool, "SELECT count(*) FROM l3_live.all_edges").await;
+    exec(
+        pool,
+        "UPDATE checklist.epics SET name = 'renamed' WHERE project_id = 'proj-a' AND id = 'e-1'",
+    )
+    .await;
+    let after_edges = count(pool, "SELECT count(*) FROM l3_live.all_edges").await;
+    assert_eq!(
+        before_edges - 1,
+        after_edges,
+        "reindexing e-1 must drop the extra imported edge after val_digest invalidation"
+    );
+}
+
+/// Move-import Epic proofs on L3-only: raw record IDs (no structural row), NULL scope,
+/// val_digest cleared on existing sources, and extra edges dropped on subsequent reindex.
+async fn importer_proofs_and_val_digest(pool: &PgPool) {
     exec(
         pool,
         "INSERT INTO checklist.epics (project_id, id, key, revision, name)
@@ -63,6 +97,10 @@ async fn importer_proofs(pool: &PgPool) {
     )
     .await;
     assert_layouts_match(pool, "extra-epic").await;
+    assert!(
+        e1_val_digest(pool).await.is_some(),
+        "L3 apply must record val_digest"
+    );
     import_proof(
         pool,
         ("record", "raw-1", Some("proj-a")),
@@ -77,21 +115,45 @@ async fn importer_proofs(pool: &PgPool) {
     )
     .await;
     import_proof(pool, ("record", "e-1", Some("proj-a")), &["e-extra"]).await;
-    let proofs = assert_live_matches(pool, "importer-proofs").await;
-    exec(
-        pool,
-        "UPDATE checklist.epics SET name = 'renamed' WHERE project_id = 'proj-a' AND id = 'e-1'",
+    verify_e1_reindex_after_import(pool).await;
+    verify_val_digest_skip(pool).await;
+}
+
+/// Reindexing an unchanged source hits the val_digest fast path with 0 edge mutations.
+async fn verify_val_digest_skip(pool: &PgPool) {
+    let mut tx = pool.begin().await.expect("val_digest tx");
+    let before: (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_del FROM pg_stat_xact_user_tables
+         WHERE relid = 'checklist.epic_ref_edges'::regclass",
     )
-    .await;
-    let reindexed = assert_live_matches(pool, "reindex-drops-extra").await;
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "SELECT checklist.index_epic_reference_source(
+             'record', 'e-1', 'proj-a',
+             checklist.epic_reference_document('record', to_jsonb(e))
+         ) FROM checklist.epics e WHERE e.project_id = 'proj-a' AND e.id = 'e-1'",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let after: (i64, i64) = sqlx::query_as(
+        "SELECT n_tup_ins, n_tup_del FROM pg_stat_xact_user_tables
+         WHERE relid = 'checklist.epic_ref_edges'::regclass",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
     assert_eq!(
-        proofs.edges - 1,
-        reindexed.edges,
-        "{proofs:?} {reindexed:?}"
+        (after.0 - before.0, after.1 - before.1),
+        (0, 0),
+        "val_digest fast path must skip epic_ref_edges work on unchanged reindex"
     );
 }
 
-/// A write between backfill batches: every seventh one a move-import Epic proof.
+/// A write between L0 rollback rebuild batches: every seventh one a move-import Epic proof.
 async fn churn(pool: &PgPool, round: usize) {
     if round % 7 == 6 {
         let id = format!("raw-live-{round}");
@@ -106,62 +168,7 @@ async fn churn(pool: &PgPool, round: usize) {
     }
 }
 
-/// One backfill batch of two rows of the first unfinished walk; false once all are done.
-async fn backfill_batch(pool: &PgPool) -> bool {
-    let walk = scalar(
-        pool,
-        "SELECT (SELECT source_table FROM checklist.epic_ref_backfill
-                 WHERE NOT done ORDER BY ordinal LIMIT 1)",
-    )
-    .await;
-    let Some(walk) = walk else { return false };
-    exec(
-        pool,
-        &format!("SELECT checklist.epic_ref_backfill_step('{walk}', 2)"),
-    )
-    .await;
-    true
-}
-
-/// Empty L3, then backfill it in small batches with a write between every two batches.
-async fn interleaved_backfill(pool: &PgPool) {
-    exec(
-        pool,
-        "SELECT checklist.epic_ref_l3_rebuild(); SELECT checklist.epic_ref_backfill_prepare()",
-    )
-    .await;
-    assert!(edge_diff(pool, LIVE).await > 100, "rebuild must empty L3");
-    for round in 0..400 {
-        if !backfill_batch(pool).await {
-            break;
-        }
-        churn(pool, round).await;
-    }
-    exec(pool, "CALL checklist.epic_ref_backfill_run(batch => 5, pause_ratio => 0, max_wal_mb_per_s => 1000)").await;
-    let done = assert_live_matches(pool, "backfilled").await;
-    let carried = count(
-        pool,
-        "SELECT sum(carried_edges)::bigint FROM checklist.epic_ref_backfill",
-    )
-    .await;
-    let drift = count(
-        pool,
-        "SELECT sum(drift_sources)::bigint FROM checklist.epic_ref_backfill",
-    )
-    .await;
-    let open = count(
-        pool,
-        "SELECT count(*) FROM checklist.epic_ref_backfill WHERE NOT done",
-    )
-    .await;
-    println!("CL-769 backfill carried={carried} drift={drift} {done:?}");
-    assert!(
-        carried >= 4 && drift >= 1 && open == 0,
-        "carried={carried} drift={drift} open={open}"
-    );
-}
-
-pub(crate) async fn validate(pool: &PgPool) -> (i64, bool) {
+pub(crate) async fn validate_l0_rebuild(pool: &PgPool) -> (i64, bool) {
     exec(
         pool,
         "CALL checklist.epic_ref_validate_run(batch => 4, pause_ratio => 0)",
@@ -175,93 +182,92 @@ pub(crate) async fn validate(pool: &PgPool) -> (i64, bool) {
     let validated = count(
         pool,
         "SELECT count(*) FROM checklist.epic_ref_layout l
-        JOIN checklist.epic_ref_validation_runs r ON r.id = l.validated_run
+        JOIN checklist.epic_ref_validation_runs r ON r.id = l.l0_validated_run
         WHERE r.id = (SELECT max(id) FROM checklist.epic_ref_validation_runs)",
     )
     .await;
     (differences, validated == 1)
 }
 
-/// A clean run validates; a lost L3 edge fails the next run and revokes the validation;
-/// rebuild and backfill repair it.
-async fn validation_runs(pool: &PgPool) {
-    assert_eq!(validate(pool).await, (0, true));
+/// Complete an online L0 rollback rebuild from L3 and validate it at 0 differences.
+pub(crate) async fn rebuild_l0_and_validate(pool: &PgPool) {
+    exec(pool, "SELECT checklist.epic_ref_l0_rebuild_prepare()").await;
     exec(
         pool,
-        "DELETE FROM checklist.epic_ref_edges WHERE (source, target) IN (
-                SELECT source, target FROM checklist.epic_ref_edges ORDER BY source DESC LIMIT 1)",
+        "CALL checklist.epic_ref_l0_rebuild_run(batch => 50, pause_ratio => 0, max_wal_mb_per_s => 1000)",
     )
     .await;
-    let (differences, validated) = validate(pool).await;
-    assert!(
-        differences >= 1 && !validated,
-        "a lost edge must fail validation"
-    );
-    exec(pool, "SELECT checklist.epic_ref_l3_rebuild()").await;
-    exec(pool, "CALL checklist.epic_ref_backfill_run(batch => 50, pause_ratio => 0, max_wal_mb_per_s => 1000)").await;
-    assert_eq!(validate(pool).await, (0, true));
+    assert_eq!(rebuilt_l0_diff(pool).await, 0, "rebuilt L0 must match L3");
+    assert_eq!(validate_l0_rebuild(pool).await, (0, true));
 }
 
-/// Rebuild L3, backfill it completely and validate it at 0 differences.
-pub(crate) async fn rebuild_and_validate(pool: &PgPool, step: &str) {
-    exec(pool, "SELECT checklist.epic_ref_l3_rebuild()").await;
-    exec(
-        pool,
-        "CALL checklist.epic_ref_backfill_run(batch => 50, pause_ratio => 0, max_wal_mb_per_s => 1000)",
-    )
-    .await;
-    assert_live_matches(pool, step).await;
-    assert_eq!(validate(pool).await, (0, true));
-}
-
-/// The operator switch: writes and importer proofs keep working on L0 alone, L3 goes stale,
-/// validation refuses, and a rebuild with a new backfill restores parity.
-async fn disabled_writes(pool: &PgPool) {
-    exec(pool, "SELECT checklist.epic_ref_l3_disable()").await;
-    exec(pool, CHURN[0]).await;
-    import_proof(pool, ("record", "raw-disabled", Some("proj-a")), &["e-1"]).await;
-    assert!(
-        edge_diff(pool, LIVE).await > 0,
-        "disabled L3 must not follow writes"
-    );
+async fn interleaved_l0_rebuild(pool: &PgPool) {
+    assert_rejected(pool, "SELECT checklist.epic_ref_set_readers('l0')", "55000").await;
+    exec(pool, "SELECT checklist.epic_ref_l0_rebuild_prepare()").await;
+    assert_rejected(pool, "SELECT checklist.epic_ref_set_readers('l0')", "55000").await;
     assert_rejected(
         pool,
         "CALL checklist.epic_ref_validate_run(batch => 4, pause_ratio => 0)",
         "55000",
     )
     .await;
-    assert_rejected(
+    for round in 0..80 {
+        if count(pool, "SELECT checklist.epic_ref_l0_rebuild_step(3)::bigint").await == 0 {
+            break;
+        }
+        churn(pool, round).await;
+    }
+    exec(
         pool,
-        "CALL checklist.epic_ref_backfill_run(batch => 4, pause_ratio => 0)",
-        "55000",
+        "CALL checklist.epic_ref_l0_rebuild_run(batch => 10, pause_ratio => 0, max_wal_mb_per_s => 1000)",
     )
     .await;
-    rebuild_and_validate(pool, "re-enabled").await;
+    assert_rejected(pool, "SELECT checklist.epic_ref_set_readers('l0')", "55000").await;
+    assert_eq!(
+        rebuilt_l0_diff(pool).await,
+        0,
+        "interleaved L0 rebuild exact"
+    );
+    assert_eq!(validate_l0_rebuild(pool).await, (0, true));
 }
 
-pub(crate) const L0_FINGERPRINT: &str =
-    "SELECT (count(*) + coalesce(sum(hashtext(coalesce(source_project_id::text, '~')
-    || '|' || source_kind || '|' || source_id::text || '|' || target::text)::bigint), 0))::bigint
-    FROM checklist.epic_incoming_refs";
-const L3_ROWS: &str = "SELECT (SELECT count(*) FROM checklist.epic_ref_targets)
-    + (SELECT count(*) FROM checklist.epic_ref_sources) + (SELECT count(*) FROM checklist.epic_ref_edges)
-    + (SELECT count(*) FROM checklist.epic_ref_shapes) + (SELECT count(*) FROM checklist.epic_ref_shape_keys)";
-
-/// The Phase A rollback: retire stops L3 maintenance and empties L3 without touching
-/// `epic_incoming_refs`; writes keep working; a rebuild and backfill bring L3 back.
-async fn retired_layout(pool: &PgPool) {
-    let before = count(pool, L0_FINGERPRINT).await;
-    exec(pool, "SELECT checklist.epic_ref_l3_retire()").await;
+async fn verify_rebuilt_l0_switch_and_writes(pool: &PgPool) {
+    exec(pool, "SELECT checklist.epic_ref_set_readers('l0')").await;
+    let reads_l3: bool = sqlx::query_scalar("SELECT checklist.epic_ref_reads_l3()")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(!reads_l3, "readers must use rebuilt L0");
+    exec(pool, CHURN[0]).await;
+    import_proof(pool, ("record", "raw-on-l0", Some("proj-a")), &["e-1"]).await;
     assert_eq!(
-        count(pool, L0_FINGERPRINT).await,
-        before,
-        "retire must not touch L0"
+        rebuilt_l0_diff(pool).await,
+        0,
+        "live writes on rebuilt L0 keep L0 and L3 equal"
     );
-    assert_eq!(count(pool, L3_ROWS).await, 0, "retire empties L3");
-    exec(pool, CHURN[2]).await;
-    import_proof(pool, ("record", "raw-retired", Some("proj-a")), &["e-1"]).await;
-    assert_eq!(count(pool, L3_ROWS).await, 0, "retired L3 stays empty");
-    rebuild_and_validate(pool, "after-retire").await;
+    assert_eq!(validate_l0_rebuild(pool).await, (0, true));
+    exec(pool, "SELECT checklist.epic_ref_set_readers('l3')").await;
+    refresh_probes(pool).await;
+}
+
+/// Online L0 rollback rebuild interleaved with concurrent writes, negative control on
+/// corrupted rebuilt L0, gated switch to 'l0', live dual writes on 'l0', and switch back to 'l3'.
+async fn online_l0_rollback_rebuild(pool: &PgPool) {
+    interleaved_l0_rebuild(pool).await;
+    exec(
+        pool,
+        "DELETE FROM checklist.epic_incoming_refs WHERE ctid IN (
+             SELECT ctid FROM checklist.epic_incoming_refs LIMIT 1)",
+    )
+    .await;
+    let (diffs, ok) = validate_l0_rebuild(pool).await;
+    assert!(
+        diffs >= 1 && !ok,
+        "corrupted rebuilt L0 must fail validation"
+    );
+    assert_rejected(pool, "SELECT checklist.epic_ref_set_readers('l0')", "55000").await;
+    rebuild_l0_and_validate(pool).await;
+    verify_rebuilt_l0_switch_and_writes(pool).await;
 }
 
 pub(crate) async fn importer_backfill_and_validation() {
@@ -275,9 +281,6 @@ pub(crate) async fn importer_backfill_and_validation() {
         exec(&pool, sql).await;
         assert_layouts_match(&pool, step).await;
     }
-    importer_proofs(&pool).await;
-    interleaved_backfill(&pool).await;
-    validation_runs(&pool).await;
-    disabled_writes(&pool).await;
-    retired_layout(&pool).await;
+    importer_proofs_and_val_digest(&pool).await;
+    online_l0_rollback_rebuild(&pool).await;
 }

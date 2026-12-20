@@ -99,20 +99,80 @@ SELECT checklist.epic_ref_set_readers('l0');   -- rollback: instant, no deploy
   `epic_ref_l3_disable()`, `epic_ref_l3_rebuild()` and `epic_ref_l3_retire()`.
 - Keep validating while readers use L3 (for example weekly, and before phase C).
 
-## 6. Retiring `epic_incoming_refs` (phase C)
+## 6. Retiring `epic_incoming_refs` (phase C, CL-803)
+
+### 6.1 Pre-deploy gate and retirement migration (`070258`-`070261`)
+
+Before deploying `070258`-`070261` to a populated store, record the parity receipt on the live
+`070257` schema:
 
 ```sql
 SELECT checklist.epic_ref_l0_retirement_check();  -- the recorded parity, or why not yet
 SELECT checklist.epic_ref_retire_l0();             -- record the receipt (default soak 7 days)
 ```
 
-The gate refuses (55000) and names what is missing unless readers have used L3 for the whole
+The gate refuses (`55000`) and names what is missing unless readers have used L3 for the whole
 soak (at least one day), the latest finished validation passed on the current backfill and
 started after readers moved, and a verified complete backup generation finished after that
-validation. The receipt only records that parity; L0 is still written and `l0` is still the
-rollback. Stopping L0 writes and dropping `epic_incoming_refs` and its indexes is a later
-migration that refuses without a receipt (CL-803, with its own deploy authorization). After that
-drop, rollback means rebuilding L0 from L3 before readers return to `l0`.
+validation.
+
+During deploy, `070258_retire_epic_incoming_refs.sql` re-verifies that receipt and
+`epic_ref_l0_retirement_check(soak)` on any populated store (`projects`, `epic_incoming_refs`,
+`epic_ref_layout`, or `epic_ref_sources` non-empty) and refuses with `55000` if either is
+missing or invalid. On a brand-new empty store it proceeds cleanly while leaving
+`epic_ref_layout` empty. When the gate passes, `070258`-`070261`:
+
+- add metadata-only `epic_ref_sources.val_digest bytea` (no table rewrite or index build) so
+  unchanged re-indexes return immediately without touching `epic_ref_edges`;
+  `epic_ref_l3_add_values` clears `val_digest` whenever it appends values to an existing source;
+- stop all L0 writes across `index_epic_reference_source`, `epic_ref_forget_events`, and the
+  move-import Epic proof statement (`epic_proof_insert_epic_incoming_refs.sql`);
+- install pure inlined L3-only `epic_refs_to` and `epic_refs_from` (with `epic_ref_reads_l3()`
+  returning `true`) and execute an instant `DROP TABLE checklist.epic_incoming_refs;`;
+- refuse `epic_ref_l3_disable()`, `epic_ref_l3_rebuild()`, `epic_ref_l3_retire()`,
+  `epic_ref_backfill_prepare()`, and `epic_ref_set_readers('l0')` (`55000`) while L0 is retired.
+
+Before deploying `070258`-`070261` on Nalgrove, update Fleet's post-migration grant script to match
+`deploy/nalgrove/README.md` (remove `checklist.epic_incoming_refs` from the `recovery` role
+`GRANT INSERT, DELETE` statement so post-migration grants do not fail on the dropped table).
+
+### 6.2 Online L0 rollback rebuild from L3
+
+If an operator ever needs to return readers to L0 after `070258` dropped `epic_incoming_refs`,
+rebuild L0 online from L3 before flipping readers:
+
+```sql
+SELECT checklist.epic_ref_l0_rebuild_prepare();    -- recreates epic_incoming_refs + indexes + dual writers
+CALL checklist.epic_ref_l0_rebuild_run(batch => 500, pause_ratio => 1.0,
+                                       max_wal_mb_per_s => 8, max_seconds => 3600);
+CALL checklist.epic_ref_validate_run(batch => 500, pause_ratio => 1.0);
+SELECT checklist.epic_ref_set_readers('l0');       -- installs dual-arm readers and switches to l0
+```
+
+- `epic_ref_set_readers('l0')` refuses (`55000`) until `epic_incoming_refs` exists,
+  `epic_ref_l0_rebuild_run` has finished (`l0_rebuild_completed_at` recorded), and the latest
+  validation run passed with zero differences against that completed rebuild.
+- `epic_ref_l0_rebuild_run` copies every L3 source (its shape's keys plus its value edges) in
+  short batches under the shared `epic_reference_fence` with `lock_timeout = '200ms'`,
+  `pause_ratio`, and `max_wal_mb_per_s` throttling while live dual writes keep new mutations in
+  sync. Stop it cleanly via `UPDATE checklist.epic_ref_layout SET l0_rebuild_stop = true;` and
+  resume by calling it again.
+
+### 6.3 Orphan dictionary and shape garbage collection
+
+Because L3 retains dictionary tokens (`epic_ref_targets`) and key shapes (`epic_ref_shapes` /
+`epic_ref_shape_keys`) when sources are edited or deleted, operators can reclaim unreferenced
+rows online in small batches:
+
+```sql
+CALL checklist.epic_ref_gc_orphans_run(batch => 200, pause_ratio => 1.0, max_seconds => 600);
+```
+
+Each batch takes the exclusive `epic_reference_fence FOR UPDATE` with `lock_timeout = '200ms'`
+(retrying on lock conflict so live writers are never stalled), deletes up to `batch` unreferenced
+shapes (and their `epic_ref_shape_keys`) first, and then deletes up to `batch` unreferenced
+`epic_ref_targets` referenced by neither `epic_ref_edges` nor `epic_ref_shape_keys`. Both
+`epic_ref_l0_rebuild_*` and `epic_ref_gc_orphans_*` routines are revoked from `PUBLIC`.
 
 ## Rehearsal (production-shaped disposable PostgreSQL 19, 19 December 2026)
 
@@ -124,3 +184,26 @@ checkpoints; expect about 50 minutes and 7 GB of WAL for production's 1.2 M sour
 `pause_ratio` if the host is busy. Validation took 194 s with 0 differences. L3 was 14.0 % of L0's
 size (71 vs 509 bytes per edge). `epic_ref_l3_disable()` took 11 ms and `epic_ref_l3_rebuild()`
 247 ms. Details, caps and all timings: `/evidence/checklist/2026-12-19-nalgrove-cl-769/`.
+
+## Phase C rehearsal (production-shaped disposable PostgreSQL 19, 20 December 2026)
+
+Store: full scale 1.0 corpus (`1,197,593` sources, `29.48 M` L0 rows, `9.99 M` L3 value edges,
+`3.07 M` targets), HDD, container capped via `disposable_caps.py` (`4` CPUs, `4 GiB` RAM, `0` swap,
+`io.max` `48 MiB/s` `/dev/md0` and `96 MiB/s` `/dev/md127`), production-like settings
+(`shared_buffers=256MB`, `wal_compression=lz4`, `random_page_cost=4`, `jit=off`). All three
+`070258` negative checks (missing receipt, soak < 7 d, missing verified post-validation backup)
+refused with `SQLSTATE 55000` leaving `epic_incoming_refs` intact. With a valid receipt and passing
+check, migrations `070258`-`070261` ran in `771.3 ms` total (`480.6 + 98.3 + 91.7 + 100.8 ms`) and
+instant `DROP TABLE epic_incoming_refs` reclaimed `11.58 GiB` (`16.91 -> 5.33 GiB`, `-68.5 %`),
+leaving L3 untouched at `2.26 GiB`. Post-drop warm L3-only queries ran in `126.3 ms` (10,001-key
+`delete_proof`), `8.62 ms` (568-key `history_candidates`), `4.88 ms` (`purge_edges`), `1.00 ms`
+(50-key `deletion_edges`), and `0.051 ms` (2-key `retained_probe`); `val_digest` skipped unchanged
+re-indexes with `0` edge writes and invalidated cleanly on `epic_ref_l3_add_values`. Orphan GC
+removed `501` orphan shapes and `1,005` orphan targets across the 3.07 M-target table in `24.17 s`
+(`384` batches, `0` lock conflicts; `3.11 ms` for a 100-shape step) with `0` live sources touched.
+Online L0 rollback refused `set_readers('l0')` (`55000`) before prepare and before rebuild
+completion, prepared in `46.5 ms` on the 1.2 M store, resumed across two throttled 45 s slices
+(`104,000` sources / `2.35 M` L0 edges, `0` conflicts) with live concurrent dual-writes, and
+completed 100 % end-to-end on a 25,008-source corpus subset (`prepare` `12.9 ms`, `rebuild_run`
+`21.5 s`, `validate_run` `10.5 s` with `0` differences, `set_readers('l0')`, and `0` differences
+across 200 targets). Full logs and caps: `/evidence/checklist/2026-12-20-nalgrove-cl-803/`.

@@ -243,7 +243,6 @@ conversation_participants conversation_id generation project_id session_id
 conversations created_at details id owner_participant project_id revision
 deliveries acknowledged_at created_at deduplication_ref details external_outcome hook_state id message_id project_id provider_effect_id push_state recipient_attempt_id recipient_generation recipient_role recipient_session_id revision state storage_order updated_at
 direction_dispositions actor attempt_id created_at details direction_id disposition id project_id revision task_id
-epic_incoming_refs source_id source_kind source_project_id target
 epic_reference_fence index_ready singleton
 epic_unproven_sources reason source_id source_kind source_project_id
 epics archived created_at details id key name project_id revision storage_order updated_at

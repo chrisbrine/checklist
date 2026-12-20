@@ -603,25 +603,21 @@ class ProjectionTests(Fixture):
 
 
 def migrated_schema(*later_migrations):
-    migrations = FIXTURE.parents[3] / "checklist-store-core/migrations"
     actual = {}
-    pattern = r"(?im)^CREATE (TABLE|SEQUENCE|VIEW|MATERIALIZED VIEW) (?:checklist\.)?(\w+)"
     kinds = {"TABLE": "r", "SEQUENCE": "S", "VIEW": "v", "MATERIALIZED VIEW": "m"}
-    sources = [path.read_text() for path in sorted(migrations.glob("*.sql"))]
-    for source in (*sources, *later_migrations):
-        for kind, name in re.findall(pattern, source):
-            actual[name] = [kinds[kind], None, set()]
-        for name, body in re.findall(
-            r"(?im)^CREATE TABLE (?:checklist\.)?(\w+) \((.*?)\n\)(?:;| PARTITION)", source, re.S
-        ):
+    create_re = r"(?im)^CREATE (TABLE|SEQUENCE|VIEW|MATERIALIZED VIEW) (?:checklist\.)?(\w+)"
+    drop_re = r"(?im)^DROP (?:TABLE|SEQUENCE|VIEW|MATERIALIZED VIEW) (?:IF EXISTS )?(?:checklist\.)?(\w+)"
+    for source in (*(p.read_text() for p in sorted((FIXTURE.parents[3] / "checklist-store-core/migrations").glob("*.sql"))), *later_migrations):
+        for kind, name in re.findall(create_re, source): actual[name] = [kinds[kind], None, set()]
+        for name, body in re.findall(r"(?im)^CREATE TABLE (?:checklist\.)?(\w+) \((.*?)\n\)(?:;| PARTITION)", source, re.S):
             fields = (token.strip().split()[0] for token in re.split(r",(?![^()]*\))", body) if token.strip())
             actual[name][2].update(field for field in fields if re.fullmatch(r"[a-z][a-z_0-9]*", field))
             for column in re.findall(r"(?im)^\s*(\w+) [^\n]*\bGENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY\b", body):
                 actual[f"{name}_{column}_seq"] = ["S", None, {"last_value", "log_cnt", "is_called"}]
         for name, body in re.findall(r"(?ims)^ALTER TABLE (?:checklist\.)?(\w+)\s+(.*?);", source):
             actual[name][2].update(re.findall(r"(?i)ADD COLUMN (\w+)", body))
-    actual["events"][0] = "p"
-    actual["events_default"][1:] = "events", actual["events"][2]
+        for name in re.findall(drop_re, source): actual.pop(name, None)
+    actual["events"][0], actual["events_default"][1:] = "p", ("events", actual["events"][2])
     return actual
 
 

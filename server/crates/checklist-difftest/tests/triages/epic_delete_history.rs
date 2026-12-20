@@ -15,47 +15,28 @@ use uuid::Uuid;
 
 /// Statistics for every table the deletion reads or deletes from, so the plans are the ones a
 /// populated store gets (CL-798).
-const ANALYZE: &str =
-    "VACUUM (ANALYZE) checklist.epic_incoming_refs, checklist.epic_unproven_sources,
-    checklist.epic_ref_sources, checklist.epic_ref_edges, checklist.events";
+const ANALYZE: &str = "VACUUM (ANALYZE) checklist.epic_unproven_sources,
+    checklist.epic_ref_targets, checklist.epic_ref_sources, checklist.epic_ref_edges,
+    checklist.epic_ref_shapes, checklist.epic_ref_shape_keys, checklist.events";
 
 /// A target that is no Epic key, so edges to it never block the deletion.
 const BYSTANDER: &str = "cl776-bystander";
 
-/// Edge rows in which `epic_incoming_refs` and the L3 tables differ.
-const LAYOUT_DIFF: &str = r#"WITH l0 AS (
-    SELECT source_project_id::text, source_kind::text, source_id::text, target::text
-    FROM checklist.epic_incoming_refs
-), l3 AS (
-    SELECT s.source_project_id::text, s.source_kind::text, s.source_id::text, t.target::text
-    FROM checklist.epic_ref_edges e
-    JOIN checklist.epic_ref_sources s ON s.id = e.source
-    JOIN checklist.epic_ref_targets t ON t.id = e.target
-    UNION ALL
-    SELECT s.source_project_id::text, s.source_kind::text, s.source_id::text, t.target::text
-    FROM checklist.epic_ref_sources s
-    JOIN checklist.epic_ref_shape_keys k ON k.shape = s.shape
-    JOIN checklist.epic_ref_targets t ON t.id = k.target
-)
-SELECT count(*) FROM ((SELECT * FROM l0 EXCEPT ALL SELECT * FROM l3)
-    UNION ALL (SELECT * FROM l3 EXCEPT ALL SELECT * FROM l0)) d"#;
+/// Dangling L3 edges left without their source row (must always be 0).
+const ORPHAN_EDGES: &str = "SELECT count(*) FROM checklist.epic_ref_edges e
+    WHERE NOT EXISTS (SELECT 1 FROM checklist.epic_ref_sources s WHERE s.id = e.source)";
 
-/// The Epic's own sources ($2 its record, $3 its history events) in its project $1 that L0,
-/// L3 and `epic_unproven_sources` still hold.
+/// The Epic's own sources ($2 its record, $3 its history events) in its project $1 that L3
+/// and `epic_unproven_sources` still hold.
 const LEFT: &str = "SELECT
-    (SELECT count(DISTINCT (source_kind, source_id)) FROM checklist.epic_incoming_refs
-     WHERE source_project_id = $1 AND ((source_kind = 'record' AND source_id = $2)
-        OR (source_kind = 'event' AND source_id = ANY($3)))),
     (SELECT count(*) FROM checklist.epic_ref_sources
      WHERE source_project_id = $1 AND ((source_kind = 'record' AND source_id = $2)
         OR (source_kind = 'event' AND source_id = ANY($3)))),
     (SELECT count(*) FROM checklist.epic_unproven_sources
      WHERE source_project_id = $1 AND source_kind = 'event' AND source_id = ANY($3))";
 
-const BYSTANDERS: &str = "SELECT
-    (SELECT count(*) FROM checklist.epic_incoming_refs WHERE target = $1),
-    (SELECT count(*) FROM checklist.epic_ref_edges e
-     JOIN checklist.epic_ref_targets t ON t.id = e.target WHERE t.target = $1)";
+const BYSTANDERS: &str = "SELECT count(*) FROM checklist.epic_ref_edges e
+    JOIN checklist.epic_ref_targets t ON t.id = e.target WHERE t.target = $1";
 
 /// The history deletion and the Epic row deletion, as `epics::delete` runs them, without its
 /// wall-clock budget (the timing gate below measures that).
@@ -113,23 +94,23 @@ async fn wide_epic(server: &Server) -> (String, String, Vec<String>) {
     plant_bystander(server, None, &history[8]).await;
     let pool = &server.fixture.pool;
     sqlx::query(ANALYZE).execute(pool).await.unwrap();
-    assert_eq!(count(pool, LAYOUT_DIFF).await, 0, "layouts before");
+    assert_eq!(count(pool, ORPHAN_EDGES).await, 0, "orphan edges before");
     let indexed = left(pool, &project, &epic, &history).await;
-    assert_eq!(indexed, (10_001, 10_001, 0));
+    assert_eq!(indexed, (10_001, 0));
     (project, epic, history)
 }
 
-/// No row of the Epic's sources is left in either layout or `epic_unproven_sources`, the same
-/// IDs in the other scopes keep their edges, and both layouts are equal.
+/// No row of the Epic's sources is left in L3 or `epic_unproven_sources`, the same
+/// IDs in the other scopes keep their edges, and no dangling L3 edges remain.
 async fn assert_exact_after(pool: &PgPool, project: &str, epic: &str, history: &[String]) {
-    assert_eq!(left(pool, project, epic, history).await, (0, 0, 0));
-    let kept_bystanders: (i64, i64) = sqlx::query_as(BYSTANDERS)
+    assert_eq!(left(pool, project, epic, history).await, (0, 0));
+    let kept_bystanders: i64 = sqlx::query_scalar(BYSTANDERS)
         .bind(BYSTANDER)
         .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(kept_bystanders, (2, 2), "other scopes keep the same IDs");
-    assert_eq!(count(pool, LAYOUT_DIFF).await, 0, "layouts after");
+    assert_eq!(kept_bystanders, 2, "other scopes keep the same IDs");
+    assert_eq!(count(pool, ORPHAN_EDGES).await, 0, "orphan edges after");
 }
 
 #[tokio::test]
@@ -152,30 +133,20 @@ async fn epic_delete_refuses_an_unproven_history_event() {
         "{refused}"
     );
     assert_eq!(kept(&server, &epic).await, (1, 50));
-    assert_eq!(left(pool, &project, &epic, &history).await, (51, 51, 1));
+    assert_eq!(left(pool, &project, &epic, &history).await, (51, 1));
     sqlx::query("DELETE FROM checklist.epic_unproven_sources WHERE source_id=$1")
         .bind(&history[3])
         .execute(pool)
         .await
         .unwrap();
     assert_deleted(&server, &project, &epic, &history).await;
-    assert_eq!(left(pool, &project, &epic, &history).await, (0, 0, 0));
-    assert_eq!(count(pool, LAYOUT_DIFF).await, 0, "layouts after");
+    assert_eq!(left(pool, &project, &epic, &history).await, (0, 0));
+    assert_eq!(count(pool, ORPHAN_EDGES).await, 0, "orphan edges after");
 }
 
-/// An edge from `source` in another scope, written to both layouts.
+/// An edge from `source` in another scope, written to L3.
 async fn plant_bystander(server: &Server, project: Option<&str>, source: &str) {
     let pool = &server.fixture.pool;
-    sqlx::query(
-        "INSERT INTO checklist.epic_incoming_refs(source_project_id,source_kind,source_id,target)
-         VALUES($1,'event',$2,$3)",
-    )
-    .bind(project)
-    .bind(source)
-    .bind(BYSTANDER)
-    .execute(pool)
-    .await
-    .unwrap();
     sqlx::query("SELECT checklist.epic_ref_l3_add_values('event',$2,$1,ARRAY[$3::text])")
         .bind(project)
         .bind(source)
@@ -245,7 +216,7 @@ async fn timed_attempt(pool: &PgPool, project: &str, epic: &str, revision: i64) 
     spent
 }
 
-async fn left(pool: &PgPool, project: &str, epic: &str, history: &[String]) -> (i64, i64, i64) {
+async fn left(pool: &PgPool, project: &str, epic: &str, history: &[String]) -> (i64, i64) {
     sqlx::query_as(LEFT)
         .bind(project)
         .bind(epic)

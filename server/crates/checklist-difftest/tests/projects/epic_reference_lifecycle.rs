@@ -3,7 +3,7 @@
 //! The 070218 trigger is the reference: every token it indexes for an object,
 //! except the masked retain_until value, must stay indexed.
 
-use crate::epic_reference_trigger::{Snapshot, exec, open_db_at, snapshot};
+use crate::epic_reference_trigger::{Snapshot, exec, migrate_to, open_db_at, snapshot};
 use sqlx::PgPool;
 
 /// The trigger before CL-693.
@@ -137,13 +137,12 @@ const LIFECYCLE: [(&str, &str); 6] = [
     ),
 ];
 
-/// Only the object whose display name has its retain_until text keeps that
-/// token; a 070218 store upgrades to exactly the current index.
 async fn assert_masked_then_upgrade(before: &PgPool, after: &PgPool) {
     let masked: i64 = sqlx::query_scalar(
-        r#"SELECT count(*) FROM checklist.epic_incoming_refs e JOIN checklist.objects o
-             ON e.source_id = checklist.epic_reference_source_id('objects', 'record', to_jsonb(o))
-            AND e.target = (to_jsonb(o)->>'retain_until') COLLATE "C""#,
+        r#"SELECT count(*) FROM checklist.objects o
+           CROSS JOIN LATERAL checklist.epic_refs_from('record',
+               checklist.epic_reference_source_id('objects', 'record', to_jsonb(o)), o.project_id) r
+           WHERE r.target = (to_jsonb(o)->>'retain_until') COLLATE "C""#,
     )
     .fetch_one(after)
     .await
@@ -152,9 +151,7 @@ async fn assert_masked_then_upgrade(before: &PgPool, after: &PgPool) {
         masked, 1,
         "only the object whose display name is that text keeps it"
     );
-    checklist_store_core::migrate(before)
-        .await
-        .expect("upgrade a 070218 store");
+    migrate_to(before, 70257).await;
     assert_eq!(
         snapshot(before).await,
         snapshot(after).await,
@@ -162,15 +159,12 @@ async fn assert_masked_then_upgrade(before: &PgPool, after: &PgPool) {
     );
 }
 
-/// Index rows read, inserted and deleted by this transaction so far.
 async fn index_work(pool: &mut sqlx::PgConnection) -> (i64, i64, i64) {
-    sqlx::query_as(
-        "SELECT coalesce(idx_scan, 0), n_tup_ins, n_tup_del FROM pg_stat_xact_user_tables
-         WHERE relid = 'checklist.epic_incoming_refs'::regclass",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap()
+    let sql = "SELECT coalesce(sum(coalesce(idx_scan, 0)), 0)::bigint,
+                      coalesce(sum(n_tup_ins), 0)::bigint, coalesce(sum(n_tup_del), 0)::bigint
+               FROM pg_stat_xact_user_tables
+               WHERE relname IN ('epic_incoming_refs', 'epic_ref_sources', 'epic_ref_edges')";
+    sqlx::query_as(sql).fetch_one(pool).await.unwrap()
 }
 
 /// The index work of `sql` in its own transaction, rolled back.
