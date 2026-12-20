@@ -33,7 +33,7 @@ pub(crate) const SEED_TASK_B: &str = "p31-task-b";
 pub(crate) const ALL_CAPS: &[&str] = &[
     "service_info", "project_list", "project_resolve", "task_list", "task_get", "task_context",
     "task_create", "task_edit", "task_transition", "task_link", "epic_list", "epic_create",
-    "epic_edit", "triage_list", "triage_create", "triage_edit", "triage_orchestrate",
+    "epic_edit", "triage_list", "triage_overview", "triage_create", "triage_edit", "triage_orchestrate",
     "group_membership", "work_claim", "work_checkpoint", "work_release", "work_takeover",
     "work_recover", "work_submit", "work_resume", "my_work", "changes_list", "history_list",
     "message_send", "message_ack", "session_inbox", "session_list", "human_request_create",

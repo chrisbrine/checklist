@@ -44,10 +44,7 @@ async fn cl_779_reenrolled_codex_orchestrator_resumes_then_edits_its_triage() {
 #[tokio::test]
 async fn cl_779_reenrolled_claude_container_orchestrator_resumes_and_a_new_session_takes_over() {
     let env = Pass31Env::new().await;
-    let (key, machine, binding) = claude_machine(&env).await;
-    let first = env.fixture.agent(&key, &machine, &binding).await;
-    let mut lead = env.mcp(&first);
-    env.ok(&mut lead, "triage_orchestrate", start_args()).await;
+    let (key, machine, binding, first, _) = start_claude_triage(&env).await;
 
     let reenrolled = env.fixture.agent(&key, &machine, &binding).await;
     assert_eq!(reenrolled.issuer_id, first.issuer_id);
@@ -78,6 +75,16 @@ async fn cl_779_reenrolled_claude_container_orchestrator_resumes_and_a_new_sessi
 
 fn start_args() -> Value {
     json!({"project_id": PROJECT, "triage_id": TRIAGE_A, "action": "start", "expected_revision": 1})
+}
+
+pub(super) async fn start_claude_triage(
+    env: &Pass31Env,
+) -> (Key, Credentials, BrokerBinding, Credentials, Mcp) {
+    let (key, machine, binding) = claude_machine(env).await;
+    let first = env.fixture.agent(&key, &machine, &binding).await;
+    let mut lead = env.mcp(&first);
+    env.ok(&mut lead, "triage_orchestrate", start_args()).await;
+    (key, machine, binding, first, lead)
 }
 
 /// A Claude T3 container machine with its own approved workspace.
@@ -127,7 +134,7 @@ pub(super) async fn enroll_container_machine(
     (key, machine, binding)
 }
 
-async fn triage_revision(env: &Pass31Env) -> i64 {
+pub(super) async fn triage_revision(env: &Pass31Env) -> i64 {
     sqlx::query_scalar(
         "SELECT revision::bigint FROM checklist.triages WHERE project_id=$1 AND id=$2",
     )
@@ -138,7 +145,7 @@ async fn triage_revision(env: &Pass31Env) -> i64 {
     .unwrap()
 }
 
-async fn new_ticket(env: &Pass31Env, mcp: &mut Mcp, title: &str, triage: bool) -> Value {
+pub(super) async fn new_ticket(env: &Pass31Env, mcp: &mut Mcp, title: &str, triage: bool) -> Value {
     let mut args = json!({"project_id": PROJECT, "title": title, "brief": "CL-779 fixture",
         "readiness": "ready", "epic_id": EPIC_A});
     if triage {
@@ -147,7 +154,7 @@ async fn new_ticket(env: &Pass31Env, mcp: &mut Mcp, title: &str, triage: bool) -
     env.call(mcp, "task_create", args).await
 }
 
-fn add_args(task: &str, revision: i64, action: &str) -> Value {
+pub(super) fn add_args(task: &str, revision: i64, action: &str) -> Value {
     json!({"project_id": PROJECT, "group_id": TRIAGE_A, "task_id": task,
         "expected_revision": revision, "action": action})
 }
@@ -210,6 +217,10 @@ async fn assert_stranger_refused(env: &Pass31Env, mcp: &mut Mcp) {
             add_args(&task, triage_revision(env).await, "add"),
         )
         .await;
+    assert_orchestrated_refusal(&refused);
+}
+
+pub(super) fn assert_orchestrated_refusal(refused: &Value) {
     assert_eq!(refused["error"]["code"], "TRIAGE_ORCHESTRATED", "{refused}");
     let step = refused["error"]["details"]["recovery_step"]
         .as_str()
@@ -256,7 +267,7 @@ async fn assert_recovery_refusals(env: &Pass31Env, mcp: &mut Mcp) -> Value {
 }
 
 /// The refusal's MCP next action and its own resume_command are the same ready resume.
-fn assert_resume_action(reply: &Value, expected: &Value) {
+pub(super) fn assert_resume_action(reply: &Value, expected: &Value) {
     assert_eq!(reply["error"]["code"], RECOVERY, "{reply}");
     let next = &reply["recovery"]["next_action"];
     assert_eq!(next["tool"], "triage_orchestrate", "{reply}");
@@ -327,7 +338,7 @@ async fn assert_owner_route(env: &Pass31Env) {
     );
 }
 
-async fn owner_command(env: &Pass31Env, method: &str, args: Value) -> Value {
+pub(super) async fn owner_command(env: &Pass31Env, method: &str, args: Value) -> Value {
     let signed = sign_command(&env.fixture, method, Some(PROJECT), &args).await;
     let mut wire = args;
     wire["project_id"] = json!(PROJECT);

@@ -23,7 +23,9 @@ pub(super) struct OrchHeaderRow {
     pub session_id: String,
     pub provider: String,
     pub actor_display: Option<String>,
+    pub binding_generation: i64,
     pub authorization_generation: i64,
+    pub session_current_authorization_generation: i64,
     pub state: String,
     pub started_at: Option<String>,
     pub progress: Option<String>,
@@ -173,11 +175,15 @@ async fn load_active_orchestrator(
     Ok(sqlx::query_as(
         "SELECT o.id::text, o.session_id::text, s.provider,
                 COALESCE(o.details->>'actor_display', s.details->>'label') AS actor_display,
-                o.authorization_generation::bigint, o.state,
+                COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) AS binding_generation,
+                o.authorization_generation::bigint,
+                s.authorization_generation::bigint AS session_current_authorization_generation,
+                o.state,
                 to_char(o.started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at,
                 o.details->>'progress' AS progress,
                 COALESCE(o.state='active' AND s.state IN ('active','connected')
                   AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation
+                  AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation)
                   AND sp.status='active' AND g.issuer_id IS NOT NULL AND g.revoked_at IS NULL, false) AS connection_current
          FROM checklist.triage_orchestrations o
          JOIN checklist.sessions s ON s.id=o.session_id

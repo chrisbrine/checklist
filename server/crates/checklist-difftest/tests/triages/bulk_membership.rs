@@ -150,6 +150,17 @@ async fn bulk_triage_reports_membership_guards_and_is_atomic() {
         )
         .await;
     assert_eq!(data(forbidden)["rows"][0]["code"], "TRIAGE_ORCHESTRATED");
+    let forbidden_remove = server
+        .bulk(
+            "task_bulk_edit",
+            edit(&foreign["id"], "remove", &[&held], true),
+            &other,
+        )
+        .await;
+    assert_eq!(
+        data(forbidden_remove)["rows"][0]["code"],
+        "TRIAGE_ORCHESTRATED"
+    );
     let mut args = edit(&plan["id"], "add", &[&free, &held], true);
     let preview = data(server.bulk("task_bulk_edit", args.clone(), &other).await);
     assert_eq!(preview["affected_count"], 1);

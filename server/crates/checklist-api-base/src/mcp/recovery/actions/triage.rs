@@ -78,11 +78,16 @@ mod tests {
 
     #[test]
     fn recovery_refusal_points_at_a_ready_resume_command() {
-        let args = json!({"project_id": "proj-1", "group_id": "TRI-T1", "action": "add"});
         let details = json!({"triage_id": "triage-1", "expected_revision": 7,
             "orchestrator_session_id": "session-1"});
         let code = "TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED";
-        for tool in ["group_membership", "task_create"] {
+        for (tool, action_name) in [
+            ("group_membership", "add"),
+            ("group_membership", "remove"),
+            ("task_create", "add"),
+        ] {
+            let args =
+                json!({"project_id": "proj-1", "group_id": "TRI-T1", "action": action_name});
             let next = dispatch(&hint(tool, &args), code, &details, &Value::Null).unwrap();
             assert_eq!(next["tool"], "triage_orchestrate");
             assert_eq!(next["kind"], "command");
@@ -92,6 +97,7 @@ mod tests {
                     "action": "resume", "reason": RESUME_REASON})
             );
         }
+        let args = json!({"project_id": "proj-1", "group_id": "TRI-T1", "action": "add"});
         let unsafe_revision = json!({"triage_id": "triage-1", "expected_revision": -1});
         assert!(next_action(&hint("group_membership", &args), code, &unsafe_revision).is_none());
     }
@@ -154,10 +160,15 @@ mod tests {
              "current_membership": "m", "triage_id": "triage-1",
              "orchestrator_session_id": "session-1", "expected_revision": 7,
              "resume_command": {"method": "triage_orchestrate", "arguments": resume}}]});
+        for action_name in ["add", "remove"] {
+            let mut action_args = args.clone();
+            action_args["changes"]["action"] = json!(action_name);
+            let bulk = hint("task_bulk_edit", &action_args);
+            let next = dispatch(&bulk, "BULK_CONFLICT", &details, &Value::Null).unwrap();
+            assert_eq!(next["tool"], "triage_orchestrate");
+            assert_eq!(next["arguments"], resume);
+        }
         let bulk = hint("task_bulk_edit", &args);
-        let next = dispatch(&bulk, "BULK_CONFLICT", &details, &Value::Null).unwrap();
-        assert_eq!(next["tool"], "triage_orchestrate");
-        assert_eq!(next["arguments"], resume);
         let other = json!({"affected_count": 0, "rows": [{"task_id": "task-1", "eligible": false,
             "row": 0, "code": "MEMBERSHIP_CONFLICT", "reason": "r", "next_step": "n"}]});
         let generic = dispatch(&bulk, "BULK_CONFLICT", &other, &Value::Null).unwrap();

@@ -9,6 +9,9 @@ impl TriageWrite<'_> {
         task: &Value,
         prior: Option<&Interval>,
     ) -> Result<bool, Fault> {
+        let group = projection::group(db, self.project, triage).await?;
+        self.require_orchestrator_or_owner(db, triage, &group)
+            .await?;
         let rev = if let Some(prior) = prior {
             self.leave(db, task, prior, "removed", None).await?
         } else {
@@ -61,13 +64,21 @@ impl TriageWrite<'_> {
         {
             return Err(Fault::code("INVALID_TRANSITION"));
         }
+        self.require_orchestrator_or_owner(db, triage, &group).await
+    }
+    async fn require_orchestrator_or_owner(
+        &self,
+        db: &mut PgConnection,
+        triage: &str,
+        group: &Value,
+    ) -> Result<Option<orchestration::Current>, Fault> {
         let coordinator = orchestration::current(db, self.project, triage).await?;
         let owner = self.actor.proof.is_some();
         if let Some(coordinator) = &coordinator
             && !owner
             && !coordinator.held_by(self.actor)
         {
-            return Err(coordinator.membership_refusal(self.actor, row_revision(&group)?));
+            return Err(coordinator.membership_refusal(self.actor, row_revision(group)?));
         }
         Ok(coordinator)
     }

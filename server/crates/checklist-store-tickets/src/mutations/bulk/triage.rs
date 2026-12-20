@@ -58,7 +58,7 @@ pub(super) fn failure_reason(code: &str, undo: bool) -> Option<&'static str> {
             "Undo cannot restore membership because the receipt does not authorize adding to the archived prior Triage."
         }
         ("TRIAGE_ORCHESTRATED", _) => {
-            "Only the Triage orchestrator or the owner can add members here."
+            "Only the Triage orchestrator or the owner can add or remove members here."
         }
         ("TRIAGE_ORCHESTRATION_RECOVERY_REQUIRED", _) => {
             "You orchestrate this Triage from a changed authorization generation; resume it first."

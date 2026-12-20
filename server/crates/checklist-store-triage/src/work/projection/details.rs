@@ -51,6 +51,9 @@ async fn fetch_orchestrations(
             (o.details - 'execution_domain_digest'::text) || jsonb_strip_nulls(jsonb_build_object(
                 'id',o.id,'session_id',o.session_id,'revision',o.revision,'started_at',o.started_at,
                 'finished_at',o.ended_at,'previous_orchestration_id',o.prior_id,'state',o.state,
+                'binding_generation',COALESCE((o.details->>'binding_generation')::bigint,o.authorization_generation::bigint),
+                'authorization_generation',o.authorization_generation::bigint,
+                'session_current_authorization_generation',s.authorization_generation::bigint,
                 'session_authorization_generation',COALESCE(o.details->>'binding_generation',o.authorization_generation::text),
                 'provider',s.provider)),
             COALESCE(o.ended_at IS NULL AND o.state='active' AND s.state IN ('active','connected') AND s.ended_at IS NULL
