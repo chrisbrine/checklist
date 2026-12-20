@@ -51,13 +51,15 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # agent-service/owner-service/project-access/project-service).
 # CL-734 raises project-access (41 -> 42): the authority target now reads browser-reader
 # ticket rows through project-access to prove active-attempt wait and progress.
+# CL-784 raises communication (85 -> 86): the upload_reconcile target builds the identity
+# fixture, which compiles the communication store.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
      _DOMAIN_EXCLUDED, "checklist-store-backup-records", 76),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-backup-records", 75),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 85),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 86),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
      _DOMAIN_EXCLUDED, "checklist-store-tickets", 75),
     ("checklist-store-media-authoring",

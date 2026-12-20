@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub(super) async fn verify_target(db: &mut PgConnection, row: &Pending) -> Result<(), Error> {
+pub async fn verify_target(db: &mut PgConnection, row: &Pending) -> Result<(), Error> {
     let revision: Option<i64> = sqlx::query_scalar(include_str!("ticket_revision.sql"))
         .bind(row.object)
         .fetch_optional(&mut *db)
@@ -95,7 +95,7 @@ pub(super) async fn publish_attachment(
     replace_link(db, project, row, "attachment", "original").await
 }
 
-pub(super) async fn publish(
+pub async fn publish(
     db: &mut PgConnection,
     project: &str,
     owner: bool,

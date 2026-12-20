@@ -162,7 +162,7 @@ fn extract_outcome(details: &Value, lo: &str) -> String {
 pub(super) fn build_actions(
     (p, t): (&str, &str),
     is_done: bool,
-    [ev, waits, deps, sess]: [bool; 4],
+    [ev, uploads, waits, deps, sess]: [bool; 5],
 ) -> Vec<Value> {
     let kind = if is_done {
         "completion"
@@ -171,6 +171,7 @@ pub(super) fn build_actions(
     };
     [
         (ev, json!({"action":"resolve_evidence_receipts","tool":"attachment_list","arguments":{"project_id":p,"task_id":t}})),
+        (uploads, json!({"action":"settle_upload_receipts","route":"service_upload_reconciliation","tool":"task_context","arguments":{"project_id":p,"task_id":t}})),
         (waits, json!({"action":"prepare_wait_notices","tool":"wait_notice_prepare","arguments":{"project_id":p,"source_task_id":t,"event_kind":kind}})),
         (deps, json!({"action":"notify_dependents","tool":"message_send"})),
         (sess, json!({"action":"archive_ticket_sessions","host_procedure":PROCEDURE_REF,"record_result_tool":"message_send","automatic_host_deletion":false})),

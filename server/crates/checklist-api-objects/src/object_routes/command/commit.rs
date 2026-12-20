@@ -1,7 +1,9 @@
 use super::{Caller, Failure, Intent, Issuer, ObjectCommands};
 use axum::http::{Extensions, StatusCode};
 use checklist_object_operations::uploads::{CommitOperation, Upload, lock_commit_scope};
-use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
+use checklist_store_admission::{
+    OperationState, Receipt, ReceiptOutcome, UPLOAD_DRIVE_RENEWAL, renew_upload_drive,
+};
 use checklist_store_core::Error;
 use checklist_store_runtime::{
     events::{EventDraft, finish_transaction},
@@ -82,9 +84,11 @@ async fn drive_upload_commit(
     let plan = routes.objects.start_commit_operation(&mut db, project, issuer, operation, proof_digest).await?;
     checklist_store_admission::commit_upload_drive(db, operation.id).await?;
     if let Some(plan) = plan {
-        let result = routes.objects
-            .copy_with_reservation(&plan, |bytes| budget.and_then(|(reserve, ext)| reserve(ext, bytes)))
-            .await?;
+        // A long Garage copy and read-back keeps its drive live for the reclaim turn (CL-784).
+        let reserve = |bytes| budget.and_then(|(reserve, ext)| reserve(ext, bytes));
+        let copy = routes.objects.copy_with_reservation(&plan, reserve);
+        let pool = routes.objects.maintenance().primary();
+        let result = renew_upload_drive(pool, operation.id, UPLOAD_DRIVE_RENEWAL, copy).await?;
         finish_upload_commit(routes, caller, issuer, project, operation, result).await?;
     }
     Ok(())

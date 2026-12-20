@@ -1195,7 +1195,7 @@ for gate; do
         parity_projects) has_assembly=true; has_s3=true; has_db=true ;;
         parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
         s3_backend) has_s3=true; has_db=true; has_edge=true ;;
-        object_lifecycle|object_retention|media_intake|incremental_backups) has_s3=true; has_db=true ;;
+        object_lifecycle|object_retention|media_intake|incremental_backups|upload_reconcile) has_s3=true; has_db=true ;;
         activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages|workflow_effort_compare|job_wakeups|reference_layout|workload_budgets) has_db=true ;;
         native_cli)
             has_assembly=true; has_s3=true; has_db=true; has_client=true; has_native_cli=true ;;

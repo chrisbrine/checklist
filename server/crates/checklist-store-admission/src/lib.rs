@@ -131,7 +131,8 @@ pub use commands::{
     wrap_owned_status_error,
 };
 pub use operations::{
-    Interruption, Operation, OperationRun, OperationState, restart::commit_upload_drive,
+    Interruption, Operation, OperationRun, OperationState,
+    restart::{UPLOAD_DRIVE_RENEWAL, commit_upload_drive, renew_upload_drive},
 };
 pub use proof::{Admission, CommandDigest, CommandId};
 

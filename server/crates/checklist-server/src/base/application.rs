@@ -92,7 +92,7 @@ impl Application {
         let (objects, mut bucket, transfer_origin) =
             object_services(settings, pool, startup.store.identity()).await?;
         let source = objects.as_ref().map(|o| o.maintenance.clone());
-        let identity = Arc::new(identity.with_source_maintenance(source));
+        let identity = Arc::new(identity.with_source_maintenance(source.clone()));
         let services = operation_services(
             settings,
             &startup,
@@ -117,6 +117,7 @@ impl Application {
             settings.web_gateway_peer.is_some(),
         );
         handles.extend(admin);
+        handles.extend(checklist_api::upload_reconcile::spawn(source, log_all));
         let stores = [
             startup.store.clone(),
             startup.worker_store,
@@ -210,11 +211,6 @@ fn operation_services(
         stages,
         backup_schedule: settings.backup_schedule()?,
     })
-}
-
-pub(super) fn key(path: &Option<PathBuf>) -> Result<[u8; 32], &'static str> {
-    let value = read_secret(path, "invalid application key file")?;
-    decode_secret(&value).map_err(|_| "invalid application key encoding")
 }
 
 type ObjectAssembly = (Option<ObjectServices>, Option<AmazonS3>, Option<String>);

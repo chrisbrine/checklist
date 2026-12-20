@@ -4,7 +4,7 @@ When a ticket reaches **Done** or **Canceled** (`task_transition`, `task_complet
 
 ## Review the `closeout` obligations
 
-1. **`outstanding_evidence_receipts`**: verify or finish unready attachments (`attachment_list`), pending uploads, or active/stop-unverified source executions before retiring local ticket files.
+1. **`outstanding_evidence_receipts`**: verify or finish unready attachments (`attachment_list`) and active/stop-unverified source executions before retiring local ticket files. Never upload again to clear an `upload` item: the service publishes a `service_reconciliation` item (an interrupted commit) after an exact read-back or quarantines it; an `issuer_commit` item (a reservation) is committed by its issuer or lapses at `expires_at`. Re-read `task_context` (`settle_upload_receipts`).
 2. **`remaining_notices`**: dispatch unnotified released waits (`wait_notice_prepare` then `wait_notice_send`, using `event_kind: "completion"` on Done or `"blocker_change"` on Canceled), notify affected open dependents (`message_send`), and clear open expected replies or unacknowledged deliveries.
 3. **`ticket_specific_sessions` vs `uncertain_sessions` / `excluded_sessions`**:
    - Act only on verified `ticket_specific_sessions` (ticket-only helper, check-runner, rework, reviewer, `codex exec`, and subagent conversations).

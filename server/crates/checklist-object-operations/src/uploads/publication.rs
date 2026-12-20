@@ -1,10 +1,10 @@
 mod icon;
-mod links;
+pub mod links;
 mod rejection;
 
 pub use rejection::Rejection;
 
-use checklist_store_media_inspection::attachment_media;
+pub use checklist_store_media_inspection::attachment_media;
 
 use links::{publish, verify_target};
 

@@ -344,12 +344,12 @@ class AffectedTests(unittest.TestCase):
 
     def test_transfer_qualification_routes_to_its_three_fixture_consumers(self):
         directory = "crates/checklist-transfer-edge/src/transfer_edge/qualification"
-        expected = {"incremental_backups", "native_capture", "object_retention", "s3_backend"}
+        expected = {"incremental_backups", "native_capture", "object_retention", "s3_backend", "upload_reconcile"}
         path = f"{directory}/cases/exact.rs"
         broad = {
             gate for gate in FIXTURE_TARGETS
             if GATE_PACKAGES.get(gate, set()) & {"checklist-transfer-edge", "checklist-objects"}
-        } | {"incremental_backups", "object_retention"}
+        } | {"incremental_backups", "object_retention", "upload_reconcile"}
         self.assertEqual(self.fixture_targets(path), broad)
         with patch.object(Path, "is_file", autospec=True, side_effect=lambda file: file == ROOT / path):
             self.assertEqual(self.fixture_targets(path, "build"), expected)

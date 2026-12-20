@@ -73,12 +73,13 @@ fn marks_missing_conv_unconfirmed_end_and_shared_parent_as_uncertain() {
 
 #[test]
 fn supported_actions_reflect_done_vs_canceled_and_empty_state() {
-    assert!(build_actions(("p1", "t1"), true, [false; 4]).is_empty());
-    let done = build_actions(("p1", "t1"), true, [true; 4]);
-    assert_eq!(done.len(), 4);
-    assert_eq!(done[1]["arguments"]["event_kind"], "completion");
-    assert_eq!(done[3]["automatic_host_deletion"], false);
-    let canceled = build_actions(("p1", "t1"), false, [false, true, false, false]);
+    assert!(build_actions(("p1", "t1"), true, [false; 5]).is_empty());
+    let done = build_actions(("p1", "t1"), true, [true; 5]);
+    assert_eq!(done.len(), 5);
+    assert_eq!((done[1]["action"].as_str(), done[1]["tool"].as_str()), (Some("settle_upload_receipts"), Some("task_context")));
+    assert_eq!(done[2]["arguments"]["event_kind"], "completion");
+    assert_eq!(done[4]["automatic_host_deletion"], false);
+    let canceled = build_actions(("p1", "t1"), false, [false, false, true, false, false]);
     assert_eq!(canceled.len(), 1);
     assert_eq!(canceled[0]["arguments"]["event_kind"], "blocker_change");
 }

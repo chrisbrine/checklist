@@ -176,3 +176,8 @@ pub(super) fn bind_identities(
         operator,
     ))
 }
+
+pub(in crate::base) fn key(path: &Option<PathBuf>) -> Result<[u8; 32], &'static str> {
+    let value = read_secret(path, "invalid application key file")?;
+    decode_secret(&value).map_err(|_| "invalid application key encoding")
+}

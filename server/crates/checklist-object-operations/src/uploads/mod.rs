@@ -1,7 +1,7 @@
 //! Reservation and replay of exact staging uploads.
 
 mod operation;
-mod publication;
+pub mod publication;
 
 use crate::{
     backend::{Locator, ObjectProof, SignedTransfer, Transfer},
@@ -301,27 +301,27 @@ async fn any_admission(db: &mut PgConnection, upload: Uuid) -> Result<bool, Erro
     .await?)
 }
 
-struct Pending {
-    object: Uuid,
+pub struct Pending {
+    pub object: Uuid,
     principal: String,
-    series: Uuid,
+    pub series: Uuid,
     version: i64,
-    ticket: Option<String>,
+    pub ticket: Option<String>,
     ticket_revision: Option<i64>,
     previous: Option<Uuid>,
-    command: Option<Uuid>,
-    staging: Locator,
-    final_key: Locator,
-    proof: ObjectProof,
+    pub command: Option<Uuid>,
+    pub staging: Locator,
+    pub final_key: Locator,
+    pub proof: ObjectProof,
     expires: OffsetDateTime,
-    expired: bool,
-    state: String,
-    kind: String,
+    pub expired: bool,
+    pub state: String,
+    pub kind: String,
     name: String,
 }
 
 impl Pending {
-    fn from_row(row: PgRow) -> Result<Self, Error> {
+    pub fn from_row(row: PgRow) -> Result<Self, Error> {
         let bucket: &str = row.try_get("bucket")?;
         Ok(Self {
             object: row.try_get("object_id")?,

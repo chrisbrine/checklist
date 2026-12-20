@@ -2,16 +2,20 @@
 use crate::reconcile_operations;
 use crate::{AdmissionStore, reconcile_selected};
 use checklist_store_core::{Error, Lane};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use std::time::Duration;
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use uuid::Uuid;
 
 /// A client may replay a report or batch verdict for this long after its driver's
 /// lease or deferral ends; the replay resumes the operation in place.
 const LEASED_RECLAIM_GRACE: Duration = Duration::from_secs(60);
-/// An upload commit drive has no lease. Its copy took at most 7.7 s in the CL-625
-/// live sample (704 MiB), so a drive started this long ago has stopped.
+/// An upload commit drive has no lease. A live drive renews its stamp every
+/// UPLOAD_DRIVE_RENEWAL, so a drive stamped this long ago has stopped (CL-784).
 const UPLOAD_DRIVE_GRACE: Duration = Duration::from_secs(300);
+/// Renew a live drive's stamp this often while Garage copies or reads back its bytes. A
+/// 700 MiB archive read twice under host I/O pressure can take longer than the grace.
+pub const UPLOAD_DRIVE_RENEWAL: Duration = Duration::from_secs(60);
 
 impl AdmissionStore {
     /// Use during startup after draining/fencing the previous worker runtime.
@@ -71,14 +75,41 @@ pub async fn commit_upload_drive(
     mut db: Transaction<'_, Postgres>,
     operation: Uuid,
 ) -> Result<(), Error> {
+    stamp_upload_drive(&mut *db, operation).await?;
+    db.commit().await?;
+    Ok(())
+}
+
+/// Run the storage work of a started upload commit drive and renew its stamp every
+/// `every` until the work ends (CL-784). Reclaim then settles only a drive that stopped:
+/// a dropped request drops this renewal with its work. A failed renewal waits a tick.
+pub async fn renew_upload_drive<T>(
+    pool: &PgPool,
+    operation: Uuid,
+    every: Duration,
+    work: impl Future<Output = T>,
+) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut ticks = interval_at(Instant::now() + every, every);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _output = &mut work => return _output,
+            _tick = ticks.tick() => {
+                let _renewed = stamp_upload_drive(pool, operation).await;
+            }
+        }
+    }
+}
+
+async fn stamp_upload_drive(db: impl PgExecutor<'_>, operation: Uuid) -> Result<(), Error> {
     sqlx::query(
         "UPDATE checklist.worker_jobs SET available_at = clock_timestamp()
          WHERE kind = 'operation' AND dedupe_key = $1 AND target_id = $1 AND state = 'ready'",
     )
     .bind(operation.to_string())
-    .execute(&mut *db)
+    .execute(db)
     .await?;
-    db.commit().await?;
     Ok(())
 }
 

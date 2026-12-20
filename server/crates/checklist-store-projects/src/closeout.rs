@@ -32,7 +32,8 @@ pub async fn load(
     let (specific, uncertain, excluded, reasons) = classify_sessions(&session_rows, &activity);
     let steps: Vec<Value> = notes.into_iter().map(project_note).collect();
     let flags = [
-        !evidence.is_empty(),
+        evidence.iter().any(|item| item["kind"] != "upload"),
+        evidence.iter().any(|item| item["kind"] == "upload"),
         has_waits,
         has_deps,
         !specific.is_empty(),

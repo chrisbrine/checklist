@@ -107,7 +107,7 @@ GATE_PATHS = {
     "object_lifecycle": (
         IDENTITY_FIXTURE, *STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL,
     ),
-    **dict.fromkeys(("object_retention", "incremental_backups"), (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION)),
+    **dict.fromkeys(("object_retention", "incremental_backups", "upload_reconcile"), (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION)),
     "triages": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
     **dict.fromkeys((
         "activity", "backup_records", "communication", "harness", "media_decisions", "media_intake",
@@ -183,7 +183,7 @@ SERVICE_GATES = {
     "owner_agents": (DATABASE_URL,),
     "owner_slice": (DATABASE_URL,),
     **dict.fromkeys(("project_transfer", "projects", "large_board", "review", "workflow_effort_compare", "job_wakeups", "reference_layout", "workload_budgets"), (DATABASE_URL,)),
-    **dict.fromkeys(("s3_backend", "object_lifecycle", "object_retention"), (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR")),
+    **dict.fromkeys(("s3_backend", "object_lifecycle", "object_retention", "upload_reconcile"), (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR")),
     "incremental_backups": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_4B_PG_TOOLS"),
     "triages": (DATABASE_URL,),
 }

@@ -192,6 +192,7 @@ STORE_GATE_SPECS = {
         "project-transfer", "project-access", "records", "activity-service",
     )),
     "object_lifecycle": ("api", ("object_operations", "edge"), ()),
+    "upload_reconcile": ("registry", ("object_operations", "edge"), ("native", "admission", "projects", "events", "activity", "activity-service", "communication")),
     "object_retention": ("registry", ("object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
         "backup-records", "records-service", "retention", "retention-effects", "production-service",
     )),
@@ -223,11 +224,10 @@ STORE_GATE_SPECS = {
         "native", "native-service", "agent-service", "activity-service",
         "communication-service", "owner-service", "project-access",
     )),
-    "native_proof_level": ("registry", (), ("native", "native-service", "activity-service")),
+    **dict.fromkeys(("native_proof_level", "proof_fix8_machine_fence"), ("registry", (), ("native", "native-service", "activity-service"))),
     "conversation_proof": ("registry", ("checklist-client",), (
         "native", "native-service", "activity-service", "communication-service",
     )),
-    "proof_fix8_machine_fence": ("registry", (), ("native", "native-service", "activity-service")),
     "proof_fix8_sender_notice": ("registry", (), (
         "native", "native-service", "communication-service", "activity-service",
     )),

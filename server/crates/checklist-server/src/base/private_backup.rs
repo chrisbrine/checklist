@@ -1,5 +1,5 @@
 use super::{
-    application::{key, startup::pool_lane},
+    application::startup::{key, pool_lane},
     dependencies,
     settings::{PEM_BYTES, Settings, read_file, read_secret},
 };
