@@ -739,9 +739,13 @@ resource on the host and must be far more efficient. Fleet `stacks/checklist`
 budget:
 
 - The deploy runner runs in its own scope `checklist-deploy-run-<run>.scope`
-  with a 64 MiB/s write cap on md0 and on the HDD pool, `MemoryHigh=8G`, nice 10
-  and best-effort I/O priority 7. It lifts the budget right before the switch,
-  so the backup check and the fence run as before.
+  with a 64 MiB/s write cap on md0 and on the HDD pool, `MemoryHigh=8G`,
+  `MemorySwapMax=0`, nice 10 and best-effort I/O priority 7. It lifts the budget
+  right before the switch, so the backup check and the fence run as before.
+  Restore drills (`wal-drill`, `rollback protected ... --drill`) get their own
+  scope; the outage-path protected rollback stays unthrottled. On Nalgrove a copy
+  never runs uncapped: without `/usr/bin/systemd-run`, or with a target that is
+  neither a block device nor a memory filesystem, it refuses instead.
 - Restore witness, drill, standby and dump-check containers, `pg_combinebackup`
   and `pg_verifybackup` write at most 64 MiB/s to their work directory's device
   and get 4 GiB of memory without swap. The rehearsal PostgreSQL that times the
@@ -750,11 +754,16 @@ budget:
 - The rehearsal snapshot and base backups read production at
   `pg_basebackup --max-rate=64M`. The scheduled base, standby-dump, standby and
   scrub units carry the same caps (`IOWriteBandwidthMax`/`IOReadBandwidthMax`,
-  `MemoryHigh`).
+  `MemoryHigh`, `MemorySwapMax=0`).
 
-Fewer full copies: the runner parks a completed restore witness at
+Fewer full copies: the runner parks a verified restore witness at
 `/srv/scratch/checklist-witness-parked`, and a retry or a later migration deploy
-with the same sealed base resumes it and replays only new WAL. Since CL-781,
+with the same sealed base resumes it and replays only new WAL. A witness counts as
+verified only after it caught up; any witness failure in the prepare, the pre-fence
+check or the fence moves it to the Trash instead. A park is resumed only when its
+base identity and digests match, it is a real standby directory and its staged WAL
+runs contiguously from the base's start segment to a segment that hashes to the
+ledger digest. Since CL-781,
 `checklist-witness-prestage.service` restores each new nightly base into the park
 right after `checklist-wal-base.service` succeeds (about 51 GiB at 64 MiB/s, idle
 priority, about 3:20 AM), so the first deploy against a new base resumes it too and
@@ -774,10 +783,18 @@ usable anchor the runner walks the pool's metadata once before the switch, as
 before; the check keeps its own deadline and still refuses when it runs out.
 
 Heavy disposable test jobs run only through `server/scripts/heavy-job`
-(CL-775). The launcher admits no new job while the deploy status file shows an
-active run. A migration deploy holds the same lock,
-`/srv/scratch/studio/checklist-heavy.lock`, from its rehearsal until its switch
-ends. A job that was already running is waited out for at most 15 minutes; after
-that the deploy goes on beside it, since both run under their caps. The deploy
-log records when it holds and releases the lock, in Vancouver time; it releases
-the lock on every exit path, refusals included.
+(CL-775). Both sides keep one lock order on `/srv/scratch/studio/checklist-heavy.lock`,
+so neither waits on the other while holding it:
+
+- The deploy takes a free lock before it publishes its active status and writes
+  `checklist-deploy run <id> pid <pid> since <time>` into the lock file. When a job
+  admitted earlier holds the lock, the deploy publishes first, so no new job starts,
+  and logs that job's holder line while it waits. A deploy without migrations gives
+  the lock back right after its permit; a migration deploy keeps it until its switch
+  ends. It releases the lock on every exit path, refusals and cleanup errors
+  included, and logs hold and release in Vancouver time. If the runner dies mid-run,
+  the deploy daemon marks the run failed in the public status so waiting jobs resume.
+- The launcher waits without the lock until pressure allows a job and no deploy run
+  is active, then takes the lock and checks again under it.
+- A job that already runs under the lock delays a deploy by at most 15 minutes;
+  after that the deploy goes on beside it, since both run under their caps.
