@@ -2,7 +2,8 @@
 //! provider's stdio, one relay broker connection at a time behind it, and a supervisor
 //! recheck before each dispatch. A channel outlives an operating error of a recheck and
 //! a lost broker connection without a skipped check, and still ends when a recheck
-//! latches a refusal.
+//! latches a refusal. A connection that the broker ends without a refusal is replaced
+//! before the next call (CL-791).
 
 use checklist_cli_container_relay::{
     ConversationTarget, RECHECK_BOUND, Refusal, Supervisor, Tools,
@@ -35,11 +36,14 @@ use uuid::Uuid;
 const ORIGIN: &str = "https://checklist.example.test";
 
 /// A host whose supervisor rechecks answer from a list (then pass), and whose exchange
-/// fails with an I/O error for the listed call IDs, like a broken broker connection.
+/// fails with an I/O error for the `broken` call IDs, like a broken broker connection, and
+/// ends the connection after a timeout reply for the `closing` IDs, like a late dispatch
+/// acknowledgment.
 struct RecoveringHost {
     supervisor: Supervisor,
     runs: Arc<AtomicUsize>,
     broken: Vec<u64>,
+    closing: Vec<u64>,
     proofs: Cell<usize>,
     enrollments: usize,
 }
@@ -67,6 +71,7 @@ impl RecoveringHost {
             supervisor,
             runs,
             broken,
+            closing: Vec::new(),
             proofs: Cell::new(0),
             enrollments: 0,
         }
@@ -129,11 +134,14 @@ impl Host for RecoveringHost {
         request: Value,
         _: Instant,
     ) -> io::Result<Option<BrokerReply>> {
-        if self
-            .broken
-            .contains(&request["id"].as_u64().unwrap_or_default())
-        {
+        let id = request["id"].as_u64().unwrap_or_default();
+        if self.broken.contains(&id) {
             return Err(io::Error::other("simulated broken broker connection"));
+        }
+        if self.closing.contains(&id) {
+            let timeout = json!({"code":-32000,"message":"Checklist broker request timed out before dispatch."});
+            let reply = json!({"jsonrpc":"2.0","id":id,"error":timeout});
+            return Ok(Some((reply, Disposition::Closing)));
         }
         let result = json!({"isError":false,"content":[{"type":"text","text":"{}"}]});
         let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
@@ -175,7 +183,7 @@ async fn calls(host: &mut RecoveringHost, ids: &[u64]) -> Vec<Value> {
     replies
 }
 
-/// Send one call on the provider's stdin and read its reply line.
+/// Send one call on the provider's stdin and read its reply line, past any notices.
 async fn call_and_read(
     stdin: &mut DuplexStream,
     stdout: &mut BufReader<DuplexStream>,
@@ -183,9 +191,14 @@ async fn call_and_read(
 ) -> Value {
     let frame = format!("{}\n", call(id));
     stdin.write_all(frame.as_bytes()).await.unwrap();
-    let mut line = String::new();
-    stdout.read_line(&mut line).await.unwrap();
-    serde_json::from_str(&line).unwrap()
+    loop {
+        let mut line = String::new();
+        stdout.read_line(&mut line).await.unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        if reply.get("method").is_none() {
+            return reply;
+        }
+    }
 }
 
 /// Read every reply line until the channel closes the provider's stdout.
@@ -245,6 +258,26 @@ async fn a_lost_broker_connection_reconnects_and_proves_the_conversation_again()
     assert!(served(&seen[1], 2), "{}", seen[1]);
     assert_eq!(host.enrollments, 2, "the new connection enrolled again");
     assert_eq!(host.proofs.get(), 2, "each call proved its conversation");
+}
+
+/// CL-791 (CL-742 review advice A2): a broker connection that ends after its reply without
+/// a refusal (a late dispatch acknowledgment) is replaced before the next call, which a new
+/// connection serves after it proved and enrolled the conversation again. Before the fix
+/// that call met the closed pair once and got `CHECKLIST_UNAVAILABLE`.
+#[tokio::test]
+async fn a_call_after_a_close_without_a_refusal_reaches_a_new_connection_at_once() {
+    let mut host = RecoveringHost::new(Vec::new(), Vec::new());
+    host.closing = vec![1];
+    let seen = calls(&mut host, &[1, 2, 3]).await;
+    assert_eq!(
+        (&seen[0]["id"], &seen[0]["error"]["code"]),
+        (&json!(1), &json!(-32000))
+    );
+    assert!(served(&seen[1], 2), "{}", seen[1]);
+    assert!(served(&seen[2], 3), "{}", seen[2]);
+    assert!(host.recovers());
+    assert_eq!(host.enrollments, 2, "the new connection enrolled again");
+    assert_eq!(host.proofs.get(), 3, "each call proved its conversation");
 }
 
 /// A recheck that latches a refusal of the channel still closes it: the channel ends by

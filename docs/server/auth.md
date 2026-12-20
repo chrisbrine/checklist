@@ -745,6 +745,12 @@ for the rest of its turn.
   The shim then has 1 s to deliver the refusal reply to the provider. Before CL-742 a
   lost exchange made every later call answer `BROKER_REQUIRED` until the channel
   closed.
+- **Connections that the broker ends.** The broker may end a connection right after a
+  reply without a refusal, for example after a dispatch acknowledgment that came too
+  late. It closes its end before that reply reaches the shim. Before each call, the
+  shim asks the kernel, without waiting, whether the broker end of its pair closed. If
+  it did, the shim takes a new pair and sends the call there, so the call does not fail
+  first (CL-791). That call proves and enrolls its conversation again, as above.
 - **Checks that outlive a connection.** What the stdio side takes from its channel
   stays in force while the shim waits for a new connection, and the new connection
   refreshes it before its first call is sent. A shared Codex channel keeps checking
@@ -761,7 +767,8 @@ for the rest of its turn.
   `checklist-container-host: channel ended: <error>` before `refused HOST_UNAVAILABLE`.
   A lost broker connection logs
   `broker connection ended (<error>); the next call connects again`, and the
-  front end logs `Checklist broker connected again`.
+  front end logs `Checklist broker connected again`. A pair that the broker ended
+  after a reply first logs `Checklist broker closed the channel; connecting again`.
 
 #### Linked T3 worktrees (CL-572)
 

@@ -116,16 +116,8 @@ impl Fixture {
         host_can_capture: fn() -> bool,
     ) -> Vec<String> {
         let (issuers, registry) = (Issuers::new(&self.dir), Registry::default());
-        let mut host = Sessions {
-            channel: &serving.0,
-            workspace: &serving.1,
-            store: &serving.2,
-            issuers: &issuers,
-            registry: &registry, supervisor: Supervisor::new(|| Ok(()), RECHECK_BOUND, true),
-            pinned_claude: Cell::new(None),
-            host_can_capture,
-            read_cwd: fixture_cwd,
-        };
+        let supervisor = Supervisor::new(|| Ok(()), RECHECK_BOUND, true);
+        let mut host = sessions(serving, (&issuers, &registry), supervisor, host_can_capture);
         let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}});
         let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
         let replies = exchange(&mut host, &[initialize, list]).await;
@@ -139,6 +131,26 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::set_permissions(self.dir.join("state"), Permissions::from_mode(0o700));
         let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The host of `serving`, whose rechecks run on `supervisor`.
+fn sessions<'a>(
+    serving: &'a Serving,
+    (issuers, registry): (&'a Issuers, &'a Registry),
+    supervisor: Supervisor,
+    host_can_capture: fn() -> bool,
+) -> Sessions<'a> {
+    Sessions {
+        channel: &serving.0,
+        workspace: &serving.1,
+        store: &serving.2,
+        issuers,
+        registry,
+        supervisor,
+        pinned_claude: Cell::new(None),
+        host_can_capture,
+        read_cwd: fixture_cwd,
     }
 }
 
@@ -320,3 +332,4 @@ async fn a_bindable_folder_whose_cwd_moved_after_admission_lists_no_work_source_
 }
 
 mod relay_tests;
+mod verified_tests;

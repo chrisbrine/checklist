@@ -1,13 +1,14 @@
 //! A supervised shim that started before its machine host could admit it
 //! connects again before a later request, at most once in `RETRY_SPACING`.
 //! A container channel, whose broker runs in the host process, connects again
-//! before the next request after it lost its broker connection (CL-742).
+//! before the next request after it lost its broker connection (CL-742), or after
+//! its broker closed the connection behind a reply that it sent (CL-791).
 
 use super::{Channel, DISCONNECTED, StdioInput, unavailable};
 use checklist_cli_skill_status::disconnected;
 use checklist_client::commands::mcp::{channel::requested_write_id, unknown_outcome};
 use serde_json::Value;
-use std::{future::Future, io, pin::Pin, time::Duration};
+use std::{future::Future, io, os::fd::AsRawFd, pin::Pin, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 const RETRY_SPACING: Duration = Duration::from_secs(30);
@@ -20,6 +21,8 @@ pub(super) struct Reconnect {
     // The start-up connection counts as the first attempt.
     last_attempt: Instant,
     spacing: Duration,
+    /// Replace a channel whose broker closed it before the next request (CL-791).
+    replace_closed: bool,
 }
 
 impl Reconnect {
@@ -28,6 +31,7 @@ impl Reconnect {
             connect: None,
             last_attempt: Instant::now(),
             spacing: RETRY_SPACING,
+            replace_closed: false,
         }
     }
 
@@ -36,16 +40,21 @@ impl Reconnect {
             connect: Some(connect),
             last_attempt: Instant::now(),
             spacing: RETRY_SPACING,
+            replace_closed: false,
         }
     }
 
     /// An in-process broker hands out a new socket pair at once, so the shim connects
-    /// again before the first request after a loss, with no spacing.
+    /// again before the first request after a loss, with no spacing. A broker that ends
+    /// its connection after a reply without a refusal (a late dispatch acknowledgment)
+    /// closes its end before that reply reaches the shim, so the shim replaces the closed
+    /// pair before its next request instead of failing that request once (CL-791).
     pub(super) fn in_process(mut connect: impl FnMut() -> io::Result<Channel> + 'static) -> Self {
         let mut reconnect = Self::with(Box::new(move || {
             Box::pin(std::future::ready(connect().map(Some)))
         }));
         reconnect.spacing = Duration::ZERO;
+        reconnect.replace_closed = true;
         reconnect
     }
 
@@ -66,6 +75,10 @@ impl Reconnect {
     }
 
     async fn restore(&mut self, channel: &mut Option<Channel>, deadline: Instant) {
+        if self.replace_closed && channel.as_ref().is_some_and(Channel::broker_closed) {
+            eprintln!("Checklist broker closed the channel; connecting again");
+            *channel = None;
+        }
         let now = Instant::now();
         if channel.is_some() || now < self.last_attempt + self.spacing {
             return;
@@ -88,6 +101,33 @@ impl Reconnect {
 }
 
 impl Channel {
+    /// The broker ended this connection between requests: its socket reads end of file
+    /// or fails now. No frame is due between requests, so a buffered or stray frame also
+    /// ends it. The check asks the kernel, not the runtime's cached readiness, peeks
+    /// without taking a byte and never waits.
+    fn broker_closed(&self) -> bool {
+        if !self.input.buffer().is_empty() {
+            return true;
+        }
+        let fd = self.input.get_ref().as_ref().as_raw_fd();
+        let mut byte = 0_u8;
+        // SAFETY: `fd` is this channel's socket, open while `self` is borrowed, and the
+        // buffer is one writable byte; `MSG_PEEK` leaves any data in the socket.
+        let peeked = unsafe {
+            libc::recv(
+                fd,
+                (&raw mut byte).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        let kind = (peeked < 0).then(|| io::Error::last_os_error().kind());
+        !matches!(
+            kind,
+            Some(io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+        )
+    }
+
     /// Connect a running supervised shim again. It never execs, because the
     /// shim already answers its MCP client on this process's stdio.
     async fn reconnect_supervised(origin: String, tool_timeout: u32) -> io::Result<Option<Self>> {
@@ -302,6 +342,25 @@ mod tests {
         assert_eq!(reply["result"]["structuredContent"]["command_id"], command);
         assert!(channel.is_none());
         assert_eq!(calls.get(), 0, "the lost call did not trigger a reconnect");
+    }
+
+    /// CL-791: an open, quiet broker end keeps the channel; a closed end or a stray frame
+    /// between requests ends it.
+    #[tokio::test]
+    async fn only_a_closed_or_stray_broker_end_ends_the_channel() {
+        let (shim, broker) = UnixStream::pair().unwrap();
+        let channel = Channel::from_verified_stream(shim, ORIGIN);
+        assert!(!channel.broker_closed(), "an open, quiet broker end");
+        drop(broker);
+        assert!(channel.broker_closed(), "a closed broker end");
+        let (shim, broker) = UnixStream::pair().unwrap();
+        let channel = Channel::from_verified_stream(shim, ORIGIN);
+        assert_eq!(broker.try_write(b"{}\n").unwrap(), 3);
+        assert!(channel.broker_closed(), "a stray frame between requests");
+        assert!(
+            channel.broker_closed(),
+            "the peek left the frame in the socket"
+        );
     }
 
     #[tokio::test]

@@ -119,6 +119,3 @@ pub(crate) fn refused() -> io::Error {
         "shim descriptor handoff refused",
     )
 }
-
-#[cfg(test)]
-mod tests;

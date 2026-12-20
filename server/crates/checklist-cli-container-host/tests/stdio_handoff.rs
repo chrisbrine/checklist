@@ -1,7 +1,14 @@
-use super::*;
-use crate::passing::{receive_stdio, send_stdio};
+//! The shim's stdio handoff end to end through the public API: `passing` sends a
+//! provider's stdin and stdout to the host, and `stdio` serves what the host received
+//! (moved from the library's unit tests to keep its test target within its line cap,
+//! CL-791).
+
+use checklist_cli_container_host::{
+    passing::{receive_stdio, send_stdio},
+    stdio::{Kind, Stdio},
+};
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     os::{
         fd::{AsFd, BorrowedFd},
@@ -47,6 +54,20 @@ fn provider(requests: &mut StdStream, replies: &mut StdStream) -> String {
     rest
 }
 
+/// Serve one exchange while `client` plays the provider on its own thread: the host reads
+/// one `ping`, and the provider reads `expected` to the end.
+async fn serve_with_client(
+    (requests, replies): (Stdio, Stdio),
+    client: impl FnOnce() -> String + Send + 'static,
+    expected: &str,
+) {
+    let client = std::thread::spawn(client);
+    let served = serve_once(&requests, &replies).await;
+    drop((requests, replies));
+    assert_eq!(served, ["ping\n"]);
+    assert_eq!(client.join().unwrap(), expected);
+}
+
 #[tokio::test]
 async fn a_node_style_socket_pair_for_each_stream_is_accepted_and_serves() {
     let (host_in, mut provider_in) = StdStream::pair().unwrap();
@@ -54,11 +75,8 @@ async fn a_node_style_socket_pair_for_each_stream_is_accepted_and_serves() {
     let (requests, replies) = handoff(host_in.as_fd(), host_out.as_fd()).unwrap();
     assert_eq!((requests.kind, replies.kind), (Kind::Socket, Kind::Socket));
     drop((host_in, host_out));
-    let client = std::thread::spawn(move || provider(&mut provider_in, &mut provider_out));
-    let served = serve_once(&requests, &replies).await;
-    drop((requests, replies));
-    assert_eq!(served, ["ping\n"]);
-    assert_eq!(client.join().unwrap(), "closed\n");
+    let client = move || provider(&mut provider_in, &mut provider_out);
+    serve_with_client((requests, replies), client, "closed\n").await;
 }
 
 #[tokio::test]
@@ -68,11 +86,8 @@ async fn one_socket_for_both_streams_reads_and_writes_the_same_descriptor() {
     drop(host_end);
     let mut provider_reads = provider_end.try_clone().unwrap();
     let mut provider_writes = provider_end;
-    let client = std::thread::spawn(move || provider(&mut provider_writes, &mut provider_reads));
-    let served = serve_once(&requests, &replies).await;
-    drop((requests, replies));
-    assert_eq!(served, ["ping\n"]);
-    assert_eq!(client.join().unwrap(), "closed\n");
+    let client = move || provider(&mut provider_writes, &mut provider_reads);
+    serve_with_client((requests, replies), client, "closed\n").await;
 }
 
 #[tokio::test]
@@ -82,17 +97,14 @@ async fn pipes_still_serve_through_the_async_adapters() {
     let (requests, replies) = handoff(host_in.as_fd(), host_out.as_fd()).unwrap();
     assert_eq!((requests.kind, replies.kind), (Kind::Pipe, Kind::Pipe));
     drop((host_in, host_out));
-    let client = std::thread::spawn(move || {
+    let client = move || {
         provider_in.write_all(b"ping\n").unwrap();
         drop(provider_in);
         let mut rest = String::new();
         provider_out.read_to_string(&mut rest).unwrap();
         rest
-    });
-    let served = serve_once(&requests, &replies).await;
-    drop((requests, replies));
-    assert_eq!(served, ["ping\n"]);
-    assert_eq!(client.join().unwrap(), "pong\nclosed\n");
+    };
+    serve_with_client((requests, replies), client, "pong\nclosed\n").await;
 }
 
 #[test]

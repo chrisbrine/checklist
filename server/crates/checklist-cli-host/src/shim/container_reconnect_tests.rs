@@ -1,7 +1,8 @@
 //! CL-742: a container channel that lost its broker exchange connects again before the
 //! next call and keeps its stdio policy (the raw `_meta.threadId` check of a shared
 //! channel and the attachment budget), so a reconnect never loosens a check or shortens
-//! a call.
+//! a call. CL-791: a connection that the broker closed behind its reply is replaced before
+//! the next call.
 
 use super::*;
 use checklist_client::commands::mcp::channel::broker_deadline;
@@ -151,6 +152,43 @@ async fn an_attachment_call_keeps_its_budget_across_a_reconnect() {
             .unwrap();
         assert_eq!(next(&mut replies).await["id"], 2);
         end_after_notice(stdin, replies).await;
+    };
+    serve_with(connect, (input, output), client, brokers).await;
+}
+
+/// Send call `id`, see it served, and read the catalog notice that follows it.
+async fn served_with_notice(stdin: &mut DuplexStream, replies: &mut Replies, id: u64) {
+    let call = line(id, "tools/call");
+    stdin.write_all(call.as_bytes()).await.unwrap();
+    let served = next(replies).await;
+    let expected = (&json!(id), &json!(false));
+    assert_eq!(
+        (&served["id"], &served["result"]["isError"]),
+        expected,
+        "{served}"
+    );
+    let notice = next(replies).await;
+    assert_eq!(notice["method"], "notifications/tools/list_changed");
+}
+
+/// CL-791 (CL-742 review advice A2): a broker that ends its connection right after a reply
+/// without a refusal (as after a late dispatch acknowledgment) closed its end before the
+/// reply reached the shim, so the next call goes to a new connection at once. Before the
+/// fix that call met the closed pair and failed with `CHECKLIST_UNAVAILABLE` first.
+#[tokio::test]
+async fn a_call_after_the_broker_closed_behind_its_reply_reaches_a_new_connection() {
+    let (connect, mut backs) = socket_pairs(ORIGIN, false);
+    let ((mut stdin, input), (output, stdout)) = (duplex(4096), duplex(64 * 1024));
+    let brokers = async move {
+        fake_broker(backs.recv().await.unwrap(), &[(false, false)]).await;
+        fake_broker(backs.recv().await.unwrap(), &[(false, false)]).await;
+    };
+    let client = async move {
+        let mut replies = BufReader::new(stdout).lines();
+        served_with_notice(&mut stdin, &mut replies, 1).await;
+        served_with_notice(&mut stdin, &mut replies, 2).await;
+        drop(stdin);
+        assert!(replies.next_line().await.unwrap().is_none());
     };
     serve_with(connect, (input, output), client, brokers).await;
 }
