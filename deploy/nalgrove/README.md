@@ -767,7 +767,8 @@ ledger digest. Since CL-781,
 `checklist-witness-prestage.service` restores each new nightly base into the park
 right after `checklist-wal-base.service` succeeds (about 51 GiB at 64 MiB/s, idle
 priority, about 3:20 AM), so the first deploy against a new base resumes it too and
-writes one full copy, the rehearsal snapshot. A deploy that finds no prestaged
+writes one full copy, the rehearsal snapshot. The prestage never runs beside an
+active deploy (it probes the deploy lock). A deploy that finds no prestaged
 park of its base still restores inside its prepare and says so in its log. The
 rehearsal keeps its own writable copy because the witness must stay an untouched
 restore of the sealed archive until the fence.
@@ -776,9 +777,11 @@ The deploy no longer refuses itself on its own load. The fence forecast waits
 up to 180 s for the copy load to decay before it judges host I/O pressure
 (still refusing above 40 %), and the rehearsal waits for the snapshot's load to
 settle before it times the migration (still refusing above 20 s).
-`manage.sh check-backup` resumes from a btrfs anchor of the backup subvolume and
-re-verifies only the files and directories changed since its last verified state
-(CL-781); a daily sweep at 2:30 AM walks the whole pool and re-anchors it. Without a
+`manage.sh check-backup` first writes back the pool's dirty data and commits
+(`BTRFS_IOC_SYNC`, md127 only), so even unflushed in-place writes are visible, then
+resumes from a btrfs anchor of the backup subvolume and re-verifies only the files
+and directories changed since its last verified state (CL-781); a daily sweep at
+2:30 AM walks the whole pool and re-anchors it. Without a
 usable anchor the runner walks the pool's metadata once before the switch, as
 before; the check keeps its own deadline and still refuses when it runs out.
 
