@@ -1,4 +1,4 @@
-import AppKit
+import Quartz
 import SwiftUI
 import XCTest
 
@@ -21,11 +21,8 @@ final class HostedView {
 
     func close() {
         Self.publishElements(false)
-        // Quick Look aborts when its view is dismantled after the window has already closed it.
-        host.rootView = AnyView(EmptyView())
-        host.layoutSubtreeIfNeeded()
-        window.contentView = nil
         window.close()
+        window.contentView = nil
     }
 
     func image() throws -> CGImage {
@@ -45,6 +42,16 @@ final class HostedView {
         elements.flatMap { element in
             ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].compactMap { Self.value($0, of: element) as? String }
         }
+    }
+
+    /// The verified file that a Quick Look preview shows now.
+    var previewFile: URL? {
+        var next: [NSView] = [host]
+        while let view = next.popLast() {
+            if let preview = view as? QLPreviewView { return preview.previewItem?.previewItemURL }
+            next += view.subviews
+        }
+        return nil
     }
 
     func shows(_ text: String) -> Bool { texts.contains(text) }

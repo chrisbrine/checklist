@@ -23,6 +23,20 @@ final class OpenedOriginalTests: XCTestCase {
         }
     }
 
+    func testClosingTheWindowWithAnOpenOriginalRemovesItsFile() async throws {
+        try await withReview([]) { review, fixture in
+            let view = HostedView(InspectionSurface(targets: review.evidence, client: fixture.client, marks: InspectionMarks()))
+            fixture.device.permit(2)
+            try await view.press("Inspect original")
+            try await view.wait("the open original") { view.previewFile != nil }
+            let file = try XCTUnwrap(view.previewFile)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+            view.close()
+            try await view.wait("the end of the preview") { view.previewFile == nil }
+            try await view.wait("the removal of the file") { !FileManager.default.fileExists(atPath: file.path) }
+        }
+    }
+
     func testOpeningVerifiedTextMarksItInspected() async throws {
         try await withReview([.inlineText]) { review, fixture in
             let marks = InspectionMarks()
