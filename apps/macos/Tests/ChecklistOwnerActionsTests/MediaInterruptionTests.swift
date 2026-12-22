@@ -185,6 +185,7 @@ final class MediaInterruptionTests: XCTestCase {
             let api = MediaClient(client: try XCTUnwrap(windows[0].model.client), project: "p")
             let view = HostedView(MediaTypeWorkspace(api: api, typeID: "video", refresh: UUID(), openTicket: { _ in }, entry: .rounds))
             defer { view.close() }
+            try await view.pick("video scene", from: "Choose a round")
             try await view.press("other")
             network.decided.add("other")
             let lists = network.lists.count

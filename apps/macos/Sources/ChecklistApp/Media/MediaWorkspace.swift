@@ -71,7 +71,11 @@ package struct MediaWorkspace: View {
         }
         .padding(Spacing.section)
         .task(id: link) { await locate(link?.take) }
-        .onChange(of: configuration.observation) { _, _ in refresh = UUID() }
+        .onChange(of: configuration.observation) { _, _ in
+            refresh = UUID()
+            guard let takes = configuration.waiting?.takes, let item = location?.item else { return }
+            location?.waits = takes.contains { $0.id.id.opaqueID == item.opaqueID }
+        }
     }
 
     private var typeID: String? {

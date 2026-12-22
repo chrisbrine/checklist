@@ -20,16 +20,18 @@ final class LiveWindow {
     }
 }
 
-/// A live stream and one open video round with three items. Replies can be held, so that a change arrives during a read.
-/// A held reply keeps the data of its request.
+/// A live stream, two open video rounds and a still round. The first round has three items. Replies can be held, so that a
+/// change arrives during a read. A held reply keeps the data of its request.
 final class MediaLiveNetwork: @unchecked Sendable {
     /// The families of the server's event writers that change no media.
     static let otherFamilies = ["agent", "attachment", "attempt", "backup", "batch", "browser_reader", "delivery", "direction", "epic",
                                 "finding", "group", "machine", "message", "object", "orchestrator", "policy", "relation", "review",
                                 "session", "status", "tag", "task", "taxonomy", "ticket", "triage", "workspace"]
     let streams = Record<LoopbackHTTPS.Reply>(), decided = Record<String>(), titles = Record<String>()
-    /// The last value is a path that fails now.
-    let failing = Record<String?>()
+    /// The last value is a path that fails now, or whose record is missing now.
+    let failing = Record<String?>(), missing = Record<String?>()
+    /// With a value, the first round has two more accepted items and lists one item on a page.
+    let long = Record<Bool>()
     /// The last value is the number of waiting takes. -1 fails the read.
     let takes = Record<Int>()
     private let events = Record<Int>(), seen = Record<[String]>(), held = Record<@Sendable () -> Void>()
@@ -68,6 +70,13 @@ final class MediaLiveNetwork: @unchecked Sendable {
         try await test(windows)
     }
 
+    /// Whether no request comes for a while.
+    func isQuiet() async throws -> Bool {
+        let before = seen.values.count
+        try await Task.sleep(for: .milliseconds(150))
+        return seen.values.count == before
+    }
+
     func send(_ kind: String = "updated", family: String?, project: String? = "p") {
         let id = "event-\(events.add(0))"
         streams.values.last?.write(ActivityFrame.change(id, cursor: id, project: project, entity: .init(id: "x", kind: family), kind: kind)
@@ -85,9 +94,11 @@ final class MediaLiveNetwork: @unchecked Sendable {
             return true
         }
         guard let data = answer(request.path, query) else { return false }
-        let body = try! JSONSerialization.data(withJSONObject: ["data": data]), fails = data.isEmpty || failing.values.last == path
+        let body = try! JSONSerialization.data(withJSONObject: ["data": data]), gone = missing.values.last == path
+        let fails = data.isEmpty || failing.values.last == path
         let send: @Sendable () -> Void = {
-            if fails { reply.json(503, ["error": ["code": "STORE_UNAVAILABLE"]]) }
+            if gone { reply.json(404, ["error": ["code": "NOT_FOUND"]]) }
+            else if fails { reply.json(503, ["error": ["code": "STORE_UNAVAILABLE"]]) }
             else { reply.send(200, bytes: body, headers: ["Content-Type": "application/json", "Cache-Control": "no-store"]) }
         }
         if let hold = holds.values.last ?? nil, hold.path == path, sent(path).count > hold.start { held.add(send) } else { send() }
@@ -107,16 +118,19 @@ final class MediaLiveNetwork: @unchecked Sendable {
             return count < 0 ? [:] : ["owner_inbox": ["version": 1, "status": "open", "actionable_count": count, "has_more": false,
                                                      "next_cursor": NSNull(), "rows": (0..<count).map(Self.take)]]
         case "/v1/queries/media_navigation":
-            return ["types": [["id": "video", "title": "Video", "project_id": "p", "enabled": true]]]
-        case "/v1/queries/media_round_header": return round
-        case "/v1/queries/media_round_page": return ["rows": [round], "offset": 0, "has_more": false]
-        case "/v1/queries/media_item_page": return itemPage(query)
+            return ["types": ["video", "still"].map { ["id": $0, "title": $0.capitalized, "project_id": "p", "enabled": true] }]
+        case "/v1/queries/media_round_header": return round(Self.field("round_id", query) ?? "")
+        case "/v1/queries/media_round_page":
+            let ids = Self.field("type_id", query) == "video" ? ["video-round", "second-round"] : ["still-round"]
+            return ["rows": ids.map(round), "offset": 0, "has_more": false]
+        case "/v1/queries/media_item_page", "/v1/queries/media_item_counts": return itemPage(query)
         default: return nil
         }
     }
 
-    private var round: [String: Any] {
-        ["id": "video-round", "project_id": "p", "type_id": "video", "title": titles.values.last ?? "video scene", "state": "open",
+    private func round(_ id: String) -> [String: Any] {
+        ["id": id, "project_id": "p", "type_id": id == "still-round" ? "still" : "video", "state": "open",
+         "title": id == "video-round" ? titles.values.last ?? "video scene" : id.replacingOccurrences(of: "round", with: "scene"),
          "type_revision": ["schema": ["layout": ["kind": "video_compare", "loop": true],
                                       "fields": ["character", "animation_label", "direction"].map { ["id": $0] }]]]
     }
@@ -126,11 +140,17 @@ final class MediaLiveNetwork: @unchecked Sendable {
     }
 
     private func itemPage(_ query: String) -> [String: Any] {
-        let filter = MediaTakeNetwork.filter(query)["dispositions"]
-        let items = [["other", decided.values.contains("other") ? "accepted" : "pending"], ["approved", "accepted"], ["video-take", "pending"]]
-            .filter { filter == .null || filter.array.contains(.string($0[1])) }
-        return ["round_id": "video-round", "has_more": false, "next_cursor": NSNull(), "counts": [:],
-                "rows": items.map { ["id": $0[0], "title": $0[0], "target_id": "draft-\($0[0])", "disposition": $0[1]] }]
+        let filter = MediaTakeNetwork.filter(query), round = Self.field("round_id", query) ?? "", isLong = !long.values.isEmpty
+        let all = round != "video-round" ? [["elsewhere", "pending"]]
+            : [["other", "pending"], ["approved", "accepted"], ["video-take", "pending"]] + (isLong ? [["a", "accepted"], ["b", "accepted"]] : [])
+        let items = all.map { decided.values.contains($0[0]) ? [$0[0], "accepted"] : $0 }.filter { item in
+            (filter["dispositions"] == .null || filter["dispositions"].array.contains(.string(item[1]))) &&
+                !filter["hidden_item_ids"].array.contains(.string(item[0]))
+        }
+        let start = Self.field("cursor", query).flatMap { Int($0.dropFirst()) } ?? 0, end = isLong ? min(start + 1, items.count) : items.count
+        return ["round_id": round, "has_more": end < items.count, "next_cursor": end < items.count ? "c\(end)" : NSNull(),
+                "counts": Dictionary(grouping: items) { $0[1] }.mapValues(\.count),
+                "rows": items[start..<end].map { ["id": $0[0], "title": $0[0], "target_id": "draft-\($0[0])", "disposition": $0[1]] }]
     }
 
     private static func field(_ name: String, _ query: String) -> String? {

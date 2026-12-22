@@ -259,11 +259,12 @@ Mac does not know. Such a change of the project ends its running media reads, an
 the Mac reads again. Any other change does neither. Each window reads the media
 types and the count after such a change. Changes less than half a second apart
 cause one read, and steady changes one read every two seconds. A reconnect or a
-stream reset reads once. A read that a change ended is not a failure: the tab and
-the open round stay, and the read runs again. After a read that failed, the next
-change of any kind repeats it. When the list changes between two of its pages, the
-Mac reads it once more. An open round follows the same changes, so a changed title
-of its linked ticket appears only with the next media change or Refresh.
+stream reset reads once. A read that a change ended is not a failure, also when its
+reply had just arrived: the tab and the open round stay, and the read runs again.
+After a read that failed, the next change of any kind repeats it. When the list
+changes between two of its pages, the Mac reads it once more. An open round follows
+the same changes, so a changed title of its linked ticket appears only with the next
+media change or Refresh.
 
 A review that opens also reads again after such a change. An original that opens
 stops with "Information may be out of date", and the owner can open it again.
@@ -278,6 +279,12 @@ this visit: the list says so, offers Use saved filter, and keeps the filter save
 when another list option changes. A filter that the owner picks during the visit
 replaces it. On a list with more pages, `media_item_counts` with
 `hidden_item_ids` tells whether the filter hides the take.
+
+A visit reads the saved list options once. A failed read, a round that is missing for
+a moment, Refresh, a decision or another layout changes neither the visit's filter nor
+its open item. Another round or review type ends the visit. Coming back starts a new
+one with the saved options. After another round, the take still counts as waiting when
+the last count has it.
 
 The count in the header opens the first waiting take again. A media alert opens
 its own take the same way. When that take no longer waits, its round is not

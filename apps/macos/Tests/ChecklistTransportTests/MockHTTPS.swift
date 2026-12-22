@@ -288,3 +288,12 @@ private func makeLoopbackIdentityOnce() throws -> (sec_identity_t, Data) {
           let tls = sec_identity_create(identity) else { throw FixtureFailure(step: "TLS identity") }
     return (tls, der)
 }
+
+extension ChecklistClient {
+    /// Ends the running reads of a path between the arrival of their replies and the moment that their readers see them.
+    func endAnsweredReads(of path: String, sending replies: @Sendable () -> Void, by end: @Sendable (isolated ChecklistClient) -> Void) {
+        let answered = DispatchGroup()
+        for read in reads where read.key.query.url.path == path { answered.enter(); Task.detached { _ = await read.value.task.result; answered.leave() } }
+        replies(); _ = answered.wait(timeout: .now() + 5); end(self)
+    }
+}

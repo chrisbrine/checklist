@@ -146,19 +146,27 @@ extension ChecklistClient {
         return (request, key)
     }
 
-    private func exchangeProjection<Result>(
-        _ request: URLRequest, key: ProjectionKey, process: (HTTPReply) throws -> Result
+    /// `denied` is the error for a project whose access ended during the read.
+    func exchangeProjection<Result>(
+        _ request: URLRequest, key: ProjectionKey, limit: Int? = nil, denied: ClientError = .stale,
+        process: (HTTPReply) throws -> Result
     ) async throws -> Result {
-        let requestID = UUID(); let stamp = authorityStamp
+        let requestID = UUID()
         guard reads[key] != nil || reads.count < 64 else { throw ClientError.stale }
         reads[key]?.task.cancel()
-        let task = Task { [http] in try await http.exchange(request) }
+        let task = Task { [http] in try await http.exchange(request, limit: limit) }
         reads[key] = ActiveRead(id: requestID, task: task)
         defer { if reads[key]?.id == requestID { reads[key] = nil } }
         let reply = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-        try checkStamp(stamp)
+        try ensureOpen()
         let project = key.query.projectID
-        guard reads[key]?.id == requestID, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+        guard project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw denied }
+        // This read ended when its reply was already here. A media reader repeats an ended read, so it must not look like a
+        // stale answer. The other readers keep that error, because some of them retry only then.
+        guard reads[key]?.id == requestID else {
+            if ProjectionInvalidationRules.classify(key.query.url).kind == .media { throw CancellationError() }
+            throw ClientError.stale
+        }
         noteRefusal(reply.response.statusCode, project: project)
         return try process(reply)
     }

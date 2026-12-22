@@ -69,6 +69,28 @@ final class HostedView {
         _ = Self.flag("accessibilityPerformPress", of: try XCTUnwrap(find(button)))
     }
 
+    /// Picks an item of the pop-up menu that shows `current`. The menu never opens, so nothing appears on the screen.
+    func pick(_ item: String, from current: String) async throws {
+        let open = NSSelectorFromString("_popUpMenuRelativeToRect:inView:width:flags:selectedItemIndexProvider:")
+        let method = try XCTUnwrap(class_getInstanceMethod(NSMenu.self, open), "AppKit opens its menus in another way")
+        let choose: @convention(block) (NSMenu) -> Bool = { menu in
+            MainActor.assumeIsolated { menu.performActionForItem(at: menu.indexOfItem(withTitle: item)) }
+            return true
+        }
+        let original = method_setImplementation(method, imp_implementationWithBlock(choose))
+        defer { method_setImplementation(method, original) }
+        try await wait("a menu that shows “\(current)”") { menu(showing: current) != nil }
+        _ = Self.flag("accessibilityPerformPress", of: try XCTUnwrap(menu(showing: current)))
+        try await wait("“\(item)” in the menu") { menu(showing: item) != nil }
+    }
+
+    private func menu(showing value: String) -> NSObject? {
+        elements.first { element in
+            Self.value("accessibilityRole", of: element) as? String == NSAccessibility.Role.popUpButton.rawValue &&
+                Self.value("accessibilityValue", of: element) as? String == value && Self.flag("isAccessibilityEnabled", of: element)
+        }
+    }
+
     func wait(_ state: String, until done: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         Self.publishElements(true)
         let deadline = ContinuousClock.now + .seconds(6)

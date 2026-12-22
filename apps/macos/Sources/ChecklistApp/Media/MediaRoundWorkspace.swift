@@ -10,8 +10,8 @@ struct MediaRoundWorkspace: View {
     let openTicket: (WatchID) -> Void
     let changed: (MediaRoundState?) -> Void
     var access = MediaRoundAccess()
-    /// The waiting take that opened this round.
-    var take: String?
+    /// The waiting take that opened this round. It stays the same for the visit, also after its decision.
+    @State var take: String?
 
     @State private var header: WatchValue?
     @State private var issue: String?
@@ -23,6 +23,8 @@ struct MediaRoundWorkspace: View {
     @State private var chosen: String?
     @State private var sheet: MediaRoundSheet?
     @State private var listing = MediaListOptions()
+    /// Where the list options are saved. Known once this visit has restored them, which happens only once.
+    @State private var optionsKey: String?
     @State private var page = MediaItemsModel()
     @State private var comparing = false
     /// The saved options whose filter hides the take. They stay saved, and this visit shows every item.
@@ -56,13 +58,12 @@ struct MediaRoundWorkspace: View {
             else { itemComparison(header) }
         }
         .task(id: MediaRoundItemsRead(options: listing, observation: materialRefresh)) { await loadItems() }
-        .onChange(of: listing) { _, value in
+        .onChange(of: listing) { old, value in
             selected = nil
+            if value.filter != old.filter { checkedFilter = true }
             if value.hasFilter { setAside = nil }
             let saved = setAside.map(value.filtered) ?? value
-            if let key = optionsKey(header), let data = try? JSONEncoder().encode(saved) {
-                UserDefaults.standard.set(data, forKey: key)
-            }
+            if let optionsKey, let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: optionsKey) }
         }
     }
 
@@ -236,7 +237,7 @@ struct MediaRoundWorkspace: View {
         do {
             let exact = try await api.roundHeader(roundID)?.value
             try Task.checkCancellation()
-            if header == nil, let exact { restoreOptions(exact) }
+            if let exact { restoreOptions(exact) }
             header = exact
             materialRefresh = UUID()
             unavailable = exact == nil
@@ -246,14 +247,13 @@ struct MediaRoundWorkspace: View {
         }
     }
 
-    private func optionsKey(_ header: WatchValue) -> String? {
-        header["type_id"].string.map { "media-list:\(api.project):\($0)" }
-    }
-
+    /// The header can go and come back during a visit. The saved options must not replace the visit's own then.
     private func restoreOptions(_ header: WatchValue) {
+        guard optionsKey == nil, let type = header["type_id"].string else { return }
+        let key = "media-list:\(api.project):\(type)"
+        optionsKey = key
         let fieldIDs = Set(header["type_revision"]["schema"]["fields"].array.compactMap { $0["id"].string })
-        if let key = optionsKey(header), let data = UserDefaults.standard.data(forKey: key),
-           let saved = try? JSONDecoder().decode(MediaListOptions.self, from: data) {
+        if let data = UserDefaults.standard.data(forKey: key), let saved = try? JSONDecoder().decode(MediaListOptions.self, from: data) {
             listing = saved.validated(fields: fieldIDs)
         }
     }
@@ -263,7 +263,7 @@ struct MediaRoundWorkspace: View {
         let options = MediaRoundPresentation(schema: schema) == .cards
             ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
         guard await page.load(api: api, round: roundID, options: options, more: more, drafts: drafts?.read) else { return }
-        if !checkedFilter, let take {
+        if !more, !checkedFilter, let take {
             let hidden = await page.hides(take, api: api, round: roundID)
             guard !Task.isCancelled else { return }
             checkedFilter = true

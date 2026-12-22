@@ -70,6 +70,8 @@ struct MediaTakeLocation: Equatable, Sendable {
     let round: MediaRow
     let state: MediaRoundState
     let item: String
+    /// Off when a later count no longer has the take.
+    var waits = true
 
     /// Why Media review cannot open a take.
     enum Obstacle {
