@@ -2,6 +2,93 @@
 # Executed on Nalgrove by service-gates.sh.
 set -euo pipefail
 umask 077
+
+# Every gate that affected.py registers needs a label here, and the other way
+# round (test_affected_service_gates.py).
+configure_gates() {
+has_s3=false
+has_db=false
+has_client=false
+has_stdio_fixture=false
+has_assembly=false
+has_edge=false
+has_pg_tools=false
+has_pg_cluster_tools=false
+has_recovery_probe=false
+has_move_import=false
+has_move_admin=false
+has_s5=false
+s5_case=s5::s5_move_and_catalog
+has_server_base=false
+has_durable_pg=false
+has_native_cli=false
+has_native_desktop=false
+has_native_capture=false
+has_native_component=false
+test_flags=()
+root_gates=()
+for gate; do
+    case $gate in
+        catalog|catalog_scoped) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
+        harness) has_db=true ;;
+        scenarios)
+            has_assembly=true; has_s3=true; has_db=true; has_client=true; has_pg_tools=true
+            has_move_import=true; has_native_capture=true
+            if [[ ${CHECKLIST_GATE_SKIP_S5:-0} != 1
+                && ,${CHECKLIST_3I_CASES:-$s5_case}, == *,"$s5_case",* ]]; then
+                has_s5=true; has_move_admin=true
+            fi ;;
+        parity_projects) has_assembly=true; has_s3=true; has_db=true ;;
+        parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
+        s3_backend) has_s3=true; has_db=true; has_edge=true ;;
+        object_lifecycle|object_retention|backup_capture|media_intake|incremental_backups|upload_reconcile) has_s3=true; has_db=true ;;
+        activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages|workflow_effort_compare|job_wakeups|reference_layout|workload_budgets) has_db=true ;;
+        native_cli)
+            has_assembly=true; has_s3=true; has_db=true; has_client=true; has_native_cli=true ;;
+        native_capture) has_s3=true; has_db=true; has_client=true; has_native_capture=true; has_native_component=true ;;
+        native_desktop)
+            has_db=true; has_client=true; has_native_desktop=true; has_native_component=true ;;
+        native_handoff|native_t3) has_db=true; has_native_component=true ;;
+        # These need only PostgreSQL. The browser gates serve TLS, objects and
+        # 127.0.0.91:9443 from the test process, in this run's own network namespace.
+        browser_owner_writes|browser_reader|browser_reader_m2|browser_reader_m3|large_board|sql_plans) has_db=true ;;
+        client_protocol) has_client=true; has_stdio_fixture=true ;;
+        move_export) has_client=true ;;
+        server_base) has_server_base=true ;;
+        move_import|move_verify)
+            has_s3=true; has_db=true; has_client=true; has_move_import=true
+            if [[ $gate == move_verify ]]; then has_move_admin=true; fi ;;
+        *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
+    esac
+    case $gate in
+        parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow|object_retention|backup_capture) has_pg_tools=true ;;
+        incremental_backups) has_pg_tools=true; has_pg_cluster_tools=true ;;
+    esac
+    case $gate in
+        catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop) root_gates+=("$gate") ;;
+    esac
+    # Gates that reach a production PostgreSQL durability guard keep default
+    # durability: protect_upgrade (backup_records), the move importer
+    # (move_import, move_verify, scenarios) and move_verify's PostgreSQL
+    # readiness check (move_verify, scenarios) refuse fsync, full_page_writes
+    # or synchronous_commit off (CL-775, CL-790). The cutover owner grant is
+    # tested in checklist-server unit tests, not in service-gates-remote.sh.
+    case $gate in
+        backup_records|move_import|move_verify|scenarios)
+            has_durable_pg=true ;;
+    esac
+    test_flags+=(--test "$gate")
+done
+}
+
+# `--check GATE...` only validates the names. The launcher runs it before it
+# checks, uploads or builds anything.
+if [[ ${1-} == --check ]]; then
+    shift
+    configure_gates "$@"
+    exit 0
+fi
+
 check_gate_quality() {
     local checker=$name-quality
     local -a flags=(--clippy-assembled)
@@ -245,6 +332,8 @@ while [[ $1 != -- ]]; do gates+=("$1"); shift; done
 shift
 all_gates=("$@")
 set -- "${gates[@]}"
+# Refuse an unknown gate of the whole run before this worker takes a slot.
+configure_gates "$@" "${all_gates[@]}"
 name=checklist-gates-$run
 pg=$name-pg
 garage=$name-garage
@@ -1202,78 +1291,6 @@ print(f"Build folder {total / 1e9:.1f} GB (cap {cap_bytes / 1e9:.0f} GB); "
 PY
     echo "Service gate slot $slot could not trim its build folder; continuing." >&2
 
-configure_gates() {
-has_s3=false
-has_db=false
-has_client=false
-has_stdio_fixture=false
-has_assembly=false
-has_edge=false
-has_pg_tools=false
-has_pg_cluster_tools=false
-has_recovery_probe=false
-has_move_import=false
-has_move_admin=false
-has_s5=false
-s5_case=s5::s5_move_and_catalog
-has_server_base=false
-has_durable_pg=false
-has_native_cli=false
-has_native_desktop=false
-has_native_capture=false
-has_native_component=false
-test_flags=()
-root_gates=()
-for gate; do
-    case $gate in
-        catalog|catalog_scoped) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
-        harness) has_db=true ;;
-        scenarios)
-            has_assembly=true; has_s3=true; has_db=true; has_client=true; has_pg_tools=true
-            has_move_import=true; has_native_capture=true
-            if [[ ${CHECKLIST_GATE_SKIP_S5:-0} != 1
-                && ,${CHECKLIST_3I_CASES:-$s5_case}, == *,"$s5_case",* ]]; then
-                has_s5=true; has_move_admin=true
-            fi ;;
-        parity_projects) has_assembly=true; has_s3=true; has_db=true ;;
-        parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
-        s3_backend) has_s3=true; has_db=true; has_edge=true ;;
-        object_lifecycle|object_retention|backup_capture|media_intake|incremental_backups|upload_reconcile) has_s3=true; has_db=true ;;
-        activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages|workflow_effort_compare|job_wakeups|reference_layout|workload_budgets) has_db=true ;;
-        native_cli)
-            has_assembly=true; has_s3=true; has_db=true; has_client=true; has_native_cli=true ;;
-        native_capture) has_s3=true; has_db=true; has_client=true; has_native_capture=true; has_native_component=true ;;
-        native_desktop)
-            has_db=true; has_client=true; has_native_desktop=true; has_native_component=true ;;
-        native_handoff|native_t3) has_db=true; has_native_component=true ;;
-        client_protocol) has_client=true; has_stdio_fixture=true ;;
-        move_export) has_client=true ;;
-        server_base) has_server_base=true ;;
-        move_import|move_verify)
-            has_s3=true; has_db=true; has_client=true; has_move_import=true
-            if [[ $gate == move_verify ]]; then has_move_admin=true; fi ;;
-        *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
-    esac
-    case $gate in
-        parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow|object_retention|backup_capture) has_pg_tools=true ;;
-        incremental_backups) has_pg_tools=true; has_pg_cluster_tools=true ;;
-    esac
-    case $gate in
-        catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop) root_gates+=("$gate") ;;
-    esac
-    # Gates that reach a production PostgreSQL durability guard keep default
-    # durability: protect_upgrade (backup_records), the move importer
-    # (move_import, move_verify, scenarios) and move_verify's PostgreSQL
-    # readiness check (move_verify, scenarios) refuse fsync, full_page_writes
-    # or synchronous_commit off (CL-775, CL-790). The cutover owner grant is
-    # tested in checklist-server unit tests, not in service-gates-remote.sh.
-    case $gate in
-        backup_records|move_import|move_verify|scenarios)
-            has_durable_pg=true ;;
-    esac
-    test_flags+=(--test "$gate")
-done
-}
 configure_gates "$@"
 
 # These images are already cached on Nalgrove. Pull only a missing image.

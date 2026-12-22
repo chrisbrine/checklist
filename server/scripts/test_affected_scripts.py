@@ -33,8 +33,8 @@ class ScriptRuleTests(unittest.TestCase):
             "disposable_caps.py": ["test_disposable_caps", "test_service_gates_caps"],
             "fixture_db_cleanup.py": ["test_fixture_db_cleanup", "test_service_gates_caps"],
             "retire_test_builds.py": ["test_retire_test_builds"],
-            "service-gates-remote.sh": SERVICE_GATE_TESTS,
-            "service-gates.sh": SERVICE_GATE_TESTS,
+            "service-gates-remote.sh": ["test_affected_service_gates", *SERVICE_GATE_TESTS],
+            "service-gates.sh": ["test_affected_service_gates", *SERVICE_GATE_TESTS],
             "service_gates_trash.py": sorted([
                 *SERVICE_GATE_TESTS,
                 "test_affected_inputs",
@@ -86,7 +86,8 @@ class ScriptPlanTests(unittest.TestCase):
 
     def test_service_gate_script_selects_no_service_gate(self):
         _reason, commands, gates = plan(ROOT, {"scripts/service-gates-remote.sh"}, "test", routes=self.routes)
-        self.assertEqual(commands, [unittest_command(test) for test in SERVICE_GATE_TESTS])
+        self.assertEqual(commands, [unittest_command(test) for test in
+                                    ("test_affected_service_gates", *SERVICE_GATE_TESTS)])
         self.assertEqual(gates, set())
 
     def test_rust_change_keeps_its_plan_and_adds_script_tests_last(self):

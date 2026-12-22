@@ -25,8 +25,8 @@ SCRIPT_TESTS = {
     "heavy_budget.json": BUDGET_TESTS,
     "disposable_caps.py": ("test_disposable_caps", "test_service_gates_caps"),
     "fixture_db_cleanup.py": ("test_fixture_db_cleanup", "test_service_gates_caps"),
-    "service-gates-remote.sh": SERVICE_GATE_TESTS,
-    "service-gates.sh": SERVICE_GATE_TESTS,
+    "service-gates-remote.sh": (*SERVICE_GATE_TESTS, "test_affected_service_gates"),
+    "service-gates.sh": (*SERVICE_GATE_TESTS, "test_affected_service_gates"),
     "service_gates_trash.py": (
         *SERVICE_GATE_TESTS,
         "test_affected_inputs",

@@ -104,7 +104,7 @@ From `server/`, with SSH access as the Docker-enabled user on `Nalgrove`:
 ```sh
 ./scripts/service-gates.sh                    # service gates selected by affected.sh
 ./scripts/service-gates.sh --base origin/main # compare with a different Git commit
-./scripts/service-gates.sh --all              # all four service gates
+./scripts/service-gates.sh --all              # every registered service gate
 ```
 
 The runner syncs the current Git working-tree server inputs to
@@ -116,6 +116,11 @@ The runner provisions their synthetic fixtures, supplies the Linux runner's
 removal of its containers on exit, including failure and Ctrl-C. The remote
 Cargo target and downloaded dependencies stay warm between runs. Local
 `check.sh` prints the command to run skipped service gates.
+
+To add a service gate, register it in `affected.py` or an `affected_*.py` module and
+give it a label in `configure_gates` of `service-gates-remote.sh`.
+`test_affected_service_gates.py` fails until both lists match. The launcher refuses a
+gate that the runner does not know before it checks, uploads or builds anything.
 
 ### Running `incremental_backups` and `move_verify` from an agent session
 

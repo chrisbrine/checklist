@@ -468,7 +468,7 @@ class ServiceGateWarmSyncTests(unittest.TestCase):
 
 class ServiceGateArtifactTests(unittest.TestCase):
     def test_only_s3_backend_builds_the_transfer_edge_binary(self):
-        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\nconfigure_gates", 1)[0]
+        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
         script = (
             "configure_gates() {" + config + '\nrole=single\nconfigure_gates "$@"\n'
             'printf "%s %s %s\\n" "$has_s3" "$has_db" "$has_edge"\n'
@@ -611,7 +611,7 @@ cargo() { printf 'cargo=%s\n' "$*"; }
         self.assertEqual(result.returncode, 49, result.stderr)
 
     def test_split_catalog_and_move_verifier_gates_register_their_dependencies(self):
-        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\nconfigure_gates", 1)[0]
+        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
         for gate, cases, flags in (
             ("catalog_scoped", "", "true true true true false false false false"),
             ("move_import", "", "true true true false true false false false"),

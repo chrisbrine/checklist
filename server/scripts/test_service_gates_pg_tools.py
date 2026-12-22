@@ -54,7 +54,7 @@ timeout() {
 
 class IncrementalBackupGateTests(unittest.TestCase):
     def test_incremental_backups_registers_db_s3_and_cluster_pg_tools(self):
-        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\nconfigure_gates", 1)[0]
+        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
         script = (
             "configure_gates() {" + config + '\nrole=single\nconfigure_gates "$@"\n'
             'printf "%s %s %s %s %s\\n" "$has_s3" "$has_db" "$has_pg_tools" '

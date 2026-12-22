@@ -473,6 +473,9 @@ while IFS= read -r gate; do
         gates+=("$target")
     done
 done <<< "$selection"
+if [[ $selection != --linux-audit ]]; then
+    bash scripts/service-gates-remote.sh --check "${gates[@]}"
+fi
 
 started=$SECONDS
 root=/srv/scratch/checklist-gates
