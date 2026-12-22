@@ -82,10 +82,10 @@ VALUES ('00000000-0000-4000-9000-000000000001','00000000-0000-4000-8000-00000000
         current_setting('checklist.fixture_owner'),1);
 INSERT INTO checklist.transfer_admissions(id,grant_id,started_at,deadline)
 VALUES (gen_random_uuid(),'00000000-0000-4000-9000-000000000002',now()-interval '1 minute',now()+interval '10 minutes');
-SELECT checklist.epic_ref_l3_add_values('record','source:rm-foreign-1','reason-mix',
-           ARRAY['00000000-0000-4000-8000-000000000009']),
-       checklist.epic_ref_l3_add_values('record','source:rm-foreign-2','reason-mix',
-           ARRAY['projects/reason-mix/tickets/due/attachment/00000000-0000-4000-8000-00000000000a/v1/retained_by_key']);
+INSERT INTO checklist.epic_incoming_refs(source_kind,source_id,source_project_id,target) VALUES
+    ('record','source:rm-foreign-1','reason-mix','00000000-0000-4000-8000-000000000009'),
+    ('record','source:rm-foreign-2','reason-mix',
+     'projects/reason-mix/tickets/due/attachment/00000000-0000-4000-8000-00000000000a/v1/retained_by_key');
 
 -- Pending ticket work.
 INSERT INTO checklist.workflow_records(id,project_id,task_id,family,revision,state,details)

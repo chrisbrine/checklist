@@ -273,17 +273,19 @@ class Destination(unittest.TestCase):
 
     def test_epic_reference_proof_mutation(self):
         with self.postgres() as read:
-            source, target = read.one("""SELECT json_build_array(e.source, e.target)
-                                         FROM checklist.epic_ref_edges e
-                                         JOIN checklist.epic_ref_targets t ON t.id = e.target
-                                         WHERE EXISTS (SELECT FROM checklist.epics ep WHERE ep.id = t.target)
-                                         ORDER BY e.source, e.target LIMIT 1""")
+            values = read.one("""SELECT json_build_array(source_kind,source_id,source_project_id,target)
+                                 FROM checklist.epic_incoming_refs r
+                                 WHERE EXISTS (SELECT FROM checklist.epics e WHERE e.id=r.target)
+                                 ORDER BY source_kind,source_id,target LIMIT 1""")
+        columns = ("source_kind", "source_id", "source_project_id", "target")
+        parameters = [literal(value) if value is not None else "NULL" for value in values]
+        where = " AND ".join(f"{field} IS NOT DISTINCT FROM {value}" for field, value in zip(columns, parameters))
         try:
-            self.mutate(f"DELETE FROM checklist.epic_ref_edges WHERE source={int(source)} AND target={int(target)}")
+            self.mutate("DELETE FROM checklist.epic_incoming_refs WHERE " + where)
             with self.assertRaisesRegex(Refusal, "destination Epic reference set differs"):
                 self.check()
         finally:
-            self.mutate(f"INSERT INTO checklist.epic_ref_edges (source, target) VALUES ({int(source)}, {int(target)})")
+            self.mutate("INSERT INTO checklist.epic_incoming_refs VALUES (" + ",".join(parameters) + ")")
         self.check()
 
     def test_agents_received_exact_receipts(self):

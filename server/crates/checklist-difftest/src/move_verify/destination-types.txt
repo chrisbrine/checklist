@@ -18,6 +18,7 @@ conversation_participants conversation_id=entity_id generation=revision_number p
 conversations details=small_json id=entity_id project_id=entity_id revision=revision_number
 deliveries deduplication_ref=entity_id details=small_json external_outcome=text hook_state=text id=entity_id message_id=entity_id project_id=entity_id provider_effect_id=text push_state=text recipient_attempt_id=entity_id recipient_generation=revision_number recipient_role=text recipient_session_id=entity_id revision=revision_number state=text storage_order=bigint
 direction_dispositions actor=entity_id attempt_id=entity_id details=small_json direction_id=entity_id disposition=text id=entity_id project_id=entity_id revision=revision_number task_id=entity_id
+epic_incoming_refs source_id=entity_id source_kind=text source_project_id=entity_id target=entity_id
 epic_unproven_sources reason=text source_id=entity_id source_kind=text source_project_id=entity_id
 epics details=small_json id=entity_id key=text name=text project_id=entity_id revision=revision_number storage_order=bigint
 event_fence_counters event_count=bigint family=text max_seq=bigint owner_max_seq=bigint project_id=text project_max_seq=bigint
