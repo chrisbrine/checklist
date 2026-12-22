@@ -193,7 +193,7 @@ private struct MediaTypeHistory: View {
                 Button("Refresh") { refresh = UUID() }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            MediaTypeWorkspace(api: api, typeID: row.id, refresh: refresh, openTicket: openTicket, historyOnly: true)
+            MediaTypeWorkspace(api: api, typeID: row.id, refresh: refresh, openTicket: openTicket, entry: .history)
         }
         .padding(Spacing.page)
         .frame(minWidth: 700, minHeight: 500)

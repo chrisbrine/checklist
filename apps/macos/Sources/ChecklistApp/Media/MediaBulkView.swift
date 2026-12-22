@@ -47,7 +47,7 @@ struct MediaBulkView: View {
             if mode == .explicit { explicitRows }
             if mode == .group { groupPicker }
             actionFields
-            Button("Preview exact selection") { Task { await readPreview() } }.disabled(!canPreview)
+            OwnerStepButton("Preview exact selection", blocked: missingChoice) { Task { await readPreview() } }
             HStack {
                 TextField("Saved bulk operation ID", text: $operationID)
                 Button("Resume saved operation", action: reload)
@@ -96,10 +96,10 @@ struct MediaBulkView: View {
         }
     }
 
-    private var canPreview: Bool {
-        let chosen = switch mode { case .explicit: !selection.isEmpty; case .group: !groupID.isEmpty; case .all: true }
-        return chosen && ([.accepted, .needsLook].contains(disposition) ||
-            !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    private var missingChoice: String? {
+        if mode == .explicit, selection.isEmpty { return "Select at least one item." }
+        if mode == .group, groupID.isEmpty { return "Choose a displayed group." }
+        return MediaDecisionStep.note(note, for: disposition.id)
     }
 
     private func receipts(_ plan: MediaBulkPlan) -> some View {
@@ -122,11 +122,10 @@ struct MediaBulkView: View {
                 Text("This client needs reserved command support to send the prepared chunks.")
                     .foregroundStyle(.secondary)
             }
-            HStack {
+            HStack(alignment: .bottom) {
                 Button("Refresh receipt", action: reload)
                 Button("Send unsent chunks", action: applyUnsent).disabled(api.sendChunk == nil)
-                Button("Prepare failed-only retry") { retryFailed(plan) }
-                    .disabled(plan.unresolved.isEmpty || plan.counts["uncommitted"].integer != 0)
+                OwnerStepButton("Prepare failed-only retry", blocked: plan.retryBlocked) { retryFailed(plan) }
             }.disabled(busy || status.running || status.hasPending)
         }
     }
@@ -269,10 +268,9 @@ private extension MediaBulkView {
             omissions(shown)
             List(shown.rows) { Text($0.title) }
                 .frame(height: 180)
-            HStack {
+            HStack(alignment: .bottom) {
                 Button("Back") { preview = nil }.disabled(status.hasPending)
-                Button("Prepare operation") { send(shown) }.buttonStyle(.borderedProminent)
-                    .disabled(status.hasPending || shown.items.isEmpty)
+                OwnerStepButton("Prepare operation", blocked: shown.blocked ?? status.blocked, prominent: true) { send(shown) }
             }.disabled(status.running)
         }
     }

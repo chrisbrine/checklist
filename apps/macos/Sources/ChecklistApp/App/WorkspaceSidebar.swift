@@ -95,13 +95,7 @@ struct WorkspaceSidebar: View {
                 icon()
                 Text(title).lineLimit(1)
                 Spacer(minLength: 0)
-                if let count, count > 0 {
-                    Text(count.formatted()).checklistFont(.captionStrong)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, Spacing.compact)
-                        .padding(.vertical, Spacing.tight)
-                        .background(.orange, in: Capsule())
-                }
+                WaitingCount(count ?? 0)
             }
             .checklistFont(.body)
             .padding(.vertical, Spacing.compact)

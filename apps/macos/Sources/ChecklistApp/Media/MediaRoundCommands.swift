@@ -37,8 +37,7 @@ struct MediaPublicationSheet: View {
                 Text("\(ready.titles.count) items in the verified ready set")
                 List(Array(ready.titles.enumerated()), id: \.offset) { _, title in Text(title) }
                     .frame(height: 225)
-                Button("Publish this ready set") { send(ready) }
-                    .buttonStyle(.borderedProminent).disabled(status.running || status.hasPending)
+                OwnerStepButton("Publish this ready set", blocked: status.blocked, prominent: true) { send(ready) }
             } else if issue == nil {
                 ProgressView("Checking ready items…")
             }

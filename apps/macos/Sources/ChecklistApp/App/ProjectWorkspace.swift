@@ -31,7 +31,7 @@ struct ProjectWorkspace: View {
 
     private var tabs: some View {
         ProjectWorkspaceTabs(selected: watcher.tab, mediaSelected: reviewingMedia && configuration != nil,
-                             allowsMedia: configuration != nil, chooseTab: chooseTab,
+                             allowsMedia: configuration != nil, waiting: configuration?.waiting, chooseTab: chooseTab,
                              chooseMedia: { mediaProject = watcher.selectedProject?.project.opaqueID })
             .disabled(watcher.navigation.current != nil)
     }
@@ -59,7 +59,7 @@ struct ProjectWorkspace: View {
         guard let read, let client = watcher.client else { return }
         do {
             let configuration = try await ProjectMediaConfiguration.read(
-                project: read.scope.project.project, client: client, namespace: reader.uuidString
+                project: read.scope.project.project, client: client, namespace: reader.uuidString, countingTakes: true
             )
             try Task.checkCancellation()
             guard self.read == read else { return }
@@ -93,6 +93,7 @@ struct ProjectWorkspaceTabs: View {
     let selected: WatchTab
     let mediaSelected: Bool
     let allowsMedia: Bool
+    var waiting: MediaWaiting?
     let chooseTab: (WatchTab) -> Void
     let chooseMedia: () -> Void
 
@@ -106,26 +107,13 @@ struct ProjectWorkspaceTabs: View {
     private var bar: some View {
         HStack(spacing: Spacing.tight) {
             ForEach(WatchTab.allCases, id: \.self) { tab in
-                button(tab.rawValue, selected: !mediaSelected && tab == selected) { chooseTab(tab) }
+                WorkspaceTabButton(tab.rawValue, selected: !mediaSelected && tab == selected) { chooseTab(tab) }
             }
-            if allowsMedia { button("Media review", selected: mediaSelected, action: chooseMedia) }
+            if allowsMedia {
+                WorkspaceTabButton("Media review", selected: mediaSelected, waiting: waiting?.tab, action: chooseMedia)
+            }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Spacing.section)
-    }
-
-    private func button(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).checklistFont(.bodyStrong)
-                .foregroundStyle(selected ? Color.checklistAccentText : Color.checklistSecondaryText)
-                .padding(.horizontal, Spacing.group)
-                .padding(.vertical, Spacing.control)
-                .overlay(alignment: .bottom) {
-                    if selected { Rectangle().fill(Color.checklistAccent).frame(height: 2) }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("projectTab-\(title)")
     }
 }

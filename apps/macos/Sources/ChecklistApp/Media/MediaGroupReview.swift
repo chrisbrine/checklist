@@ -106,10 +106,9 @@ struct MediaGroupReview: View {
             }
             Spacer()
             if allowsQuickDecisions {
-                Button("Keep selected…") { choose("accepted") }.keyboardShortcut("k", modifiers: [.command, .shift])
-                    .disabled(selected == nil)
-                Button("Flag selected…") { choose("needs_look") }.keyboardShortcut("f", modifiers: [.command, .shift])
-                    .disabled(selected == nil)
+                OwnerStepHint(text: selected == nil ? "Select an item to keep or flag it." : nil)
+                Button("Keep selected…") { choose("accepted") }.keyboardShortcut("k", modifiers: [.command, .shift]).disabled(selected == nil)
+                Button("Flag selected…") { choose("needs_look") }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(selected == nil)
             }
         }
     }
@@ -322,7 +321,6 @@ private extension MediaGroupReview {
         fields["cursor"] = cursor.map(WatchValue.string)
         return try await MediaPage(api.query("media_item_page", fields), round: round)
     }
-
 }
 
 private struct MediaGroupRead: Equatable {

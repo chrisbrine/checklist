@@ -68,3 +68,42 @@ package struct OwnerInboxLayout<Queue: View, Detail: View>: View {
         .padding(.top, Spacing.page)
     }
 }
+
+package struct OwnerInboxSectionPicker: View {
+    @Binding private var showTickets: Bool
+
+    package init(showTickets: Binding<Bool>) { _showTickets = showTickets }
+
+    package var body: some View {
+        Picker("Needs You view", selection: $showTickets) {
+            Text("Requests").tag(false)
+            Text("Your Tickets").tag(true)
+        }
+        .labelsHidden().pickerStyle(.segmented).padding(.horizontal, Spacing.page)
+    }
+}
+
+package struct OwnerInboxEmptyState: View {
+    private let title: String
+    private let showsDetail: Bool
+
+    package init(title: String, showsDetail: Bool) {
+        self.title = title
+        self.showsDetail = showsDetail
+    }
+
+    package var body: some View {
+        VStack(spacing: Spacing.small) {
+            Image(systemName: "checkmark.bubble").checklistFont(.title)
+            Text(title).checklistFont(.bodyStrong).accessibilityAddTraits(.isHeader)
+            if showsDetail {
+                Text("Agent questions, file requests and approvals will appear here.")
+                    .checklistFont(.callout)
+            }
+        }
+        .foregroundStyle(Color.checklistSecondaryText)
+        .multilineTextAlignment(.center)
+        .padding(Spacing.page)
+        .allowsHitTesting(false)
+    }
+}

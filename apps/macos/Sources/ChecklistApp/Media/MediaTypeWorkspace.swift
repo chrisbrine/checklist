@@ -8,7 +8,7 @@ struct MediaTypeWorkspace: View {
     let typeID: String
     let refresh: UUID
     let openTicket: (WatchID) -> Void
-    let historyOnly: Bool
+    private let entry: MediaTypeEntry
 
     @State private var issue: String?
     @State private var revision = UUID()
@@ -23,16 +23,18 @@ struct MediaTypeWorkspace: View {
     @State private var creatingRound = false
     @State private var opening: Bool
 
-    init(api: MediaClient, typeID: String, refresh: UUID, openTicket: @escaping (WatchID) -> Void,
-         historyOnly: Bool = false) {
+    init(api: MediaClient, typeID: String, refresh: UUID, openTicket: @escaping (WatchID) -> Void, entry: MediaTypeEntry) {
         self.api = api
         self.typeID = typeID
         self.refresh = refresh
         self.openTicket = openTicket
-        self.historyOnly = historyOnly
-        _state = State(initialValue: historyOnly ? .canceled : .open)
-        _opening = State(initialValue: !historyOnly)
+        self.entry = entry
+        _state = State(initialValue: entry.take?.state ?? (entry == .history ? .canceled : .open))
+        _roundID = State(initialValue: entry.take?.round.id)
+        _opening = State(initialValue: entry == .rounds)
     }
+
+    private var historyOnly: Bool { entry == .history }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
@@ -66,10 +68,16 @@ struct MediaTypeWorkspace: View {
             .fixedSize()
             Picker("Round", selection: $roundID) {
                 Text("Choose a round").tag(String?.none)
-                ForEach(rows) { row in Text(row.title).tag(Optional(row.id)) }
+                ForEach(roundChoices) { row in Text(row.title).tag(Optional(row.id)) }
             }
-            .disabled(rows.isEmpty)
+            .disabled(roundChoices.isEmpty)
         }
+    }
+
+    /// The waiting take's round can be on a later page than the one shown.
+    private var roundChoices: [MediaRow] {
+        guard let round = entry.take?.round, roundID == round.id, !rows.contains(where: { $0.id == round.id }) else { return rows }
+        return [round] + rows
     }
 
     private var pageControls: some View {
@@ -84,7 +92,8 @@ struct MediaTypeWorkspace: View {
     @ViewBuilder private var roundDetail: some View {
         if let roundID {
             MediaRoundWorkspace(api: api, roundID: roundID, openTicket: openTicket,
-                                changed: roundChanged, access: .init(refresh: refresh, historyOnly: historyOnly))
+                                changed: roundChanged, access: .init(refresh: refresh, historyOnly: historyOnly),
+                                take: roundID == entry.take?.round.id ? entry.take?.item : nil)
                 .id(roundID)
         } else {
             ContentUnavailableView(loading || !rows.isEmpty ? "Choose a round" : "No \(state.rawValue) rounds",
@@ -151,6 +160,13 @@ struct MediaTypeWorkspace: View {
             }
         }
     }
+}
+
+/// How a type's rounds open: on the rounds that wait for the owner, in read-only history, or on one waiting take.
+enum MediaTypeEntry: Equatable {
+    case rounds, history, take(MediaTakeLocation)
+
+    var take: MediaTakeLocation? { if case .take(let location) = self { location } else { nil } }
 }
 
 struct MediaRoundLanding: Equatable {

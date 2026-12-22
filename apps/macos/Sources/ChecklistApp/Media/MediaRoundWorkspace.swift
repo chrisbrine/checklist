@@ -10,6 +10,8 @@ struct MediaRoundWorkspace: View {
     let openTicket: (WatchID) -> Void
     let changed: (MediaRoundState?) -> Void
     var access = MediaRoundAccess()
+    /// The waiting take that opened this round.
+    var take: String?
 
     @State private var header: WatchValue?
     @State private var issue: String?
@@ -21,6 +23,7 @@ struct MediaRoundWorkspace: View {
     @State private var listing = MediaListOptions()
     @State private var page = MediaItemsModel()
     @State private var comparing = false
+    @State private var openedTake = false
 
     var body: some View {
         Group {
@@ -241,6 +244,7 @@ struct MediaRoundWorkspace: View {
            let saved = try? JSONDecoder().decode(MediaListOptions.self, from: data) {
             listing = saved.validated(fields: fieldIDs)
         }
+        if take != nil { listing.showEveryItem() }
     }
 
     private func loadItems(more: Bool = false) async {
@@ -251,6 +255,10 @@ struct MediaRoundWorkspace: View {
         guard !Task.isCancelled, !more else { return }
         if let prior = selected, let refreshed = page.rows.first(where: { $0.id.opaqueID == prior.id.opaqueID }) {
             selected = refreshed
+        }
+        if !openedTake, let take, let row = page.rows.first(where: { $0.id.opaqueID == take.opaqueID }) {
+            openedTake = true
+            selected = row
         }
     }
 }

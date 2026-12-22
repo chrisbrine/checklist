@@ -1,22 +1,26 @@
 import AVKit
-import ChecklistStyle
 import SwiftUI
 
-struct MediaPlayback: View {
-    let urls: [URL]
-    var limit = MediaPlaybackBudget.comparison
+package struct MediaPlayback: View {
+    private let urls: [URL]
+    private let limit: MediaPlaybackBudget.Limit
     @State private var players: [AVPlayer] = []
     @State private var playing = false
     @State private var loading = true
     @State private var issue: String?
     @State private var refresh = UUID()
 
-    static func comparison(_ urls: [URL]) -> AnyView? {
+    package init(urls: [URL], limit: MediaPlaybackBudget.Limit = MediaPlaybackBudget.comparison) {
+        self.urls = urls
+        self.limit = limit
+    }
+
+    package static func comparison(_ urls: [URL]) -> AnyView? {
         guard urls.count == 2, urls.allSatisfy({ MediaPlaybackBudget.kind($0) != nil }) else { return nil }
         return AnyView(Self(urls: urls))
     }
 
-    var body: some View {
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             if loading { ProgressView("Checking playback…").controlSize(.small) }
             if let issue { MediaError(message: issue) }

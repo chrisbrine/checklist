@@ -15,6 +15,12 @@ final class MediaCommandState {
 
     var hasPending: Bool { if case .pending = receipt { true } else { false } }
 
+    /// Why no other command can start now.
+    var blocked: String? {
+        if running { return "Wait until the command ends." }
+        return hasPending ? "Settle the pending result first." : nil
+    }
+
     func send(_ command: MediaCommand, using api: MediaClient) async -> WatchValue? {
         await send(using: api) {
             try command.action(using: api)

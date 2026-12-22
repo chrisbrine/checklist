@@ -15,7 +15,7 @@ struct MediaRoundContext: View {
     var body: some View {
         DisclosureGroup("Round context and direction") {
             TextField("Direction for this round", text: $direction, axis: .vertical)
-            Button("Approve direction…", action: setupDirection).disabled(direction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            OwnerStepButton("Approve direction…", blocked: missingDirection, action: setupDirection)
             if !header["attention"].array.isEmpty { reconciliation }
             if let issue { MediaError(message: issue) }
         }
@@ -26,16 +26,21 @@ struct MediaRoundContext: View {
         }
     }
 
+    private var missingDirection: String? {
+        direction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Write the direction first." : nil
+    }
+
     private var reconciliation: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(Array(header["attention_sources"].array.enumerated()), id: \.offset) { _, source in
                 Text(source.text("body", "title") ?? "Changed context").textSelection(.enabled)
             }
             TextField("Reason for resolving the context change", text: $reason, axis: .vertical)
+            OwnerStepHint(text: MediaDecisionStep.reason(reason))
             HStack {
                 Button("Keep pinned…") { setupReconciliation(action: "keep") }
                 Button("Apply changes…") { setupReconciliation(action: "migrate") }
-            }.disabled(reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(MediaDecisionStep.reason(reason) != nil)
         }
     }
 

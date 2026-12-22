@@ -28,12 +28,10 @@ struct MediaCommandDialog: View {
     }
 
     private var controls: some View {
-        HStack {
+        HStack(alignment: .bottom) {
             Spacer()
             Button("Cancel", role: .cancel) { dismiss() }.disabled(status.running)
-            Button(command.title, action: send)
-                .buttonStyle(.borderedProminent)
-                .disabled(status.running || status.hasPending)
+            OwnerStepButton(command.title, blocked: status.blocked, prominent: true, action: send)
         }
     }
 
@@ -52,7 +50,7 @@ struct MediaCommandFeedback: View {
 
     var body: some View {
         if let issue = status.issue { MediaError(message: issue) }
-        if status.running { ProgressView().controlSize(.small) }
+        if status.running { ProgressView("Sending…").controlSize(.small) }
         if case .pending(let id) = status.receipt {
             VStack(alignment: .leading) {
                 Text("Result pending").checklistFont(.bodyStrong)

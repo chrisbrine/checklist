@@ -64,6 +64,7 @@ struct WorkspaceRoot: View {
                                               openStorage: runtime.open))
         }
         .environment(\.ownerInboxLink, state.inboxLink)
+        .environment(\.mediaReviewLink, state.mediaLink)
         .environment(\.ownerNoteLink, state.noteLink)
         .environment(\.ownerNoteDeliveryChanged, .init(send: runtime.refreshNoteDeliveries))
         .environment(\.mediaDecisionDrafts, StoredMediaDecisions.hooks)

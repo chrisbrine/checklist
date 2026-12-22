@@ -1,8 +1,27 @@
 import ChecklistStyle
 import SwiftUI
 
+extension MediaReview {
+    /// The server refuses a longer decision note or context reason.
+    static let textLimit = 4_000
+    static let noteRequired = ["changes_requested", "excluded"]
+
+    /// The dispositions that the server offers for this item and this app can sign.
+    var dispositions: [String] {
+        item["owner_dispositions"].array.compactMap(\.string)
+            .filter(["accepted", "changes_requested", "needs_look", "excluded"].contains)
+    }
+
+    /// The candidate that an approval signs.
+    func approved(_ winner: String?) -> String? {
+        let chosen = winner ?? (candidates.count == 1 ? candidates[0] : nil)
+        return candidates.first { $0.opaqueID == chosen.opaqueID }
+    }
+}
+
 /// The one thing that still blocks a media action, in the order the owner meets it.
-enum MediaDecisionStep {
+/// `MediaReview.decision` refuses exactly the choices that have a step here.
+package enum MediaDecisionStep {
     static func inspection(_ review: MediaReview, inspected: Set<MediaOriginal>) -> String? {
         if review.evidence.isEmpty { return "This item has no original to inspect, so it cannot be decided." }
         if review.hasUnversionedOriginal { return ownerIssue(MediaInspectionIssue.heldVersionMissing) }
@@ -11,16 +30,37 @@ enum MediaDecisionStep {
         return "Open each original above first: \(left.map(\.name).joined(separator: ", "))."
     }
 
-    static func decision(_ review: MediaReview, inspected: Set<MediaOriginal>, disposition: String,
-                         note: String, winner: String) -> String? {
+    static func decision(_ review: MediaReview, inspected: Set<MediaOriginal>, choice: MediaDecisionConfirmation) -> String? {
+        if review.state != "open" { return "This round is not open for decisions." }
         if review.hasContextAttention { return "The round’s context changed. An agent must update the round first." }
-        if let blocked = inspection(review, inspected: inspected) { return blocked }
-        if disposition.isEmpty { return "Choose a disposition." }
-        if disposition == "accepted", review.candidates.count > 1, winner.isEmpty { return "Choose the approved candidate." }
-        let empty = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if ["changes_requested", "excluded"].contains(disposition), empty { return "Add a decision note." }
-        return nil
+        return inspection(review, inspected: inspected) ?? disposition(choice, for: review)
+            ?? note(choice.note, for: choice.disposition)
     }
+
+    private static func disposition(_ choice: MediaDecisionConfirmation, for review: MediaReview) -> String? {
+        if choice.disposition.isEmpty { return "Choose a disposition." }
+        if !review.dispositions.contains(choice.disposition) {
+            return "This item does not allow “\(title(choice.disposition))”."
+        }
+        guard choice.disposition == "accepted", review.approved(choice.winner) == nil else { return nil }
+        if review.candidates.isEmpty { return "This item has no candidate to approve. Choose another disposition." }
+        return "Choose the approved candidate."
+    }
+
+    package static func note(_ text: String, for disposition: String) -> String? {
+        self.text(text, name: "decision note", required: MediaReview.noteRequired.contains(disposition))
+    }
+
+    package static func reason(_ text: String) -> String? { self.text(text, name: "reason", required: true) }
+
+    private static func text(_ text: String, name: String, required: Bool) -> String? {
+        let count = text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count
+        if count == 0 { return required ? "Add a \(name)." : nil }
+        guard count > MediaReview.textLimit else { return nil }
+        return "Shorten the \(name) to \(MediaReview.textLimit.formatted()) characters. It has \(count.formatted())."
+    }
+
+    static func title(_ disposition: String) -> String { disposition == "accepted" ? "Approve" : label(disposition) }
 }
 
 struct MediaDecisionForm: View {
@@ -29,29 +69,25 @@ struct MediaDecisionForm: View {
     @Binding var disposition: String
     @Binding var note: String
     @Binding var winner: String
-    let decide: () -> Void
+    let decide: (MediaDecisionConfirmation) -> Void
 
     var body: some View {
-        if !choices.isEmpty {
+        if !review.dispositions.isEmpty {
             Picker("Disposition", selection: $disposition) {
                 Text("Choose…").tag("")
-                ForEach(choices, id: \.self) { choice in
-                    Text(choice == "accepted" ? "Approve" : label(choice)).tag(choice)
-                }
+                ForEach(review.dispositions, id: \.self) { Text(MediaDecisionStep.title($0)).tag($0) }
             }
             if disposition == "accepted", review.candidates.count > 1 { candidatePicker }
             TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
-            OwnerStepHint(text: blocked)
-            Button("Sign decision for \(review.target.text("title") ?? review.targetID)", action: decide)
-                .buttonStyle(.borderedProminent).tint(.checklistAccent)
-                .disabled(blocked != nil)
+            OwnerStepButton("Sign decision for \(review.target.text("title") ?? review.targetID)",
+                            blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: choice),
+                            prominent: true) { decide(choice) }
         }
     }
 
-    private var choices: [String] { review.item["owner_dispositions"].array.compactMap(\.string) }
-
-    private var blocked: String? {
-        MediaDecisionStep.decision(review, inspected: inspected, disposition: disposition, note: note, winner: winner)
+    /// A saved draft can hold a candidate that this item no longer asks for.
+    private var choice: MediaDecisionConfirmation {
+        .init(disposition: disposition, note: note, winner: review.candidates.count > 1 && !winner.isEmpty ? winner : nil)
     }
 
     private var candidatePicker: some View {

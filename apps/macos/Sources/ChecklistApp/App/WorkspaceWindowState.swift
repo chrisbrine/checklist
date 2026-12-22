@@ -1,3 +1,4 @@
+import ChecklistMedia
 import ChecklistOwner
 import ChecklistTransport
 import ChecklistWatchCore
@@ -12,7 +13,8 @@ final class WorkspaceWindowState {
     let inbox: OwnerInboxModel
     let agents: AgentsModel
     var destination = WorkspaceDestination.tickets
-    var mediaProject: OpaqueID?
+    var mediaProject: OpaqueID? { didSet { if mediaProject == nil { mediaLink = nil } } }
+    private(set) var mediaLink: MediaReviewLink?
     var sheet: WorkspaceSheet?
     var inboxLink: OwnerInboxLink?
     var noteLink: OwnerNoteLink?
@@ -68,7 +70,7 @@ final class WorkspaceWindowState {
     }
 
     func openInbox(project: String, kind: String, id: String) {
-        if kind == "media" { return openMediaReview(project: project) }
+        if kind == "media" { return openMediaReview(project: project, take: id) }
         guard let target = OwnerInboxTarget(project: project, kind: kind, id: id) else { return }
         inboxLink = OwnerInboxLink(target: target)
         mediaProject = nil
@@ -76,10 +78,11 @@ final class WorkspaceWindowState {
     }
 
     /// Media decisions live in the project's Media review, not in Needs You.
-    private func openMediaReview(project: String) {
+    private func openMediaReview(project: String, take: String) {
         if watcher.navigation.current != nil { watcher.close() }
         watcher.selectProject(WatchID(project, project))
         mediaProject = project.opaqueID
+        mediaLink = MediaReviewLink(take: take)
         destination = .tickets
     }
 

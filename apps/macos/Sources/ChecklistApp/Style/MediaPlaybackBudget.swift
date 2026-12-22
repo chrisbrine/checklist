@@ -2,14 +2,14 @@ import AVKit
 import Foundation
 import UniformTypeIdentifiers
 
-enum MediaPlaybackBudget {
-    static let comparison = Limit(takes: 2, bytesPerTake: 500 * 1024 * 1024, aggregateBytes: 1024 * 1024 * 1024,
+package enum MediaPlaybackBudget {
+    package static let comparison = Limit(takes: 2, bytesPerTake: 500 * 1024 * 1024, aggregateBytes: 1024 * 1024 * 1024,
                                   pixels: 3840 * 2160, edge: 8192)
-    static let group = Limit(takes: 8, bytesPerTake: 32 * 1024 * 1024, aggregateBytes: 256 * 1024 * 1024,
+    package static let group = Limit(takes: 8, bytesPerTake: 32 * 1024 * 1024, aggregateBytes: 256 * 1024 * 1024,
                              pixels: 8 * 512 * 512, edge: 1024)
 
-    struct Limit: Sendable {
-        let takes: Int
+    package struct Limit: Sendable {
+        package let takes: Int
         let bytesPerTake: Int
         let aggregateBytes: Int
         let pixels: Int

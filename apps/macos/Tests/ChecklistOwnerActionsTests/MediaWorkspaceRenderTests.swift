@@ -6,6 +6,7 @@ import XCTest
 @testable import ChecklistApp
 @testable import ChecklistMedia
 @testable import ChecklistOwner
+import ChecklistStyle
 @testable import ChecklistTransport
 
 @MainActor
@@ -23,7 +24,8 @@ final class MediaWorkspaceRenderTests: XCTestCase {
             let header = try wire(Self.round(state: "open"))
             let first = try MediaRow(wire(Self.summary("opening", title: "Opening shot", disposition: "pending")))
             let focused = MediaItemDetail(api: api, header: header, row: first, openTicket: { _ in }, changed: {})
-            let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: "render")
+            let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: "render",
+                                                                         countingTakes: true)
             let scene = MediaWorkspace(project: "p", client: fixture.client, configuration: configuration, openTicket: { _ in })
             try await capture("media-browse", scene, folder: folder)
             try await capture("media-open", focused, folder: folder)
@@ -36,6 +38,7 @@ final class MediaWorkspaceRenderTests: XCTestCase {
             let group = MediaGroupReview(api: api, header: header, rows: fixturePage.rows, changed: {})
             try await capture("media-group", group, folder: folder)
             try await openRound(api, folder: folder)
+            try await capture("media-blocked", try await blockedScene(fixture.client), folder: folder)
             XCTAssertFalse(fixture.requests("/v1/queries/media_navigation").isEmpty)
             XCTAssertFalse(fixture.requests("/v1/queries/media_item_get").isEmpty)
             XCTAssertFalse(fixture.requests("/v1/queries/media_item_page").isEmpty)
@@ -45,6 +48,25 @@ final class MediaWorkspaceRenderTests: XCTestCase {
     private func openRound(_ api: MediaClient, folder: URL) async throws {
         let round = MediaRoundWorkspace(api: api, roundID: "round", openTicket: { _ in }, changed: { _ in })
         try await capture("media-item-list", round, folder: folder)
+    }
+
+    /// Every reason that the ticket names, beside its disabled button.
+    private func blockedScene(_ client: ChecklistClient) async throws -> some View {
+        let entry = try InboxEntry(wire(mediaEntry("opening", state: "open", target: "opening-target")))
+        let review = try await MediaReview.read(client, entry: entry)
+        let inspected = Set(review.evidence)
+        func form(_ disposition: String, note: String = "", inspected: Set<MediaOriginal>) -> some View {
+            MediaDecisionForm(review: review, inspected: inspected, disposition: .constant(disposition), note: .constant(note),
+                              winner: .constant("")) { _ in }
+        }
+        let saved = MediaDecisionConfirmation(disposition: "accepted", note: "", winner: "stranger")
+        return VStack(alignment: .leading, spacing: Spacing.group) {
+            form("needs_look", note: String(repeating: "Slower cast. ", count: 1_300), inspected: inspected).frame(maxHeight: 200)
+            form("changes_requested", inspected: inspected)
+            OwnerStepButton("Retry original decision", blocked: MediaDecisionStep.decision(review, inspected: [], choice: saved)) {}
+            OwnerStepButton("Sign without a candidate",
+                            blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: saved), prominent: true) {}
+        }.padding(Spacing.page)
     }
 
     private func capture<Content: View>(_ name: String, _ content: Content, folder: URL,
@@ -62,24 +84,10 @@ final class MediaWorkspaceRenderTests: XCTestCase {
 
     private func render<Content: View>(_ content: Content, mode: ColorScheme, title: String) async throws -> CGImage {
         let size = CGSize(width: 1280, height: 800)
-        let bounds = CGRect(origin: .zero, size: size)
-        let host = NSHostingView(rootView: fixtureSurface(content, size: size, mode: mode, title: title))
-        let window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: mode == .light ? .aqua : .darkAqua)
-        window.contentView = host
-        defer { window.contentView = nil; window.close() }
-        host.frame = bounds
-        host.layoutSubtreeIfNeeded()
+        let view = HostedView(fixtureSurface(content, size: size, mode: mode, title: title), size: size, mode: mode)
+        defer { view.close() }
         try await Task.sleep(for: .milliseconds(450))
-        host.layoutSubtreeIfNeeded()
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: bounds))
-        host.cacheDisplay(in: bounds, to: bitmap)
-        let pixels = try XCTUnwrap(bitmap.cgImage)
-        let renderer = ImageRenderer(content: Image(decorative: pixels, scale: CGFloat(pixels.width) / size.width)
-            .frame(width: size.width, height: size.height))
-        renderer.scale = 1
-        return try XCTUnwrap(renderer.cgImage)
+        return try view.image()
     }
 
     private func fixtureSurface<Content: View>(_ content: Content, size: CGSize, mode: ColorScheme, title: String) -> some View {
@@ -99,7 +107,12 @@ final class MediaWorkspaceRenderTests: XCTestCase {
         switch request.path {
         case "/v1/queries/media_navigation":
             OwnerFixture.respond(reply, data: ["types": [
-                type("editorial", "Editorial review"), type("image", "Image review")
+                type("image", "Image review"), type("editorial", "Editorial review")
+            ]])
+        case "/v1/workspace":
+            OwnerFixture.respond(reply, data: ["owner_inbox": [
+                "version": 1, "status": "open", "actionable_count": 2, "has_more": false, "next_cursor": NSNull(),
+                "rows": ["opening", "title"].map { mediaEntry($0, state: "open", target: "\($0)-target") }
             ]])
         case "/v1/queries/media_type_get":
             OwnerFixture.respond(reply, data: type("editorial", "Editorial review"))
@@ -193,11 +206,12 @@ extension MediaWorkspaceRenderTests {
     }
 
     private func projectTabScene(_ client: ChecklistClient, project: String, expected: Bool, folder: URL) async throws {
-        let read = try await ProjectMediaConfiguration.read(project: project, client: client, namespace: "project-tab-render")
+        let read = try await ProjectMediaConfiguration.read(project: project, client: client, namespace: "project-tab-render",
+                                                            countingTakes: true)
         XCTAssertEqual(read.isEnabled, expected)
         let scene = VStack(spacing: 0) {
             ProjectWorkspaceTabs(selected: .tickets, mediaSelected: read.isEnabled, allowsMedia: read.isEnabled,
-                                 chooseTab: { _ in }, chooseMedia: {})
+                                 waiting: read.waiting, chooseTab: { _ in }, chooseMedia: {})
             if read.isEnabled {
                 MediaWorkspace(project: project, client: client, configuration: read, openTicket: { _ in })
             } else {

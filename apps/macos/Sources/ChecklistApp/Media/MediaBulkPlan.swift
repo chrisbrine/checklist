@@ -31,6 +31,10 @@ struct MediaBulkPlan {
     var id: String { operation["id"].string ?? "" }
     var unresolved: [String] { ids("failed_item_ids") + ids("uncommitted_item_ids") }
     var counts: WatchValue { operation["counts"] }
+    var retryBlocked: String? {
+        if counts["uncommitted"].integer != 0 { return "Send the unsent chunks first." }
+        return unresolved.isEmpty ? "No item failed, so there is nothing to retry." : nil
+    }
 
     func unsent(in project: String) throws -> [MediaReservedChunk] {
         let operationID = try operation.requiredText("id")
@@ -92,6 +96,7 @@ struct MediaBulkPreview {
     let agentChanges: Int
 
     var omitted: Int64 { omissions.values.reduce(0, +) }
+    var blocked: String? { items.isEmpty ? "No item in this selection can take this decision." : nil }
 
     init(snapshot: WatchValue, query: MediaBulkSelection, choice: MediaBulkChoice,
          drafts: [OpaqueID: WatchValue] = [:]) throws {

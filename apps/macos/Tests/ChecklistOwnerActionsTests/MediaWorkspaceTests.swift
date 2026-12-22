@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import ChecklistMedia
 @testable import ChecklistOwner
+@testable import ChecklistStyle
 @testable import ChecklistTransport
 
 @MainActor

@@ -148,20 +148,17 @@ struct MediaReview: Sendable {
         _ disposition: String, note: String, winner: String?, inspected: MediaInspection?, client: ChecklistClient
     ) throws -> OwnerAction {
         guard !hasUnversionedOriginal else { throw MediaInspectionIssue.heldVersionMissing }
-        let allowed = item["owner_dispositions"].array.compactMap(\.string)
         guard state == "open", !hasContextAttention,
-              let inspection, inspected == inspection, allowed.contains(disposition),
-              ["accepted", "changes_requested", "needs_look", "excluded"].contains(disposition)
+              let inspection, inspected == inspection, dispositions.contains(disposition)
         else { throw WatchIssue.changed }
         let body = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        if ["changes_requested", "excluded"].contains(disposition), body.isEmpty { throw ClientError.invalidRequest }
-        guard body.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
+        if Self.noteRequired.contains(disposition), body.isEmpty { throw ClientError.invalidRequest }
+        guard body.unicodeScalars.count <= Self.textLimit else { throw ClientError.invalidRequest }
         var fields = fence.fields
         fields["disposition"] = .string(disposition)
         if !body.isEmpty { fields["note"] = .string(body) }
         if disposition == "accepted" {
-            guard let candidate = winner ?? (candidates.count == 1 ? candidates.first : nil),
-                  candidates.contains(where: { $0.opaqueID == candidate.opaqueID }) else { throw ClientError.invalidRequest }
+            guard let candidate = approved(winner) else { throw ClientError.invalidRequest }
             fields["winner_id"] = .string(candidate)
         }
         if disposition == "changes_requested", candidates.count > 1 { fields["none_fit"] = .boolean(true) }
@@ -198,7 +195,7 @@ struct MediaReview: Sendable {
         let ids = try attention.map { try $0.requiredText("id") }
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard state == "draft", !ids.isEmpty,
-              Set(ids.map(\.opaqueID)).count == ids.count, !reason.isEmpty, reason.utf8.count <= 4_000 else {
+              Set(ids.map(\.opaqueID)).count == ids.count, !reason.isEmpty, reason.unicodeScalars.count <= Self.textLimit else {
             throw ClientError.invalidRequest
         }
         return try OwnerAction("media_context_reconcile", project: entry.id.project, subject: roundID, fields: [

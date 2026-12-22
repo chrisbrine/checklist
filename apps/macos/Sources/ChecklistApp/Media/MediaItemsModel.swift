@@ -30,6 +30,14 @@ struct MediaListOptions: Equatable, Codable {
         if shown && columns.count < Self.columnsLimit { columns.append(id) }
     }
 
+    /// A saved filter must not hide the take that opened the round.
+    mutating func showEveryItem() {
+        disposition = ""
+        suggestions = nil
+        showSuggestionsOnly = false
+        hasNote = false
+    }
+
     func validated(fields: Set<String>) -> Self {
         var valid = self
         valid.columns = columns.filter(fields.contains)

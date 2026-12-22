@@ -41,6 +41,7 @@ struct OwnerMediaView: View {
             }
             decisionReceipt
             Button("Refresh review") { Task { await refresh(useCurrentTarget: true) } }.disabled(busy)
+            OwnerStepHint(text: working)
         }
         .task { await refresh() }
         .overlay(alignment: .bottom) {
@@ -48,6 +49,8 @@ struct OwnerMediaView: View {
                                  note: $note, winner: $winner, committed: decision?.isPending == false))
         }
     }
+
+    private var working: String? { busy && review != nil ? "Working. The buttons return when this step ends." : nil }
 
     @ViewBuilder private var decisionReceipt: some View {
         if let decision {
@@ -92,14 +95,16 @@ struct OwnerMediaView: View {
             if review.state == "draft" {
                 draftActions(review)
             } else if case .pending(let id) = decision, let confirmation = decisionConfirmation {
-                Text(confirmation.disposition == "accepted" ? "Approve" : label(confirmation.disposition))
+                Text(MediaDecisionStep.title(confirmation.disposition))
                 if !confirmation.note.isEmpty { Text(confirmation.note) }
                 if let winner = confirmation.winner { Text(winner) }
-                Button("Retry original decision") { Task { await decide(review, retry: id) } }
-                    .disabled(inspection(review) == nil)
+                OwnerStepButton("Retry original decision",
+                                blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: confirmation)) {
+                    Task { await decide(review, confirmation, retry: id) }
+                }
             } else if decision == nil {
                 MediaDecisionForm(review: review, inspected: inspected, disposition: $disposition, note: $note,
-                                  winner: $winner) { Task { await decide(review) } }
+                                  winner: $winner) { choice in Task { await decide(review, choice) } }
             }
         }
         .disabled(busy)
@@ -116,16 +121,16 @@ struct OwnerMediaView: View {
         } else if review.hasContextAttention {
             mediaContextFacts(.reconcile, review: review)
             TextField("Reason for applying these changes", text: $reconciliationReason).textFieldStyle(.roundedBorder)
-            Button("Apply these context changes") {
+            OwnerStepButton("Apply these context changes", blocked: MediaDecisionStep.reason(reconciliationReason)) {
                 Task { await changeContext(.reconcile, review: review) }
             }
-            .disabled(reconciliationReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } else if publication == nil {
             publicationPreview(review)
         } else if case .pending(let id) = publication, let confirmation = publicationConfirmation,
                   confirmation.item.opaqueID == entry.id.id.opaqueID {
-            Button("Retry original publication") { Task { await publish(review: review, retry: id) } }
-                .disabled(inspection(review) == nil)
+            OwnerStepButton("Retry original publication", blocked: MediaDecisionStep.inspection(review, inspected: inspected)) {
+                Task { await publish(review: review, retry: id) }
+            }
         }
     }
 
@@ -146,20 +151,20 @@ struct OwnerMediaView: View {
             if kind == .reconcile {
                 TextField("Original reason", text: $reconciliationReason).textFieldStyle(.roundedBorder)
             }
-            Button("Retry original context action") { Task { await changeContext(kind, review: review, retry: id) } }
-                .disabled(kind == .reconcile && reconciliationReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            OwnerStepButton("Retry original context action",
+                            blocked: kind == .reconcile ? MediaDecisionStep.reason(reconciliationReason) : nil) {
+                Task { await changeContext(kind, review: review, retry: id) }
+            }
         }
     }
 
     @ViewBuilder private func publicationPreview(_ review: MediaReview) -> some View {
-        OwnerStepHint(text: MediaDecisionStep.inspection(review, inspected: inspected))
-        Button("Preview ready items") { Task { await prepare(review) } }
-            .disabled(inspection(review) == nil)
+        let blocked = MediaDecisionStep.inspection(review, inspected: inspected)
+        OwnerStepButton("Preview ready items", blocked: blocked) { Task { await prepare(review) } }
         if let preview {
             Text("Ready items in \(review.round.text("title") ?? review.roundID)").font(.headline)
             readyItems(preview.items)
-            Button("Publish these ready items") { Task { await publish(preview, review: review) } }
-                .disabled(inspection(review) == nil)
+            OwnerStepButton("Publish these ready items", blocked: blocked) { Task { await publish(preview, review: review) } }
         }
     }
 
@@ -385,23 +390,17 @@ struct OwnerMediaView: View {
         }
     }
 
-    @MainActor private func decide(_ review: MediaReview, retry: String? = nil) async {
+    @MainActor private func decide(_ review: MediaReview, _ confirmed: MediaDecisionConfirmation, retry: String? = nil) async {
         await run {
             let target = MediaFeature.decision.scope(for: entry)
-            let confirmed: MediaDecisionConfirmation
-            if let retry {
-                guard decision?.id.opaqueID == retry.opaqueID, let saved = decisionConfirmation else { throw WatchIssue.changed }
-                confirmed = saved
-            } else {
-                guard decision == nil, try await client.featureCommand(for: target) == nil else { throw WatchIssue.changed }
-                confirmed = .init(disposition: disposition, note: note, winner: winner.isEmpty ? nil : winner)
-            }
             let result: OwnerResult
             if let retry {
+                guard decision?.id.opaqueID == retry.opaqueID, decisionConfirmation == confirmed else { throw WatchIssue.changed }
                 let action = try confirmed.action(review: review, inspected: inspection(review), client: client)
                 let scope = try await client.currentScope()
                 result = try await action.retry(retry, using: client, scope: scope, feature: target)
             } else {
+                guard decision == nil, try await client.featureCommand(for: target) == nil else { throw WatchIssue.changed }
                 result = try await confirmed.send(review: review, inspected: inspection(review), using: client)
             }
             decision = result

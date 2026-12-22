@@ -133,7 +133,7 @@ public struct OwnerInboxView: View {
                 ProgressView("Loading Needs You…")
             } else if model.issue == nil {
                 if model.searchTerm != nil { Text("No matching requests").foregroundStyle(.secondary) }
-                else { OwnerInboxEmptyState(status: model.status) }
+                else { OwnerInboxEmptyState(title: model.status.emptyTitle, showsDetail: model.status == .open) }
             }
         }
     }
@@ -188,17 +188,6 @@ public struct OwnerInboxView: View {
 
     private func discardInvisibleSelection() {
         if selection == nil { selected = nil }
-    }
-}
-
-struct OwnerInboxSectionPicker: View {
-    @Binding var showTickets: Bool
-    var body: some View {
-        Picker("Needs You view", selection: $showTickets) {
-            Text("Requests").tag(false)
-            Text("Your Tickets").tag(true)
-        }
-        .labelsHidden().pickerStyle(.segmented).padding(.horizontal, Spacing.page)
     }
 }
 
@@ -297,26 +286,9 @@ extension InboxEntry.Kind {
     }
 }
 
-private struct OwnerInboxEmptyState: View {
-    let status: InboxStatus
-
-    var body: some View {
-        VStack(spacing: Spacing.small) {
-            Image(systemName: "checkmark.bubble").checklistFont(.title)
-            Text(title).checklistFont(.bodyStrong).accessibilityAddTraits(.isHeader)
-            if status == .open {
-                Text("Agent questions, file requests and approvals will appear here.")
-                    .checklistFont(.callout)
-            }
-        }
-        .foregroundStyle(Color.checklistSecondaryText)
-        .multilineTextAlignment(.center)
-        .padding(Spacing.page)
-        .allowsHitTesting(false)
-    }
-
-    private var title: String {
-        switch status {
+private extension InboxStatus {
+    var emptyTitle: String {
+        switch self {
         case .open: "You’re all caught up"
         case .snoozed: "No snoozed requests"
         case .answered: "No saved responses"

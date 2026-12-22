@@ -7,11 +7,7 @@ extension DesktopAlertDelivery {
         let scope = try await client.currentScope()
         let installation = scope.alertKey
         guard preferences.enabled else { clear(); return }
-        let reader = StorageClient(client)
-        async let inbox = AlertProjection.requests(reader)
-        async let media = AlertProjection.requests(reader, kind: "media")
-        async let tickets = AlertProjection.tickets(reader)
-        let assigned = try await inbox + media + tickets
+        let assigned = try await AlertProjection.assigned(StorageClient(client))
         try Task.checkCancellation()
         guard try await client.currentScope() == scope else { throw ClientError.stale }
         await update(assigned + deliveryIssues(in: scope), installation: installation, preferencesInstallation: scope.serverID)
@@ -38,6 +34,23 @@ extension DesktopAlertDelivery {
 }
 
 enum AlertProjection {
+    /// Every record that can alert the owner now. A failed request or ticket list fails the whole read.
+    static func assigned(_ client: StorageClient) async throws -> [DesktopAlertSignal] {
+        async let inbox = requests(client)
+        async let takes = media(client)
+        async let owned = tickets(client)
+        return try await inbox + takes + owned
+    }
+
+    /// A server that does not have the media list refuses it. Then no media alert is current, so shown ones
+    /// go away. An older server returns waiting takes in the request list instead, and their alerts stay.
+    /// Any other failure, such as a lost connection, fails the read and leaves every shown alert in place.
+    private static func media(_ client: StorageClient) async throws -> [DesktopAlertSignal] {
+        do { return try await requests(client, kind: "media") }
+        catch ClientError.refused(400, _) { return [] }
+        catch let error as ClientError where error.isUnavailableProjection { return [] }
+    }
+
     static func requests(_ client: StorageClient, kind: String? = nil) async throws -> [DesktopAlertSignal] {
         try await pages { cursor in
             var fields = ["surface": "requests", "owner_inbox_status": "open", "limit": "50"]

@@ -44,6 +44,22 @@ package struct OwnerIssueBanner: View {
     }
 }
 
+/// A problem in one part of Media review.
+package struct MediaError: View {
+    private let message: String
+
+    package init(message: String) { self.message = message }
+
+    package var body: some View {
+        Label(message, systemImage: "exclamationmark.circle")
+            .checklistFont(.caption)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .checklistCard(padding: Spacing.control)
+    }
+}
+
 /// Says why the action below it is disabled.
 package struct OwnerStepHint: View {
     private let text: String?
@@ -56,5 +72,32 @@ package struct OwnerStepHint: View {
                 .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// A button that names the reason while it is disabled.
+package struct OwnerStepButton: View {
+    private let title: String
+    private let blocked: String?
+    private let prominent: Bool
+    private let action: () -> Void
+
+    package init(_ title: String, blocked: String?, prominent: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.blocked = blocked
+        self.prominent = prominent
+        self.action = action
+    }
+
+    package var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            OwnerStepHint(text: blocked)
+            if prominent { button.buttonStyle(.borderedProminent).tint(.checklistAccent) }
+            else { button }
+        }
+    }
+
+    private var button: some View {
+        Button(title, action: action).disabled(blocked != nil).accessibilityHint(blocked ?? "")
     }
 }

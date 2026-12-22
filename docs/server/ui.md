@@ -166,8 +166,11 @@ Agent note · queued / acknowledged          [Add note]
 File or evidence                  [Back] [Close]
 Name · version · source · SHA-256 · availability
 [Preview] [Original] [Quick Look]
-Preview or exact comparison       [Mark inspected when requested]
+Preview or exact comparison       [Mark inspected when requested, not for media]
 ```
+
+A media original has no Mark inspected button. In Media review, opening the
+verified original marks it, and a file that fails verification stays unmarked.
 
 Use scoped `task_get` and `task_context` resources, `history_list`,
 `relation_list` and `attachment_list`; see the [route manifest](api.md#route-manifest).
@@ -217,6 +220,14 @@ Ticket · requester · exact target · current form revision
 [Inspect evidence] [Compare exact versions] [Choose requested file]
 [Pass / Changes requested / Not checked] as offered by this form
 Answer and evidence notes                                [Send answer]
+```
+
+```text
+Media review (4)                  [Review type]  4 takes wait for your decision
+[Round status] [Round]            [Refresh round] [Actions]
+Verify an item: [Inspect original] [Disposition] [Decision note]
+(i) Open each original above first: take.mp4.
+[Sign decision, disabled until no reason is left]
 
 For a first Draft media decision
 Publish ready items: [round and exact targets]          [Publish ready items]
@@ -236,11 +247,32 @@ status filter or inbox count change before implementation. Preserve the
 workspace compatibility projection for existing callers.
 
 Media decisions do not appear in Needs You or its count (owner direction,
-22 December 2026; CL-811). They live in the project's Media review tab, which
-starts on Open rounds, falls back to Draft when none is open, and selects a
-single round by itself. Media alerts read `owner_inbox_kind=media` and open that
-tab. Opening a verified original counts as inspecting it. While a decision or
-publication is blocked, the form names the missing step beside the button.
+22 December 2026; CL-811). They live in the project's Media review tab. The tab
+shows how many takes of that project wait for the owner (CL-814). The Mac reads
+them from `owner_inbox_kind=media`, which covers every visible project, and
+keeps the rows of the selected project.
+
+Media review opens the type and round of the first waiting take. It resolves
+the type through `media_round_header`, clears saved list filters that could hide
+the take, and selects the item in the item list. The count in the header opens
+the first waiting take again. A media alert opens its own take the same way. When
+that take no longer waits, Media review says so and opens the next one. With no
+waiting take, it starts on Open rounds, falls back to Draft when none is open,
+and selects a single round by itself. When the server refuses the list, the tab
+stays without a count and Media review names the failed read.
+
+Opening a verified original counts as inspecting it. Every disabled decision,
+publication and retry button names its reason, including both Retry original
+buttons after a relaunch, group decisions and the context reasons. The reasons
+match what the client refuses to sign: a missing inspection, disposition,
+candidate or note, a disposition that the item does not offer, and a decision
+note or context reason over 4,000 characters, which is the server's limit.
+
+Desktop alerts read requests, waiting takes and assigned tickets. When the
+server does not have the takes list, it refuses it, and request and ticket alerts
+continue. Shown media alerts then go away, unless the server is older and still
+returns waiting takes in the request list. Any other failure of any list changes
+no alert until the next read succeeds.
 
 Keep a compact exact-target media verification detail for published items that
 need an owner decision and ready items in Draft rounds whose adopted types set
@@ -440,7 +472,7 @@ or operator routes do not gain agent authority. See the
 | Installation-wide orchestrator settings | **Merge** the designation read into Connection. Use `orchestrator_designation_apply_answer` through MCP for eligible application of the exact verified owner response. Keep designation/revocation as explicit signed owner security decisions, separate from project Triages. |
 | Backup alerts, retention editor, pin/prune, backup/export/restore preview, settle missing catalog, cleanup settings and jobs | **Drop** local operations panels. **Merge** genuine owner consent or missing-file requests into Needs You. **Agents** use `backup_create`, `backup_retention_get`, `backup_retention_apply_answer`, `backup_pin`, `backup_prune_preview`, `backup_prune`, `storage_missing_settle`, `cleanup_job_list`, `cleanup_job_cancel` and `cleanup_job_retry` where granted. Portable export, owner-direct retention and recovery retain their typed or operator channels. |
 | Media workspace, type create/adopt/rename/retire, round draft/intake/import/publication, item/round linking, list settings | **Agents** use `media_type_create`, `media_type_adopt`, `media_type_adopt_starter`, `media_type_revise`, `media_type_retire`, `media_round_create`, `media_intake_preview`, `media_intake_revise`, `media_intake_capture`, `media_intake_confirm`, `media_round_publish`, `media_item_link_task` and `media_round_link_task` under existing workspace, policy and exact-target checks. **Drop** standalone workspace/operator menus and the app-only `media_item_create` authoring control. |
-| Media comparisons, direction grid, quick review, context review, suggestions, bulk decisions, decision withdrawal | **Merge** exact-target comparison, owner disposition, the eligible first Draft decision with publication and required context approval into Needs You. **Drop** standalone grid, suggestion adoption/dismissal, bulk panels and withdrawal controls. Retain their history and signed route contracts. Owner verdicts require the trusted owner channel. |
+| Media comparisons, direction grid, quick review, context review, suggestions, bulk decisions, decision withdrawal | **Merge** exact-target comparison, owner disposition, the eligible first Draft decision with publication and required context approval into Media review, not Needs You (CL-811). **Drop** standalone grid, suggestion adoption/dismissal, bulk panels and withdrawal controls. Retain their history and signed route contracts. Owner verdicts require the trusted owner channel. |
 | Media close/cancel/archive/delete, successor, send result and rework management | **Agents** use `media_round_finish`, `media_round_cancel`, `media_round_archive`, `media_round_delete`, `media_round_successor`, `media_rework_preview` and `media_rework_create` when eligible. **Drop** round administration and the app-only `media_round_send_result` control. Keep existing authority and receipts. |
 
 Media MCP writes require an eligible enrolled worker in the selected project and
