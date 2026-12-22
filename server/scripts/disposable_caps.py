@@ -3,13 +3,14 @@
 
   disposable_caps.py flags [--role pg|garage|runner] [--memory SIZE] [--tmpfs MOUNT[:OPTS]]...
       Print `docker create`/`docker run` arguments, one per line:
-      --memory X --memory-swap X (no swap), --device-write-bps DEVICE:RATE on
-      the backing device, and each --tmpfs with a bounded size=.
+      --memory X --memory-swap TOTAL, --device-write-bps DEVICE:RATE on
+      the backing device, and each --tmpfs with a bounded size=. The pg role
+      also covers the image volume, labels the container and sets --rm.
   disposable_caps.py describe [--role ROLE] [--memory SIZE]
       Print the caps as one line for logs and performance evidence.
   disposable_caps.py readback (--pid PID | --cgroup DIR)
       Print the applied cgroup v2 io.max, memory.max and memory.swap.max.
-  disposable_caps.py bulk-dir NAME
+  disposable_caps.py bulk-dir [--new] NAME
       Create (mode 0700) and print NAME under the host's HDD bulk test-data
       root; exit 1 when the host has none or it is not writable.
   disposable_caps.py pg-args
@@ -29,6 +30,7 @@ from pathlib import Path
 import heavy_budget
 
 READBACK_FILES = ("io.max", "memory.max", "memory.swap.max", "memory.peak")
+PG_VOLUME = "/var/lib/postgresql"
 
 
 def device_numbers(path):
@@ -69,7 +71,7 @@ def write_caps(budget):
     return caps
 
 
-def bulk_dir(budget, name):
+def bulk_dir(budget, name, *, new=False):
     """Create and return NAME under the HDD bulk data root, or raise BudgetError."""
     root = budget.get("bulk_data_root")
     if not root or not Path(root).is_dir():
@@ -77,7 +79,7 @@ def bulk_dir(budget, name):
     if "/" in name or name in ("", ".", ".."):
         raise heavy_budget.BudgetError(f"bulk directory name {name!r} must be one path component")
     path = Path(root, name)
-    path.mkdir(mode=0o700, exist_ok=True)
+    path.mkdir(mode=0o700, exist_ok=not new)
     if not os.access(path, os.W_OK | os.X_OK):
         raise heavy_budget.BudgetError(f"{path} is not writable by uid {os.getuid()}")
     return path
@@ -101,6 +103,12 @@ def bounded_tmpfs(spec, default_size, memory_bytes):
     return f"{mount}:{','.join(parts)}"
 
 
+def swap_mib(budget):
+    # With equal limits Docker omits MemorySwapMax on its systemd scope.
+    # A daemon reload then silently restores unlimited swap on Nalgrove.
+    return 1 if budget["host"] == "nalgrove" else 0
+
+
 def flags(budget, role=None, memory=None, tmpfs=(), write_cap=True):
     """Return the docker arguments for one disposable container."""
     chosen = heavy_budget.role_budget(budget, role)
@@ -109,7 +117,14 @@ def flags(budget, role=None, memory=None, tmpfs=(), write_cap=True):
     tmpfs_size = chosen["tmpfs_size"]
     if heavy_budget.parse_size(tmpfs_size) > memory_bytes:
         tmpfs_size = memory
-    result = ["--memory", memory, "--memory-swap", memory]
+    total = memory_bytes + (swap_mib(budget) << 20)
+    result = ["--memory", memory, "--memory-swap", str(total)]
+    if role == "pg":
+        # PG 19 declares the parent even when PGDATA points at a separate bind.
+        # Never rely on the caller remembering -v when removing a container.
+        result += ["--rm", "--label", "org.checklist.test=1", "--label", "org.checklist.test.role=pg"]
+        if not any(spec.partition(":")[0].rstrip("/") == PG_VOLUME for spec in tmpfs):
+            tmpfs = [PG_VOLUME, *tmpfs]
     if write_cap and chosen["write_cap"]:
         for device, rate in write_caps(budget):
             result += ["--device-write-bps", f"{device}:{rate}"]
@@ -123,7 +138,7 @@ def describe(budget, role=None, memory=None):
     writes = ", ".join(f"{rate}/s on {device} ({':'.join(map(str, device_numbers(device)))})"
                        for device, rate in write_caps(budget)) if chosen["write_cap"] else "none"
     return (f"caps on {budget['host']}: write {writes}, "
-            f"memory {memory or chosen['memory']}, swap 0 (memory-swap = memory), "
+            f"memory {memory or chosen['memory']}, swap {swap_mib(budget)} MiB, "
             f"tmpfs size {chosen['tmpfs_size']} by default (never above memory)")
 
 
@@ -161,7 +176,9 @@ def parse_args(argv):
     target = back.add_mutually_exclusive_group(required=True)
     target.add_argument("--pid", type=int)
     target.add_argument("--cgroup")
-    commands.add_parser("bulk-dir").add_argument("name")
+    bulk = commands.add_parser("bulk-dir")
+    bulk.add_argument("name")
+    bulk.add_argument("--new", action="store_true", help="refuse an existing directory")
     commands.add_parser("pg-args")
     return parser.parse_args(argv)
 
@@ -171,7 +188,7 @@ ACTIONS = {
     "describe": lambda args, budget: [describe(budget, args.role, args.memory)],
     "readback": lambda args, _budget: [f"{name}: {value}" for name, value in
                                        readback(args.cgroup or cgroup_of(args.pid)).items()],
-    "bulk-dir": lambda args, budget: [str(bulk_dir(budget, args.name))],
+    "bulk-dir": lambda args, budget: [str(bulk_dir(budget, args.name, new=args.new))],
     "pg-args": lambda _args, budget: pg_args(budget),
 }
 

@@ -51,11 +51,21 @@ handles abandoned tasks and cold incremental sessions.
 Before an affected run in the shared checkout, Checklist checks for more than
 40 GB of recognized debug test executables. It keeps the two newest builds
 of each test configuration and any used or changed in the past 72 hours.
-These protections can keep the total above 40 GB. Preview eligible builds
-with `python3 -B scripts/retire_test_builds.py` from `server/`. With `--apply`
+These protections can keep the total above 40 GB.
+
+Workspace libraries are checked separately on every run, even below that
+threshold. A matching pair of newer Cargo builds is necessary but insufficient.
+A Rust input listed by both the old unit and the newest one must have changed
+after the old output and before the newer compilation. The workspace manifest,
+depfile and fingerprint must agree. Compiler, flags, features, target, profile,
+dependency identities and configuration must match. Checks (metadata only)
+are separate from builds (metadata and archive). Keep both newest versions,
+hard-linked outputs, third-party crates, unknown layouts, and units read or
+changed within 72 hours. A migration that resets inode timestamps restarts
+this idle period. Preview eligible builds with `python3 -B scripts/retire_test_builds.py` from `server/`. With `--apply`
 the script takes the Cargo locks, checks for users and moves verified test
-executables, depfiles and fingerprints to `/workspaces/.trash/`. A busy
-profile stays in place. The script leaves custom targets, dependencies,
+executables or workspace libraries with depfiles and fingerprints to
+`/workspaces/.trash/`. A busy profile stays in place. It leaves custom targets,
 incremental caches, releases and unknown outputs alone. It moves fingerprints
 first so Cargo rebuilds a unit if the move is interrupted. The sweep pins
 regular outputs, including fingerprint files, with write leases. It checks
@@ -154,15 +164,44 @@ service-gate layout:
 To reproduce the full service-gate layout on Nalgrove from an agent session
 (using disposable containers as root, matching `server/scripts/service-gates-remote.sh`):
 
-Every container below carries the per-host caps from
-`server/scripts/heavy_budget.json` (CL-775), as the gate script does. Get the
-`docker run` arguments from the helper, for example
-`mapfile -t caps <<< "$(python3 -B /srv/ai/workspaces/checklist/server/scripts/disposable_caps.py flags --role pg --tmpfs /var/lib/postgresql)"`
-in a script file (the Fleet delete guard refuses process substitution) and
-start the container with `docker run "${caps[@]}" ...`. On Nalgrove the
-`pg` role gives `--memory 4g --memory-swap 4g --device-write-bps /dev/md0:48mb
---device-write-bps /dev/md127:96mb --tmpfs /var/lib/postgresql:size=256m`; use `--role garage` (512 MiB, tmpfs
-448 MiB) and `--role runner` (6 GiB, tmpfs 4 GiB) for the other two, and pass
+For ad hoc PostgreSQL on Nalgrove, run the test command inside the
+lifetime of one fixture. For example, from the host checkout's `server/` directory
+
+```bash
+./scripts/disposable_pg.sh -- bash -ec '
+  docker exec "$CHECKLIST_PG_CONTAINER" psql -U postgres -d checklist_2b -c "SELECT 1"
+'
+```
+
+The runner creates a fresh private HDD directory and starts PG 19 with no
+published ports. Set `CHECKLIST_PG_NETWORK` to your disposable network when
+sharing the namespace with a runner. Use `--durable` before `--` for the
+durability guards below. Keep all fixture consumers inside the command.
+On exit, failure, HUP, INT or TERM it removes only its own container with
+volumes, checks for survivors, then sends the directory to Fleet Trash.
+A cleanup error fails the run and prints the run label and directory.
+After an untrappable kill, match the exact `org.checklist.test.pg-run`
+label, container name and HDD bind to the recorded run. Verify the owner
+and consumers have stopped before recovering the leftover by ID. Never sweep
+by the shared test label alone.
+
+For custom gates, get each container's caps from the helper (CL-775).
+Check the command status before passing its output to Docker.
+
+```bash
+caps_text=$(python3 -B scripts/disposable_caps.py flags --role pg) || exit 1
+mapfile -t caps <<< "$caps_text"
+```
+
+Use `docker run "${caps[@]}" ...`. The PG role includes `--rm`, test labels
+and one bounded tmpfs at the image's declared volume `/var/lib/postgresql`.
+Changing `PGDATA` or mounting only a child directory can otherwise create an
+anonymous Docker volume. Bind data at `/fixture-pg` as below. On Nalgrove
+the PG role sets 4 GiB memory, 4,296,015,872 bytes combined memory and swap,
+a 256 MiB tmpfs, 48 MiB/s on md0 and 96 MiB/s on md127. The 1 MiB swap
+allowance keeps systemd from resetting the limit to unlimited on reload.
+Use `--role garage` (512 MiB, tmpfs 448 MiB) and `--role runner`
+(6 GiB, tmpfs 4 GiB) for the other two, and pass
 each `--tmpfs` through the helper instead of straight to Docker.
 `disposable_caps.py describe --role <role>` prints the caps for your notes and
 `disposable_caps.py readback --pid <container PID>` reads the applied cgroup
@@ -270,10 +309,13 @@ loses the WAL, so start again with an empty data directory.
    still running. A failed batch notification, abnormal watcher exit or unresolved
    helper failure at shutdown fails the run. The final trap still verifies
    container and scratch cleanup.
-7. Always clean up after the run (including on failure): stop and remove all
-   disposable containers (`docker rm -f`), remove the disposable network
-   (`docker network rm`), and retire host scratch with `sudo fleet-trash <work>`
-   and `sudo fleet-trash <bulk>`.
+7. Install exit and signal traps before creating resources. Use `--rm` and a
+   unique run label on every container. On success, failure or interruption,
+   stop your consumers first, then the fixture. Remove remaining owned
+   containers by ID with `docker container rm --volumes`. Confirm the run
+   has no survivors before removing its network and retiring scratch with
+   `sudo fleet-trash <work>` and `sudo fleet-trash <bulk>`. Report failures
+   and leave any still-mounted scratch alone.
    Record root actions in `/evidence/nalgrove/`.
 
 ## Build timings

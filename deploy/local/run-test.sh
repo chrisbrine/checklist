@@ -21,9 +21,9 @@ project_pattern = re.compile(r"checklist-test-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-
 cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
 groups = defaultdict(list)
 
-def docker(*args, check=True):
+def docker(*args):
     return subprocess.run(
-        ["docker", *args], check=check, text=True, stdout=subprocess.PIPE, timeout=15
+        ["docker", *args], check=True, text=True, stdout=subprocess.PIPE, timeout=15
     ).stdout.splitlines()
 
 def scan(kind, identity, created, fields=""):
@@ -33,7 +33,7 @@ def scan(kind, identity, created, fields=""):
     project = '{{json (index ' + labels + ' "' + project_key + '")}}'
     template = '[{{json ' + identity + '}},' + project + ',{{json ' + created + '}}' + fields + ']'
     for name in rows:
-        for row in docker(kind, "inspect", "--format", template, name, check=False):
+        for row in docker(kind, "inspect", "--format", template, name):
             ident, owner, *state = json.loads(row)
             if owner and project_pattern.fullmatch(owner):
                 groups[owner].append((kind, ident, state))
@@ -61,7 +61,7 @@ for owner, resources in groups.items():
     for kind, ident, _ in resources:
         # Without force, Docker refuses a running container and attached resources.
         flags = ["--volumes"] if kind == "container" else []
-        docker(kind, "rm", *flags, ident, check=False)
+        docker(kind, "rm", *flags, ident)
 SWEEP
 
 project=checklist-test-$(uuidgen | tr '[:upper:]' '[:lower:]')

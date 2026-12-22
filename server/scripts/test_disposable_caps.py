@@ -31,15 +31,30 @@ class FlagTests(unittest.TestCase):
     def test_pg_role_flags(self):
         flags = disposable_caps.flags(self.budget, "pg", tmpfs=["/var/lib/postgresql"])
         self.assertEqual(flags, [
-            "--memory", "4g", "--memory-swap", "4g",
+            "--memory", "4g", "--memory-swap", str(4097 << 20),
+            "--rm", "--label", "org.checklist.test=1", "--label", "org.checklist.test.role=pg",
             "--device-write-bps", "/dev/md0:48mb", "--device-write-bps", "/dev/md127:96mb",
             "--tmpfs", "/var/lib/postgresql:size=256m",
         ])
 
-    def test_memory_override_keeps_swap_equal(self):
+    def test_pg_image_volume_is_always_covered_once(self):
+        for specs in ([], ["/var/lib/postgresql/data"], ["/var/lib/postgresql:size=128m"]):
+            with self.subTest(specs=specs):
+                flags = disposable_caps.flags(self.budget, "pg", tmpfs=specs)
+                mounts = [arg for arg in flags if arg.startswith("/var/lib/postgresql:")]
+                size = "128m" if specs and "size=" in specs[0] else "256m"
+                self.assertEqual(mounts, [f"/var/lib/postgresql:size={size}"])
+                self.assertIn("--rm", flags)
+                self.assertIn("org.checklist.test=1", flags)
+
+    def test_memory_override_keeps_swap_bounded(self):
         flags = disposable_caps.flags(self.budget, "runner", memory="6g", tmpfs=["/gate-run:exec,mode=0755"])
-        self.assertEqual(flags[:4], ["--memory", "6g", "--memory-swap", "6g"])
+        self.assertEqual(flags[:4], ["--memory", "6g", "--memory-swap", str(6145 << 20)])
         self.assertEqual(flags[-1], "/gate-run:exec,mode=0755,size=4g")
+
+    def test_other_hosts_keep_zero_swap(self):
+        flags = disposable_caps.flags({**self.budget, "host": "other"}, "runner", memory="3g")
+        self.assertEqual(flags[3], str(3 << 30))
 
     def test_default_tmpfs_never_exceeds_small_memory(self):
         flags = disposable_caps.flags(self.budget, "garage", memory="256m", tmpfs=["/var/lib/garage"])
@@ -59,7 +74,7 @@ class FlagTests(unittest.TestCase):
 
     def test_build_role_skips_write_cap(self):
         flags = disposable_caps.flags(self.budget, "build", memory="6g")
-        self.assertEqual(flags, ["--memory", "6g", "--memory-swap", "6g"])
+        self.assertEqual(flags, ["--memory", "6g", "--memory-swap", str(6145 << 20)])
 
     def test_unknown_role_refused(self):
         with self.assertRaises(heavy_budget.BudgetError):
@@ -71,14 +86,14 @@ class FlagTests(unittest.TestCase):
             status = disposable_caps.main(["flags", "--role", "garage", "--tmpfs", "/var/lib/garage"])
         self.assertEqual(status, 0)
         self.assertEqual(out.getvalue().splitlines(), [
-            "--memory", "512m", "--memory-swap", "512m", "--device-write-bps", "/dev/md0:48mb",
+            "--memory", "512m", "--memory-swap", str(513 << 20), "--device-write-bps", "/dev/md0:48mb",
             "--device-write-bps", "/dev/md127:96mb", "--tmpfs", "/var/lib/garage:size=448m",
         ])
 
     def test_describe_names_device_numbers(self):
         line = disposable_caps.describe(self.budget, "pg")
         self.assertIn("write 48mb/s on /dev/md0 (9:0), 96mb/s on /dev/md127 (9:0)", line)
-        self.assertIn("memory 4g, swap 0", line)
+        self.assertIn("memory 4g, swap 1 MiB", line)
 
 
 class BulkDataTests(unittest.TestCase):
@@ -93,6 +108,11 @@ class BulkDataTests(unittest.TestCase):
         self.assertEqual(path, Path(self.tmp.name, "gates"))
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
         self.assertEqual(disposable_caps.bulk_dir(self.budget, "gates"), path)
+
+    def test_new_run_cannot_reuse_scratch(self):
+        disposable_caps.bulk_dir(self.budget, "owned", new=True)
+        with self.assertRaises(FileExistsError):
+            disposable_caps.bulk_dir(self.budget, "owned", new=True)
 
     def test_bulk_dir_refusals(self):
         for name in ("../escape", "", "a/b"):

@@ -1,13 +1,12 @@
-"""Preview or retire superseded Checklist test executables in the shared debug profile.
+"""Preview or retire superseded Checklist test executables and libraries in the shared debug profile.
 
-Run at the start of affected checks. Only Cargo-owned *test* units are candidates.
+Run at the start of affected checks. Only verified local Cargo units are candidates.
 The Fleet host separately owns idle incremental sessions and interrupted tasks.
 """
 
 import argparse
 from collections import defaultdict
 from contextlib import ExitStack
-from dataclasses import dataclass
 import errno
 import fcntl
 import json
@@ -20,6 +19,7 @@ import sys
 import tempfile
 import time
 
+from retire_libraries import Unit, child_stamps, library_candidates, regular, stamp, verified_files
 from service_gates_trash import WORKSPACE_TRASH, _rename_noreplace
 
 SERVER = Path("/workspaces/checklist/server")
@@ -29,44 +29,6 @@ TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
 IDLE = 72 * 3600
 CAP = 40 * 10**9
 BINARY = re.compile(r"([a-zA-Z0-9_]+)-([0-9a-f]{16})")
-
-
-@dataclass(frozen=True)
-class Unit:
-    group: tuple
-    paths: tuple
-    stamps: tuple
-    children: tuple
-    size: int
-    used: float
-
-
-def stamp(path):
-    info = path.lstat()
-    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
-
-
-def regular(path):
-    info = path.lstat()
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
-
-
-def verified_files(binary, dep, fingerprint, marker):
-    if not fingerprint.is_dir() or fingerprint.is_symlink() or not dep.exists():
-        return []
-    if fingerprint.lstat().st_uid != os.getuid():
-        return []
-    expected = {marker, marker + ".json", "dep-" + marker, "invoked.timestamp"}
-    children = list(fingerprint.iterdir())
-    if {child.name for child in children} != expected:
-        return []
-    if not all(regular(p) for p in [binary, dep, *children]):
-        return []
-    return sorted(children)
-
-
-def child_stamps(children):
-    return tuple((child.name, stamp(child)) for child in children)
 
 
 def test_unit(binary, name, suffix):
@@ -214,8 +176,12 @@ def check_remaining(unit, index, fds, children):
         if stamp(path) != unit.stamps[i]:
             raise ValueError(f"Changed before retirement: {path}")
         check_pinned(path, fds[i], unit, i, children)
-    if os.fstat(fds[-1]).st_atime > unit.used:
-        raise ValueError(f"Changed before retirement: {unit.paths[-1]}")
+    for path, fd in zip(unit.paths[2:], fds[2:]):
+        if os.fstat(fd).st_atime > unit.used:
+            raise ValueError(f"Changed before retirement: {path}")
+    for path, expected in unit.proof:
+        if stamp(path) != expected:
+            raise ValueError(f"Supersession evidence changed: {path}")
 
 
 def move_pinned(unit, index, dest, fd, children):
@@ -267,6 +233,18 @@ def retire(units, profile, trash):
     return holder
 
 
+def selection(profile, cap, cutoff):
+    size, units = candidates(profile, cutoff)
+    if size <= cap:
+        units = []
+    libraries = library_candidates(profile, cutoff)
+    print(f"Test executables: {size} bytes, {len(units)} superseded and idle "
+          f"({sum(unit.size for unit in units)} bytes)")
+    print(f"Workspace libraries: {len(libraries)} superseded and idle "
+          f"({sum(unit.size for unit in libraries)} bytes)")
+    return units + libraries
+
+
 def sweep(profile, trash, apply, cap, now):
     with ExitStack() as locks:
         try:
@@ -278,17 +256,15 @@ def sweep(profile, trash, apply, cap, now):
             holder = trash / pending.name.removeprefix(".pending-")
             print(f"Incomplete test retirement, reconcile {pending} with {holder}",
                   file=sys.stderr)
-        size, units = candidates(profile, now - IDLE)
-        if size <= cap:
+        units = selection(profile, cap, now - IDLE)
+        if not units:
             return
         if busy(profile):
             print("Kept busy Cargo profile (process references)")
             return
-        amount = sum(unit.size for unit in units)
-        print(f"Test executables: {size} bytes, {len(units)} superseded and idle ({amount} bytes)")
-        if apply and units:
+        if apply:
             retire(units, profile, trash)
-        elif not apply:
+        else:
             for unit in units:
                 print(unit.paths[-1])
 

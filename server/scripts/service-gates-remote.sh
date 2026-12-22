@@ -368,10 +368,9 @@ create_resource() {
     wait "$!" || return
     creating=
 }
-# Usage: create_container MEMORY [--role ROLE] DOCKER-ARGS... Every container
-# gets memory-swap equal to memory (no swap). With a role, the per-host budget
-# (server/scripts/heavy_budget.json, CL-775) adds the role's backing-device
-# write cap and a bounded size= on every --tmpfs.
+# Usage: create_container MEMORY [--role ROLE] DOCKER-ARGS... All gate callers
+# supply a role for the per-host write and tmpfs caps. On Nalgrove that
+# also sets a 1 MiB swap limit which survives systemd reloads.
 create_container() {
     local caps_text
     local -a caps=(--memory "$1" --memory-swap "$1") passed=() request=(flags --memory "$1")

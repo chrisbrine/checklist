@@ -33,7 +33,7 @@ python3() {
     printf 'helper %s\n' "$*" >&2
     [[ $1 == -B && $2 == /stub-lane/server/scripts/disposable_caps.py && $3 == flags ]] || return 99
     if [[ $* == *broken* ]]; then return 2; fi
-    printf '%s\n' --memory "$5" --memory-swap "$5" --device-write-bps /dev/md0:48mb --tmpfs /data:size=256m
+    printf '%s\n' --memory "$5" --memory-swap 4296015872 --device-write-bps /dev/md0:48mb --tmpfs /data:size=256m
 }
 create_resource() { printf 'docker %s\n' "$*"; }
 """
@@ -50,7 +50,7 @@ class CreateContainerTests(unittest.TestCase):
         self.assertIn("helper -B /stub-lane/server/scripts/disposable_caps.py flags --memory 4096m "
                       "--role pg --tmpfs /data", result.stderr)
         self.assertEqual(result.stdout, (
-            "docker container create --rm --pull never --memory 4096m --memory-swap 4096m "
+            "docker container create --rm --pull never --memory 4096m --memory-swap 4296015872 "
             "--device-write-bps /dev/md0:48mb --tmpfs /data:size=256m --label org.checklist.test=1 "
             "--label com.docker.compose.project=gate-run --label checklist.service-gates.run=gate-run "
             "--label checklist.service-gates.slot=2 --name pg -e X=a b image -p 1\n"))
