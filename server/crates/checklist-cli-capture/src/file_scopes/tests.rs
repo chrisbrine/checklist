@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn resolve_live_mounts_with_pinned_directories() {
+    for path in [std::env::temp_dir(), PathBuf::from("/dev/shm")] {
+        if path.is_dir() {
+            check_mount(&path.canonicalize().unwrap());
+        }
+    }
+}
+
+fn check_mount(path: &Path) {
+    let root = path_text(path).unwrap();
+    let directory = File::open(path).unwrap();
+    let host = File::from(open_at(directory.as_fd(), ".", libc::O_PATH, RESOLVE).unwrap());
+    let provider = directory.into();
+    let roots = Roots {
+        host: &host,
+        provider: &provider,
+        host_path: root,
+        provider_path: root,
+        provider_mountinfo: Path::new("/proc/self/mountinfo"),
+    };
+    let name = format!("future-{}", uuid::Uuid::new_v4());
+    let files = RequestedFile::parse_list(&serde_json::json!([
+        {"path": name, "access": "write"}
+    ]))
+    .unwrap();
+    let result = resolve(
+        roots,
+        &files,
+        false,
+        Instant::now() + std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(checklist_domain::authority::fleet_workspace_storage(
+        &result.storage
+    ));
+    assert_eq!(result.files[0].storage_id, result.storage);
+    assert_eq!(
+        Path::new(&result.files[0].canonical_path),
+        Path::new(&result.root).join(name)
+    );
+}
+
+#[test]
 fn file_scope_resolver_compares_both_namespace_entries() {
     let directory = File::open(".").unwrap();
     let foreign: OwnedFd = File::open("src").unwrap().into();

@@ -88,6 +88,13 @@ pub fn decode_secret<const N: usize>(text: &str) -> Result<[u8; N], InvalidIdent
 pub struct Digest([u8; 32]);
 
 impl Digest {
+    pub(crate) fn valid_hex(value: &str, length: usize) -> bool {
+        value.len() == length
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }
+
     pub fn hash(bytes: &[u8]) -> Self {
         Self::from_slice(digest::digest(&digest::SHA256, bytes).as_ref())
             .expect("SHA-256 has a fixed 32-byte output")
@@ -133,11 +140,7 @@ impl Serialize for Digest {
 impl<'de> Deserialize<'de> for Digest {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        if text.len() != 64
-            || !text
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !Digest::valid_hex(&text, 64) {
             return Err(serde::de::Error::custom(InvalidIdentity));
         }
         let mut bytes = [0; 32];

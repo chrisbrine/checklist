@@ -1,4 +1,5 @@
 use checklist_client::commands::mcp::channel::FLEET_WORKSPACE_STORAGE_PREFIX;
+use checklist_domain::authority::filesystem_storage_id;
 use std::{
     fs::File,
     io::{self, Read},
@@ -119,30 +120,103 @@ pub(super) fn storage(directory: &File) -> io::Result<String> {
     }
     // SAFETY: the call above succeeded, so the kernel initialized the structure.
     let info = unsafe { info.assume_init() };
-    if i128::from(info.f_type) != i128::from(libc::EXT4_SUPER_MAGIC)
-        || size_of_val(&info.f_fsid) != 8
-    {
-        return Err(super::refused());
+    let kind = i128::from(info.f_type);
+    if kind == i128::from(libc::XFS_SUPER_MAGIC) {
+        // XFS statfs reports the device number, which can change across boots.
+        return xfs_storage(directory);
+    }
+    if size_of_val(&info.f_fsid) != 8 {
+        return Err(unidentified());
     }
     // SAFETY: on Linux fsid_t stores two C integers; the size is checked above.
     let [first, second] = unsafe { (&raw const info.f_fsid).cast::<[u32; 2]>().read_unaligned() };
     if first == 0 && second == 0 {
-        return Err(super::refused());
+        return storage_uuid(directory);
     }
-    Ok(format!(
-        "{FLEET_WORKSPACE_STORAGE_PREFIX}{first:08x}{second:08x}"
+    storage_id(kind, first, second)
+}
+
+fn unidentified() -> io::Error {
+    io::Error::other("FILE_SCOPE_STORAGE_UNAVAILABLE")
+}
+
+// Some drivers do not populate f_fsid. Ask the kernel for the filesystem
+// UUID before refusing. Never fall back to a path or per-mount number.
+fn storage_uuid(directory: &File) -> io::Result<String> {
+    let file = File::open(super::descriptor_path(directory))?;
+    // linux/fs.h FS_IOC_GETFSUUID returns fsuuid2 (u8 length, u8 uuid[16]).
+    let request = libc::_IOR::<[u8; 17]>(0x15, 0);
+    let mut data = [0u8; 17];
+    // SAFETY: data holds the complete kernel output and file stays open.
+    if unsafe { libc::ioctl(file.as_raw_fd(), request, data.as_mut_ptr()) } != 0 {
+        return Err(unidentified());
+    }
+    uuid_id(&data[1..], data[0])
+}
+
+fn uuid_id(bytes: &[u8], length: u8) -> io::Result<String> {
+    let uuid = bytes.get(..usize::from(length)).ok_or_else(unidentified)?;
+    if uuid.iter().all(|byte| *byte == 0) {
+        return Err(unidentified());
+    }
+    Ok(filesystem_storage_id(uuid))
+}
+
+fn storage_id(kind: i128, first: u32, second: u32) -> io::Result<String> {
+    if kind == 0 || (first == 0 && second == 0) {
+        return Err(unidentified());
+    }
+    // Keep current reservations and frozen batches in the same namespace.
+    if kind == i128::from(libc::EXT4_SUPER_MAGIC) {
+        return Ok(format!(
+            "{FLEET_WORKSPACE_STORAGE_PREFIX}{first:08x}{second:08x}"
+        ));
+    }
+    Ok(filesystem_storage_id(
+        format!("statfs:{kind:x}:{first:08x}{second:08x}").as_bytes(),
     ))
 }
 
+// Linux xfs_fs.h, xfs_fsop_geom_v1. Use the original ABI even on newer kernels.
+#[repr(C)]
+#[derive(Default)]
+struct Geometry {
+    sizes: [u32; 8],
+    blocks: [u64; 4],
+    uuid: [u8; 16],
+    stripe_and_version: [u32; 3],
+    flags: u32,
+    sector_sizes: [u32; 3],
+}
+
+fn xfs_storage(directory: &File) -> io::Result<String> {
+    const ASCII_CI: u32 = 1 << 12;
+    let file = File::open(super::descriptor_path(directory))?;
+    let request = libc::_IOR::<Geometry>(u32::from(b'X'), 100);
+    let mut geometry = Geometry::default();
+    // SAFETY: the pinned directory stays open and the ioctl writes one v1 geometry.
+    if unsafe { libc::ioctl(file.as_raw_fd(), request, &raw mut geometry) } != 0 {
+        return Err(unidentified());
+    }
+    if geometry.flags & ASCII_CI != 0 {
+        return Err(case_unknown());
+    }
+    uuid_id(&geometry.uuid, 16)
+}
+
+fn case_unknown() -> io::Error {
+    io::Error::other("FILE_SCOPE_CASE_UNVERIFIED")
+}
+
 pub(super) fn require_case_sensitive(directory: &File) -> io::Result<()> {
-    const EXT4_CASEFOLD: libc::c_long = 0x4000_0000;
+    const FS_CASEFOLD: libc::c_long = 0x4000_0000;
     let directory = File::open(super::descriptor_path(directory))?;
     let mut flags: libc::c_long = 0;
     // SAFETY: FS_IOC_GETFLAGS writes the filesystem flags to the supplied integer.
     let result =
         unsafe { libc::ioctl(directory.as_raw_fd(), libc::FS_IOC_GETFLAGS, &raw mut flags) };
-    if result != 0 || flags & EXT4_CASEFOLD != 0 {
-        return Err(super::refused());
+    if result != 0 || flags & FS_CASEFOLD != 0 {
+        return Err(case_unknown());
     }
     Ok(())
 }
@@ -150,6 +224,31 @@ pub(super) fn require_case_sensitive(directory: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_preserves_existing_ids_and_separates_other_filesystems() {
+        assert_eq!(
+            storage_id(libc::EXT4_SUPER_MAGIC.into(), 1, 2).unwrap(),
+            "fleet-ext4-0000000100000002"
+        );
+        assert!(storage_id(1, 0, 0).is_err());
+        assert!(storage_id(0, 1, 2).is_err());
+        let id = storage_id(1, 2, 3).unwrap();
+        assert!(checklist_domain::authority::fleet_workspace_storage(&id));
+        assert_ne!(storage_id(2, 2, 3).unwrap(), id);
+        assert_ne!(storage_id(1, 2, 4).unwrap(), id);
+    }
+
+    #[test]
+    fn filesystem_uuid_must_be_present_and_fit_the_kernel_buffer() {
+        assert!(uuid_id(&[1; 16], 0).is_err());
+        assert!(uuid_id(&[0; 16], 16).is_err());
+        assert!(uuid_id(&[1; 16], 17).is_err());
+        assert_eq!(
+            uuid_id(&[1; 16], 8).unwrap(),
+            filesystem_storage_id(&[1; 8])
+        );
+    }
 
     fn layout(rows: &[&str]) -> MountLayout {
         MountLayout(

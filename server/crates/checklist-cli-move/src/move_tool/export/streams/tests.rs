@@ -1,34 +1,11 @@
 use super::*;
-use std::{
-    env,
-    fs::{self, DirBuilder},
-    os::unix::fs::DirBuilderExt,
-    path::PathBuf,
-};
-
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new() -> Result<Self> {
-        let path = env::temp_dir()
-            .canonicalize()?
-            .join(format!("checklist-command-export-{}", Uuid::new_v4()));
-        DirBuilder::new().mode(0o700).create(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::fs;
 
 #[test]
 fn inventory_keeps_absence_rows_above_the_materialized_object_limit() -> Result<()> {
     for format in 1..=3 {
-        let fixture = Fixture::new()?;
-        let root = Directory::open(&fixture.0)?;
+        let fixture = super::super::fixture_directory()?;
+        let root = Directory::open(&fixture)?;
         let file = root.create(c"inventory.sqlite")?;
         let db = Database::scratch(&file)?;
         let body = absence_fixture(format, 500_001, false);
@@ -45,8 +22,8 @@ fn inventory_keeps_absence_rows_above_the_materialized_object_limit() -> Result<
 #[test]
 fn inventory_refuses_malformed_legacy_absence_rows() -> Result<()> {
     for format in 1..=3 {
-        let fixture = Fixture::new()?;
-        let root = Directory::open(&fixture.0)?;
+        let fixture = super::super::fixture_directory()?;
+        let root = Directory::open(&fixture)?;
         let file = root.create(c"inventory.sqlite")?;
         let db = Database::scratch(&file)?;
         let body = absence_fixture(format, 2, true);
@@ -96,8 +73,8 @@ fn command_export_keeps_exact_row_ids_in_key_order() -> Result<()> {
         } else {
             (high_id, low_id)
         };
-        let fixture = Fixture::new()?;
-        let directory = Directory::open(&fixture.0)?;
+        let fixture = super::super::fixture_directory()?;
+        let directory = Directory::open(&fixture)?;
         let file = directory.create(c"fixture.sqlite")?;
         let db = Database::scratch(&file)?;
         insert_commands(
@@ -117,7 +94,7 @@ fn command_export_keeps_exact_row_ids_in_key_order() -> Result<()> {
             .expect("two exported commands")
             .1
             .flush()?;
-        let bytes = fs::read_to_string(fixture.0.join(format!("commands--{disposition}.ndjson")))?;
+        let bytes = fs::read_to_string(fixture.join(format!("commands--{disposition}.ndjson")))?;
         let rows = bytes
             .lines()
             .map(serde_json::from_str)

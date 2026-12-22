@@ -2,7 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     net::SocketAddr,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -15,18 +15,11 @@ pub(super) struct ProcessFiles(PathBuf);
 
 impl ProcessFiles {
     pub(super) fn new() -> Self {
-        let work = std::env::var_os("CHECKLIST_SERVER_BASE_WORK").map_or_else(
-            || {
-                let exe = std::env::current_exe().unwrap();
-                exe.ancestors()
-                    .find(|path| path.file_name().is_some_and(|name| name == "target"))
-                    .expect("set CHECKLIST_SERVER_BASE_WORK outside Cargo's target directory")
-                    .join("server-base-fixtures")
-            },
-            PathBuf::from,
-        );
+        let work = std::env::var_os("CHECKLIST_SERVER_BASE_WORK")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
         let path = work.join(format!(
-            "run-{}-{}-{}",
+            "server-base-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -34,7 +27,8 @@ impl ProcessFiles {
                 .as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         ));
-        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         Self(path)
     }
 

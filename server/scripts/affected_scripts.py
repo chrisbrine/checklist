@@ -10,7 +10,9 @@ from pathlib import Path, PurePosixPath
 
 SCRIPTS = "scripts"
 SERVER = Path(__file__).resolve().parent.parent
-SERVICE_GATE_TESTS = ("test_service_gates", "test_service_gates_pg_tools", "test_service_gates_caps")
+SERVICE_GATE_TESTS = (
+    "test_service_gates", "test_service_gates_caps", "test_service_gates_inventory", "test_service_gates_pg_tools",
+)
 HEAVY_TESTS = ("test_heavy_job",)
 BUDGET_TESTS = ("test_heavy_job", "test_disposable_caps")
 # Scripts whose tests are not named test_<stem>.py, or that more tests read.
@@ -28,6 +30,7 @@ SCRIPT_TESTS = {
     "service_gates_trash.py": (
         *SERVICE_GATE_TESTS,
         "test_affected_inputs",
+        "test_retire_test_builds",
         "test_service_gates_trash",
         "test_sqlx_watch",
     ),
@@ -43,6 +46,8 @@ def tests_for_script(name, existing):
         chosen = (stem,)
     elif name.startswith("affected"):
         chosen = tuple(test for test in existing if test.startswith("test_affected"))
+        if name == "affected.sh":
+            chosen += ("test_retire_test_builds",)
     else:
         chosen = (f"test_{stem.replace('-', '_')}",)
     return {test for test in chosen if test in existing}

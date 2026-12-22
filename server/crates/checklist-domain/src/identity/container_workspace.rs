@@ -21,7 +21,7 @@ impl ContainerFolder {
     }
 
     pub fn root_ref(&self) -> Result<String, InvalidIdentity> {
-        if !Self::valid_path(&self.path) || !valid_hex(&self.container) {
+        if !Self::valid_path(&self.path) || !Digest::valid_hex(&self.container, 64) {
             return Err(InvalidIdentity);
         }
         let digest = Digest::canonical(&(
@@ -36,7 +36,7 @@ impl ContainerFolder {
     pub fn valid_ref(root_ref: &str) -> bool {
         root_ref
             .strip_prefix("container-folder:")
-            .is_some_and(valid_hex)
+            .is_some_and(|tag| Digest::valid_hex(tag, 64))
     }
 
     pub fn fingerprint(&self, root_ref: &str) -> Result<Digest, InvalidIdentity> {
@@ -56,13 +56,6 @@ impl ContainerFolder {
             &self.identity.1.to_string(),
         ])
     }
-}
-
-fn valid_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 #[derive(Deserialize, Serialize)]

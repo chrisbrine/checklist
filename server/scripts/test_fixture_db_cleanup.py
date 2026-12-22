@@ -5,7 +5,6 @@ import contextlib
 import io
 import json
 import sys
-import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -13,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fixture_db_cleanup
+from service_gates_trash import make_fixture_dir
 
 # The fake keeps its databases in a JSON file. Each sample query bumps the
 # "queries" count; "changes" lists rows to apply after the first sample.
@@ -47,10 +47,9 @@ IDLE = [0, 120, 3600, 50 << 20]
 
 class CleanupTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.state = Path(self.tmp.name, "state.json")
-        fake = Path(self.tmp.name, "psql.py")
+        root = make_fixture_dir(self, "fixture-cleanup-")
+        self.state = root / "state.json"
+        fake = root / "psql.py"
         fake.write_text(FAKE_PSQL)
         self.psql = [sys.executable, str(fake), str(self.state)]
 
@@ -130,7 +129,21 @@ class CleanupTests(unittest.TestCase):
         query = state["calls"][0]
         self.assertEqual(query[:5], ["-X", "-q", "-v", "ON_ERROR_STOP=1", "-A"])
         self.assertIn("pg_stat_activity", query[-1])
-        self.assertIn(["-X", "-q", "-v", "ON_ERROR_STOP=0", "-f", "-"], state["calls"])
+        self.assertIn(["-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", "-"], state["calls"])
+
+    def test_failed_or_ineffective_drop_is_not_success(self):
+        original = fixture_db_cleanup.run_psql
+        for code in (0, 3):
+            def failed(psql, sql=None, script=None, code=code):
+                if script:
+                    return mock.Mock(returncode=code, stderr="refused")
+                return original(psql, sql, script)
+
+            with self.subTest(code=code), mock.patch.object(fixture_db_cleanup, "run_psql", failed):
+                status, _, err, _ = self.run_cleanup({"fixture_left": IDLE})
+                self.assertEqual(status, 2)
+                self.assertIn("1 still idle", err)
+                self.assertIn("refused", err)
 
 
 if __name__ == "__main__":

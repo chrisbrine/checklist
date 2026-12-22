@@ -49,17 +49,9 @@ struct AliasFixture {
 
 impl AliasFixture {
     fn new() -> Self {
-        let (parent, trash) = if let Some(scratch) = std::env::var_os("CHECKLIST_6D_SCRATCH") {
-            let parent = fs::canonicalize(scratch).unwrap();
-            let trash = parent.join("trash");
-            (parent, trash)
-        } else {
-            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-            (home.clone(), home.join(".Trash"))
-        };
+        let (parent, trash) = crate::fixture_folders();
         let path = parent.join(format!("checklist-file-scope-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
-        fs::create_dir_all(&trash).unwrap();
         Self { path, trash }
     }
 }

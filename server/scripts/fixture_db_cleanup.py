@@ -48,7 +48,7 @@ def quote_ident(name):
 
 
 def run_psql(psql, sql=None, script=None):
-    command = [*psql, "-X", "-q", "-v", "ON_ERROR_STOP=1" if sql else "ON_ERROR_STOP=0"]
+    command = [*psql, "-X", "-q", "-v", "ON_ERROR_STOP=1"]
     command += ["-A", "-t", "-F", "\t", "-c", sql] if sql else ["-f", "-"]
     result = subprocess.run(command, input=script, capture_output=True, text=True, timeout=120)
     if sql and result.returncode:
@@ -63,8 +63,10 @@ def sample(psql):
         if not line.strip():
             continue
         fields = line.split("\t")
+        if len(fields) != 5 or not fields[0] or fields[0] in rows:
+            raise CleanupError("unexpected or duplicate psql row")
         try:
-            rows[fields[0]] = tuple(int(float(value)) for value in fields[1:5])
+            rows[fields[0]] = tuple(int(value) for value in fields[1:])
         except (ValueError, IndexError) as error:
             raise CleanupError(f"unexpected psql row {line!r}") from error
     return rows
@@ -94,8 +96,12 @@ def drop(psql, names):
     if not names:
         return []
     script = "".join(f"DROP DATABASE IF EXISTS {quote_ident(name)};\n" for name in names)
-    run_psql(psql, script=script)
+    result = run_psql(psql, script=script)
     remaining = sample(psql)
+    idle = [name for name in names if name in remaining and not remaining[name][0]]
+    if result.returncode or idle:
+        raise CleanupError(f"drop verification failed (psql exit {result.returncode}, "
+                           f"{len(idle)} still idle): {result.stderr.strip()}")
     return [name for name in names if name not in remaining]
 
 
@@ -115,6 +121,8 @@ def parse_args(argv):
         args.psql = args.psql[1:]
     if not args.psql:
         parser.error("give the psql command after --")
+    if args.min_idle_seconds < 0 or args.quiet_seconds < 0 or args.max_drops < 0:
+        parser.error("idle time, quiet time and drop limit must be nonnegative")
     return args
 
 

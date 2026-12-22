@@ -68,7 +68,6 @@ build_selected_gates() {
     fi
     if (( status != 0 )); then return "$status"; fi
     write_gate_runner
-    mv "$work/cargo-messages.json" "$root/.Trash/$run/cargo-messages.json"
     touch "$shared/ready"
 }
 
@@ -157,7 +156,10 @@ for gate in "${gates[@]}"; do
     run_gate_binary "$gate" "$target/$binary" "$@" || failed+=("$gate")
     # Each gate binary is a batch: the host drops the fixture databases it left idle.
     if [[ -n ${CHECKLIST_GATE_RUN_DIR:-} ]]; then
-        printf '%s\n' "$gate" >> "$CHECKLIST_GATE_RUN_DIR/batches-done" || true
+        printf '%s\n' "$gate" >> "$CHECKLIST_GATE_RUN_DIR/batches-done" || {
+            echo "Could not notify fixture cleanup after $gate." >&2
+            exit 1
+        }
     fi
 done
 if (( ${#failed[@]} )); then
@@ -459,13 +461,29 @@ watch_fixture_batches() {
     local seen=0 count
     while sleep 5; do
         [[ -f $work/batches-done ]] || continue
-        count=$(wc -l < "$work/batches-done") || continue
+        count=$(wc -l < "$work/batches-done") || return 1
         (( count > seen )) || continue
-        seen=$count
-        python3 -B "$lane/server/scripts/fixture_db_cleanup.py" --min-idle-seconds 120 --quiet-seconds 10 \
-            -- timeout -k 2 60 docker exec -i "$pg" psql -h 127.0.0.1 -p "$pg_port" -U postgres -d postgres ||
-            echo 'Fixture database cleanup failed; the run continues.' >&2
+        if python3 -B "$lane/server/scripts/fixture_db_cleanup.py" --min-idle-seconds 120 --quiet-seconds 10 \
+            -- timeout -k 2 60 docker exec -i "$pg" psql -h 127.0.0.1 -p "$pg_port" -U postgres -d postgres; then
+            seen=$count
+        else
+            echo 'Fixture database cleanup failed; retrying while the run continues.' >&2
+        fi
     done
+}
+retire_batch_files() {
+    # Builders can leave partial Cargo output even before publishing ready.
+    # This runs only once the current run's containers are confirmed gone.
+    [[ -n ${work:-} && -d $work ]] || return 0
+    local file dest=$root/.Trash/$run
+    for file in cargo-messages.json batches-done; do
+        [[ -e $work/$file || -L $work/$file ]] || continue
+        [[ ! -L $work && -f $work/$file && ! -L $work/$file &&
+           -d $dest && ! -L $dest && ! -L $root/.Trash ]] || return 1
+        mv -nT -- "$work/$file" "$dest/$file" || return 1
+        [[ ! -e $work/$file && ! -L $work/$file ]] || return 1
+    done
+    return 0
 }
 cleanup() {
     local status=$? pending launch_verified=true
@@ -484,7 +502,12 @@ cleanup() {
     fi
     if [[ -n $fixture_watch ]]; then
         kill "$fixture_watch" 2>/dev/null || true
-        wait "$fixture_watch" 2>/dev/null || true
+        wait "$fixture_watch" || {
+            if [[ $? != 143 ]]; then
+                echo "Fixture cleanup watcher failed for $name." >&2
+                status=1
+            fi
+        }
     fi
     report_memory || true
     if [[ -n ${pgdata:-} ]]; then report_postgres_memory || true; fi
@@ -494,6 +517,10 @@ cleanup() {
         wait "$s5_helper" || true
     fi
     if until_ready 10 containers_removed && $launch_verified; then
+        if ! retire_batch_files; then
+            echo "Could not retire gate batch files for $name." >&2
+            status=1
+        fi
         if ! remove_move_files; then
             echo 'Could not retire disposable move admin files.' >&2
             status=1
@@ -780,7 +807,8 @@ retire_slot_containers() {
             finished=$(date -u -d "$finished" +%s) || continue
             (( finished < cutoff )) || continue
         fi
-        timeout -k 1 3 docker container rm --volumes "$id" || true
+        timeout -k 1 3 docker container rm --volumes "$id" ||
+            echo "Could not retire stopped test container $id in slot $candidate_slot." >&2
     done
 }
 
@@ -794,7 +822,10 @@ retire_stopped_containers() {
     inventory=$(timeout -k 1 3 docker ps -a --no-trunc \
         --filter 'label=checklist.service-gates.run' --filter 'label=org.checklist.test=1' \
         --filter status=created --filter status=exited --filter status=dead \
-        --format "$row") || return 0
+        --format "$row") || {
+            echo "Could not inventory stopped test containers for cleanup." >&2
+            return 0
+        }
     while IFS='|' read -r id container run_label slot_label state extra; do
         [[ $id =~ ^[0-9a-f]{64}$ && -z $extra && $run_label =~ $run_pattern ]] || continue
         [[ $container == "$run_label"-* && $run_label != "$name" &&
@@ -814,8 +845,12 @@ retire_stopped_containers() {
         read -r -a ids <<< "${by_slot[candidate_slot]}"
         # Hold this slot's lease for removal. Non-force removal refuses
         # containers that started after the inventory.
-        (flock -n 8 && retire_slot_containers "${ids[@]}") \
-            8<"$lease" >/dev/null 2>&1 || true
+        (flock -n -E 75 8 && retire_slot_containers "${ids[@]}") \
+            8<"$lease" >/dev/null || {
+                if [[ $? != 75 ]]; then
+                    echo "Could not check stopped test containers in slot $candidate_slot." >&2
+                fi
+            }
     done
 }
 
@@ -1152,10 +1187,11 @@ if total > cap_bytes:
             continue
         moved += 1
         moved_bytes += unit["size"]
-stamp.touch()
+if not failed:
+    stamp.touch()
 print(f"Build folder {total / 1e9:.1f} GB (cap {cap_bytes / 1e9:.0f} GB); "
       f"moved {moved} stale units, {moved_bytes / 1e9:.1f} GB, to the run trash"
-      + (f"; {failed} units not moved." if failed else "."))
+      + (f"; {failed} units not moved. Will retry next run." if failed else "."))
 PY
     echo "Service gate slot $slot could not trim its build folder; continuing." >&2
 

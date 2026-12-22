@@ -11,7 +11,7 @@ pub use file_request::{
 mod file_proof;
 pub use file_proof::{
     FILE_SCOPE_PROOF_META, FILE_SCOPE_PURPOSE, FLEET_WORKSPACE_STORAGE_PREFIX, FileScopeBinding,
-    FileScopeReport, SignedFileScopes, fleet_workspace_storage,
+    FileScopeReport, SignedFileScopes, filesystem_storage_id, fleet_workspace_storage,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -230,15 +230,14 @@ mod tests {
 
     #[test]
     fn cached_authorities_keep_longest_scoped_ids_and_record_local_descriptors() -> Result<()> {
-        let path =
-            std::env::temp_dir().join(format!("checklist-authorities-{}", uuid::Uuid::new_v4()));
+        let fixture = super::super::super::fixture_directory()?;
+        let path = fixture.join("authorities.sqlite");
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
-        fs::remove_file(path)?;
         let db = Database::scratch(&file)?;
         db.execute(cr#"
             CREATE TABLE records (id TEXT PRIMARY KEY, type TEXT, project_id TEXT, data TEXT);

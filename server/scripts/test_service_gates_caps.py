@@ -94,6 +94,11 @@ class FixtureBatchTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=20, env=env)
         self.assertEqual(result.returncode, 101, result.stderr)
         self.assertEqual((self.work / "batches-done").read_text(), "alpha\nbeta\n")
+        env["CHECKLIST_GATE_RUN_DIR"] = str(self.work / "missing")
+        result = subprocess.run(["bash", "-c", script, "--", "--test", "alpha", "--"],
+                                capture_output=True, text=True, timeout=20, env=env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Could not notify fixture cleanup after alpha", result.stderr)
 
     def test_watcher_cleans_once_per_new_batch(self):
         harness = rf"""
@@ -112,12 +117,13 @@ class FixtureBatchTests(unittest.TestCase):
         result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 2, result.stdout)
+        self.assertEqual(len(lines), 3, result.stdout)
         self.assertEqual(lines[0], (
             "cleanup -B /stub-lane/server/scripts/fixture_db_cleanup.py --min-idle-seconds 120 "
             "--quiet-seconds 10 -- timeout -k 2 60 docker exec -i gate-pg psql -h 127.0.0.1 -p 20003 "
             "-U postgres -d postgres"))
-        self.assertIn("cleanup failed; the run continues", result.stderr)
+        self.assertEqual(lines[1], lines[2])
+        self.assertIn("cleanup failed; retrying", result.stderr)
 
     def test_pgdata_retires_to_the_trash_on_its_own_filesystem(self):
         for bulk in (True, False):

@@ -1,9 +1,13 @@
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use sha2::{Digest, Sha256};
+
+#[path = "compiler_editions/fixture.rs"]
+mod fixture;
+use fixture::{crate_map, fixture, write};
 
 const CHECKER: &str = env!("CARGO_BIN_EXE_checklist-quality");
 const CRATE: &str = "server/crates/checklist-difftest";
@@ -376,71 +380,6 @@ fn prime(root: &Path, features: &[&str]) {
     assert_eq!(profiles, [false, true].into());
 }
 
-fn fixture(name: &str, edition: &str, targets: &str) -> PathBuf {
-    let root = Path::new(CHECKER).parent().unwrap().join(format!(
-        "checklist-quality-fixtures/{name}-{}",
-        std::process::id()
-    ));
-    for directory in [
-        "Packages/ChecklistShared",
-        "Sources",
-        "Tests",
-        "quality/crates.d",
-        "quality/moves",
-    ] {
-        fs::create_dir_all(root.join(directory)).unwrap();
-    }
-    write(&root, "Package.swift", "");
-    write(&root, "Package.resolved", "");
-    write(
-        &root,
-        "apps/macos/Package.swift",
-        "let package = Package(targets: [])\n",
-    );
-    write(
-        &root,
-        "quality/legacy-swift.sha256",
-        "9753b16740c09bbad15e1e251411919de19f31e0315ef5a5c691124a5653774c\n",
-    );
-    write(&root, "quality/exceptions.toml", "entries = []\n");
-    crate_map(&root, "", "");
-    write(
-        &root,
-        "server/Cargo.toml",
-        "[workspace]\nmembers = ['crates/checklist-difftest']\nresolver = '2'\n",
-    );
-    write(
-        &root,
-        &format!("{CRATE}/Cargo.toml"),
-        &format!(
-            "[package]\nname = 'checklist-difftest'\nversion = '0.0.0'\nedition = '{edition}'\n\
-             \n[features]\nassembled-3i = []\n{targets}"
-        ),
-    );
-    write(
-        &root,
-        &format!("{CRATE}/src/lib.rs"),
-        "mod consumer;\npub fn entry() {}\n",
-    );
-    write(
-        &root,
-        &format!("{CRATE}/src/consumer.rs"),
-        "const _: fn() = super::entry;\n",
-    );
-    root
-}
-
-fn crate_map(root: &Path, additional_rows: &str, edges: &str) {
-    write(
-        root,
-        "docs/server/architecture.md",
-        &format!(
-            "<!-- quality-crate-map -->\n| Crate | Area | Edges |\n|---|---|---|\n\
-             | checklist-difftest | Fixture | {edges} |\n{additional_rows}<!-- /quality-crate-map -->\n"
-        ),
-    );
-}
-
 fn library() -> String {
     format!("mod consumer;\n{UNSAFE_OPERATIONS}").replace("fn main()", "pub fn entry()")
 }
@@ -488,12 +427,6 @@ fn audit_locked(root: &Path, options: &[&str]) -> std::process::Output {
         .env("CARGO_NET_OFFLINE", "true")
         .output()
         .unwrap()
-}
-
-fn write(root: &Path, path: &str, source: &str) {
-    let file = root.join(path);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(file, source).unwrap();
 }
 
 fn cargo(root: &Path) -> Command {

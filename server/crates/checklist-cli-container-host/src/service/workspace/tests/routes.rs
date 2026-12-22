@@ -116,12 +116,15 @@ fn linked_worktree_and_nested_cwd_use_approved_binding_and_observed_checkout() {
             workspace.capture_root(),
             Some((worktree.to_str().unwrap(), workspace.observed_identity))
         );
-        assert!(
-            !workspace.git_capture_allowed(),
-            "worktree outside the host workspace mount"
-        );
         turn(&rollout, json!(cwd));
         assert_eq!(check(&workspace, thread), Ok(()));
+        // Fleet's TMPDIR can itself be under /workspaces. Exercise both
+        // provider paths explicitly with the observed linked identity.
+        let mut linked = workspace;
+        linked.observed_path = "/home/agent/.t3/worktrees/linked".into();
+        assert!(!linked.git_capture_allowed());
+        linked.observed_path = LINKED.into();
+        assert!(linked.git_capture_allowed());
     }
 }
 

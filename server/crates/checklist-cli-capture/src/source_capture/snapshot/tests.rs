@@ -22,20 +22,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let (parent, trash) = if let Some(gate) = std::env::var_os("CHECKLIST_6D_SCRATCH") {
-            let gate = fs::canonicalize(gate).unwrap();
-            let trash = gate.join("trash");
-            fs::create_dir_all(&trash).unwrap();
-            (gate, trash)
-        } else {
-            let parent = fs::canonicalize(std::env::temp_dir()).unwrap();
-            let trash = std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap()
-                .join(".Trash");
-            fs::create_dir_all(&trash).unwrap();
-            (parent, trash)
-        };
+        let (parent, trash) = crate::fixture_folders();
         let base = parent.join(format!("checklist-6d-{}", Uuid::new_v4()));
         let repo = base.join("repo");
         fs::create_dir(&base).unwrap();

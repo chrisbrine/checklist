@@ -47,6 +47,16 @@ impl FileScopeFailure {
     // Only translate known broker codes. An OS error can include a private host path.
     pub(super) fn local(code: &str) -> Self {
         match code {
+            "FILE_SCOPE_STORAGE_UNAVAILABLE" => Self::refused(
+                "storage_identity_unavailable",
+                "The broker could not identify the workspace filesystem.",
+                "Check filesystem identity support on the broker host.",
+            ),
+            "FILE_SCOPE_CASE_UNVERIFIED" => Self::refused(
+                "path_case_unverified",
+                "The broker could not verify case-sensitive path names.",
+                "Reserve an existing directory on a case-sensitive filesystem.",
+            ),
             "FILE_SCOPE_OUTSIDE_WORKSPACE" => Self::refused(
                 "path_outside_workspace",
                 "A requested path is outside the verified workspace.",

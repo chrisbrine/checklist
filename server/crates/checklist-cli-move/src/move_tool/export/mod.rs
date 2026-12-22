@@ -24,6 +24,11 @@ use std::{
 type Error = Box<dyn std::error::Error>;
 type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+use fixture::fixture_directory;
+
 fn move_command() -> Command {
     let export = Command::new("export")
         .about("Export an owned, verified Swift capture using an approved source fence")

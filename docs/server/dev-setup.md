@@ -42,6 +42,23 @@ different package selections. See the
 [Cargo resolver reference](https://doc.rust-lang.org/stable/cargo/reference/resolver.html).
 The server executable is `target/debug/checklist-server`.
 
+On Nalgrove, `affected.sh --run` uses the current Fleet task or starts one.
+Run direct Cargo tests under `/shared/bin/fleet-task --` too. Test fixtures use
+the task's private temporary directory. Fleet moves that directory to managed
+Trash on exit, including test failures and handled signals. Its host sweep
+handles abandoned tasks and cold incremental sessions.
+
+Before an affected run in the shared checkout, Checklist checks for more than
+40 GB of recognized debug test executables. It keeps the two newest builds
+of each test configuration and any used or changed in the past 72 hours.
+These protections can keep the total above 40 GB. Preview eligible builds
+with `python3 -B scripts/retire_test_builds.py` from `server/`. With `--apply`
+the script takes the Cargo locks, checks for users and moves verified test
+executables, depfiles and fingerprints to `/workspaces/.trash/`. A busy
+profile stays in place. The script leaves custom targets, dependencies,
+incremental caches, releases and unknown outputs alone. It moves fingerprints
+first so Cargo rebuilds a unit if the move is interrupted.
+
 ## Service gates
 
 `identity`, `owner_slice`, `store_admission`, and `s3_backend` use
@@ -208,7 +225,10 @@ gate runner keeps this list in `service-gates-remote.sh` (`has_durable_pg`).
    templates, `postgres` and `checklist_2b` stay):
    `python3 -B server/scripts/fixture_db_cleanup.py --dry-run -- docker exec -i <pg-container> psql -h 127.0.0.1 -p <pg_port> -U postgres -d postgres`,
    then the same without `--dry-run`. The service-gate runner does this after
-   each gate binary.
+   each prebuilt gate binary. A failed database command or an idle survivor
+   reports an error. The watcher retries the pending batch while the gate is
+   still running. A failed batch notification or abnormal watcher exit fails
+   the run. The final trap still verifies container and scratch cleanup.
 7. Always clean up after the run (including on failure): stop and remove all
    disposable containers (`docker rm -f`), remove the disposable network
    (`docker network rm`), and retire host scratch with `sudo fleet-trash <work>`

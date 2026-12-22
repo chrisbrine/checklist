@@ -161,7 +161,7 @@ fn signed_files(
                 root_fingerprint: Digest::hash(b"root"),
             },
             root: "/repo".into(),
-            storage: "fleet-ext4-0000000000000001".into(),
+            storage: files[0].storage_id.clone(),
             files,
         },
         expires_at: "1970-01-01T00:00:30Z".into(),
@@ -170,6 +170,32 @@ fn signed_files(
     let envelope = binding.envelope(&request, &proof).unwrap();
     proof.signature = key.sign_canonical(&envelope).unwrap();
     proof
+}
+
+#[test]
+fn portable_storage_is_checked_in_signed_proofs() {
+    let fixture = TestFixture::new();
+    let args = json!({"file_scopes":[{"path":"app.rs","access":"write"}]});
+    let request = || fixture.request("work_claim", &args);
+    let groups = vec![vec![Access::Write]];
+    let proof = signed_files(
+        &fixture.binding,
+        request(),
+        &fixture.key,
+        vec![FileScope {
+            storage_id: checklist_domain::authority::filesystem_storage_id(b"fixture"),
+            canonical_path: "/repo/app.rs".into(),
+            declared_path: "/repo/app.rs".into(),
+            access: Access::Write,
+        }],
+    );
+    assert!(matches(&groups, &proof));
+    assert!(
+        fixture
+            .binding
+            .authenticate(subject(3), request(), proof, groups)
+            .is_ok()
+    );
 }
 
 #[test]

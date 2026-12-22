@@ -90,9 +90,15 @@ pub fn admission_scope(
                 return Ok(None);
             }
             let scope = if child {
-                TransferClaimScope::Delegation { project_id, target_id }
+                TransferClaimScope::Delegation {
+                    project_id,
+                    target_id,
+                }
             } else {
-                TransferClaimScope::Handoff { project_id, target_id }
+                TransferClaimScope::Handoff {
+                    project_id,
+                    target_id,
+                }
             };
             Ok(Some(FileScopeLookup::Transfer(scope)))
         }
@@ -256,6 +262,11 @@ mod tests {
 
     async fn check_refusals() {
         for (code, reason) in [
+            (
+                "FILE_SCOPE_STORAGE_UNAVAILABLE",
+                "storage_identity_unavailable",
+            ),
+            ("FILE_SCOPE_CASE_UNVERIFIED", "path_case_unverified"),
             ("FILE_SCOPE_OUTSIDE_WORKSPACE", "path_outside_workspace"),
             ("FILE_SCOPE_INVALID_PATH", "invalid_scope_path"),
             ("ROOT_MISMATCH", "workspace_root_mismatch"),
@@ -344,7 +355,7 @@ mod tests {
                 target_id: "del-1".into(),
             }))
         );
-        let missing = json!({"project_id": "primary"}).as_object().unwrap().clone();
+        let missing = Map::from_iter([("project_id".into(), json!("primary"))]);
         assert_eq!(
             admission_scope("work_handoff_accept", &missing, true).unwrap(),
             None

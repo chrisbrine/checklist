@@ -368,14 +368,7 @@ mod tests {
 
     #[test]
     fn pinned_file_rejects_a_replaced_ancestor_with_a_hard_link_to_the_same_inode() {
-        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
-        let root = exe
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("move-export-fixtures")
-            .join(uuid::Uuid::new_v4().to_string());
+        let root = super::super::fixture_directory().unwrap();
         let ancestor = root.join("ancestor");
         let previous = root.join("previous");
         fs::create_dir_all(&ancestor).unwrap();

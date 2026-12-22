@@ -12,7 +12,9 @@ from affected import WorkspaceRoutes, plan
 from affected_scripts import SERVER, script_tests
 from test_affected import PACKAGES, ROOT
 
-SERVICE_GATE_TESTS = ["test_service_gates", "test_service_gates_caps", "test_service_gates_pg_tools"]
+SERVICE_GATE_TESTS = [
+    "test_service_gates", "test_service_gates_caps", "test_service_gates_inventory", "test_service_gates_pg_tools",
+]
 
 
 def unittest_command(test):
@@ -30,11 +32,13 @@ class ScriptRuleTests(unittest.TestCase):
             "heavy_budget.json": ["test_disposable_caps", "test_heavy_job"],
             "disposable_caps.py": ["test_disposable_caps", "test_service_gates_caps"],
             "fixture_db_cleanup.py": ["test_fixture_db_cleanup", "test_service_gates_caps"],
+            "retire_test_builds.py": ["test_retire_test_builds"],
             "service-gates-remote.sh": SERVICE_GATE_TESTS,
             "service-gates.sh": SERVICE_GATE_TESTS,
             "service_gates_trash.py": sorted([
                 *SERVICE_GATE_TESTS,
                 "test_affected_inputs",
+                "test_retire_test_builds",
                 "test_service_gates_trash",
                 "test_sqlx_watch",
             ]),
@@ -50,7 +54,8 @@ class ScriptRuleTests(unittest.TestCase):
         self.assertIn("test_affected_scripts", expected)
         for name in ("affected.py", "affected_scripts.py", "affected_store.py", "affected.sh"):
             with self.subTest(name=name):
-                self.assertEqual(script_tests(SERVER, {f"scripts/{name}"}), expected)
+                extra = ["test_retire_test_builds"] if name == "affected.sh" else []
+                self.assertEqual(script_tests(SERVER, {f"scripts/{name}"}), expected + extra)
 
     def test_generic_default_and_missing_tests(self):
         with tempfile.TemporaryDirectory() as root:
