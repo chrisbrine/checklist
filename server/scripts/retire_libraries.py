@@ -58,6 +58,7 @@ def workspace(server):
     manifest = server / "Cargo.toml"
     if not manifest.is_file() or manifest.is_symlink():
         return {}
+    root = (manifest, stamp(manifest))
     spec = tomllib.loads(manifest.read_text()).get("workspace", {})
     if spec.get("members") != ["crates/*"] or spec.get("exclude"):
         return {}
@@ -65,11 +66,12 @@ def workspace(server):
     for path in server.glob("crates/checklist-*/Cargo.toml"):
         if path.resolve() != path or not (path.parent / "src/lib.rs").is_file():
             continue
+        membership = (root, (path, stamp(path)))
         data = tomllib.loads(path.read_text())
         package = data.get("package", {})
         name = path.parent.name
         if package.get("name") == name and package.get("autolib", True) and "lib" not in data:
-            members[name] = path.parent
+            members[name] = (path.parent, membership)
     return members
 
 
@@ -104,6 +106,13 @@ def configuration(folder, marker):
         return None
 
 
+def consistent_rules(lines, files, targets):
+    expected = {os.fsencode(f"{p}: ") + b" ".join(files) for p in targets}
+    phony = {name + b":" for name in files}
+    rules = [line for line in lines if line and not line.startswith(b"#") and line not in phony]
+    return len(rules) == len(expected) and set(rules) == expected
+
+
 def inputs(crate, dep, outputs):
     prefix = f"crates/{crate.name}/src/"
     # Cargo lists the same inputs for the depfile and every emitted artifact.
@@ -113,8 +122,7 @@ def inputs(crate, dep, outputs):
     files = lines[0][len(os.fsencode(f"{dep}: ")):].split()
     if files[0] != os.fsencode(prefix + "lib.rs"):
         return ()
-    targets = {os.fsencode(f"{p}:") for p in (dep, *outputs)}
-    if {line.split()[0] for line in lines if line.startswith(b"/")} != targets:
+    if not consistent_rules(lines, files, (dep, *outputs)):
         return ()
     return tuple(os.fsdecode(f) for f in files if f.startswith(os.fsencode(prefix)) and f.endswith(b".rs"))
 
@@ -127,7 +135,8 @@ def artifacts(meta):
     return outputs
 
 
-def library(meta, crate, target, suffix):
+def library(meta, member, target, suffix):
+    crate, membership = member
     profile = meta.parent.parent
     folder = profile / ".fingerprint" / f"{crate.name}-{suffix}"
     marker = f"lib-{target}"
@@ -143,9 +152,9 @@ def library(meta, crate, target, suffix):
     if not key or not sources:
         return None
     changed = [*stamps, *(item for _, item in contents)]
-    used = max(*(p.stat().st_atime for p in outputs), *(max(item[2:4]) / 1e9 for item in changed))
+    used = max(*(p.stat().st_atime for p in (*paths[1:], *children)), *(max(item[2:4]) / 1e9 for item in changed))
     unit = Unit((crate.name, len(outputs), key), paths, stamps, contents,
-                sum(p.stat().st_size for p in outputs), used)
+                sum(p.stat().st_size for p in outputs), used, membership)
     return unit, sources
 
 
@@ -168,13 +177,23 @@ def changed_input(server, files, after, before, cache):
     return None
 
 
-def disposable(unit):
-    # A hard link to a current incremental session or top-level library
-    # can help prove a newer build exists. Never move the linked unit.
-    if any(s[4] != 1 for s in unit.stamps[2:]):
-        return False
+def valid_outputs(unit):
     signatures = (b"rust", b"!<arch>\n")
     return all(read_output(path, len(sig)) == sig for path, sig in zip(unit.paths[2:], signatures))
+
+
+def witness(unit):
+    # Cargo can reuse old metadata. A newer marker alone does not prove
+    # the outputs were produced by this invocation. Require both timestamps.
+    members = dict(unit.children)
+    invoked = members["invoked.timestamp"][2]
+    finish = min(s[2] for name, s in unit.children if name.startswith("lib-"))
+    return all(invoked <= s[2] <= finish for s in unit.stamps[2:]) and valid_outputs(unit)
+
+
+def disposable(unit):
+    # A linked current output may be a witness but is never moved.
+    return all(s[4] == 1 for s in unit.stamps[2:]) and valid_outputs(unit)
 
 
 def superseded(server, group, cutoff, cache):
@@ -182,16 +201,18 @@ def superseded(server, group, cutoff, cache):
         return
     newest, second, *rest = sorted(group, key=lambda pair: completed(pair[0]), reverse=True)
     recent, sources = newest
-    invoked = dict(recent.children)["invoked.timestamp"][2]
-    shared = set(sources)
+    if not witness(recent) or not witness(second[0]):
+        return
+    invoked = min(dict(u.children)["invoked.timestamp"][2] for u in (recent, second[0]))
+    shared = set(sources).intersection(second[1])
     for old, files in rest:
-        if old.used >= cutoff or completed(old) >= completed(second[0]):
+        if old.used >= cutoff or completed(old) >= invoked:
             continue
         # Newer suffixes alone can be distinct, still-current dependency graphs.
         # Require an actual Rust input rewritten after this build and compiled again.
         source = changed_input(server, shared.intersection(files), completed(old), invoked, cache)
         if source and disposable(old):
-            proof = (source, *evidence(recent), *evidence(second[0]))
+            proof = (*old.proof, source, *evidence(recent), *evidence(second[0]))
             yield replace(old, proof=proof)
 
 
@@ -199,8 +220,8 @@ def inventory(profile, members):
     packages = defaultdict(list)
     for path in (profile / "deps").glob("libchecklist_*.rmeta"):
         match = LIBRARY.fullmatch(path.name)
-        if match and (crate := members.get(match[1].replace("_", "-"))) and regular(path, links=True):
-            packages[crate].append((path, crate, *match.groups()))
+        if match and (member := members.get(match[1].replace("_", "-"))) and regular(path, links=True):
+            packages[member].append((path, member, *match.groups()))
     return packages.values()
 
 

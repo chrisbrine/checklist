@@ -173,3 +173,48 @@ class Libraries(unittest.TestCase):
         self.assertTrue(all(p.exists() for p in self.first[2:]))
         pending, = self.profile.glob(".pending-*")
         self.assertIn(self.first[3].name, pending.read_text())
+
+    def test_corrupt_newer_output_is_not_a_witness(self):
+        for pair in (self.third, self.second):
+            for path in pair[2:]:
+                original = path.read_bytes()
+                path.write_bytes(b"not a Cargo output")
+                self.date(path, 4 if pair == self.third else 3)
+                self.assertFalse(self.candidates())
+                path.write_bytes(original)
+                self.date(path, 4 if pair == self.third else 3)
+                self.assertTrue(self.candidates())
+
+    def test_new_marker_does_not_date_an_older_artifact(self):
+        for path in self.third[2:]:
+            self.date(path, 0)
+            self.assertFalse(self.candidates())
+            self.date(path, 4)
+
+    def test_conflicting_or_duplicate_dependency_rules_are_ambiguous(self):
+        for unit, offset in ((self.first, 1), (self.third, 4)):
+            dep = unit[1]
+            original = dep.read_text()
+            for change in (original.replace(f"{unit[2]}: crates/", f"{unit[2]}: /registry/"),
+                           original + original.splitlines()[0] + "\n", original + "unknown rule\n"):
+                dep.write_text(change)
+                self.date(dep, offset)
+                self.assertFalse(self.candidates())
+            dep.write_text(original)
+            self.date(dep, offset)
+
+    def test_changed_workspace_or_member_manifest_stops_before_move(self):
+        for manifest in (self.root / "Cargo.toml", self.crate / "Cargo.toml"):
+            selected = self.candidates()
+            previous = manifest.read_text()
+            manifest.write_text('[package]\nname = "elsewhere"')
+            with self.assertRaisesRegex(ValueError, "Supersession evidence changed"):
+                cleanup.retire(selected, self.profile, self.trash)
+            self.assertTrue(all(p.exists() for p in self.first))
+            manifest.write_text(previous)
+
+    def test_recent_depfile_and_marker_reads_keep_library(self):
+        for path in (self.first[1], *self.first[0].iterdir()):
+            os.utime(path, (self.now - 1, self.base + 1))
+            self.assertFalse(self.candidates())
+            self.date(path, 1)

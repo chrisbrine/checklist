@@ -176,7 +176,11 @@ def check_remaining(unit, index, fds, children):
         if stamp(path) != unit.stamps[i]:
             raise ValueError(f"Changed before retirement: {path}")
         check_pinned(path, fds[i], unit, i, children)
-    for path, fd in zip(unit.paths[2:], fds[2:]):
+    reads = list(zip(unit.paths[2:], fds[2:]))
+    if unit.proof:
+        reads.append((unit.paths[1], fds[1]))
+        reads.extend((unit.paths[0] / name, fd) for name, fd in children.items())
+    for path, fd in reads:
         if os.fstat(fd).st_atime > unit.used:
             raise ValueError(f"Changed before retirement: {path}")
     for path, expected in unit.proof:

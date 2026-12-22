@@ -55,13 +55,15 @@ These protections can keep the total above 40 GB.
 
 Workspace libraries are checked separately on every run, even below that
 threshold. A matching pair of newer Cargo builds is necessary but insufficient.
-A Rust input listed by both the old unit and the newest one must have changed
-after the old output and before the newer compilation. The workspace manifest,
-depfile and fingerprint must agree. Compiler, flags, features, target, profile,
+A Rust input listed by all three units must have changed after the old build
+and before both newer compilations. Check each successor's file signatures
+and output dates against its invocation and fingerprint. Every emitted target
+must have exactly one depfile rule with the same inputs. Recheck workspace
+and crate manifest identities before moving files. Compiler, flags, features, target, profile,
 dependency identities and configuration must match. Checks (metadata only)
 are separate from builds (metadata and archive). Keep both newest versions,
-hard-linked outputs, third-party crates, unknown layouts, and units read or
-changed within 72 hours. A migration that resets inode timestamps restarts
+hard-linked outputs, third-party crates, unknown layouts, and library units
+whose outputs, depfile or fingerprint files were read or changed within 72 hours. A migration that resets inode timestamps restarts
 this idle period. Preview eligible builds with `python3 -B scripts/retire_test_builds.py` from `server/`. With `--apply`
 the script takes the Cargo locks, checks for users and moves verified test
 executables or workspace libraries with depfiles and fingerprints to
@@ -176,9 +178,12 @@ lifetime of one fixture. For example, from the host checkout's `server/` directo
 The runner creates a fresh private HDD directory and starts PG 19 with no
 published ports. Set `CHECKLIST_PG_NETWORK` to your disposable network when
 sharing the namespace with a runner. Use `--durable` before `--` for the
-durability guards below. Keep all fixture consumers inside the command.
-On exit, failure, HUP, INT or TERM it removes only its own container with
-volumes, checks for survivors, then sends the directory to Fleet Trash.
+durability guards below. Keep all fixture consumers in the command's
+private process group. Do not daemonize or start a detached consumer.
+On exit, failure, HUP, INT or TERM the runner stops this group before removing
+its container with volumes. It checks for survivors before sending the run
+directory to Fleet Trash. Uncertain Docker registration or a still-running
+consumer blocks retirement and reports the resources to inspect.
 A cleanup error fails the run and prints the run label and directory.
 After an untrappable kill, match the exact `org.checklist.test.pg-run`
 label, container name and HDD bind to the recorded run. Verify the owner
