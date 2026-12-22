@@ -6,18 +6,9 @@ import zlib
 from evidence import canonical, decode, exact, require, sha
 
 
+# CL-803: the compact L3 layout is the sole Epic reference index. A source's edge set is its
+# shape's keys plus its edge rows, read as the per-source proof rows.
 REFERENCE_PROOFS = """
-SELECT json_build_array(source_kind,source_id,source_project_id,count(*),
-  encode(sha256(convert_to(string_agg(encode(convert_to(target,'UTF8'),'hex'),
-      ',' ORDER BY target COLLATE "C"),'UTF8')),'hex'))
-FROM checklist.epic_incoming_refs
-GROUP BY source_project_id,source_kind,source_id
-ORDER BY source_project_id,source_kind,source_id
-"""
-
-# CL-769: the compact L3 layout that the same trigger and the importer dual write. A
-# source's edge set is its shape's keys plus its edge rows, read as the same proof rows.
-COMPACT_REFERENCE_PROOFS = """
 WITH edges AS (
   SELECT s.source_kind,s.source_id,s.source_project_id,t.target FROM checklist.epic_ref_edges e
   JOIN checklist.epic_ref_sources s ON s.id=e.source JOIN checklist.epic_ref_targets t ON t.id=e.target
@@ -79,16 +70,6 @@ def summarize(groups):
 
 def read_reference_proof(target):
     return summarize(target.rows(REFERENCE_PROOFS))
-
-
-def read_compact_reference_proof(target):
-    return summarize(target.rows(COMPACT_REFERENCE_PROOFS))
-
-
-def verify_compact_layout(target, proof):
-    """The dual-written compact layout holds exactly the verified Epic reference sets."""
-    require(exact(read_compact_reference_proof(target), proof), "destination compact Epic reference layout differs")
-    return proof
 
 
 class EpicReferences:

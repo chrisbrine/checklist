@@ -113,11 +113,7 @@ pub(crate) const MEASURED_BASELINES: [MeasuredBaseline; 13] = [
         queries: 70,
         pg_result_bytes: 6_578,
         app_result_bytes: 1_965,
-        // TEMPORARY, CL-769 dual write (orchestrator decision, 19 Dec 2026): the reference
-        // trigger also writes the compact L3 layout, a bounded cost per written source (index
-        // probes and inserts, no scans). Measured maximum 4,166 (pre-L3 2,741). Phase C retires
-        // epic_incoming_refs and must restore this budget to at most the pre-L3 3,491.
-        buffer_reads: 4_166,
+        buffer_reads: 2_741,
         useful_results: 1,
         empty_claims: 0,
         tx_max_ms_ceil: 121,
@@ -234,9 +230,7 @@ pub(crate) const MEASURED_BASELINES: [MeasuredBaseline; 13] = [
         queries: 175,
         pg_result_bytes: 14_617,
         app_result_bytes: 10_240,
-        // TEMPORARY, CL-769 dual write (as claim_work_productive above): measured maximum 3,620
-        // (pre-L3 2,678). Phase C must restore this budget to at most the pre-L3 3,412.
-        buffer_reads: 3_620,
+        buffer_reads: 2_678,
         useful_results: 1,
         empty_claims: 0,
         tx_max_ms_ceil: 30,
