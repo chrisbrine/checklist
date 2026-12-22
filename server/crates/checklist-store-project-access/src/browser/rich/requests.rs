@@ -24,6 +24,18 @@ const VISIBLE_REQUEST: &str =
        AND r.state IN ('open','pending','answered','resolved')
        AND COALESCE(r.details->>'kind',r.form->>'kind','') NOT IN ('backup','recovery','owner_admission','configuration')";
 
+/// Needs You lists requests; pending media decisions are the separate `owner_inbox_kind=media` list.
+fn source(media: bool) -> String {
+    if media {
+        return MEDIA_ROWS.to_owned();
+    }
+    format!(
+        "SELECT {REQUEST_ROW},r.created_at,
+             concat_ws(' ',r.form->>'title',r.form->>'explanation',t.title,t.key,r.requester_label)
+             {VISIBLE_REQUEST} AND r.project_id=ANY($1::text[])"
+    )
+}
+
 pub(super) async fn page(
     db: &mut PgConnection,
     scope: &Scope<'_>,
@@ -31,15 +43,18 @@ pub(super) async fn page(
 ) -> Result<Rows, Error> {
     let workspace =
         include_str!("../../../../checklist-store-owner-service/src/owner_inbox/workspace.sql")
-            .replace("$2", "'open'");
+            .replace("$2", "'media'");
     let text = scope.query.get("text").unwrap_or_default();
-    let ready = readiness::retained(db, scope, text).await?;
+    let media = scope.query.get("owner_inbox_kind") == Some("media");
+    let ready = if media {
+        readiness::retained(db, scope, text).await?
+    } else {
+        json!([])
+    };
+    let source = source(media);
     let originals = include_str!("requests/originals.sql");
     let statement = format!(
-        "{workspace}, visible AS (SELECT {REQUEST_ROW} AS row,r.created_at,
-             concat_ws(' ',r.form->>'title',r.form->>'explanation',t.title,t.key,r.requester_label) search
-             {VISIBLE_REQUEST} AND r.project_id=ANY($1::text[])
-          UNION ALL {MEDIA_ROWS}), filtered AS (
+        "{workspace}, visible(row,created_at,search) AS ({source}), filtered AS (
            SELECT * FROM visible WHERE $2='' OR strpos(casefold(search COLLATE \"pg_unicode_fast\"),
              casefold($2 COLLATE \"pg_unicode_fast\"))>0
          ), selected AS (SELECT * FROM filtered WHERE $3='all' OR row->>'status'=$3

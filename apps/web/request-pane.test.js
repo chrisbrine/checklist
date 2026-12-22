@@ -113,3 +113,30 @@ test("unconfirmed answer and snooze keep Retry when a refresh revokes grants, bi
   press(`${requestKey}:answer:discard`);
   assert.doesNotMatch(ui.detailBody.textContent, /not confirmed/);
 });
+
+const takeRow = {...summary, id: "take", task_id: null, kind: "media", target_id: "target", round_id: "round",
+  title: "Fishing idle", blocking: false};
+const inboxBody = rows => wrap({schema_version: 1, project_id: null, parent_id: null, has_more: false, next_cursor: null,
+  rows, open_count: String(rows.length), snoozed_count: "0", answered_count: "0"});
+
+test("a pending take lists in Media review and opens there", {skip}, async t => {
+  const reads = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    reads.push(path);
+    const body = inboxBody(path.includes("owner_inbox_kind=media") ? [takeRow] : []);
+    return jsonReply(body);
+  });
+  useHost(new WebHost());
+  t.after(() => useHost(null));
+  const app = new App(core, () => {});
+  app.state.projects = [{id: project, selector: projectSelector(project), name: "Project", tickets_readable: true, writable_actions: []}];
+  await app.go({surface: "inbox"});
+  assert.match(ui.list.textContent, /Nothing needs you/);
+  await app.go({surface: "media"});
+  assert.equal(ui.mainHeading.textContent, "Media review");
+  assert.match(ui.list.textContent, /Fishing idle/);
+  assert.equal(ui.status.textContent, "1 waiting");
+  await app.select(takeRow, {dataset: {key: "take"}});
+  assert.match(ui.detailBody.textContent, /Decide in the Checklist Mac app/);
+  assert.equal(reads.length, 2, "the media detail needs no request read");
+});

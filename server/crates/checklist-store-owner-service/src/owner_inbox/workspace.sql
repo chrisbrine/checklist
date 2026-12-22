@@ -21,7 +21,7 @@ WITH projects AS MATERIALIZED (
         (h.project_id,t.id,h.details->>'review_request_id',h.target_manifest_id)
         AND r.gate='human_approval' AND r.state='human_pending' AND r.details->>'human_request_id'=h.id
         AND t.current_manifest_id=r.manifest_id
-    WHERE (h.task_id IS NULL OR t.id IS NOT NULL)
+    WHERE $2<>'media' AND (h.task_id IS NULL OR t.id IS NOT NULL)
       AND ((NOT p.archived AND h.state IN ('pending','open') AND NOT h.owner_snoozed
                 AND (t.id IS NULL OR NOT t.trashed))
            OR ($2='snoozed' AND h.state IN ('pending','open') AND h.owner_snoozed)
@@ -29,7 +29,7 @@ WITH projects AS MATERIALIZED (
 ), rounds AS MATERIALIZED (
     SELECT r.*, p.name AS project_name, p.revision AS project_revision
     FROM checklist.media_records r JOIN projects p ON p.id=r.project_id AND NOT p.archived
-    WHERE $2<>'legacy' AND r.family='media_round' AND r.state IN ('draft','open')
+    WHERE $2='media' AND r.family='media_round' AND r.state IN ('draft','open')
 ), round_items AS NOT MATERIALIZED (
     SELECT i.*,r.project_name,r.project_revision,r.revision AS round_revision,
            r.state AS round_state,r.type_id AS round_type_id,

@@ -223,7 +223,7 @@ export class App {
   }
 
   select(row, trigger) {
-    if (this.state.surface === "inbox") {
+    if (["inbox", "media"].includes(this.state.surface)) {
       return this.open({kind: "request", project: row.project_id, id: row.id, title: row.title, row}, trigger);
     }
     return this.open({kind: "ticket", project: row.project_id, id: row.id, title: `${row.key} · ${row.title}`, row}, trigger);

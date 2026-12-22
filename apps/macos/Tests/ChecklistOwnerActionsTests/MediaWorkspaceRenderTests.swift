@@ -104,7 +104,8 @@ final class MediaWorkspaceRenderTests: XCTestCase {
         case "/v1/queries/media_type_get":
             OwnerFixture.respond(reply, data: type("editorial", "Editorial review"))
         case "/v1/queries/media_round_page":
-            OwnerFixture.respond(reply, data: ["rows": [round(state: "draft")], "offset": 0, "has_more": false])
+            let state = request.query?.contains("state=open") == true ? "open" : "draft"
+            OwnerFixture.respond(reply, data: ["rows": [round(state: state)], "offset": 0, "has_more": false])
         case "/v1/queries/media_round_header":
             OwnerFixture.respond(reply, data: round(state: "open"))
         case "/v1/queries/media_item_page":

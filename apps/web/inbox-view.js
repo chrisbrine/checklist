@@ -1,5 +1,7 @@
 import {badge, el, facts, note, paragraphs} from "./dom.js";
 import {record, when} from "./detail-view.js";
+import {inboxToolbar} from "./filters-view.js";
+import {nextCursor} from "./loader.js";
 import {mediaCards, originalItem} from "./media-view.js";
 import {scopedKey} from "./routes.js";
 import {formStatus, macOnly, requestArgs, requestControls, textArea, unresolvedNotice} from "./write-view.js";
@@ -14,9 +16,9 @@ function requestKey(row) {
   return `request:${scopedKey(row.project_id, row.id)}`;
 }
 
-/** Needs You rows; selecting one opens its read-only form. */
-export function requestRows(page, ctx) {
-  if (!page.rows.length) return [note("Nothing needs you in this view.")];
+/** Needs You or Media review rows; selecting one opens its detail. */
+export function requestRows(page, ctx, empty = "Nothing needs you in this view.") {
+  if (!page.rows.length) return [note(empty)];
   return [el("ul", {className: "rows"}, ...page.rows.map(row => el("li", {},
     el("button", {
       className: "row request",
@@ -27,8 +29,24 @@ export function requestRows(page, ctx) {
     el("span", {className: "title", text: row.title}),
     badge(row.status, row.status === "open" ? "review" : "neutral"),
     row.blocking ? badge("Blocking", "blocked") : null,
-    row.kind === "media" ? badge("Media review", "neutral") : null,
     el("span", {className: "meta", text: [ctx.projectName(row.project_id), when(row.created_at)].filter(Boolean).join(" · ")})))))];
+}
+
+/** The Needs You page: owner requests with their filters. */
+export function inboxPage(data, app) {
+  return {
+    toolbar: inboxToolbar(app.state.inbox, app.state.projects, data, filters => app.filterInbox(filters)),
+    nodes: requestRows(data, app.listContext()), next: nextCursor("inbox", data),
+    status: `${data.open_count} open · ${data.snoozed_count} snoozed · ${data.answered_count} answered`,
+  };
+}
+
+/** The Media review page: every take that waits for an owner decision. */
+export function mediaPage(data, app) {
+  return {
+    nodes: requestRows(data, app.listContext(), "No media is waiting for your review."), next: nextCursor("media", data),
+    status: `${data.open_count} waiting`,
+  };
 }
 
 function fieldItem(field) {
@@ -235,7 +253,7 @@ function originals(row, media) {
 /** A media review target: read-only facts plus its verified originals for inspection and comparison. */
 export function mediaSummary(row, ctx, media) {
   return [
-    note("Read-only. Record media decisions in the Checklist app.", "notice"),
+    note("Read-only. Decide in the Checklist Mac app: open the project, then Media review.", "notice"),
     facts([["Project", ctx.projectName(row.project_id)], ["Status", row.status], ["Round", row.round_id], ["Target", row.target_id],
       ["Created", when(row.created_at)]]),
     el("h3", {text: "Originals"}),

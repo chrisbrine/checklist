@@ -21,7 +21,7 @@ async fn one_row_pages_read_a_4096_member_detached_manifest_once() {
     let mut query = WorkspaceQuery {
         surface: "requests".into(),
         owner_inbox_status: Some("open".into()),
-        owner_inbox_kind: None,
+        owner_inbox_kind: Some("media".into()),
         owner_inbox_id: None,
         owner_inbox_project_id: None,
         limit: Some(1),

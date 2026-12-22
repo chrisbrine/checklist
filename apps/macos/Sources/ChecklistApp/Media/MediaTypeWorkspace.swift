@@ -21,6 +21,7 @@ struct MediaTypeWorkspace: View {
     @State private var nextOffset: Int64?
     @State private var loading = false
     @State private var creatingRound = false
+    @State private var opening: Bool
 
     init(api: MediaClient, typeID: String, refresh: UUID, openTicket: @escaping (WatchID) -> Void,
          historyOnly: Bool = false) {
@@ -29,7 +30,8 @@ struct MediaTypeWorkspace: View {
         self.refresh = refresh
         self.openTicket = openTicket
         self.historyOnly = historyOnly
-        _state = State(initialValue: historyOnly ? .canceled : .draft)
+        _state = State(initialValue: historyOnly ? .canceled : .open)
+        _opening = State(initialValue: !historyOnly)
     }
 
     var body: some View {
@@ -117,6 +119,14 @@ struct MediaTypeWorkspace: View {
         revision = UUID()
     }
 
+    /// Start on the rounds that wait for the owner: Open first, Draft when nothing is open.
+    private func settle() {
+        let landing = MediaRoundLanding(opening: opening, state: state, rows: rows, more: nextOffset != nil)
+        opening = false
+        if let next = landing.state { state = next }
+        else if roundID == nil { roundID = landing.round }
+    }
+
     private func loadRounds() async {
         let offset = offset
         let selectedState = state
@@ -132,6 +142,7 @@ struct MediaTypeWorkspace: View {
             rows = result.rows
             nextOffset = result.next
             issue = nil
+            settle()
         } catch is CancellationError {} catch {
             if !Task.isCancelled, currentRevision == revision, state == selectedState, offset == self.offset {
                 rows = []
@@ -139,6 +150,16 @@ struct MediaTypeWorkspace: View {
                 issue = ownerIssue(error)
             }
         }
+    }
+}
+
+struct MediaRoundLanding: Equatable {
+    var state: MediaRoundState?
+    var round: String?
+
+    init(opening: Bool, state current: MediaRoundState, rows: [MediaRow], more: Bool) {
+        if opening, current == .open, rows.isEmpty { state = .draft }
+        else if rows.count == 1, !more { round = rows[0].id }
     }
 }
 

@@ -55,7 +55,7 @@ export function attachmentItem(row, selector) {
     preview);
 }
 
-/** A Needs You media original for one review target. */
+/** A Media review original for one review target. */
 export function originalItem(summary, original, selector) {
   const target = {selector, round: summary.round_id, item: summary.id, target: summary.target_id,
     reference: original.reference_id, version: original.version, sha256: original.sha256};

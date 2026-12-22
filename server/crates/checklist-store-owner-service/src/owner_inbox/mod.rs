@@ -20,20 +20,21 @@ pub use ticket_history::{TicketHistory, WorkerRead, extend_ticket_records};
 
 use checklist_store_owner::inbox_cursor as cursor;
 
+pub use checklist_store_owner::inbox_query::WorkspaceQuery;
+use checklist_store_owner::inbox_query::row_status;
 pub use checklist_store_owner::request_detail::{
     request_detail, request_detail_from_row, validate_form, validate_form_from_row,
     validate_review_answer,
 };
 pub use cursor::WorkspaceCursorKey;
 
-use checklist_domain::identity::{Audience, Digest, identifier_valid};
+use checklist_domain::identity::{Audience, Digest};
 use checklist_store_activity_service::activity::{
     ActivityRequest, ActivitySubject, AuthorizeActivity,
 };
 use checklist_store_core::{AuthError, Error, Identity, Lane, Primary};
 use checklist_store_projects::ReadError;
 use ring::digest::{Context, SHA256};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 
@@ -48,50 +49,6 @@ pub enum WorkspaceRead<'a> {
 impl<'a> From<&'a WorkspaceQuery> for WorkspaceRead<'a> {
     fn from(query: &'a WorkspaceQuery) -> Self {
         Self::Requests(query)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceQuery {
-    pub surface: String,
-    pub owner_inbox_status: Option<String>,
-    pub owner_inbox_kind: Option<String>,
-    pub owner_inbox_id: Option<String>,
-    pub owner_inbox_project_id: Option<String>,
-    pub limit: Option<usize>,
-    pub cursor: Option<String>,
-}
-
-impl WorkspaceQuery {
-    fn status(&self) -> Result<&str, Error> {
-        if self.surface != "requests" || !(1..=50).contains(&self.limit.unwrap_or(50)) {
-            return Err(Error::InvalidInput);
-        }
-        let status = match self.owner_inbox_status.as_deref() {
-            None => "legacy",
-            Some(status @ ("open" | "snoozed" | "answered")) => status,
-            _ => return Err(Error::InvalidInput),
-        };
-        let selected = self.owner_inbox_kind.is_some()
-            || self.owner_inbox_id.is_some()
-            || self.owner_inbox_project_id.is_some();
-        if selected
-            && (status != "open"
-                || self.owner_inbox_kind.as_deref() != Some("approval")
-                || self
-                    .owner_inbox_id
-                    .as_deref()
-                    .is_none_or(|id| !identifier_valid(id))
-                || self
-                    .owner_inbox_project_id
-                    .as_deref()
-                    .is_some_and(|id| !identifier_valid(id))
-                || self.cursor.is_some())
-        {
-            return Err(Error::InvalidInput);
-        }
-        Ok(status)
     }
 }
 
@@ -120,7 +77,7 @@ pub async fn workspace(
     input: &WorkspaceQuery,
     cursors: &WorkspaceCursorKey,
 ) -> Result<Value, AuthError> {
-    let status = input.status()?;
+    let status = input.view()?;
     let WorkspaceSnapshot {
         mut db,
         projects,
@@ -171,7 +128,7 @@ pub async fn workspace(
         json!({"workspace_version":1,"surface":"requests","total":page.total,"needs_you_count":page.actionable,
             "rows":output,"has_more":next.is_some(),"next_cursor":next})
     } else {
-        json!({"owner_inbox":{"version":1,"status":status,"actionable_count":page.actionable,
+        json!({"owner_inbox":{"version":1,"status":row_status(status),"actionable_count":page.actionable,
             "rows":output,"has_more":next.is_some(),"next_cursor":next}})
     })
 }
@@ -290,7 +247,7 @@ async fn scoped_projects(
     .await?)
 }
 pub fn validate_query(input: &WorkspaceQuery) -> Result<(), Error> {
-    input.status().map(|_| ())
+    input.view().map(|_| ())
 }
 
 #[derive(Clone, Copy)]
@@ -310,7 +267,6 @@ async fn read_page(
         after,
         limit,
     } = request;
-    let wanted = if status == "legacy" { "open" } else { status };
     let mut page = sqlx::query_as::<_, WorkspacePage>(concat!(
         include_str!("workspace.sql"),
         include_str!("workspace_page.sql"),
@@ -320,7 +276,7 @@ async fn read_page(
     .bind(after.0)
     .bind(&after.1)
     .bind(&after.2)
-    .bind(wanted)
+    .bind(row_status(status))
     .bind((limit + 1) as i64)
     .fetch_one(&mut *db)
     .await
@@ -330,7 +286,7 @@ async fn read_page(
     }
     let mut digest = Context::new(&SHA256);
     digest.update(&page.digest);
-    if status != "legacy" {
+    if status == "media" {
         append_retained_drafts(db, request, &mut page, &mut digest).await?;
     }
     let snapshot = Digest::from_slice(digest.finish().as_ref())
@@ -366,13 +322,11 @@ fn append_ready(
 ) -> Result<(), Error> {
     digest.update(Digest::canonical(&(&row.0, &row.1))?.as_bytes());
     page.actionable += 1;
-    if request.status == "open" {
-        page.total += 1;
-        if position > request.after && *selected <= request.limit {
-            let (kind, project, id) = position.clone();
-            page.rows.0.push((kind, project, id, row.0));
-            *selected += 1;
-        }
+    page.total += 1;
+    if position > request.after && *selected <= request.limit {
+        let (kind, project, id) = position.clone();
+        page.rows.0.push((kind, project, id, row.0));
+        *selected += 1;
     }
     Ok(())
 }

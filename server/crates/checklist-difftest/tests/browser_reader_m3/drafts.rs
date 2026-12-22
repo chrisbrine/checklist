@@ -11,7 +11,11 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>, source: &Value) {
         select_retained_target(f, target, ready).await;
         let mut exact = source.to_owned();
         exact["target_id"] = json!(target);
-        let inbox = net::body(browser.request(Method::GET, "/v1/workspace?surface=requests")).await;
+        let inbox = net::body(browser.request(
+            Method::GET,
+            "/v1/workspace?surface=requests&owner_inbox_kind=media",
+        ))
+        .await;
         assert_eq!(
             inbox["data"]["rows"]
                 .as_array()

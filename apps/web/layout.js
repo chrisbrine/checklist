@@ -88,7 +88,7 @@ export function setHeadingIcon(node) {
 
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
-  const surfaces = [["all", "All Tickets"], ["inbox", "Needs You"], ["agents", "Agents"]];
+  const surfaces = [["all", "All Tickets"], ["inbox", "Needs You"], ["media", "Media review"], ["agents", "Agents"]];
   ui.workspaceNav.replaceChildren(...surfaces.map(([surface, label]) =>
     navButton(label, state.surface === surface, () => go({surface}), `nav:${surface}`)));
   if (!state.projects.length) {

@@ -136,6 +136,7 @@ export const paths = {
     limit: pageLimit,
     cursor,
   })}`,
+  mediaReviews: cursor => `/v1/workspace${query({surface: "requests", owner_inbox_kind: "media", limit: pageLimit, cursor})}`,
   request: (project, request) => projectPath(project, `/requests/${segment(request)}`),
   roster: cursor => `/v1/agents/roster${query({limit: pageLimit, cursor})}`,
   agents: (project, machine, cursor) =>
@@ -239,7 +240,7 @@ export function cacheable(path) {
   return !url.searchParams.has("message_id") && !url.searchParams.has("ids") && describe(path) !== null;
 }
 
-const validSurfaces = new Set(["all", "inbox", "agents", "project"]);
+const validSurfaces = new Set(["all", "inbox", "media", "agents", "project"]);
 const validTabs = new Set(["tickets", "epics", "info"]);
 const validGroups = new Set(["status", "epic", "none"]);
 const validOrders = new Set(["manual", "priority", "updated_desc"]);

@@ -9,8 +9,9 @@ extension DesktopAlertDelivery {
         guard preferences.enabled else { clear(); return }
         let reader = StorageClient(client)
         async let inbox = AlertProjection.requests(reader)
+        async let media = AlertProjection.requests(reader, kind: "media")
         async let tickets = AlertProjection.tickets(reader)
-        let assigned = try await inbox + tickets
+        let assigned = try await inbox + media + tickets
         try Task.checkCancellation()
         guard try await client.currentScope() == scope else { throw ClientError.stale }
         await update(assigned + deliveryIssues(in: scope), installation: installation, preferencesInstallation: scope.serverID)
@@ -37,9 +38,10 @@ extension DesktopAlertDelivery {
 }
 
 enum AlertProjection {
-    static func requests(_ client: StorageClient) async throws -> [DesktopAlertSignal] {
+    static func requests(_ client: StorageClient, kind: String? = nil) async throws -> [DesktopAlertSignal] {
         try await pages { cursor in
             var fields = ["surface": "requests", "owner_inbox_status": "open", "limit": "50"]
+            fields["owner_inbox_kind"] = kind
             fields["cursor"] = cursor
             let data = try await client.read(["v1", "workspace"], fields: fields)["owner_inbox"]
             return (data["rows"].array.compactMap(request), data["next_cursor"].string)

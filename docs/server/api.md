@@ -113,6 +113,11 @@ rules and primary snapshot. Snoozed and answered pages contain Human Requests
 and carry the current open count. The cursor binds the project grants, owner
 device, status, limit, keyset position and row snapshot. It expires after 24
 hours. A relevant change returns `CURSOR_RESET`.
+Needs You holds requests, approvals and ticket reviews only. Pending media
+decisions are a separate list: add `owner_inbox_kind=media` with
+`owner_inbox_status=open`. It uses the same envelope, and `actionable_count`
+then counts media items. Any other status, an item ID or a project ID with
+that kind is refused with HTTP 400. The browser route takes the same key.
 Responses use `Cache-Control: no-store`. Omitting the owner inbox selector
 uses the request-only projection. Workspace bootstrap remains the route for
 project and event-stream bootstrap.

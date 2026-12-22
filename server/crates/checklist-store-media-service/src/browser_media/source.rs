@@ -97,7 +97,7 @@ impl MediaPath<'_> {
         );
         let check_draft: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
             .bind([self.project].as_slice())
-            .bind("open")
+            .bind("media")
             .bind(self.round_id)
             .bind(self.item_id)
             .bind(self.target_id)

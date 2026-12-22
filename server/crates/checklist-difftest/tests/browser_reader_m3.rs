@@ -142,15 +142,27 @@ async fn command_count(f: &Fixture) -> i64 {
         .unwrap()
 }
 
+async fn verify_needs_you_excludes_media(browser: &Browser<'_>) {
+    let inbox = net::body(browser.request(Method::GET, "/v1/workspace?surface=requests")).await;
+    let rows = inbox["data"]["rows"].as_array().unwrap();
+    assert!(rows.iter().all(|row| row["kind"] != "media"));
+}
+
 async fn verify_other_endpoints(browser: &Browser<'_>, assets: &Assets, project: &str) {
     let media = assets.original(project);
-    let inbox = net::body(browser.request(Method::GET, "/v1/workspace?surface=requests")).await;
+    let inbox = net::body(browser.request(
+        Method::GET,
+        "/v1/workspace?surface=requests&owner_inbox_kind=media",
+    ))
+    .await;
     let rows = inbox["data"]["rows"].as_array().unwrap();
     let row = rows
         .iter()
         .find(|row| row["id"] == media["item_id"])
         .unwrap();
     assert_eq!(row["originals"][0]["reference_id"], media["reference_id"]);
+    assert_eq!(inbox["data"]["open_count"], rows.len().to_string());
+    verify_needs_you_excludes_media(browser).await;
     let resolved = net::body(browser.post(wire::RESOLVE, &media)).await;
     assert_eq!(resolved["data"]["representation"], "original");
     let mut input = media.clone();

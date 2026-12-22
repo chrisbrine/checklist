@@ -38,12 +38,15 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
     @State private var showComparison = false
     @State private var showFrames = false
     private let optionalReader: Bool
+    private let openingInspects: Bool
 
-    package init(targets: [Target], client: ChecklistClient, inspected: Binding<Set<Target>>, optionalReader: Bool = false) {
+    package init(targets: [Target], client: ChecklistClient, inspected: Binding<Set<Target>>, optionalReader: Bool = false,
+                 openingInspects: Bool = false) {
         self.targets = targets
         self.client = client
         _inspected = inspected
         self.optionalReader = optionalReader
+        self.openingInspects = openingInspects
     }
 
     package var body: some View {
@@ -109,17 +112,19 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
                 issue = nil
                 quickLookURL = nil
                 shownInline = target
+                opened(target)
             }
         } else {
             Button("Inspect original") {
                 shownInline = nil
                 showFrames = false
-                if let file = files[target] { quickLookURL = file.url }
+                if let file = files[target] { quickLookURL = file.url; opened(target) }
                 else { selected = target }
             }
         }
+        if openingInspects, inspected.contains(target) { Label("Inspected", systemImage: "checkmark") }
         if files[target] != nil || shownInline == target {
-            if !target.comparisonOnly {
+            if !target.comparisonOnly, !openingInspects {
                 Button(inspected.contains(target) ? "Inspected" : "Mark inspected") {
                     inspected.insert(target)
                 }
@@ -129,6 +134,10 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
                 comparisonToggle(target)
             }
         }
+    }
+    /// Showing a verified original counts as inspecting it where `openingInspects` is set.
+    private func opened(_ target: Target) {
+        if openingInspects, !target.comparisonOnly { inspected.insert(target) }
     }
     private func comparisonToggle(_ target: Target) -> some View {
         Toggle("Compare", isOn: Binding(
@@ -184,6 +193,7 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             shownInline = nil
             showFrames = false
             quickLookURL = file.url
+            opened(target)
         } catch is CancellationError { return }
         catch ClientError.refused(404, nil) where optionalReader {}
         catch ClientError.refused(501, _) where optionalReader {}

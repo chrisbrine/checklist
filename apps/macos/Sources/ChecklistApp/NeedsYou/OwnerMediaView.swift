@@ -86,7 +86,8 @@ struct OwnerMediaView: View {
             if review.hasUnversionedOriginal {
                 Text(ownerIssue(MediaInspectionIssue.heldVersionMissing)).foregroundStyle(.secondary)
             }
-            OwnerInspectionView(targets: review.evidence.filter(\.canInspect), client: client, inspected: $inspected)
+            OwnerInspectionView(targets: review.evidence.filter(\.canInspect), client: client, inspected: $inspected,
+                                openingInspects: true)
                 .id(review.evidence)
             if review.state == "draft" {
                 draftActions(review)
@@ -97,7 +98,8 @@ struct OwnerMediaView: View {
                 Button("Retry original decision") { Task { await decide(review, retry: id) } }
                     .disabled(inspection(review) == nil)
             } else if decision == nil {
-                decisionForm(review)
+                MediaDecisionForm(review: review, inspected: inspected, disposition: $disposition, note: $note,
+                                  winner: $winner) { Task { await decide(review) } }
             }
         }
         .disabled(busy)
@@ -150,6 +152,7 @@ struct OwnerMediaView: View {
     }
 
     @ViewBuilder private func publicationPreview(_ review: MediaReview) -> some View {
+        OwnerStepHint(text: MediaDecisionStep.inspection(review, inspected: inspected))
         Button("Preview ready items") { Task { await prepare(review) } }
             .disabled(inspection(review) == nil)
         if let preview {
@@ -169,30 +172,6 @@ struct OwnerMediaView: View {
                         .font(.caption.monospaced()).textSelection(.enabled)
                 }
             }
-        }
-    }
-
-    @ViewBuilder private func decisionForm(_ review: MediaReview) -> some View {
-        let choices = review.item["owner_dispositions"].array.compactMap(\.string)
-        if !choices.isEmpty {
-            Picker("Disposition", selection: $disposition) {
-                Text("Choose…").tag("")
-                ForEach(choices, id: \.self) { choice in
-                    Text(choice == "accepted" ? "Approve" : label(choice)).tag(choice)
-                }
-            }
-            if disposition == "accepted", review.candidates.count > 1 {
-                Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
-                    Text("Choose…").tag("".opaqueID)
-                    ForEach(review.candidates, id: \.opaqueID) { Text($0).tag($0.opaqueID) }
-                }
-            }
-            TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
-            Button("Sign decision for \(review.target.text("title") ?? review.targetID)") {
-                Task { await decide(review) }
-            }
-            .buttonStyle(.borderedProminent).tint(.checklistAccent)
-            .disabled(inspection(review) == nil || disposition.isEmpty)
         }
     }
 

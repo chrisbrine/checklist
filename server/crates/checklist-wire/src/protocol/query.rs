@@ -124,6 +124,7 @@ fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
         (Tickets, "ids") => ids_valid(value),
         (Tickets, "facets") => value == "none",
         (NeedsYou, "surface") => value == "requests",
+        (NeedsYou, "owner_inbox_kind") => value == "media",
         (NeedsYou, "owner_inbox_status") => {
             matches!(value, "all" | "open" | "snoozed" | "answered")
         }

@@ -19,7 +19,7 @@ pub(super) async fn retained(
     loop {
         let rows: Vec<(String, String, String)> = sqlx::query_as(RETAINED)
             .bind(&scope.ids)
-            .bind("open")
+            .bind("media")
             .bind(&position.0)
             .bind(&position.1)
             .bind(text)

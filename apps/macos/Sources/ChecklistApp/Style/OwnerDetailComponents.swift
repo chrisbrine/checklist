@@ -43,3 +43,18 @@ package struct OwnerIssueBanner: View {
         .accessibilityElement(children: .contain)
     }
 }
+
+/// Says why the action below it is disabled.
+package struct OwnerStepHint: View {
+    private let text: String?
+
+    package init(text: String?) { self.text = text }
+
+    package var body: some View {
+        if let text {
+            Label(text, systemImage: "info.circle")
+                .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

@@ -235,6 +235,13 @@ Your tickets count must not inflate it. Package 5E must specify any owner-only
 status filter or inbox count change before implementation. Preserve the
 workspace compatibility projection for existing callers.
 
+Media decisions do not appear in Needs You or its count (owner direction,
+22 December 2026; CL-811). They live in the project's Media review tab, which
+starts on Open rounds, falls back to Draft when none is open, and selects a
+single round by itself. Media alerts read `owner_inbox_kind=media` and open that
+tab. Opening a verified original counts as inspecting it. While a decision or
+publication is blocked, the form names the missing step beside the button.
+
 Keep a compact exact-target media verification detail for published items that
 need an owner decision and ready items in Draft rounds whose adopted types set
 `review_in_draft`. Reuse the file inspector and compare view for the selected item
@@ -242,7 +249,7 @@ and its references. Show target and context revisions and the previous decision.
 Keep explicit approve, changes requested, needs look and other permitted
 dispositions through signed `media_decide`. Use `media_item_get`,
 `media_round_header` and `media_original_read` for the item and evidence.
-Package 5E owns a bounded owner-only list and count of pending media decisions
+Serve a bounded owner-only list and count of pending media decisions
 as an additive workspace projection for records without a Human Request link.
 Apply the same eligibility to both the list and count.
 

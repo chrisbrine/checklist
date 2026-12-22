@@ -202,66 +202,6 @@ struct OwnerInboxSectionPicker: View {
     }
 }
 
-struct OwnerInboxLayout<Queue: View, Detail: View>: View {
-    let count: Int?
-    let hasDetail: Bool
-    let refresh: () -> Void
-    @ViewBuilder let queue: () -> Queue
-    @ViewBuilder let detail: () -> Detail
-
-    var body: some View {
-        GeometryReader { geometry in panes(width: geometry.size.width) }
-    }
-
-    private func panes(width: CGFloat) -> some View {
-        let split = hasDetail && width >= 920
-        return ZStack(alignment: .topTrailing) {
-            workspace
-                .frame(maxWidth: split ? 385 : .infinity, maxHeight: .infinity)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(hasDetail && !split ? 0 : 1)
-                .disabled(hasDetail && !split)
-                .accessibilityHidden(hasDetail && !split)
-            if hasDetail { detailPane(width: split ? width - 385 : width, divided: split) }
-        }
-    }
-
-    private func detailPane(width: CGFloat, divided: Bool) -> some View {
-        detail()
-            .frame(width: width)
-            .frame(maxHeight: .infinity)
-            .background(.regularMaterial)
-            .background(.background)
-            .overlay(alignment: .leading) {
-                if divided {
-                    Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1)
-                        .accessibilityHidden(true)
-                }
-            }
-    }
-
-    private var workspace: some View {
-        VStack(alignment: .leading, spacing: Spacing.group) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.control) {
-                Text("Needs You")
-                    .checklistFont(.pageTitle)
-                    .accessibilityAddTraits(.isHeader)
-                if let count {
-                    Text(count.formatted()).checklistFont(.captionEmphasis).monospacedDigit()
-                        .foregroundStyle(Color.checklistSecondaryText)
-                        .accessibilityLabel("\(count) actionable")
-                }
-                Spacer()
-                Button("Refresh Needs You", systemImage: "arrow.clockwise", action: refresh)
-                    .labelStyle(.iconOnly).help("Refresh Needs You")
-            }
-            .padding(.horizontal, Spacing.page)
-            queue()
-        }
-        .padding(.top, Spacing.page)
-    }
-}
-
 struct OwnerInboxQueue: View {
     @Binding var status: InboxStatus
     let entries: [InboxEntry]

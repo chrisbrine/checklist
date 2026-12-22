@@ -55,7 +55,8 @@ async fn pages_count_only_actionable_rows_and_fence_scope() {
     }
     let token = &fixture.owner.access_token;
     let read = |status: &str, cursor: Option<&str>| read(token, status, cursor);
-    let first_cursor = check_open_pages(read, &round).await;
+    let first_cursor = check_open_pages(read).await;
+    check_media_view(&client, &url, token, &round).await;
     check_filtered_pages(read).await;
     check_legacy_page_and_hidden_approval(&client, &url, token, &issued.approval_id.to_string())
         .await;
@@ -112,18 +113,15 @@ fn inbox_url(url: &reqwest::Url, status: &str, cursor: Option<&str>) -> reqwest:
     url
 }
 
-async fn check_open_pages(
-    read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder,
-    round: &Value,
-) -> String {
+async fn check_open_pages(read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder) -> String {
     let response = read("open", None).send().await.unwrap();
     assert_eq!(response.headers()["cache-control"], "no-store");
     let first = inbox(response).await;
-    assert_eq!(first["actionable_count"], 3);
+    assert_eq!(first["actionable_count"], 2);
     assert_eq!(first["rows"][0]["id"], "open-request");
     let first_cursor = first["next_cursor"].as_str().unwrap();
     check_cursor_validation(&read, first_cursor).await;
-    check_cursor_pages(read, round, first_cursor).await;
+    check_cursor_pages(read, first_cursor).await;
     first_cursor.to_owned()
 }
 
@@ -138,24 +136,60 @@ async fn check_cursor_validation(
 
 async fn check_cursor_pages(
     read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder,
-    round: &Value,
     first_cursor: &str,
 ) {
     let second = inbox(read("open", Some(first_cursor)).send().await.unwrap()).await;
-    assert_eq!(second["actionable_count"], 3);
+    assert_eq!(second["actionable_count"], 2);
     assert_eq!(second["rows"][0]["id"], "request");
-    let third = inbox(
-        read("open", second["next_cursor"].as_str())
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(third["actionable_count"], 3);
-    assert_eq!(third["rows"][0]["round_id"], *round);
-    assert_eq!(third["rows"][0]["title"], "Ready");
-    assert_eq!(third["rows"][0]["publication_ready"], true);
-    assert_eq!(third["has_more"], false);
+    assert_eq!(
+        second["has_more"], false,
+        "a ready media review must not reach Needs You"
+    );
+}
+
+/// Pending media decisions have their own list, count and cursor scope.
+async fn check_media_view(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    token: &str,
+    round: &Value,
+) {
+    let read = |status: &str, cursor: Option<&str>, extra: &[(&str, &str)]| {
+        let mut url = inbox_url(url, status, cursor);
+        url.query_pairs_mut().extend_pairs(extra);
+        client.get(url).bearer_auth(token).send()
+    };
+    let media = ("owner_inbox_kind", "media");
+    check_media_row(
+        &inbox(read("open", None, &[media]).await.unwrap()).await,
+        round,
+    );
+    for (status, extra) in [
+        ("answered", &[media][..]),
+        ("open", &[media, ("owner_inbox_id", "item")][..]),
+        ("open", &[media, ("owner_inbox_project_id", PROJECT)][..]),
+    ] {
+        assert_eq!(read(status, None, extra).await.unwrap().status(), 400);
+    }
+    let requests = inbox(read("open", None, &[]).await.unwrap()).await;
+    let crossed = read("open", requests["next_cursor"].as_str(), &[media]);
+    assert_reset(crossed.await.unwrap()).await;
+}
+
+fn check_media_row(page: &Value, round: &Value) {
+    let row = &page["rows"][0];
+    assert_eq!(
+        json!([
+            page["status"],
+            page["actionable_count"],
+            page["has_more"],
+            row["kind"],
+            row["round_id"],
+            row["title"],
+            row["publication_ready"]
+        ]),
+        json!(["open", 1, false, "media", round, "Ready", true])
+    );
 }
 
 async fn check_filtered_pages(read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder) {
@@ -164,7 +198,7 @@ async fn check_filtered_pages(read: impl Fn(&str, Option<&str>) -> reqwest::Requ
         ("answered", "answered-request"),
     ] {
         let page = inbox(read(status, None).send().await.unwrap()).await;
-        assert_eq!(page["actionable_count"], 3);
+        assert_eq!(page["actionable_count"], 2);
         assert_eq!(page["rows"][0]["id"], id);
         assert_eq!(page["has_more"], false);
     }
@@ -228,7 +262,7 @@ async fn check_inbox_fences(
     )
     .await;
     let current = inbox(read("open", None).send().await.unwrap()).await;
-    assert_eq!(current["actionable_count"], 2);
+    assert_eq!(current["actionable_count"], 1);
     assert_eq!(current["rows"][0]["id"], "request");
 }
 

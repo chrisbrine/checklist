@@ -68,10 +68,19 @@ final class WorkspaceWindowState {
     }
 
     func openInbox(project: String, kind: String, id: String) {
+        if kind == "media" { return openMediaReview(project: project) }
         guard let target = OwnerInboxTarget(project: project, kind: kind, id: id) else { return }
         inboxLink = OwnerInboxLink(target: target)
         mediaProject = nil
         destination = .needsYou
+    }
+
+    /// Media decisions live in the project's Media review, not in Needs You.
+    private func openMediaReview(project: String) {
+        if watcher.navigation.current != nil { watcher.close() }
+        watcher.selectProject(WatchID(project, project))
+        mediaProject = project.opaqueID
+        destination = .tickets
     }
 
     func openTicket(_ ticket: WatchID) {

@@ -1,8 +1,8 @@
 import {rosterView, machineKey} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
-import {inboxToolbar, ticketToolbar} from "./filters-view.js";
-import {requestRows} from "./inbox-view.js";
+import {ticketToolbar} from "./filters-view.js";
+import {inboxPage, mediaPage} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {epicRows, infoView} from "./project-view.js";
@@ -21,6 +21,7 @@ function spec(app, ticketOptions = null) {
   const refreshFacets = ticketOptions?.facets !== "none";
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope: state.inbox.project ? {project_id: state.inbox.project} : all};
+  if (state.surface === "media") return {kind: "media", title: "Media review", build: c => paths.mediaReviews(c), decoder: "decodeNeedsYou", scope: all};
   if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
   if (state.tab === "epics") return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
   if (state.tab === "info") return {kind: "info", title: `${name} · Info`};
@@ -34,11 +35,8 @@ const views = {
     next: nextCursor("tickets", data),
   }),
   epics: (data, app) => ({nodes: epicRows(data, app.listContext()), next: nextCursor("epics", data)}),
-  inbox: (data, app) => ({
-    toolbar: inboxToolbar(app.state.inbox, app.state.projects, data, f => app.filterInbox(f)),
-    nodes: requestRows(data, app.listContext()), next: nextCursor("inbox", data),
-    status: `${data.open_count} open · ${data.snoozed_count} snoozed · ${data.answered_count} answered`,
-  }),
+  inbox: inboxPage,
+  media: mediaPage,
   agents: (data, app) => ({nodes: rosterView(data, app.listContext()), next: nextCursor("agents", data)}),
 };
 

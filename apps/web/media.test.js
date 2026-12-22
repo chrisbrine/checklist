@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {releaseMedia} from "./dom.js";
 import {InspectorModel, MediaInspector, attachmentItem, inlineKind, originalItem, typeFromName} from "./media-view.js";
-import {canonicalSelector, mediaPaths, projectSelector} from "./routes.js";
+import {applySavedNav, canonicalSelector, describe, extractNav, mediaPaths, navToHash, parseNavHash, paths, projectSelector} from "./routes.js";
 
 const selector = projectSelector("project.one");
 const sha = "a".repeat(64);
@@ -93,7 +93,7 @@ test("attachment items show safe thumbnails and download everything else", () =>
   assert.equal(attachmentItem(attachmentRow({}), "p1_4A").download, null);
 });
 
-test("Needs You originals use the round, item, target and reference path", () => {
+test("Media review originals use the round, item, target and reference path", () => {
   const summary = {id: "item-1", project_id: "project.one", round_id: "round-1", target_id: "target-1"};
   const clip = originalItem(summary, {reference_id: "ref-1", version: "5", sha256: sha, filename: "clip.mp4", size: "1024"}, selector);
   assert.equal(clip.kind, "video");
@@ -156,4 +156,16 @@ test("teardown on auth refusal closes the inspector and blanks every media eleme
   assert.deepEqual(calls, ["video:pause", "video:remove-src", "video:load", "audio:pause", "audio:remove-src", "audio:load", "img:remove-src"]);
   assert.ok(nodes.every(node => node.dataset.released === "true"));
   releaseMedia(null);
+});
+
+test("Media review asks for media only and shares the Needs You capability and live class", () => {
+  assert.equal(paths.mediaReviews(null), "/v1/workspace?surface=requests&owner_inbox_kind=media&limit=50");
+  assert.doesNotMatch(paths.inbox({}, null), /owner_inbox_kind/);
+  assert.deepEqual(describe(paths.mediaReviews(null)), {project: null, classes: ["needs_you"], capability: "needs_you_read"});
+});
+
+test("Media review survives a reload", () => {
+  const state = {};
+  assert.equal(applySavedNav(state, parseNavHash(navToHash(extractNav({surface: "media"}))), []), true);
+  assert.equal(state.surface, "media");
 });
