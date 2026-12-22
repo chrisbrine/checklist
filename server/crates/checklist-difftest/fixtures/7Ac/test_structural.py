@@ -189,7 +189,7 @@ class DerivedDefinitions(base.Fixture):
         bundle = type("BundleProof", (), {"manifest": {"managed_inventory": []}})()
         for kind, token in tokens.items():
             with self.subTest(kind=kind), closing(Ledger(":memory:", bundle)) as ledger:
-                ledger.tables = {"epic_unproven_sources"}
+                ledger.tables = {"epic_incoming_refs", "epic_unproven_sources"}
                 ledger.expected_epic_trigger(
                     "tickets", {"id": "source", "project_id": "p", "nested": [{token: "edge"}]},
                     {"_epic_bytes": 123},
@@ -199,7 +199,7 @@ class DerivedDefinitions(base.Fixture):
                 self.assertIn(token, targets)
                 changed = [item for item in targets if item != token]
                 observed = [(*decode(scope), len(changed), token_digest(changed))]
-                destination = SimpleNamespace(rows=lambda sql: observed if "FROM checklist.epic_ref_edges" in sql else ())
+                destination = SimpleNamespace(rows=lambda sql: observed if "FROM checklist.epic_incoming_refs" in sql else ())
                 with self.assertRaisesRegex(Refusal, "destination Epic reference set differs"):
                     ledger.verify(destination)
 

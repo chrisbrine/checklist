@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 
-from epic_references import EpicReferences, epic_row_doc_sql, mask_epic_row, source_status
+from epic_references import EpicReferences, epic_row_doc_sql, mask_epic_row, source_status, verify_compact_layout
 from evidence import canonical, decode, exact, require, sha
 from generations import GENERATION_FIELDS, Generations
 from move_limits import LIMITS
@@ -32,11 +32,9 @@ class Layout:
 
 
 TABLES = {
+    **dict.fromkeys("workflow_records media_records manifests cleanup_previews project_revisions".split(),
+                    Layout(payload="payload_id")),
     "internal_receipts": Layout(payload="payload_id", where="r.family NOT IN ('move_verification','move_measurement')"),
-    "workflow_records": Layout(payload="payload_id"),
-    "media_records": Layout(payload="payload_id"),
-    "manifests": Layout(payload="payload_id"),
-    "cleanup_previews": Layout(payload="payload_id"),
     "storage_jobs": Layout(payload="legacy_payload_id"),
     "commands": Layout("principal command_id", "result", "payload_id"),
     "legacy_command_ids": Layout("command_id"),
@@ -51,13 +49,12 @@ TABLES = {
     "ticket_tags": Layout("project_id ticket_id tag_id"),
     "storage_job_items": Layout("job_id section ordinal", "descriptor"),
     "project_cleanup_heads": Layout("project_id"),
-    "project_revisions": Layout(payload="payload_id"),
-    "project_removal_fences": Layout("project_id"),
-    "project_work_fences": Layout("project_id"),
+    **dict.fromkeys(("project_removal_fences", "project_work_fences"), Layout("project_id")),
     "triage_orchestrations": Layout("project_id id"),
     "storage_job_descriptor_pages": Layout("project_id job_id page_id"),
     "orchestrator_head": Layout("singleton"),
     "operations": Layout(),
+    "epic_incoming_refs": Layout("source_kind source_id source_project_id target"),
     "epic_unproven_sources": Layout("source_kind source_id source_project_id"),
 }
 
@@ -70,7 +67,7 @@ relations review_requests reviews statuses tags tickets triage_memberships triag
     TABLES[scoped_table] = Layout("project_id id", current.body, current.payload, current.where)
 
 
-EPIC_PROOF_TABLES = {"epic_unproven_sources"}
+EPIC_PROOF_TABLES = {"epic_incoming_refs", "epic_unproven_sources"}
 EPIC_TRIGGER_TABLES = set("""
 projects statuses tags epics triages tickets ticket_tags relations triage_memberships triage_orchestrations
 attempts manifests review_requests reviews findings human_requests request_responses direction_dispositions
@@ -456,6 +453,9 @@ class Ledger:
         targets = self.epic_ids.intersection(text_members(body))
         if self.epic_references is not None:
             self.epic_references.add((kind, ident, project), targets)
+            return
+        for target in targets:
+            self.row("epic_incoming_refs", "epic_source_proof", key | {"target": target}, identical=True)
 
     def verify(self, target):
         for table in sorted(self.tables - EPIC_PROOF_TABLES):
@@ -464,14 +464,14 @@ class Ledger:
         for table in ("objects", "object_references"):
             self.verify_table(target, table, proof_only=True)
         self.verify_table(target, "epic_unproven_sources")
-        reference_count, reference_digest = self.epic_references.verify(target)
+        reference_count, reference_digest = verify_compact_layout(target, self.epic_references.verify(target))
         require(self.db.execute("SELECT count(*) FROM expected WHERE seen IS NULL").fetchone() == (0,),
                 "destination is missing projected rows")
         digests = defaultdict(hashlib.sha256)
         counts = defaultdict(int)
         if reference_count:
             counts["epic_source_proof"] = reference_count
-            digests["epic_source_proof"].update(canonical(["epic_ref_sources", reference_digest]) + b"\n")
+            digests["epic_source_proof"].update(canonical(["epic_incoming_refs", reference_digest]) + b"\n")
         for kind, key, family, seen in self.db.execute("SELECT kind,key,family,seen FROM expected ORDER BY kind,key"):
             digests[family].update(canonical([kind, key, seen]) + b"\n")
             counts[family] += 1

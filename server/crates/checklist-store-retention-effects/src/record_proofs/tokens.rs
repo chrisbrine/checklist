@@ -4,7 +4,7 @@
 use checklist_domain::identity::Digest;
 use std::collections::{HashMap, HashSet};
 
-/// The token bound of the structural index (compact L3 layout).
+/// The token bound of the structural index (`epic_incoming_refs`).
 const MAX_TOKEN: usize = 512;
 
 /// A decoded string of `MAX_TOKEN` bytes can take six encoded bytes per byte.
