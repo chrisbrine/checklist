@@ -116,11 +116,17 @@ def bundle_inventory(bundle):
     return entries
 
 
+def fixture_trash():
+    """The temporary Trash folder that a test names, or None for the real Trash."""
+    folder = os.environ.get('CHECKLIST_TRASH_DIR')
+    if folder == '':
+        raise ValueError('CHECKLIST_TRASH_DIR must name a temporary Trash folder.')
+    return None if folder is None else Path(folder).expanduser().resolve()
+
+
 def trash(bundle, *, identity=None):
-    test_trash = os.environ.get('CHECKLIST_TRASH_DIR')
-    if test_trash is not None:
-        if not test_trash: raise ValueError('CHECKLIST_TRASH_DIR must name a temporary Trash folder.')
-        destination = Path(test_trash).expanduser().resolve()
+    destination = fixture_trash()
+    if destination is not None:
         destination.mkdir(parents=True, exist_ok=True)
         destination = destination / (bundle.stem + '-' + uuid.uuid4().hex + bundle.suffix)
         if identity is not None:
@@ -133,7 +139,8 @@ def trash(bundle, *, identity=None):
 
 
 def native_trash(bundle, *, identity=None):
-    destination = native_trash_many([bundle], identities={bundle: identity} if identity else None)[bundle]
+    identities = {bundle: identity} if identity is not None else None
+    destination = native_trash_many([bundle], identities=identities)[bundle]
     if isinstance(destination, Exception):
         raise destination
     return destination
@@ -190,9 +197,7 @@ class TrashMover:
     """Prepare same-volume Trash paths before validation and rename in process."""
 
     def __init__(self):
-        self.test_directory = os.environ.get('CHECKLIST_TRASH_DIR')
-        if self.test_directory == '':
-            raise ValueError('CHECKLIST_TRASH_DIR must name a temporary Trash folder.')
+        self.test_directory = fixture_trash()
         self.directories = {}
         self.rename = ctypes.CDLL(None, use_errno=True).renamex_np
         self.rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
@@ -200,9 +205,8 @@ class TrashMover:
 
     def directory(self, path, directory, *, create=True):
         if self.test_directory is not None:
-            result = Path(self.test_directory).expanduser().resolve()
-            result.mkdir(parents=True, exist_ok=True)
-            return result
+            self.test_directory.mkdir(parents=True, exist_ok=True)
+            return self.test_directory
 
         # Use the system Trash lookup so external volumes use their own Trash.
         # Resolve the destination before observing whether the move is safe.
@@ -306,6 +310,13 @@ _UNREADABLE_SMB_MOUNT = re.compile(r"lsof: WARNING: can't stat\(\) smbfs file sy
                                    r' {6}Output information may be incomplete\.\n'
                                    r' {6}assuming "dev=([0-9a-f]{1,8})" from mount table\n')
 
+# What lsof 4.91 names a record when it stopped reading part of a process, or could
+# not identify one open file. It says so only here: exit status 0, nothing on stderr.
+# A file that closed, a process that ended or a revoked terminal is ordinary (CL-818).
+_UNREAD_RECORD = re.compile(r'[\0\n]n((?:cwd\|rtd|FD|FILEPORT|region|thread) info error: [^\0\n]*'
+                            r'|no more information(?=[\0\n])'
+                            r'|vnode: (?!(?:FD|process) unavailable[\0\n])[^\0\n]*)')
+
 
 def on_mount(root, mount, device):
     """Whether a mount holds this path, or is mounted inside it."""
@@ -323,12 +334,23 @@ def inspection_complete(warnings, roots):
     and inode come from the kernel, so files on other mounts are still reported.
     Any other text, an ambiguous mount name or a call without roots is incomplete.
     """
-    text = os.fsdecode(warnings)
+    text, roots = os.fsdecode(warnings), tuple(roots)
     mounts = _UNREADABLE_SMB_MOUNT.findall(text)
     if _UNREADABLE_SMB_MOUNT.sub('', text).strip() or (mounts and not roots):
         return False
     return not any(_AMBIGUOUS_LSOF_NAME.search(mount) or any(on_mount(root, mount, device) for root in roots)
                    for mount, device in mounts)
+
+
+def open_file_records(roots):
+    """Scan this user's processes once, refusing a scan that is incomplete for these roots."""
+    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-u', str(os.getuid()), '-F0pfDin'],
+                            capture_output=True)
+    unread = _UNREAD_RECORD.search(os.fsdecode(result.stdout))
+    if result.returncode != 0 or unread or not inspection_complete(result.stderr, roots):
+        problem = unread.group(1) if unread else os.fsdecode(result.stderr.strip())
+        raise ValueError('process inspection incomplete: ' + problem)
+    return lsof_records(result.stdout)
 
 
 def running_paths(*, ignore_fds=(), ignore_self_arguments=False, roots=()):
@@ -338,16 +360,13 @@ def running_paths(*, ignore_fds=(), ignore_self_arguments=False, roots=()):
     Only a caller that names its roots accepts a warning about an unrelated mount.
     No process is launched, stopped or signaled by cleanup.
     """
-    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-u', str(os.getuid()), '-F0pfDin'], capture_output=True)
-    if result.returncode != 0 or not inspection_complete(result.stderr, roots):
-        raise ValueError('process inspection incomplete: ' + os.fsdecode(result.stderr.strip()))
     # lsof repeats shared executables/libraries for many processes. Resolve each
     # distinct path once; duplicates carry no extra use/protection information.
     # Only descriptors held by this move are internal. Keep our cwd and
     # other open-file observations alongside all observations of other PIDs.
     own_pid, ignored = str(os.getpid()), set(map(str, ignore_fds))
     paths, identities, ambiguous = set(), set(), set()
-    for pid, descriptor, device, inode, names in lsof_records(result.stdout):
+    for pid, descriptor, device, inode, names in open_file_records(roots):
         if pid == own_pid and descriptor in ignored:
             continue
         paths.update(names)
@@ -523,21 +542,15 @@ def final_trash_move(*, check_tickets=None, check_protections, check_entries, pr
 
 
 def trash_identity(metadata):
-    birth = getattr(metadata, 'st_birthtime', None)
-    birth = birth if birth is not None and math.isfinite(birth) and birth > 0 else None
-    return [metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode),
-            birth]
+    return stage_identity(metadata_stamp(metadata))
 
 
 TRASH_MOVE_ROUTES = {'bundle', 'build', 'evidence', 'slot'}
 
 
 def trash_move_ledger_path():
-    fixture = os.environ.get('CHECKLIST_TRASH_DIR')
-    if fixture is not None:
-        if not fixture:
-            raise ValueError('CHECKLIST_TRASH_DIR must name a temporary Trash folder.')
-        trash = Path(fixture).expanduser().resolve()
+    trash = fixture_trash()
+    if trash is not None:
         key = hashlib.sha256(os.fsencode(trash)).hexdigest()[:16]
         return trash.parent / ('.checklist-trash-moves-' + key + '.jsonl')
     return publication.publication_path().with_name('.checklist-trash-moves.jsonl')
@@ -1174,10 +1187,7 @@ def bundle_move_receipt(source, destination, size, original, *, timings, verific
             raise ValueError('retired bundle identity has no birth time')
         row['trash_identity'] = original
         try:
-            parent = trash_identity(destination.parent.lstat())
-            if parent[2] != stat.S_IFDIR or parent[3] is None:
-                raise ValueError('bundle Trash parent is not an identified directory')
-            row['trash_parent_identity'] = [parent[0], parent[1], parent[3]]
+            row['trash_parent_identity'] = trash_parent_identity(destination.parent.lstat())
             if trash_identity(destination.lstat()) != original:
                 raise ValueError('bundle Trash destination identity does not match the source')
         except PermissionError:

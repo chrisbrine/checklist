@@ -138,14 +138,15 @@ class RetireOldBundlesTests(unittest.TestCase):
         self.assertEqual(retirement.used_items(retirement.ProcessSnapshot([outside / 'events']), [bundle]), set())
         self.assertEqual(retirement.used_items(retirement.ProcessSnapshot(paths), [bundle]), {bundle})
 
-    def retire_with_lsof(self, bundle, warnings, status=0):
-        """Retire through the real gate; replace only lsof's warnings and exit status."""
+    def retire_with_lsof(self, bundle, warnings, status=0, records=''):
+        """Retire through the real gate; replace lsof's warnings and exit status, and add records."""
         run = subprocess.run
 
         def observe(command, **options):
             result = run(command, **options)
             if command[0] == '/usr/sbin/lsof':
                 result.stderr, result.returncode = warnings.encode(), status
+                result.stdout += records.encode()
             return result
 
         output = io.StringIO()
@@ -200,6 +201,38 @@ class RetireOldBundlesTests(unittest.TestCase):
                 self.assertEqual(status, 1, output)
                 self.assertIn(f'failed: {bundle} (process inspection incomplete: {warnings.strip()}', output)
                 self.assertTrue((bundle / 'payload').is_file());self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_record_of_an_unread_process_keeps_the_bundle(self):
+        """CL-818: lsof 4.91 prints these with exit status 0 and nothing on stderr."""
+        bundle = self.bundle('.Checklist-previous-20261019T010000Z-10.app')
+        for descriptor, record in [('txt', 'region info error: Operation timed out'),
+                                   ('cwd', 'cwd|rtd info error: Operation not permitted'),
+                                   ('twd', 'thread info error: Operation not permitted'),
+                                   ('err', 'FD info error: Operation not permitted'),
+                                   ('err', 'FILEPORT info error: Operation not permitted'),
+                                   ('0', 'no more information'), ('0', 'vnode: Input/output error')]:
+            for warnings in ('', mount_warning()):
+                with self.subTest(record, warnings=bool(warnings)):
+                    status, output = self.retire_with_lsof(
+                        bundle, warnings, records=f'p4242\0\nf{descriptor}\0n{record}\0\n')
+                    self.assertEqual(status, 1, output)
+                    self.assertIn(f'failed: {bundle} (process inspection incomplete: {record})', output)
+                    self.assertTrue((bundle / 'payload').is_file());self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_ordinary_records_let_an_unused_bundle_move(self):
+        bundle = self.bundle('.Checklist-previous-20261019T010000Z-10.app')
+        names = ['vnode: FD unavailable', 'vnode: process unavailable', '(revoked)', 'unknown file type: 12',
+                 '/private/tmp/region info error: a file', '->0xa6c6f33b4305dc30']
+        status, output = self.retire_with_lsof(bundle, '', records='p4242\0\n' + ''.join(f'f3\0n{n}\0\n' for n in names))
+        self.assertEqual(status, 0, output);self.assertFalse(bundle.exists())
+
+    def test_every_root_is_checked_from_a_generator_and_with_a_negative_device(self):
+        warnings = mount_warning() + mount_warning(self.applications)
+        self.assertFalse(retirement.inspection_complete(warnings, (root for root in [self.applications])))
+        self.assertFalse(retirement.inspection_complete(mount_warning(), iter(())))
+        with patch.object(Path, 'lstat', return_value=os.stat_result((0, 0, -0x41318cb) + (0,) * 7)):
+            for device, complete in ((0xfbece735, False), (0xfbece736, True)):
+                self.assertIs(retirement.inspection_complete(mount_warning(device=device), [self.applications]), complete)
 
     def test_mount_warning_still_refuses_a_caller_that_names_no_roots(self):
         observed = subprocess.CompletedProcess([], 0, stdout=b'', stderr=mount_warning().encode())
@@ -286,7 +319,7 @@ class RetireOldBundlesTests(unittest.TestCase):
         metadata = bundle.lstat()
         stdout = (json.dumps({'path': str(bundle), 'destination': str(destination)}) + '\n').encode()
         result = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b'')
-        for identity in (None, (metadata.st_dev, metadata.st_ino)):
+        for identity in (None, (metadata.st_dev, metadata.st_ino), ()):
             with self.subTest(identity_checked=identity is not None), \
                  patch.object(retirement.subprocess, 'run', return_value=result) as runner:
                 self.assertEqual(retirement.native_trash(bundle, identity=identity), destination)
