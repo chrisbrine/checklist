@@ -24,7 +24,7 @@ apps/macos/scripts/deploy_mac.sh <commit> [--check-only] [--cli] [--permits <pli
    - Verifies any existing `/Applications/Checklist.app` is `org.checklist.app` signed by team `M97PTQ2G59`.
    - Stages via `ditto` into `/Applications/.Checklist-incoming-<UTC>-<pid>.app`, re-verifies strict codesign and zero Keychain imports, quits a running `ChecklistApp`, moves the previous app to `/Applications/.Checklist-previous-<UTC>-<pid>.app`, and moves the incoming bundle to `/Applications/Checklist.app` (restoring the previous bundle automatically on failure).
    - Writes `~/Library/Caches/ChecklistBuild/repo/.local/build/last-install.json`.
-   - Runs `script/retire_old_bundles.py --after-install --keep <previous>` to move older unused `.Checklist-*.app` bundles to `~/.Trash` while keeping the immediate previous bundle for rollback.
+   - Runs `script/retire_old_bundles.py --after-install --keep <previous>` to move older unused `.Checklist-*.app` bundles to `~/.Trash` while keeping the immediate previous bundle for rollback. An `lsof` warning that it cannot stat an SMB mount which does not hold the bundle, such as the Time Machine network drive, does not stop the move (CL-815); any other incomplete process inspection keeps the bundle.
 
 ## Retiring the Previous Rollback Bundle
 

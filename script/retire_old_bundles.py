@@ -133,27 +133,14 @@ def trash(bundle, *, identity=None):
 
 
 def native_trash(bundle, *, identity=None):
-    identities = {bundle: identity} if identity is not None else None
-    destination = native_trash_many([bundle], identities=identities)[bundle]
+    destination = native_trash_many([bundle], identities={bundle: identity} if identity else None)[bundle]
     if isinstance(destination, Exception):
         raise destination
     return destination
 
 
-def trash_many(paths, *, identities=None):
-    """One native Trash process; retain successful receipts even on partial failure."""
-    paths = list(paths)
-    if not paths: return {}
-    if os.environ.get('CHECKLIST_TRASH_DIR') is not None:
-        results = {}
-        for path in paths:
-            try: results[path] = trash(path, identity=identities.get(path)) if identities else trash(path)
-            except (OSError, ValueError) as error: results[path] = error
-        return results
-    return native_trash_many(paths, identities=identities)
-
-
 def native_trash_many(paths, *, identities=None):
+    """One native Trash process; retain successful receipts even on partial failure."""
     arguments = list(map(str, paths))
     if identities:
         expected = [list(map(str, identities[path])) if path in identities else None for path in paths]
@@ -314,17 +301,45 @@ def lsof_records(output):
 # A missing identity leaves only the literal prefix before ambiguous display
 # text. Preserve every possible match instead of guessing a decoded filename.
 _AMBIGUOUS_LSOF_NAME = re.compile(r'[\\^?]|[^\x20-\x7e]')
+# The whole warning for one SMB mount that refuses stat() to this user.
+_UNREADABLE_SMB_MOUNT = re.compile(r"lsof: WARNING: can't stat\(\) smbfs file system (/.*)\n"
+                                   r' {6}Output information may be incomplete\.\n'
+                                   r' {6}assuming "dev=([0-9a-f]{1,8})" from mount table\n')
 
 
-def running_paths(*, ignore_fds=(), ignore_self_arguments=False):
+def on_mount(root, mount, device):
+    """Whether a mount holds this path, or is mounted inside it."""
+    paths = [str(Path(path)).casefold() for path in (root, mount)]
+    # A root renamed for this move keeps only its name. lsof prints the signed device number as unsigned.
+    return (os.path.commonpath(paths) in paths
+            or os.path.lexists(root) and root.lstat().st_dev & 0xffffffff == int(device, 16))
+
+
+def inspection_complete(warnings, roots):
+    """Whether lsof warned only about SMB mounts that hold none of these roots.
+
+    lsof stats every mount for its own device table, used or not, and a Time
+    Machine network drive refuses that stat (CL-815). Each record's path, device
+    and inode come from the kernel, so files on other mounts are still reported.
+    Any other text, an ambiguous mount name or a call without roots is incomplete.
+    """
+    text = os.fsdecode(warnings)
+    mounts = _UNREADABLE_SMB_MOUNT.findall(text)
+    if _UNREADABLE_SMB_MOUNT.sub('', text).strip() or (mounts and not roots):
+        return False
+    return not any(_AMBIGUOUS_LSOF_NAME.search(mount) or any(on_mount(root, mount, device) for root in roots)
+                   for mount, device in mounts)
+
+
+def running_paths(*, ignore_fds=(), ignore_self_arguments=False, roots=()):
     """Observe executable, cwd, open-file and absolute command argument paths.
 
     Failed process inspection refuses cleanup rather than treating unknown as idle.
+    Only a caller that names its roots accepts a warning about an unrelated mount.
     No process is launched, stopped or signaled by cleanup.
     """
-    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-u', str(os.getuid()), '-F0pfDin'],
-                            capture_output=True)
-    if result.returncode != 0 or result.stderr.strip():
+    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-u', str(os.getuid()), '-F0pfDin'], capture_output=True)
+    if result.returncode != 0 or not inspection_complete(result.stderr, roots):
         raise ValueError('process inspection incomplete: ' + os.fsdecode(result.stderr.strip()))
     # lsof repeats shared executables/libraries for many processes. Resolve each
     # distinct path once; duplicates carry no extra use/protection information.
@@ -889,12 +904,10 @@ def metadata_stamp(metadata):
 
 def read_trash_move_ledger(path):
     """Return the readable subset of the standalone retirement ledger."""
-    intents, outcomes, issues = {}, {}, []
-    ledger_started_at = None
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return intents, outcomes, issues, None, ledger_started_at
+        return {}, {}, [], None, None
     with os.fdopen(fd, 'rb') as source:
         fcntl.flock(fd, fcntl.LOCK_SH)
         if not owned_regular(fd) or os.fstat(fd).st_nlink != 1:
@@ -1259,7 +1272,7 @@ def move_staged_bundle(bundle, keep, before, ledger, mover, target):
         destination, timings = final_trash_move(
             check_protections=lambda: check_bundle_protections(bundle, keep, before, staged=staged),
             check_entries=lambda: check_bundle_entries(bundle, before, staged=staged),
-            process_reader=lambda: running_paths(ignore_self_arguments=True),
+            process_reader=lambda: running_paths(ignore_self_arguments=True, roots=(bundle, staged, staged.resolve())),
             roots=(bundle, staged, staged.resolve()),
             current_stage=('standalone', ledger.intents[bundle]),
             ledger_generation=ledger.generation,

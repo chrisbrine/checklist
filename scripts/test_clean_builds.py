@@ -1090,7 +1090,7 @@ class CleanupTests(unittest.TestCase):
                    {'path': str(b), 'error': 'b refused'}]
         result = subprocess.CompletedProcess([], 5, ''.join(json.dumps(row) + '\n' for row in records).encode(), b'')
         with patch.dict(os.environ,{},clear=True),patch.object(bundles.subprocess,'run',return_value=result) as run:
-            outcomes=bundles.trash_many([a,b])
+            outcomes=bundles.native_trash_many([a,b])
         self.assertEqual(outcomes[a],self.trash/'a');self.assertIsInstance(outcomes[b],ValueError)
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-l', 'JavaScript', '-e',
@@ -1103,7 +1103,7 @@ class CleanupTests(unittest.TestCase):
         receipt = json.dumps({'path': str(a), 'destination': str(self.trash/'a')}).encode()
         timeout = subprocess.TimeoutExpired('osascript', 45, output=receipt + b'\n{"path":')
         with patch.dict(os.environ,{},clear=True),patch.object(bundles.subprocess,'run',side_effect=timeout):
-            outcomes=bundles.trash_many([a,b])
+            outcomes=bundles.native_trash_many([a,b])
         self.assertEqual(outcomes[a],self.trash/'a')
         self.assertIn('timed out',str(outcomes[b]))
 

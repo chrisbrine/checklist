@@ -1,6 +1,6 @@
 """Bundle retirement checks use only temporary applications and Trash folders."""
 import ast
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
@@ -22,6 +22,14 @@ SCRIPT = REPO / 'script/retire_old_bundles.py'
 spec = importlib.util.spec_from_file_location('retire_old_bundles', SCRIPT)
 retirement = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(retirement)
+
+
+def mount_warning(mount='/Volumes/.timemachine/server._smb._tcp.local./7036094A/TimeMachine', device=0x36000017,
+                  kind='smbfs'):
+    """What lsof 4.91 on macOS 27 writes for a mount that refuses stat() (CL-815)."""
+    return (f"lsof: WARNING: can't stat() {kind} file system {mount}\n"
+            '      Output information may be incomplete.\n'
+            f'      assuming "dev={device:x}" from mount table\n')
 
 
 class RetireOldBundlesTests(unittest.TestCase):
@@ -129,6 +137,77 @@ class RetireOldBundlesTests(unittest.TestCase):
         self.assertEqual(set(paths), {outside / 'events', inside / 'events'})
         self.assertEqual(retirement.used_items(retirement.ProcessSnapshot([outside / 'events']), [bundle]), set())
         self.assertEqual(retirement.used_items(retirement.ProcessSnapshot(paths), [bundle]), {bundle})
+
+    def retire_with_lsof(self, bundle, warnings, status=0):
+        """Retire through the real gate; replace only lsof's warnings and exit status."""
+        run = subprocess.run
+
+        def observe(command, **options):
+            result = run(command, **options)
+            if command[0] == '/usr/sbin/lsof':
+                result.stderr, result.returncode = warnings.encode(), status
+            return result
+
+        output = io.StringIO()
+        with patch.object(subprocess, 'run', side_effect=observe), redirect_stdout(output), redirect_stderr(output):
+            return retirement.retire([bundle]), output.getvalue()
+
+    def test_unrelated_network_mount_warning_lets_an_unused_bundle_move(self):
+        for index, warnings in enumerate(['', mount_warning(), mount_warning() + mount_warning('/Volumes/Share', 0x36000018)]):
+            with self.subTest(warnings=warnings):
+                bundle = self.bundle(f'.Checklist-previous-20261019T01000{index}Z-10.app')
+                status, output = self.retire_with_lsof(bundle, warnings)
+                self.assertEqual(status, 0, output)
+                self.assertFalse(bundle.exists());self.assertIn('moved: ' + str(bundle), output)
+
+    def test_bundle_in_use_is_kept_despite_an_unrelated_mount_warning(self):
+        bundle = self.bundle('.Checklist-previous-20261019T010000Z-10.app')
+        for use in ('stdin', 'cwd'):
+            with self.subTest(use), (bundle / 'payload').open() as payload:
+                process = subprocess.Popen(['/bin/sleep', '30'], **{use: payload if use == 'stdin' else bundle})
+                payload.close()  # The other process is the only holder.
+                try:
+                    status, output = self.retire_with_lsof(bundle, mount_warning())
+                finally:
+                    process.terminate();process.wait(timeout=5)
+                self.assertEqual(status, 0, output)
+                self.assertIn(f'kept: {bundle} (running process uses this bundle)', output)
+                self.assertTrue((bundle / 'payload').is_file());self.assertEqual(list(self.trash.iterdir()), [])
+        status, output = self.retire_with_lsof(bundle, mount_warning())
+        self.assertEqual(status, 0, output);self.assertFalse(bundle.exists())
+
+    def test_incomplete_inspection_of_the_bundle_keeps_it(self):
+        bundle = self.bundle('.Checklist-previous-20261019T010000Z-10.app')
+        known, unknown = mount_warning(), 'lsof: WARNING -- child process 4242 may be hung.\n'
+        cases = {
+            'own device': (mount_warning(device=bundle.lstat().st_dev & 0xffffffff), 0),
+            'mount above the bundle': (mount_warning(self.applications), 0),
+            'mount above in another case': (mount_warning(str(self.applications).upper()), 0),
+            'mount inside the bundle': (mount_warning(bundle / 'mnt'), 0),
+            'second mount holds the bundle': (known + mount_warning(self.root), 0),
+            'local file system': (mount_warning('/Volumes/Backup', 0x100001e, 'apfs'), 0),
+            'escaped mount name': (mount_warning('/Volumes/two\\nlines'), 0),
+            'warning without a device': (''.join(known.splitlines(True)[:2]), 0),
+            'unknown warning': (unknown, 0),
+            'unknown after known': (known + unknown, 0),
+            'unknown before known': (unknown + known, 0),
+            'failed exit with a known warning': (known, 1),
+            'failed exit without text': ('', 1),
+        }
+        for name, (warnings, exit_status) in cases.items():
+            with self.subTest(name):
+                status, output = self.retire_with_lsof(bundle, warnings, exit_status)
+                self.assertEqual(status, 1, output)
+                self.assertIn(f'failed: {bundle} (process inspection incomplete: {warnings.strip()}', output)
+                self.assertTrue((bundle / 'payload').is_file());self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_mount_warning_still_refuses_a_caller_that_names_no_roots(self):
+        observed = subprocess.CompletedProcess([], 0, stdout=b'', stderr=mount_warning().encode())
+        with patch.object(subprocess, 'run', return_value=observed), \
+             patch.object(subprocess, 'check_output', return_value=b''):
+            self.assertEqual(retirement.running_paths(roots=[self.applications]), [])
+            with self.assertRaisesRegex(ValueError, 'process inspection incomplete'):
+                retirement.running_paths()
 
     def test_retire_previous_explicit_path(self):
         bundle = self.bundle('.Checklist-previous-20261020T010000Z-20.app')

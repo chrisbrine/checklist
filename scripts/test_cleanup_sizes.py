@@ -1100,7 +1100,7 @@ class NativeTrashReceiptTests(unittest.TestCase):
 
         with patch.dict(os.environ), patch.object(bundles.subprocess, 'run', side_effect=replace_at_launch):
             os.environ.pop('CHECKLIST_TRASH_DIR', None)
-            outcomes = bundles.trash_many([source, control], identities=expected)
+            outcomes = bundles.native_trash_many([source, control], identities=expected)
         self.assertIsInstance(outcomes[source], ValueError)
         self.assertIn('identity changed', str(outcomes[source]))
         self.assertEqual((source / '.checklist-workspace.json').read_text(), 'held replacement')
@@ -1117,9 +1117,8 @@ class NativeTrashReceiptTests(unittest.TestCase):
         source.mkdir()
         (source / '.checklist-workspace.json').write_text('held replacement')
         with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
-            outcomes = bundles.trash_many([source], identities={source: expected})
-        self.assertIsInstance(outcomes[source], ValueError)
-        self.assertIn('identity changed', str(outcomes[source]))
+            with self.assertRaisesRegex(ValueError, 'identity changed'):
+                bundles.trash(source, identity=expected)
         self.assertEqual((source / '.checklist-workspace.json').read_text(), 'held replacement')
         self.assertEqual(list(self.trash.iterdir()), [])
 
