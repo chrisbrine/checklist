@@ -58,9 +58,10 @@ executables, depfiles and fingerprints to `/workspaces/.trash/`. A busy
 profile stays in place. The script leaves custom targets, dependencies,
 incremental caches, releases and unknown outputs alone. It moves fingerprints
 first so Cargo rebuilds a unit if the move is interrupted. The sweep pins
-regular outputs with write leases and rechecks their identities during the
-move. An interrupted sweep reports a pending plan in the profile on each
-run. Compare its recorded paths and inode stamps with the corresponding
+regular outputs, including fingerprint files, with write leases. It checks
+their identities and directory contents before and after each move. An
+interrupted sweep reports a pending plan in the profile on each run.
+Compare its recorded paths and inode stamps with the corresponding
 Trash directory before reconciling any remaining files. Never overwrite a
 rebuilt unit. Completed plans live in the Trash directory as `plan.jsonl`.
 
@@ -252,8 +253,9 @@ gate runner keeps this list in `service-gates-remote.sh` (`has_durable_pg`).
    then the same without `--dry-run`. The service-gate runner does this after
    each prebuilt gate binary. A failed database command or an idle survivor
    reports an error. The watcher retries the pending batch while the gate is
-   still running. A failed batch notification or abnormal watcher exit fails
-   the run. The final trap still verifies container and scratch cleanup.
+   still running. A failed batch notification, abnormal watcher exit or unresolved
+   helper failure at shutdown fails the run. The final trap still verifies
+   container and scratch cleanup.
 7. Always clean up after the run (including on failure): stop and remove all
    disposable containers (`docker rm -f`), remove the disposable network
    (`docker network rm`), and retire host scratch with `sudo fleet-trash <work>`

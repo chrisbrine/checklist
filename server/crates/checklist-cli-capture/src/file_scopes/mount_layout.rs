@@ -112,7 +112,7 @@ fn mount_path(value: &str) -> PathBuf {
         .into()
 }
 
-fn filesystem(directory: &File) -> io::Result<libc::statfs> {
+pub(super) fn filesystem(directory: &File) -> io::Result<libc::statfs> {
     let mut info = MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes a statfs through its output pointer on success.
     if unsafe { libc::fstatfs(directory.as_raw_fd(), info.as_mut_ptr()) } != 0 {

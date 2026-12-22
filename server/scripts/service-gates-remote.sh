@@ -458,23 +458,27 @@ retire_pgdata() {
 # After each prebuilt gate binary (a batch), drop the fixture databases it left
 # idle on the disposable PostgreSQL, never with FORCE (CL-775).
 watch_fixture_batches() {
-    local seen=0 count
-    # Bash runs these traps after the foreground helper finishes. Never
-    # leave psql or the cleanup helper holding the slot when we return.
-    trap 'exit 0' USR1
+    local seen=0 count stop=false pending_failure=0
+    # Bash defers traps until the foreground helper finishes. Request a
+    # stop without skipping the command's status or dropping an earlier error.
+    trap 'stop=true' USR1
     trap 'exit 1' HUP INT TERM
-    while :; do
+    while ! "$stop"; do
         sleep 5 || return 1
+        "$stop" && break
         [[ -f $work/batches-done ]] || continue
         count=$(wc -l < "$work/batches-done") || return 1
         (( count > seen )) || continue
         if python3 -B "$lane/server/scripts/fixture_db_cleanup.py" --min-idle-seconds 120 --quiet-seconds 10 \
             -- timeout -k 2 60 docker exec -i "$pg" psql -h 127.0.0.1 -p "$pg_port" -U postgres -d postgres; then
             seen=$count
+            pending_failure=0
         else
+            pending_failure=1
             echo 'Fixture database cleanup failed; retrying while the run continues.' >&2
         fi
     done
+    return "$pending_failure"
 }
 retire_batch_files() {
     # Builders can leave partial Cargo output even before publishing ready.

@@ -168,42 +168,67 @@ def lock_profile(stack, profile, trash):
             raise ValueError(f"Replaced Cargo lock: {path}")
 
 
+def pin_file(stack, path, expected):
+    # Never open an unexpected device, link or FIFO for writing in a race.
+    pin = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+    stack.callback(os.close, pin)
+    meta = os.fstat(pin)
+    if not stat.S_ISREG(meta.st_mode) or (meta.st_dev, meta.st_ino) != expected[:2]:
+        raise ValueError(f"Changed before retirement: {path}")
+    fd = os.open(f"/proc/self/fd/{pin}", os.O_WRONLY | os.O_NONBLOCK)
+    stack.callback(os.close, fd)
+    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+    return fd
+
+
 def pin_unit(stack, unit):
-    # An existing reader, writer or executable (even in a different PID
-    # namespace) prevents this lease. A new opener requests a lease break.
-    descriptors = []
-    for path in unit.paths:
-        flags = os.O_PATH | os.O_DIRECTORY if path == unit.paths[0] else os.O_WRONLY
-        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-        stack.callback(os.close, fd)
-        if flags == os.O_WRONLY:
-            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-        descriptors.append(fd)
-    return descriptors
+    # Directory descriptors alone do not protect the fingerprint's contents.
+    folder = unit.paths[0]
+    directory = os.open(folder, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, directory)
+    children = {name: pin_file(stack, folder / name, stamp) for name, stamp in unit.children}
+    files = [pin_file(stack, p, s) for p, s in zip(unit.paths[1:], unit.stamps[1:])]
+    return [directory, *files], children
 
 
-def check_remaining(unit, index, fds):
+def check_lease(path, fd):
+    if fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+        raise BlockingIOError(errno.EAGAIN, "New user of test output", str(path))
+
+
+def check_pinned(path, fd, unit, index, children):
+    if not os.path.samestat(os.fstat(fd), path.lstat()):
+        raise ValueError(f"Changed before retirement: {path}")
+    if index:
+        check_lease(path, fd)
+        return
+    if child_stamps(sorted(path.iterdir())) != unit.children:
+        raise ValueError(f"Changed before retirement: {path}")
+    for name, child_fd in children.items():
+        check_lease(path / name, child_fd)
+
+
+def check_remaining(unit, index, fds, children):
     for i in range(index, len(unit.paths)):
-        path, fd = unit.paths[i], fds[i]
-        if stamp(path) != unit.stamps[i] or not os.path.samestat(os.fstat(fd), path.lstat()):
+        path = unit.paths[i]
+        if stamp(path) != unit.stamps[i]:
             raise ValueError(f"Changed before retirement: {path}")
-        if i and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
-            raise BlockingIOError(errno.EAGAIN, "New user of test output", str(path))
-    if not index and child_stamps(sorted(unit.paths[0].iterdir())) != unit.children:
-        raise ValueError(f"Changed before retirement: {unit.paths[0]}")
+        check_pinned(path, fds[i], unit, i, children)
     if os.fstat(fds[-1]).st_atime > unit.used:
         raise ValueError(f"Changed before retirement: {unit.paths[-1]}")
 
 
-def move_pinned(source, dest, fd):
+def move_pinned(unit, index, dest, fd, children):
+    source = unit.paths[index]
     if not _rename_noreplace(source, dest):
         raise OSError("No safe no-replace rename available")
-    if not os.path.samestat(os.fstat(fd), dest.lstat()):
-        # A rename can still race the last stat. Restore the replacement
-        # without overwriting anything created in the meantime.
+    try:
+        check_pinned(dest, fd, unit, index, children)
+    except (OSError, ValueError) as error:
+        # A replacement or new reader can still race the last check.
         if not _rename_noreplace(dest, source):
-            raise OSError(f"Cannot restore replacement from {dest}")
-        raise ValueError(f"Restored replacement at {source}")
+            raise OSError(f"Cannot restore replacement from {dest}") from error
+        raise ValueError(f"Restored replacement or busy output at {source}") from error
 
 
 def move_unit(unit, profile, holder):
@@ -211,7 +236,7 @@ def move_unit(unit, profile, holder):
         previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
         stack.callback(signal.signal, signal.SIGIO, previous)
         try:
-            fds = pin_unit(stack, unit)
+            fds, children = pin_unit(stack, unit)
         except OSError as error:
             if error.errno not in (errno.EAGAIN, errno.ETXTBSY):
                 raise
@@ -221,8 +246,8 @@ def move_unit(unit, profile, holder):
         for i, path in enumerate(unit.paths):
             dest = holder / path.relative_to(profile)
             dest.parent.mkdir(exist_ok=True)
-            check_remaining(unit, i, fds)
-            move_pinned(path, dest, fds[i])
+            check_remaining(unit, i, fds, children)
+            move_pinned(unit, i, dest, fds[i], children)
 
 
 def retire(units, profile, trash):

@@ -2,7 +2,11 @@ use super::*;
 
 #[test]
 fn resolve_live_mounts_with_pinned_directories() {
-    for path in [std::env::temp_dir(), PathBuf::from("/dev/shm")] {
+    for path in [
+        std::env::temp_dir(),
+        PathBuf::from("/dev/shm"),
+        PathBuf::from("/tmp"),
+    ] {
         if path.is_dir() {
             check_mount(&path.canonicalize().unwrap());
         }
@@ -31,8 +35,24 @@ fn check_mount(path: &Path) {
         &files,
         false,
         Instant::now() + std::time::Duration::from_secs(5),
-    )
-    .unwrap();
+    );
+    let kind = i128::from(mount_layout::filesystem(&host).unwrap().f_type);
+    let supported = [
+        libc::XFS_SUPER_MAGIC,
+        libc::BTRFS_SUPER_MAGIC,
+        libc::EXT4_SUPER_MAGIC,
+        libc::F2FS_SUPER_MAGIC,
+        libc::TMPFS_MAGIC,
+    ];
+    if !supported.into_iter().any(|magic| i128::from(magic) == kind) {
+        // For example, /tmp can sit on an unverified container overlay.
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "FILE_SCOPE_CASE_UNVERIFIED"
+        );
+        return;
+    }
+    let result = result.unwrap();
     assert!(checklist_domain::authority::fleet_workspace_storage(
         &result.storage
     ));

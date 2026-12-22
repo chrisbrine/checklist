@@ -165,6 +165,47 @@ class TestBuilds(unittest.TestCase):
             self.assertEqual(reader.read(), b"test")
         self.assertTrue(all(p.exists() for p in self.first))
 
+    def test_open_fingerprint_member_keeps_the_whole_unit(self):
+        _, units = cleanup.candidates(self.profile, self.now - cleanup.IDLE)
+        for member in self.first[0].iterdir():
+            with self.subTest(member=member.name), member.open("rb"):
+                cleanup.retire(units, self.profile, self.trash)
+                self.assertTrue(member.exists())
+                self.assertTrue(all(p.exists() for p in self.first))
+
+    def test_swapped_fingerprint_member_inside_rename_restores_directory(self):
+        folder = self.first[0]
+        child = folder / "invoked.timestamp"
+        rename = cleanup._rename_noreplace
+
+        def replace(source, dest):
+            if source == folder:
+                child.rename(self.profile / "previous")
+                child.write_text("new invocation")
+            return rename(source, dest)
+
+        with patch.object(cleanup, "_rename_noreplace", side_effect=replace):
+            with self.assertRaisesRegex(ValueError, "Restored replacement"):
+                self.sweep()
+        self.assertEqual(child.read_text(), "new invocation")
+        self.assertTrue(all(p.exists() for p in self.first))
+
+    def test_new_fingerprint_member_inside_rename_stays_in_profile(self):
+        folder = self.first[0]
+        rename = cleanup._rename_noreplace
+
+        def insert(source, dest):
+            if source == folder:
+                (folder / "in-progress").write_text("new data")
+            return rename(source, dest)
+
+        with patch.object(cleanup, "_rename_noreplace", side_effect=insert):
+            with self.assertRaisesRegex(ValueError, "Restored replacement"):
+                self.sweep()
+        self.assertEqual((folder / "in-progress").read_text(), "new data")
+        self.assertTrue(all(p.exists() for p in self.first))
+        self.assertEqual(len(list(self.profile.glob(".pending-*"))), 1)
+
     def fail_second(self, path, destination):
         if path.suffix == ".d":
             raise OSError("fixture refusal")

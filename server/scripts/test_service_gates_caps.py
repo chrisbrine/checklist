@@ -87,7 +87,7 @@ else
     watch_fixture_batches </dev/null &
 fi
 fixture_watch=$!
-if [[ $mode == active ]]; then
+if [[ $mode == active || $mode == failing || $mode == terminated ]]; then
     for i in {1..120}; do [[ ! -f started ]] || break; command sleep 0.01; done
 else
     command sleep 0.1
@@ -100,7 +100,7 @@ class WatcherExitTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "Nalgrove slot leases")
     def test_watcher_waits_for_helper_and_distinguishes_early_failure(self):
         import fcntl
-        for mode in ("active", "killed", "bad-sleep"):
+        for mode in ("active", "failing", "terminated", "killed", "bad-sleep"):
             with self.subTest(mode=mode):
                 root = make_fixture_dir(self, "gate-watch-")
                 (root / "runs/r").mkdir(parents=True)
@@ -110,12 +110,18 @@ class WatcherExitTests(unittest.TestCase):
                 script.parent.mkdir(parents=True)
                 script.write_text("from pathlib import Path\nimport time\n"
                                   "Path('started').touch()\ntime.sleep(0.4)\nPath('done').touch()\n")
+                if mode == "failing":
+                    with script.open("a") as stream:
+                        stream.write("raise SystemExit(23)\n")
+                if mode == "terminated":
+                    with script.open("a") as stream:
+                        stream.write("import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n")
                 cmd = f"cd {quote(str(root))}\nmode={mode}\n" + WATCHER
                 result = run_lifecycle("retry", cmd)
                 self.assertEqual(result.returncode, 0 if mode == "active" else 1, result.stdout)
-                if mode == "active":
+                if mode in ("active", "failing", "terminated"):
                     self.assertTrue((root / "done").exists(), result.stdout)
-                else:
+                if mode != "active":
                     self.assertIn("watcher failed", result.stdout)
                 with (root / "lease").open("r+") as lease:
                     fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -200,6 +206,18 @@ class FixtureBatchTests(unittest.TestCase):
             "-U postgres -d postgres"))
         self.assertEqual(lines[1], lines[2])
         self.assertIn("cleanup failed; retrying", result.stderr)
+
+    def test_shutdown_between_retries_reports_pending_error(self):
+        harness = rf"""
+            set -euo pipefail
+            work={self.work} lane=/stub-lane pg=gate-pg pg_port=20003 ticks=0
+            echo alpha > "$work/batches-done"
+            sleep() {{ ticks=$((ticks+1)); if (( ticks == 2 )); then kill -USR1 "$BASHPID"; fi; }}
+            python3() {{ return 1; }}
+        """ + shell_function("watch_fixture_batches") + "watch_fixture_batches\n"
+        result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cleanup failed", result.stderr)
 
     def test_pgdata_retires_to_the_trash_on_its_own_filesystem(self):
         for bulk in (True, False):
