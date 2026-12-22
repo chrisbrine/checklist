@@ -33,6 +33,10 @@ final class MediaDecisionStepTests: XCTestCase {
             let bytes = String(repeating: "a", count: 16_001)
             XCTAssertEqual(step(bytes), "Shorten the decision note to \(limit) characters. It has \(16_001.formatted()).")
         }
+        XCTAssertEqual(MediaDecisionStep.direction(" \n"), "Add a direction.")
+        XCTAssertNil(MediaDecisionStep.direction(" " + String(repeating: "é", count: 16_000)))
+        XCTAssertEqual(MediaDecisionStep.direction(String(repeating: "é", count: 16_001)),
+                       "Shorten the direction to \(16_000.formatted()) characters. It has \(16_001.formatted()).")
     }
 
     func testApproveNamesTheCandidateProblem() async throws {

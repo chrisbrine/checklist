@@ -42,12 +42,12 @@ enum AlertProjection {
         return try await inbox + takes + owned
     }
 
-    /// A server that does not have the media list refuses it. Then no media alert is current, so shown ones
-    /// go away. An older server returns waiting takes in the request list instead, and their alerts stay.
-    /// Any other failure, such as a lost connection, fails the read and leaves every shown alert in place.
+    /// An older server refuses this query as INVALID_INPUT, or has no such route. Then no media alert is current, so
+    /// shown ones go away. That server returns waiting takes in the request list instead, and their alerts stay.
+    /// Any other failure, also another 400, fails the read and leaves every shown alert in place.
     private static func media(_ client: StorageClient) async throws -> [DesktopAlertSignal] {
         do { return try await requests(client, kind: "media") }
-        catch ClientError.refused(400, _) { return [] }
+        catch ClientError.refused(400, "INVALID_INPUT") { return [] }
         catch let error as ClientError where error.isUnavailableProjection { return [] }
     }
 

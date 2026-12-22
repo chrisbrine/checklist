@@ -30,12 +30,16 @@ struct MediaListOptions: Equatable, Codable {
         if shown && columns.count < Self.columnsLimit { columns.append(id) }
     }
 
-    /// A saved filter must not hide the take that opened the round.
-    mutating func showEveryItem() {
-        disposition = ""
-        suggestions = nil
-        showSuggestionsOnly = false
-        hasNote = false
+    var hasFilter: Bool { filter != .object([:]) }
+
+    /// The same columns, groups and order with the filters of `other`.
+    func filtered(like other: Self) -> Self {
+        var options = self
+        options.disposition = other.disposition
+        options.suggestions = other.suggestions
+        options.showSuggestionsOnly = other.showSuggestionsOnly
+        options.hasNote = other.hasNote
+        return options
     }
 
     func validated(fields: Set<String>) -> Self {
@@ -115,6 +119,18 @@ final class MediaItemsModel {
     private(set) var issue: String?
     private(set) var loading = false
     @ObservationIgnored private var read = UUID()
+    @ObservationIgnored private var filter: [String: WatchValue] = [:]
+
+    /// Whether the filter of the loaded list leaves an item out. On a longer list, one count without the item tells.
+    func hides(_ item: String, api: MediaClient, round: String) async -> Bool {
+        guard !filter.isEmpty, !rows.contains(where: { $0.id.opaqueID == item.opaqueID }) else { return false }
+        guard next != nil else { return true }
+        let others = filter.merging(["hidden_item_ids": .array([.string(item)])]) { $1 }
+        let counted = try? await api.query("media_item_counts", ["round_id": .string(round), "filter": .object(others)])
+        return counted.map { Self.total($0["counts"].fields) == Self.total(counts) } ?? true
+    }
+
+    private static func total(_ counts: [String: WatchValue]) -> Int64 { counts.values.reduce(0) { $0 + ($1.integer ?? 0) } }
 
     func load(api: MediaClient, round: String, options: MediaListOptions, more: Bool, drafts: MediaDecisionDraftRead? = nil) async {
         let cursor = more ? next : nil
@@ -129,6 +145,7 @@ final class MediaItemsModel {
             try Task.checkCancellation()
             guard read == id else { return }
             try install(result, append: cursor != nil)
+            self.filter = filter.fields
             issue = nil
         } catch ClientError.refused(_, "CURSOR_RESET") where more {
             if read == id { await load(api: api, round: round, options: options, more: false, drafts: drafts) }

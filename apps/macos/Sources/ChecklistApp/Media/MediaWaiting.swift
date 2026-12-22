@@ -1,4 +1,5 @@
 import ChecklistOwner
+import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
@@ -17,8 +18,14 @@ package struct MediaWaiting: Sendable {
         }
     }
 
-    /// The server lists every project the owner can see and has no project filter for this list.
+    /// Reads once more when the list changes between two of its pages.
     static func read(_ api: MediaClient) async throws -> Self {
+        do { return try await pages(api) }
+        catch ClientError.refused(_, "CURSOR_RESET") { return try await pages(api) }
+    }
+
+    /// The server lists every project the owner can see and has no project filter for this list.
+    private static func pages(_ api: MediaClient) async throws -> Self {
         var takes: [InboxEntry] = []
         var cursor: String?
         var seen = Set<String>()
@@ -63,20 +70,32 @@ struct MediaTakeLocation: Equatable, Sendable {
     let state: MediaRoundState
     let item: String
 
-    /// The first take whose round belongs to a type that Media review shows.
-    static func first(of takes: [InboxEntry], types: [MediaRow], api: MediaClient) async throws -> Self? {
+    /// Why Media review cannot open a take.
+    enum Obstacle {
+        case round, type
+
+        func notice(alert: Bool) -> String {
+            let take = alert ? "take from this alert" : "waiting take"
+            return self == .round ? "The round of the \(take) is not available."
+                : "The \(take) belongs to a review type that is turned off."
+        }
+    }
+
+    /// The first take whose round belongs to a type that Media review shows, and why the takes before it were skipped.
+    static func first(of takes: [InboxEntry], types: [MediaRow], api: MediaClient) async throws -> (Self?, Obstacle?) {
         var skipped = Set<OpaqueID>()
+        var obstacle: Obstacle?
         for take in takes {
             let round = try take.record.requiredText("round_id")
-            guard !skipped.contains(round.opaqueID) else { continue }
-            if let header = try await api.roundHeader(round)?.value,
-               let state = header["state"].string.flatMap(MediaRoundState.init),
+            guard skipped.insert(round.opaqueID).inserted else { continue }
+            let header = try await api.roundHeader(round)?.value ?? .null
+            if let state = header["state"].string.flatMap(MediaRoundState.init),
                let type = types.first(where: { $0.id.opaqueID == header["type_id"].string.opaqueID }) {
-                return try Self(type: type.id, round: MediaRow(header), state: state, item: take.id.id)
+                return try (Self(type: type.id, round: MediaRow(header), state: state, item: take.id.id), obstacle)
             }
-            skipped.insert(round.opaqueID)
+            obstacle = obstacle ?? (header == .null ? .round : .type)
         }
-        return nil
+        return (nil, obstacle)
     }
 }
 
@@ -95,12 +114,33 @@ struct MediaTakeSearch: Sendable {
             if !takes.contains(where: isWanted) { notice = "The take from this alert no longer waits for your decision." }
             takes = takes.filter(isWanted) + takes.filter { !isWanted($0) }
         }
-        let location = try await MediaTakeLocation.first(of: takes, types: configuration.enabledTypes, api: api)
-        if location == nil, !takes.isEmpty {
-            notice = "The waiting takes belong to a review type that is turned off."
-        } else if let wanted, notice == nil, location?.item.opaqueID != wanted.opaqueID {
-            notice = "The take from this alert belongs to a review type that is turned off."
-        }
+        let (location, obstacle) = try await MediaTakeLocation.first(of: takes, types: configuration.enabledTypes, api: api)
+        if wanted != nil || location == nil { notice = notice ?? obstacle?.notice(alert: wanted != nil) }
         return (location, notice)
+    }
+}
+
+/// Says that this visit does not use the saved filter.
+struct MediaFilterNotice: View {
+    let restore: () -> Void
+
+    var body: some View {
+        HStack {
+            Text("Your saved filter hides the waiting take, so the list shows every item for now. The filter stays saved.")
+                .foregroundStyle(.secondary)
+            Button("Use saved filter", action: restore).buttonStyle(.link)
+        }.checklistFont(.caption)
+    }
+}
+
+struct MediaCardState: View {
+    let row: MediaRow
+    let selected: Bool
+
+    var body: some View {
+        HStack {
+            Text(mediaTitle(row.record.text("disposition") ?? "pending"))
+            if selected { Label("Selected", systemImage: "checkmark.circle.fill").foregroundStyle(Color.checklistAccentText) }
+        }.checklistFont(.caption)
     }
 }

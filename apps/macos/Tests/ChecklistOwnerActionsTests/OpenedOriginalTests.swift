@@ -109,7 +109,7 @@ final class RetryAfterRelaunchTests: XCTestCase {
                 .send(using: fixture.client, scope: scope,
                       feature: .init(scope: MediaFeature.publication.scope(for: entry), content: content))
             XCTAssertTrue(sent.isPending)
-            try await assertRetryOpens("Retry original publication", entry: entry, fixture: fixture)
+            try await assertOpeningEnables("Retry original publication", entry: entry, fixture: fixture)
         }
     }
 
@@ -128,12 +128,26 @@ final class RetryAfterRelaunchTests: XCTestCase {
             let sent = try await MediaDecisionConfirmation(disposition: "accepted", note: "", winner: nil)
                 .send(review: review, inspected: review.inspection, using: fixture.client)
             XCTAssertTrue(sent.isPending)
-            try await assertRetryOpens("Retry original decision", entry: entry, fixture: fixture)
+            try await assertOpeningEnables("Retry original decision", entry: entry, fixture: fixture)
         }
     }
 
-    private func assertRetryOpens(_ button: String, entry: InboxEntry, fixture: OwnerFixture) async throws {
-        let view = HostedView(ScrollView { OwnerMediaView(entry: entry, client: fixture.client, didSend: {}) })
+    /// CL-817: "Keep selected" opens this view with Approve chosen.
+    func testAChosenDispositionStillNeedsTheOpenedOriginal() async throws {
+        let model = MediaFixture([])
+        model.publicationIDs.add("already-published")
+        let fixture = try OwnerFixture(route: model.route)
+        try await fixture.withSession { _ in
+            let entry = try InboxEntry(wire(mediaEntry(state: "open", target: "published-target")))
+            let title = try await MediaReview.read(fixture.client, entry: entry).target.text("title") ?? "published-target"
+            try await assertOpeningEnables("Sign decision for \(title)", entry: entry, fixture: fixture, choice: "accepted")
+        }
+    }
+
+    private func assertOpeningEnables(_ button: String, entry: InboxEntry, fixture: OwnerFixture, choice: String = "") async throws {
+        let view = HostedView(ScrollView {
+            OwnerMediaView(entry: entry, client: fixture.client, didSend: {}, preferredDisposition: choice)
+        })
         defer { view.close() }
         try await view.wait("the reason above “\(button)”") { view.shows(hint) && view.shows(button) }
         XCTAssertFalse(view.isEnabled(button))

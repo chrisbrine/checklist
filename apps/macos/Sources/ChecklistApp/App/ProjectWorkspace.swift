@@ -46,7 +46,7 @@ struct ProjectWorkspace: View {
         return .init(client: ObjectIdentifier(client), project: project.id, grant: watcher.iconScopeRevision)
     }
 
-    private var read: ProjectMediaRead? { scope.map { .init(scope: $0, revision: watcher.invalidationID) } }
+    private var read: ProjectMediaRead? { scope.map { .init(scope: $0, revision: watcher.mediaInvalidationID) } }
 
     private var reviewingMedia: Bool { mediaProject != nil && mediaProject == watcher.selectedProject?.project.opaqueID }
 
@@ -64,10 +64,12 @@ struct ProjectWorkspace: View {
             try Task.checkCancellation()
             guard self.read == read else { return }
             verifiedMedia = .init(scope: read.scope, configuration: configuration)
+            watcher.needsMedia = configuration.isEnabled && configuration.waiting == nil
             if !configuration.isEnabled, reviewingMedia { mediaProject = nil }
         } catch {
             guard !Task.isCancelled, self.read == read else { return }
             verifiedMedia = nil
+            watcher.needsMedia = true
             if reviewingMedia { mediaProject = nil }
         }
     }

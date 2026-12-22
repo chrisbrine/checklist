@@ -96,7 +96,22 @@ struct WatchInvalidations {
         "backup_retention_deferred", "restore_copy_created"
     ]
 
+    /// Families that cannot change which takes wait for the owner. Any other family can, also one that only a newer
+    /// server knows, and so can a change without a family.
+    static let familiesWithoutMedia: Set<String> = [
+        "agent", "attachment", "attempt", "backup", "batch", "browser_reader", "delivery", "direction", "epic", "finding",
+        "group", "machine", "message", "object", "orchestrator", "policy", "relation", "review", "session", "status", "tag",
+        "task", "taxonomy", "ticket", "triage", "workspace"
+    ]
+
     var scopeChanged: Bool { bootstrap || grantChanged || !revoked.isEmpty }
+
+    func affectsMedia(of project: WatchID?) -> Bool {
+        scopeChanged || rawChanges.contains { change in
+            (change.projectID == nil || change.projectID.opaqueID == project?.project.opaqueID) &&
+                !Self.storageOnlyEvents.contains(change.kind) && !Self.familiesWithoutMedia.contains(change.entityKind ?? "")
+        }
+    }
 
     func reloadListing(project: WatchID?) -> Bool {
         if messageOnly { return false }

@@ -15,7 +15,7 @@ struct MediaRoundContext: View {
     var body: some View {
         DisclosureGroup("Round context and direction") {
             TextField("Direction for this round", text: $direction, axis: .vertical)
-            OwnerStepButton("Approve direction…", blocked: missingDirection, action: setupDirection)
+            OwnerStepButton("Approve direction…", blocked: MediaDecisionStep.direction(direction), action: setupDirection)
             if !header["attention"].array.isEmpty { reconciliation }
             if let issue { MediaError(message: issue) }
         }
@@ -24,10 +24,6 @@ struct MediaRoundContext: View {
                 MediaCommandDialog(api: api, command: command) { _ in self.command = nil; changed() }
             }
         }
-    }
-
-    private var missingDirection: String? {
-        direction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Write the direction first." : nil
     }
 
     private var reconciliation: some View {

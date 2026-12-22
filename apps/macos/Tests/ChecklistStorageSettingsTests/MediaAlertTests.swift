@@ -2,7 +2,7 @@ import XCTest
 @testable import ChecklistPreferences
 @testable import ChecklistTransport
 
-/// CL-814: a server that refuses the media list must not stop request and ticket alerts.
+/// CL-814, CL-817: a server without the media list must not stop request and ticket alerts.
 @MainActor
 final class MediaAlertTests: XCTestCase {
     func testEveryListAddsItsAlerts() async throws {
@@ -15,6 +15,16 @@ final class MediaAlertTests: XCTestCase {
         for status in [400, 404, 501] {
             let signals = try await assigned([.media: status])
             XCTAssertEqual(Set(signals.map(\.id)), ["request:ask", "ticket:t"], "HTTP \(status)")
+        }
+    }
+
+    /// A gateway can answer 400 or 404 for its own reasons. That says nothing about the list.
+    func testOnlyTheServersOwnRefusalMeansThatItHasNoMediaList() async throws {
+        for (status, code) in [(400, nil), (400, "BAD_REQUEST"), (404, "ROUTE_LOST")] as [(Int, String?)] {
+            do {
+                _ = try await assigned([.media: status], code: code)
+                XCTFail("HTTP \(status) \(code ?? "without a code") must fail the whole read")
+            } catch ClientError.refused(status, code) {}
         }
     }
 
@@ -51,6 +61,10 @@ final class MediaAlertTests: XCTestCase {
     private enum List: Hashable { case requests, tickets, media }
 
     private func assigned(_ failures: [List: Int], takesInRequests: Bool = false) async throws -> [DesktopAlertSignal] {
+        try await assigned(failures, code: failures.values.first == 404 ? "NOT_FOUND" : "INVALID_INPUT", takesInRequests: takesInRequests)
+    }
+
+    private func assigned(_ failures: [List: Int], code: String?, takesInRequests: Bool = false) async throws -> [DesktopAlertSignal] {
         let fixture = try OwnerFixture { request, reply, _ in
             let list: List
             switch request.path {
@@ -58,7 +72,7 @@ final class MediaAlertTests: XCTestCase {
             case "/v1/workspace": list = request.query?.contains("owner_inbox_kind=media") == true ? .media : .requests
             default: return false
             }
-            if let status = failures[list] { reply.json(status, ["error": ["code": status == 404 ? "NOT_FOUND" : "INVALID_INPUT"]]) }
+            if let status = failures[list] { reply.json(status, ["error": code.map { ["code": $0] } ?? [:]]) }
             else { OwnerFixture.respond(reply, data: Self.page(list, takesInRequests: takesInRequests)) }
             return true
         }

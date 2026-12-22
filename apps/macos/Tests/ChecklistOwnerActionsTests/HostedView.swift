@@ -58,12 +58,15 @@ final class HostedView {
 
     func isEnabled(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilityEnabled", of: $0) } ?? false }
 
+    func isSelected(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilitySelected", of: $0) } ?? false }
+
     /// What VoiceOver reads after the button's name.
     func value(of button: String) -> String? { find(button).flatMap { Self.value("accessibilityValue", of: $0) as? String } }
 
+    /// The caller waits for the effect. A segmented control reports no success although it switches.
     func press(_ button: String) async throws {
         try await wait("an enabled “\(button)” button") { isEnabled(button) }
-        XCTAssertTrue(Self.flag("accessibilityPerformPress", of: try XCTUnwrap(find(button))))
+        _ = Self.flag("accessibilityPerformPress", of: try XCTUnwrap(find(button)))
     }
 
     func wait(_ state: String, until done: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
@@ -87,7 +90,7 @@ final class HostedView {
     }
 
     private func find(_ button: String) -> NSObject? {
-        let roles = [NSAccessibility.Role.button, .link].map(\.rawValue)
+        let roles = [NSAccessibility.Role.button, .link, .radioButton].map(\.rawValue)
         return elements.first { element in
             (Self.value("accessibilityRole", of: element) as? String).map(roles.contains) == true &&
                 ["accessibilityLabel", "accessibilityTitle"].contains { Self.value($0, of: element) as? String == button }

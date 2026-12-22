@@ -53,11 +53,14 @@ package enum MediaDecisionStep {
 
     package static func reason(_ text: String) -> String? { self.text(text, name: "reason", required: true) }
 
-    private static func text(_ text: String, name: String, required: Bool) -> String? {
+    /// The server allows a longer direction than a note.
+    package static func direction(_ text: String) -> String? { self.text(text, name: "direction", required: true, limit: 16_000) }
+
+    private static func text(_ text: String, name: String, required: Bool, limit: Int = MediaReview.textLimit) -> String? {
         let count = text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count
         if count == 0 { return required ? "Add a \(name)." : nil }
-        guard count > MediaReview.textLimit else { return nil }
-        return "Shorten the \(name) to \(MediaReview.textLimit.formatted()) characters. It has \(count.formatted())."
+        guard count > limit else { return nil }
+        return "Shorten the \(name) to \(limit.formatted()) characters. It has \(count.formatted())."
     }
 
     static func title(_ disposition: String) -> String { disposition == "accepted" ? "Approve" : label(disposition) }

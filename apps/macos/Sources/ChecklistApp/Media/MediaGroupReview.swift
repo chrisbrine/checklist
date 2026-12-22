@@ -11,6 +11,8 @@ struct MediaGroupReview: View {
     let changed: () -> Void
     var presentation = MediaGroupPresentation.sheet()
     var access = MediaRoundAccess()
+    /// The item that the round shows now. The cards mark it until the owner chooses another one.
+    var current: Binding<String?> = .constant(nil)
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.mediaDecisionDrafts) private var drafts
@@ -62,6 +64,7 @@ struct MediaGroupReview: View {
     private var groupCriteria: [WatchValue] { [.string(group), presentation.options.filter] }
 
     private var activeRows: [MediaRow] { group.isEmpty ? rows : selectedGroup.rows }
+    private var chosen: MediaRow? { activeRows.first { $0.id.opaqueID == (selected ?? current.wrappedValue).opaqueID } }
     private var groups: [MediaItemGroup] {
         let refreshed = MediaGroupList.groups(from: catalogue.rows)
         guard let currentGroup, !refreshed.contains(where: { $0.id == currentGroup.id }) else { return refreshed }
@@ -101,14 +104,12 @@ struct MediaGroupReview: View {
             if !embedded { Button("Done", role: .cancel) { dismiss() }.disabled(loading) }
             Button(playback.isEmpty ? "Load group playback" : "Reload group playback", action: load)
                 .disabled(loading || activeRows.isEmpty)
-            if !playback.isEmpty {
-                Button("Unload group", action: release)
-            }
+            if !playback.isEmpty { Button("Unload group", action: release) }
             Spacer()
             if allowsQuickDecisions {
-                OwnerStepHint(text: selected == nil ? "Select an item to keep or flag it." : nil)
-                Button("Keep selected…") { choose("accepted") }.keyboardShortcut("k", modifiers: [.command, .shift]).disabled(selected == nil)
-                Button("Flag selected…") { choose("needs_look") }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(selected == nil)
+                OwnerStepHint(text: chosen == nil ? "Select an item to keep or flag it." : nil)
+                Button("Keep selected…") { choose("accepted") }.keyboardShortcut("k", modifiers: [.command, .shift]).disabled(chosen == nil)
+                Button("Flag selected…") { choose("needs_look") }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(chosen == nil)
             }
         }
     }
@@ -130,9 +131,9 @@ struct MediaGroupReview: View {
             if !embedded, let direction = row.record["metadata"].text("direction") {
                 Text(direction).checklistFont(.captionStrong)
             }
-            Button(embedded ? MediaTakeTitle.make(row) : row.title) { selected = row.id }.buttonStyle(.link)
-                .accessibilityAddTraits(row.id == selected ? .isSelected : [])
-            Text(mediaTitle(row.record.text("disposition") ?? "pending")).checklistFont(.caption)
+            Button(embedded ? MediaTakeTitle.make(row) : row.title) { selected = row.id; current.wrappedValue = row.id }
+                .buttonStyle(.link).accessibilityAddTraits(row == chosen ? .isSelected : [])
+            MediaCardState(row: row, selected: row == chosen)
             let suggestions = row.record["agent_suggestion_dispositions"].array.compactMap(\.string)
             if !suggestions.isEmpty {
                 Text(suggestions.map(mediaTitle).joined(separator: " · ")).checklistFont(.caption)
@@ -177,8 +178,7 @@ struct MediaGroupReview: View {
     }
 
     private func choose(_ disposition: String) {
-        guard let row = activeRows.first(where: { $0.id == selected }) else { return }
-        request = .init(row: row, disposition: disposition)
+        if let chosen { request = .init(row: chosen, disposition: disposition) }
     }
 
     private func load() {

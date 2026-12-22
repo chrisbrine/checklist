@@ -252,27 +252,45 @@ shows how many takes of that project wait for the owner (CL-814). The Mac reads
 them from `owner_inbox_kind=media`, which covers every visible project, and
 keeps the rows of the selected project.
 
+Each window reads the media types and the count again after a change that can
+move a waiting take of its project (CL-817): a media record, the project, a human
+request, a grant, a change without an entity family, or one of a family that the
+Mac does not know. Changes less than half a second apart cause one read, and
+steady changes one read every two seconds. A reconnect or a stream reset reads
+once. After a failed read, the next change of any kind repeats it. When the list
+changes between two of its pages, the Mac reads it once more. An open round
+follows the same changes, so a changed title of its linked ticket appears only
+with the next media change or Refresh.
+
 Media review opens the type and round of the first waiting take. It resolves
-the type through `media_round_header`, clears saved list filters that could hide
-the take, and selects the item in the item list. The count in the header opens
-the first waiting take again. A media alert opens its own take the same way. When
-that take no longer waits, Media review says so and opens the next one. With no
-waiting take, it starts on Open rounds, falls back to Draft when none is open,
-and selects a single round by itself. When the server refuses the list, the tab
-stays without a count and Media review names the failed read.
+the type through `media_round_header` and selects the item in the item list or
+marks its card. An item that the owner chooses stays chosen when more items load
+or the round reloads. A saved list filter that hides the take is set aside for
+this visit: the list says so, offers Use saved filter, and keeps the filter saved
+when another list option changes. A filter that the owner picks during the visit
+replaces it. On a list with more pages, `media_item_counts` with
+`hidden_item_ids` tells whether the filter hides the take.
+
+The count in the header opens the first waiting take again. A media alert opens
+its own take the same way. When that take no longer waits, its round is not
+available or its type is turned off, Media review says which and opens the next
+one. With no waiting take, it starts on Open rounds, falls back to Draft when none
+is open, and selects a single round by itself. When the server refuses the list,
+the tab stays without a count and Media review names the failed read.
 
 Opening a verified original counts as inspecting it. Every disabled decision,
 publication and retry button names its reason, including both Retry original
 buttons after a relaunch, group decisions and the context reasons. The reasons
 match what the client refuses to sign: a missing inspection, disposition,
 candidate or note, a disposition that the item does not offer, and a decision
-note or context reason over 4,000 characters, which is the server's limit.
+note or context reason over 4,000 characters, which is the server's limit. A
+round direction can have 16,000 characters.
 
-Desktop alerts read requests, waiting takes and assigned tickets. When the
-server does not have the takes list, it refuses it, and request and ticket alerts
-continue. Shown media alerts then go away, unless the server is older and still
-returns waiting takes in the request list. Any other failure of any list changes
-no alert until the next read succeeds.
+Desktop alerts read requests, waiting takes and assigned tickets. An older server
+without the takes list answers 400 `INVALID_INPUT` or has no such route. Request
+and ticket alerts then continue, and shown media alerts go away unless that server
+still returns waiting takes in the request list. Any other failure of any list,
+also a 400 with another code, changes no alert until the next read succeeds.
 
 Keep a compact exact-target media verification detail for published items that
 need an owner decision and ready items in Draft rounds whose adopted types set

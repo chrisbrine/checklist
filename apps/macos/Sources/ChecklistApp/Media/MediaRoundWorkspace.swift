@@ -10,8 +10,8 @@ struct MediaRoundWorkspace: View {
     let openTicket: (WatchID) -> Void
     let changed: (MediaRoundState?) -> Void
     var access = MediaRoundAccess()
-    /// The waiting take that opened this round.
-    var take: String?
+    /// The waiting take that opened this round, then the item that the owner chose last.
+    @State var current: String?
 
     @State private var header: WatchValue?
     @State private var issue: String?
@@ -23,7 +23,9 @@ struct MediaRoundWorkspace: View {
     @State private var listing = MediaListOptions()
     @State private var page = MediaItemsModel()
     @State private var comparing = false
-    @State private var openedTake = false
+    /// The saved options whose filter hides the take. They stay saved, and this visit shows every item.
+    @State private var setAside: MediaListOptions?
+    @State private var checkedFilter = false
 
     var body: some View {
         Group {
@@ -47,13 +49,16 @@ struct MediaRoundWorkspace: View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             toolbar(header)
             if let issue { MediaError(message: issue) }
+            if let setAside { MediaFilterNotice { listing = listing.filtered(like: setAside) } }
             if presentation(header) == .cards, !comparing { cards(header) }
             else { itemComparison(header) }
         }
         .task(id: MediaRoundItemsRead(options: listing, observation: materialRefresh)) { await loadItems() }
         .onChange(of: listing) { _, value in
             selected = nil
-            if let key = optionsKey(header), let data = try? JSONEncoder().encode(value) {
+            if value.hasFilter { setAside = nil }
+            let saved = setAside.map(value.filtered) ?? value
+            if let key = optionsKey(header), let data = try? JSONEncoder().encode(saved) {
                 UserDefaults.standard.set(data, forKey: key)
             }
         }
@@ -65,7 +70,7 @@ struct MediaRoundWorkspace: View {
 
     private func itemComparison(_ header: WatchValue) -> some View {
         HSplitView {
-            MediaItemList(model: page, options: $listing, selected: $selected,
+            MediaItemList(model: page, options: $listing, selected: Binding(get: { selected }, set: choose),
                           fields: header["type_revision"]["schema"]["fields"].array,
                           loadMore: { await loadItems(more: true) })
                 .frame(minWidth: 185, idealWidth: 225)
@@ -78,7 +83,7 @@ struct MediaRoundWorkspace: View {
             dispositionPicker
             if let issue = page.issue { MediaError(message: issue) }
             MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload,
-                             presentation: .cards(listing), access: materialAccess)
+                             presentation: .cards(listing), access: materialAccess, current: $current)
             if page.next != nil {
                 Button("Load more items", action: loadMore).disabled(page.loading)
             }
@@ -93,6 +98,11 @@ struct MediaRoundWorkspace: View {
     }
 
     private func loadMore() { Task { await loadItems(more: true) } }
+
+    private func choose(_ row: MediaRow?) {
+        selected = row
+        current = row?.id ?? current
+    }
 
     private var materialAccess: MediaRoundAccess { .init(refresh: materialRefresh, historyOnly: access.historyOnly) }
 
@@ -244,7 +254,6 @@ struct MediaRoundWorkspace: View {
            let saved = try? JSONDecoder().decode(MediaListOptions.self, from: data) {
             listing = saved.validated(fields: fieldIDs)
         }
-        if take != nil { listing.showEveryItem() }
     }
 
     private func loadItems(more: Bool = false) async {
@@ -252,14 +261,19 @@ struct MediaRoundWorkspace: View {
         let options = MediaRoundPresentation(schema: schema) == .cards
             ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
         await page.load(api: api, round: roundID, options: options, more: more, drafts: drafts?.read)
-        guard !Task.isCancelled, !more else { return }
-        if let prior = selected, let refreshed = page.rows.first(where: { $0.id.opaqueID == prior.id.opaqueID }) {
-            selected = refreshed
+        if !checkedFilter, let current, page.issue == nil {
+            let hidden = await page.hides(current, api: api, round: roundID)
+            guard !Task.isCancelled else { return }
+            checkedFilter = true
+            if hidden { return setFilterAside() }
         }
-        if !openedTake, let take, let row = page.rows.first(where: { $0.id.opaqueID == take.opaqueID }) {
-            openedTake = true
-            selected = row
-        }
+        guard !Task.isCancelled, let current else { return }
+        selected = page.rows.first { $0.id.opaqueID == current.opaqueID } ?? selected
+    }
+
+    private func setFilterAside() {
+        setAside = listing
+        listing = listing.filtered(like: .init())
     }
 }
 

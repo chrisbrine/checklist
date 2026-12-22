@@ -93,7 +93,7 @@ struct MediaTypeWorkspace: View {
         if let roundID {
             MediaRoundWorkspace(api: api, roundID: roundID, openTicket: openTicket,
                                 changed: roundChanged, access: .init(refresh: refresh, historyOnly: historyOnly),
-                                take: roundID == entry.take?.round.id ? entry.take?.item : nil)
+                                current: roundID == entry.take?.round.id ? entry.take?.item : nil)
                 .id(roundID)
         } else {
             ContentUnavailableView(loading || !rows.isEmpty ? "Choose a round" : "No \(state.rawValue) rounds",

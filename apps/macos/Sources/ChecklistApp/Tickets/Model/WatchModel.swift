@@ -20,6 +20,8 @@ package final class WatchModel {
     package internal(set) var continuationIssue: WatchIssue?
     package internal(set) var invalidationID = UUID()
     package private(set) var storageInvalidationID = UUID()
+    /// Changes when the media types or waiting takes of the selected project may have changed.
+    package private(set) var mediaInvalidationID = UUID()
     package internal(set) var iconScopeRevision = 0
     var ticketRefreshes: Set<UUID> = []
     package internal(set) var epicNext: String?
@@ -33,6 +35,11 @@ package final class WatchModel {
     @ObservationIgnored var epicCursors: [String] = []
     @ObservationIgnored var deniedProjects: Set<OpaqueID> = []
     @ObservationIgnored weak var workspacePeers: WatchWorkspacePeers?
+    /// The last media read failed, so the next change of any kind repeats it.
+    @ObservationIgnored package var needsMedia = false
+    @ObservationIgnored private var mediaChange: Task<Void, Never>?
+    @ObservationIgnored private var mediaLimit: ContinuousClock.Instant?
+    @ObservationIgnored private var lastMediaChange = ContinuousClock.now
     let windowID: UUID?
 
     package init(windowID: UUID? = nil) { self.windowID = windowID }
@@ -67,9 +74,33 @@ package final class WatchModel {
         prepareReconciliation(client, bootstrap: events.bootstrap, revoked: events.revoked,
                               grantChanged: listing && events.grantChanged)
         if events.changed { invalidationID = UUID() }
+        if events.affectsMedia(of: selectedProject) || (needsMedia && events.changed) {
+            // Media is not read before the connection is current, and a new grant starts its own read.
+            if status == .current, !events.scopeChanged { joinMediaChange() } else { changeMedia() }
+        }
         if events.storageChanged { storageInvalidationID = UUID() }
         if events.scopeChanged { iconScopeRevision += 1 }
         return WatchReconciliation(watcher: self, listing: listing, refresh: beginTicketRefresh(listing))
+    }
+
+    /// Joins changes that are less than half a second apart. Steady changes count every two seconds, so each read can end.
+    private func joinMediaChange() {
+        mediaChange?.cancel()
+        let now = ContinuousClock.now, limit = mediaLimit ?? now + .seconds(2)
+        mediaLimit = limit
+        let due = max(min(now + .milliseconds(500), limit), lastMediaChange + .seconds(2))
+        mediaChange = Task { [weak self] in
+            guard (try? await Task.sleep(until: due, clock: .continuous)) != nil else { return }
+            self?.changeMedia()
+        }
+    }
+
+    private func changeMedia() {
+        mediaChange?.cancel()
+        mediaChange = nil
+        mediaLimit = nil
+        lastMediaChange = .now
+        mediaInvalidationID = UUID()
     }
 
     private func readPrepared(_ events: WatchInvalidations, changes: [ResourceInvalidation], listing: Bool,
@@ -242,6 +273,7 @@ package final class WatchModel {
 
     package func refresh() {
         invalidationID = UUID()
+        changeMedia()
         run(projects: true, listing: true, detail: true)
     }
 }
