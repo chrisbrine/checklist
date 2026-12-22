@@ -113,14 +113,8 @@ pub(super) const SEED_STATEMENTS: &[(&str, &str)] = &[
                 decode(repeat('03',32),'hex'),128,'loc/'||g,'2026-12-16 00:00:00+00'::timestamptz
          FROM generate_series(1, 30000) g ON CONFLICT DO NOTHING",
     ),
-    (
-        "epic_incoming_refs",
-        "INSERT INTO checklist.epic_incoming_refs (source_kind,source_id,source_project_id,target)
-         SELECT CASE WHEN g%3=0 THEN 'record' ELSE 'event' END,'src-'||g,'p'||(1+(g%20)),'E'||(1+(g%200))
-         FROM generate_series(1, 40000) g",
-    ),
-    // CL-782: the compact L3 layout, so its restored production statistics land on real
-    // pages and indexes (fresh identities, so source, target and shape IDs are 1..n).
+    // CL-782 / CL-803: the compact L3 layout (sole reference index), so its restored production
+    // statistics land on real pages and indexes (fresh identities, so IDs are 1..n).
     (
         "epic_ref_targets",
         "INSERT INTO checklist.epic_ref_targets (target)

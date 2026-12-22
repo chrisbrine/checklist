@@ -82,7 +82,10 @@ async fn epic_delete_proof_of_ten_thousand_keys_fits_the_budget() {
     let (epic, history) = epic_with_history(&server, &project, WIDEST).await;
     assert_eq!(history.len() + 1, 10_001, "the Epic and 10,000 events");
     let pool = &server.fixture.pool;
-    let analyze = sqlx::query("VACUUM (ANALYZE) checklist.epic_incoming_refs");
+    let analyze = sqlx::query(
+        "VACUUM (ANALYZE) checklist.epic_ref_targets, checklist.epic_ref_sources,
+         checklist.epic_ref_edges, checklist.epic_ref_shapes, checklist.epic_ref_shape_keys",
+    );
     analyze.execute(pool).await.unwrap();
     let mut keys = history.clone();
     keys.push(epic.clone());
@@ -147,23 +150,33 @@ async fn assert_probes_per_key(server: &Server, proof: Proof<'_>, generic: bool)
     };
     let mut scans = Vec::new();
     collect_scans(&plan[0]["Plan"], &mut scans);
+    let l3_tables = ["epic_ref_targets", "epic_ref_edges", "epic_ref_sources"];
     let refs: Vec<_> = scans
         .iter()
-        .filter(|(_, rel, _)| rel == "epic_incoming_refs")
+        .filter(|(_, rel, _)| l3_tables.contains(&rel.as_str()))
         .collect();
-    let probe = (
-        "Index Scan",
-        "epic_incoming_refs",
-        "epic_incoming_target_idx",
+    assert!(
+        scans
+            .iter()
+            .any(|(_, rel, idx)| rel == "epic_ref_targets" && idx == "epic_ref_targets_target_key"),
+        "generic={generic}: {plan}"
     );
-    let wanted = (probe.0.to_owned(), probe.1.to_owned(), probe.2.to_owned());
-    assert_eq!(refs, [&wanted], "generic={generic}: {plan}");
+    assert!(
+        scans
+            .iter()
+            .any(|(_, _, idx)| idx == "epic_ref_edges_target_idx"),
+        "generic={generic}: {plan}"
+    );
+    assert!(
+        refs.iter().all(|(node, _, _)| node != "Seq Scan"),
+        "generic={generic}: {plan}"
+    );
 }
 
 fn collect_scans(node: &Value, out: &mut Vec<(String, String, String)>) {
-    if let Some(relation) = node["Relation Name"].as_str() {
+    if node["Relation Name"].is_string() || node["Index Name"].is_string() {
         let text = |key: &str| node[key].as_str().unwrap_or_default().to_owned();
-        out.push((text("Node Type"), relation.to_owned(), text("Index Name")));
+        out.push((text("Node Type"), text("Relation Name"), text("Index Name")));
     }
     for child in node["Plans"].as_array().into_iter().flatten() {
         collect_scans(child, out);
@@ -243,17 +256,14 @@ pub(super) async fn epic_with_history(
 }
 
 async fn plant(server: &Server, source: (Option<&str>, &str, &str), target: &str) {
-    sqlx::query(
-        "INSERT INTO checklist.epic_incoming_refs(source_project_id,source_kind,source_id,target)
-         VALUES($1,$2,$3,$4)",
-    )
-    .bind(source.0)
-    .bind(source.1)
-    .bind(source.2)
-    .bind(target)
-    .execute(&server.fixture.pool)
-    .await
-    .unwrap();
+    sqlx::query("SELECT checklist.epic_ref_l3_add_values($2,$3,$1,ARRAY[$4::text])")
+        .bind(source.0)
+        .bind(source.1)
+        .bind(source.2)
+        .bind(target)
+        .execute(&server.fixture.pool)
+        .await
+        .unwrap();
 }
 
 async fn execute(server: &Server, sql: &'static str, project: &str) {

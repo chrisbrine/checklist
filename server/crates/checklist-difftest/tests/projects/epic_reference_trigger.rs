@@ -5,22 +5,30 @@ use uuid::Uuid;
 pub(crate) type RefRow = (String, String, Option<String>, String);
 pub(crate) type Snapshot = (Vec<RefRow>, Vec<RefRow>);
 
+pub(crate) async fn migrate_to(pool: &PgPool, version: i64) {
+    let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
+    migrator.dangerous_set_table_name("public._sqlx_migrations");
+    let mut conn = pool.acquire().await.unwrap();
+    migrator
+        .run_direct(Some(version), &mut *conn, false)
+        .await
+        .expect("migrate through version");
+}
+
 pub(crate) async fn open_db_at(up_to: Option<i64>) -> PgPool {
     let pool = disposable_pool("epic-ref").await;
-    if let Some(version) = up_to {
-        let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
-        migrator.dangerous_set_table_name("public._sqlx_migrations");
-        let mut conn = pool.acquire().await.unwrap();
-        migrator
-            .run_direct(Some(version), &mut *conn, false)
-            .await
-            .expect("migrate through the given version");
-    } else {
-        checklist_store_core::migrate(&pool)
-            .await
-            .expect("migrate through latest");
+    match up_to {
+        Some(v) => migrate_to(&pool, v).await,
+        None => checklist_store_core::migrate(&pool).await.expect("migrate"),
     }
     pool
+}
+
+pub(crate) async fn has_l0(pool: &PgPool) -> bool {
+    sqlx::query_scalar("SELECT to_regclass('checklist.epic_incoming_refs') IS NOT NULL")
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 pub(crate) async fn exec(pool: &PgPool, sql: &str) {
@@ -31,20 +39,24 @@ pub(crate) async fn exec(pool: &PgPool, sql: &str) {
 }
 
 pub(crate) async fn snapshot(pool: &PgPool) -> Snapshot {
-    let refs: Vec<RefRow> = sqlx::query_as(
+    let refs_sql = if has_l0(pool).await {
         r#"SELECT source_kind, source_id::text, source_project_id::text, target::text
            FROM checklist.epic_incoming_refs
-           ORDER BY source_project_id NULLS FIRST, source_kind COLLATE "C",
-                    source_id COLLATE "C", target COLLATE "C""#,
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
+           ORDER BY source_project_id NULLS FIRST, source_kind COLLATE "C", source_id COLLATE "C", target COLLATE "C""#
+    } else {
+        r#"SELECT s.source_kind::text, s.source_id::text, s.source_project_id::text, t.target::text
+           FROM (SELECT e.source, e.target FROM checklist.epic_ref_edges e
+                 UNION ALL SELECT s.id, k.target FROM checklist.epic_ref_sources s
+                 JOIN checklist.epic_ref_shape_keys k ON k.shape = s.shape) x
+           JOIN checklist.epic_ref_sources s ON s.id = x.source
+           JOIN checklist.epic_ref_targets t ON t.id = x.target
+           ORDER BY s.source_project_id NULLS FIRST, s.source_kind COLLATE "C", s.source_id COLLATE "C", t.target COLLATE "C""#
+    };
+    let refs: Vec<RefRow> = sqlx::query_as(refs_sql).fetch_all(pool).await.unwrap();
     let unproven: Vec<RefRow> = sqlx::query_as(
         r#"SELECT source_kind, source_id::text, source_project_id::text, reason
            FROM checklist.epic_unproven_sources
-           ORDER BY source_project_id NULLS FIRST, source_kind COLLATE "C",
-                    source_id COLLATE "C", reason COLLATE "C""#,
+           ORDER BY source_project_id NULLS FIRST, source_kind COLLATE "C", source_id COLLATE "C", reason COLLATE "C""#,
     )
     .fetch_all(pool)
     .await
@@ -76,16 +88,13 @@ async fn assert_23503(pool: &PgPool, sql: &str, label: &str) {
 }
 
 async fn incoming_stats(pool: &PgPool) -> (i64, i64) {
-    exec(pool, "SELECT pg_stat_force_next_flush()").await;
-    exec(pool, "SELECT pg_stat_clear_snapshot()").await;
-    sqlx::query_as(
-        "SELECT COALESCE(n_tup_ins, 0), COALESCE(n_tup_del, 0)
-         FROM pg_stat_user_tables
-         WHERE schemaname = 'checklist' AND relname = 'epic_incoming_refs'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap()
+    let flush = "SELECT pg_stat_force_next_flush(); SELECT pg_stat_clear_snapshot()";
+    exec(pool, flush).await;
+    let sql = "SELECT COALESCE(n_tup_ins, 0), COALESCE(n_tup_del, 0) FROM pg_stat_user_tables
+         WHERE schemaname = 'checklist' AND relname = CASE
+           WHEN to_regclass('checklist.epic_incoming_refs') IS NOT NULL THEN 'epic_incoming_refs'
+           ELSE 'epic_ref_edges' END";
+    sqlx::query_as(sql).fetch_one(pool).await.unwrap()
 }
 
 async fn seed_workload(pool: &PgPool) {
@@ -279,9 +288,7 @@ async fn open_seeded_pair() -> (PgPool, PgPool) {
 }
 
 async fn verify_forward_upgrade(before: &PgPool, after: &PgPool) {
-    checklist_store_core::migrate(before)
-        .await
-        .expect("upgrade 070217 store to 070218");
+    migrate_to(before, 70257).await;
     let applied: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM public._sqlx_migrations WHERE version = 70218 AND success)",
     )
@@ -319,7 +326,7 @@ async fn verify_recovery_role_grants(pool: &PgPool) {
             "CREATE ROLE {role} LOGIN;
              GRANT USAGE ON SCHEMA checklist TO {role};
              GRANT SELECT ON ALL TABLES IN SCHEMA checklist TO {role};
-             GRANT INSERT, DELETE ON checklist.epic_incoming_refs, checklist.epic_unproven_sources TO {role};
+             GRANT INSERT, DELETE ON checklist.epic_unproven_sources TO {role};
              GRANT INSERT, UPDATE, DELETE ON checklist.epic_ref_targets, checklist.epic_ref_shapes,
                  checklist.epic_ref_shape_keys, checklist.epic_ref_sources, checklist.epic_ref_edges TO {role};
              GRANT UPDATE (singleton) ON checklist.epic_reference_fence TO {role};
