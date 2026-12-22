@@ -6,6 +6,8 @@ struct MediaClient: Sendable {
     let client: ChecklistClient
     let project: String
     var sendChunk: (@Sendable (MediaReservedChunk) async throws -> Void)? = nil
+    /// Off for the project's count, which joins the next change instead.
+    var repeatsReads = true
 
     func query(_ name: String, _ fields: [String: WatchValue] = [:]) async throws -> WatchValue {
         try await projection(name, fields).decode(WatchValue.self)
@@ -13,11 +15,23 @@ struct MediaClient: Sendable {
 
     func projection(_ name: String, _ fields: [String: WatchValue] = [:], reusable: Bool = false) async throws -> Projection {
         let arguments = try MediaQueryWire.arguments(for: name, fields: fields)
-        let namespace = OwnerReadNamespace.current ?? (reusable ? name : nil)
-        return try await client.read(.init(
+        return try await read(.init(
             ["v1", "queries", name], arguments: [URLQueryItem(name: "project_id", value: project)] + arguments,
-            projectID: project, scopeGeneration: namespace, reusable: reusable
+            projectID: project, scopeGeneration: OwnerReadNamespace.current ?? (reusable ? name : nil), reusable: reusable
         ))
+    }
+
+    /// A media change, or the same read of another window, can end a running read. While the caller still waits, it runs
+    /// again, under a name of its own so that two windows cannot keep ending each other's reads.
+    func read(_ query: ProjectionQuery) async throws -> Projection {
+        var next = query
+        while true {
+            do { return try await client.read(next) }
+            catch is CancellationError where repeatsReads && !Task.isCancelled {
+                next = .init(query.path, arguments: query.arguments, projectID: query.projectID,
+                             scopeGeneration: UUID().uuidString, reusable: false)
+            }
+        }
     }
 
     func exact(_ route: MediaDetailRoute) async throws -> WatchValue {

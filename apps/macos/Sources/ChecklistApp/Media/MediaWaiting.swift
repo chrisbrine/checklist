@@ -31,7 +31,7 @@ package struct MediaWaiting: Sendable {
         var seen = Set<String>()
         repeat {
             try Task.checkCancellation()
-            let page = try await page(api.client, cursor: cursor)
+            let page = try await page(api, cursor: cursor)
             takes += page.entries.filter { $0.id.project.opaqueID == api.project.opaqueID }
             cursor = page.next
             if let cursor, !seen.insert(cursor).inserted { throw ClientError.invalidResponse }
@@ -39,11 +39,12 @@ package struct MediaWaiting: Sendable {
         return Self(takes: takes)
     }
 
-    private static func page(_ client: ChecklistClient, cursor: String?) async throws -> OwnerInboxPage {
+    private static func page(_ api: MediaClient, cursor: String?) async throws -> OwnerInboxPage {
         var fields = ["surface": "requests", "owner_inbox_status": "open", "owner_inbox_kind": "media", "limit": "50"]
         fields["cursor"] = cursor
         let arguments = fields.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
-        let data = try await client.ownerRead(["v1", "workspace"], arguments: arguments)
+        let data = try await api.read(.init(["v1", "workspace"], arguments: arguments, projectID: api.project,
+                                            scopeGeneration: OwnerReadNamespace.current, reusable: false)).decode(WatchValue.self)
         let page = try OwnerInboxPage(data["owner_inbox"], status: .open, isFirstPage: cursor == nil)
         guard page.entries.allSatisfy({ $0.id.kind == .media }) else { throw ClientError.invalidResponse }
         return page

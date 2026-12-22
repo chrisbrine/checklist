@@ -84,7 +84,7 @@ package final class WatchModel {
     }
 
     /// Joins changes that are less than half a second apart. Steady changes count every two seconds, so each read can end.
-    private func joinMediaChange() {
+    package func joinMediaChange() {
         mediaChange?.cancel()
         let now = ContinuousClock.now, limit = mediaLimit ?? now + .seconds(2)
         mediaLimit = limit

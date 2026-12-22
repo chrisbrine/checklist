@@ -252,20 +252,28 @@ shows how many takes of that project wait for the owner (CL-814). The Mac reads
 them from `owner_inbox_kind=media`, which covers every visible project, and
 keeps the rows of the selected project.
 
-Each window reads the media types and the count again after a change that can
-move a waiting take of its project (CL-817): a media record, the project, a human
+One rule decides which changes concern media (CL-817,
+`ProjectionInvalidationRules.changesMedia`): a media record, the project, a human
 request, a grant, a change without an entity family, or one of a family that the
-Mac does not know. Changes less than half a second apart cause one read, and
-steady changes one read every two seconds. A reconnect or a stream reset reads
-once. After a failed read, the next change of any kind repeats it. When the list
-changes between two of its pages, the Mac reads it once more. An open round
-follows the same changes, so a changed title of its linked ticket appears only
-with the next media change or Refresh.
+Mac does not know. Such a change of the project ends its running media reads, and
+the Mac reads again. Any other change does neither. Each window reads the media
+types and the count after such a change. Changes less than half a second apart
+cause one read, and steady changes one read every two seconds. A reconnect or a
+stream reset reads once. A read that a change ended is not a failure: the tab and
+the open round stay, and the read runs again. After a read that failed, the next
+change of any kind repeats it. When the list changes between two of its pages, the
+Mac reads it once more. An open round follows the same changes, so a changed title
+of its linked ticket appears only with the next media change or Refresh.
+
+A review that opens also reads again after such a change. An original that opens
+stops with "Information may be out of date", and the owner can open it again.
 
 Media review opens the type and round of the first waiting take. It resolves
 the type through `media_round_header` and selects the item in the item list or
-marks its card. An item that the owner chooses stays chosen when more items load
-or the round reloads. A saved list filter that hides the take is set aside for
+marks its card. The list, the cards and the Cards and directions sheet share one
+open item. An item that the owner chooses, also with Inspect and decide, stays open
+when more items load, the round reloads, a list option changes or the layout
+switches. A saved list filter that hides the take is set aside for
 this visit: the list says so, offers Use saved filter, and keeps the filter saved
 when another list option changes. A filter that the owner picks during the visit
 replaces it. On a list with more pages, `media_item_counts` with

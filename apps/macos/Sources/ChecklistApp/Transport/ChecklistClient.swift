@@ -266,7 +266,7 @@ public actor ChecklistClient {
     }
 
     func invalidateProjections(project: String?) {
-        cache.purge(project: project)
+        cache.purge { $0.query.projectID.opaqueID == project.opaqueID || $0.query.projectID == nil }
         for (key, read) in reads where key.query.projectID.opaqueID == project.opaqueID || key.query.projectID == nil {
             read.task.cancel()
             reads[key] = nil

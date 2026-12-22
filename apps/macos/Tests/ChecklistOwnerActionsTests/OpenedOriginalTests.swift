@@ -37,6 +37,60 @@ final class OpenedOriginalTests: XCTestCase {
         }
     }
 
+    /// CL-817: another change does not end the read. A media change does, and then the owner can open the original again.
+    func testAChangeDoesNotBlockAnOpeningOriginal() async throws {
+        try await withHeldRead("/v1/commands/media_original_read", [.mixedOriginals]) { fixture, held in
+            let review = try await MediaReview.read(fixture.client, entry: InboxEntry(wire(mediaEntry())))
+            let marks = InspectionMarks()
+            let view = HostedView(InspectionSurface(targets: review.evidence.filter { $0.name == "managed.txt" },
+                                                    client: fixture.client, marks: marks))
+            defer { view.close() }
+            try await view.press("Inspect original")
+            try await view.wait("the held read") { held.values.count == 1 }
+            await fixture.client.invalidateProjections(for: [Self.change("media_round")])
+            try await view.wait("the end of the read") { view.shows("Information may be out of date") && !view.shows("Verifying original…") }
+            try await view.press("Inspect original")
+            try await view.wait("another read") { held.values.count == 2 }
+            await fixture.client.invalidateProjections(for: [Self.change("task")])
+            held.values.last?()
+            try await view.wait("the opened original") { marks.inspected.count == 1 }
+        }
+    }
+
+    /// CL-817: a change of media or of a request ends the form's read, and the form reads again.
+    func testAChangeDoesNotLeaveTheReviewUnopened() async throws {
+        try await withHeldRead("/v1/queries/media_item_get", []) { fixture, held in
+            let view = HostedView(OwnerMediaView(entry: try InboxEntry(wire(mediaEntry())), client: fixture.client, didSend: {}))
+            defer { view.close() }
+            for (count, family) in ["media_round", "request", "task"].enumerated() {
+                try await view.wait("a held read") { held.values.count == min(count + 1, 3) }
+                await fixture.client.invalidateProjections(for: [Self.change(family)])
+            }
+            held.values.last?()
+            try await view.wait("the review") { view.isEnabled("Inspect original") }
+            XCTAssertEqual(held.values.count, 3, "A task change must not end the read")
+        }
+    }
+
+    private static func change(_ family: String) -> ResourceInvalidation {
+        .init(id: UUID().uuidString, projectID: "p", entityID: "x", entityKind: family, kind: "updated", revision: 1, occurredAt: nil,
+              delivery: nil)
+    }
+
+    private func withHeldRead(_ path: String, _ flags: Set<MediaFixture.Flag>,
+                              _ test: (OwnerFixture, Record<@Sendable () -> Void>) async throws -> Void) async throws {
+        let model = MediaFixture(flags), held = Record<@Sendable () -> Void>()
+        let fixture = try OwnerFixture { request, reply, service in
+            guard request.path == path else { return model.route(request, reply, service) }
+            held.add { _ = model.route(request, reply, service) }
+            return true
+        }
+        try await fixture.withSession { _ in
+            fixture.device.permit(4)
+            try await test(fixture, held)
+        }
+    }
+
     func testOpeningVerifiedTextMarksItInspected() async throws {
         try await withReview([.inlineText]) { review, fixture in
             let marks = InspectionMarks()

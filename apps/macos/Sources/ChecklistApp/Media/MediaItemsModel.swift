@@ -132,9 +132,11 @@ final class MediaItemsModel {
 
     private static func total(_ counts: [String: WatchValue]) -> Int64 { counts.values.reduce(0) { $0 + ($1.integer ?? 0) } }
 
-    func load(api: MediaClient, round: String, options: MediaListOptions, more: Bool, drafts: MediaDecisionDraftRead? = nil) async {
+    /// Returns whether a list was loaded.
+    @discardableResult
+    func load(api: MediaClient, round: String, options: MediaListOptions, more: Bool, drafts: MediaDecisionDraftRead? = nil) async -> Bool {
         let cursor = more ? next : nil
-        guard !more || (cursor != nil && !loading) else { return }
+        guard !more || (cursor != nil && !loading) else { return false }
         let id = UUID()
         read = id
         loading = true
@@ -143,19 +145,21 @@ final class MediaItemsModel {
             let filter = try await options.scopedFilter(api: api, round: round, drafts: drafts)
             let result = try await readPage(api: api, round: round, options: options, cursor: cursor, filter: filter)
             try Task.checkCancellation()
-            guard read == id else { return }
+            guard read == id else { return false }
             try install(result, append: cursor != nil)
             self.filter = filter.fields
             issue = nil
+            return true
         } catch ClientError.refused(_, "CURSOR_RESET") where more {
-            if read == id { await load(api: api, round: round, options: options, more: false, drafts: drafts) }
+            if read == id { return await load(api: api, round: round, options: options, more: false, drafts: drafts) }
         } catch is CancellationError {} catch {
-            guard !Task.isCancelled, read == id else { return }
+            guard !Task.isCancelled, read == id else { return false }
             rows = []
             counts = [:]
             next = nil
             issue = ownerIssue(error)
         }
+        return false
     }
 
     private func readPage(

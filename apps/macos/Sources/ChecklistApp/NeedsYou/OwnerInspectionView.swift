@@ -194,8 +194,7 @@ package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             showFrames = false
             quickLookURL = file.url
             opened(target)
-        } catch is CancellationError { return }
-        catch ClientError.refused(404, nil) where optionalReader {}
+        } catch ClientError.refused(404, nil) where optionalReader {}
         catch ClientError.refused(501, _) where optionalReader {}
         catch {
             guard !Task.isCancelled, selected == target else { return }

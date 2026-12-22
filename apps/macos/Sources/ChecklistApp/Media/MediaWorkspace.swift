@@ -12,13 +12,15 @@ package struct ProjectMediaConfiguration: Sendable {
 
     var enabledTypes: [MediaRow] { types.filter { $0.record["enabled"].bool == true } }
     package var isEnabled: Bool { !enabledTypes.isEmpty }
+    /// The types are known, but the count could not be read.
+    package var lacksCount: Bool { isEnabled && waiting == nil }
 
     init(types: [MediaRow]) { self.types = types }
 
     package static func read(project: String, client: ChecklistClient, namespace: String,
                              countingTakes: Bool = false) async throws -> Self {
         try await OwnerReadNamespace.$current.withValue(namespace) {
-            let api = MediaClient(client: client, project: project)
+            let api = MediaClient(client: client, project: project, repeatsReads: false)
             var configuration = try await Self(types: api.navigation()?.types ?? [])
             if countingTakes, configuration.isEnabled { try await configuration.countTakes(api) }
             return configuration

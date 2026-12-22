@@ -185,20 +185,20 @@ struct OwnerMediaView: View {
         return target
     }
 
-    @MainActor private func run(_ perform: () async throws -> Void) async {
+    @MainActor private func run(repeatsEndedReads: Bool = false, _ perform: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
         issue = nil
         defer { busy = false }
-        do {
-            try await OwnerReadNamespace.$current.withValue(readNamespace) { try await perform() }
+        for namespace in sequence(first: readNamespace, next: { _ in .some(UUID().uuidString) }) {
+            do { return try await OwnerReadNamespace.$current.withValue(namespace) { try await perform() } }
+            catch is CancellationError where repeatsEndedReads && !Task.isCancelled { continue }
+            catch { issue = error is CancellationError ? nil : ownerIssue(error); return }
         }
-        catch is CancellationError { return }
-        catch { issue = ownerIssue(error) }
     }
 
     @MainActor private func refresh(useCurrentTarget: Bool = false) async {
-        await run {
+        await run(repeatsEndedReads: true) {
             if let (result, confirmation) = try await MediaDecisionConfirmation.recover(for: entry, using: client) {
                 decision = result
                 decisionConfirmation = confirmation

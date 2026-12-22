@@ -73,7 +73,7 @@ final class MediaTakeNetwork: @unchecked Sendable {
                 "rows": rows.map { ["id": $0[0], "title": $0[0], "target_id": "draft-\($0[0])", "disposition": $0[1]] }]
     }
 
-    private static func filter(_ query: String) -> WatchValue {
+    static func filter(_ query: String) -> WatchValue {
         let text = URLComponents(string: "?" + query)?.queryItems?.first { $0.name == "filter" }?.value ?? ""
         let plain = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         let data = Data(base64Encoded: plain.padding(toLength: (plain.count + 3) / 4 * 4, withPad: "=", startingAt: 0))

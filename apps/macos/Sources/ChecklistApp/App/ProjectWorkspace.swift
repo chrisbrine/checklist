@@ -64,8 +64,11 @@ struct ProjectWorkspace: View {
             try Task.checkCancellation()
             guard self.read == read else { return }
             verifiedMedia = .init(scope: read.scope, configuration: configuration)
-            watcher.needsMedia = configuration.isEnabled && configuration.waiting == nil
+            watcher.needsMedia = configuration.lacksCount
             if !configuration.isEnabled, reviewingMedia { mediaProject = nil }
+        } catch is CancellationError {
+            // A change ended this read. That is no failure, so the tab and the round stay until the next read.
+            if !Task.isCancelled { watcher.joinMediaChange() }
         } catch {
             guard !Task.isCancelled, self.read == read else { return }
             verifiedMedia = nil

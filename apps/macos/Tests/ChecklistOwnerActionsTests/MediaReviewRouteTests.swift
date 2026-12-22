@@ -188,9 +188,6 @@ final class MediaReviewRouteTests: XCTestCase {
             try await view.press("Load more items")
             try await view.wait("the late take") { view.isEnabled("video-take") }
             XCTAssertTrue(view.isSelected("other") && !view.isSelected("video-take"))
-            try await view.press("Item comparison")
-            try await view.wait("the owner's item") { network.items.contains { $0.contains("item_id=other") } }
-            XCTAssertFalse(network.items.contains { $0.contains("item_id=video-take") })
         }
     }
 
@@ -207,7 +204,7 @@ final class MediaReviewRouteTests: XCTestCase {
     }
 
     private static let optionsKey = "media-list:p:video"
-    private static let filterNotice =
+    static let filterNotice =
         "Your saved filter hides the waiting take, so the list shows every item for now. The filter stays saved."
 
     /// Opens Media review on the waiting video take with these saved list options.

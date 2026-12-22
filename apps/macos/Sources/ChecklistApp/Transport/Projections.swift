@@ -73,10 +73,6 @@ struct ProjectionCache {
         entries[key] = value; usage.append(key); bytes += cost
     }
 
-    mutating func purge(project: String?) {
-        purge { $0.query.projectID.opaqueID == project.opaqueID || $0.query.projectID == nil }
-    }
-
     mutating func purge(where predicate: (ProjectionKey) -> Bool) { for key in usage where predicate(key) { remove(key) } }
 
     mutating func remove(_ key: ProjectionKey) {

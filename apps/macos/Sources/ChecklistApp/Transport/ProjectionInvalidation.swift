@@ -6,18 +6,27 @@ enum ProjectionClass: Hashable, CaseIterable {
 }
 struct ClassifiedProjection { let kind: ProjectionClass; let taskID: String? }
 
-private enum ProjectionInvalidationRules {
+package enum ProjectionInvalidationRules {
+    /// The one rule for media: such a change ends a running media read, and the app reads again. Any other change does neither.
+    /// An unknown family or none counts, so a newer server cannot leave media stale. Backups and restores have no family.
+    package static func changesMedia(_ family: String?, kind: String = "") -> Bool {
+        !kind.hasPrefix("backup_") && !kind.hasPrefix("restore_") && !familiesWithoutMedia.contains(family ?? "")
+    }
+    private static let familiesWithoutMedia: Set<String> = [
+        "agent", "attachment", "attempt", "backup", "batch", "browser_reader", "delivery", "direction", "epic", "finding", "group", "machine", "message",
+        "object", "orchestrator", "policy", "relation", "review", "session", "status", "tag", "task", "taxonomy", "ticket", "triage", "workspace",
+    ]
     static let rootClasses: [String: ProjectionClass] = ["projects": .projects, "workspace": .workspace, "tickets": .ticketsList, "agents": .agents, "orchestrator": .orchestrator, "backups": .backups]
     static let sectionClasses: [String: ProjectionClass] = [
         "epics": .epics, "triages": .triages, "batches": .triages, "policy": .policy, "taxonomy": .taxonomy, "settings": .projectDetail,
         "icon": .projectDetail, "media": .media, "messages": .messages, "requests": .messages, "review-requests": .ticketDetail,
     ]
     static let allClasses = Set(ProjectionClass.allCases)
-    static let workSet: Set<ProjectionClass> = [.ticketsList, .ticketDetail, .history, .triages, .workspace, .media]
-    static let taskSet: Set<ProjectionClass> = workSet.union([.projects, .epics, .agents, .messages]).subtracting([.media])
+    static let workSet: Set<ProjectionClass> = [.ticketsList, .ticketDetail, .history, .triages, .workspace]
+    static let taskSet: Set<ProjectionClass> = workSet.union([.projects, .epics, .agents, .messages])
     static let taxSet: Set<ProjectionClass> = [.taxonomy, .ticketsList, .ticketDetail, .epics, .triages, .projectDetail, .projects, .workspace]
     static let msgSet: Set<ProjectionClass> = [.messages, .history, .ticketDetail, .ticketsList, .workspace, .agents]
-    static let mediaSet: Set<ProjectionClass> = [.media, .workspace, .ticketsList, .ticketDetail, .messages]
+    static let mediaSet: Set<ProjectionClass> = [.workspace, .ticketsList, .ticketDetail, .messages]
     static let agentSet: Set<ProjectionClass> = [.agents, .orchestrator, .projects, .workspace, .ticketsList, .ticketDetail, .history]
     static let triageSet: Set<ProjectionClass> = [.projects, .triages, .ticketsList, .epics, .ticketDetail, .workspace]
     static let backupSet: Set<ProjectionClass> = [.backups, .workspace, .projects, .projectDetail]
@@ -45,10 +54,11 @@ private enum ProjectionInvalidationRules {
         let parts = url.pathComponents.filter { $0 != "/" }
         guard parts.count >= 2, parts[0] == "v1" else { return .init(kind: .other, taskID: nil) }
         if parts[1] == "projects", parts.count >= 3 { return classifyProject(parts, url: url) }
-        if parts[1] == "queries", parts.count >= 3 {
+        if ["queries", "commands"].contains(parts[1]), parts.count >= 3 {
             return .init(kind: parts[2].hasPrefix("media_") ? .media : (parts[2].hasPrefix("backup_") || parts[2].hasPrefix("restore_") ? .backups : .other), taskID: nil)
         }
-        return .init(kind: rootClasses[parts[1]] ?? .other, taskID: nil)
+        let takes = parts[1] == "workspace" && url.query?.contains("owner_inbox_kind=media") == true
+        return .init(kind: takes ? .media : rootClasses[parts[1]] ?? .other, taskID: nil)
     }
     private static func classifyProject(_ parts: [String], url: URL) -> ClassifiedProjection {
         guard parts.count >= 4 else { return .init(kind: .projectDetail, taskID: nil) }
@@ -60,17 +70,17 @@ private enum ProjectionInvalidationRules {
         if parts[3] == "history" { return .init(kind: .history, taskID: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "task_id" }?.value) }
         return .init(kind: sectionClasses[parts[3]] ?? .other, taskID: nil)
     }
-    static func sameProject(_ key: ProjectionKey, _ project: String?) -> Bool {
-        project == nil || key.query.projectID == nil || key.query.projectID.opaqueID == project.opaqueID
-    }
     private static func matchesTask(_ kind: String, _ id: String, _ routeTask: String?) -> Bool {
         guard (kind == "task" || kind == "ticket"), id != "*", let routeTask else { return true }
         return routeTask.opaqueID == id.opaqueID
     }
-    static func matches(_ key: ProjectionKey, project: String?, entityKind: String?, entityID: String?) -> Bool {
-        guard sameProject(key, project) else { return false }
-        guard let entityKind, let entityID, let affected = entityKind.hasPrefix("media_") ? mediaSet : entityClasses[entityKind] else { return key.query.projectID == nil || key.query.projectID.opaqueID == project.opaqueID }
+    static func matches(_ key: ProjectionKey, project: String?, entityKind: String?, entityID: String?, kind: String = "") -> Bool {
+        let own = key.query.projectID == nil || key.query.projectID.opaqueID == project.opaqueID
+        guard own || project == nil else { return false }
+        if ["grant_revoked", "scope_revoked"].contains(kind) { return true }
         let route = classify(key.query.url)
+        if route.kind == .media { return changesMedia(entityKind, kind: kind) }
+        guard let entityKind, let entityID, let affected = entityKind.hasPrefix("media_") ? mediaSet : entityClasses[entityKind] else { return own }
         return route.kind == .other || (affected.contains(route.kind) && matchesTask(entityKind, entityID, route.taskID))
     }
     static func commandTarget(_ intent: OwnerIntent) -> (String?, String?) {
@@ -87,13 +97,8 @@ extension ChecklistClient {
         cache.purge(where: predicate); for (key, read) in reads where predicate(key) { read.task.cancel(); reads[key] = nil }
     }
     func invalidateProjections(for changes: [ResourceInvalidation]) {
-        guard !changes.isEmpty else { return }
         invalidateProjections { key in
-            changes.contains { c in
-                (c.kind == "grant_revoked" || c.kind == "scope_revoked")
-                    ? ProjectionInvalidationRules.sameProject(key, c.projectID)
-                    : ProjectionInvalidationRules.matches(key, project: c.projectID, entityKind: c.entityKind, entityID: c.entityID)
-            }
+            changes.contains { ProjectionInvalidationRules.matches(key, project: $0.projectID, entityKind: $0.entityKind, entityID: $0.entityID, kind: $0.kind) }
         }
     }
     func invalidateProjections(forCommitted intent: OwnerIntent) {
