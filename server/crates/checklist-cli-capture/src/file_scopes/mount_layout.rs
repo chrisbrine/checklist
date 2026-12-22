@@ -112,19 +112,27 @@ fn mount_path(value: &str) -> PathBuf {
         .into()
 }
 
-pub(super) fn storage(directory: &File) -> io::Result<String> {
+fn filesystem(directory: &File) -> io::Result<libc::statfs> {
     let mut info = MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fstatfs initializes a statfs through its output pointer on success.
     if unsafe { libc::fstatfs(directory.as_raw_fd(), info.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the call above succeeded, so the kernel initialized the structure.
-    let info = unsafe { info.assume_init() };
+    Ok(unsafe { info.assume_init() })
+}
+
+pub(super) fn storage(directory: &File) -> io::Result<String> {
+    let info = filesystem(directory)?;
     let kind = i128::from(info.f_type);
     if kind == i128::from(libc::XFS_SUPER_MAGIC) {
         // XFS statfs reports the device number, which can change across boots.
         return xfs_storage(directory);
     }
+    if kind == i128::from(libc::BTRFS_SUPER_MAGIC) {
+        return btrfs_storage(directory);
+    }
+    case_flags_supported(kind)?;
     if size_of_val(&info.f_fsid) != 8 {
         return Err(unidentified());
     }
@@ -138,6 +146,24 @@ pub(super) fn storage(directory: &File) -> io::Result<String> {
 
 fn unidentified() -> io::Error {
     io::Error::other("FILE_SCOPE_STORAGE_UNAVAILABLE")
+}
+
+fn btrfs_storage(directory: &File) -> io::Result<String> {
+    // f_fsid mixes in the subvolume number. A parent and a bind of its
+    // nested subvolume must contend in one filesystem-wide namespace.
+    let file = File::open(super::descriptor_path(directory))?;
+    let request = libc::_IOR::<[u8; 1024]>(0x94, 31);
+    let mut info = [0u8; 1024];
+    // SAFETY: linux/btrfs.h BTRFS_IOC_FS_INFO uses a 1 KiB in/out buffer.
+    if unsafe { libc::ioctl(file.as_raw_fd(), request, info.as_mut_ptr()) } != 0 {
+        return Err(unidentified());
+    }
+    btrfs_id(&info)
+}
+
+fn btrfs_id(info: &[u8; 1024]) -> io::Result<String> {
+    // struct btrfs_ioctl_fs_info_args begins with two u64s, then fsid.
+    uuid_id(&info[16..32], 16)
 }
 
 // Some drivers do not populate f_fsid. Ask the kernel for the filesystem
@@ -208,8 +234,31 @@ fn case_unknown() -> io::Error {
     io::Error::other("FILE_SCOPE_CASE_UNVERIFIED")
 }
 
+fn case_flags_supported(kind: i128) -> io::Result<()> {
+    // GETFLAGS on e.g. NTFS3 nocase may report zero despite folding
+    // names. Require a driver with defined per-directory case semantics.
+    if [
+        libc::EXT4_SUPER_MAGIC,
+        libc::F2FS_SUPER_MAGIC,
+        libc::TMPFS_MAGIC,
+    ]
+    .into_iter()
+    .any(|magic| i128::from(magic) == kind)
+    {
+        return Ok(());
+    }
+    Err(case_unknown())
+}
+
 pub(super) fn require_case_sensitive(directory: &File) -> io::Result<()> {
     const FS_CASEFOLD: libc::c_long = 0x4000_0000;
+    let kind = i128::from(filesystem(directory)?.f_type);
+    // No mount crossings are admitted. XFS volume flags were checked at
+    // the root and Btrfs names are case sensitive across subvolumes.
+    if kind == i128::from(libc::XFS_SUPER_MAGIC) || kind == i128::from(libc::BTRFS_SUPER_MAGIC) {
+        return Ok(());
+    }
+    case_flags_supported(kind)?;
     let directory = File::open(super::descriptor_path(directory))?;
     let mut flags: libc::c_long = 0;
     // SAFETY: FS_IOC_GETFLAGS writes the filesystem flags to the supplied integer.
@@ -248,6 +297,43 @@ mod tests {
             uuid_id(&[1; 16], 8).unwrap(),
             filesystem_storage_id(&[1; 8])
         );
+    }
+
+    #[test]
+    fn clear_generic_flags_do_not_prove_case_sensitivity() {
+        for kind in [0x5346544e, 0x7366746e, 0x12345678] {
+            assert_eq!(
+                case_flags_supported(kind).unwrap_err().to_string(),
+                "FILE_SCOPE_CASE_UNVERIFIED"
+            );
+        }
+        for kind in [
+            libc::EXT4_SUPER_MAGIC,
+            libc::TMPFS_MAGIC,
+            libc::F2FS_SUPER_MAGIC,
+        ] {
+            assert!(case_flags_supported(kind.into()).is_ok());
+        }
+    }
+
+    #[test]
+    fn btrfs_binds_share_storage_and_overlapping_subtrees() {
+        let mut info = [0; 1024];
+        assert!(btrfs_id(&info).is_err());
+        info[16..32].fill(1);
+        let parent = btrfs_id(&info).unwrap();
+        info[0..16].fill(2);
+        info[32..].fill(3);
+        assert_eq!(parent, btrfs_id(&info).unwrap());
+        let mounts = layout(&[
+            "10 1 0:1 / /w rw - btrfs /dev/test rw",
+            "20 1 0:2 /sub /bind rw - btrfs /dev/test rw",
+        ]);
+        let direct = mounts.physical(Path::new("/w/sub/file"), 10).unwrap();
+        let alias = mounts.physical(Path::new("/bind/file"), 20).unwrap();
+        assert_eq!(direct, alias);
+        let subtree = mounts.physical(Path::new("/w/sub"), 10).unwrap();
+        assert!(alias.starts_with(subtree));
     }
 
     fn layout(rows: &[&str]) -> MountLayout {

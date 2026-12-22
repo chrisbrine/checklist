@@ -85,15 +85,16 @@ exec 3>&2
 """
 
 
-class ServiceGateCleanupTests(unittest.TestCase):
-    def run_lifecycle(self, scenario, command):
-        return subprocess.run(
-            ["bash", "-c", f"{DOCKER_STUB}\n{LIFECYCLE}\n{command}", "--", scenario],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=12,
-        )
+def run_lifecycle(scenario, command):
+    return subprocess.run(
+        ["bash", "-c", f"{DOCKER_STUB}\n{LIFECYCLE}\n{command}", "--", scenario],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=12,
+    )
 
+
+class ServiceGateCleanupTests(unittest.TestCase):
     def test_missing_peak_keeps_a_successful_gate_successful(self):
-        result = self.run_lifecycle(
+        result = run_lifecycle(
             "retry", "memory_services=(exited); container_peak() { return 1; }",
         )
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -101,50 +102,25 @@ class ServiceGateCleanupTests(unittest.TestCase):
         self.assertIn("Disposable containers removed.", result.stdout)
 
     def test_interrupt_waits_for_registration_before_listing(self):
-        result = self.run_lifecycle("interrupt", "create_container 6g --name cargo")
+        result = run_lifecycle("interrupt", "create_container 6g --name cargo")
         self.assertEqual(result.returncode, 130, result.stdout)
         self.assertIn("registered\nService gate slot 1 peak memory:", result.stdout)
         self.assertIn("listed\nstop 1\nlisted\nDisposable containers removed.", result.stdout)
 
     def test_failed_stop_is_retried_while_an_owned_container_remains(self):
-        result = self.run_lifecycle("retry", "exit 42")
+        result = run_lifecycle("retry", "exit 42")
         self.assertEqual(result.returncode, 42, result.stdout)
         self.assertIn("listed\nstop 1\nlisted\nstop 2\nlisted\nDisposable containers removed.", result.stdout)
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "Nalgrove gate runner")
-    def test_failed_build_retires_batch_files_only_after_cleanup(self):
-        root = make_fixture_dir(self, "gate-build-")
-        work, dest = root / "runs/run", root / ".Trash/run"
-        work.mkdir(parents=True)
-        dest.mkdir(parents=True)
-        header = f"root={quote(str(root))} run=run work={quote(str(work))}\n"
-        files = ("cargo-messages.json", "batches-done")
-        for name in files:
-            (work / name).write_text("partial")
-        failed = self.run_lifecycle("timeout", header + "owned=false; create_container 6g --name cargo")
-        self.assertEqual(failed.returncode, 1, failed.stdout)
-        self.assertFalse(list(dest.iterdir()))
-        result = self.run_lifecycle("retry", header + "exit 42")
-        self.assertEqual(result.returncode, 42, result.stdout)
-        for name in files:
-            self.assertFalse((work / name).exists())
-            self.assertEqual((dest / name).read_text(), "partial")
-        (work / files[0]).write_text("again")
-        refused = self.run_lifecycle("retry", header + "exit 0")
-        self.assertEqual(refused.returncode, 1, refused.stdout)
-        self.assertIn("Could not retire gate batch files", refused.stdout)
-        self.assertEqual((work / files[0]).read_text(), "again")
-        self.assertEqual((dest / files[0]).read_text(), "partial")
-
     def test_timed_out_creation_cannot_confirm_cleanup_from_empty_listing(self):
-        result = self.run_lifecycle("timeout", "owned=false; create_container 6g --name cargo")
+        result = run_lifecycle("timeout", "owned=false; create_container 6g --name cargo")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("listed", result.stdout)
         self.assertIn("Could not verify container creation", result.stdout)
         self.assertNotIn("Disposable containers removed.", result.stdout)
 
     def test_only_the_run_network_is_removed_after_its_containers(self):
-        result = self.run_lifecycle("retry", "owned_network=true")
+        result = run_lifecycle("retry", "owned_network=true")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn(
             "Disposable containers removed.\nnetwork rm owned-network\nDisposable network removed.",

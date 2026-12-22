@@ -8,11 +8,13 @@ import argparse
 from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import sys
 import tempfile
@@ -166,27 +168,77 @@ def lock_profile(stack, profile, trash):
             raise ValueError(f"Replaced Cargo lock: {path}")
 
 
+def pin_unit(stack, unit):
+    # An existing reader, writer or executable (even in a different PID
+    # namespace) prevents this lease. A new opener requests a lease break.
+    descriptors = []
+    for path in unit.paths:
+        flags = os.O_PATH | os.O_DIRECTORY if path == unit.paths[0] else os.O_WRONLY
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stack.callback(os.close, fd)
+        if flags == os.O_WRONLY:
+            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+        descriptors.append(fd)
+    return descriptors
+
+
+def check_remaining(unit, index, fds):
+    for i in range(index, len(unit.paths)):
+        path, fd = unit.paths[i], fds[i]
+        if stamp(path) != unit.stamps[i] or not os.path.samestat(os.fstat(fd), path.lstat()):
+            raise ValueError(f"Changed before retirement: {path}")
+        if i and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+            raise BlockingIOError(errno.EAGAIN, "New user of test output", str(path))
+    if not index and child_stamps(sorted(unit.paths[0].iterdir())) != unit.children:
+        raise ValueError(f"Changed before retirement: {unit.paths[0]}")
+    if os.fstat(fds[-1]).st_atime > unit.used:
+        raise ValueError(f"Changed before retirement: {unit.paths[-1]}")
+
+
+def move_pinned(source, dest, fd):
+    if not _rename_noreplace(source, dest):
+        raise OSError("No safe no-replace rename available")
+    if not os.path.samestat(os.fstat(fd), dest.lstat()):
+        # A rename can still race the last stat. Restore the replacement
+        # without overwriting anything created in the meantime.
+        if not _rename_noreplace(dest, source):
+            raise OSError(f"Cannot restore replacement from {dest}")
+        raise ValueError(f"Restored replacement at {source}")
+
+
+def move_unit(unit, profile, holder):
+    with ExitStack() as stack:
+        previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
+        stack.callback(signal.signal, signal.SIGIO, previous)
+        try:
+            fds = pin_unit(stack, unit)
+        except OSError as error:
+            if error.errno not in (errno.EAGAIN, errno.ETXTBSY):
+                raise
+            print(f"Kept busy test output: {unit.paths[-1]}")
+            return
+        # Fingerprint first. Even an interrupted move forces a rebuild.
+        for i, path in enumerate(unit.paths):
+            dest = holder / path.relative_to(profile)
+            dest.parent.mkdir(exist_ok=True)
+            check_remaining(unit, i, fds)
+            move_pinned(path, dest, fds[i])
+
+
 def retire(units, profile, trash):
     holder = Path(tempfile.mkdtemp(prefix="checklist-test-builds-", dir=trash))
+    pending = profile / f".pending-{holder.name}"
     print(f"Retiring test builds from {profile} to {holder}", flush=True)
+    with pending.open("x") as plan:
+        for unit in units:
+            print(json.dumps([(str(p.relative_to(profile)), s) for p, s in zip(unit.paths, unit.stamps)]),
+                  file=plan)
+        plan.flush()
+        os.fsync(plan.fileno())
     for unit in units:
-        # Opening without truncation fails with ETXTBSY even for a running
-        # binary in a different PID namespace. Hold it through the rename.
-        fd = os.open(unit.paths[-1], os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            if (tuple(map(stamp, unit.paths)) != unit.stamps
-                    or child_stamps(sorted(unit.paths[0].iterdir())) != unit.children
-                    or not os.path.samestat(os.fstat(fd), unit.paths[-1].lstat())
-                    or os.fstat(fd).st_atime > unit.used):
-                raise ValueError(f"Changed before retirement: {unit.paths[-1]}")
-            # Fingerprint first. Even an interrupted move forces a rebuild.
-            for path in unit.paths:
-                destination = holder / path.relative_to(profile)
-                destination.parent.mkdir(exist_ok=True)
-                if not _rename_noreplace(path, destination):
-                    raise OSError("No safe no-replace rename available")
-        finally:
-            os.close(fd)
+        move_unit(unit, profile, holder)
+    if not _rename_noreplace(pending, holder / "plan.jsonl"):
+        raise OSError(f"Could not close retirement plan: {pending}")
     return holder
 
 
@@ -197,6 +249,10 @@ def sweep(profile, trash, apply, cap, now):
         except BlockingIOError:
             print("Kept busy Cargo profile (build lock)")
             return
+        for pending in profile.glob(".pending-checklist-test-builds-*"):
+            holder = trash / pending.name.removeprefix(".pending-")
+            print(f"Incomplete test retirement, reconcile {pending} with {holder}",
+                  file=sys.stderr)
         size, units = candidates(profile, now - IDLE)
         if size <= cap:
             return

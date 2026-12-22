@@ -1,6 +1,8 @@
 """Only retire proven, superseded tests under the warm Cargo profile locks."""
 
+import contextlib
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -116,6 +118,52 @@ class TestBuilds(unittest.TestCase):
         self.assertFalse(self.first[0].exists())
         self.assertTrue(self.first[-1].exists())
         self.assertTrue(self.second[0].exists())
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.sweep()
+        pending, = self.profile.glob(".pending-*")
+        self.assertIn(str(pending), errors.getvalue())
+        self.assertIn(self.first[-1].name, pending.read_text())
+        self.assertTrue(self.first[-1].exists())
+
+    def test_replacement_after_fingerprint_is_kept(self):
+        fingerprint, _, binary = self.first
+        rename = cleanup._rename_noreplace
+
+        def replace(source, dest):
+            moved = rename(source, dest)
+            if source == fingerprint:
+                binary.rename(self.profile / "previous")
+                binary.write_bytes(b"new executable")
+            return moved
+
+        with patch.object(cleanup, "_rename_noreplace", side_effect=replace):
+            with self.assertRaisesRegex(ValueError, "Changed before retirement"):
+                self.sweep()
+        self.assertEqual(binary.read_bytes(), b"new executable")
+        self.assertTrue(self.first[1].exists())
+
+    def test_replacement_inside_rename_is_restored(self):
+        binary = self.first[-1]
+        rename = cleanup._rename_noreplace
+
+        def replace(source, dest):
+            if source == binary:
+                binary.rename(self.profile / "previous")
+                binary.write_bytes(b"replacement")
+            return rename(source, dest)
+
+        with patch.object(cleanup, "_rename_noreplace", side_effect=replace):
+            with self.assertRaisesRegex(ValueError, "Restored replacement"):
+                self.sweep()
+        self.assertEqual(binary.read_bytes(), b"replacement")
+
+    def test_reader_after_inventory_keeps_the_whole_unit(self):
+        _, units = cleanup.candidates(self.profile, self.now - cleanup.IDLE)
+        with self.first[-1].open("rb") as reader:
+            cleanup.retire(units, self.profile, self.trash)
+            self.assertEqual(reader.read(), b"test")
+        self.assertTrue(all(p.exists() for p in self.first))
 
     def fail_second(self, path, destination):
         if path.suffix == ".d":

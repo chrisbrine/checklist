@@ -2,10 +2,16 @@
 """Service-gate container caps and per-batch fixture cleanup wiring (CL-775)."""
 
 import os
+from shlex import quote
+import sys
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from service_gates_trash import make_fixture_dir
+from test_service_gates import run_lifecycle
 
 REMOTE = Path(__file__).with_name("service-gates-remote.sh").read_text()
 
@@ -70,6 +76,76 @@ class CreateContainerTests(unittest.TestCase):
         self.assertIn('512m --role garage --name "$garage"', REMOTE)
 
 
+WATCHER = r"""
+root=$PWD run=r work=$PWD/runs/r lane=$PWD pg=dummy pg_port=12345 owned=false
+exec 9<>lease
+flock -n 9
+sleep() { [[ $mode != bad-sleep ]] && command sleep 0.01; }
+if [[ $mode == killed ]]; then
+    (kill -TERM "$BASHPID") &
+else
+    watch_fixture_batches </dev/null &
+fi
+fixture_watch=$!
+if [[ $mode == active ]]; then
+    for i in {1..120}; do [[ ! -f started ]] || break; command sleep 0.01; done
+else
+    command sleep 0.1
+fi
+exit 0
+"""
+
+
+class WatcherExitTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Nalgrove slot leases")
+    def test_watcher_waits_for_helper_and_distinguishes_early_failure(self):
+        import fcntl
+        for mode in ("active", "killed", "bad-sleep"):
+            with self.subTest(mode=mode):
+                root = make_fixture_dir(self, "gate-watch-")
+                (root / "runs/r").mkdir(parents=True)
+                (root / ".Trash/r").mkdir(parents=True)
+                (root / "runs/r/batches-done").write_text("one\n")
+                script = root / "server/scripts/fixture_db_cleanup.py"
+                script.parent.mkdir(parents=True)
+                script.write_text("from pathlib import Path\nimport time\n"
+                                  "Path('started').touch()\ntime.sleep(0.4)\nPath('done').touch()\n")
+                cmd = f"cd {quote(str(root))}\nmode={mode}\n" + WATCHER
+                result = run_lifecycle("retry", cmd)
+                self.assertEqual(result.returncode, 0 if mode == "active" else 1, result.stdout)
+                if mode == "active":
+                    self.assertTrue((root / "done").exists(), result.stdout)
+                else:
+                    self.assertIn("watcher failed", result.stdout)
+                with (root / "lease").open("r+") as lease:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Nalgrove gate runner")
+    def test_failed_build_retires_batch_files_only_after_cleanup(self):
+        root = make_fixture_dir(self, "gate-build-")
+        work, dest = root / "runs/run", root / ".Trash/run"
+        work.mkdir(parents=True)
+        dest.mkdir(parents=True)
+        header = f"root={quote(str(root))} run=run work={quote(str(work))}\n"
+        files = ("cargo-messages.json", "batches-done")
+        for name in files:
+            (work / name).write_text("partial")
+        failed = run_lifecycle("timeout", header + "owned=false; create_container 6g --name cargo")
+        self.assertEqual(failed.returncode, 1, failed.stdout)
+        self.assertFalse(list(dest.iterdir()))
+        result = run_lifecycle("retry", header + "exit 42")
+        self.assertEqual(result.returncode, 42, result.stdout)
+        for name in files:
+            self.assertFalse((work / name).exists())
+            self.assertEqual((dest / name).read_text(), "partial")
+        (work / files[0]).write_text("again")
+        refused = run_lifecycle("retry", header + "exit 0")
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("Could not retire gate batch files", refused.stdout)
+        self.assertEqual((work / files[0]).read_text(), "again")
+        self.assertEqual((dest / files[0]).read_text(), "partial")
+
+
 class FixtureBatchTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -109,7 +185,7 @@ class FixtureBatchTests(unittest.TestCase):
                 case $ticks in
                     2) echo alpha >> "$work/batches-done" ;;
                     4) echo beta >> "$work/batches-done" ;;
-                    6) return 1 ;;
+                    6) kill -USR1 "$BASHPID" ;;
                 esac
             }}
             python3() {{ printf 'cleanup %s\n' "$*"; [[ $ticks != 4 ]]; }}
@@ -167,7 +243,7 @@ class FixtureBatchTests(unittest.TestCase):
 
     def test_cleanup_stops_the_watcher_before_reporting(self):
         cleanup = shell_function("cleanup")
-        self.assertLess(cleanup.index('kill "$fixture_watch"'), cleanup.index("report_memory"))
+        self.assertLess(cleanup.index('kill -USR1 "$fixture_watch"'), cleanup.index("report_memory"))
         start = REMOTE.index("watch_fixture_batches </dev/null &")
         self.assertLess(start, REMOTE.index('"${runner[@]}" </dev/null &'))
 

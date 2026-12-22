@@ -3,6 +3,7 @@ mod aliases;
 pub mod contained;
 mod mount_layout;
 mod open;
+mod storage_alias;
 use checklist_client::commands::mcp::channel::{FileScope, RequestedFile};
 use mount_layout::MountLayout;
 pub use open::{descriptor_path, open_at};
@@ -64,11 +65,13 @@ pub fn resolve(
         deadline,
     };
     let files = resolution.confirm(files, frozen, host_table)?;
-    Ok(ResolvedScopes {
+    let mut scopes = ResolvedScopes {
         root: path_text(&resolution.physical_root)?.into(),
         storage: resolution.storage,
         files,
-    })
+    };
+    storage_alias::apply(&mut scopes)?;
+    Ok(scopes)
 }
 
 fn check_provider_root(

@@ -262,14 +262,15 @@ fn signed(
     ),
     files: &[&str],
 ) -> Value {
+    let storage = checklist_domain::authority::filesystem_storage_id(b"scoped-claim-fixture");
     let report = FileScopeReport {
         binding,
         root: "/shared".into(),
-        storage: STORAGE.into(),
+        storage: storage.clone(),
         files: files
             .iter()
             .map(|name| FileScope {
-                storage_id: STORAGE.into(),
+                storage_id: storage.clone(),
                 canonical_path: format!("/shared/{name}"),
                 declared_path: format!("/shared/{name}"),
                 access: Access::Write,

@@ -57,7 +57,32 @@ the script takes the Cargo locks, checks for users and moves verified test
 executables, depfiles and fingerprints to `/workspaces/.trash/`. A busy
 profile stays in place. The script leaves custom targets, dependencies,
 incremental caches, releases and unknown outputs alone. It moves fingerprints
-first so Cargo rebuilds a unit if the move is interrupted.
+first so Cargo rebuilds a unit if the move is interrupted. The sweep pins
+regular outputs with write leases and rechecks their identities during the
+move. An interrupted sweep reports a pending plan in the profile on each
+run. Compare its recorded paths and inode stamps with the corresponding
+Trash directory before reconciling any remaining files. Never overwrite a
+rebuilt unit. Completed plans live in the Trash directory as `plan.jsonl`.
+
+## Workspace storage migrations
+
+Deploy server support for the new storage IDs before enabling a new broker.
+Inventory active scopes and frozen batches before moving any volume. When
+a whole volume changes identity but retains its physical paths, install
+`/etc/checklist-container-host/storage-alias.json` before the first new
+claim on every broker serving that volume. Use a root-owned regular file
+with mode 0600, one link and a root-owned directory with no group or other
+write access. The JSON object has two strings. Set `observed` to the exact
+new descriptor-derived storage ID and `reserved` to the previous namespace.
+Verify the new ID independently and check that no competing reservations
+or frozen scopes already use it. Keep the old volume offline.
+
+The broker pins one optional rule at first use. Invalid rules stop file
+proofs. The rule applies to all aliases of that volume and does not translate
+paths. Restart the broker through the deployment procedure for changes.
+Keep the mapping until every live scope and outstanding frozen batch in the
+old namespace is resolved. Coordinate all brokers together. If paths change
+or both namespaces already have users, resolve those scopes before switching.
 
 ## Service gates
 

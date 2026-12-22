@@ -459,7 +459,12 @@ retire_pgdata() {
 # idle on the disposable PostgreSQL, never with FORCE (CL-775).
 watch_fixture_batches() {
     local seen=0 count
-    while sleep 5; do
+    # Bash runs these traps after the foreground helper finishes. Never
+    # leave psql or the cleanup helper holding the slot when we return.
+    trap 'exit 0' USR1
+    trap 'exit 1' HUP INT TERM
+    while :; do
+        sleep 5 || return 1
         [[ -f $work/batches-done ]] || continue
         count=$(wc -l < "$work/batches-done") || return 1
         (( count > seen )) || continue
@@ -501,13 +506,11 @@ cleanup() {
         fi
     fi
     if [[ -n $fixture_watch ]]; then
-        kill "$fixture_watch" 2>/dev/null || true
-        wait "$fixture_watch" || {
-            if [[ $? != 143 ]]; then
-                echo "Fixture cleanup watcher failed for $name." >&2
-                status=1
-            fi
-        }
+        kill -USR1 "$fixture_watch" 2>/dev/null || status=1
+        if ! wait "$fixture_watch"; then
+            echo "Fixture cleanup watcher failed for $name." >&2
+            status=1
+        fi
     fi
     report_memory || true
     if [[ -n ${pgdata:-} ]]; then report_postgres_memory || true; fi
