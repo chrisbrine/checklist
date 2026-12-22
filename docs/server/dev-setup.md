@@ -181,6 +181,15 @@ server: protected upgrade (`backup_records`), the move importer (`move_import`,
 `checklist-server` unit tests rather than in `service-gates-remote.sh`. The
 gate runner keeps this list in `service-gates-remote.sh` (`has_durable_pg`).
 
+Keep the WAL off the capped HDD for `browser_reader` and `browser_owner_writes`
+(CL-812). All databases in a server share one WAL, so a queued WAL write stalls
+every test past the store's 1,500 ms lock timeout (`55P03`) or 5 s statement
+timeout (`57014`). Add `-e POSTGRES_INITDB_WALDIR=/var/lib/postgresql/wal`,
+`-c max_wal_size=96MB` and `-c min_wal_size=32MB` in step 2: the WAL then stays in
+the `pg` role's 256 MB tmpfs and the data directory stays on the HDD. A full tmpfs
+stops the server, so do not use this for bulk loads. Recreating the container
+loses the WAL, so start again with an empty data directory.
+
 1. Create a disposable scratch directory under `/srv/scratch/studio/<run>` (`<work>`)
    for small files and inspect existing Docker bridges (`docker network ls` and
    `docker network inspect`) so you pick an unused `/29` subnet outside gate

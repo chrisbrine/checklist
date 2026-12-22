@@ -153,12 +153,9 @@ async fn pair_all(
         issuer_id: issuer.to_owned(),
         public_key: key.public(),
     };
-    let challenge = f
-        .service
-        .credentials()
-        .browser_pair_challenge(start, peer.clone())
-        .await
-        .unwrap();
+    let store = f.service.credentials();
+    let challenge = store.browser_pair_challenge(start, peer.clone());
+    let challenge = challenge.await.unwrap();
     assert_eq!(challenge.envelope.purpose, "browser_gateway_pair");
     assert_eq!(
         challenge.envelope.method,
@@ -175,24 +172,42 @@ async fn pair_all(
         command_id: envelope.command_id,
         signature: key.sign(&envelope),
     };
-    assert!(matches!(
-        f.service
-            .credentials()
-            .browser_pair_finish(finish(&Key::new()), peer.clone())
-            .await,
-        Err(Error::Unauthorized)
+    let refused = |finish: Finish| matches!(finish, Err(Error::Unauthorized));
+    let wrong_key = store.browser_pair_finish(finish(&Key::new()), peer.clone());
+    assert!(refused(wrong_key.await));
+    let credentials = race_winner(tokio::join!(
+        store.browser_pair_finish(finish(key), peer.clone()),
+        store.browser_pair_finish(finish(key), peer.clone()),
     ));
-    let (first, second) = tokio::join!(
-        f.service
-            .credentials()
-            .browser_pair_finish(finish(key), peer.clone()),
-        f.service
-            .credentials()
-            .browser_pair_finish(finish(key), peer),
-    );
-    match (first, second) {
-        (Ok(credentials), Err(Error::Unauthorized))
-        | (Err(Error::Unauthorized), Ok(credentials)) => credentials,
-        _ => panic!("exactly one pairing finish must commit"),
+    let replay = store.browser_pair_finish(finish(key), peer);
+    assert!(refused(replay.await), "the approval must be spent");
+    let families: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.identity_token_families WHERE issuer_id=$1",
+    )
+    .bind(issuer)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(families, 1, "one approval must issue one credential family");
+    credentials
+}
+
+type Finish = Result<Credentials, Error>;
+
+/// The credentials of the one finish that committed. The other finish waits for the
+/// winner's lock on the approval row. It then finds the approval spent, or stops first
+/// at the store's 1,500 ms lock timeout (55P03) when the winner commits slowly.
+fn race_winner(race: (Finish, Finish)) -> Credentials {
+    let lost =
+        |error: &Error| matches!(error, Error::Unauthorized) || error.sqlstate() == Some("55P03");
+    match race {
+        (Ok(credentials), Err(error)) | (Err(error), Ok(credentials)) if lost(&error) => {
+            credentials
+        }
+        (first, second) => panic!(
+            "exactly one pairing finish must commit: first {:?}, second {:?}",
+            first.map(|_| "credentials"),
+            second.map(|_| "credentials"),
+        ),
     }
 }
