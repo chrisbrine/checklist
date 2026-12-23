@@ -1,8 +1,10 @@
 import AppKit
 import SwiftUI
 import XCTest
+@testable import ChecklistOwner
 @testable import ChecklistMedia
 @testable import ChecklistStyle
+@testable import ChecklistTransport
 
 /// The windows of the tests never open, so they say here whether their pictures are seen.
 /// Every page shows at least two cards and keeps the owner's notes, as in the app.
@@ -28,6 +30,16 @@ class MediaPageCase: XCTestCase {
     func type(_ text: String, into field: NSTextField) {
         field.stringValue = text
         field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+    }
+
+    /// What a group decision over the first two items would send, with the notes and the open decisions of this Mac.
+    func group(notes: [OpaqueID: WatchValue] = [:], open: Set<OpaqueID> = []) throws -> MediaBulkPreview {
+        let entries = (0..<2).map { ["item_id": "item-\($0)", "expected_revision": 3, "target_id": "target-\($0)", "review_basis_signature": fixtureDigest,
+                                     "title": "Item \($0)", "disposition": "pending", "candidate_ids": ["candidate-\($0)"]] as [String: Any] }
+        let client = try OwnerFixture { _, _, _ in false }.client
+        let query = MediaBulkSelection(api: .init(client: client, project: "p"), round: "round", list: .null, explicit: nil, filter: .object([:]))
+        return try MediaBulkPreview(snapshot: wire(["unpublished": 0, "entries": entries]), query: query,
+                                    choice: .init(disposition: .accepted, note: "", undecidedOnly: true), drafts: notes, open: open)
     }
 
     func page(_ view: HostedView) throws -> NSScrollView {

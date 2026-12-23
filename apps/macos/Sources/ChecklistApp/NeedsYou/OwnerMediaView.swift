@@ -3,93 +3,106 @@ import ChecklistTransport
 import SwiftUI
 
 struct OwnerMediaView: View {
-    /// The client sends one decision at a time. On the page the next card waits for its turn.
-    private static let turns = TakeTurns(1)
-    static let unsent = "The round changed at that moment, so nothing was sent. Press again."
     @Environment(\.ownerInboxReadNamespace) private var readNamespace
-    @Environment(\.mediaDecisionDrafts) private var drafts
-    @Environment(\.takePage) var page
+    @Environment(\.takePage) private var page
     let entry: InboxEntry
     let client: ChecklistClient
     let didSend: () -> Void
-    var preferredDisposition = ""
-    @State var review: MediaReview?
-    @State var inspected = Set<MediaOriginal>()
+    @State private var desk: MediaRoundDesk
+    @State private var watched = MediaWatched()
+    @State private var disposition: String
     @State private var preview: MediaPublication?
     @State private var publicationConfirmation: MediaPublicationConfirmation?
-    @State var decisionConfirmation: MediaDecisionConfirmation?
     @State private var publication: OwnerResult?
-    @State var decision: OwnerResult?
-    @State private var decisionConsumed = false
     @State private var contextApproval: OwnerResult?
     @State private var contextConfirmation: MediaContextConfirmation?
     @State private var contextNotice: String?
-    @State var note = MediaAdvised()
     @State private var reconciliationReason = ""
-    @State var winner = MediaAdvised()
-    @State private var disposition = ""
-    @State var busy = false
-    @State var issue: String?
-    /// The change of the page that this review shows, and why it could not follow a later one.
-    @State var followed: UUID?
-    @State var outdated: String?
+    @State private var busy = false
+    @State private var issue: String?
+
+    init(entry: InboxEntry, client: ChecklistClient, didSend: @escaping () -> Void, preferredDisposition: String = "") {
+        (self.entry, self.client, self.didSend) = (entry, client, didSend)
+        _desk = State(initialValue: .of(client, .init(entry.id.project ?? "", entry.record["round_id"].string ?? "")))
+        _disposition = State(initialValue: preferredDisposition)
+    }
+
+    /// What the views of this item share. The desk of the round keeps it.
+    private var state: MediaCardState { desk.state(entry) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
-            if let issue = issue ?? outdated { OwnerIssueBanner(issue) }
-            if let page, let review { card(review, on: page) }
-            else if let review { detail(review) }
-            else if issue == nil, decision == nil { ProgressView("Opening review…") }
-            MediaReceipts(notice: contextNotice, context: contextApproval, publication: publication, decision: decision, busy: busy,
-                          acknowledge: decisionConsumed ? nil : { result in Task { await acknowledge(result) } },
-                          refresh: { Task { await refresh() } })
-            if page == nil || review == nil {
-                Button("Refresh review") { Task { await refresh(useCurrentTarget: true) } }.disabled(busy)
-                OwnerStepHint(text: working)
+            ForEach(reasons, id: \.self) { OwnerIssueBanner($0) }
+            if let page, let review = state.review { card(review, on: page) }
+            else if let review = state.review { detail(review) }
+            else if reasons.isEmpty, state.decision.result == nil { ProgressView("Opening review…") }
+            receipts
+            if page == nil || state.review == nil {
+                Button("Refresh review") { Task { await refresh(useCurrentTarget: true) } }.disabled(isBusy)
+                OwnerStepHint(text: isBusy && state.review != nil ? "Working. The buttons return when this step ends." : nil)
             }
         }
+        .onAppear { desk.open(state, isCard: page != nil) }
+        .onDisappear { desk.close(state, isCard: page != nil) }
         .task { await refresh() }
-        .task(id: MediaCardTurn(version: page?.version, busy: busy)) { await follow() }
-        .overlay(alignment: .bottom) {
-            drafts?.editor(.init(client: client, item: .init(entry.id.project ?? "", entry.id.id), fence: review?.fence,
-                                 note: $note.own, winner: $winner.own, committed: decision?.isPending == false, visit: page?.version))
+        .onChange(of: state.chances) { if page == nil { Task { await refresh() } } }
+        .onChange(of: state.changes) { didSend() }
+        .onChange(of: state.review?.version) { old, _ in if old != nil { (preview, disposition) = (nil, "") } }
+    }
+
+    private var isBusy: Bool { busy || state.isBusy }
+    private var reasons: [String] { [issue].compactMap { $0 } + state.problems }
+
+    /// A card shows the recorded decision itself, so there only an open one needs its receipt.
+    private var receipts: some View {
+        MediaReceipts(notice: contextNotice, context: contextApproval, publication: publication,
+                      decision: page == nil || state.decision.isUnknown ? state.decision.result : nil, busy: isBusy,
+                      acknowledge: state.decision.isReceipt ? { Task { await desk.settle(state) } } : nil, refresh: check)
+    }
+
+    private func check() {
+        Task {
+            await refresh()
+            if page != nil { desk.need(state) }
         }
     }
 
-    private var working: String? { busy && review != nil ? "Working. The buttons return when this step ends." : nil }
-
-    @MainActor private func acknowledge(_ decision: OwnerResult) async {
-        await run {
-            if page != nil { return try await settle(decision) }
-            try await MediaDecisionConfirmation.consume(decision, for: entry, using: client)
-            decisionConsumed = true
-            didSend()
-        }
+    private func inspected(_ review: MediaReview) -> Binding<Set<MediaOriginal>> {
+        Binding { watched.originals(of: review) } set: { watched = .init(originals: $0, of: review) }
     }
 
-    func detail(_ review: MediaReview) -> some View {
+    /// The review as a card of the round page.
+    private func card(_ review: MediaReview, on page: TakePage) -> some View {
+        MediaDecisionCard(desk: desk, state: state, review: review, client: client, page: page, inspected: inspected(review)) { detail(review) }
+    }
+
+    private func detail(_ review: MediaReview) -> some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             if page == nil {
                 MediaReviewSummary(review: review, title: entry.title)
-                OwnerInspectionView(targets: review.evidence.filter(\.canInspect), client: client, inspected: $inspected,
+                OwnerInspectionView(targets: review.evidence.filter(\.canInspect), client: client, inspected: inspected(review),
                                     openingInspects: true)
                     .id(review.evidence)
             }
             if review.state == "draft" {
                 draftActions(review)
-            } else if case .pending(let id) = decision, let confirmation = decisionConfirmation {
-                Text(MediaDecisionStep.title(confirmation.disposition))
-                if !confirmation.note.isEmpty { Text(confirmation.note) }
-                if let winner = confirmation.winner { Text(winner) }
+            } else if case .unknown(let sent) = state.decision, let choice = sent.choice {
+                Text(MediaDecisionStep.title(choice.disposition))
+                if !choice.note.isEmpty { Text(choice.note) }
+                if let winner = choice.winner { Text(winner) }
                 OwnerStepButton("Retry original decision",
-                                blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: confirmation)) {
-                    Task { await decide(review, confirmation, retry: id) }
+                                blocked: MediaDecisionStep.decision(review, inspected: watched.originals(of: review), choice: choice)) {
+                    Task { await desk.retry(on: review, watched.originals(of: review), in: state) }
                 }
-            } else if decision == nil, page == nil {
-                MediaDecisionForm(review: review, inspected: inspected, disposition: $disposition, note: $note.value,
-                                  winner: $winner.value) { choice in Task { await decide(review, choice) } }
+            } else if case .none = state.decision, page == nil {
+                MediaDecisionForm(review: review, inspected: watched.originals(of: review), disposition: $disposition,
+                                  note: Binding { state.note.own } set: { desk.typeOwn($0, in: state) },
+                                  winner: Binding { state.pick.own } set: { desk.choose($0, in: state) }) { choice in
+                    Task { await desk.decide(choice, on: review, watched.originals(of: review), in: state) }
+                }
             }
         }
-        .disabled(busy)
+        .disabled(isBusy)
     }
 
     @ViewBuilder private func draftActions(_ review: MediaReview) -> some View {
@@ -110,7 +123,7 @@ struct OwnerMediaView: View {
             publicationPreview(review)
         } else if case .pending(let id) = publication, let confirmation = publicationConfirmation,
                   confirmation.item.opaqueID == entry.id.id.opaqueID {
-            OwnerStepButton("Retry original publication", blocked: MediaDecisionStep.inspection(review, inspected: inspected)) {
+            OwnerStepButton("Retry original publication", blocked: MediaDecisionStep.inspection(review, inspected: watched.originals(of: review))) {
                 Task { await publish(review: review, retry: id) }
             }
         }
@@ -141,7 +154,7 @@ struct OwnerMediaView: View {
     }
 
     @ViewBuilder private func publicationPreview(_ review: MediaReview) -> some View {
-        let blocked = MediaDecisionStep.inspection(review, inspected: inspected)
+        let blocked = MediaDecisionStep.inspection(review, inspected: watched.originals(of: review))
         OwnerStepButton("Preview ready items", blocked: blocked) { Task { await prepare(review) } }
         if let preview {
             Text("Ready items in \(review.round.text("title") ?? review.roundID)").font(.headline)
@@ -150,46 +163,33 @@ struct OwnerMediaView: View {
         }
     }
 
-    func inspection(_ review: MediaReview) -> MediaInspection? {
-        guard let target = review.inspection, Set(target.evidence).isSubset(of: inspected) else { return nil }
+    private func inspection(_ review: MediaReview) -> MediaInspection? {
+        guard let target = review.inspection, Set(target.evidence).isSubset(of: watched.originals(of: review)) else { return nil }
         return target
     }
 
-    @MainActor func run(repeatsEndedReads: Bool = false, ended: String? = nil, _ perform: () async throws -> Void) async {
+    @MainActor private func run(repeatsEndedReads: Bool = false, _ perform: () async throws -> Void) async {
         guard !busy else { return }
-        busy = true
-        issue = nil
+        (busy, issue) = (true, nil)
         defer { busy = false }
         for namespace in sequence(first: readNamespace, next: { _ in .some(UUID().uuidString) }) {
             do { return try await OwnerReadNamespace.$current.withValue(namespace) { try await perform() } }
             catch is CancellationError where repeatsEndedReads && !Task.isCancelled { continue }
-            catch { issue = error is CancellationError ? ended : ownerIssue(error); return }
+            catch { issue = error is CancellationError ? nil : ownerIssue(error); return }
         }
     }
 
-    @MainActor func refresh(useCurrentTarget: Bool = false) async {
+    /// The steps of a round in preparation belong to this view. The desk reads the rest.
+    @MainActor private func refresh(useCurrentTarget: Bool = false) async {
         await run(repeatsEndedReads: true) {
-            followed = page?.version
-            if let (result, confirmation) = try await MediaDecisionConfirmation.recover(for: entry, using: client) {
-                decision = result
-                decisionConfirmation = confirmation
-                if case .committed = result { return try await settle(result) }
-            } else if decision?.isPending == true {
-                decision = nil
-                decisionConfirmation = nil
-            }
-            let currentContextReview = try await recoverContext()
-            if let currentContextReview, currentContextReview.needsProjectContext || currentContextReview.hasContextAttention {
-                setReview(currentContextReview)
-                return
+            let context = try await recoverContext()
+            if let context {
+                try await desk.show(context, in: state)
+                if context.needsProjectContext || context.hasContextAttention { return }
             }
             if try await recoverPublication(useCurrentTarget: useCurrentTarget) { return }
-            let current = if let currentContextReview {
-                currentContextReview
-            } else {
-                try await MediaReview.read(client, entry: entry, checkListedTarget: !useCurrentTarget && contextApproval == nil)
-            }
-            setReview(current)
+            if page == nil { try await desk.refresh(state, listed: !useCurrentTarget && contextApproval == nil) }
+            else if useCurrentTarget { desk.need(state) }
         }
     }
 
@@ -242,7 +242,7 @@ struct OwnerMediaView: View {
                 if confirmation.item.opaqueID == entry.id.id.opaqueID,
                    let current = try? await MediaReview.read(client, entry: entry, checkListedTarget: false),
                    current.state == "draft" {
-                    setReview(current)
+                    try await desk.show(current, in: state)
                 }
                 return true
             }
@@ -260,9 +260,9 @@ struct OwnerMediaView: View {
     ) async throws {
         do {
             if let current = try await confirmation.published(from: result, client: client, entry: entry) {
-                setReview(current)
+                try await desk.show(current, in: state)
             }
-        } catch WatchIssue.changed where useCurrentTarget && decision == nil {
+        } catch WatchIssue.changed where useCurrentTarget && state.decision == .none {
             let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
             // An explicit refresh can start a decision for a new published basis.
             // It cannot resume an unresolved decision or substitute an unrelated publication.
@@ -272,23 +272,10 @@ struct OwnerMediaView: View {
                   confirmation.item.opaqueID == entry.id.id.opaqueID,
                   current.target["published_from_target_id"].string.opaqueID == confirmation.selected.id.opaqueID
             else { throw WatchIssue.changed }
-            setReview(current)
-            inspected = []
+            try await desk.show(current, in: state)
+            watched = .init()
             issue = "The published basis changed. Inspect the current originals before signing."
         }
-    }
-
-    func setReview(_ current: MediaReview) {
-        if review?.inspection != current.inspection || review?.fence != current.fence {
-            inspected = []
-            preview = nil
-            disposition = review == nil ? preferredDisposition : ""
-            winner = .init()
-        }
-        review = current
-        guard page != nil else { return }
-        note.follow(current.suggestion?.id, current.suggestion?.note)
-        winner.follow(current.suggestion?.id, current.suggestion?.winner)
     }
 
     @MainActor private func prepare(_ review: MediaReview) async {
@@ -322,8 +309,8 @@ struct OwnerMediaView: View {
                 contextConfirmation = nil
                 didSend()
                 let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
-                inspected = []
-                setReview(current)
+                watched = .init()
+                try await desk.show(current, in: state)
             }
         }
     }
@@ -360,45 +347,66 @@ struct OwnerMediaView: View {
             publicationConfirmation = confirmed
             self.preview = nil
             if case .committed = result { didSend() }
-            if let current = try await confirmed.published(from: result, client: client, entry: entry) { setReview(current) }
+            if let current = try await confirmed.published(from: result, client: client, entry: entry) { try await desk.show(current, in: state) }
         }
     }
+}
 
-    /// On the page the card shows the saved decision itself, so its receipt needs no other step.
-    @MainActor private func settle(_ result: OwnerResult) async throws {
-        guard page != nil else { return }
-        try await MediaDecisionConfirmation.consume(result, for: entry, using: client)
-        (decision, decisionConfirmation, note, winner) = (nil, nil, .init(), .init())
-        didSend()
-        await reread()
+struct MediaReviewSummary: View {
+    let review: MediaReview
+    let title: String
+
+    var body: some View {
+        Text(review.target.text("title") ?? title).checklistFont(.title).accessibilityAddTraits(.isHeader)
+        facts(review.round, fields: ["title", "state", "revision", "context_id", "observed_context_token"])
+        facts(review.target, fields: ["id", "revision", "review_basis_signature", "published_from_target_id"])
+        if review.item["decision"] != .null {
+            Text("Previous decision").checklistFont(.sectionTitle)
+            facts(review.item["decision"], fields: ["disposition", "note", "created_at", "target_id"])
+        }
+        if review.evidence.isEmpty { Text("Evidence for this target is unavailable.").foregroundStyle(.secondary) }
+        if review.hasUnversionedOriginal { Text(ownerIssue(MediaInspectionIssue.heldVersionMissing)).foregroundStyle(.secondary) }
     }
+}
 
-    /// A decision that the owner sent in Closer look can leave its receipt. The card shows that decision, so it holds up no other one.
-    /// Another window can take the receipt at the same moment. Then nothing is left to forget.
-    private func forgetEarlierReceipt() async {
-        guard let earlier = try? await MediaDecisionConfirmation.recover(for: entry, using: client)?.result, !earlier.isPending else { return }
-        try? await MediaDecisionConfirmation.consume(earlier, for: entry, using: client)
-    }
+struct MediaReadyItems: View {
+    let items: [MediaSelection]
+    let decided: String
 
-    @MainActor func decide(_ review: MediaReview, _ confirmed: MediaDecisionConfirmation, retry: String? = nil) async {
-        await run(ended: Self.unsent) {
-            let target = MediaFeature.decision.scope(for: entry)
-            let result: OwnerResult
-            if let retry {
-                guard decision?.id.opaqueID == retry.opaqueID, decisionConfirmation == confirmed else { throw WatchIssue.changed }
-                let action = try confirmed.action(review: review, inspected: inspection(review), client: client)
-                let scope = try await client.currentScope()
-                result = try await action.retry(retry, using: client, scope: scope, feature: target)
-            } else {
-                if page != nil { await forgetEarlierReceipt() }
-                guard decision == nil, try await client.featureCommand(for: target) == nil else { throw WatchIssue.changed }
-                result = try await Self.turns.take { try await confirmed.send(review: review, inspected: inspection(review), using: client) }
+    var body: some View {
+        LazyVStack(alignment: .leading) {
+            ForEach(items, id: \.id.opaqueID) { item in
+                VStack(alignment: .leading) {
+                    Text(item.id.opaqueID == decided.opaqueID ? "\(item.title) · decision item" : item.title)
+                    Text("Revision \(item.revision) · \(item.target) · \(item.basis)")
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                }
             }
-            decision = result
-            decisionConfirmation = confirmed
-            guard case .committed = result else { return }
-            if page == nil { didSend() }
-            try await settle(result)
+        }
+    }
+}
+
+/// What became of the actions of a review, in the order in which the owner takes them.
+struct MediaReceipts: View {
+    let notice: String?
+    let context: OwnerResult?
+    let publication: OwnerResult?
+    let decision: OwnerResult?
+    let busy: Bool
+    let acknowledge: (() -> Void)?
+    let refresh: () -> Void
+
+    var body: some View {
+        if let notice { Text(notice).foregroundStyle(.secondary) }
+        if let context { OwnerReceiptView(result: context, title: "Context action", recover: refresh) }
+        if let publication {
+            OwnerReceiptView(result: publication, title: "Publication", recover: refresh)
+            if case .committed = publication, decision == nil { Text("Decision pending") }
+        }
+        if let decision { OwnerReceiptView(result: decision, title: "Decision", recover: refresh) }
+        if let decision, case .committed(_, let data) = decision {
+            facts(data, fields: ["target_id", "disposition"])
+            if let acknowledge { Button("Acknowledge receipt", action: acknowledge).disabled(busy) }
         }
     }
 }

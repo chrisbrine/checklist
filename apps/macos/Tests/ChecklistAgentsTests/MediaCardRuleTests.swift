@@ -42,15 +42,13 @@ final class MediaCardRuleTests: XCTestCase {
         for row in rows {
             var box = MediaAdvised()
             box.follow("a", "A")
-            if let typed = row.typed { box.value = typed }
+            if let typed = row.typed { box.write(typed) }
             box.follow(row.next?.0, row.next?.1)
             XCTAssertEqual([box.value, box.own], [row.shown, row.saved], "\(row)")
         }
         var restored = MediaAdvised()
         restored.follow("a", "A")
-        restored.own = ""
-        XCTAssertEqual(restored.value, "A", "No saved note leaves the suggestion's")
-        restored.own = "mine"
+        restored.restore("mine")
         restored.follow("b", "mine")
         restored.follow("c", "C")
         XCTAssertEqual(restored.value, "mine", "The owner's own text stays, also when an agent writes the same")

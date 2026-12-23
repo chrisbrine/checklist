@@ -74,4 +74,14 @@ final class ProjectionReadTests: XCTestCase, @unchecked Sendable {
         let url = try XCTUnwrap(URL(string: "\(origin)/v1/tickets?cursor=\(cursor)"))
         return ProjectionKey(installation: scope, query: QueryIdentity(url: url, projectID: nil, generation: nil))
     }
+
+    /// A read can start at the moment when its client closes, for example when the owner leaves a page and quits.
+    func testAReadThatStartsWhileItsClientClosesOnlyFails() async throws {
+        let http = try HTTPS(origin: ServerOrigin("https://127.0.0.1:1")), request = try http.request("GET", ["v1", "service"])
+        http.close()
+        do {
+            _ = try await http.exchange(request)
+            XCTFail("Nothing answers there")
+        } catch { XCTAssertEqual(error as? ClientError, .offline) }
+    }
 }

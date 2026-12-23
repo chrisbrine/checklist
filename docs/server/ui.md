@@ -300,8 +300,10 @@ the tab stays without a count and Media review names the failed read.
 The Cards layout is the page where the owner decides a round by scrolling (CL-824).
 It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428):
 
-- Each take in view plays by itself: without sound, in a loop, at the item's
-  `frame_rate`, and with sharp pixels. A take out of view releases its pictures.
+- Each take in view plays by itself: without sound, in a loop, at its own rate, and
+  with sharp pixels. The rate is the item's field that the layout names in
+  `frame_rate_field_id` (without a name, `frame_rate`), else the layout's `frame_rate`,
+  else the rate of the file. A take out of view releases its pictures.
 - One comparison piece stands beside it at the same size: the first video reference,
   else the first picture. A video starts together with the take. Further references
   are small pictures in the same card.
@@ -314,14 +316,13 @@ It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428)
 - A suggestion fills in its note, and its candidate when there are several, once and
   only where the owner has nothing. What it filled in belongs to it: a corrected
   suggestion replaces it, and it leaves with a cleared suggestion or a replaced take.
-  What the owner typed stays. Only that is saved as an unsent note, so a suggestion
-  alone never keeps an item out of a group decision.
+  Its note argues for its own candidate, so it also leaves while the owner picks
+  another one. What the owner typed stays. Only that is saved as an unsent note, so a
+  suggestion alone never keeps an item out of a group decision.
 - Keep, or the suggested choice with an unchanged note and candidate, signs
   `media_adopt_suggestion` with the same checks and fences as `media_decide`. Any other
   choice, note or candidate signs `media_decide`. Clear flag signs
   `media_suggestion_dismiss`. The receipt of a decision needs no other step on the page.
-- Each card reads its review again after a media change or Refresh round, under a read
-  name of its own, and says so when it could not.
 - A take counts as inspected after its verified original drew one full loop, wholly
   in view, in the key or main window of the active app. A still picture counts after
   one second. A new target or fence needs a new loop. The card names what is missing,
@@ -335,6 +336,28 @@ It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428)
   again when the window opens.
 - When a change ends a decision before it was sent, the card says so. It never signs
   again by itself.
+
+One desk per round (`MediaRoundDesk`) keeps what its views share. The cards, Closer
+look, the group decisions and every window of the app use the same one. The views only
+draw its state and report presses.
+
+- Notes: the desk reads the owner's unsent notes and picks once and keeps them by item.
+  It saves one write after another, and each write changes only its own item in the
+  latest record. A note that the owner types or empties in one view is at once the same
+  in the others. When it cannot be saved, the card says so, and the desk tries again
+  with the next change, also after the owner left the page.
+- Reads: after a media change, Refresh round, a decision or closing Closer look, each
+  item in view reads once more, and another one when it comes into view. A read that
+  failed keeps its reason on the card until a read succeeds, and the next change
+  repeats it.
+- Decisions: an item has no open decision, one that is being sent, one without a final
+  reply, or a recorded one with or without its receipt. While the reply is missing,
+  every view says "Decision pending" and offers Check receipt, and no other decision of
+  that item can be sent. The next change also looks for the reply. A receipt that
+  another view has already settled counts as settled. A recorded decision removes only
+  the text and the pick that it signed. What the owner typed since then stays.
+- A group decision leaves out items with an unsent note and items whose last decision
+  is not settled, and names both.
 
 Closer look opens the item with every original, its details and the same decision.
 Keep all recommendations, cards for missing directions, the details popover, the ticket

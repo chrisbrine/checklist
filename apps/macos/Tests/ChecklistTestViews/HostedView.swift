@@ -6,17 +6,32 @@ import XCTest
 @MainActor
 package final class HostedView {
     private let window: NSWindow
-    private let host: NSHostingView<AnyView>
+    private let host: NSView
+    private static var sheets = Set<ObjectIdentifier>()
 
     package init(_ content: some View, size: CGSize = CGSize(width: 900, height: 700), mode: ColorScheme = .light) {
         _ = NSApplication.shared
-        host = NSHostingView(rootView: AnyView(content.frame(width: size.width, height: size.height, alignment: .topLeading)))
+        let host = NSHostingView(rootView: AnyView(content.frame(width: size.width, height: size.height, alignment: .topLeading)))
         host.frame = CGRect(origin: .zero, size: size)
+        self.host = host
         window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: mode == .light ? .aqua : .darkAqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
+    }
+
+    private init(_ window: NSWindow, _ host: NSView) { (self.window, self.host) = (window, host) }
+
+    /// The sheet that a press has just opened. Like its parent it never appears on the screen, but it can be pressed.
+    package func openedSheet() async throws -> HostedView {
+        for _ in 0..<150 {
+            for window in NSApplication.shared.windows where window.className.contains("SheetPresentationWindow") {
+                if let content = window.contentView, Self.sheets.insert(ObjectIdentifier(window)).inserted { return HostedView(window, content) }
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw CocoaError(.featureUnsupported)
     }
 
     package var width: CGFloat { host.bounds.width }
@@ -92,6 +107,11 @@ package final class HostedView {
     package func press(_ button: String) async throws {
         try await wait("an enabled “\(button)” button") { isEnabled(button) }
         _ = Self.flag("accessibilityPerformPress", of: try XCTUnwrap(find(button)))
+    }
+
+    /// Presses a button as it stands now, or nothing when it is gone or disabled.
+    package func pressNow(_ button: String) {
+        if isEnabled(button), let found = find(button) { _ = Self.flag("accessibilityPerformPress", of: found) }
     }
 
     /// Picks an item of the pop-up menu that shows `current`. The menu never opens, so nothing appears on the screen.

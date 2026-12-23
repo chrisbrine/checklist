@@ -42,7 +42,7 @@ final class MediaPageFollowTests: MediaPageCase {
             for item in 0..<2 { try await view.wait("loop \(item)") { view.isEnabled(self.accept(item)) } }
             network.contexts.add("context-2")
             for item in 0..<2 { try await view.press(accept(item)) }
-            try await view.wait("two refusals") { view.texts.filter { $0 == refusal }.count >= 2 }
+            try await view.wait("two refusals") { view.texts.filter { $0 == refusal }.count >= 4 }
             XCTAssertTrue(network.decisions.values.isEmpty)
             try await view.press("Refresh round")
             try await view.wait("no old refusal") { !view.shows(refusal) }

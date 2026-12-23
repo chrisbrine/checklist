@@ -234,29 +234,3 @@ struct OwnerNoteMentions {
         }
     }
 }
-
-struct OwnerDelivery: Identifiable, Sendable {
-    let id: OpaqueID
-    let name: String
-    let state: String
-
-    static func rows(_ data: WatchValue) -> [Self] {
-        let actual = data["continuation_deliveries"] == .null ? data["deliveries"] : data["continuation_deliveries"]
-        let omissions = data["continuation_deliveries"] == .null ? data["delivery_omissions"].array : []
-        return (actual.array + omissions).enumerated().compactMap { index, row in
-            guard let session = row["recipient_session_id"].string, let state = row["state"].string else { return nil }
-            return Self(id: (row["id"].string ?? session + ":" + String(index)).opaqueID,
-                        name: row.text("recipient_display", "label") ?? session, state: state)
-        }
-    }
-
-    var title: String {
-        switch state {
-        case "saved_for_pickup", "pickup_pending": "Saved for pickup"
-        case "queued", "pending": "Queued"
-        case "acknowledged": "Acknowledged"
-        case "not_delivered_binding_stale": "Delivery unavailable"
-        default: label(state)
-        }
-    }
-}

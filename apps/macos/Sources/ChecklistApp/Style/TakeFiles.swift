@@ -73,8 +73,6 @@ struct TakeIssue {
     package enum Failure { case ended, busy, final }
 
     package var paused = false
-    /// A new value makes every card read its review again.
-    package var version: UUID?
     /// The visible part of the page.
     package var room = CGSize.zero
     /// Counts how often the page opened. Closing it removes the copies, so a card asks for them again at the next visit.

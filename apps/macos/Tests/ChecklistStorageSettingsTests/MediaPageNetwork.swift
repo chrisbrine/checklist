@@ -5,7 +5,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 @testable import ChecklistMedia
 @testable import ChecklistOwner
-@testable import ChecklistPreferences
 @testable import ChecklistStyle
 @testable import ChecklistTransport
 
@@ -103,6 +102,8 @@ final class MediaPageNetwork: @unchecked Sendable {
     let faults = Record<(item: Int, bytes: Data?, isNamed: Bool)>()
     /// The outcome of the next decisions: "pending" leaves it open.
     let outcome = Record<String?>()
+    /// An item whose read is refused, and the longest random time in seconds that an item read or a decision takes.
+    let refused = Record<Int?>(), jitter = Record<Double>(), sending = Record<Double>()
     private let sent = Record<(id: String, item: Int)>()
     private let decided = Record<(item: Int, disposition: String)>(), dismissed = Record<Int>(), leases = Record<String>()
     private let clips: [Data], sheet: Data
@@ -121,8 +122,8 @@ final class MediaPageNetwork: @unchecked Sendable {
     @MainActor func open(size: CGSize = CGSize(width: 868, height: 1_300), scale: CGFloat = 1, mode: ColorScheme = .light, windows: Int = 1,
                          _ test: ([HostedView], OwnerFixture) async throws -> Void) async throws {
         let fixture = try OwnerFixture { [self] request, reply, service in
-            guard let path = slow.values.last ?? nil, request.path.contains(path) else { return respond(request, reply, service) }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { _ = self.respond(request, reply, service) }
+            guard let delay = delay(request.path) else { return respond(request, reply, service) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { _ = self.respond(request, reply, service) }
             return true
         }
         try await fixture.withSession { _ in
@@ -133,22 +134,25 @@ final class MediaPageNetwork: @unchecked Sendable {
         }
     }
 
+    private func delay(_ path: String) -> Double? {
+        if let slow = slow.values.last ?? nil, path.contains(slow) { return 0.5 }
+        if path.hasSuffix("media_decide") { return sending.values.last }
+        return path.hasSuffix("media_item_get") ? jitter.values.last.map { .random(in: 0...$0) } : nil
+    }
+
     /// The page as the app shows it, with the decisions that the owner has not sent.
     @MainActor static func page(_ fixture: OwnerFixture, size: CGSize = CGSize(width: 868, height: 1_300), scale: CGFloat = 1,
                                 mode: ColorScheme = .light) async throws -> HostedView {
         let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: UUID().uuidString, countingTakes: true)
         return HostedView(MediaWorkspace(project: "p", client: fixture.client, configuration: configuration) { _ in }
-            .environment(\.mediaDecisionDrafts, StoredMediaDecisions.hooks)
             .environment(\.checklistTextScale, scale).font(.system(size: 13 * scale))
             .background(Color(nsColor: .windowBackgroundColor)).colorScheme(mode), size: size, mode: mode)
     }
 
-    /// The notes that this Mac keeps for the owner, by item. A read that meets a running save starts again.
+    /// The notes that this Mac keeps for the owner, by item, from the journal and after every running save.
     @MainActor static func notes(_ fixture: OwnerFixture) async throws -> [OpaqueID: WatchValue] {
-        while true {
-            do { return try await StoredMediaDecisions.read(fixture.client, .init("p", "round")) }
-            catch ClientError.stale { try await Task.sleep(for: .milliseconds(10)) }
-        }
+        _ = try await MediaRoundDesk.notes(fixture.client, .init("p", "round"))
+        return try await MediaClientPort(fixture.client, .init("p", "round")).notes()
     }
 
     static func name(_ item: Int) -> String { "Grub · Gather · South-east · Take \(item + 1)" }
@@ -170,8 +174,7 @@ final class MediaPageNetwork: @unchecked Sendable {
         case "/v1/queries/media_item_page":
             OwnerFixture.respond(reply, data: ["round_id": "round", "has_more": false, "next_cursor": NSNull(), "counts": [:],
                                                "rows": takes.indices.map(row)])
-        case "/v1/queries/media_item_get":
-            takes.indices.first { request.query?.components(separatedBy: "&").contains("item_id=\(item($0))") == true }.map { OwnerFixture.respond(reply, data: detail($0)) }
+        case "/v1/queries/media_item_get": item(request, reply)
         case "/v1/commands/media_original_read": return lease(request, reply, service)
         case "/v1/commands/media_decide", "/v1/commands/media_adopt_suggestion", "/v1/commands/media_suggestion_dismiss":
             command(request, reply, service)
@@ -181,7 +184,15 @@ final class MediaPageNetwork: @unchecked Sendable {
         return true
     }
 
+    private func item(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) {
+        if Self.names(refused.values.last ?? nil, request) { return reply.json(503, ["error": ["code": "STORE_UNAVAILABLE"]]) }
+        takes.indices.first { Self.names($0, request) }.map { OwnerFixture.respond(reply, data: detail($0)) }
+    }
+
     private func item(_ index: Int) -> String { "item-\(index)" }
+    private static func names(_ item: Int?, _ request: LoopbackHTTPS.Request) -> Bool {
+        item.map { request.query?.components(separatedBy: "&").contains("item_id=item-\($0)") == true } ?? false
+    }
     private func target(_ index: Int) -> String { "target-\(index)" + String(repeating: "x", count: replaced.values.filter { $0 == index }.count) }
     private func disposition(_ index: Int) -> String { decided.values.last { $0.item == index }?.disposition ?? "pending" }
     private func revision(_ index: Int) -> Int { 3 + decided.values.filter { $0.item == index }.count }

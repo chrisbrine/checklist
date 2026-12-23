@@ -2,13 +2,18 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-struct OwnerInboxDetail<Links: View, Content: View>: View {
+package struct OwnerInboxDetail<Links: View, Content: View>: View {
     let entry: InboxEntry
     let close: () -> Void
-    @ViewBuilder let links: () -> Links
-    @ViewBuilder let content: () -> Content
+    let links: () -> Links
+    let content: () -> Content
 
-    var body: some View {
+    package init(entry: InboxEntry, close: @escaping () -> Void, @ViewBuilder links: @escaping () -> Links,
+                 @ViewBuilder content: @escaping () -> Content) {
+        (self.entry, self.close, self.links, self.content) = (entry, close, links, content)
+    }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
@@ -51,7 +56,7 @@ struct OwnerInboxDetail<Links: View, Content: View>: View {
     }
 }
 
-extension View {
+package extension View {
     func ownerDetailWidth() -> some View {
         padding(Spacing.page)
             .frame(maxWidth: 760, alignment: .leading)
@@ -59,12 +64,16 @@ extension View {
     }
 }
 
-struct OwnerReceiptView: View {
+package struct OwnerReceiptView: View {
     let result: OwnerResult
     let title: String
-    var recover: (() -> Void)?
+    let recover: (() -> Void)?
 
-    var body: some View {
+    package init(result: OwnerResult, title: String, recover: (() -> Void)? = nil) {
+        (self.result, self.title, self.recover) = (result, title, recover)
+    }
+
+    package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             switch result {
             case .pending(let id):
@@ -92,5 +101,31 @@ struct OwnerReceiptView: View {
             .checklistFont(.codeCaption)
             .foregroundStyle(Color.checklistSecondaryText)
             .textSelection(.enabled)
+    }
+}
+
+package struct OwnerDelivery: Identifiable, Sendable {
+    package let id: OpaqueID
+    package let name: String
+    let state: String
+
+    package static func rows(_ data: WatchValue) -> [Self] {
+        let actual = data["continuation_deliveries"] == .null ? data["deliveries"] : data["continuation_deliveries"]
+        let omissions = data["continuation_deliveries"] == .null ? data["delivery_omissions"].array : []
+        return (actual.array + omissions).enumerated().compactMap { index, row in
+            guard let session = row["recipient_session_id"].string, let state = row["state"].string else { return nil }
+            return Self(id: (row["id"].string ?? session + ":" + String(index)).opaqueID,
+                        name: row.text("recipient_display", "label") ?? session, state: state)
+        }
+    }
+
+    package var title: String {
+        switch state {
+        case "saved_for_pickup", "pickup_pending": "Saved for pickup"
+        case "queued", "pending": "Queued"
+        case "acknowledged": "Acknowledged"
+        case "not_delivered_binding_stale": "Delivery unavailable"
+        default: label(state)
+        }
     }
 }

@@ -164,9 +164,17 @@ package struct HTTPReply: Sendable {
     }
 }
 
+/// Ends the session when no request can use it any more, because a request that starts on an ended session ends the app.
+private final class SessionLife: Sendable {
+    let session: URLSession
+    init(_ session: URLSession) { self.session = session }
+    deinit { session.invalidateAndCancel() }
+}
+
 struct HTTPS: Sendable {
     let origin: ServerOrigin
-    private let session: URLSession
+    private let life: SessionLife
+    private var session: URLSession { life.session }
     private let policy: SessionPolicy
 
     init(origin: ServerOrigin) {
@@ -176,9 +184,7 @@ struct HTTPS: Sendable {
     // The executable exposes no custom-trust setting.
     init(origin: ServerOrigin, configuration: URLSessionConfiguration, testRoots: [Data]) {
         self.origin = origin
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
+        (configuration.urlCache, configuration.httpCookieStorage, configuration.urlCredentialStorage) = (nil, nil, nil)
         configuration.httpShouldSetCookies = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 45
@@ -186,10 +192,10 @@ struct HTTPS: Sendable {
         configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForResource = 20 * 60
         policy = SessionPolicy(testRoots: testRoots)
-        session = URLSession(configuration: configuration, delegate: policy, delegateQueue: nil)
+        life = SessionLife(URLSession(configuration: configuration, delegate: policy, delegateQueue: nil))
     }
 
-    func close() { session.invalidateAndCancel() }
+    func close() { session.getAllTasks { $0.forEach { $0.cancel() } } }
 
     func request(
         _ method: String, _ path: [String], query: [URLQueryItem] = [], token: String? = nil
@@ -246,10 +252,7 @@ struct HTTPS: Sendable {
         do {
             let (bytes, response) = try await session.bytes(for: request, delegate: policy)
             do { return (bytes, try checked(response, for: url, origin: transferOrigin ?? origin)) }
-            catch {
-                bytes.task.cancel()
-                throw error
-            }
+            catch { bytes.task.cancel(); throw error }
         } catch { throw ClientError.network(error) }
     }
 

@@ -99,7 +99,7 @@ struct MediaBulkPreview {
     var blocked: String? { items.isEmpty ? "No item in this selection can take this decision." : nil }
 
     init(snapshot: WatchValue, query: MediaBulkSelection, choice: MediaBulkChoice,
-         drafts: [OpaqueID: WatchValue] = [:]) throws {
+         drafts: [OpaqueID: WatchValue] = [:], open: Set<OpaqueID> = []) throws {
         self.snapshot = snapshot
         self.query = query
         self.choice = choice
@@ -110,7 +110,7 @@ struct MediaBulkPreview {
         for row in try snapshot.requireArray("entries") {
             let id = try row.requiredText("item_id")
             let draft = drafts[id.opaqueID] ?? .null
-            switch Self.entry(row, draft: draft, choice: choice) {
+            switch open.contains(id.opaqueID) ? .failure(.openDecision) : Self.entry(row, draft: draft, choice: choice) {
             case .failure(let reason): leftOut[reason, default: 0] += 1
             case .success(let entry):
                 entries.append(try .object(MediaBulkPlan.entry(row).fields.merging(entry) { _, value in value }))
@@ -174,5 +174,6 @@ enum MediaBulkOmission: String, CaseIterable, Error {
     case sameDecision = "already have this decision"
     case otherDecision = "already have another decision"
     case unsentNote = "have an unsent note"
+    case openDecision = "have a decision that is not settled"
     case needsTake = "need an exact take choice"
 }

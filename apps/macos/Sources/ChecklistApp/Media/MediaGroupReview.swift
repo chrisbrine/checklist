@@ -18,7 +18,6 @@ struct MediaGroupReview: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.mediaDecisionDrafts) private var drafts
     @State private var group = ""
     @State private var currentGroup: MediaItemGroup?
     @State private var catalogue = MediaGroupPager()
@@ -44,10 +43,9 @@ struct MediaGroupReview: View {
             .task(id: access.refresh) { await discoverGroups() }
             .task(id: MediaGroupRead(criteria: groupCriteria, refresh: access.refresh)) { await readGroup(group) }
             .onChange(of: groupCriteria) { _, _ in resetGroupSelection() }
-            .onChange(of: access.refresh) { _, version in page.version = version }
             .onAppear { page.open(); if reduceMotion { page.paused = true } }
             .onDisappear { page.close() }
-            .sheet(item: $request, onDismiss: { page.version = UUID() }) { action in
+            .sheet(item: $request, onDismiss: { MediaRoundDesk.of(api.client, .init(api.project, header["id"].string ?? "")).follow() }) { action in
                 MediaGroupInspection(api: api, header: header, action: action, changed: changed, access: access)
             }
     }
@@ -198,7 +196,7 @@ private extension MediaGroupReview {
     }
 
     private func scopedFilter(_ row: MediaRow) async throws -> WatchValue {
-        try await presentation.options.scopedFilter(api: api, round: header.requiredText("id"), drafts: drafts?.read,
+        try await presentation.options.scopedFilter(api: api, round: header.requiredText("id"), drafts: MediaRoundDesk.notes,
                                                     metadata: MediaGroupList.address(row))
     }
 

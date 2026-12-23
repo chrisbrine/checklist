@@ -405,3 +405,10 @@ final class MediaFixture: @unchecked Sendable {
          "size": Self.attached.count, "sha256": Self.attached.ownerDigest]
     }
 }
+
+/// The decision that this Mac's journal still keeps for an item, with its reply.
+func recoverDecision(for entry: InboxEntry, using client: ChecklistClient) async throws -> (result: OwnerResult, confirmation: MediaDecisionConfirmation?)? {
+    let port = await MediaClientPort(client, .init(entry.id.project ?? "", entry.record["round_id"].string ?? ""))
+    guard let sent = try await port.sent(entry) else { return nil }
+    return (try await port.receipt(sent, entry), sent.choice)
+}

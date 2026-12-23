@@ -4,7 +4,6 @@ import ChecklistTransport
 import SwiftUI
 
 struct MediaRoundWorkspace: View {
-    @Environment(\.mediaDecisionDrafts) private var drafts
     @Environment(\.mediaHeader) private var controls
     let api: MediaClient
     let roundID: String
@@ -19,6 +18,7 @@ struct MediaRoundWorkspace: View {
     @State private var unavailable = false
     @State private var refresh = UUID()
     @State private var materialRefresh = UUID()
+    @State private var desk: MediaRoundDesk? // Kept for the visit, also while every card is out of view.
     @State private var selected: MediaRow?
     /// The item that the owner chose last.
     @State private var chosen: String?
@@ -252,8 +252,8 @@ struct MediaRoundWorkspace: View {
             if let exact { restoreOptions(exact) }
             header = exact
             materialRefresh = UUID()
-            unavailable = exact == nil
-            issue = nil
+            desk = MediaRoundDesk.of(api.client, .init(api.project, roundID)).follow()
+            (unavailable, issue) = (exact == nil, nil)
         } catch is CancellationError {} catch {
             if !Task.isCancelled { header = nil; issue = ownerIssue(error) }
         }
@@ -274,7 +274,7 @@ struct MediaRoundWorkspace: View {
         let schema = header?["type_revision"]["schema"] ?? .null
         let options = MediaRoundPresentation(schema: schema) == .cards
             ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
-        guard await page.load(api: api, round: roundID, options: options, more: more, drafts: drafts?.read) else { return }
+        guard await page.load(api: api, round: roundID, options: options, more: more, drafts: MediaRoundDesk.notes) else { return }
         if !more, !checkedFilter, let take {
             let hidden = await page.hides(take, api: api, round: roundID)
             guard !Task.isCancelled else { return }

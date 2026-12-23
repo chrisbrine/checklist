@@ -32,22 +32,27 @@ package enum MediaTakeLabel {
 /// A value on the card that a suggestion may fill in. What the suggestion filled in belongs to it and leaves with it.
 /// What the owner typed or picked belongs to the owner: it stays, and only it is saved.
 struct MediaAdvised: Equatable {
-    var value = ""
-    private var filled: String?
+    private(set) var own = ""
+    private(set) var isOwn = false
+    private var advice = ""
     private var suggestion: String?
 
-    /// The owner's own value, or nothing while the suggestion's stands there. The saved decisions read and write only this.
-    var own: String {
-        get { value == filled ? "" : value }
-        set { if !newValue.isEmpty || value != filled { (value, filled) = (newValue, nil) } }
+    var value: String { isOwn ? own : advice }
+
+    /// The owner's text. The suggestion's own words are the suggestion's again.
+    mutating func write(_ text: String) {
+        let isAdvice = !advice.isEmpty && text == advice
+        (own, isOwn) = (isAdvice ? "" : text, !isAdvice)
     }
+
+    /// What this Mac kept for the owner is the owner's, also when an agent says the same.
+    mutating func restore(_ text: String) { (own, isOwn) = (text, true) }
 
     /// Fills in the advice of a new suggestion, once, where the owner has nothing.
     mutating func follow(_ suggestion: String?, _ advice: String?) {
         guard suggestion != self.suggestion else { return }
-        let isFree = own.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        (self.suggestion, filled) = (suggestion, isFree ? advice ?? "" : nil)
-        if isFree { value = advice ?? "" }
+        (self.suggestion, self.advice) = (suggestion, advice ?? "")
+        if own.isBlank { (own, isOwn) = ("", false) }
     }
 }
 

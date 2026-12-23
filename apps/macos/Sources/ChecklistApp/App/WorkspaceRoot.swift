@@ -67,7 +67,6 @@ struct WorkspaceRoot: View {
         .environment(\.mediaReviewLink, state.mediaLink)
         .environment(\.ownerNoteLink, state.noteLink)
         .environment(\.ownerNoteDeliveryChanged, .init(send: runtime.refreshNoteDeliveries))
-        .environment(\.mediaDecisionDrafts, StoredMediaDecisions.hooks)
         .environment(\.workspaceRoutes, .init(state: state, runtime: runtime))
     }
 

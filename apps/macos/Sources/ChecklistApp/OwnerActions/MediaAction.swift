@@ -43,12 +43,15 @@ struct MediaReview: Sendable {
         async let header = client.ownerQuery("media_round_header", project: project, fields: ["round_id": roundID])
         async let selected = client.ownerQuery("media_item_get", project: project,
                                               fields: ["round_id": roundID, "item_id": entry.id.id])
-        let (round, item) = try await (header, selected)
+        return try await of(entry, round: header, item: selected, checkListedTarget: checkListedTarget)
+    }
+
+    static func of(_ entry: InboxEntry, round: WatchValue, item: WatchValue, checkListedTarget: Bool) throws -> Self {
+        let project = try entry.requiredProject(), roundID = try entry.record.requiredText("round_id")
         guard round["id"].string.opaqueID == roundID.opaqueID, round["project_id"].string.opaqueID == project.opaqueID,
               item["id"].string.opaqueID == entry.id.id.opaqueID, item["project_id"].string.opaqueID == project.opaqueID,
               item["round_id"].string.opaqueID == roundID.opaqueID else { throw WatchIssue.changed }
-        return try Self(entry: entry, project: project, roundID: roundID, round: round, item: item,
-                        checkListedTarget: checkListedTarget)
+        return try Self(entry: entry, project: project, roundID: roundID, round: round, item: item, checkListedTarget: checkListedTarget)
     }
 
     private init(entry: InboxEntry, project: String, roundID: String, round: WatchValue, item: WatchValue,
@@ -209,10 +212,6 @@ struct MediaReview: Sendable {
     }
 }
 
-enum MediaInspectionIssue: Error {
-    case heldVersionMissing, inlineEvidenceMissing
-}
-
 struct MediaInlineOriginal: Hashable, Sendable {
     private struct Slot: Hashable {
         let candidate: OpaqueID
@@ -355,15 +354,6 @@ struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
             try await action.send(using: client, scope: scope, feature: .init(
                 scope: MediaFeature.decision.scope(for: review.entry), content: JSONEncoder().encode(self)))
         }
-    }
-
-    static func recover(for entry: InboxEntry, using client: ChecklistClient) async throws
-        -> (result: OwnerResult, confirmation: Self?)? {
-        let scope = MediaFeature.decision.scope(for: entry)
-        guard let link = try await client.featureCommand(for: scope) else { return nil }
-        let result = try await OwnerResult.recoverFeature(link.id, target: scope, using: client)
-        let confirmation = try link.content.map { try JSONDecoder().decode(Self.self, from: $0) }
-        return (result, confirmation)
     }
 
     static func consume(_ result: OwnerResult, for entry: InboxEntry, using client: ChecklistClient) async throws {

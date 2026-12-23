@@ -43,16 +43,12 @@ struct MediaDecisionCard<Extra: View>: View {
         ["accepted": "Accept", "changes_requested": "Changes requested", "needs_look": "Needs look"]
     }
 
+    let desk: MediaRoundDesk
+    let state: MediaCardState
     let review: MediaReview
     let client: ChecklistClient
     let page: TakePage
     @Binding var inspected: Set<MediaOriginal>
-    @Binding var note: String
-    @Binding var winner: String
-    let busy: Bool
-    let canDecide: Bool
-    let decide: (MediaDecisionConfirmation) -> Void
-    let clear: (MediaSuggestion) -> Void
     @ViewBuilder let extra: () -> Extra
 
     @State private var missing: String?
@@ -61,28 +57,28 @@ struct MediaDecisionCard<Extra: View>: View {
         MediaCardPictures(pieces: .init(review.evidence, item: review.item, schema: review.round["type_revision"]["schema"]), client: client,
                           page: page, inspected: $inspected, missing: $missing, framesPerSecond: MediaTakeLabel.rate(review.metadata, review.round["type_revision"]["schema"])) {
             if let text = review.metadata["hint"].display, !text.isEmpty { MediaCardHint(text: text) }
-            if canDecide, !review.dispositions.isEmpty { decision }
+            if review.state == "open", !state.decision.isUnknown, !review.dispositions.isEmpty { decision }
             extra()
         }
     }
 
     @ViewBuilder private var decision: some View {
         if let suggestion = review.suggestion { advice(suggestion) }
-        if review.candidates.count > 1 { MediaCandidatePicker(review: review, winner: $winner) }
-        TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...16)
+        if review.candidates.count > 1 { MediaCandidatePicker(review: review, winner: Binding { state.pick.value } set: { desk.choose($0, in: state) }) }
+        TextField("Decision note", text: Binding { state.text } set: { desk.type($0, in: state) }, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...16)
             .accessibilityLabel("Decision note for \(name)")
         ViewThatFits(in: .horizontal) {
             HStack(spacing: Spacing.small) { buttons }
             VStack(alignment: .leading, spacing: Spacing.small) { buttons }
-        }.disabled(busy)
-        OwnerStepHint(text: busy ? "Working…" : blocked ?? next)
+        }.disabled(state.isBusy)
+        OwnerStepHint(text: state.isBusy ? "Working…" : blocked ?? next)
     }
 
     private func advice(_ suggestion: MediaSuggestion) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.small) {
             Text(suggestion.reason).checklistFont(.captionStrong).fixedSize(horizontal: false, vertical: true)
             if suggestion.isFlag {
-                Button("Clear flag") { clear(suggestion) }.buttonStyle(.link).checklistFont(.caption).disabled(busy)
+                Button("Clear flag") { desk.clear(suggestion, in: state) }.buttonStyle(.link).checklistFont(.caption).disabled(state.isBusy)
                     .accessibilityLabel("Clear flag, \(name)")
             }
         }
@@ -98,17 +94,10 @@ struct MediaDecisionCard<Extra: View>: View {
     }
 
     @ViewBuilder private func button(_ title: String, _ choice: String, prominent: Bool) -> some View {
-        let confirmed = confirmation(choice), step = MediaDecisionStep.decision(review, inspected: inspected, choice: confirmed)
-        let button = Button(title) { decide(confirmed) }.disabled(step != nil).help(step ?? title)
+        let confirmed = state.choice(choice), step = MediaDecisionStep.decision(review, inspected: inspected, choice: confirmed)
+        let button = Button(title) { Task { await desk.decide(confirmed, on: review, inspected, in: state) } }.disabled(step != nil).help(step ?? title)
             .accessibilityLabel("\(title), \(name)").accessibilityHint(step ?? "")
         if prominent { button.buttonStyle(.borderedProminent).tint(.checklistAccent) } else { button }
-    }
-
-    /// An unchanged suggestion is kept as it is. Any other choice or note is the owner's own decision.
-    private func confirmation(_ choice: String) -> MediaDecisionConfirmation {
-        let winner = review.candidates.count > 1 && !winner.isEmpty ? winner : nil
-        return .init(disposition: choice, note: note, winner: winner,
-                     suggestion: review.suggestion.flatMap { $0.keeps(choice, note: note, winner: winner) ? $0.id : nil })
     }
 
     private var name: String { MediaTakeLabel.text(review.metadata) ?? review.target.text("title") ?? review.targetID }
@@ -121,8 +110,8 @@ struct MediaDecisionCard<Extra: View>: View {
 
     /// What a single button still needs.
     private var next: String? {
-        if review.candidates.count > 1, winner.isEmpty { return "Choose the approved candidate to accept one." }
-        return note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Write a note to request changes." : nil
+        if review.candidates.count > 1, state.pick.value.isEmpty { return "Choose the approved candidate to accept one." }
+        return state.text.isBlank ? "Write a note to request changes." : nil
     }
 }
 

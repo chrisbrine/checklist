@@ -2,7 +2,6 @@ import SwiftUI
 import XCTest
 @testable import ChecklistMedia
 @testable import ChecklistOwner
-@testable import ChecklistPreferences
 @testable import ChecklistStyle
 @testable import ChecklistTransport
 
@@ -46,7 +45,9 @@ final class MediaPageNoteTests: MediaPageCase {
             var saved: [OpaqueID: WatchValue] = [:]
             for _ in 0..<100 where saved.isEmpty { saved = try await MediaPageNetwork.notes(fixture); try await Task.sleep(for: .milliseconds(20)) }
             views[0].close()
-            try await assertGroupDecision(leavesOut: ["item-1"], notes: saved)
+            let decided = try group(notes: saved)
+            XCTAssertEqual(decided.items.map { $0["item_id"].string }, ["item-0"], "Only a note of the owner keeps an item out of a group decision")
+            XCTAssertEqual(saved.keys.map(\.self), ["item-1".opaqueID])
             let view = try await MediaPageNetwork.page(fixture)
             defer { view.close() }
             try await view.wait("the notes of the next visit") { self.notes(view).map(\.stringValue) == [self.correction.note, mine] && view.isEnabled(self.keep(1)) }
@@ -58,18 +59,6 @@ final class MediaPageNoteTests: MediaPageCase {
             let kept = try await MediaPageNetwork.notes(fixture)
             XCTAssertTrue(kept.isEmpty, "\(kept)")
         }
-    }
-
-    /// Only a note of the owner keeps an item out of a group decision.
-    private func assertGroupDecision(leavesOut items: [String], notes: [OpaqueID: WatchValue]) async throws {
-        let entries = (0..<2).map { ["item_id": "item-\($0)", "expected_revision": 3, "target_id": "target-\($0)", "review_basis_signature": fixtureDigest,
-                                     "title": "Item \($0)", "disposition": "pending", "candidate_ids": ["candidate-\($0)"]] as [String: Any] }
-        let client = try OwnerFixture { _, _, _ in false }.client
-        let query = MediaBulkSelection(api: .init(client: client, project: "p"), round: "round", list: .null, explicit: nil, filter: .object([:]))
-        let preview = try MediaBulkPreview(snapshot: wire(["unpublished": 0, "entries": entries]), query: query,
-                                           choice: .init(disposition: .accepted, note: "", undecidedOnly: true), drafts: notes)
-        XCTAssertEqual(preview.items.count, 2 - items.count, "\(preview.omissions)")
-        XCTAssertEqual(Set(notes.keys), Set(items.map(\.opaqueID)))
     }
 
     /// Another view of the same item, such as Closer look, saves a note. The card shows it when it reads again.
