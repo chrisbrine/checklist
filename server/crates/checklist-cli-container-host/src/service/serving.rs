@@ -25,7 +25,7 @@ use crate::{
     staging::Stager,
 };
 use checklist_cli_container_relay::{
-    ActiveSession, ConversationTarget, RECHECK_BOUND, Registry, Supervisor, Tools,
+    ActiveSession, ConversationTarget, RECHECK_BOUND, Registry, Supervisor, Tools, unavailable,
 };
 use checklist_cli_host::shim::{
     self,
@@ -82,7 +82,7 @@ impl Stores {
             channel.recheck()?;
             let diagnostics =
                 run_diagnostics_on(channel.requests.reader()?, channel.replies.writer()?);
-            return runtime.block_on(diagnostics).map_err(Refusal::from);
+            return Ok(runtime.block_on(diagnostics)?);
         };
         let issuer = &channel.issuer;
         let store = match self.0.get(issuer) {
@@ -95,7 +95,7 @@ impl Stores {
         };
         let outcome = runtime
             .block_on(serve(channel, workspace, &store, self))
-            .map_err(Refusal::from);
+            .map_err(|error| unavailable(format_args!("channel ended: {error}")));
         runtime.shutdown_timeout(Duration::from_millis(100));
         outcome
     }
@@ -121,14 +121,35 @@ async fn serve(
         read_cwd: Cwd::read,
     };
     let shared = workspace.shared.is_some();
-    let result = serve_io(&mut host, (store.origin(), shared), input, output).await;
-    if let Err(error) = &result {
-        eprintln!("checklist-container-host: channel ended: {error}");
-    }
+    let result = serve_until_left(&mut host, (store.origin(), shared), input, output).await;
     if let Some(key) = channel.channel_key() {
         store.declared.remove(&key);
     }
     result
+}
+
+/// Serve the channel until it ends. A client may leave while the host still writes a reply, for
+/// example a command that its caller stopped. That is an end and no refusal (CL-830). Every other
+/// error, and an end after a recheck latched a refusal, stays an error.
+async fn serve_until_left(
+    host: &mut impl Host,
+    route: (&str, bool),
+    input: impl AsyncRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    match serve_io(host, route, input, output).await {
+        Err(error) if client_left(&error, host.recovers()) => {
+            eprintln!("checklist-container-host: channel ended: its client left ({error})");
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// `recovers` is false once a recheck refused the channel (`Host::recovers`).
+fn client_left(error: &io::Error, recovers: bool) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset};
+    recovers && matches!(error.kind(), BrokenPipe | ConnectionReset)
 }
 
 /// Run the shim front end on the provider's stdio and the broker on `host`.
@@ -285,7 +306,7 @@ impl Sessions<'_> {
     async fn current(&self, thread: Uuid, reenroll: bool) -> io::Result<Option<Value>> {
         if reenroll { return Err(io::Error::other("container conversation must enroll again")); }
         let check = match (self.verified().await, self.workspace.shared.clone()) {
-            (Ok(()), Some(shared)) => tokio::task::spawn_blocking(move || shared.check(thread)).await.unwrap_or(Err(Refusal::Unavailable)),
+            (Ok(()), Some(shared)) => tokio::task::spawn_blocking(move || shared.check(thread)).await.unwrap_or_else(|error| Err(unavailable(error))),
             (outcome, _) => outcome,
         };
         check.map(|()| None).map_err(|refusal| {

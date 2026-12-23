@@ -262,10 +262,7 @@ async fn a_bindable_folder_lists_its_catalog_and_work_source_capture_before_any_
     let serving = fixture.channel(FOLDER, false, false);
     assert!(!serving.1.repo_bound && !serving.0.is_dynamic());
     serving.2.catalogs.remember(FOLDER, catalog("folder_tool"));
-    serving
-        .2
-        .catalogs
-        .remember(APPROVED, catalog("approved_tool"));
+    serving.2.catalogs.remember(APPROVED, catalog("approved_tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     for name in [
         "folder_tool",
@@ -331,5 +328,6 @@ async fn a_bindable_folder_whose_cwd_moved_after_admission_lists_no_work_source_
     assert!(!lists(&tools, "work_source_capture"));
 }
 
+mod ended_tests;
 mod relay_tests;
 mod verified_tests;

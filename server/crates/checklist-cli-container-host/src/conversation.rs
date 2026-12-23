@@ -91,6 +91,3 @@ pub fn codex_rollout(
         _ => Err(Refusal::NoSessionId),
     }
 }
-
-#[cfg(test)]
-mod tests;

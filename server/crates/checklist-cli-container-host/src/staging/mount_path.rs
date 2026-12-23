@@ -4,22 +4,22 @@ use serde::Deserialize;
 
 /// One entry of `docker inspect` `.Mounts`.
 #[derive(Deserialize)]
-pub struct Mount {
+pub(super) struct Mount {
     /// Docker mount type (e.g. `"bind"` or `"volume"`).
     #[serde(rename = "Type")]
-    pub kind: String,
+    pub(super) kind: String,
     /// Host source path of the mount.
     #[serde(rename = "Source")]
-    pub source: String,
+    pub(super) source: String,
     /// Container destination path of the mount.
     #[serde(rename = "Destination")]
-    pub destination: String,
+    pub(super) destination: String,
 }
 
 /// The bind mount whose destination is the longest component prefix of `workspace`, and
 /// the rest of the path beneath it. A longer mount of another type shadows a bind, so
 /// it returns `None` rather than falling back.
-pub fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> Option<(&'a str, &'a str)> {
+pub(super) fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> Option<(&'a str, &'a str)> {
     if !canonical(workspace) {
         return None;
     }

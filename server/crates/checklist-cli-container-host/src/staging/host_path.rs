@@ -7,12 +7,12 @@
 //! with `openat2` and no symlink, and requires the admitted (device, inode) from both the
 //! host path and the container path. The path never comes from container text alone.
 
-use super::refused;
-use crate::contained::open_at;
-use checklist_cli_container_relay::{
-    docker::docker_inspect,
+use super::{
     mount_path::{Mount, choose},
+    refused,
 };
+use crate::contained::open_at;
+use checklist_cli_container_relay::docker::docker_inspect;
 use std::{
     fs::File,
     io,

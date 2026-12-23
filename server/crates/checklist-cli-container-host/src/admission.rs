@@ -4,6 +4,7 @@ use crate::{
     Refusal,
     container::{LiveContainer, resolve},
     procfs::{Process, Stat},
+    unavailable,
 };
 use checklist_cli_native_proof::descriptor_holders::{HolderRule, Scope, is_refusal, verify_rules};
 use std::{path::Path, time::Duration};
@@ -211,8 +212,7 @@ fn holder_refusal(error: std::io::Error) -> Refusal {
     if is_refusal(&error) {
         return Refusal::ExtraHolder;
     }
-    eprintln!("checklist-container-host: holder check failed: {error}");
-    Refusal::Unavailable
+    unavailable(format_args!("holder check failed: {error}"))
 }
 
 #[cfg(test)]

@@ -12,13 +12,13 @@ pub mod serving;
 mod workspace;
 
 use crate::{
-    Refusal, admission::{Admission, Policy, ProviderKind, admit, admit_read_only},
+    Refusal, unavailable, admission::{Admission, Policy, ProviderKind, admit, admit_read_only},
     config::{Config, Issuer}, container::{LiveContainer, docker_id, inspect_all, members},
-    passing::receive_stdio, procfs::{Process, Stat}, stdio::Stdio,
+    gate::{Gate, Permit}, passing::receive_stdio, procfs::{Process, Stat}, stdio::Stdio,
 };
 use crate::shim::{answer, answer_with_pin};
 use checklist_cli_container_relay::{
-    Gate, Permit, accept_loop, read_only_socket_path, retry_transient_holder, spawn_accept,
+    accept_loop, read_only_socket_path, retry_transient_holder, spawn_accept,
 };
 use std::{
     io,
@@ -198,7 +198,7 @@ impl Host {
             .set_read_timeout(Some(IO_TIMEOUT))
             .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)));
         let admitted = timeouts
-            .map_err(Refusal::from)
+            .map_err(|error| unavailable(format_args!("no time limit on a shim socket: {error}")))
             .and_then(|()| self.admit(stream, read_only));
         let mut permit = Some(permit);
         let outcome = admitted.and_then(|channel| {
@@ -305,7 +305,7 @@ impl Host {
     fn slot(&self, container: &str, read_only: bool) -> Result<Permit, Refusal> {
         let pool = if read_only { &self.live_ro } else { &self.live };
         pool.acquire(container)
-            .map_err(|_| Refusal::Unavailable)?
+            .map_err(|_| unavailable("the channel slots are not usable"))?
             .ok_or(Refusal::Busy)
     }
 }

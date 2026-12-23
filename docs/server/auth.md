@@ -576,7 +576,9 @@ of its Docker scope (`/sys/fs/cgroup/system.slice/docker-<id>.scope`) and of the
 scope's child cgroups. It keeps a listed PID only while the process is still in the
 container's PID namespace or in that cgroup tree, so a reused PID is not read. One
 pass checks every stdio object of the channel, and it reads each descriptor table
-once (threads that share a table count once). Limit: the check does not read
+once (threads that share a table count once). It skips an open file or folder whose
+path is longer than 4,096 bytes, which the kernel cannot show (`ENAMETOOLONG`), after
+it checked that the descriptor is no pipe and no socket. Limit: the check does not read
 processes outside the container. Such a process can hold a descriptor of the
 container in these ways. A process inside the container passes it out, which is
 inside the accepted trust domain. A host root process takes it, and the host is
@@ -765,6 +767,11 @@ for the rest of its turn.
   The Linux machine broker's Codex holder scan resumes in the same way.
 - **Journal.** A channel that ends with an I/O error logs
   `checklist-container-host: channel ended: <error>` before `refused HOST_UNAVAILABLE`.
+  A client that leaves while the host still writes a reply is no refusal: the log says
+  `channel ended: its client left`, and nothing more (CL-830). Every other
+  `HOST_UNAVAILABLE` has a line with its reason: `operating error at <file>:<line>`,
+  `holder check failed`, `sock_diag peer query failed`, or a recheck that panicked, passed
+  too late or still runs. A refusal that a recheck latched logs its code.
   A lost broker connection logs
   `broker connection ended (<error>); the next call connects again`, and the
   front end logs `Checklist broker connected again`. A pair that the broker ended

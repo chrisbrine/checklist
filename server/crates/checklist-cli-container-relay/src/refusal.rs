@@ -74,9 +74,23 @@ impl Refusal {
     }
 }
 
+/// `HOST_UNAVAILABLE`: the host cannot tell whether the channel is right. The shim gets only the
+/// code, so the log gets the reason.
+pub fn unavailable(reason: impl std::fmt::Display) -> Refusal {
+    eprintln!("checklist-container-host: {reason}");
+    Refusal::Unavailable
+}
+
 impl From<std::io::Error> for Refusal {
-    fn from(_: std::io::Error) -> Self {
-        Self::Unavailable
+    /// The system's error text names no object, so the log also gets the place of the `?`.
+    #[track_caller]
+    fn from(error: std::io::Error) -> Self {
+        let place = std::panic::Location::caller();
+        unavailable(format_args!(
+            "operating error at {}:{}: {error}",
+            place.file(),
+            place.line()
+        ))
     }
 }
 

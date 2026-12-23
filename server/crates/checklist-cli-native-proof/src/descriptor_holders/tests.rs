@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod foreign_holder;
+
 use super::*;
 use std::os::unix::fs::symlink;
 

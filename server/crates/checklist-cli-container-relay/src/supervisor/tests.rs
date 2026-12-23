@@ -225,3 +225,27 @@ async fn an_operating_error_refuses_one_call_and_a_refusal_still_latches() {
         "a latched refusal runs no recheck"
     );
 }
+
+/// CL-830: a call that a slow recheck refused can say how long that recheck runs. A finished
+/// recheck leaves nothing to explain; it logged its own reason.
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_running_recheck_explains_an_unavailable_call() {
+    let gate = TestGate::new();
+    let probe = Arc::clone(&gate);
+    let recheck = move || {
+        probe.wait_until_released(Duration::from_secs(4));
+        Err(Refusal::Unavailable)
+    };
+    let bound = Duration::from_millis(80);
+    let supervisor = Supervisor::new(recheck, bound, false);
+    assert_eq!(supervisor.unfinished(), None);
+    assert_eq!(supervisor.check().await, Err(Refusal::Unavailable));
+    assert!(supervisor.unfinished().is_some_and(|time| time >= bound));
+    gate.release();
+    gate.wait_finished().await;
+    while supervisor.unfinished().is_some() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let state = supervisor.is_verified_nonblocking();
+    assert_eq!(state, Err(Refusal::Unavailable));
+}

@@ -14,8 +14,10 @@ pub use checklist_cli_capture::file_scopes::contained;
 pub mod container;
 pub mod conversation;
 #[cfg(target_os = "linux")]
+mod gate;
+#[cfg(target_os = "linux")]
 mod machine;
-pub mod passing;
+pub use checklist_cli_host::{passing, stdio};
 pub use checklist_cli_native_proof::procfs;
 #[cfg(target_os = "linux")]
 mod relay;
@@ -24,6 +26,6 @@ pub mod service;
 pub mod shim;
 #[cfg(any(target_os = "linux", test))]
 pub mod staging;
-pub mod stdio;
 
 pub use checklist_cli_container_relay::Refusal;
+pub(crate) use checklist_cli_container_relay::unavailable;
