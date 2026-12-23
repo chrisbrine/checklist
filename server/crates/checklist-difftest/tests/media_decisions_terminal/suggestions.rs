@@ -4,7 +4,7 @@ use crate::deletions::{Deletions, SLICE};
 use crate::identity_fixture::{PROJECT, RECOVERY_TEST_KEY, sign_command};
 use crate::round_fixture::{RoundFixture, fault, success};
 use checklist_domain::identity::Audience;
-use checklist_store_admission::ReceiptOutcome;
+use checklist_store_admission::{Receipt, ReceiptOutcome};
 use checklist_store_media_authoring::Method as A;
 use checklist_store_media_decisions::Method as M;
 use checklist_store_media_intake::Method as P;
@@ -60,7 +60,7 @@ async fn a_draft_suggestion_is_adoptable_after_publication() {
     assert_eq!(refused.unwrap_err(), "MEDIA_BASIS_CHANGED");
 }
 
-fn decisions(h: &RoundFixture) -> MediaDecisions {
+pub(crate) fn decisions(h: &RoundFixture) -> MediaDecisions {
     let (store, identity) = (h.fixture.store.clone(), h.fixture.service.clone());
     MediaDecisions::new(store, identity, RECOVERY_TEST_KEY, 1)
 }
@@ -74,7 +74,7 @@ async fn item(h: &RoundFixture, round: &Value, title: &str) -> Value {
     h.author(A::ItemCreate, &args).await
 }
 
-async fn read(h: &RoundFixture, round: &Value, item: &Value) -> Value {
+pub(crate) async fn read(h: &RoundFixture, round: &Value, item: &Value) -> Value {
     let (service, args) = (&h.fixture.service, json!({"round_id":round,"item_id":item}));
     let access = &h.fixture.owner.access_token;
     let item = service.read_media(access, A::ItemGet, PROJECT, &args).await;
@@ -101,6 +101,16 @@ async fn suggest(
     let args = json!({"round_id":round,"expected_revision":read["revision"],
         "observed_context_token":read["observed_context_token"],
         "disposition":disposition,"note":note,"items":[entry]});
+    let done = success(send_suggestion(h, decisions, &args).await).unwrap();
+    assert_eq!(done["decisions"][0]["target_phase"], "draft");
+    done["decisions"][0].clone()
+}
+
+pub(crate) async fn send_suggestion(
+    h: &RoundFixture,
+    decisions: &MediaDecisions,
+    args: &Value,
+) -> Receipt {
     let access = &h.worker.access_token;
     let admission = h.fixture.service.mint(access, Audience::Agent).await;
     let admission = admission.unwrap();
@@ -109,13 +119,11 @@ async fn suggest(
         admission: Some(admission.proof()),
         signature: None,
     };
-    let receipt = decisions.write(access, M::Suggest, PROJECT, &args, mutation);
-    let done = success(receipt.await.map_err(fault).unwrap()).unwrap();
-    assert_eq!(done["decisions"][0]["target_phase"], "draft");
-    done["decisions"][0].clone()
+    let receipt = decisions.write(access, M::Suggest, PROJECT, args, mutation);
+    receipt.await.map_err(fault).unwrap()
 }
 
-async fn publish(worker: &Deletions, round: &Value) {
+pub(crate) async fn publish(worker: &Deletions, round: &Value) {
     let fixture = &worker.h.fixture;
     let (store, identity) = (fixture.store.clone(), fixture.service.clone());
     let intake = MediaIntake::new(identity, store, RECOVERY_TEST_KEY, 1, None);

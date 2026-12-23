@@ -4,6 +4,8 @@
 mod deletions;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "media_decisions_terminal/only_candidate.rs"]
+mod only_candidate;
 #[path = "media_decisions_terminal/receipts.rs"]
 mod receipts;
 #[path = "media_decisions/round_fixture.rs"]
