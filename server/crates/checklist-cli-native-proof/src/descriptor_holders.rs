@@ -191,41 +191,135 @@ fn process_holds(
     };
     let mut read: Vec<i32> = Vec::new();
     for thread in threads {
-        let thread = thread?;
+        let Some(thread) = next_entry(thread)? else {
+            break;
+        };
         let Some(tid) = numeric(&thread.file_name()) else {
             continue;
         };
         if read.iter().any(|done| same_table(proc, *done, tid)) {
             continue;
         }
-        if let Some(descriptors) = inventory(&thread.path().join("fd"))? {
-            table_holds(descriptors, links, &mut held, deadline)?;
+        if scan_thread_table(proc, &thread.path(), links, &mut held, deadline)? {
             read.push(tid);
         }
     }
     Ok(held)
 }
 
+fn scan_thread_table(
+    proc: &Path,
+    thread_dir: &Path,
+    links: &[&str],
+    held: &mut [bool],
+    deadline: (Instant, Clock<'_>),
+) -> io::Result<bool> {
+    let Some(descriptors) = inventory(&thread_dir.join("fd"))? else {
+        return Ok(false);
+    };
+    table_holds(proc, descriptors, links, held, deadline)
+}
+
+fn next_entry(entry: io::Result<fs::DirEntry>) -> io::Result<Option<fs::DirEntry>> {
+    match entry {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if vanished(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+enum DescriptorRead {
+    Target(std::path::PathBuf),
+    Skip,
+    ThreadVanished,
+}
+
 fn table_holds(
+    proc: &Path,
     descriptors: ReadDir,
     links: &[&str],
     held: &mut [bool],
     (deadline, clock): (Instant, Clock<'_>),
-) -> io::Result<()> {
+) -> io::Result<bool> {
     for entry in descriptors {
         if clock() >= deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, OutOfTime));
         }
-        let target = match fs::read_link(entry?.path()) {
-            Ok(target) => target,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+        let Some(entry) = next_entry(entry)? else {
+            return Ok(false);
+        };
+        let target = match read_descriptor_target(proc, &entry.path(), links)? {
+            DescriptorRead::Target(target) => target,
+            DescriptorRead::Skip => continue,
+            DescriptorRead::ThreadVanished => return Ok(false),
         };
         for (slot, link) in held.iter_mut().zip(links) {
             *slot |= target == Path::new(link);
         }
     }
-    Ok(())
+    Ok(true)
+}
+
+fn read_descriptor_target(proc: &Path, path: &Path, links: &[&str]) -> io::Result<DescriptorRead> {
+    match fs::read_link(path) {
+        Ok(target) => Ok(DescriptorRead::Target(target)),
+        Err(error) if is_esrch(&error) => Ok(DescriptorRead::ThreadVanished),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DescriptorRead::Skip),
+        Err(error) => match check_long_non_ipc(proc, path, &error, links) {
+            Some(disposition) => Ok(disposition),
+            None => Err(error),
+        },
+    }
+}
+
+/// On Linux `/proc/<pid>/fd/<n>`, `readlink` calls `d_path()`, which returns `ENAMETOOLONG`
+/// when an open regular file or directory has a path longer than `PATH_MAX` (4096 bytes).
+/// Kernel IPC objects (`pipe:[ino]`, `socket:[ino]`) never exceed ~30 bytes; verify via
+/// `stat(2)` on the real `/proc` magic link (no path resolution) that the fd is neither a
+/// FIFO nor a socket before skipping it.
+#[cfg(target_os = "linux")]
+fn check_long_non_ipc(
+    proc: &Path,
+    path: &Path,
+    error: &io::Error,
+    links: &[&str],
+) -> Option<DescriptorRead> {
+    use std::os::unix::fs::FileTypeExt;
+    if proc != Path::new("/proc")
+        || error.raw_os_error() != Some(libc::ENAMETOOLONG)
+        || !links
+            .iter()
+            .all(|link| link.starts_with("pipe:[") || link.starts_with("socket:["))
+    {
+        return None;
+    }
+    match fs::metadata(path) {
+        Ok(meta) if !meta.file_type().is_fifo() && !meta.file_type().is_socket() => {
+            Some(DescriptorRead::Skip)
+        }
+        Err(err) if is_esrch(&err) => Some(DescriptorRead::ThreadVanished),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Some(DescriptorRead::Skip),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn check_long_non_ipc(_: &Path, _: &Path, _: &io::Error, _: &[&str]) -> Option<DescriptorRead> {
+    None
+}
+
+fn vanished(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || is_esrch(error)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn is_esrch(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn is_esrch(_: &io::Error) -> bool {
+    false
 }
 
 /// `kcmp(KCMP_FILES)`: the two tasks share one descriptor table. Only the real
@@ -246,201 +340,10 @@ fn same_table(_: &Path, _: i32, _: i32) -> bool {
 fn inventory(path: &Path) -> io::Result<Option<ReadDir>> {
     match fs::read_dir(path) {
         Ok(entries) => Ok(Some(entries)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if vanished(&error) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
-
-    fn rule<'a>(allowed: &'a [i32], required: i32) -> HolderRule<'a> {
-        HolderRule {
-            link: "pipe:[9]",
-            allowed,
-            required,
-        }
-    }
-
-    #[test]
-    fn holders_admit_only_the_allowed_set_with_the_required_holder() {
-        let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
-        for path in ["10/task/10/fd", "20/task/21/fd", "30/task/30/fd"] {
-            fs::create_dir_all(root.join(path)).unwrap();
-        }
-        symlink("pipe:[9]", root.join("10/task/10/fd/1")).unwrap();
-        symlink("pipe:[9]", root.join("20/task/21/fd/0")).unwrap();
-        let budget = Duration::from_millis(750);
-        let both = verify_holders(&root, &rule(&[10, 20], 10), budget);
-        let missing_required = verify_holders(&root, &rule(&[10, 20, 40], 40), budget);
-        let extra = verify_holders(&root, &rule(&[10], 10), budget);
-        symlink("pipe:[9]", root.join("30/task/30/fd/4")).unwrap();
-        let third = verify_holders(&root, &rule(&[10, 20], 10), budget);
-        fs::remove_dir_all(root).unwrap();
-        assert!(both.is_ok());
-        assert!(missing_required.is_err());
-        assert!(extra.is_err());
-        assert!(third.is_err());
-    }
-
-    #[test]
-    fn one_pass_checks_every_rule_and_reads_only_the_scope() {
-        let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
-        for path in [
-            "10/task/10/fd",
-            "20/task/20/fd",
-            "20/task/22/fd",
-            "30/task/30/fd",
-        ] {
-            fs::create_dir_all(root.join(path)).unwrap();
-        }
-        symlink("pipe:[9]", root.join("10/task/10/fd/1")).unwrap();
-        symlink("socket:[7]", root.join("20/task/22/fd/0")).unwrap();
-        symlink("pipe:[9]", root.join("30/task/30/fd/4")).unwrap();
-        let rules = [
-            rule(&[10], 10),
-            HolderRule {
-                link: "socket:[7]",
-                allowed: &[20],
-                required: 20,
-            },
-        ];
-        let budget = Duration::from_millis(750);
-        let check = |pids: &[i32]| verify_rules(&root, &Scope::Only(pids), &rules, budget);
-        let scoped = check(&[10, 20]);
-        let ended_listed = check(&[10, 20, 99]);
-        let outside_read = check(&[10, 20, 30]);
-        let required_unread = check(&[10]);
-        let all = verify_rules(&root, &Scope::All, &rules, budget);
-        fs::remove_dir_all(&root).unwrap();
-        assert!(scoped.is_ok(), "a holder outside the scope is not read");
-        assert!(
-            ended_listed.is_ok(),
-            "a listed process that ended holds nothing"
-        );
-        assert!(outside_read.is_err(), "a holder inside the scope is found");
-        assert!(required_unread.is_err());
-        assert!(all.is_err());
-    }
-
-    #[test]
-    fn duplicate_links_mark_every_matching_rule_held() {
-        let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
-        for path in ["10/task/10/fd", "20/task/20/fd"] {
-            fs::create_dir_all(root.join(path)).unwrap();
-        }
-        symlink("socket:[7]", root.join("10/task/10/fd/3")).unwrap();
-        let rules = [
-            HolderRule {
-                link: "socket:[7]",
-                allowed: &[10, 20],
-                required: 10,
-            },
-            HolderRule {
-                link: "socket:[7]",
-                allowed: &[10],
-                required: 10,
-            },
-        ];
-        let budget = Duration::from_millis(750);
-        let ok = verify_rules(&root, &Scope::Only(&[10, 20]), &rules, budget);
-        symlink("socket:[7]", root.join("20/task/20/fd/4")).unwrap();
-        let refused = verify_rules(&root, &Scope::Only(&[10, 20]), &rules, budget);
-        fs::remove_dir_all(&root).unwrap();
-        assert!(ok.is_ok());
-        assert!(refused.is_err());
-    }
-
-    /// A clock that moves `step` forward each time a scan reads it.
-    fn stepping(step: Duration) -> impl Fn() -> Instant {
-        let (start, reads) = (Instant::now(), std::cell::Cell::new(0));
-        move || {
-            reads.set(reads.get() + 1);
-            start + step * reads.get()
-        }
-    }
-
-    /// A fake `/proc` tree: one descriptor table for each PID, with its links.
-    fn fake_proc(tables: &[(i32, &[&str])]) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
-        for (pid, links) in tables {
-            let fd = root.join(format!("{pid}/task/{pid}/fd"));
-            fs::create_dir_all(&fd).unwrap();
-            let named = links.iter().enumerate();
-            named.for_each(|(number, link)| symlink(link, fd.join(number.to_string())).unwrap());
-        }
-        root
-    }
-
-    const STEP: Duration = Duration::from_millis(10);
-
-    /// CL-742: the first pass runs out of time at PID 20 (each descriptor read takes one
-    /// step); the resumed pass reads only PID 20 with a new budget and passes. A single
-    /// pass, as before CL-742, fails with `TimedOut`.
-    #[test]
-    fn a_pass_that_runs_out_of_time_resumes_and_passes() {
-        let root = fake_proc(&[(10, &["pipe:[9]"]), (20, &["pipe:[9]"])]);
-        let scope = Scope::Only(&[10, 20]);
-        let rules = [rule(&[10, 20], 10)];
-        let budget = STEP + STEP / 2;
-        let clock = stepping(STEP);
-        let single = Scan::new(&rules, &clock).pass(&root, &[10, 20], budget);
-        let resumed = verify_rules_on(&root, &scope, &rules, budget, &stepping(STEP));
-        fs::remove_dir_all(&root).unwrap();
-        assert!(single.is_err_and(|error| is_out_of_time(&error)));
-        assert!(resumed.is_ok(), "{resumed:?}");
-    }
-
-    /// A check that runs out of time in both passes fails as an operating error.
-    #[test]
-    fn a_check_that_runs_out_of_time_twice_is_an_operating_error() {
-        let root = fake_proc(&[(10, &["pipe:[9]"])]);
-        let budget = STEP / 2;
-        let rules = [rule(&[10], 10)];
-        let outcome = verify_rules_on(&root, &Scope::Only(&[10]), &rules, budget, &stepping(STEP));
-        fs::remove_dir_all(&root).unwrap();
-        let error = outcome.unwrap_err();
-        assert!(!is_refusal(&error));
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(error.to_string(), "descriptor holder check ran out of time");
-    }
-
-    /// A resumed pass keeps the refusal semantics: a holder outside the rule refuses, and
-    /// a required holder that no process holds refuses after the last process.
-    #[test]
-    fn a_resumed_pass_still_refuses_an_extra_or_a_missing_holder() {
-        let tables: [(i32, &[&str]); 3] = [
-            (10, &["pipe:[9]"]),
-            (20, &["socket:[1]"]),
-            (30, &["pipe:[9]"]),
-        ];
-        let root = fake_proc(&tables);
-        let budget = STEP * 2 + STEP / 2;
-        let check = |rules: &[HolderRule<'_>], pids: &[i32]| {
-            verify_rules_on(&root, &Scope::Only(pids), rules, budget, &stepping(STEP))
-        };
-        let extra = check(&[rule(&[10], 10)], &[10, 20, 30]);
-        let missing = check(&[rule(&[10, 20, 30, 40], 40)], &[10, 20, 30]);
-        fs::remove_dir_all(&root).unwrap();
-        assert!(extra.is_err_and(|error| is_refusal(&error)));
-        assert!(missing.is_err_and(|error| is_refusal(&error)));
-    }
-
-    /// Run as root on the target host: `--ignored --nocapture measure_full_proc_scan`.
-    #[test]
-    #[ignore = "reads the real /proc; a timing measure, not a check"]
-    fn measure_full_proc_scan() {
-        let none = HolderRule {
-            link: "pipe:[0]",
-            allowed: &[],
-            required: 0,
-        };
-        for _ in 0..5 {
-            let start = Instant::now();
-            let result = verify_holders(Path::new("/proc"), &none, Duration::from_secs(30));
-            eprintln!("full /proc holder scan: {:?} {result:?}", start.elapsed());
-        }
-    }
-}
+mod tests;
