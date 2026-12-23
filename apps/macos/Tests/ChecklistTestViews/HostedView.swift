@@ -109,6 +109,19 @@ package final class HostedView {
         _ = Self.flag("accessibilityPerformPress", of: try XCTUnwrap(find(button)))
     }
 
+    /// Presses every button of this name, one after another. After each press one more `mark` must stand there.
+    package func pressEach(_ button: String, until mark: String) async throws {
+        try await wait("an enabled “\(button)” button") { isEnabled(button) }
+        for place in named(button).indices {
+            _ = Self.flag("accessibilityPerformPress", of: named(button)[place])
+            try await wait("“\(mark)” number \(place + 1)") { places(of: mark) > place }
+        }
+    }
+
+    private func places(of mark: String) -> Int {
+        elements.count { element in ["accessibilityLabel", "accessibilityValue"].contains { Self.value($0, of: element) as? String == mark } }
+    }
+
     /// Presses a button as it stands now, or nothing when it is gone or disabled.
     package func pressNow(_ button: String) {
         if isEnabled(button), let found = find(button) { _ = Self.flag("accessibilityPerformPress", of: found) }
@@ -156,9 +169,11 @@ package final class HostedView {
                                      with: NSNumber(value: on), with: "AXEnhancedUserInterface" as NSString)
     }
 
-    private func find(_ button: String) -> NSObject? {
+    private func find(_ button: String) -> NSObject? { named(button).first }
+
+    private func named(_ button: String) -> [NSObject] {
         let roles = [NSAccessibility.Role.button, .link, .radioButton].map(\.rawValue)
-        return elements.first { element in
+        return elements.filter { element in
             (Self.value("accessibilityRole", of: element) as? String).map(roles.contains) == true &&
                 ["accessibilityLabel", "accessibilityTitle"].contains { Self.value($0, of: element) as? String == button }
         }

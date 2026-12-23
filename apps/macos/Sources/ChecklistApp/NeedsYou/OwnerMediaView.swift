@@ -38,12 +38,12 @@ struct OwnerMediaView: View {
             else if reasons.isEmpty, state.decision.result == nil { ProgressView("Opening review…") }
             receipts
             if page == nil || state.review == nil {
-                Button("Refresh review") { Task { await refresh(useCurrentTarget: true) } }.disabled(isBusy)
+                Button("Refresh review") { press { await refresh(useCurrentTarget: true) } }.disabled(isBusy)
                 OwnerStepHint(text: isBusy && state.review != nil ? "Working. The buttons return when this step ends." : nil)
             }
         }
         .onAppear { desk.open(state, isCard: page != nil) }
-        .onDisappear { desk.close(state, isCard: page != nil) }
+        .onDisappear { desk.close(state, isCard: page != nil, didSend: didSend) }
         .task { await refresh() }
         .onChange(of: state.chances) { if page == nil { Task { await refresh() } } }
         .onChange(of: state.changes) { didSend() }
@@ -57,14 +57,17 @@ struct OwnerMediaView: View {
     private var receipts: some View {
         MediaReceipts(notice: contextNotice, context: contextApproval, publication: publication,
                       decision: page == nil || state.decision.isUnknown ? state.decision.result : nil, busy: isBusy,
-                      acknowledge: state.decision.isReceipt ? { Task { await desk.settle(state) } } : nil, refresh: check)
+                      acknowledge: state.decision.isReceipt ? { press { await desk.settle(state) } } : nil,
+                      refresh: { press {
+                          await refresh()
+                          if page != nil { desk.need(state) }
+                      } })
     }
 
-    private func check() {
-        Task {
-            await refresh()
-            if page != nil { desk.need(state) }
-        }
+    /// A new step takes the reason of the last one away.
+    private func press(_ step: @escaping @MainActor () async -> Void) {
+        (issue, state.issue) = (nil, nil)
+        Task { await step() }
     }
 
     private func inspected(_ review: MediaReview) -> Binding<Set<MediaOriginal>> {
@@ -92,13 +95,13 @@ struct OwnerMediaView: View {
                 if let winner = choice.winner { Text(winner) }
                 OwnerStepButton("Retry original decision",
                                 blocked: MediaDecisionStep.decision(review, inspected: watched.originals(of: review), choice: choice)) {
-                    Task { await desk.retry(on: review, watched.originals(of: review), in: state) }
+                    press { await desk.retry(on: review, watched.originals(of: review), in: state) }
                 }
             } else if case .none = state.decision, page == nil {
                 MediaDecisionForm(review: review, inspected: watched.originals(of: review), disposition: $disposition,
                                   note: Binding { state.note.own } set: { desk.typeOwn($0, in: state) },
-                                  winner: Binding { state.pick.own } set: { desk.choose($0, in: state) }) { choice in
-                    Task { await desk.decide(choice, on: review, watched.originals(of: review), in: state) }
+                                  winner: Binding { state.pick.own } set: { desk.chooseOwn($0, in: state) }) { choice in
+                    press { await desk.decide(choice, on: review, watched.originals(of: review), in: state) }
                 }
             }
         }
@@ -164,8 +167,7 @@ struct OwnerMediaView: View {
     }
 
     private func inspection(_ review: MediaReview) -> MediaInspection? {
-        guard let target = review.inspection, Set(target.evidence).isSubset(of: watched.originals(of: review)) else { return nil }
-        return target
+        review.inspection.flatMap { Set($0.evidence).isSubset(of: watched.originals(of: review)) ? $0 : nil }
     }
 
     @MainActor private func run(repeatsEndedReads: Bool = false, _ perform: () async throws -> Void) async {
@@ -180,15 +182,16 @@ struct OwnerMediaView: View {
     }
 
     /// The steps of a round in preparation belong to this view. The desk reads the rest.
+    /// A receipt comes first: a form shows it alone, until the owner has seen it.
     @MainActor private func refresh(useCurrentTarget: Bool = false) async {
         await run(repeatsEndedReads: true) {
-            let context = try await recoverContext()
-            if let context {
+            if page == nil, try await desk.recover(state) { return }
+            if let context = try await recoverContext() {
                 try await desk.show(context, in: state)
                 if context.needsProjectContext || context.hasContextAttention { return }
             }
             if try await recoverPublication(useCurrentTarget: useCurrentTarget) { return }
-            if page == nil { try await desk.refresh(state, listed: !useCurrentTarget && contextApproval == nil) }
+            if page == nil { try await desk.load(state, listed: !useCurrentTarget && contextApproval == nil) }
             else if useCurrentTarget { desk.need(state) }
         }
     }
@@ -259,9 +262,7 @@ struct OwnerMediaView: View {
         _ result: OwnerResult, confirmation: MediaPublicationConfirmation, useCurrentTarget: Bool
     ) async throws {
         do {
-            if let current = try await confirmation.published(from: result, client: client, entry: entry) {
-                try await desk.show(current, in: state)
-            }
+            if let current = try await confirmation.published(from: result, client: client, entry: entry) { try await desk.show(current, in: state) }
         } catch WatchIssue.changed where useCurrentTarget && state.decision == .none {
             let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
             // An explicit refresh can start a decision for a new published basis.

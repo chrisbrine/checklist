@@ -102,8 +102,8 @@ final class MediaPageNetwork: @unchecked Sendable {
     let faults = Record<(item: Int, bytes: Data?, isNamed: Bool)>()
     /// The outcome of the next decisions: "pending" leaves it open.
     let outcome = Record<String?>()
-    /// An item whose read is refused, and the longest random time in seconds that an item read or a decision takes.
-    let refused = Record<Int?>(), jitter = Record<Double>(), sending = Record<Double>()
+    /// An item whose read is refused, whether decisions are refused, and the longest random time in seconds that an item read or a decision takes.
+    let refused = Record<Int?>(), denied = Record<Bool>(), jitter = Record<Double>(), sending = Record<Double>()
     private let sent = Record<(id: String, item: Int)>()
     private let decided = Record<(item: Int, disposition: String)>(), dismissed = Record<Int>(), leases = Record<String>()
     private let clips: [Data], sheet: Data
@@ -160,13 +160,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     private func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
         if let path = failing.values.last ?? nil, request.path.contains(path) { reply.json(503, ["error": ["code": "STORE_UNAVAILABLE"]]); return true }
         switch request.path {
-        case "/v1/workspace":
-            let rows = takes.indices.filter { disposition($0) == "pending" }.map { index in
-                ["id": item(index), "kind": "media", "project_id": "p", "project_name": "Fixture project", "title": "Review item", "status": "open",
-                 "target_id": target(index), "round_id": "round", "round_state": "open"]
-            }
-            OwnerFixture.respond(reply, data: ["owner_inbox": ["version": 1, "status": "open", "actionable_count": rows.count, "has_more": false,
-                                                               "next_cursor": NSNull(), "rows": rows]])
+        case "/v1/workspace": OwnerFixture.respond(reply, data: ["owner_inbox": inbox(request.query?.contains("owner_inbox_status=answered") == true)])
         case "/v1/queries/media_navigation":
             OwnerFixture.respond(reply, data: ["types": [["id": "video", "title": "Animation takes", "project_id": "p", "enabled": true]]])
         case "/v1/queries/media_round_header": OwnerFixture.respond(reply, data: round)
@@ -182,6 +176,15 @@ final class MediaPageNetwork: @unchecked Sendable {
         default: return transfer(request, reply)
         }
         return true
+    }
+
+    private func inbox(_ isAnswered: Bool) -> [String: Any] {
+        let rows = takes.indices.filter { disposition($0) == "pending" }.map { index in
+            ["id": item(index), "kind": "media", "project_id": "p", "project_name": "Fixture project", "title": "Waiting take \(index)", "status": "open",
+             "target_id": target(index), "round_id": "round", "round_state": "open"]
+        }
+        return ["version": 1, "status": isAnswered ? "answered" : "open", "actionable_count": rows.count, "has_more": false, "next_cursor": NSNull(),
+                "rows": isAnswered ? [] : rows]
     }
 
     private func item(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) {
@@ -289,16 +292,22 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     /// Checks the fences of a decision as the server does, for the one item and target that it names.
+    private func fencedItem(_ fields: [String: Any]) -> Int? {
+        let items = fields["items"] as? [[String: Any]] ?? []
+        guard let named = items.first, items.count == 1, let index = takes.indices.first(where: { item($0) == named["item_id"] as? String }),
+              named["target_id"] as? String == target(index), named["expected_revision"] as? Int == revision(index),
+              fields["manifest_id"] as? String == "manifest" else { return nil }
+        return index
+    }
+
     private func command(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) {
-        let fields = request.fields, items = fields["items"] as? [[String: Any]] ?? [], method = request.path.split(separator: "/").last.map(String.init) ?? ""
+        let fields = request.fields, method = request.path.split(separator: "/").last.map(String.init) ?? ""
         let suggested = takes.indices.first { advised($0)?.id == fields["suggestion_id"] as? String }
         if method == "media_suggestion_dismiss" {
             if let suggested { dismissed.add(suggested) }
             return OwnerFixture.accept(request, using: service, reply, data: ["id": "round"], allowed: suggested != nil)
         }
-        guard let named = items.first, items.count == 1, let index = takes.indices.first(where: { item($0) == named["item_id"] as? String }),
-              named["target_id"] as? String == target(index), named["expected_revision"] as? Int == revision(index),
-              fields["manifest_id"] as? String == "manifest", method == "media_decide" || suggested == index else {
+        guard let index = fencedItem(fields), method == "media_decide" || suggested == index, denied.values.last != true else {
             return OwnerFixture.accept(request, using: service, reply, data: [:], allowed: false)
         }
         let choice = fields["disposition"] as? String ?? advised(index)?.disposition ?? ""

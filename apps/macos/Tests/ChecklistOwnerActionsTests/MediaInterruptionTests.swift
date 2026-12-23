@@ -80,7 +80,8 @@ final class MediaInterruptionTests: XCTestCase {
             try await view.wait("the tickets") { !view.shows("video scene") }
             network.hold(path, after: free)
             try await view.press("Media review")
-            try await view.wait("a running read") { network.heldReads == 2 }
+            // The page that was left can still ask for its round once.
+            try await view.wait("a running read") { network.heldReads >= 2 }
             for (index, family) in media.enumerated() {
                 let before = network.heldReads
                 network.titles.add("scene \(index)")

@@ -59,9 +59,11 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         if isCard { need(state) }
     }
 
-    func close(_ state: MediaCardState, isCard: Bool) {
+    /// A decision that is being sent goes on without its view. `didSend` still tells the lists around it.
+    func close(_ state: MediaCardState, isCard: Bool, didSend: @escaping () -> Void = {}) {
         state.viewers -= 1
         if isCard { state.cards -= 1 }
+        if state.isSending { state.left.append(didSend) }
     }
 
     // MARK: Reads
@@ -99,22 +101,32 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     /// A form of a round in preparation has its own steps, so only its own buttons read it again.
     private func follows(_ state: MediaCardState) -> Bool { state.cards > 0 || state.viewers > 0 && state.review?.state == "open" }
 
-    /// Reads one item. `listed` refuses another target than the one of the entry.
-    func refresh(_ state: MediaCardState, listed: Bool = false) async throws {
-        let entry = state.entry
+    /// The notes, and a decision that this Mac sent earlier. Returns whether there is a receipt that waits for the owner.
+    func recover(_ state: MediaCardState) async throws -> Bool {
         try await loadNotes()
         state.restore(saved?[state.id])
         await reconcile(state)
-        if case .receipt = state.decision, state.cards == 0 { return }
+        return state.decision.isReceipt && state.cards == 0
+    }
+
+    func refresh(_ state: MediaCardState) async throws { if try await !recover(state) { try await load(state) } }
+
+    /// Reads one item. `listed` refuses another target than the one of the entry.
+    func load(_ state: MediaCardState, listed: Bool = false) async throws {
+        state.reads.begun += 1
+        let entry = state.entry, read = state.reads.begun
         async let round = roundHeader()
         async let item = port.item(entry.id.id)
-        try await show(.of(entry, round: round, item: item, checkListedTarget: listed), in: state)
+        try await show(.of(entry, round: round, item: item, checkListedTarget: listed), in: state, read: read)
     }
 
     /// The notes come first, so that no box is open before the owner's saved text stands in it.
-    func show(_ review: MediaReview, in state: MediaCardState) async throws {
+    /// A form reads beside the cards. The read that began later is newer, whatever order the answers have.
+    func show(_ review: MediaReview, in state: MediaCardState, read: Int = .max) async throws {
         try await loadNotes()
         state.restore(saved?[state.id])
+        guard read > state.reads.shown else { return }
+        if read != .max { state.reads.shown = read }
         state.show(review)
     }
 
@@ -163,6 +175,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     func type(_ text: String, in state: MediaCardState) { if state.type(text) { save(state) } }
     func typeOwn(_ text: String, in state: MediaCardState) { if state.typeOwn(text) { save(state) } }
     func choose(_ candidate: String, in state: MediaCardState) { if state.choose(candidate) { save(state) } }
+    func chooseOwn(_ candidate: String, in state: MediaCardState) { if state.chooseOwn(candidate) { save(state) } }
 
     /// Writes one after another. A write changes its own item in the latest record and no other.
     private func save(_ state: MediaCardState) {
@@ -196,7 +209,11 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     private func send(_ choice: MediaDecisionConfirmation, _ review: MediaReview, _ inspected: Set<MediaOriginal>, retry: MediaSentDecision?,
                       in state: MediaCardState) async {
         (state.isSending, state.issue) = (true, nil)
-        defer { state.isSending = false }
+        defer {
+            state.isSending = false
+            state.left.forEach { $0() }
+            state.left = []
+        }
         let shown = review.inspection.flatMap { Set($0.evidence).isSubset(of: inspected) ? $0 : nil }
         do {
             try await state.steps.take {
@@ -205,6 +222,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
             }
         } catch {
             state.issue = error is CancellationError ? "The round changed at that moment, so nothing was sent. Press again." : ownerIssue(error)
+            if retry != nil, await isGone(state) { (state.decision, state.changes) = (.none, state.changes + 1) }
         }
     }
 
@@ -213,7 +231,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         guard let earlier = try await port.sent(state.entry) else { return false }
         let result = await outcome(of: earlier, state)
         if result?.isPending == true { state.decision = .unknown(earlier) }
-        else if let result { try await port.settle(result, state.entry) }
+        else if let result { try await take(result, state) }
         state.issue = nil
         return result?.isPending == true
     }
@@ -222,7 +240,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     private func outcome(of sent: MediaSentDecision, _ state: MediaCardState) async -> OwnerResult? {
         do { return try await port.receipt(sent, state.entry) } catch {
             guard await isGone(state) else { return .pending(sent.id) }
-            state.issue = ownerIssue(error)
+            (state.issue, state.changes) = (ownerIssue(error), state.changes + 1)
             return nil
         }
     }
@@ -235,7 +253,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         try? await state.steps.take {
             if case .receipt = state.decision { return await state.cards > 0 ? settle(state) : () }
             guard let sent = try await port.sent(state.entry) else {
-                if case .unknown = state.decision { state.decision = .none }
+                if case .unknown = state.decision { (state.decision, state.changes) = (.none, state.changes + 1) }
                 return
             }
             guard let result = await outcome(of: sent, state) else { return state.decision = .none }
@@ -245,11 +263,13 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
 
     private func arrived(_ result: OwnerResult, _ choice: MediaDecisionConfirmation?, in state: MediaCardState) async {
         guard case .committed = result else { return state.decision = .unknown(.init(id: result.id, choice: choice)) }
+        // The lists know the receipt of an earlier visit already.
+        let isNew = state.isSending || state.decision.isUnknown
         if state.sent(choice) { save(state) }
         state.decision = .receipt(result)
-        state.changes += 1
         change += 1
         if state.cards > 0 { await settle(state) }
+        if isNew, state.decision.isReceipt { state.changes += 1 }
         need(state)
     }
 
@@ -257,9 +277,15 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     func settle(_ state: MediaCardState) async {
         guard case .receipt(let result) = state.decision else { return }
         do {
-            try await port.settle(result, state.entry)
+            try await take(result, state)
             state.decision = .settled(result)
         } catch { state.issue = ownerIssue(error) }
+    }
+
+    /// Takes a receipt out of the journal. The list of answers shows the journal, so it reads again.
+    private func take(_ result: OwnerResult, _ state: MediaCardState) async throws {
+        try await port.settle(result, state.entry)
+        state.changes += 1
     }
 
     func clear(_ flag: MediaSuggestion, in state: MediaCardState) {

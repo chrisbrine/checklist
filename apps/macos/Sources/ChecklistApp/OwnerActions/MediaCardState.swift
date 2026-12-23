@@ -47,8 +47,12 @@ enum MediaDecisionState: Equatable {
     // How many views show the item, and how many of them are cards of the page.
     @ObservationIgnored var viewers = 0
     @ObservationIgnored var cards = 0
+    /// The lists around views that closed while a decision was being sent. They hear when it ends.
+    @ObservationIgnored var left: [() -> Void] = []
     @ObservationIgnored var isBehind = false
     @ObservationIgnored var isReading = false
+    /// How many reads began, and which of them the views show.
+    @ObservationIgnored var reads = (begun: 0, shown: 0)
     /// What this Mac kept for the owner before this visit, once it is known.
     @ObservationIgnored private var kept: WatchValue?
     /// The steps of a decision run one after another.
@@ -71,23 +75,30 @@ enum MediaDecisionState: Equatable {
         return pick.own.opaqueID != suggested.opaqueID
     }
 
-    /// Returns whether the owner changed the text.
+    /// The owner writes on the card. Returns whether that changed the text.
     func type(_ text: String) -> Bool {
         guard text != self.text else { return false }
-        note.write(text)
+        note.write(text, isAdvised: !picksAnother)
         return true
     }
 
-    /// The form of Closer look shows only the owner's own text, because it shows no suggestion.
-    func typeOwn(_ text: String) -> Bool {
-        guard text != note.own else { return false }
-        note.write(text)
-        return true
-    }
-
+    /// The owner picks on the card, which shows the candidate of the suggestion.
     func choose(_ candidate: String) -> Bool {
         guard candidate.opaqueID != pick.value.opaqueID else { return false }
-        pick.write(candidate)
+        pick.write(candidate, isAdvised: true)
+        return true
+    }
+
+    /// The form of Closer look and Needs You shows no suggestion, so it shows only what the owner entered, and all of that is the owner's.
+    func typeOwn(_ text: String) -> Bool {
+        guard text != note.own else { return false }
+        note.write(text, isAdvised: false)
+        return true
+    }
+
+    func chooseOwn(_ candidate: String) -> Bool {
+        guard candidate.opaqueID != pick.own.opaqueID else { return false }
+        pick.write(candidate, isAdvised: false)
         return true
     }
 
@@ -116,7 +127,7 @@ enum MediaDecisionState: Equatable {
         let isFirst = review == nil, isSameTarget = review?.targetID.opaqueID == current.targetID.opaqueID && review?.basis == current.basis
         review = current
         outdated = nil
-        if issue == ownerIssue(WatchIssue.changed) { issue = nil }
+        if issue == ownerIssue(WatchIssue.changed) { issue = "The item changed, so your last press did not count." }
         if !isSameTarget { pick = .init() }
         if isFirst, !keptPick.isEmpty, kept?["review_basis_signature"].string == current.basis,
            kept?["target_id"].string.opaqueID == current.targetID.opaqueID { pick.restore(keptPick) }
@@ -135,7 +146,7 @@ enum MediaDecisionState: Equatable {
     func sent(_ choice: MediaDecisionConfirmation?) -> Bool {
         guard let choice else { return false }
         let before = row
-        if note.isOwn, note.own.trimmed == choice.note.trimmed { note.write("") }
+        if note.isOwn, note.own.trimmed == choice.note.trimmed { note = .init() }
         if pick.isOwn, pick.own.opaqueID == choice.winner.opaqueID { pick = .init() }
         if review == nil, !keptPick.isEmpty, keptPick.opaqueID == choice.winner.opaqueID { kept = .null }
         return row != before

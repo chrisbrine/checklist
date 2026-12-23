@@ -319,6 +319,10 @@ It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428)
   Its note argues for its own candidate, so it also leaves while the owner picks
   another one. What the owner typed stays. Only that is saved as an unsent note, so a
   suggestion alone never keeps an item out of a group decision.
+- Every view signs what it shows. The suggestion's words and candidate belong to it only
+  on the card that shows them. Closer look and the media form of Needs You show no
+  suggestion, so what the owner writes or picks there is the owner's, also when it is
+  the same. The same goes for the note on a card while the owner picks another candidate.
 - Keep, or the suggested choice with an unchanged note and candidate, signs
   `media_adopt_suggestion` with the same checks and fences as `media_decide`. Any other
   choice, note or candidate signs `media_decide`. Clear flag signs
@@ -335,7 +339,8 @@ It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428)
 - When the owner closes the window, the page removes its verified copies. It loads them
   again when the window opens.
 - When a change ends a decision before it was sent, the card says so. It never signs
-  again by itself.
+  again by itself. When the item changed before a press, nothing is signed, and the card
+  says so until the next press, also when it already shows the current take.
 
 One desk per round (`MediaRoundDesk`) keeps what its views share. The cards, Closer
 look, the group decisions and every window of the app use the same one. The views only
@@ -349,13 +354,17 @@ draw its state and report presses.
 - Reads: after a media change, Refresh round, a decision or closing Closer look, each
   item in view reads once more, and another one when it comes into view. A read that
   failed keeps its reason on the card until a read succeeds, and the next change
-  repeats it.
+  repeats it. The answer of an earlier read never replaces the one of a later read.
 - Decisions: an item has no open decision, one that is being sent, one without a final
   reply, or a recorded one with or without its receipt. While the reply is missing,
   every view says "Decision pending" and offers Check receipt, and no other decision of
-  that item can be sent. The next change also looks for the reply. A receipt that
+  that item can be sent. The next change also looks for the reply. A refusal that
+  arrives late frees the item again and gives its reason. A receipt that
   another view has already settled counts as settled. A recorded decision removes only
   the text and the pick that it signed. What the owner typed since then stays.
+- The lists of Needs You read again when a decision is recorded, also when its form was
+  closed meanwhile, and when a receipt is acknowledged. A receipt that waits stands alone
+  in its form, also when this Mac published the round.
 - A group decision leaves out items with an unsent note and items whose last decision
   is not settled, and names both.
 

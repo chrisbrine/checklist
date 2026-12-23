@@ -8,6 +8,8 @@ import XCTest
 /// CL-824: the cards of a round, Closer look and a second window share their notes, reads and decisions.
 final class MediaPageDeskTests: MediaPageCase {
     private let advised = MediaPageNetwork.Take(suggestion: ("accepted", "Advice of the agent."))
+    private let pair = MediaPageNetwork.Take(files: [("take", "take.mp4"), ("take", "earlier.mp4")], isPair: true)
+    private let first = "Candidate 1 · candidate-0", second = "Candidate 2 · candidate-0-b"
     private let old = "Information may be out of date"
 
     // MARK: Notes
@@ -212,8 +214,7 @@ final class MediaPageDeskTests: MediaPageCase {
 
     /// The suggestion's note argues for its own candidate, so it leaves with it and comes back with it.
     func testTheAdviceGoesWhileTheOwnerPicksAnotherCandidate() async throws {
-        let pair = MediaPageNetwork.Take(files: [("take", "take.mp4"), ("take", "earlier.mp4")], isPair: true), text = "Take the second."
-        let network = try await MediaPageNetwork([pair, alone]), first = "Candidate 1 · candidate-0", second = "Candidate 2 · candidate-0-b"
+        let network = try await MediaPageNetwork([pair, alone]), text = "Take the second."
         network.advice.add(.init(item: 0, disposition: "accepted", note: text, winner: "candidate-0-b"))
         try await network.open { views, _ in
             let view = views[0]
@@ -222,6 +223,48 @@ final class MediaPageDeskTests: MediaPageCase {
             try await view.wait("no advice for the other candidate") { self.notes(view)[0].stringValue.isEmpty }
             try await view.pick(second, from: first)
             try await view.wait("the advice again") { self.notes(view)[0].stringValue == text }
+        }
+    }
+
+    /// Beside another candidate the agent's words are the owner's when the owner writes them, and they are signed.
+    func testTheOwnersWordsForAnotherCandidateAreSigned() async throws {
+        let network = try await MediaPageNetwork([pair, alone]), text = "Good."
+        network.advice.add(.init(item: 0, disposition: "accepted", note: text, winner: "candidate-0-b"))
+        try await network.open { views, fixture in
+            let view = views[0]
+            fixture.device.permit(4)
+            try await view.wait("the watched loops") { view.isEnabled(self.keep(0)) }
+            try await view.pick(first, from: second)
+            try await view.wait("no advice for the other candidate") { self.notes(view)[0].stringValue.isEmpty }
+            type(text, into: notes(view)[0])
+            try await Task.sleep(for: .milliseconds(200))
+            let saved = try await MediaPageNetwork.notes(fixture)["item-0".opaqueID]
+            XCTAssertEqual(saved?["note"].string, text)
+            try await view.press("Accept (suggested), " + MediaPageNetwork.name(0))
+            try await view.wait("the decision") { network.decisions.values.count == 1 }
+            XCTAssertEqual(network.decisions.values.first?.fields, ["item": "item-0", "disposition": "accepted", "note": text, "winner": "candidate-0", "suggestion": ""])
+        }
+    }
+
+    /// The sheet shows no suggestion. What the owner picks and writes there is the owner's, also when it is what the agent suggests.
+    func testCloserLookSignsTheSuggestedCandidateAndTheSameWords() async throws {
+        let network = try await MediaPageNetwork([pair, alone]), text = "Take the second."
+        network.advice.add(.init(item: 0, disposition: "accepted", note: text, winner: "candidate-0-b"))
+        try await network.open { views, fixture in
+            let view = views[0]
+            fixture.device.permit(8)
+            try await view.wait("the suggestion") { self.notes(view).first?.stringValue == text }
+            try await view.press("Closer look…")
+            let sheet = try await view.openedSheet()
+            try await sheet.pressEach("Inspect original", until: "Inspected")
+            try await sheet.pick("Approve", from: "Choose…")
+            try await sheet.pick(second, from: "Choose…")
+            type(text, into: try XCTUnwrap(notes(sheet).first))
+            try await sheet.press("Sign decision for Item 0")
+            try await view.wait("the decision on the card") { view.shows("Accept ✓, " + MediaPageNetwork.name(0)) }
+            XCTAssertEqual(network.decisions.values.map(\.method), ["media_decide"])
+            XCTAssertEqual(network.decisions.values.first?.fields, ["item": "item-0", "disposition": "accepted", "note": text, "winner": "candidate-0-b", "suggestion": ""])
+            try await closeCloserLook(sheet)
         }
     }
 }

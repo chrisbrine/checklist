@@ -2,197 +2,194 @@ import XCTest
 @testable import ChecklistOwner
 @testable import ChecklistTransport
 
-/// CL-824: random orders of everything that can happen to the cards of a round, against what the owner typed and saw.
-/// No typed text is lost, nothing is signed that the pressed view did not show, and no card is stuck.
+/// CL-824: random orders of everything that can happen to the items of a round, against what the owner did and saw.
+/// Every view shows what the owner entered and signs what it shows. No text is lost, nothing is stuck, and no list keeps an old row.
 @MainActor
 final class MediaDeskModelTests: XCTestCase {
     func testNoOrderOfEventsLosesTextSignsAnythingUnseenOrLeavesACardStuck() async throws {
         for seed in 1...UInt64(ProcessInfo.processInfo.environment["CHECKLIST_DESK_RUNS"].flatMap(Int.init) ?? 300) {
             var run = try MediaDeskRun(seed: seed)
-            for _ in 0..<45 { try await run.step() }
-            try await run.finish()
+            for _ in 0..<45 where run.faults.isEmpty { try await run.step() }
+            if run.faults.isEmpty { try await run.finish() }
             if !run.faults.isEmpty { return XCTFail("Seed \(seed): \(run.faults)\n\(run.log.suffix(60).joined(separator: "\n"))") }
         }
     }
+
+    private func rest() async { for _ in 0..<60 { await Task.yield() } }
+
+    /// A card on a page that has read its item. From now on every answer waits.
+    private func openCard() async throws -> (world: MediaDeskWorld, desk: MediaRoundDesk, state: MediaCardState) {
+        let world = MediaDeskWorld(), desk = MediaRoundDesk(world), state = desk.state(try MediaDeskWorld.entry("a"))
+        world.isOpen = true
+        desk.open(state, isCard: true)
+        await rest()
+        world.isOpen = false
+        return (world, desk, state)
+    }
+
+    /// Something changes while a card reads, after its answer was written. The card reads once more.
+    func testAChangeDuringAReadIsReadToo() async throws {
+        let (world, desk, state) = try await openCard()
+        desk.follow()
+        for _ in 0..<10 where world.waiting < 2 { await rest(); if world.waiting == 1 { world.letThrough(0) } }
+        XCTAssertEqual(world.waiting, 2, "The round and the item are being read")
+        world.replace("a")
+        world.changeContext()
+        desk.follow()
+        world.isOpen = true
+        for _ in 0..<20 where world.waiting > 0 { world.letThrough(0); await rest() }
+        XCTAssertEqual(state.review?.version, try world.review("a").version)
+        XCTAssertEqual(world.mostReads, 1)
+    }
+
+    /// A form reads beside the card, and its older answer comes last. It does not replace the newer one.
+    func testAnOlderAnswerNeverReplacesANewerOne() async throws {
+        let (world, desk, state) = try await openCard()
+        let form = Task { try await desk.load(state) }
+        await rest()
+        XCTAssertEqual(world.waiting, 2, "The form reads")
+        world.replace("a")
+        world.changeContext()
+        world.isOpen = true
+        desk.follow()
+        await rest()
+        let current = try world.review("a").version
+        XCTAssertEqual(state.review?.version, current)
+        while world.waiting > 0 { world.letThrough(0) }
+        try await form.value
+        XCTAssertEqual(state.review?.version, current)
+    }
+
+    /// While the outcome of a decision is open, no other one goes out, also not from a visit that has not looked for it yet.
+    func testAnOpenDecisionHoldsUpTheNext() async throws {
+        let world = MediaDeskWorld(), entry = try MediaDeskWorld.entry("a"), review = try world.review("a")
+        let choice = MediaDecisionConfirmation(disposition: "needs_look", note: "Look.", winner: nil)
+        (world.isOpen, world.fate) = (true, .late)
+        for desk in [MediaRoundDesk(world), MediaRoundDesk(world)] {
+            let state = desk.state(entry)
+            for _ in 0..<2 {
+                await desk.decide(choice, on: review, Set(review.evidence), in: state)
+                XCTAssertTrue(state.decision.isUnknown)
+            }
+        }
+        XCTAssertEqual(world.openLinks, 1)
+        world.answerAll()
+        XCTAssertEqual(world.signed.count, 1)
+    }
+
+    /// The reply comes late and says no. The item is free again, says that the press did not count, and the lists hear of it.
+    func testALateRefusalSaysSo() async throws {
+        let world = MediaDeskWorld(), desk = MediaRoundDesk(world), state = desk.state(try MediaDeskWorld.entry("a"))
+        (world.isOpen, world.fate) = (true, .refusedLater)
+        desk.open(state, isCard: false)
+        try await desk.refresh(state)
+        let review = try XCTUnwrap(state.review)
+        await desk.decide(.init(disposition: "needs_look", note: "Look.", winner: nil), on: review, Set(review.evidence), in: state)
+        XCTAssertTrue(state.decision.isUnknown)
+        XCTAssertEqual(state.changes, 0)
+        world.answerAll()
+        try await desk.refresh(state)
+        XCTAssertEqual(state.decision, .none)
+        XCTAssertEqual(state.problems, ["The item changed, so your last press did not count."])
+        XCTAssertEqual(state.changes, 1)
+        XCTAssertTrue(world.signed.isEmpty)
+    }
 }
 
-/// The owner's side of one random run: two windows with three cards each, Closer look, and what the owner did.
-@MainActor private struct MediaDeskRun {
-    private struct Dice: RandomNumberGenerator {
-        var state: UInt64
-        mutating func next() -> UInt64 {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var value = (state ^ (state >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
-            return value ^ (value >> 31)
-        }
-    }
-
-    /// What a view shows, also when the state has changed and the view is not drawn again yet.
-    private struct Shown {
-        let review: MediaReview
-        let choices: [String: MediaDecisionConfirmation]
-    }
-
-    private let world = MediaDeskWorld(), names = ["a", "b", "c"]
-    private var dice: Dice, count = 0
-    private var desk: MediaRoundDesk?
-    private weak var last: MediaRoundDesk?
-    private var cards = Set<String>(), sheet: String?
-    private var typed: [String: String] = [:], shown: [String: Shown] = [:], presses: [MediaDeskWorld.Signed] = []
-    private(set) var faults: [String] = [], log: [String] = []
-
-    init(seed: UInt64) throws {
-        dice = Dice(state: seed)
-        for name in names where Bool.random(using: &dice) { world.suggest(name, Int.random(in: 0..<6, using: &dice)) }
-        enter()
-    }
-
-    // MARK: The windows
-
-    private mutating func enter() {
-        let desk = last ?? MediaRoundDesk(world)
-        (self.desk, last) = (desk, desk)
-        for window in 0..<2 { for name in names { show("\(window)\(name)") } }
-    }
-
-    private mutating func show(_ card: String) {
-        guard let desk, cards.insert(card).inserted, let state = state(String(card.suffix(1))) else { return }
-        desk.open(state, isCard: true)
-    }
-
-    private mutating func hide(_ card: String) {
-        guard let desk, cards.remove(card) != nil, let state = state(String(card.suffix(1))) else { return }
-        desk.close(state, isCard: true)
-    }
-
-    private mutating func leave() {
-        closeSheet()
-        cards.forEach { hide($0) }
-        (desk, shown) = (nil, [:])
-    }
-
-    private mutating func openSheet(_ name: String) {
-        guard sheet == nil, let desk, let state = state(name) else { return }
-        sheet = name
-        desk.open(state, isCard: false)
-        Task { try? await desk.refresh(state) }
-    }
-
-    private mutating func closeSheet() {
-        guard let name = sheet, let desk, let state = state(name) else { return }
-        desk.close(state, isCard: false)
-        sheet = nil
-        desk.follow()
-    }
-
-    private func state(_ name: String) -> MediaCardState? { (try? MediaDeskWorld.entry(name)).flatMap { desk?.state($0) } }
-
-    // MARK: Events
-
-    mutating func step() async throws {
-        let name = names.randomElement(using: &dice) ?? "a", event = Int.random(in: 0..<26, using: &dice)
-        count += 1
-        log.append("\(count): event \(event) on \(name)")
-        remember()
-        if desk == nil, Bool.random(using: &dice) { enter() }
-        switch event {
-        case 0..<7: write(event, name)
-        case 7..<11: press(name)
-        case 11: if let sheet { pressInSheet(sheet) }
-        case 12..<18: changeWorld(event, name)
-        case 18..<23: changeViews(event, name)
-        default: if let state = state(name) { pressAnotherButton(event, state) }
-        }
-        await settle(Int.random(in: 0..<6, using: &dice))
-    }
-
-    private mutating func write(_ event: Int, _ name: String) {
-        switch event {
-        case 5: if sheet == name { type(name, own: "Sheet \(count).") }
-        case 6: if let state = state(name), state.review != nil { desk?.choose("c\(count % 2)-\(name)", in: state) }
-        default: type(name)
-        }
-    }
-
-    private func changeWorld(_ event: Int, _ name: String) {
-        switch event {
-        case 12: world.suggest(name, count)
-        case 13: world.replace(name)
-        case 14: world.changeContext()
-        case 15: world.failsReads.toggle()
-        case 16: world.failsWrites.toggle()
-        default: world.answerAll()
-        }
-    }
-
-    private mutating func changeViews(_ event: Int, _ name: String) {
-        switch event {
-        case 18: desk?.follow()
-        case 20: if sheet == nil { openSheet(name) } else { closeSheet() }
-        case 21: if cards.contains("0" + name) { hide("0" + name) } else { show("0" + name) }
-        default: if desk == nil { enter() } else { leave() }
-        }
-    }
-
-    private func pressAnotherButton(_ event: Int, _ state: MediaCardState) {
-        guard let desk, let review = state.review else { return }
-        switch event {
-        case 23: Task { await desk.retry(on: review, Set(review.evidence), in: state) }
-        case 24: if let flag = review.suggestion, flag.isFlag { desk.clear(flag, in: state) }
-        default: Task { await desk.settle(state) }
-        }
-    }
-
-    private mutating func type(_ name: String, own: String? = nil) {
-        guard let desk, let state = state(name), state.review != nil, own != nil || cards.contains(where: { $0.hasSuffix(name) }) else { return }
-        let text = own ?? (count % 7 == 0 ? "" : "Mine \(count).")
-        typed[name] = text
-        if own == nil { desk.type(text, in: state) } else { desk.typeOwn(text, in: state) }
-        log.append("   typed “\(text)”")
-    }
-
-    /// What the cards show now. A view can be one step behind, so one press in three uses what it showed before.
-    private mutating func remember() {
-        for name in names where Int.random(in: 0..<3, using: &dice) > 0 {
-            guard let state = state(name), let review = state.review, !state.isBusy, !state.decision.isUnknown else { shown[name] = nil; continue }
-            let choices = ["accepted", "changes_requested", "needs_look"].map { ($0, state.choice($0)) }
-            shown[name] = Shown(review: review, choices: Dictionary(uniqueKeysWithValues: choices))
-        }
-    }
-
-    private mutating func press(_ name: String) {
-        guard let state = state(name), let view = shown[name], cards.contains(where: { $0.hasSuffix(name) }),
-              let disposition = ["accepted", "changes_requested", "needs_look"].randomElement(using: &dice), let choice = view.choices[disposition] else { return }
-        send(choice, view.review, state)
-    }
-
-    private mutating func pressInSheet(_ name: String) {
-        guard let state = state(name), let review = state.review, case .none = state.decision,
-              let disposition = ["accepted", "needs_look"].randomElement(using: &dice) else { return }
-        send(.init(disposition: disposition, note: state.note.own, winner: state.pick.own.isEmpty ? nil : state.pick.own), review, state)
-    }
-
-    private mutating func send(_ choice: MediaDecisionConfirmation, _ review: MediaReview, _ state: MediaCardState) {
-        let all = Set(review.evidence)
-        guard MediaDecisionStep.decision(review, inspected: all, choice: choice) == nil else { return }
-        world.fate = Int.random(in: 0..<2, using: &dice) == 0 ? .recorded : MediaDeskWorld.Fate.allCases.randomElement(using: &dice) ?? .recorded
-        presses.append(.init(item: state.entry.id.id, target: review.targetID, choice: choice))
-        log.append("   pressed \(choice), fate \(world.fate)")
-        Task { [desk] in await desk?.decide(choice, on: review, all, in: state) }
-    }
-
-    // MARK: Time
-
+/// Time and checks of a run.
+extension MediaDeskRun {
     /// Some answers arrive, in any order.
-    private mutating func settle(_ answers: Int) async {
-        for _ in 0..<answers {
-            if world.waiting > 0 { world.letThrough(Int.random(in: 0..<1_000, using: &dice)) }
-            for _ in 0..<Int.random(in: 0..<8, using: &dice) { await Task.yield() }
+    mutating func arrive(_ answers: Int) async {
+        guard isSharp || answers == .max else {
+            for _ in 0..<answers {
+                if world.waiting > 0 { world.letThrough(Int.random(in: 0..<1_000, using: &dice)) }
+                for _ in 0..<Int.random(in: 0..<8, using: &dice) { await Task.yield() }
+            }
+            return catchUp()
+        }
+        await rest()
+        var left = answers
+        while left > 0, world.waiting > 0, faults.isEmpty {
+            world.letThrough(Int.random(in: 0..<1_000, using: &dice))
+            await rest()
+            left -= 1
         }
     }
 
-    private func drain() async {
+    /// Waits until nothing moves without another answer.
+    private mutating func rest() async {
+        for _ in 0..<20 { await Task.yield() }
+        catchUp()
+    }
+
+    private mutating func catchUp() {
+        for reply in world.replies[replies...] { owners[reply.item]?.signed(reply.choice) }
+        replies = world.replies.count
+        for name in names {
+            guard let state = state(name), let review = state.review else { continue }
+            owners[name]?.sees(review)
+            if isSharp { compare(name, state) }
+        }
+        if isSharp { checkList() }
+        if world.mostReads > 1 { faults.append("\(world.mostReads) reads of one item at a time") }
+        if world.silent > 0 { faults.append("A refused press gave no reason") }
+    }
+
+    /// Each view shows what the owner's steps lead to, and would sign exactly that.
+    private mutating func compare(_ name: String, _ state: MediaCardState) {
+        guard let owner = owners[name] else { return }
+        for view in [MediaDeskView.card, .needsYou] {
+            let face = Self.face(view, state)
+            if face != owner.face(view) { faults.append("\(name) shows \(face) in \(view) instead of \(owner.face(view))") }
+            for disposition in Self.dispositions where Self.choice(disposition, view, state) != owner.choice(disposition, on: view) {
+                faults.append("\(name) would sign \(Self.choice(disposition, view, state)) in \(view) instead of \(owner.choice(disposition, on: view))")
+            }
+        }
+        checkAge(name, state)
+    }
+
+    /// A card in view shows at least what stood there when it was told to read, as soon as nothing is under way.
+    private mutating func checkAge(_ name: String, _ state: MediaCardState) {
+        guard world.waiting == 0, cards.contains(where: { $0.hasSuffix(name) }), state.outdated == nil, let due = due[name], isOlder(state, than: due) else { return }
+        faults.append("\(name) forgot a change")
+    }
+
+    private func isOlder(_ state: MediaCardState, than due: (item: Int, context: Int)) -> Bool {
+        let context = state.review?.contextToken.split(separator: "-").last.flatMap { Int($0) } ?? -1
+        return Int(state.review?.item["version"].integer ?? -1) < due.item || context < due.context
+    }
+
+    /// The lists around Needs You hear of each change while the form is open, and of a decision that ends after it.
+    /// They can show a receipt as long as the form itself says that the decision is pending.
+    private mutating func checkList() {
+        guard let name = alone else { return }
+        let state = state(name)
+        if needsYou == name, let state, state.changes != heard {
+            heard = state.changes
+            world.readLists()
+        }
+        if world.waiting == 0, state?.decision.isUnknown != true, world.isOldRow(name) { faults.append("A list still shows \(name)") }
+    }
+
+    /// The server works again, the page is open, and one change arrives.
+    mutating func finish() async throws {
+        (world.failsReads, world.failsWrites) = (false, false)
+        await drain()
+        for name in names { if let state = state(name) { checkAge(name, state) } }
+        world.answerAll()
+        closeCloserLook()
+        closeNeedsYou()
+        if !isPageOpen { enter() }
+        names.forEach { show("0" + $0) }
+        follow()
+        await drain()
+        for name in names { try check(name) }
+        for name in names where faults.isEmpty { try await decideOnceMore(name) }
+    }
+
+    /// Everything arrives.
+    private mutating func drain() async {
+        if isSharp { return await arrive(.max) }
         world.isOpen = true
         var quiet = 0
         while quiet < 60 {
@@ -200,20 +197,7 @@ final class MediaDeskModelTests: XCTestCase {
             while world.waiting > 0 { world.letThrough(0) }
             await Task.yield()
         }
-    }
-
-    // MARK: The end of a run
-
-    /// The server works again, the page is open, and one change arrives.
-    mutating func finish() async throws {
-        (world.failsReads, world.failsWrites) = (false, false)
-        await drain()
-        world.answerAll()
-        if desk == nil { enter() } else { closeSheet(); names.forEach { show("0" + $0) } }
-        desk?.follow()
-        await drain()
-        for name in names { try check(name) }
-        for name in names where faults.isEmpty { try await decideOnceMore(name) }
+        catchUp()
     }
 
     private mutating func check(_ name: String) throws {
@@ -227,11 +211,10 @@ final class MediaDeskModelTests: XCTestCase {
         checkSignatures()
     }
 
-    /// The box and this Mac hold what the owner typed last, unless it is signed.
+    /// The box and this Mac hold what the owner entered last, unless it is signed.
     private mutating func checkText(_ name: String, _ state: MediaCardState) {
-        let own = state.note.own, text = typed[name] ?? "", kept = world.kept[name.opaqueID], pick = state.pick.own
-        let isSigned = world.signed.contains { $0.item == name && !text.isBlank && $0.choice.note.trimmed == text }
-        if own != (isSigned ? "" : text) { faults.append("\(name) shows “\(own)” of the owner after “\(text)” was typed, signed \(isSigned)") }
+        let own = state.note.own, pick = state.pick.own, kept = world.kept[name.opaqueID], text = owners[name]?.note ?? ""
+        if own != text { faults.append("\(name) shows “\(own)” of the owner instead of “\(text)”") }
         if (kept?["note"].string ?? "") != own || !pick.isEmpty && kept?["winner_id"].string != pick {
             faults.append("\(name) keeps \(String(describing: kept)) instead of “\(own)” and “\(pick)”")
         }
@@ -248,14 +231,15 @@ final class MediaDeskModelTests: XCTestCase {
     /// A card that is not stuck takes the next decision, and its text goes with it.
     private mutating func decideOnceMore(_ name: String) async throws {
         guard let state = state(name), let review = state.review, let desk else { return }
-        let before = world.signed.count
+        let before = world.signed.count, text = "Last of \(name)."
         world.fate = .recorded
-        type(name, own: "Last of \(name).")
+        desk.type(text, in: state)
+        owners[name]?.writes(text, on: .card)
         await drain()
         let choice = state.choice("needs_look")
         Task { await desk.decide(choice, on: review, Set(review.evidence), in: state) }
         await drain()
-        if world.signed.count != before + 1 || world.signed.last?.choice.note != "Last of \(name)." || !state.note.own.isEmpty || state.review?.item["decision"] == .null {
+        if world.signed.count != before + 1 || world.signed.last?.choice.note != text || !state.note.own.isEmpty || state.review?.item["decision"] == .null {
             faults.append("\(name) did not take another decision: \(state.decision), \(state.problems), “\(state.note.own)”")
         }
     }

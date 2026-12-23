@@ -45,11 +45,13 @@ final class MediaPageFollowTests: MediaPageCase {
             try await view.wait("two refusals") { view.texts.filter { $0 == refusal }.count >= 4 }
             XCTAssertTrue(network.decisions.values.isEmpty)
             try await view.press("Refresh round")
-            try await view.wait("no old refusal") { !view.shows(refusal) }
+            let words = "The item changed, so your last press did not count."
+            try await view.wait("the current takes, which say so") { !view.shows(refusal) && view.texts.filter { $0 == words }.count >= 4 }
             for item in 0..<2 {
                 try await view.press(accept(item))
                 try await view.wait("decision \(item)") { network.decisions.values.count == item + 1 }
             }
+            XCTAssertFalse(view.shows(words), "The next press takes the reason away")
         }
     }
 

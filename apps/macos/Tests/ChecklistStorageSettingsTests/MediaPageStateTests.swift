@@ -106,7 +106,8 @@ final class MediaPageStateTests: MediaPageCase {
             try await views[0].wait("the decision") { network.decisions.values.count == 1 }
             XCTAssertEqual(network.decisions.values.first?.fields["item"], "item-0")
             try await views[1].press(self.accept(0))
-            try await views[1].wait("the refusal in the other window") { views[1].shows("The target changed. Refresh and inspect the current version.") }
+            let refusals = ["The target changed. Refresh and inspect the current version.", "The item changed, so your last press did not count."]
+            try await views[1].wait("the refusal in the other window") { refusals.contains(where: views[1].shows) }
             XCTAssertEqual(network.decisions.values.count, 1)
         }
     }

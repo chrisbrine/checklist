@@ -39,10 +39,10 @@ struct MediaAdvised: Equatable {
 
     var value: String { isOwn ? own : advice }
 
-    /// The owner's text. The suggestion's own words are the suggestion's again.
-    mutating func write(_ text: String) {
-        let isAdvice = !advice.isEmpty && text == advice
-        (own, isOwn) = (isAdvice ? "" : text, !isAdvice)
+    /// What the owner entered in a view. Only in a view that shows the advice, the suggestion's own words are the suggestion's again.
+    mutating func write(_ text: String, isAdvised: Bool) {
+        isOwn = !isAdvised || advice.isEmpty || text != advice
+        own = isOwn ? text : ""
     }
 
     /// What this Mac kept for the owner is the owner's, also when an agent says the same.

@@ -42,7 +42,7 @@ final class MediaCardRuleTests: XCTestCase {
         for row in rows {
             var box = MediaAdvised()
             box.follow("a", "A")
-            if let typed = row.typed { box.write(typed) }
+            if let typed = row.typed { box.write(typed, isAdvised: true) }
             box.follow(row.next?.0, row.next?.1)
             XCTAssertEqual([box.value, box.own], [row.shown, row.saved], "\(row)")
         }
@@ -52,6 +52,12 @@ final class MediaCardRuleTests: XCTestCase {
         restored.follow("b", "mine")
         restored.follow("c", "C")
         XCTAssertEqual(restored.value, "mine", "The owner's own text stays, also when an agent writes the same")
+        var form = MediaAdvised()
+        form.follow("a", "A")
+        form.write("A", isAdvised: false)
+        XCTAssertEqual(form.own, "A", "A view that does not show the advice keeps the same words as the owner's")
+        form.follow("b", "B")
+        XCTAssertEqual(form.value, "A")
     }
 
     func testTheFirstVideoReferenceStandsBesideTheTakeElseTheFirstPicture() throws {
