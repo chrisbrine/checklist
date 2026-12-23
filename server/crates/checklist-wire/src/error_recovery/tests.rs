@@ -196,13 +196,14 @@ fn client_decorator_shapes_unknown_and_changed_intent_and_stays_idempotent() {
     );
 }
 
-/// The text of both refusals says that the call may be sent again, so the advice says the same.
+/// The text of each refusal says that the call was not sent and what comes first, so the advice says
+/// the same.
 #[test]
 fn a_call_that_the_channel_could_not_send_may_be_sent_again() {
-    for (code, advice) in [
-        ("HOST_UNAVAILABLE", "then send the identical call again."),
-        ("CHECKLIST_UNAVAILABLE", "Send the identical call again."),
-    ] {
+    let step = "Follow the next step in the message, then send the identical call again.";
+    let again = ("CHECKLIST_UNAVAILABLE", "Send the identical call again.");
+    let channel = CHANNEL.split(' ').map(|code| (code, step));
+    for (code, advice) in channel.chain([again]) {
         let reply = decorate_client_reply(
             json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,"structuredContent":{
                 "error":{"code":code,"message":"not sent","details":{}}

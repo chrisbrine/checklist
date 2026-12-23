@@ -2,7 +2,8 @@
 //!
 //! The provider gets the code of a refusal and the next step. The log gets the reason, and how
 //! long the call waited (CL-820). A call that waits is refused here, when its last look found
-//! nothing, or by the front end, when it has no room or no time for one more look.
+//! nothing, or by the front end, when it has no room or no time for one more look. The front end
+//! reports a call that an operating error stopped, also one in the proof.
 
 use super::{Channel, Sessions};
 use crate::{
@@ -65,7 +66,7 @@ pub(super) fn conversation(
     let started = Instant::now();
     prove(sessions, request).map_err(|unproven| {
         let refusal = unproven.refusal;
-        if refusal != Refusal::ProofPending {
+        if !matches!(refusal, Refusal::ProofPending | Refusal::Unavailable) {
             let waited = unproven.waited.max(started.elapsed());
             log_refusal(sessions.channel, refusal.code(), waited, unproven.reason);
         }

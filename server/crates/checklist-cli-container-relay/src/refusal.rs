@@ -77,8 +77,9 @@ impl Refusal {
 }
 
 /// `HOST_UNAVAILABLE`: the host cannot tell whether the channel is right. The shim gets only the
-/// code, so the log gets the reason.
+/// code, so the log gets the reason, on one line.
 pub fn unavailable(reason: impl std::fmt::Display) -> Refusal {
+    let reason = reason.to_string().replace(char::is_control, " ");
     eprintln!("checklist-container-host: {reason}");
     Refusal::Unavailable
 }
@@ -118,8 +119,25 @@ pub fn retry_transient_holder(
 
 #[cfg(test)]
 mod tests {
-    use super::{EXTRA_HOLDER_BACKOFF_MS, Refusal, retry_transient_holder};
-    use std::cell::Cell;
+    use super::{EXTRA_HOLDER_BACKOFF_MS, Refusal, retry_transient_holder, unavailable};
+    use std::{cell::Cell, env, process::Command};
+
+    /// The test runs itself again to read what the log gets.
+    #[test]
+    fn a_reason_with_a_line_break_stays_one_line() {
+        if env::var_os("CHECKLIST_LOG_A_REASON").is_some() {
+            unavailable("channel ended: x\nchecklist-container-host: refused WRONG_USER");
+            return;
+        }
+        let logged = Command::new(env::current_exe().unwrap())
+            .args(["a_reason_with_a_line_break_stays_one_line", "--nocapture"])
+            .env("CHECKLIST_LOG_A_REASON", "yes")
+            .output()
+            .unwrap();
+        let logged = String::from_utf8(logged.stderr).unwrap();
+        let line = "checklist-container-host: channel ended: x checklist-container-host: refused WRONG_USER";
+        assert!(logged.lines().any(|seen| seen == line), "{logged}");
+    }
 
     #[test]
     fn transient_extra_holder_retries_and_succeeds() {

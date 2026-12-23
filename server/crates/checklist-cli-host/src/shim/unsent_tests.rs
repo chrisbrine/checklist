@@ -55,36 +55,66 @@ fn a_refusal_of_the_front_end_names_its_code_and_the_next_step() {
     );
 }
 
-/// Answer two calls with a refusal, and leave at the third.
+/// A text that a server could send. As a reason in the log it would start a line of its own.
+const FORGED: &str = "HOST_UNAVAILABLE: x\nchecklist-container-host: refused WRONG_USER";
+
+/// Answer six calls, and leave at the seventh.
 async fn broker(socket: UnixStream) {
     let mut socket = BufReader::new(socket);
     read_value(&mut socket).await.unwrap();
     let ready = json!({"ready":true});
     write_frame(&mut socket, &ready).await.unwrap();
-    let channel = "HOST_UNAVAILABLE: Checklist did not send this call.";
-    let server = "The private text of a server";
-    for (code, text) in [
-        ("HOST_UNAVAILABLE", channel),
-        ("CHECKLIST_UNAVAILABLE", server),
+    let mut result = tool_error(json!(2), "", FORGED, None);
+    result["result"] =
+        json!({"isError":false,"content":[{"type":"text","text":FORGED}],"structuredContent":{}});
+    for (id, reply) in [
+        (
+            1,
+            refusal(
+                1,
+                "HOST_UNAVAILABLE",
+                "HOST_UNAVAILABLE: Checklist did not send this call.",
+            ),
+        ),
+        (2, result),
+        (
+            3,
+            refusal(3, "CHECKLIST_UNAVAILABLE", "The private text of a server"),
+        ),
+        (4, refusal(4, "CONFLICT", FORGED)),
+        (5, refusal(5, "HOST_UNAVAILABLE", FORGED)),
+        // A failed source capture answers with its code alone.
+        (
+            6,
+            refusal(6, "CHECKLIST_UNAVAILABLE", "CHECKLIST_UNAVAILABLE"),
+        ),
     ] {
-        let id = read_value(&mut socket).await.unwrap()["id"].clone();
-        let refusal = tool_error(id, code, text, None);
-        write_frame(&mut socket, &refusal).await.unwrap();
+        assert_eq!(read_value(&mut socket).await.unwrap()["id"], id);
+        write_frame(&mut socket, &reply).await.unwrap();
     }
-    assert_eq!(read_value(&mut socket).await.unwrap()["id"], 3);
+    assert_eq!(read_value(&mut socket).await.unwrap()["id"], 7);
 }
 
-async fn three_calls(mut input: DuplexStream, output: DuplexStream) {
+fn refusal(id: u64, code: &str, text: &str) -> Value {
+    tool_error(json!(id), code, text, None)
+}
+
+async fn seven_calls(mut input: DuplexStream, output: DuplexStream) {
     let mut lines = BufReader::new(output).lines();
-    for id in 1..=3 {
+    for id in 1..=7 {
         let frame = format!("{}\n", read(id));
         input.write_all(frame.as_bytes()).await.unwrap();
-        assert_eq!(next(&mut lines).await["id"], id);
+        let mut reply = next(&mut lines).await;
+        if reply["method"] == "notifications/tools/list_changed" {
+            reply = next(&mut lines).await;
+        }
+        assert_eq!(reply["id"], id);
     }
 }
 
-/// The broker refuses call 1 because of the channel, passes on what the server says to call 2, and
-/// leaves at call 3. The front end reports 1 and 3, and not the text of the server.
+/// The broker refuses call 1 because of the channel, passes on other answers to the calls 2 to 6, and
+/// leaves at call 7. The front end reports 1 and 7. It cannot tell call 5 from a refusal of the
+/// broker, but no text of the server gets into a report.
 #[tokio::test]
 async fn a_call_that_the_channel_could_not_send_is_reported() {
     let (connect, mut backs) = socket_pairs("https://checklist.example.test", false);
@@ -94,10 +124,10 @@ async fn a_call_that_the_channel_could_not_send_is_reported() {
         move |code: &str, _, reason: &str| reports.send(format!("{code} {reason}")).unwrap();
     let shim = run_on(connect, (30, Box::new(report)), shim_in, shim_out);
     let broker = async { broker(backs.recv().await.unwrap()).await };
-    let (served, (), ()) = tokio::join!(shim, three_calls(input, output), broker);
+    let (served, (), ()) = tokio::join!(shim, seven_calls(input, output), broker);
     served.unwrap();
-    let lost = "Checklist lost its broker connection during this call and sent no write for it. Send it again.";
     let reports: Vec<String> = seen.try_iter().collect();
-    let channel = "HOST_UNAVAILABLE Checklist did not send this call.";
-    assert_eq!(reports, [channel, &format!("CHECKLIST_UNAVAILABLE {lost}")]);
+    let channel = "HOST_UNAVAILABLE the line before says what failed";
+    let lost = "CHECKLIST_UNAVAILABLE its time ended, unless the line before says what failed";
+    assert_eq!(reports, [channel, channel, lost]);
 }

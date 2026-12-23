@@ -114,6 +114,52 @@ async fn failed_recheck_latches_exact_refusal_fail_closed() {
     assert_eq!(supervisor.check().await, Err(Refusal::ExtraHolder));
 }
 
+/// What the supervisor says after a recheck that found a changed channel. `meanwhile` happens while
+/// that recheck runs.
+async fn after_a_late_refusal(meanwhile: impl FnOnce(&Supervisor)) -> Result<(), Refusal> {
+    let gate = TestGate::new();
+    let probe = Arc::clone(&gate);
+    let supervisor = Supervisor::new(
+        move || {
+            probe.wait_until_released(Duration::from_secs(4));
+            Err(Refusal::ExtraHolder)
+        },
+        RECHECK_BOUND,
+        true,
+    );
+    assert_eq!(supervisor.check().await, Ok(()));
+    gate.wait_entered().await;
+    meanwhile(&supervisor);
+    gate.release();
+    gate.wait_finished().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    supervisor.is_verified_nonblocking()
+}
+
+/// CL-830: the client closed the channel while the recheck ran, so there is nothing to refuse.
+#[tokio::test(flavor = "current_thread")]
+async fn a_recheck_that_ends_after_the_channel_closed_refuses_nothing() {
+    let closed = after_a_late_refusal(Supervisor::close).await;
+    assert_eq!(closed, Err(Refusal::Unavailable));
+    let open = after_a_late_refusal(|_| ()).await;
+    assert_eq!(open, Err(Refusal::ExtraHolder));
+}
+
+/// A closed supervisor verifies nothing any more, and it keeps a refusal from before its end.
+#[tokio::test(flavor = "current_thread")]
+async fn a_closed_supervisor_stays_closed() {
+    for (recheck, closed) in [
+        (Ok(()), Refusal::Unavailable),
+        (Err(Refusal::ExtraHolder), Refusal::ExtraHolder),
+    ] {
+        let supervisor = Supervisor::new(move || recheck, RECHECK_BOUND, false);
+        assert_eq!(supervisor.check().await, recheck);
+        supervisor.close();
+        assert_eq!(supervisor.check().await, Err(closed));
+        assert_eq!(supervisor.is_verified_nonblocking(), Err(closed));
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn overdue_recheck_times_out_fail_closed_and_ignores_late_success() {
     let gate = TestGate::new();

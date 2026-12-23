@@ -288,8 +288,10 @@ fn read_descriptor_target(
 /// `stat(2)` on the real `/proc` magic link (no path resolution) that the fd is neither a
 /// FIFO nor a socket before skipping it.
 ///
-/// `stat` follows the link, so the file system of the held file gives its answer. An error of it,
-/// also `ESRCH`, says nothing about the thread: the scan skips this one descriptor and reads on.
+/// `stat` follows the link, so the file system of the held file gives its answer, and an error of
+/// it says nothing about the thread. For `ESRCH` and `ENOENT` the scan skips this one descriptor and
+/// reads on, as for a descriptor that was closed. Any other error, for example `EIO`, ends the scan
+/// with the first error, so the host refuses.
 #[cfg(target_os = "linux")]
 fn check_long_non_ipc(
     (proc, path): (&Path, &Path),

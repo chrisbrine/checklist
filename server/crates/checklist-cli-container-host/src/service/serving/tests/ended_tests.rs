@@ -36,6 +36,37 @@ async fn a_client_that_leaves_before_its_reply_ends_the_channel_without_a_refusa
     assert_eq!(taken(), ["channel ended: its client left (broken pipe)"]);
 }
 
+/// The client closes the channel while a recheck runs. That recheck finds a changed channel, but the
+/// end is already in the log, so nothing is refused after it.
+#[tokio::test]
+async fn a_recheck_that_ends_after_its_client_closed_refuses_nothing() {
+    let fixture = Fixture::new();
+    let serving = fixture.channel(APPROVED, false, false);
+    let recheck = || {
+        std::thread::sleep(Duration::from_millis(150));
+        Err(Refusal::ExtraHolder)
+    };
+    let supervisor = Supervisor::new(recheck, RECHECK_BOUND, true);
+    let (issuers, registry) = (Issuers::new(&fixture.dir), Registry::default());
+    let mut host = sessions(&serving, (&issuers, &registry), supervisor, || false);
+    let (mut client, input) = duplex(64 * 1024);
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_list"}});
+    client
+        .write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    drop(client);
+    let served = serve_until_left(&mut host, (ORIGIN, false), input, tokio::io::sink()).await;
+    assert!(served.is_ok());
+    assert_eq!(
+        taken().last().unwrap(),
+        "channel ended: its client closed it"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(host.recovers());
+    assert_eq!(host.recheck().await, Err(Refusal::Unavailable));
+}
+
 /// The same rule on a channel that serves only the connection diagnostic.
 #[tokio::test]
 async fn a_client_that_leaves_a_diagnostics_channel_ends_it_without_a_refusal() {

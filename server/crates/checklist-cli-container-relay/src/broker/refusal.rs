@@ -52,6 +52,7 @@ pub(super) fn unidentified(id: Value, refusal: Refusal) -> Value {
             "more than one live conversation matched it",
             "Start a fresh conversation and send it from there.",
         ),
+        Refusal::Unavailable => ("it could not read the call's proof", "Send it again."),
         _ => (
             "it is missing verified conversation proof (transcript, rollout, or Antigravity conversation database)",
             "Send the same call again from an active provider turn, as the last or only tool call of its message.",

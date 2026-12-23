@@ -277,7 +277,10 @@ fn parse_peer(message: &[u8], inode: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::{UnixDatagram, UnixStream};
+    use std::{
+        os::unix::net::{UnixDatagram, UnixStream},
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn kernel_query_pins_the_connected_peer_and_refuses_a_datagram_socket() {
@@ -289,7 +292,12 @@ mod tests {
         assert_eq!(peer_inode(local).unwrap(), remote);
         assert_eq!(peer_inode(remote).unwrap(), local);
         drop(provider);
-        assert!(peer_inode(local).is_err());
+        // A child that another test starts holds a copy of the socket until its `exec` is done.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while peer_inode(local).is_ok() {
+            assert!(Instant::now() < deadline, "the peer is still there");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let (datagram, _other) = UnixDatagram::pair().unwrap();
         assert!(peer_inode(socket_inode(datagram.as_fd()).unwrap()).is_err());
     }

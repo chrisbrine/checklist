@@ -39,6 +39,8 @@ impl Host for LateHost {
         Ok(())
     }
 
+    fn close(&self) {}
+
     fn stored_catalog(&self) -> Tools {
         Tools {
             shared: Arc::from([]),
@@ -137,6 +139,8 @@ async fn every_refusal_without_a_proof_says_what_happened_and_what_to_do() {
         Refusal::CodexRolloutMissing,
         Refusal::CodexRolloutUnproven,
         Refusal::CodexWorkspaceMismatch,
+        Refusal::UnknownProcess,
+        Refusal::Unavailable,
     ] {
         let mut host = LateHost {
             refusal: Some(refusal),

@@ -21,6 +21,7 @@ impl Host for RelayShimHost {
     type Session = Uuid;
     fn conversation(&self, _: &Value) -> Result<ConversationTarget, Refusal> { Ok(ConversationTarget::root(Uuid::from_u128(701))) }
     async fn recheck(&self) -> Result<(), Refusal> { self.supervisor.check().await }
+    fn close(&self) { self.supervisor.close(); }
     fn stored_catalog(&self) -> Tools { Tools { shared: Arc::from(self.tools.as_slice()), host: Vec::new() } }
     fn git_capture_available(&self) -> bool { false }
     fn held_conversations(&self, _: Instant) -> Option<BTreeSet<Uuid>> { None }

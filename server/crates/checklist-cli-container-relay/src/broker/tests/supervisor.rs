@@ -13,6 +13,21 @@ type FrontIo = (
     tokio::io::WriteHalf<DuplexStream>,
 );
 
+/// The message names the code, says that the call was not sent and ends with `next_step`, and the
+/// structured advice refers to that step.
+pub(super) fn assert_not_sent(reply: &Value, code: &str, next_step: &str) {
+    let message = reply["result"]["content"][0]["text"].as_str().unwrap();
+    let start = format!("{code}: Checklist did not send this call");
+    assert!(message.starts_with(&start) && message.ends_with(next_step), "{message}");
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(data["error"]["code"], code);
+    assert_eq!(data["write_outcome"], "rejected_before_execution");
+    let recovery = &data["recovery"];
+    assert_eq!(recovery["affected"]["resource"], "channel");
+    let advice = recovery["retry"]["advice"].as_str().unwrap();
+    assert!(advice.contains("Follow the next step in the message"), "{advice}");
+}
+
 async fn assert_first_call_enters(io: &mut FrontIo, gate: &TestGate) {
     let first = send_and_read(io, &request(1, "tools/call", Some(A)))
         .await

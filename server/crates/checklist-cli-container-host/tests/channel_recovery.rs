@@ -85,6 +85,10 @@ impl Host for RecoveringHost {
         self.supervisor.check().await
     }
 
+    fn close(&self) {
+        self.supervisor.close();
+    }
+
     /// As the container host: only a latched refusal of the channel ends it.
     fn recovers(&self) -> bool {
         let state = self.supervisor.is_verified_nonblocking();

@@ -144,6 +144,7 @@ async fn serve_until_left(
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
     let served = serve_io(host, route, input, output).await;
+    host.close();
     ended(served, host.recovers())
 }
 
@@ -213,6 +214,8 @@ impl Host for Sessions<'_> {
         let state = self.supervisor.is_verified_nonblocking();
         !matches!(state, Err(refusal) if refusal != Refusal::Unavailable)
     }
+
+    fn close(&self) { self.supervisor.close(); }
 
     async fn prepare_discovery(&self) {
         if self.workspace.shared.is_some() { let _ = self.supervisor.check().await; }

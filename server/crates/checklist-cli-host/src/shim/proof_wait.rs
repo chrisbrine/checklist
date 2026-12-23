@@ -27,8 +27,20 @@ const AT_FULL_RATE: usize = 4;
 const MAX_WAITING: usize = 64;
 const MAX_WAITING_BYTES: usize = MAX_MCP_REQUEST_BYTES;
 
-/// Report a refused call: its code, the time since it arrived, and the reason.
-pub type CallRefused = Box<dyn Fn(&str, Duration, &str)>;
+/// The code of each refusal with the mark.
+const PENDING: &str = "NO_SESSION_ID";
+/// The codes of a call that could not be sent for a reason of the channel, and what the log says.
+const UNSENT: [(&str, &str); 2] = [
+    (
+        "CHECKLIST_UNAVAILABLE",
+        "its time ended, unless the line before says what failed",
+    ),
+    ("HOST_UNAVAILABLE", "the line before says what failed"),
+];
+
+/// Report a refused call: its code, the time since it arrived, and the reason. Both texts are
+/// fixed, because the text of a reply can come from a server.
+pub type CallRefused = Box<dyn Fn(&'static str, Duration, &'static str)>;
 
 /// The report of a front end without a host.
 pub(super) fn to_stderr() -> CallRefused {
@@ -116,7 +128,7 @@ impl StdioInput {
             return false;
         }
         match self.proofs.place(request.bytes, deadline) {
-            Err(reason) => self.report(&request, refusal, reason),
+            Err(reason) => self.report(&request, PENDING, reason),
             Ok(again) => self.proofs.keep(request, again, reply.take()),
         }
         reply.is_none()
@@ -127,24 +139,24 @@ impl StdioInput {
     pub(super) fn waited_out(&self, request: &Request, deadline: Instant) -> Option<Value> {
         let refusal = request.refusal.as_ref()?;
         (Instant::now() >= deadline - REPLY_MARGIN).then(|| {
-            self.report(request, refusal, "its time ended while other calls ran");
+            self.report(request, PENDING, "its time ended while other calls ran");
             refusal.clone()
         })
     }
 
-    fn report(&self, request: &Request, reply: &Value, reason: &str) {
-        let code = &reply["result"]["structuredContent"]["error"]["code"];
-        let code = code.as_str().unwrap_or("unknown");
+    fn report(&self, request: &Request, code: &'static str, reason: &'static str) {
         (self.refused)(code, request.arrived.elapsed(), reason);
     }
 
     /// Report a call that the front end or the broker could not send for a reason of the channel.
-    /// Their text starts with the code, and names nothing of the call.
+    /// Their text starts with the code and a colon; other errors with the same code have no colon.
     fn report_unsent(&self, request: &Request, reply: &Value) {
-        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
-        let codes = ["CHECKLIST_UNAVAILABLE: ", "HOST_UNAVAILABLE: "];
-        if let Some(reason) = codes.iter().find_map(|code| text.strip_prefix(code)) {
-            self.report(request, reply, reason);
+        let result = &reply["result"];
+        let code = &result["structuredContent"]["error"]["code"];
+        let text = result["content"][0]["text"].as_str().unwrap_or("");
+        let own = |own: &&(&str, &str)| *code == own.0 && text.starts_with(&format!("{}: ", own.0));
+        if let Some((code, reason)) = UNSENT.iter().find(own) {
+            self.report(request, code, reason);
         }
     }
 

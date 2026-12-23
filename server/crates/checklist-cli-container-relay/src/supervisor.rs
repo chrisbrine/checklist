@@ -87,6 +87,13 @@ impl Supervisor {
         outcome
     }
 
+    /// The channel ended (CL-830). Every later check is refused. A recheck that still runs changes nothing.
+    pub fn close(&self) {
+        let mut inner = lock_state(&self.inner);
+        inner.in_flight = None;
+        inner.failed.get_or_insert(Refusal::Unavailable);
+    }
+
     async fn verified(&self) -> Result<(), Refusal> {
         let Some((generation, rx, deadline)) = self.prepare_check()? else {
             return Ok(());
@@ -139,9 +146,8 @@ impl Supervisor {
         let inner = lock_state(&self.inner);
         let now = Instant::now();
         self.check_live_state(&inner, now)?;
-        is_fresh(inner.verified_at, now, self.bound)
-            .then_some(())
-            .ok_or(Refusal::Unavailable)
+        let fresh = is_fresh(inner.verified_at, now, self.bound);
+        fresh.then_some(()).ok_or(Refusal::Unavailable)
     }
 
     fn start_in_flight(&self, inner: &mut Inner, now: Instant) {
@@ -204,10 +210,9 @@ impl Supervisor {
 
     fn timeout_generation(&self, generation: u64) -> Result<(), Refusal> {
         let inner = lock_state(&self.inner);
-        let failed = inner.failed.map(Err);
-        failed
-            .or_else(|| self.finished(&inner, generation))
-            .unwrap_or(Err(Refusal::Unavailable))
+        let finished = || self.finished(&inner, generation);
+        let outcome = inner.failed.map(Err).or_else(finished);
+        outcome.unwrap_or(Err(Refusal::Unavailable))
     }
 
     /// The outcome of a finished recheck generation: only a fresh pass verified it.

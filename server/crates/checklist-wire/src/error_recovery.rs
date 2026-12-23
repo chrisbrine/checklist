@@ -38,7 +38,7 @@ fn error_write_outcome(code: &str, out: Option<&str>, rec: bool) -> WriteOutcome
         "NOT_FOUND" if !matches!(out, Some("rejected" | "failed")) => RejectedBeforeExecution,
         c if has(STALE, c) => StaleInputs,
         c if has(UNKNOWN, c) => Unknown,
-        c if has(PRE, c) || has(PROOF, c) => RejectedBeforeExecution,
+        c if has(PRE, c) || unproven(c) => RejectedBeforeExecution,
         _ => TerminalFailure,
     }
 }
@@ -111,16 +111,19 @@ fn fall<'a>(c: &str, o: WriteOutcome, auth: bool, u: (&'a str, &'a str)) -> [&'a
     match c {
         "FILE_ACCESS_REQUIRED" => ["file_scopes", "workspace", "project_resolve", A_FILE, D_PRJ],
         "PAYLOAD_TOO_LARGE" => ["", "request", "", A_DEF, ""],
-        c if has(PROOF, c) => ["", unproven(c), "", A_PROOF, ""],
+        c if unproven(c) => ["", place(c), "", A_PROOF, ""],
         c if has(NO_RETRY, c) => ["", "workspace", "project_resolve", A_FILE, D_PRJ],
         c if auth || has(AUTH, c) => ["", "authorization", "service_info", A_AUTH, D_SVC],
         _ if o == Unknown => ["", "command", u.0, A_UNK, u.1],
         _ => ["", "request", "service_info", advice(c), D_SVC],
     }
 }
-/// What the host could not verify before it sent the call.
-fn unproven(code: &str) -> &'static str {
-    ["conversation", "channel"][usize::from(code == "HOST_UNAVAILABLE")]
+/// The host refused the call before it sent it, because of its conversation or its channel.
+fn unproven(code: &str) -> bool {
+    has(PROOF, code) || has(CHANNEL, code)
+}
+fn place(code: &str) -> &'static str {
+    ["conversation", "channel"][usize::from(has(CHANNEL, code))]
 }
 fn advice(code: &str) -> &'static str {
     [A_DEF, A_AGAIN][usize::from(code == "CHECKLIST_UNAVAILABLE")]
@@ -140,7 +143,9 @@ const A_AUTH: &str = "Do not retry with current credentials; retries cannot broa
 const A_DEF: &str = "No write applied. Fix inputs, scope, or request size (check service_info if needed), then submit a new intent (omit command_id).";
 const A_AGAIN: &str = "Rejected before execution; no write occurred. Send the identical call again. Check service_info if it is refused again.";
 const A_PROOF: &str = "Rejected before execution; no write occurred. Follow the next step in the message, then send the identical call again.";
-const PROOF: &str = "NO_SESSION_ID AMBIGUOUS_SESSION CODEX_THREAD_REQUIRED CODEX_ROLLOUT_MISSING CODEX_ROLLOUT_UNPROVEN CODEX_WORKSPACE_MISMATCH HOST_UNAVAILABLE";
+const PROOF: &str = "NO_SESSION_ID AMBIGUOUS_SESSION CODEX_THREAD_REQUIRED CODEX_ROLLOUT_MISSING CODEX_ROLLOUT_UNPROVEN CODEX_WORKSPACE_MISMATCH";
+/// The refusals of a container channel. Their message names the next step.
+const CHANNEL: &str = "HOST_UNAVAILABLE UNKNOWN_CONTAINER WRONG_CONTAINER WRONG_USER UNKNOWN_SHIM UNKNOWN_PROCESS EXTRA_HOLDER NO_WORKSPACE FOLDER_ROUTE_CHANGED CODEX_SHARED_MODE_DISABLED READ_ONLY_CLI_CHANNEL";
 const STALE: &str = "REVISION_CONFLICT CURSOR_RESET CLAIM_CONFLICT STALE_CLAIM CLAIM_RECOVERY_REQUIRED EVIDENCE_STALE REVIEW_TARGET_MISMATCH POLICY_CHANGED POLICY_ACK_REQUIRED CHECKPOINT_REQUIRED RECIPIENT_CHANGED TARGET_CHANGED MEDIA_BASIS_CHANGED MEMBERSHIP_CONFLICT BULK_CONFLICT DEPENDENCY_UNSATISFIED IMPORT_ROLLBACK_CHANGED RECOVERY_REQUIRED";
 const UNKNOWN: &str = "RECEIPT_UNAVAILABLE COMMAND_OUTCOME_UNKNOWN EFFECT_REQUIRES_RECONCILIATION OBJECT_TRANSFER_IN_FLIGHT COMMAND_RESULT_EXPIRED";
 const RECONCILE_NO_RETRY: &str = "COMMAND_RESULT_EXPIRED COMMAND_ADMISSION_REQUIRED";

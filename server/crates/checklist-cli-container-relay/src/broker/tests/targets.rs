@@ -252,6 +252,8 @@ impl Host for ResumingHost {
         Ok(())
     }
 
+    fn close(&self) {}
+
     fn stored_catalog(&self) -> Tools {
         Tools::default()
     }

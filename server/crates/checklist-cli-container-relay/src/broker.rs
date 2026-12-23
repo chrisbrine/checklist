@@ -43,8 +43,8 @@ const CONVERSATION_LIMIT: usize = 64;
 
 pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), Box<dyn std::fmt::Display>>>;
 
-/// Log a refused call: its code, the time that it waited, and the reason.
-pub type CallRefused = Box<dyn Fn(&str, std::time::Duration, &str)>;
+/// Log a refused call: its code, the time that it waited, and the reason. Both texts are fixed.
+pub type CallRefused = Box<dyn Fn(&'static str, std::time::Duration, &'static str)>;
 
 /// The host side of one admitted channel. The service uses a current-thread runtime.
 pub trait Host {
@@ -75,6 +75,9 @@ pub trait Host {
     fn recovers(&self) -> bool {
         false
     }
+
+    /// The channel ended: close its supervisor before the end is logged.
+    fn close(&self);
 
     /// Refresh off-thread discovery verification before listing tools on shared channels.
     fn prepare_discovery(&self) -> impl Future<Output = ()> {

@@ -88,11 +88,17 @@ fn a_socket_end_admits_only_a_peer_held_by_the_provider_alone() {
     // The scope stands in for the container's cgroup tree plus the host.
     let ends = [end];
     let scoped = |pids: &[i32]| verify_ends(&ends, &admission, (proc, pids), me, net);
-    let outside = scoped(&[me, pid(&provider)]);
-    let refused = scoped(&[me, pid(&provider), pid(&extra)]);
+    // A thread of another test that ends during a look at this process gives `EACCES`. Look again.
+    let settled = |pids: &[i32]| {
+        let unclear = Err(Refusal::Unavailable);
+        let mut looks = (0..100).map(|_| scoped(pids));
+        looks.find(|seen| *seen != unclear).unwrap_or(unclear)
+    };
+    let outside = settled(&[me, pid(&provider)]);
+    let refused = settled(&[me, pid(&provider), pid(&extra)]);
     extra.kill().unwrap();
     extra.wait().unwrap();
-    let admitted = scoped(&[me, pid(&provider), pid(&extra)]);
+    let admitted = settled(&[me, pid(&provider), pid(&extra)]);
     provider.kill().unwrap();
     provider.wait().unwrap();
     assert_eq!(outside, Ok(()), "a holder outside the scope is not read");

@@ -153,6 +153,33 @@ async fn a_waiting_call_holds_up_nothing_and_its_refusal_says_what_to_do() {
     );
 }
 
+/// The host cannot read the provider's process. The call gets one line, and the reply does not say
+/// that the proof is missing.
+#[tokio::test]
+async fn an_operating_error_during_the_proof_is_reported_once() {
+    let (fixture, _folder) = claude_fixture();
+    fs::remove_file(fixture.dir.join("proc/40/environ")).unwrap();
+    let serving = fixture.channel(APPROVED, false, false);
+    let (issuers, registry) = (Issuers::new(&fixture.dir), Registry::default());
+    let supervisor = Supervisor::new(|| Ok(()), RECHECK_BOUND, true);
+    let mut host = sessions(&serving, (&issuers, &registry), supervisor, || false);
+    let reply = exchange(&mut host, &[call(1, "toolu_unread")])
+        .await
+        .remove(0);
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        "HOST_UNAVAILABLE: Checklist did not send this call, because it could not read the call's proof. Send it again."
+    );
+    let log = taken();
+    assert_eq!(log.len(), 1, "{log:?}");
+    let start = "call refused code=HOST_UNAVAILABLE provider=Claude container=synthetic waited_ms=";
+    let reason = " reason=the line before says what failed";
+    assert!(
+        log[0].starts_with(start) && log[0].ends_with(reason),
+        "{log:?}"
+    );
+}
+
 /// Send 70 calls whose line never comes, and read their refusals.
 async fn seventy_calls(mut client: DuplexStream, replies: DuplexStream) {
     for id in 1..=70 {

@@ -48,13 +48,13 @@ fn check_foreign_holder(long: OwnedFd) {
     let same = fs::read_link(format!("/proc/self/fd/{}", writer.as_raw_fd())).unwrap();
     assert_eq!(link, same);
     let check = |allowed: &[i32]| {
-        let rule = HolderRule {
+        let rules = [HolderRule {
             link: link.to_str().unwrap(),
             allowed,
             required: own,
-        };
+        }];
         let budget = Duration::from_secs(5);
-        verify_rules(proc, &Scope::Only(&[own, foreign]), &[rule], budget)
+        settled(|| verify_rules(proc, &Scope::Only(&[own, foreign]), &rules, budget))
     };
     let both = check(&[own, foreign]);
     assert!(both.is_ok(), "{both:?}");
@@ -79,10 +79,12 @@ fn check_answers_of_the_file_system(link: &Path, own: i32, foreign: i32) {
     ];
     for (stat, refuses) in answers {
         let clock = Instant::now;
-        let mut scan = Scan::new(&rules, &clock);
-        scan.stat = stat;
         let budget = Duration::from_secs(5);
-        let outcome = scan.pass(Path::new("/proc"), &[own, foreign], budget);
+        let outcome = settled(|| {
+            let mut scan = Scan::new(&rules, &clock);
+            scan.stat = stat;
+            scan.pass(Path::new("/proc"), &[own, foreign], budget)
+        });
         assert_eq!(is_refusal(&outcome.unwrap_err()), refuses);
     }
 }

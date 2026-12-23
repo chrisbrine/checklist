@@ -736,8 +736,10 @@ more tool calls follow in the same message, the line comes many seconds after th
   provider, the container, the time that the call waited and the reason. This includes the
   refusals of the front end: no room for one more call that waits, no time left for one
   more look, or a time that ended while other calls ran. A call that got
-  `CHECKLIST_UNAVAILABLE` or `HOST_UNAVAILABLE` on the channel has the same line under the
-  name `call refused`. A proof that took 8 s or longer is logged as
+  `CHECKLIST_UNAVAILABLE` or `HOST_UNAVAILABLE` on the channel has one such line under the
+  name `call refused`, also when an operating error stopped its proof. Its reason is a fixed
+  text for each code, because the text of a reply can come from the server; the line before
+  it names what failed. A proof that took 8 s or longer is logged as
   `conversation proof came late`.
 
 Codex needs no wait. It opens its rollout file before the first call of a turn, and the
@@ -808,13 +810,17 @@ for the rest of its turn.
     request or wrote a reply. This is no refusal.
   - `the recheck of a channel refused <CODE>; it closes`: the channel changed. A client
     that leaves during a call can end this way too, because the host cannot tell a
-    holder that is gone from one that changed.
+    holder that is gone from one that changed. A recheck that ends after the channel
+    refuses nothing and has no such line.
   - `refused <CODE>`: the host did not admit the connection, or it ended the channel. For
     `HOST_BUSY` the line before names the limit: `no free place in admission` or
     `no free channel place`. For `HOST_UNAVAILABLE` the line before names the reason:
     `channel ended: <error>`, `operating error at <file>:<line>`, `holder check failed`,
     `sock_diag peer query failed`, or a recheck that panicked, passed too late or still
-    runs.
+    runs. A recheck that still ran when the client left can log its reason after the end.
+    Without a refusal after it, that line belongs to none.
+  - `thread 'checklist-channel' ... panicked at <file>:<line>`: a fault of the host. The
+    shim gets no reply line and connects again.
 
   A lost broker connection logs
   `broker connection ended (<error>); the next call connects again`, and the
