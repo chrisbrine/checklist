@@ -109,7 +109,7 @@ STORE_AREA_CASES = (
       "parity_workflow", "review", "projects", "project_transfer", "authority", "catalog"},
      {"backup_records", "media_intake", "media_decisions", "owner_inbox", "owner_slice",
       "automatic_machine_host", "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 43),
+     "checklist-store-backup-records", 44),
     ("checklist-store-project-service",
      {"native_container", "owner_workspace_binding", "existing_machine_grants", "native_capture",
       "native_handoff", "retention_records", "browser_owner_writes", "projects", "triages",

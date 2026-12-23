@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
+difftest-fixture = []
 media-intake-test-support = ["checklist-store-media-intake/media-intake-test-support"]
 
 [dependencies]

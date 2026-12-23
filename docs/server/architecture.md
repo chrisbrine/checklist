@@ -360,6 +360,17 @@ waits one retry period, and the next attempt logs its code. A refused check paus
 the checks for 1 hour in memory and logs one warning. Without the setting the
 server starts no backup.
 
+Media round deletion (CL-828): the search for the stored command answers that name
+the round reads every finished answer of the project once, before any fence
+(`checklist-store-retention-effects`, `receipt_scan.rs`). One statement reads 2,500
+commands or 16 MiB of payloads. A slice takes about 750 ms, and one worker pass runs up
+to five. The worker loop waits for the whole pass: for about 4 to 7 s it claims no other
+job and runs no maintenance and no primary check. Then the deletion waits 2 s and the
+others get their turn. Up to eight unfinished searches stay in the memory of the
+process; a restart or another worker starts them again. Under the corpus fence only the commands that a transaction wrote
+after the first snapshot are read again (`write_xid`, CL-682), and the exact match
+then tests each command that was found.
+
 Application ingress uses separate external files for the identity verifier, command
 admission and cursor keys. Set `identity_key_file`, `admission_key_file` and
 `cursor_key_file` together. Pin `server_id` and `store_incarnation` on a network

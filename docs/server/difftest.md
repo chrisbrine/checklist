@@ -176,6 +176,9 @@ library. Native discovery and signed Mac supervisor checks have separate fixture
 
 The database-only `media_decisions_terminal` gate contains the two terminal cases
 previously in `media_decisions`. It uses the shared media round fixtures.
+It also runs round deletions through the production worker turn: the sliced receipt search,
+a lost lease, a write between the search and the fence, two deletions in a row and the
+settlement of a deletion whose job failed (CL-828).
 
 Runtime database workload and memory budgets (`workload_budgets`) complement the
 static SQL plan guard (`sql_plans`) and end-to-end [workflow timing](workflow-effort-comparison.md)

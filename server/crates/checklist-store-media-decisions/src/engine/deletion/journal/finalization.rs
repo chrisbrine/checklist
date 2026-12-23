@@ -92,14 +92,7 @@ async fn late_history(
     context: &Context<'_>,
     job: &Job,
 ) -> Result<Vec<history::Entry>, Fault> {
-    history::late_pass(
-        db,
-        context.project,
-        &job.id,
-        &context.auth.principal,
-        context.command,
-    )
-    .await
+    history::late_pass(db, context.corpus(), &job.id, context.own()).await
 }
 
 pub(super) async fn retire_late_history(
@@ -319,15 +312,8 @@ async fn apply_direct(
         return Err(Error::Conflict.into());
     }
     fence(db, project, plan, context.elapsed).await?;
-    let current = history::plan(
-        db,
-        project,
-        &plan.history_members(),
-        &context.auth.principal,
-        context.command,
-        &[],
-    )
-    .await;
+    let members = plan.history_members();
+    let current = history::plan(db, context.corpus(), &members, context.own(), &[]).await;
     match current {
         Ok(current) if current == plan.history => {}
         Ok(_) | Err(Fault::Rule(_, _)) => {

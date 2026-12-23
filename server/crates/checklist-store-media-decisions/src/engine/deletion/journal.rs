@@ -1,4 +1,4 @@
-use super::{Admission, Fault, Plan, rule};
+use super::{Admission, Fault, Plan, ReceiptScan, rule};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -18,6 +18,7 @@ const PAGE: usize = 64;
 pub enum Prepared {
     New(Box<Plan>),
     Resume,
+    Scanning,
 }
 
 pub enum Step {
@@ -34,11 +35,20 @@ pub struct Context<'a> {
     pub command: &'a str,
     pub operation: Uuid,
     pub elapsed: f64,
+    pub receipts: &'a ReceiptScan,
 }
 
 impl Context<'_> {
     fn round(&self) -> Result<&str, Fault> {
         super::entity(&self.args["round_id"]).map_err(rule)
+    }
+
+    fn corpus(&self) -> (&str, &ReceiptScan) {
+        (self.project, self.receipts)
+    }
+
+    fn own(&self) -> (&str, &str) {
+        (&self.auth.principal, self.command)
     }
 }
 
@@ -102,7 +112,7 @@ pub(super) async fn resume_requested(
     db: &mut PgConnection,
     project: &str,
     args: &Value,
-) -> Result<bool, Fault> {
+) -> Result<Option<String>, Fault> {
     let round = super::entity(&args["round_id"]).map_err(rule)?;
     if let Some(job) = head(db, project, round).await?
         && job.state == "deleting"
@@ -115,9 +125,9 @@ pub(super) async fn resume_requested(
                 }),
             ));
         }
-        return Ok(true);
+        return Ok(Some(job.id));
     }
-    Ok(false)
+    Ok(None)
 }
 
 pub(super) async fn advance(
@@ -154,7 +164,7 @@ pub(super) async fn advance(
         | Phase::Visibility => {
             let plan = match prepared {
                 Prepared::New(plan) => Some(plan.as_ref()),
-                Prepared::Resume => None,
+                Prepared::Resume | Prepared::Scanning => None,
             };
             if let Some(step) =
                 preparation::advance(db, context, &mut job, &mut cursor, plan).await?

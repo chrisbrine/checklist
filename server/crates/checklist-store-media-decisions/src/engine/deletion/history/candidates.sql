@@ -1,3 +1,5 @@
+-- The commands ($8,$9) are those whose stored answer names a member, found by `ReceiptScan`. This
+-- statement tests them again and reads no other command, except those of a related operation.
 WITH members AS MATERIALIZED (
     SELECT (entry->>0) COLLATE "C" AS id, entry->>1 AS kind
     FROM jsonb_array_elements($2::jsonb) entry
@@ -21,6 +23,11 @@ WITH members AS MATERIALIZED (
       AND NOT EXISTS (SELECT FROM recovery_commands r WHERE (r.principal,r.id)=(o.principal,o.command_id))
       AND (checklist.retention_references(o.intent,(SELECT ids FROM tokens))
         OR checklist.retention_references(checklist.retention_receipt_payload(o.intent_payload_id),(SELECT ids FROM tokens)))
+), answers AS MATERIALIZED (
+    SELECT principal COLLATE "C" AS principal,id COLLATE "C" AS id
+    FROM unnest($8::text[],$9::text[]) AS named(principal,id)
+    UNION SELECT principal,command_id FROM related_operations
+    UNION SELECT principal,error_command_id FROM related_operations WHERE error_command_id IS NOT NULL
 ), command_rows AS (
     SELECT 'command' AS kind,c.command_id::text AS id,c.principal::text AS principal,
        COALESCE(own_op.state='succeeded'
@@ -33,7 +40,11 @@ WITH members AS MATERIALIZED (
            error_op.state,error_op.recoverable,error_op.interruption_code)::text,'UTF8')) AS witness,
        (octet_length(c.principal)+octet_length(c.command_id)+
         COALESCE(p.bytes,octet_length(c.result::text),0))::bigint AS bytes
-    FROM checklist.commands c
+    FROM answers a
+    CROSS JOIN LATERAL (
+        SELECT * FROM checklist.commands WHERE (principal,command_id)=(a.principal,a.id)
+        OFFSET 0
+    ) c
     LEFT JOIN checklist.payloads p ON p.id=c.payload_id
     LEFT JOIN checklist.operations own_op ON (own_op.principal,own_op.command_id)=(c.principal,c.command_id)
     LEFT JOIN checklist.operations error_op ON (error_op.principal,error_op.error_command_id)=(c.principal,c.command_id)

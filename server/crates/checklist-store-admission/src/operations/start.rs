@@ -93,8 +93,14 @@ impl AdmissionStore {
             return Err(Error::EffectRequiresReconciliation);
         }
         let intent = operation_intent(row.intent, row.intent_payload_id)?;
-        let revision =
-            record_operation_start(&mut tx, id, lease, resuming, (row.id, row.revision)).await?;
+        let revision = record_operation_start(
+            &mut tx,
+            lease,
+            resuming,
+            &address.method,
+            (id, row.revision),
+        )
+        .await?;
         require_live_lease(&mut tx, lease).await?;
         tx.commit().await?;
         Ok(OperationRun {
@@ -167,6 +173,21 @@ async fn mark_running(db: &mut PgConnection, operation: Uuid) -> Result<i64, Err
     .ok_or(Error::Conflict)
 }
 
+/// A round deletion waits for the earlier ones of its project, and each of those advances the
+/// removal epoch. It has read nothing before it starts, so the epoch at its start is the one that
+/// its result must still match at the end.
+async fn capture_removal_epoch(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE checklist.operations o SET captured_removal_epoch=f.epoch
+         FROM checklist.project_removal_fences f
+         WHERE o.id=$1 AND o.removal_scope='project' AND f.project_id=o.project_id",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 async fn interrupt_reclaimed_run(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
     sqlx::query!(
         "WITH terminal AS (SELECT clock_timestamp() AS now)
@@ -184,16 +205,18 @@ async fn interrupt_reclaimed_run(db: &mut PgConnection, id: Uuid) -> Result<(), 
 
 async fn record_operation_start(
     db: &mut PgConnection,
-    id: Uuid,
     lease: &Lease,
     resuming: bool,
-    (row_id, revision): (Uuid, i64),
+    method: &str,
+    (id, revision): (Uuid, i64),
 ) -> Result<i64, Error> {
     if resuming {
         operation_binding::resume_exact(db, id, lease.epoch).await?;
-        Ok(revision)
-    } else {
-        operation_binding::record_start(db, id, lease.epoch).await?;
-        mark_running(db, row_id).await
+        return Ok(revision);
     }
+    operation_binding::record_start(db, id, lease.epoch).await?;
+    if method == "media_round_delete" {
+        capture_removal_epoch(db, id).await?;
+    }
+    mark_running(db, id).await
 }

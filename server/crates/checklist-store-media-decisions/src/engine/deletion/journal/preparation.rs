@@ -156,15 +156,8 @@ async fn mark_deleting(
 ) -> Result<(), Fault> {
     let project = context.project;
     fence(db, project, plan, context.elapsed).await?;
-    let current = history::plan(
-        db,
-        project,
-        &plan.history_members(),
-        &context.auth.principal,
-        context.command,
-        &[],
-    )
-    .await;
+    let members = plan.history_members();
+    let current = history::plan(db, context.corpus(), &members, context.own(), &[]).await;
     match current {
         Ok(current) if current.len() == 0 => {}
         Ok(_) | Err(Fault::Rule(_, _)) => {

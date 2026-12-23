@@ -654,20 +654,6 @@ ticket = "CL-691"
 max_worst_cost = 7367.0
 
 [[allow]]
-id = "ecbd233fac83"
-rule = "ordered_index_walk_filter"
-reason = "Post-B1/B5 media deletion history selection (ordered_index_walk_filter) at selection.rs"
-ticket = "CL-691"
-max_worst_cost = 380251.0
-
-[[allow]]
-id = "ecbd233fac83"
-rule = "unpruned_partitions"
-reason = "Post-B1/B5 media deletion history selection (unpruned_partitions) at selection.rs"
-ticket = "CL-691"
-max_worst_cost = 380251.0
-
-[[allow]]
 id = "f08bed5f2e8c"
 rule = "large_sort"
 reason = "Purge edges per-key epic_refs_to UNION under real production L3 stats (shape-key fan-out estimate ~87k rows while real 568-key execution is ~4 ms and ~132 kB quicksort) at retention_records/purge/graph.rs"
@@ -701,6 +687,20 @@ rule = "uuid_text_cast"
 reason = "Pre-B7/B8 legacy uuid::text comparison in Index Scan objects (uuid_text_cast) at inventory.rs"
 ticket = "CL-691"
 max_worst_cost = 7554.0
+
+[[allow]]
+id = "f57b2c2d2fed"
+rule = "ordered_index_walk_filter"
+reason = "Post-B1/B5 media deletion history selection (ordered_index_walk_filter) at selection.rs"
+ticket = "CL-691"
+max_worst_cost = 101500.0
+
+[[allow]]
+id = "f57b2c2d2fed"
+rule = "unpruned_partitions"
+reason = "Post-B1/B5 media deletion history selection (unpruned_partitions) at selection.rs"
+ticket = "CL-691"
+max_worst_cost = 101500.0
 
 [[allow]]
 id = "f5f9741012cc"

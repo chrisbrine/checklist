@@ -21,6 +21,7 @@ pub use bulk::{apply as apply_bulk, prepare as prepare_bulk, reserved_chunk_comm
 use checklist_domain::media_decisions::{entity, revision};
 pub use checklist_store_media_authoring::Fault;
 use checklist_store_media_authoring::{self as media, Admission, Record, get_record};
+pub use checklist_store_retention_effects::ReceiptScan;
 pub use context::apply as apply_context;
 pub use decisions::apply as apply_decision;
 pub use deletion::{

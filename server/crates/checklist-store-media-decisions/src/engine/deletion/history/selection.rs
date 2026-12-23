@@ -1,13 +1,13 @@
 use super::*;
 pub(super) async fn candidates(
     db: &mut PgConnection,
-    project: &str,
+    (project, receipts): (&str, &ReceiptScan),
     scope: Scope<'_>,
-    address: (&str, &str),
+    (principal, command): (&str, &str),
     recovery_imports: &[&str],
     limit: i64,
 ) -> Result<Vec<Candidate>, Fault> {
-    let (principal, command) = address;
+    let (principals, commands) = receipts.named();
     let (members, job) = match scope {
         Scope::Prepared(rows) => (Some(sqlx::types::Json(rows)), None),
         Scope::Journal(job) => (None, Some(job)),
@@ -22,6 +22,8 @@ pub(super) async fn candidates(
         .bind(recovery_imports)
         .bind(limit)
         .bind(job)
+        .bind(principals)
+        .bind(commands)
         .fetch_all(&mut *db)
         .await?;
     Ok(candidates)

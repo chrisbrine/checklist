@@ -2,6 +2,7 @@ mod deletion;
 pub mod effects;
 mod fence;
 mod rework_keys;
+mod scans;
 
 pub use crate::media_authoring::scope as live_scope;
 use checklist_store_admission::queues::{Lease, lock_lease, require_live_lease};
@@ -13,10 +14,12 @@ use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_events::EventDraft;
 use checklist_store_media_authoring::{Admission, Fault};
 use checklist_store_media_decisions as engine;
-use engine::{DeletionContext, DeletionStep, Method, PreparedDeletionPlan};
+use engine::{DeletionContext, DeletionStep, Method, PreparedDeletionPlan, ReceiptScan};
 use ring::hmac;
+use scans::ReceiptScans;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -25,6 +28,7 @@ pub struct DecisionContext<'a> {
     pub admission: &'a AdmissionStore,
     pub key: &'a hmac::Key,
     pub key_version: i32,
+    scans: &'a ReceiptScans,
 }
 
 pub struct DeletionRun<'a, P> {
@@ -59,6 +63,7 @@ pub struct PreparedDeletion {
     binding: Value,
     intent: checklist_store_admission::CommandDigest,
     plan: Option<Result<PreparedDeletionPlan, Fault>>,
+    receipts: Arc<ReceiptScan>,
     elapsed: f64,
 }
 
@@ -186,5 +191,6 @@ pub async fn authorize(
 
 mod access;
 pub use access::MediaDecisions;
+mod execution;
 
 mod access_effects;

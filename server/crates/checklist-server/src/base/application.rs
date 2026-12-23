@@ -1,5 +1,6 @@
 mod backup_schedule;
 mod listen;
+mod maintenance;
 pub(super) mod startup;
 mod transfer_profile;
 use super::{
@@ -30,6 +31,7 @@ use checklist_store_runtime::{
     project_transfer::{ObjectStageReader, ProjectTransfer},
     retention_records::Retention,
 };
+use maintenance::{log_err, maintenance_turn};
 use object_store::aws::AmazonS3;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, pool::PoolConnection};
@@ -378,32 +380,6 @@ async fn check_primary(stores: &[Arc<Store>; 3], primary: &mut PoolConnection<Po
         return false;
     }
     true
-}
-
-async fn maintenance_turn(store: &Store, schedule: &mut backup_schedule::ScheduleTurns) {
-    log_err(
-        store.rearm_backup_waiters().await,
-        "verified backup wake refused",
-    );
-    schedule.run(store).await;
-    log_err(
-        store.retention_scan_turn().await,
-        "ticket retention scan refused",
-    );
-    log_err(
-        store.observe_due_health().await,
-        "activity worker turn refused",
-    );
-    log_err(
-        store.expire_receipts(100).await,
-        "receipt retirement turn refused",
-    );
-}
-
-fn log_err<T>(result: Result<T, checklist_store_core::Error>, message: &'static str) {
-    if let Err(error) = result {
-        tracing::warn!(code = error.code(), "{message}");
-    }
 }
 
 fn browser_admin(

@@ -145,10 +145,10 @@ STORE_GATE_SPECS = {
         "media-authoring", "media-intake", "media-inspection", "media-service", "activity-service",
     )),
     "media_decisions": ("api", (), (
-        "media-authoring", "media-decisions", "media-intake", "media-service", "activity-service",
+        "media-authoring", "media-decisions", "media-intake", "media-service", "activity-service", "retention-effects",
     )),
     "media_decisions_terminal": ("registry", (), (
-        "media-authoring", "media-decisions", "media-service", "production-service",
+        "media-authoring", "media-decisions", "media-service", "production-service", "admission", "project-access", "retention-effects",
     )),
     "media_example_read_parity": ("registry", ("object_operations",), (
         "media-authoring", "media-intake", "media-service",

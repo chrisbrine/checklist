@@ -1,7 +1,7 @@
 use super::{Admission, Fault, actor, exact_revision, media, round, rule};
 use checklist_domain::media_decisions::entity;
 use checklist_store_core::{Error, lock_project_work};
-use checklist_store_retention_effects::{CleanupTarget, advance_removal};
+use checklist_store_retention_effects::{CleanupTarget, ReceiptScan, advance_removal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -13,12 +13,14 @@ mod history;
 mod inventory;
 mod journal;
 mod projection;
+mod search;
 
 pub use history::check_deletion_projection;
 use inventory::{ReferenceScope, files, records, references};
 pub use journal::{Prepared, Step};
 pub(super) use projection::read;
 pub use projection::recheck_round_item;
+pub use search::prepare_deletion;
 
 const MAX_ROWS: i64 = 100_000;
 const MAX_ROW_BYTES: i64 = 4 * 1024 * 1024;
@@ -89,7 +91,7 @@ impl Plan {
 pub fn import_blockers(prepared: &Prepared) -> Vec<&str> {
     match prepared {
         Prepared::New(plan) => plan.capture.import_ids(),
-        Prepared::Resume => Vec::new(),
+        Prepared::Resume | Prepared::Scanning => Vec::new(),
     }
 }
 
@@ -119,9 +121,9 @@ async fn prepare(
     db: &mut PgConnection,
     project: &str,
     args: &Value,
-    auth: &Admission,
-    command_id: &str,
-) -> Result<Plan, Fault> {
+    own: (&str, &str),
+    receipts: &mut ReceiptScan,
+) -> Result<Option<Plan>, Fault> {
     let start = Instant::now();
     let round = round(db, project, args).await?;
     exact_revision(args, &round)?;
@@ -136,17 +138,7 @@ async fn prepare(
     let ids = owned.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
     let capture = capture::inventory(db, project, id, &ids).await?;
     capture::check_attachments(&capture)?;
-    let graph_bytes = owned
-        .iter()
-        .map(|row| row.bytes)
-        .chain(capture.records.iter().map(|row| row.bytes))
-        .chain(capture.attachments.iter().map(|row| row.bytes))
-        .sum::<i64>();
-    if owned.len() + capture.records.len() + capture.attachments.len() > MAX_ROWS as usize
-        || graph_bytes > MAX_TOTAL_BYTES
-    {
-        return Err(rule("CLEANUP_INVENTORY_LIMIT"));
-    }
+    search::check_size(&owned, &capture)?;
     let import_ids = capture.import_ids();
     let import_pending = capture::waiting_import(db, project, &import_ids).await?;
     let reference_scope = ReferenceScope::new(ids, &capture);
@@ -159,16 +151,12 @@ async fn prepare(
     let files = files(db, project, &reference_scope.media, &capture).await?;
     let cleanup_seconds = start.elapsed().as_secs_f64();
     let start = Instant::now();
-    let history = history::plan(
-        db,
-        project,
-        &history_members(&owned, &capture),
-        &auth.principal,
-        command_id,
-        &import_ids,
-    )
-    .await?;
-    Ok(Plan {
+    let members = history_members(&owned, &capture);
+    let corpus = (project, receipts);
+    let Some(history) = search::history(db, corpus, &members, own, &import_ids).await? else {
+        return Ok(None);
+    };
+    Ok(Some(Plan {
         round_id: id.into(),
         revision: round.revision(),
         owned,
@@ -180,7 +168,7 @@ async fn prepare(
         references_seconds,
         cleanup_seconds,
         history_seconds: start.elapsed().as_secs_f64(),
-    })
+    }))
 }
 
 /// Keep the typed identities and storage order until every owned media row has
@@ -429,18 +417,4 @@ async fn store_items(
              FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS item(doc,ordinal)",
         ).bind(id).bind(json!(documents)).bind(offset).execute(&mut *db).await?;
     Ok(())
-}
-
-pub async fn prepare_deletion(
-    db: &mut PgConnection,
-    project: &str,
-    args: &Value,
-    auth: &Admission,
-    command: &str,
-) -> Result<Prepared, Fault> {
-    if journal::resume_requested(db, project, args).await? {
-        return Ok(Prepared::Resume);
-    }
-    let plan = prepare(db, project, args, auth, command).await?;
-    Ok(Prepared::New(Box::new(plan)))
 }
