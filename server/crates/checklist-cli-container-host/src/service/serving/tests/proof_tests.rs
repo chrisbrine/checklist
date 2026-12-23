@@ -1,7 +1,8 @@
 //! CL-820: a Claude call whose transcript line comes late, on the real host and its front end.
 
 use super::*;
-use crate::conversation::Patience;
+use crate::{conversation::Patience, journal::taken};
+use tokio::io::DuplexStream;
 
 const CALLER: &str = "11111111-2222-4333-8444-555555555555";
 const OTHER: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
@@ -47,6 +48,20 @@ fn with_host(check: impl FnOnce(&Path, &Sessions<'_>)) {
     let supervisor = Supervisor::new(|| Ok(()), RECHECK_BOUND, true);
     let host = sessions(&serving, (&issuers, &registry), supervisor, || false);
     check(&folder, &host);
+}
+
+/// Run `check` with the host of an admitted Claude channel whose calls wait for half a second.
+async fn with_brief_host<T>(check: impl AsyncFnOnce(&mut Sessions<'_>) -> T) -> T {
+    let (fixture, _folder) = claude_fixture();
+    let serving = fixture.channel(APPROVED, false, false);
+    let (issuers, registry) = (Issuers::new(&fixture.dir), Registry::default());
+    let supervisor = Supervisor::new(|| Ok(()), RECHECK_BOUND, true);
+    let mut host = sessions(&serving, (&issuers, &registry), supervisor, || false);
+    host.claude.patience = Patience {
+        pinned: Duration::from_millis(100),
+        refused: Duration::from_millis(500),
+    };
+    check(&mut host).await
 }
 
 #[test]
@@ -122,17 +137,9 @@ fn a_call_that_names_no_tool_use_never_waits() {
 /// refusal names the code, that the call was not sent and the next step, and no mark leaves.
 #[tokio::test]
 async fn a_waiting_call_holds_up_nothing_and_its_refusal_says_what_to_do() {
-    let (fixture, _folder) = claude_fixture();
-    let serving = fixture.channel(APPROVED, false, false);
-    let (issuers, registry) = (Issuers::new(&fixture.dir), Registry::default());
-    let supervisor = Supervisor::new(|| Ok(()), RECHECK_BOUND, true);
-    let mut host = sessions(&serving, (&issuers, &registry), supervisor, || false);
-    host.claude.patience = Patience {
-        pinned: Duration::from_millis(100),
-        refused: Duration::from_millis(500),
-    };
     let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
-    let seen = exchange(&mut host, &[call(1, "toolu_never"), list]).await;
+    let calls = [call(1, "toolu_never"), list];
+    let seen = with_brief_host(async |host| exchange(host, &calls).await).await;
     assert_eq!((&seen[0]["id"], &seen[1]["id"]), (&json!(2), &json!(1)));
     let error = &seen[1]["result"]["structuredContent"]["error"];
     assert_eq!(error["code"], "NO_SESSION_ID");
@@ -144,4 +151,41 @@ async fn a_waiting_call_holds_up_nothing_and_its_refusal_says_what_to_do() {
             .get(checklist_client::commands::mcp::PROOF_PENDING)
             .is_none()
     );
+}
+
+/// Send 70 calls whose line never comes, and read their refusals.
+async fn seventy_calls(mut client: DuplexStream, replies: DuplexStream) {
+    for id in 1..=70 {
+        let frame = format!("{}\n", call(id, &format!("toolu_{id}")));
+        client.write_all(frame.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    let mut lines = BufReader::new(replies).lines();
+    for _ in 1..=70 {
+        let reply = lines.next_line().await.unwrap().expect("a reply line");
+        assert!(reply.contains("NO_SESSION_ID: "), "{reply}");
+    }
+}
+
+/// Of the 70 calls 64 wait, and the front end refuses the other 6 at once. The log has one line for
+/// each refusal, with everything that finds the call.
+#[tokio::test]
+async fn every_refused_call_has_its_line_in_the_log() {
+    let ((client, input), (output, replies)) = (duplex(64 * 1024), duplex(64 * 1024));
+    let serve =
+        async |host: &mut Sessions<'_>| serve_io(host, (ORIGIN, false), input, output).await;
+    let ((), served) = tokio::join!(seventy_calls(client, replies), with_brief_host(serve));
+    served.unwrap();
+    let start = "conversation proof refused code=NO_SESSION_ID provider=Claude container=synthetic waited_ms=";
+    let log = taken();
+    assert_eq!(
+        log.iter().filter(|line| line.starts_with(start)).count(),
+        70,
+        "{log:?}"
+    );
+    let count = |reason: &str| log.iter().filter(|line| line.ends_with(reason)).count();
+    let no_room = " reason=the channel has no room for one more call that waits for its proof";
+    let no_line =
+        " reason=no single transcript holds the call, and no proved conversation can stand in";
+    assert_eq!((count(no_room), count(no_line)), (6, 64));
 }

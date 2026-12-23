@@ -166,7 +166,7 @@ impl StdioInput {
             read_frame_into(&mut self.reader, MAX_MCP_REQUEST_BYTES, &mut self.buffer)
                 .await?
                 .map(|frame| Request {
-                    deadline: Instant::now() + self.budget,
+                    arrived: Instant::now(),
                     value: decode_stdio_request(&frame, self.policy.shared_proof),
                     bytes: frame.len(),
                     refusal: None,

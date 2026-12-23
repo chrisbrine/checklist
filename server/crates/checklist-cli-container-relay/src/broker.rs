@@ -43,6 +43,9 @@ const CONVERSATION_LIMIT: usize = 64;
 
 pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), Box<dyn std::fmt::Display>>>;
 
+/// Log a refused call: its code, the time that it waited, and the reason.
+pub type CallRefused = Box<dyn Fn(&str, std::time::Duration, &str)>;
+
 /// The host side of one admitted channel. The service uses a current-thread runtime.
 pub trait Host {
     /// One enrolled conversation.
@@ -54,6 +57,15 @@ pub trait Host {
     /// An earlier `conversation` for this call was `ProofPending` (CL-820).
     fn waits_for_proof(&self, _request: &Value) -> bool {
         false
+    }
+
+    /// The log of the calls that the front end refuses (CL-820).
+    fn call_refused(&self) -> CallRefused {
+        Box::new(|code, waited, reason| {
+            eprintln!(
+                "checklist-container-host: call refused code={code} waited={waited:?} reason={reason}"
+            );
+        })
     }
 
     /// The shim, the provider and the pipe holders are unchanged.

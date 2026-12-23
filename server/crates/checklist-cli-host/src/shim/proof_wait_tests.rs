@@ -7,9 +7,10 @@ use crate::shim::{
 use checklist_client::commands::mcp::{
     PROOF_PENDING,
     channel::{read_value, write_frame},
+    tool_error,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, duplex},
     net::UnixStream,
@@ -25,9 +26,27 @@ fn call(id: u64, tool: &str) -> Value {
         "name":tool,"arguments":{"command_id":"11111111-2222-4333-8444-555555555555"}}})
 }
 
-fn result(id: &Value, text: &str, error: bool) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"result":{"isError":error,"content":[{"type":"text","text":text}]}})
+fn sent(id: &Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":{"isError":false,"content":[{"type":"text","text":"sent"}]}})
 }
+
+fn unproved(id: &Value) -> Value {
+    tool_error(id.clone(), "NO_SESSION_ID", "NO_SESSION_ID: not sent", None)
+}
+
+/// What the front end reported: the code, the time that the call waited, and the reason.
+type Reports = Vec<(String, Duration, String)>;
+
+/// `count` calls without a proof were reported with this reason, and each waited `at_least` that long.
+fn assert_reported(reports: &Reports, count: usize, reason: &str, at_least: Duration) {
+    assert_eq!(reports.len(), count, "{reports:?}");
+    for (code, waited, why) in reports {
+        assert_eq!((code.as_str(), why.as_str()), ("NO_SESSION_ID", reason));
+        assert!(*waited >= at_least, "{waited:?}");
+    }
+}
+
+const NO_ROOM: &str = "the channel has no room for one more call that waits for its proof";
 
 /// Answer each request until the front end leaves. A `late` call gets its proof at its look with
 /// number `proved`; before that, its refusal carries the mark. A `slow` call takes 600 ms, and
@@ -46,14 +65,14 @@ async fn broker(socket: UnixStream, proved: usize) -> Vec<String> {
         }
         let (id, tool) = (&request["id"], request["params"]["name"].as_str());
         asked.push(tool.unwrap().to_owned());
-        let mut reply = result(id, "sent", false);
+        let mut reply = sent(id);
         let looks = asked.iter().filter(|asked| *asked == "late").count();
         if tool == Some("heavy") {
             sleep(Duration::from_millis(60)).await;
         }
         let large = request["params"]["_meta"]["late"] == true;
         if large || tool == Some("heavy") || tool == Some("late") && looks != proved {
-            reply = result(id, "NO_SESSION_ID: not sent", true);
+            reply = unproved(id);
             reply[PROOF_PENDING] = json!(true);
         }
         if tool == Some("slow") {
@@ -64,20 +83,26 @@ async fn broker(socket: UnixStream, proved: usize) -> Vec<String> {
     asked
 }
 
-/// Serve `client` on a front end whose calls have `window` seconds, and return what the broker saw.
+/// Serve `client` on a front end whose calls have `window` seconds, and return what the broker saw
+/// and what the front end reported.
 async fn serve(
     window: u32,
     proved: usize,
     client: impl AsyncFnOnce(DuplexStream, Output),
-) -> Vec<String> {
+) -> (Vec<String>, Reports) {
     let (connect, mut backs) = socket_pairs(ORIGIN, false);
     let ((provider_in, shim_in), (shim_out, provider_out)) = (duplex(65536), duplex(65536));
-    let shim = run_on(connect, window, shim_in, shim_out);
+    let reports = Rc::new(RefCell::new(Reports::new()));
+    let seen = Rc::clone(&reports);
+    let report = Box::new(move |code: &str, waited, reason: &str| {
+        seen.borrow_mut().push((code.into(), waited, reason.into()));
+    });
+    let shim = run_on(connect, (window, report), shim_in, shim_out);
     let client = client(provider_in, BufReader::new(provider_out).lines());
     let broker = async { broker(backs.recv().await.unwrap(), proved).await };
     let (served, (), asked) = tokio::join!(shim, client, broker);
     served.unwrap();
-    asked
+    (asked, reports.take())
 }
 
 async fn send(input: &mut DuplexStream, frame: &Value) {
@@ -123,8 +148,9 @@ async fn one_late_and_two_others(mut input: DuplexStream, mut lines: Output) {
 
 #[tokio::test]
 async fn a_late_proof_answers_the_call_and_other_calls_go_on_before_it() {
-    let asked = serve(30, 4, one_late_and_two_others).await;
+    let (asked, reports) = serve(30, 4, one_late_and_two_others).await;
     assert_eq!(asked.iter().filter(|tool| *tool == "late").count(), 4);
+    assert!(reports.is_empty(), "{reports:?}");
 }
 
 async fn one_that_times_out_behind_a_slow_one(mut input: DuplexStream, mut lines: Output) {
@@ -134,7 +160,7 @@ async fn one_that_times_out_behind_a_slow_one(mut input: DuplexStream, mut lines
     assert_eq!(next(&mut lines).await["id"], 2);
     list_changed(&mut lines).await;
     let reply = next(&mut lines).await;
-    assert_eq!(reply, result(&json!(1), "NO_SESSION_ID: not sent", true));
+    assert_eq!(reply, unproved(&json!(1)));
     end(input, lines).await;
 }
 
@@ -143,8 +169,10 @@ async fn one_that_times_out_behind_a_slow_one(mut input: DuplexStream, mut lines
 #[tokio::test]
 async fn a_call_whose_time_ends_gets_its_refusal_without_the_mark() {
     let start = Instant::now();
-    serve(2, 0, one_that_times_out_behind_a_slow_one).await;
+    let (_, reports) = serve(2, 0, one_that_times_out_behind_a_slow_one).await;
     assert!(start.elapsed() < Duration::from_secs(2));
+    let reason = "its time ended while other calls ran";
+    assert_reported(&reports, 1, reason, Duration::from_secs(1));
 }
 
 async fn one_that_is_cancelled(mut input: DuplexStream, mut lines: Output) {
@@ -159,8 +187,9 @@ async fn one_that_is_cancelled(mut input: DuplexStream, mut lines: Output) {
 
 #[tokio::test]
 async fn a_cancelled_call_that_waits_is_asked_for_no_more_and_gets_no_reply() {
-    let asked = serve(30, 0, one_that_is_cancelled).await;
+    let (asked, reports) = serve(30, 0, one_that_is_cancelled).await;
     assert_eq!(asked.last().unwrap(), "other");
+    assert!(reports.is_empty(), "{reports:?}");
 }
 
 async fn one_and_the_end_of_the_input(mut input: DuplexStream, mut lines: Output) {
@@ -173,6 +202,20 @@ async fn one_and_the_end_of_the_input(mut input: DuplexStream, mut lines: Output
 #[tokio::test]
 async fn a_call_that_waits_at_the_end_of_the_input_still_gets_its_reply() {
     serve(30, 3, one_and_the_end_of_the_input).await;
+}
+
+async fn one_that_never_gets_its_proof(mut input: DuplexStream, mut lines: Output) {
+    send(&mut input, &call(1, "late")).await;
+    assert_eq!(next(&mut lines).await, unproved(&json!(1)));
+    end(input, lines).await;
+}
+
+/// Nothing else runs. The front end refuses the call when no time is left for one more look.
+#[tokio::test]
+async fn a_call_without_time_for_one_more_look_is_refused_and_reported() {
+    let (_, reports) = serve(2, 0, one_that_never_gets_its_proof).await;
+    let reason = "no time was left for one more look for its proof";
+    assert_reported(&reports, 1, reason, Duration::from_millis(800));
 }
 
 async fn three_heavy_and_a_new_one(mut input: DuplexStream, mut lines: Output) {
@@ -196,7 +239,8 @@ async fn three_heavy_and_a_new_one(mut input: DuplexStream, mut lines: Output) {
 /// calls is always due. A new call still gets its turn.
 #[tokio::test]
 async fn calls_that_wait_and_take_all_the_time_leave_a_turn_to_a_new_call() {
-    serve(4, 0, three_heavy_and_a_new_one).await;
+    let (_, reports) = serve(4, 0, three_heavy_and_a_new_one).await;
+    assert_eq!(reports.len(), 3, "{reports:?}");
 }
 
 async fn seventy_and_a_new_one(mut input: DuplexStream, mut lines: Output) {
@@ -221,7 +265,8 @@ async fn seventy_and_a_new_one(mut input: DuplexStream, mut lines: Output) {
 /// once. The looks for all of them stay at a bounded rate, and a new call is served.
 #[tokio::test]
 async fn many_calls_that_wait_take_bounded_places_and_a_bounded_rate() {
-    let asked = serve(30, 0, seventy_and_a_new_one).await;
+    let (asked, reports) = serve(30, 0, seventy_and_a_new_one).await;
+    assert_reported(&reports, 6, NO_ROOM, Duration::ZERO);
     let looks = asked.iter().filter(|tool| *tool == "late").count() - 70;
     assert!((40..=200).contains(&looks), "{looks} looks in about 2 s");
 }
@@ -241,5 +286,6 @@ async fn two_large_ones(mut input: DuplexStream, mut lines: Output) {
 /// The calls that wait hold no more than one request of the largest size.
 #[tokio::test]
 async fn a_call_that_is_too_large_to_wait_gets_its_refusal_at_once() {
-    serve(30, 0, two_large_ones).await;
+    let (_, reports) = serve(30, 0, two_large_ones).await;
+    assert_reported(&reports, 1, NO_ROOM, Duration::ZERO);
 }

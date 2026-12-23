@@ -27,7 +27,7 @@ use checklist_cli_container_relay::{
     ActiveSession, ConversationTarget, RECHECK_BOUND, Registry, Supervisor, Tools, unavailable,
 };
 use checklist_cli_host::shim::{
-    self,
+    self, CallRefused,
     container::{run_diagnostics_on, serve_channel},
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
@@ -172,8 +172,9 @@ async fn serve_io(
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
+    let budget = (shim::DEFAULT_TIMEOUT, host.call_refused());
     let serve = async |connection| recovery::serve_once(host, origin, connection).await;
-    serve_channel((origin, shared_codex), shim::DEFAULT_TIMEOUT, (input, output), serve).await
+    serve_channel((origin, shared_codex), budget, (input, output), serve).await
 }
 
 struct Sessions<'a> {
@@ -199,6 +200,11 @@ impl Host for Sessions<'_> {
     }
 
     fn waits_for_proof(&self, request: &Value) -> bool { self.claude.wait_for(request) }
+
+    fn call_refused(&self) -> CallRefused {
+        let channel = Arc::clone(self.channel);
+        Box::new(move |code, waited, reason| proof::log_refusal(&channel, code, waited, reason))
+    }
 
     async fn recheck(&self) -> Result<(), Refusal> { self.supervisor.check().await }
 

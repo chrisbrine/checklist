@@ -727,9 +727,18 @@ more tool calls follow in the same message, the line comes many seconds after th
   later look repeats that try.
 - A late proof counts only after a new recheck of the channel, before the enrollment and
   the dispatch.
+- Calls that wait have no order among them. When the lines of one message arrive, the
+  call whose next look comes first is sent first. A client that needs an order waits for
+  the reply to the first call before it sends the second.
+- A restart of the host loses the calls that wait. They were never sent to the server, and
+  the client gets no reply to them. It has to send them again after its own timeout.
 - The host logs each refusal as `conversation proof refused` with the code, the
-  provider, the container, the time that the call waited and the reason. It logs a proof
-  that took 8 s or longer as `conversation proof came late`.
+  provider, the container, the time that the call waited and the reason. This includes the
+  refusals of the front end: no room for one more call that waits, no time left for one
+  more look, or a time that ended while other calls ran. A call that got
+  `CHECKLIST_UNAVAILABLE` or `HOST_UNAVAILABLE` on the channel has the same line under the
+  name `call refused`. A proof that took 8 s or longer is logged as
+  `conversation proof came late`.
 
 Codex needs no wait. It opens its rollout file before the first call of a turn, and the
 proof reads the open file and no line of the call.

@@ -1,14 +1,16 @@
 //! The conversation proof of each call on a container channel.
 //!
 //! The provider gets the code of a refusal and the next step. The log gets the reason, and how
-//! long the call waited (CL-820).
+//! long the call waited (CL-820). A call that waits is refused here, when its last look found
+//! nothing, or by the front end, when it has no room or no time for one more look.
 
-use super::Sessions;
+use super::{Channel, Sessions};
 use crate::{
     Refusal,
     admission::ProviderKind,
     contained,
     conversation::{self, ClaudeSearch, Patience},
+    journal::log,
     procfs::Process,
 };
 use checklist_cli_container_relay::ConversationTarget;
@@ -64,18 +66,22 @@ pub(super) fn conversation(
     prove(sessions, request).map_err(|unproven| {
         let refusal = unproven.refusal;
         if refusal != Refusal::ProofPending {
-            let channel = sessions.channel;
-            eprintln!(
-                "checklist-container-host: conversation proof refused code={} provider={:?} container={} waited_ms={} reason={}",
-                refusal.code(),
-                channel.provider,
-                channel.container.name,
-                unproven.waited.max(started.elapsed()).as_millis(),
-                unproven.reason,
-            );
+            let waited = unproven.waited.max(started.elapsed());
+            log_refusal(sessions.channel, refusal.code(), waited, unproven.reason);
         }
         refusal
     })
+}
+
+/// One line for each refused call. The two codes that say nothing about the proof have another name.
+pub(super) fn log_refusal(channel: &Channel, code: &str, waited: Duration, reason: &str) {
+    let unsent = matches!(code, "CHECKLIST_UNAVAILABLE" | "HOST_UNAVAILABLE");
+    let what = if unsent { "call" } else { "conversation proof" };
+    let (provider, container) = (channel.provider, &channel.container.name);
+    let waited = waited.as_millis();
+    log(format_args!(
+        "{what} refused code={code} provider={provider:?} container={container} waited_ms={waited} reason={reason}"
+    ));
 }
 
 fn prove(sessions: &Sessions<'_>, request: &Value) -> Result<ConversationTarget, Unproven> {
@@ -183,7 +189,9 @@ impl ClaudeCalls {
         }
         if waited >= self.patience.pinned {
             let waited = waited.as_millis();
-            eprintln!("checklist-container-host: conversation proof came late waited_ms={waited}");
+            log(format_args!(
+                "conversation proof came late waited_ms={waited}"
+            ));
         }
         Ok(target)
     }

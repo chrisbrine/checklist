@@ -196,6 +196,30 @@ fn client_decorator_shapes_unknown_and_changed_intent_and_stays_idempotent() {
     );
 }
 
+/// The text of both refusals says that the call may be sent again, so the advice says the same.
+#[test]
+fn a_call_that_the_channel_could_not_send_may_be_sent_again() {
+    for (code, advice) in [
+        ("HOST_UNAVAILABLE", "then send the identical call again."),
+        ("CHECKLIST_UNAVAILABLE", "Send the identical call again."),
+    ] {
+        let reply = decorate_client_reply(
+            json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,"structuredContent":{
+                "error":{"code":code,"message":"not sent","details":{}}
+            }}}),
+            None,
+        );
+        let data = &reply["result"]["structuredContent"];
+        assert_eq!(data["write_outcome"], "rejected_before_execution", "{code}");
+        let retry = &data["recovery"]["retry"];
+        assert_eq!(retry["retryable"], true, "{code}");
+        assert!(
+            retry["advice"].as_str().unwrap().contains(advice),
+            "{retry}"
+        );
+    }
+}
+
 #[test]
 fn client_admission_required_matches_advice_to_write_outcome() {
     let pre = decorate_client_reply(

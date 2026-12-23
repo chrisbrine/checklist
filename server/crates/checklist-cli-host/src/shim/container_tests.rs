@@ -1,6 +1,7 @@
 use super::{
     Channel,
     container::{Connect, run_diagnostics_on, run_on, serve_connections, socket_pairs},
+    to_stderr,
 };
 use checklist_client::commands::mcp::{
     CATALOG_CHANGED,
@@ -100,7 +101,7 @@ async fn serve(requests: &[(u64, &str)], lines: usize, replies: &[(bool, bool)])
     let (provider_in, shim_in) = duplex(64 * 1024);
     let (shim_out, provider_out) = duplex(64 * 1024);
     let requests = provider(provider_in, provider_out, requests, lines);
-    let shim = run_on(connect, 30, shim_in, shim_out);
+    let shim = run_on(connect, (30, to_stderr()), shim_in, shim_out);
     let broker = async { fake_broker(backs.recv().await.unwrap(), replies).await };
     let (seen, served, ()) = tokio::join!(requests, shim, broker);
     served.unwrap();
@@ -200,7 +201,10 @@ async fn shared_container_rejects_duplicate_thread_metadata_before_the_broker() 
         let reply = read_value(&mut BufReader::new(provider_out)).await.unwrap();
         assert_eq!(reply["error"]["code"], -32700);
     };
-    let ((), served) = tokio::join!(client, run_on(connect, 30, shim_in, shim_out));
+    let ((), served) = tokio::join!(
+        client,
+        run_on(connect, (30, to_stderr()), shim_in, shim_out)
+    );
     served.unwrap();
 }
 
@@ -267,7 +271,7 @@ async fn a_late_reply_reaches_a_client_that_reads_after_the_request_deadline() {
         drop(provider_in);
         assert!(lines.next_line().await.unwrap().is_none());
     };
-    let shim = run_on(connect, 2, shim_in, shim_out);
+    let shim = run_on(connect, (2, to_stderr()), shim_in, shim_out);
     let (served, (), ()) = tokio::join!(shim, client, broker);
     served.unwrap();
 }

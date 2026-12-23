@@ -9,7 +9,7 @@ use checklist_cli_container_relay::{
     ConversationTarget, RECHECK_BOUND, Refusal, Supervisor, Tools,
     broker::{Enrollment, Host, serve},
 };
-use checklist_cli_host::shim::container::serve_channel;
+use checklist_cli_host::shim::{CallRefused, container::serve_channel};
 use checklist_client::commands::mcp::channel::{
     BeforeDispatch, BrokerIo, BrokerReply, Disposition,
 };
@@ -155,14 +155,20 @@ async fn serve_host(
     host: &mut RecoveringHost,
     stdio: (DuplexStream, DuplexStream),
 ) -> io::Result<()> {
-    serve_channel((ORIGIN, false), 60, stdio, async |stream: UnixStream| {
-        let (read, mut write) = stream.into_split();
-        let outcome = serve(&mut *host, ORIGIN, &mut BufReader::new(read), &mut write).await;
-        match outcome {
-            Err(_) if host.recovers() => Ok(true),
-            ended => ended.map(|()| host.recovers()),
-        }
-    })
+    let budget: (u32, CallRefused) = (60, Box::new(|_, _, _| ()));
+    serve_channel(
+        (ORIGIN, false),
+        budget,
+        stdio,
+        async |stream: UnixStream| {
+            let (read, mut write) = stream.into_split();
+            let outcome = serve(&mut *host, ORIGIN, &mut BufReader::new(read), &mut write).await;
+            match outcome {
+                Err(_) if host.recovers() => Ok(true),
+                ended => ended.map(|()| host.recovers()),
+            }
+        },
+    )
     .await
 }
 

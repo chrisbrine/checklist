@@ -22,7 +22,9 @@
 
 pub mod control;
 
-use super::{Channel, Reconnect, Request, ServeMode, StdioPolicy, serve_on};
+use super::{
+    CallRefused, Channel, Reconnect, Request, ServeMode, StdioPolicy, serve_on, to_stderr,
+};
 use checklist_client::commands::mcp::channel::{ATTACHMENT_BUDGET, attachment_byte_call};
 use checklist_client::commands::mcp::take_catalog_mark;
 use serde_json::Value;
@@ -79,7 +81,7 @@ pub async fn run_diagnostics_on(
         super::DEFAULT_TIMEOUT,
         Reconnect::disabled(),
         (input, output),
-        ServeMode::ContainerHost,
+        ServeMode::ContainerHost(to_stderr()),
     )
     .await
 }
@@ -87,10 +89,11 @@ pub async fn run_diagnostics_on(
 /// Serve a container channel on the provider's stdio: the front end with in-process broker
 /// connections, and each connection with `serve`, which returns whether the channel may go
 /// on with a new one (see the module notes). When the broker side ends the channel, the
-/// front end gets `CLOSING_GRACE` to deliver the reply that the broker already sent.
+/// front end gets `CLOSING_GRACE` to deliver the reply that the broker already sent. `refused`
+/// logs each call that the front end refuses.
 pub async fn serve_channel(
     (origin, shared_codex): (&str, bool),
-    tool_timeout_secs: u32,
+    (tool_timeout_secs, refused): (u32, CallRefused),
     (input, output): (
         impl AsyncRead + Unpin + Send + 'static,
         impl AsyncWrite + Unpin,
@@ -98,7 +101,8 @@ pub async fn serve_channel(
     serve: impl AsyncFnMut(UnixStream) -> io::Result<bool>,
 ) -> io::Result<()> {
     let (connect, connections) = socket_pairs(origin, shared_codex);
-    let mut front_end = pin!(run_on(connect, tool_timeout_secs, input, output));
+    let budget = (tool_timeout_secs, refused);
+    let mut front_end = pin!(run_on(connect, budget, input, output));
     let back_end = serve_connections(connections, serve);
     tokio::select! {
         _front = &mut front_end => _front,
@@ -153,14 +157,14 @@ pub(super) async fn serve_connections(
 /// The client may skip `initialize` (see the module notes).
 pub(super) async fn run_on(
     mut connect: Connect,
-    tool_timeout_secs: u32,
+    (tool_timeout_secs, refused): (u32, CallRefused),
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
     let channel = connect()?;
     let reconnect = Reconnect::in_process(connect);
     let stdio = (input, output);
-    let mode = ServeMode::ContainerHost;
+    let mode = ServeMode::ContainerHost(refused);
     serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, mode).await
 }
 
@@ -172,8 +176,8 @@ pub(super) fn attachment_deadline(
     budget: Duration,
 ) -> Instant {
     if policy.attachments && request.value.as_ref().is_ok_and(attachment_byte_call) {
-        request.deadline + ATTACHMENT_BUDGET.saturating_sub(budget)
+        request.arrived + ATTACHMENT_BUDGET.max(budget)
     } else {
-        request.deadline
+        request.arrived + budget
     }
 }

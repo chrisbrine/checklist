@@ -4,9 +4,9 @@ mod container_tests;
 mod pending_channel;
 mod proof_wait;
 mod reconnect;
-mod reply_write;
 #[cfg(target_os = "macos")]
 pub mod supervised;
+mod unsent;
 
 use checklist_client::commands::{
     FRAME_BYTES,
@@ -17,11 +17,12 @@ use checklist_client::commands::{
             read_frame_into, requested_write_id, stamp_deadline, write_frame,
         },
         instructions::session_instructions,
-        rpc_error, tool_error, unknown_outcome,
+        rpc_error, unknown_outcome, write_replies,
     },
 };
 use pending_channel::listen;
-use proof_wait::{ProofWait, Request};
+pub use proof_wait::CallRefused;
+use proof_wait::{ProofWait, Request, to_stderr};
 use reconnect::{Reconnect, StdioPolicy};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, io, time::Duration};
@@ -30,6 +31,7 @@ use tokio::{
     net::unix::{OwnedReadHalf, OwnedWriteHalf},
     time::{Instant, timeout_at},
 };
+use unsent::timed_out;
 use uuid::Uuid;
 
 pub const DEFAULT_TIMEOUT: u32 = 60;
@@ -260,6 +262,7 @@ struct StdioInput {
     queued: VecDeque<Request>,
     queued_bytes: usize,
     proofs: ProofWait,
+    refused: CallRefused,
     policy: StdioPolicy,
     local_skills: bool,
 }
@@ -281,10 +284,9 @@ pub async fn run_supervised(
 
 /// A local shim may read its user's home for worker skill status; a container host can't, and
 /// its client may skip `initialize` (see the `container` module notes).
-#[derive(Clone, Copy, PartialEq)]
 pub(super) enum ServeMode {
     Local,
-    ContainerHost,
+    ContainerHost(CallRefused),
 }
 
 async fn serve(
@@ -307,7 +309,11 @@ async fn serve_on(
     ),
     mode: ServeMode,
 ) -> io::Result<()> {
-    let mut initialized = mode == ServeMode::ContainerHost;
+    let (local_skills, refused) = match mode {
+        ServeMode::Local => (true, to_stderr()),
+        ServeMode::ContainerHost(refused) => (false, refused),
+    };
+    let mut initialized = !local_skills;
     let mut input = StdioInput {
         reader: BufReader::new(Box::new(reader)),
         buffer: Vec::new(),
@@ -315,8 +321,9 @@ async fn serve_on(
         queued: VecDeque::new(),
         queued_bytes: 0,
         proofs: ProofWait::default(),
+        refused,
         policy: StdioPolicy::of(channel.as_ref()),
-        local_skills: mode == ServeMode::Local,
+        local_skills,
     };
     loop {
         let Some(request) = input.next().await? else {
@@ -324,7 +331,7 @@ async fn serve_on(
         };
         let deadline = container::attachment_deadline(input.policy, &request, input.budget);
         let info = checklist_cli_skill_status::is_service_info_call(&request.value);
-        let waited_out = request.waited_out(deadline);
+        let waited_out = input.waited_out(&request, deadline);
         let mut reply = match &request.value {
             _ if waited_out.is_some() => waited_out,
             Ok(value) => {
@@ -341,14 +348,14 @@ async fn serve_on(
             Err(_) => Some(pending_channel::invalid_request(&mut channel)),
         };
         input.policy.observe(channel.as_ref());
-        if input.proofs.hold(request, deadline, &mut reply) {
+        if input.hold(request, deadline, &mut reply) {
             continue;
         }
         checklist_cli_skill_status::maybe_attach(&mut reply, info, input.local_skills);
         let list_changed = channel
             .as_mut()
             .is_some_and(|channel| channel.notice_due(reply.as_mut()));
-        reply_write::write_replies(&mut output, reply.as_ref(), list_changed, deadline).await?;
+        write_replies(&mut output, reply.as_ref(), list_changed, deadline).await?;
     }
 }
 
@@ -433,36 +440,4 @@ fn initialize(
         "capabilities":capabilities,
         "instructions":instructions
     }}))
-}
-
-fn timed_out(request: &Value) -> Value {
-    if let Some(command) = requested_write_id(request) {
-        return unknown_outcome(request["id"].clone(), command);
-    }
-    let message = "Checklist request timed out before dispatch.";
-    if request["method"] == "tools/call" {
-        tool_error(
-            request["id"].clone(),
-            "CHECKLIST_UNAVAILABLE",
-            message,
-            None,
-        )
-    } else {
-        rpc_error(request["id"].clone(), -32000, message)
-    }
-}
-
-fn unavailable(request: &Value, error: &io::Error) -> Value {
-    eprintln!("Checklist broker connection ended: {error}");
-    let message = "Checklist broker connection ended before dispatch.";
-    if request["method"] == "tools/call" {
-        tool_error(
-            request["id"].clone(),
-            "CHECKLIST_UNAVAILABLE",
-            message,
-            None,
-        )
-    } else {
-        rpc_error(request["id"].clone(), -32000, message)
-    }
 }

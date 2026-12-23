@@ -5,6 +5,8 @@
 //! answers with a refusal that carries a mark. The front end keeps the call and asks again. The
 //! last refusal of the broker has no mark. When the time of the call ends first, the client gets
 //! the last marked refusal without its mark. For neither was anything sent to the server.
+//!
+//! The broker logs only its own refusals, so the front end reports the ones that it gives.
 
 use super::{
     REPLY_MARGIN, StdioInput,
@@ -25,25 +27,24 @@ const AT_FULL_RATE: usize = 4;
 const MAX_WAITING: usize = 64;
 const MAX_WAITING_BYTES: usize = MAX_MCP_REQUEST_BYTES;
 
-/// One frame of the client, with the time by which it needs its reply.
+/// Report a refused call: its code, the time since it arrived, and the reason.
+pub type CallRefused = Box<dyn Fn(&str, Duration, &str)>;
+
+/// The report of a front end without a host.
+pub(super) fn to_stderr() -> CallRefused {
+    Box::new(|code, waited, reason| {
+        let waited = waited.as_millis();
+        eprintln!("Checklist call refused code={code} waited_ms={waited} reason={reason}");
+    })
+}
+
+/// One frame of the client, with the time at which it arrived.
 pub(super) struct Request {
     pub(super) value: Result<Value, serde_json::Error>,
-    pub(super) deadline: Instant,
+    pub(super) arrived: Instant,
     pub(super) bytes: usize,
     /// The refusal that a call gets when its time ends while it waits for its proof.
     pub(super) refusal: Option<Value>,
-}
-
-impl Request {
-    /// The refusal of a call that waited until `deadline`, for example behind a long call. It
-    /// was never sent, so its outcome is known.
-    pub(super) fn waited_out(&self, deadline: Instant) -> Option<Value> {
-        let refusal = self.refusal.as_ref()?;
-        (Instant::now() >= deadline - REPLY_MARGIN).then(|| {
-            eprintln!("Checklist call got no conversation proof before its time ended");
-            refusal.clone()
-        })
-    }
 }
 
 struct Waiting {
@@ -61,28 +62,22 @@ pub(super) struct ProofWait {
 }
 
 impl ProofWait {
-    /// Keep `request` when the mark of `reply` says that its proof may still come. The mark
-    /// goes away in either case, so the client never sees it.
-    pub(super) fn hold(
-        &mut self,
-        mut request: Request,
-        deadline: Instant,
-        reply: &mut Option<Value>,
-    ) -> bool {
-        if !reply.as_mut().is_some_and(take_proof_mark) {
-            return false;
+    /// The time of the next look for one more call, or why it cannot wait.
+    fn place(&self, bytes: usize, deadline: Instant) -> Result<Instant, &'static str> {
+        if self.calls.len() >= MAX_WAITING || self.bytes + bytes > MAX_WAITING_BYTES {
+            return Err("the channel has no room for one more call that waits for its proof");
         }
         let groups = self.calls.len() / AT_FULL_RATE + 1;
         let again = Instant::now() + RETRY * u32::try_from(groups).unwrap_or(u32::MAX);
-        let room =
-            self.calls.len() < MAX_WAITING && self.bytes + request.bytes <= MAX_WAITING_BYTES;
-        if !room || again >= deadline - REPLY_MARGIN {
-            return false;
-        }
-        request.refusal = reply.take();
+        (again < deadline - REPLY_MARGIN)
+            .then_some(again)
+            .ok_or("no time was left for one more look for its proof")
+    }
+
+    fn keep(&mut self, mut request: Request, again: Instant, refusal: Option<Value>) {
+        request.refusal = refusal;
         self.bytes += request.bytes;
         self.calls.push_back(Waiting { request, again });
-        true
     }
 
     /// The client cancelled `id`, so it gets no reply.
@@ -107,6 +102,52 @@ impl ProofWait {
 }
 
 impl StdioInput {
+    /// Keep `request` when the mark of `reply` says that its proof may still come. The mark goes
+    /// away in either case, so the client never sees it.
+    pub(super) fn hold(
+        &mut self,
+        request: Request,
+        deadline: Instant,
+        reply: &mut Option<Value>,
+    ) -> bool {
+        let Some(refusal) = reply else { return false };
+        if !take_proof_mark(refusal) {
+            self.report_unsent(&request, refusal);
+            return false;
+        }
+        match self.proofs.place(request.bytes, deadline) {
+            Err(reason) => self.report(&request, refusal, reason),
+            Ok(again) => self.proofs.keep(request, again, reply.take()),
+        }
+        reply.is_none()
+    }
+
+    /// The refusal of a call that waited until `deadline`, for example behind a long call. It
+    /// was never sent, so its outcome is known.
+    pub(super) fn waited_out(&self, request: &Request, deadline: Instant) -> Option<Value> {
+        let refusal = request.refusal.as_ref()?;
+        (Instant::now() >= deadline - REPLY_MARGIN).then(|| {
+            self.report(request, refusal, "its time ended while other calls ran");
+            refusal.clone()
+        })
+    }
+
+    fn report(&self, request: &Request, reply: &Value, reason: &str) {
+        let code = &reply["result"]["structuredContent"]["error"]["code"];
+        let code = code.as_str().unwrap_or("unknown");
+        (self.refused)(code, request.arrived.elapsed(), reason);
+    }
+
+    /// Report a call that the front end or the broker could not send for a reason of the channel.
+    /// Their text starts with the code, and names nothing of the call.
+    fn report_unsent(&self, request: &Request, reply: &Value) {
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
+        let codes = ["CHECKLIST_UNAVAILABLE: ", "HOST_UNAVAILABLE: "];
+        if let Some(reason) = codes.iter().find_map(|code| text.strip_prefix(code)) {
+            self.report(request, reply, reason);
+        }
+    }
+
     /// The next request to serve. A call that waits for its proof and a queued call take turns,
     /// so neither kind holds up the other. After the end of the input, the calls that wait still
     /// get their replies.

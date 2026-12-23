@@ -18,6 +18,7 @@ pub use checklist_client_transport::frames::{
 pub use checklist_client_transport::mcp::{
     PROTOCOL, instructions, listing, rpc_error, tool_error, tool_error_details, unknown_outcome,
 };
+pub use checklist_client_transport::reply_write::write_replies;
 use checklist_client_transport::{
     command::COMMAND_ADMISSION,
     file_scopes,
