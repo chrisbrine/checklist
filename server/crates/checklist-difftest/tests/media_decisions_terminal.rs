@@ -1,4 +1,5 @@
-//! Durable terminal-media warning and archive behavior, and round deletions through the worker.
+//! Durable terminal-media warning and archive behavior, and round deletions and suggested answers
+//! through the worker.
 #[path = "media_decisions_terminal/deletions.rs"]
 mod deletions;
 #[path = "identity/fixtures.rs"]
@@ -11,3 +12,5 @@ mod round_fixture;
 mod scenarios;
 #[path = "media_decisions_terminal/settlement.rs"]
 mod settlement;
+#[path = "media_decisions_terminal/suggestions.rs"]
+mod suggestions;
