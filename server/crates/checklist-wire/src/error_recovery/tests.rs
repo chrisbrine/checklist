@@ -162,16 +162,13 @@ fn client_decorator_shapes_unknown_and_changed_intent_and_stays_idempotent() {
         Some(cmd),
     );
     let data = &unknown["result"]["structuredContent"];
+    let recovery = &data["recovery"];
+    let policy = &recovery["retry"]["intent_policy"];
     assert_eq!(data["write_outcome"], "unknown");
-    assert_eq!(
-        data["recovery"]["retry"]["intent_policy"],
-        "reconcile_original_intent"
-    );
-    assert_eq!(data["recovery"]["next_action"]["tool"], "command_status");
-    assert_eq!(
-        data["recovery"]["next_action"]["arguments"],
-        json!({"command_id": cmd})
-    );
+    assert_eq!(policy, "reconcile_original_intent");
+    let next = &recovery["next_action"];
+    assert_eq!(next["tool"], "command_status");
+    assert_eq!(next["arguments"], json!({"command_id": cmd}));
 
     let changed = decorate_client_reply(
         json!({"jsonrpc":"2.0","id":2,"result":{"isError":true,"structuredContent":{

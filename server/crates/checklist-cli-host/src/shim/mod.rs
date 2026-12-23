@@ -2,6 +2,7 @@ pub mod container;
 #[cfg(test)]
 mod container_tests;
 mod pending_channel;
+mod proof_wait;
 mod reconnect;
 mod reply_write;
 #[cfg(target_os = "macos")]
@@ -20,6 +21,7 @@ use checklist_client::commands::{
     },
 };
 use pending_channel::listen;
+use proof_wait::{ProofWait, Request};
 use reconnect::{Reconnect, StdioPolicy};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, io, time::Duration};
@@ -257,14 +259,9 @@ struct StdioInput {
     budget: Duration,
     queued: VecDeque<Request>,
     queued_bytes: usize,
+    proofs: ProofWait,
     policy: StdioPolicy,
     local_skills: bool,
-}
-
-struct Request {
-    value: Result<Value, serde_json::Error>,
-    deadline: Instant,
-    bytes: usize,
 }
 
 pub async fn run(channel: Option<Channel>, tool_timeout_secs: u32) -> io::Result<()> {
@@ -317,26 +314,24 @@ async fn serve_on(
         budget: Duration::from_secs(tool_timeout_secs.into()),
         queued: VecDeque::new(),
         queued_bytes: 0,
+        proofs: ProofWait::default(),
         policy: StdioPolicy::of(channel.as_ref()),
         local_skills: mode == ServeMode::Local,
     };
     loop {
-        let request = if let Some(request) = input.queued.pop_front() {
-            input.queued_bytes -= request.bytes;
-            request
-        } else if let Some(request) = input.read().await? {
-            request
-        } else {
+        let Some(request) = input.next().await? else {
             return Ok(());
         };
         let deadline = container::attachment_deadline(input.policy, &request, input.budget);
         let info = checklist_cli_skill_status::is_service_info_call(&request.value);
-        let mut reply = match request.value {
-            Ok(request) => {
+        let waited_out = request.waited_out(deadline);
+        let mut reply = match &request.value {
+            _ if waited_out.is_some() => waited_out,
+            Ok(value) => {
                 handle(
                     &mut channel,
                     &mut initialized,
-                    &request,
+                    value,
                     deadline,
                     &mut input,
                     &mut reconnect,
@@ -345,12 +340,15 @@ async fn serve_on(
             }
             Err(_) => Some(pending_channel::invalid_request(&mut channel)),
         };
+        input.policy.observe(channel.as_ref());
+        if input.proofs.hold(request, deadline, &mut reply) {
+            continue;
+        }
         checklist_cli_skill_status::maybe_attach(&mut reply, info, input.local_skills);
         let list_changed = channel
             .as_mut()
             .is_some_and(|channel| channel.notice_due(reply.as_mut()));
         reply_write::write_replies(&mut output, reply.as_ref(), list_changed, deadline).await?;
-        input.policy.observe(channel.as_ref());
     }
 }
 

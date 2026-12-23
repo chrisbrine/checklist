@@ -16,12 +16,19 @@ pub(crate) fn covers_whole_file(file_len: u64, tail: &[u8]) -> bool {
     file_len < TAIL && (tail.len() as u64) < TAIL
 }
 
-pub(crate) fn read_tail(file: &mut File) -> io::Result<Vec<u8>> {
+/// Read the bounded tail of `file` without the part that ends at `checked`. The second value is
+/// the end of the last complete line, for the next look (CL-820). A file that is shorter than
+/// `checked` was written anew, so its whole tail counts.
+pub(crate) fn read_tail_after(file: &mut File, checked: u64) -> io::Result<(Vec<u8>, u64)> {
     let len = file.metadata()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+    let checked = if checked > len { 0 } else { checked };
+    let start = checked.max(len.saturating_sub(TAIL));
+    file.seek(SeekFrom::Start(start))?;
     let mut tail = Vec::new();
     file.take(TAIL).read_to_end(&mut tail)?;
-    Ok(tail)
+    let lines = tail.iter().rposition(|byte| *byte == b'\n');
+    let complete = lines.map_or(0, |end| end + 1);
+    Ok((tail, start + complete as u64))
 }
 
 pub(crate) fn read_tail_until(

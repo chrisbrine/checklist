@@ -26,13 +26,13 @@ pub(super) async fn recheck_channel<H: Host>(
         BeforeDispatch::Finished(Err(Refusal::Unavailable)) if host.recovers() => reject(
             id.clone(),
             "HOST_UNAVAILABLE",
-            "Checklist could not verify the channel and did not send the call. Retry it.",
+            "Checklist did not send this call, because it could not verify the channel. Send it again.",
         ),
         BeforeDispatch::Finished(Err(refusal)) => {
             let reply = reject(
                 id.clone(),
                 refusal.code(),
-                "Checklist closed this container channel.",
+                "Checklist did not send this call and closed this container channel. Connect the Checklist MCP server again.",
             );
             return Ok(ControlFlow::Break(Some((reply, Disposition::Closing))));
         }
@@ -178,7 +178,7 @@ pub(super) fn capacity_failure<H: Host>(
 
 fn read_only_refusal(read_only: bool, id: &Value, request: &Value, tools: &Tools) -> Option<Value> {
     (read_only && !is_allowed_read_only_call(request, tools)).then(|| {
-        reject(id.clone(), "READ_ONLY_CLI_CHANNEL", "This container CLI channel is read-only. Run mutating tools from an active agent MCP session.")
+        reject(id.clone(), "READ_ONLY_CLI_CHANNEL", "Checklist did not send this call, because this container CLI channel is read-only. Run mutating tools from an active agent MCP session.")
     })
 }
 

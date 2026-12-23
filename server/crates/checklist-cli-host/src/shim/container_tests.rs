@@ -224,7 +224,7 @@ async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
     assert!(instructions(Some(&channel)).contains("checklist_conversation_proof"));
 }
 
-async fn next(lines: &mut Lines<BufReader<DuplexStream>>) -> Value {
+pub(super) async fn next(lines: &mut Lines<BufReader<DuplexStream>>) -> Value {
     let line = timeout(LINE_WAIT, lines.next_line()).await;
     serde_json::from_str(&line.expect("a line in time").unwrap().unwrap()).unwrap()
 }

@@ -2,11 +2,12 @@
 
 use checklist_cli_container_host::{
     Refusal,
-    conversation::{claude_session, claude_session_settled, claude_slug, codex_rollout},
+    conversation::{ClaudeSearch, Patience, claude_slug, codex_rollout},
 };
 use checklist_cli_container_relay::ConversationTarget;
 use std::{
     fs,
+    io::Write,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
     thread,
@@ -21,6 +22,39 @@ fn line(id: &str, name: &str) -> String {
     format!(
         "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"{name}\"}}]}}}}\n"
     )
+}
+
+/// One look without a wait.
+fn claude_session(dir: &Path, tool_use_id: &str) -> Result<ConversationTarget, Refusal> {
+    let patience = Patience {
+        pinned: Duration::MAX,
+        refused: Duration::ZERO,
+    };
+    ClaudeSearch::default().look((dir, tool_use_id), None, patience)
+}
+
+/// Look until the search ends. The pinned conversation may stand in at the end of `budget`.
+fn claude_session_settled(
+    dir: &Path,
+    tool_use_id: &str,
+    budget: Duration,
+    pinned: Option<Uuid>,
+) -> Result<ConversationTarget, Refusal> {
+    let patience = Patience {
+        pinned: budget,
+        refused: budget,
+    };
+    let mut search = ClaudeSearch::default();
+    loop {
+        match search.look((dir, tool_use_id), pinned, patience) {
+            Err(Refusal::ProofPending) => thread::sleep(Duration::from_millis(5)),
+            found => return found,
+        }
+    }
+}
+
+fn root(conversation: &str) -> Result<ConversationTarget, Refusal> {
+    Ok(ConversationTarget::root(conversation.parse().unwrap()))
 }
 
 fn project() -> PathBuf {
@@ -38,17 +72,15 @@ fn project() -> PathBuf {
 #[test]
 fn claude_finds_the_one_transcript_with_the_checklist_call() {
     let dir = project();
-    let now = SystemTime::now();
-    let found = claude_session(&dir, "toolu_01", now);
-    let other_tool = claude_session(&dir, "toolu_02", now);
-    let missing = claude_session(&dir, "toolu_03", now);
-    let malformed = claude_session(&dir, "../x", now);
-    let stale = claude_session(&dir, "toolu_01", now + Duration::from_secs(3600));
+    let found = claude_session(&dir, "toolu_01");
+    let other_tool = claude_session(&dir, "toolu_02");
+    let missing = claude_session(&dir, "toolu_03");
+    let malformed = claude_session(&dir, "../x");
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    set_modified(&dir.join(format!("{A}.jsonl")), hour_ago);
+    let stale = claude_session(&dir, "toolu_01");
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(
-        found,
-        Ok(ConversationTarget::root(Uuid::parse_str(A).unwrap()))
-    );
+    assert_eq!(found, root(A));
     assert_eq!(other_tool, Err(Refusal::NoSessionId));
     assert_eq!(missing, Err(Refusal::NoSessionId));
     assert_eq!(malformed, Err(Refusal::NoSessionId));
@@ -61,18 +93,15 @@ fn claude_refuses_two_transcripts_and_ignores_symlinks() {
     let outside = dir.join("outside.txt");
     fs::write(&outside, line("toolu_01", "mcp__checklist__ticket_get")).unwrap();
     symlink(&outside, dir.join(format!("{}.jsonl", Uuid::new_v4()))).unwrap();
-    let with_link = claude_session(&dir, "toolu_01", SystemTime::now());
+    let with_link = claude_session(&dir, "toolu_01");
     fs::write(
         dir.join(format!("{B}.jsonl")),
         line("toolu_01", "mcp__checklist__ticket_get"),
     )
     .unwrap();
-    let two = claude_session(&dir, "toolu_01", SystemTime::now());
+    let two = claude_session(&dir, "toolu_01");
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(
-        with_link,
-        Ok(ConversationTarget::root(Uuid::parse_str(A).unwrap()))
-    );
+    assert_eq!(with_link, root(A));
     assert_eq!(two, Err(Refusal::AmbiguousSession));
 }
 
@@ -118,12 +147,9 @@ fn claude_skips_a_fifo_without_waiting_for_a_writer() {
     let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: mkfifo reads one NUL-terminated path.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    let found = claude_session(&dir, "toolu_01", SystemTime::now());
+    let found = claude_session(&dir, "toolu_01");
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(
-        found,
-        Ok(ConversationTarget::root(Uuid::parse_str(A).unwrap()))
-    );
+    assert_eq!(found, root(A));
 }
 
 #[test]
@@ -178,7 +204,7 @@ fn claude_finds_subagents_even_without_a_root_transcript() {
     fs::write(calls.join("agent-ae4174ae2b7594fb3.jsonl"), &content).unwrap();
     fs::write(calls.join("invalid.stem.jsonl"), &content).unwrap();
     assert_eq!(
-        claude_session(&dir, "toolu_child", SystemTime::now()),
+        claude_session(&dir, "toolu_child"),
         Ok(ConversationTarget {
             conversation,
             subagent: Some("agent-ae4174ae2b7594fb3".into()),
@@ -186,7 +212,7 @@ fn claude_finds_subagents_even_without_a_root_transcript() {
     );
     fs::write(calls.join("agent-sibling.jsonl"), &content).unwrap();
     assert_eq!(
-        claude_session(&dir, "toolu_child", SystemTime::now()),
+        claude_session(&dir, "toolu_child"),
         Err(Refusal::AmbiguousSession)
     );
     fs::remove_dir_all(dir).unwrap();
@@ -210,7 +236,7 @@ fn claude_ignores_symlinked_subagent_parents_directories_and_files() {
     fs::create_dir_all(&safe).unwrap();
     symlink(transcript, safe.join("agent-linked.jsonl")).unwrap();
     assert_eq!(
-        claude_session(&dir, "toolu_link", SystemTime::now()),
+        claude_session(&dir, "toolu_link"),
         Err(Refusal::NoSessionId)
     );
     fs::remove_dir_all(dir).unwrap();
@@ -225,7 +251,7 @@ fn claude_root_and_child_match_is_ambiguous_and_newer_child_fences_fallback() {
         .set_modified(SystemTime::now() - Duration::from_secs(1))
         .unwrap();
     assert_eq!(
-        claude_session(&dir, "toolu_01", SystemTime::now()),
+        claude_session(&dir, "toolu_01"),
         Err(Refusal::AmbiguousSession)
     );
     assert_no_pinned_fallback(&dir);
@@ -320,14 +346,14 @@ fn claude_caps_recent_candidates_after_ignoring_archived_transcripts() {
         set_modified(path, archived);
     }
     assert_eq!(
-        claude_session(&dir, "toolu_01", now),
+        claude_session(&dir, "toolu_01"),
         Ok(ConversationTarget::root(root))
     );
     for path in &transcripts {
         set_modified(path, recent);
     }
     assert_eq!(
-        claude_session(&dir, "toolu_01", now),
+        claude_session(&dir, "toolu_01"),
         Err(Refusal::AmbiguousSession)
     );
     fs::remove_dir_all(dir).unwrap();
@@ -342,8 +368,79 @@ fn claude_raw_subagent_scan_limit_prevents_positive_proof() {
         fs::File::create(subdir.join(entry.to_string())).unwrap();
     }
     assert_eq!(
-        claude_session(&dir, "toolu_01", SystemTime::now()),
+        claude_session(&dir, "toolu_01"),
         Err(Refusal::AmbiguousSession)
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// What is left of the 8 s and the 45 s of a call that has waited for `seconds` (CL-820).
+fn patience_after(seconds: u64) -> Patience {
+    Patience {
+        pinned: Duration::from_secs(8_u64.saturating_sub(seconds)),
+        refused: Duration::from_secs(45_u64.saturating_sub(seconds)),
+    }
+}
+
+/// The message goes on for longer than the 8 s that the host waited before CL-820. Its lines
+/// come at its end, and the call is proved by its own line. Another conversation is active, so
+/// the pinned one cannot stand in.
+#[test]
+fn claude_late_line_proves_the_call_within_the_longer_wait() {
+    let dir = project();
+    let (a, b) = (A.parse().unwrap(), dir.join(format!("{B}.jsonl")));
+    let mut search = ClaudeSearch::default();
+    let mut look = || search.look((&dir, "toolu_late"), Some(a), patience_after(30));
+    set_modified(&b, SystemTime::now() + Duration::from_secs(1));
+    assert_eq!(look(), Err(Refusal::ProofPending));
+    let mut file = fs::OpenOptions::new().append(true).open(&b).unwrap();
+    let late = line("toolu_late", "mcp__checklist__attachment_add");
+    file.write_all(late.as_bytes()).unwrap();
+    assert_eq!(look(), root(B));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A call that no transcript ever holds is refused at the end of the wait, with or without a
+/// conversation that was proved before. So is a call whose ID belongs to a call of another tool.
+#[test]
+fn claude_call_without_a_line_is_refused_when_the_wait_ends() {
+    let dir = project();
+    let newest = SystemTime::now() + Duration::from_secs(1);
+    set_modified(&dir.join(format!("{B}.jsonl")), newest);
+    let pinned = Some(A.parse().unwrap());
+    for (id, pinned) in [
+        ("toolu_never", None),
+        ("toolu_never", pinned),
+        ("toolu_02", None),
+        ("toolu_02", pinned),
+    ] {
+        let after =
+            |waited| ClaudeSearch::default().look((&dir, id), pinned, patience_after(waited));
+        assert_eq!(after(0), Err(Refusal::ProofPending), "{id} {pinned:?}");
+        assert_eq!(after(44), Err(Refusal::ProofPending), "{id} {pinned:?}");
+        assert_eq!(after(45), Err(Refusal::NoSessionId), "{id} {pinned:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The pinned conversation may stand in once, after 8 s, as before CL-820. When another
+/// conversation was newer at that moment, a later look must not take the pinned one, although
+/// only its transcript grew since then.
+#[test]
+fn claude_pinned_conversation_gets_only_one_try_in_the_longer_wait() {
+    let dir = project();
+    let (a, b) = (A.parse().unwrap(), dir.join(format!("{B}.jsonl")));
+    let now = SystemTime::now();
+    let call = (dir.as_path(), "toolu_late");
+    let early = ClaudeSearch::default().look(call, Some(a), patience_after(7));
+    assert_eq!(early, Err(Refusal::ProofPending), "before 8 s");
+    let mut search = ClaudeSearch::default();
+    let mut look = || search.look(call, Some(a), patience_after(8));
+    set_modified(&b, now + Duration::from_secs(1));
+    assert_eq!(look(), Err(Refusal::ProofPending));
+    set_modified(&b, now - Duration::from_secs(30));
+    assert_eq!(look(), Err(Refusal::ProofPending));
+    let first = ClaudeSearch::default().look(call, Some(a), patience_after(8));
+    assert_eq!(first, Ok(ConversationTarget::root(a)), "its first try");
     fs::remove_dir_all(dir).unwrap();
 }

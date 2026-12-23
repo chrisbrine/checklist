@@ -51,6 +51,11 @@ pub trait Host {
     /// The conversation that this `tools/call` belongs to.
     fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal>;
 
+    /// An earlier `conversation` for this call was `ProofPending` (CL-820).
+    fn waits_for_proof(&self, _request: &Value) -> bool {
+        false
+    }
+
     /// The shim, the provider and the pipe holders are unchanged.
     fn recheck(&self) -> impl Future<Output = Result<(), Refusal>>;
 
@@ -219,10 +224,17 @@ async fn call<H: Host>(
     if request["method"].as_str() != Some("tools/call") {
         return respond(rpc_error(id, -32601, "Method not found"));
     }
+    // A call that waits for its proof is asked for many times. The channel needs its recheck only
+    // once the proof is there, and before the enrollment and the dispatch (CL-820).
+    let waited = host.waits_for_proof(&request);
+    let waited = waited.then(|| host.conversation(&request));
+    if let Some(Err(refusal @ Refusal::ProofPending)) = waited {
+        return respond(unidentified(id, refusal));
+    }
     if let ControlFlow::Break(reply) = recheck_channel(host, io, &id, deadline).await? {
         return Ok(reply);
     }
-    let conversation = match host.conversation(&request) {
+    let conversation = match waited.unwrap_or_else(|| host.conversation(&request)) {
         Ok(conversation) => conversation,
         Err(refusal) => return respond(unidentified(id, refusal)),
     };
@@ -251,5 +263,7 @@ async fn call<H: Host>(
     .await)
 }
 
+#[cfg(test)]
+mod proof_tests;
 #[cfg(test)]
 mod tests;

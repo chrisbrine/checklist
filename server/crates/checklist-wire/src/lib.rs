@@ -9,6 +9,7 @@ mod catalog_gates;
 mod catalog_sets;
 pub use checklist_council as council;
 pub mod delivery_timeline;
+pub mod error_recovery;
 pub mod evidence_wire;
 pub mod expected_response;
 pub mod inbox_projection;

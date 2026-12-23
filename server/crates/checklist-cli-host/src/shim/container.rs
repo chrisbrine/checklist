@@ -16,6 +16,9 @@
 //! unknown outcome of a dispatched write), and asks `connect` for a new pair before the
 //! next call (CL-742). The broker rechecks the channel and proves the conversation again
 //! on the new pair before any dispatch, so the stdio stays open without a skipped check.
+//!
+//! A call whose conversation proof is not there yet waits in the front end, and the other calls
+//! go on (`proof_wait`, CL-820).
 
 pub mod control;
 

@@ -24,6 +24,8 @@ pub enum Refusal {
     DiagnosticsOnly,
     /// The call carries no conversation key, or no transcript or rollout matches it.
     NoSessionId,
+    /// No transcript holds the call yet, and the host still waits for one (CL-820).
+    ProofPending,
     /// More than one transcript or rollout matches.
     AmbiguousSession,
     /// The issuer does not permit the shared Codex app-server route.
@@ -61,7 +63,7 @@ impl Refusal {
 
     fn conversation_code(self) -> &'static str {
         match self {
-            Self::NoSessionId => "NO_SESSION_ID",
+            Self::NoSessionId | Self::ProofPending => "NO_SESSION_ID",
             Self::AmbiguousSession => "AMBIGUOUS_SESSION",
             Self::CodexSharedModeDisabled => "CODEX_SHARED_MODE_DISABLED",
             Self::CodexThreadRequired => "CODEX_THREAD_REQUIRED",

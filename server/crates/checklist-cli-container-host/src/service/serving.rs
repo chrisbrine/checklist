@@ -8,7 +8,7 @@ mod enrollment;
 mod folder;
 mod proof;
 mod recovery;
-use proof::{claude, codex, required_thread};
+use proof::ClaudeCalls;
 
 use super::{
     Channel, diagnostics,
@@ -16,9 +16,7 @@ use super::{
 };
 use crate::{
     Refusal,
-    admission::ProviderKind,
     broker::{Enrollment, Host},
-    conversation,
     machine::{Issuers, MachineStore},
     procfs::Process,
     relay,
@@ -37,7 +35,7 @@ use checklist_client::commands::mcp::{
     listing::DeclaredSnapshot,
 };
 use serde_json::Value;
-use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite},
     time::Instant,
@@ -116,7 +114,7 @@ async fn serve(
         issuers: &stores.0,
         registry: &stores.1,
         supervisor: Supervisor::new(move || probe.recheck(), RECHECK_BOUND, true),
-        pinned_claude: Cell::new(None),
+        claude: ClaudeCalls::default(),
         host_can_capture: Stager::host_can_capture,
         read_cwd: Cwd::read,
     };
@@ -170,7 +168,7 @@ struct Sessions<'a> {
     issuers: &'a Issuers,
     registry: &'a Registry,
     supervisor: Supervisor,
-    pinned_claude: Cell<Option<Uuid>>,
+    claude: ClaudeCalls,
     /// `Stager::host_can_capture`: the host can run Git capture.
     host_can_capture: fn() -> bool,
     /// `Cwd::read`: the provider's cwd from the kernel's `/proc/<pid>/cwd` link.
@@ -182,24 +180,10 @@ impl Host for Sessions<'_> {
     type Session = ActiveSession;
 
     fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
-        if self.channel.read_only {
-            return Ok(ConversationTarget::root(super::read_only::conversation_id(
-                &self.channel.container.name,
-                &self.workspace.path,
-            )));
-        }
-        if let Some(shared) = &self.workspace.shared {
-            let thread = required_thread(request)?;
-            shared.check(thread)?;
-            return Ok(ConversationTarget::root(thread));
-        }
-        let process = Process::new(&self.channel.proc, self.channel.parent.0);
-        match self.channel.provider {
-            ProviderKind::Claude => self.prove_claude(&process, request),
-            ProviderKind::Codex => codex(&process, request).map(ConversationTarget::root),
-            ProviderKind::Gemini => conversation::gemini::prove(&process, request),
-        }
+        proof::conversation(self, request)
     }
+
+    fn waits_for_proof(&self, request: &Value) -> bool { self.claude.wait_for(request) }
 
     async fn recheck(&self) -> Result<(), Refusal> { self.supervisor.check().await }
 
@@ -287,12 +271,6 @@ impl Host for Sessions<'_> {
 }
 
 impl Sessions<'_> {
-    fn prove_claude(&self, process: &Process, request: &Value) -> Result<ConversationTarget, Refusal> {
-        let target = claude(process, request, self.pinned_claude.get())?;
-        if target.subagent.is_none() { self.pinned_claude.set(Some(target.conversation)); }
-        Ok(target)
-    }
-
     /// One supervisor check, and one fresh recheck after an operating error that did not
     /// latch, so one slow scan does not revoke an enrolled conversation (CL-742).
     async fn verified(&self) -> Result<(), Refusal> {

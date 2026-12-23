@@ -26,7 +26,7 @@ pub(super) struct Transcript {
     name: OsString,
     dir: Option<OsString>,
     changed: SystemTime,
-    identity: (u64, u64),
+    pub(super) identity: (u64, u64),
 }
 
 impl Transcript {

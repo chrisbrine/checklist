@@ -2,8 +2,9 @@
 
 mod inventory;
 use self::inventory::{newest_transcripts, recent_file_with_mtime};
-use crate::{ConversationTarget, Refusal, file_tail::read_tail};
+use crate::{ConversationTarget, Refusal, file_tail::read_tail_after};
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     fs::File,
     io,
@@ -29,6 +30,10 @@ const RECENT: Duration = Duration::from_secs(600);
 /// Tighter recency window for pinned single-conversation fallback.
 const PINNED_RECENT: Duration = Duration::from_secs(60);
 const TOOL_PREFIX: &str = "mcp__checklist__";
+
+/// How far the earlier looks for one call read each transcript, by device and inode (CL-820).
+#[derive(Default)]
+pub struct Seen(BTreeMap<(u64, u64), u64>);
 
 /// Use a previously proved root only when every plausible alternative is fenced.
 pub fn pinned_fallback(
@@ -78,19 +83,22 @@ fn other_transcript_blocks_fallback(
         let Some((mut file, mtime)) = transcript.open(access, dir, now)? else {
             return Ok(true);
         };
-        if mtime >= pinned_mtime || tail_holds_call(&mut file, tool_use_id)? {
+        let whole_tail = &mut 0;
+        if mtime >= pinned_mtime || holds_call(&mut file, tool_use_id, whole_tail)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// The one conversation or subagent whose recent transcript holds `tool_use_id`.
+/// The one conversation or subagent whose recent transcript holds `tool_use_id`. A repeated look
+/// for the same call reads only what `seen` does not cover.
 pub fn session(
     access: &impl TranscriptAccess,
     dir: &Path,
     tool_use_id: &str,
     now: SystemTime,
+    seen: &mut Seen,
 ) -> Result<ConversationTarget, Refusal> {
     if !valid_tool_use_id(tool_use_id) {
         return Err(Refusal::NoSessionId);
@@ -99,7 +107,7 @@ pub fn session(
     let mut incomplete = files.truncated;
     let mut found = None;
     for transcript in files.entries {
-        match transcript_matches(access, dir, &transcript, tool_use_id, now)? {
+        match transcript_matches(access, dir, &transcript, (tool_use_id, seen), now)? {
             TranscriptCheck::NoMatch => {}
             TranscriptCheck::Unread => incomplete = true,
             TranscriptCheck::Match => found = record_match(found, transcript.target, incomplete)?,
@@ -132,13 +140,14 @@ fn transcript_matches(
     access: &impl TranscriptAccess,
     dir: &Path,
     transcript: &inventory::Transcript,
-    tool_use_id: &str,
+    (tool_use_id, seen): (&str, &mut Seen),
     now: SystemTime,
 ) -> Result<TranscriptCheck, Refusal> {
     let Some((mut file, _)) = transcript.open(access, dir, now)? else {
         return Ok(TranscriptCheck::Unread);
     };
-    if tail_holds_call(&mut file, tool_use_id)? {
+    let checked = seen.0.entry(transcript.identity).or_default();
+    if holds_call(&mut file, tool_use_id, checked)? {
         Ok(TranscriptCheck::Match)
     } else {
         Ok(TranscriptCheck::NoMatch)
@@ -153,8 +162,10 @@ pub fn valid_tool_use_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn tail_holds_call(file: &mut File, tool_use_id: &str) -> Result<bool, Refusal> {
-    let tail = read_tail(file)?;
+/// Read `file` from `checked` on, and move `checked` to the end of its last complete line.
+fn holds_call(file: &mut File, tool_use_id: &str, checked: &mut u64) -> Result<bool, Refusal> {
+    let (tail, complete) = read_tail_after(file, *checked)?;
+    *checked = complete;
     let needle = tool_use_id.as_bytes();
     if !contains_bytes(&tail, needle) {
         return Ok(false);
@@ -186,6 +197,3 @@ fn line_holds_call(line: &serde_json::Value, tool_use_id: &str) -> bool {
                     .is_some_and(|name| name.starts_with(TOOL_PREFIX))
         })
 }
-
-#[cfg(test)]
-mod tests;

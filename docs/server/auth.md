@@ -706,6 +706,34 @@ command applies at most once. Refusals (`UNKNOWN_SHIM`, `UNKNOWN_PROCESS`,
 next step without bypassing executable or parent-chain checks. An already closed
 provider MCP client still needs its native runtime to reopen it.
 
+#### Late Claude proof (CL-820)
+
+The host proves a Claude call by the transcript line that holds its `tool_use` ID.
+Claude Code starts a tool as soon as its block of the message is complete, and writes
+the lines of the message only when the whole message is complete. When a long text or
+more tool calls follow in the same message, the line comes many seconds after the call.
+
+- The broker answers such a call with a refusal that carries the internal mark
+  `checklist_proof_pending`. The front end removes the mark, keeps the call, goes on
+  with the other calls of the channel, and asks again every 100 ms. With more than four
+  calls it asks less often for each, so a channel makes at most about 40 looks a second.
+  Each look reads only what is new in the recent transcripts.
+- The wait ends 45 s after the first look, or 1 s before the call's own 60 s window
+  ends. The client then gets `NO_SESSION_ID`, and nothing was sent to the server.
+- One channel lets 64 calls with 4 MiB together wait, and keeps at most 256 searches, those of
+  cancelled calls included. One more call gets its answer from a single look.
+- The proof itself is the same as before. After 8 s the conversation that the channel
+  proved last may stand in once, and only if every other recent transcript is older. No
+  later look repeats that try.
+- A late proof counts only after a new recheck of the channel, before the enrollment and
+  the dispatch.
+- The host logs each refusal as `conversation proof refused` with the code, the
+  provider, the container, the time that the call waited and the reason. It logs a proof
+  that took 8 s or longer as `conversation proof came late`.
+
+Codex needs no wait. It opens its rollout file before the first call of a turn, and the
+proof reads the open file and no line of the call.
+
 #### Channel recovery (CL-742)
 
 A transient fault on a long-lived container channel refuses at most the calls that
