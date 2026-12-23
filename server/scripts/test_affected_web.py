@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Affected-check planner tests for the web client and browser reader."""
 
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -11,7 +14,7 @@ from test_affected import PACKAGES, ROOT, package
 
 WEB_TESTS = [
     "node",
-    "--test",
+    "../apps/web/testing/every-test.js",
     "../apps/web/events.test.js",
     "../apps/web/workspace.test.js",
     "../apps/web/core.test.js",
@@ -20,6 +23,9 @@ WEB_TESTS = [
     "../apps/web/host.test.js",
     "../apps/web/write.test.js",
     "../apps/web/request-pane.test.js",
+    "../apps/web/takes.test.js",
+    "../apps/web/takes-browser.test.js",
+    "../apps/web/takes-loading.test.js",
 ]
 
 
@@ -51,6 +57,29 @@ class AffectedWebTests(unittest.TestCase):
             )
             self.assertIn(WEB_TESTS, commands)
             self.assertEqual(gates, set())
+
+    def test_the_cases_shared_with_the_mac_app_trigger_the_js_checks(self):
+        _, commands, gates = plan(
+            ROOT, {"apps/macos/Tests/Shared/take-pieces.json"}, "test", routes=web_routes()
+        )
+        self.assertIn(WEB_TESTS, commands)
+        self.assertEqual(gates, set())
+
+    @unittest.skipUnless(shutil.which("node"), "no node")
+    def test_the_web_runner_fails_by_name_when_a_test_is_skipped(self):
+        runner = Path(__file__).resolve().parents[2] / "apps/web/testing/every-test.js"
+        cases = {
+            "test('fine', () => {});": (0, ""),
+            "test('busy', t => { t.skip('too busy'); });": (1, "- busy: too busy"),
+            "test('wrong', () => { throw new Error('no'); });": (1, ""),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for source, (code, words) in cases.items():
+                path = Path(folder) / "one.test.mjs"
+                path.write_text(f"import {{test}} from 'node:test';\n{source}\n")
+                run = subprocess.run(["node", runner, path], capture_output=True, text=True, check=False)
+                self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+                self.assertIn(words, run.stderr)
 
     def test_gateway_inputs_trigger_browser_reader_gates(self):
         _, commands, gates = plan(

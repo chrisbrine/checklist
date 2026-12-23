@@ -112,14 +112,10 @@ pub(crate) async fn unrelated_events(pool: &PgPool, count: i64) {
         .execute(pool)
         .await
         .unwrap();
-    sqlx::query(
-        "ANALYZE checklist.events, checklist.event_ids, checklist.epic_ref_targets,
-         checklist.epic_ref_sources, checklist.epic_ref_edges, checklist.epic_ref_shapes,
-         checklist.epic_ref_shape_keys",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    sqlx::query("ANALYZE checklist.events, checklist.event_ids, checklist.epic_incoming_refs")
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// Terminal receipts `from..=to` whose results name other tickets.

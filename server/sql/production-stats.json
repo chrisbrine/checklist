@@ -209,39 +209,11 @@
    "pages": 0
   },
   {
-   "rel": "epic_ref_edges",
+   "rel": "epic_incoming_refs",
    "kind": "r",
    "parent": null,
-   "tuples": 13061061,
-   "pages": 70637
-  },
-  {
-   "rel": "epic_ref_shape_keys",
-   "kind": "r",
-   "parent": null,
-   "tuples": 81920,
-   "pages": 443
-  },
-  {
-   "rel": "epic_ref_shapes",
-   "kind": "r",
-   "parent": null,
-   "tuples": 1749,
-   "pages": 207
-  },
-  {
-   "rel": "epic_ref_sources",
-   "kind": "r",
-   "parent": null,
-   "tuples": 1212397,
-   "pages": 21775
-  },
-  {
-   "rel": "epic_ref_targets",
-   "kind": "r",
-   "parent": null,
-   "tuples": 1795410,
-   "pages": 22751
+   "tuples": 31360533,
+   "pages": 611575
   },
   {
    "rel": "epic_reference_fence",
@@ -2610,130 +2582,40 @@
    "correlation": 0.022087501
   },
   {
-   "rel": "epic_ref_edges",
-   "col": "source",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": 152143,
-   "avg_width": 8,
-   "correlation": 0.9999687
-  },
-  {
-   "rel": "epic_ref_edges",
-   "col": "target",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": 18351,
-   "avg_width": 8,
-   "correlation": 0.28844145
-  },
-  {
-   "rel": "epic_ref_shape_keys",
-   "col": "shape",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": 1749,
-   "avg_width": 8,
-   "correlation": 0.99959373
-  },
-  {
-   "rel": "epic_ref_shape_keys",
-   "col": "target",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": 889,
-   "avg_width": 8,
-   "correlation": 0.18627156
-  },
-  {
-   "rel": "epic_ref_shapes",
-   "col": "digest",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": -1,
-   "avg_width": 33,
-   "correlation": 0.020498512
-  },
-  {
-   "rel": "epic_ref_shapes",
-   "col": "id",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": -1,
-   "avg_width": 8,
-   "correlation": 0.96249795
-  },
-  {
-   "rel": "epic_ref_shapes",
-   "col": "key_strings",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": -1,
-   "avg_width": 868,
-   "correlation": -0.18603796
-  },
-  {
-   "rel": "epic_ref_sources",
-   "col": "id",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": -1,
-   "avg_width": 8,
-   "correlation": 0.9993482
-  },
-  {
-   "rel": "epic_ref_sources",
-   "col": "shape",
-   "inherited": false,
-   "null_frac": 0.00093333336,
-   "n_distinct": 430,
-   "avg_width": 8,
-   "correlation": -0.5649966
-  },
-  {
-   "rel": "epic_ref_sources",
+   "rel": "epic_incoming_refs",
    "col": "source_id",
    "inherited": false,
    "null_frac": 0,
-   "n_distinct": -1,
-   "avg_width": 54,
-   "correlation": 0.5444473
+   "n_distinct": 64465,
+   "avg_width": 57,
+   "correlation": 0.23087442
   },
   {
-   "rel": "epic_ref_sources",
+   "rel": "epic_incoming_refs",
    "col": "source_kind",
    "inherited": false,
    "null_frac": 0,
    "n_distinct": 2,
    "avg_width": 6,
-   "correlation": 0.88791907
+   "correlation": 0.69259953
   },
   {
-   "rel": "epic_ref_sources",
+   "rel": "epic_incoming_refs",
    "col": "source_project_id",
    "inherited": false,
-   "null_frac": 0.00056666665,
+   "null_frac": 0.0005,
    "n_distinct": 8,
    "avg_width": 37,
-   "correlation": 0.7521794
+   "correlation": 0.80419207
   },
   {
-   "rel": "epic_ref_targets",
-   "col": "id",
-   "inherited": false,
-   "null_frac": 0,
-   "n_distinct": -1,
-   "avg_width": 8,
-   "correlation": 0.999548
-  },
-  {
-   "rel": "epic_ref_targets",
+   "rel": "epic_incoming_refs",
    "col": "target",
    "inherited": false,
    "null_frac": 0,
-   "n_distinct": -1,
-   "avg_width": 63,
-   "correlation": 0.34793487
+   "n_distinct": 6806,
+   "avg_width": 21,
+   "correlation": 0.10717467
   },
   {
    "rel": "epic_unproven_sources",

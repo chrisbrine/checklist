@@ -7,7 +7,7 @@ SET search_path = checklist, pg_catalog AS $$
 DECLARE
     kind text := CASE WHEN TG_TABLE_NAME='events' OR TG_ARGV[0]='event' THEN 'event' ELSE 'record' END;
     masked text[] := coalesce(TG_ARGV[1:TG_NARGS-1], ARRAY[]::text[]);
-    layouts text[] := ARRAY['l0_current','l1_edges','l2_arrays','l3_shape_edges','l4_shape_arrays'];
+    layouts text[] := ARRAY['l1_edges','l2_arrays','l3_shape_edges','l4_shape_arrays'];
     layout text;
     before_row jsonb;
     after_row jsonb;

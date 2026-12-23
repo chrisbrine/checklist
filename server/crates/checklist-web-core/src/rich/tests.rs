@@ -202,3 +202,50 @@ fn active_attempt_text_refuses_unbounded_blank_or_inconsistent_values() {
         );
     }
 }
+
+/// CL-825: an older server sends neither the places of the files nor the review, and a newer one
+/// may send more than this page knows.
+#[test]
+fn media_rows_accept_older_and_newer_servers_and_refuse_wrong_reviews() {
+    let scope = json!({"allowed_projects": ["p1"]}).to_string();
+    let page = |row: &serde_json::Value| {
+        json!({"data":{"schema_version":1,"project_id":null,"rows":[row],"open_count":"1",
+            "snoozed_count":"0","answered_count":"0","has_more":false,"next_cursor":null}})
+        .to_string()
+    };
+    let old = json!({"id":"i1","project_id":"p1","task_id":null,"revision":"1","form_revision":"1",
+        "kind":"media","target_id":"t1","round_id":"r1","title":"Take 1","status":"open",
+        "blocking":false,"created_at":"2026-12-22T00:00:00Z","originals":[{"reference_id":"o1",
+        "version":"1","sha256":"a".repeat(64),"filename":"take.mp4","size":"9"}]});
+    let decoded = |row: &serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&decode_needs_you(&page(row), &scope).unwrap()).unwrap()
+    };
+    assert!(decoded(&old)["rows"][0].get("review").is_none());
+    let mut new = old.clone();
+    new["review"] = json!({"frame_rate":8.0,"later_field":1,"suggestion":{
+        "disposition":"needs_look","note":"<b>Hands</b>","source":"agent","later_field":true}});
+    new["originals"][0]["candidate"] = json!(2);
+    new["originals"][0]["take"] = json!(true);
+    new["originals"][0]["reference"] = json!({"place":3,"label":"Earlier take"});
+    let row = &decoded(&new)["rows"][0];
+    assert_eq!(row["review"]["frame_rate"], 8.0);
+    assert_eq!(row["review"]["suggestion"]["note"], "<b>Hands</b>");
+    assert_eq!(row["originals"][0]["candidate"], 2);
+    assert_eq!(row["originals"][0]["take"], true);
+    assert_eq!(row["originals"][0]["reference"]["label"], "Earlier take");
+    for (path, wrong) in [
+        ("/review/frame_rate", json!(0.5)),
+        ("/review/suggestion/disposition", json!("excluded")),
+        ("/review/suggestion/source", json!("owner")),
+        ("/review/suggestion/note", json!("n".repeat(4001))),
+        ("/originals/0/candidate", json!(9)),
+        ("/originals/0/take", json!("yes")),
+        ("/originals/0/reference/place", json!(0)),
+    ] {
+        let mut bad = new.clone();
+        *bad.pointer_mut(path).unwrap() = wrong;
+        assert!(decode_needs_you(&page(&bad), &scope).is_err(), "{path}");
+    }
+    new["kind"] = json!("request");
+    assert!(decode_needs_you(&page(&new), &scope).is_err());
+}

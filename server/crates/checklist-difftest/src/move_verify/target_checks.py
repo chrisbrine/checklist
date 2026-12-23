@@ -62,8 +62,7 @@ def verify_authority(db, max_source, generated_orders):
             "missing initial proof fence")
     require(not any(counts.values()), "unexpected authority, work, proof or default event rows")
     verify_empty_state(db)
-    allocator = db.one("SELECT json_build_array(last_value::text,is_called) FROM checklist.record_storage_order")
-    number, used = allocator
+    number, used = db.one("SELECT json_build_array(last_value::text,is_called) FROM checklist.record_storage_order")
     max_order = max(0, max_source)
     if generated_orders:
         require(used is True and exact(wire_integer(number), max(generated_orders)) and min(generated_orders) == max_order + 1
@@ -243,6 +242,7 @@ conversation_participants conversation_id generation project_id session_id
 conversations created_at details id owner_participant project_id revision
 deliveries acknowledged_at created_at deduplication_ref details external_outcome hook_state id message_id project_id provider_effect_id push_state recipient_attempt_id recipient_generation recipient_role recipient_session_id revision state storage_order updated_at
 direction_dispositions actor attempt_id created_at details direction_id disposition id project_id revision task_id
+epic_incoming_refs source_id source_kind source_project_id target
 epic_reference_fence index_ready singleton
 epic_unproven_sources reason source_id source_kind source_project_id
 epics archived created_at details id key name project_id revision storage_order updated_at

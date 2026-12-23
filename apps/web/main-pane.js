@@ -237,7 +237,7 @@ export class MainPane {
     const scroll = mode === "scroll", passive = mode === "passive" || mode === "filter" || scroll;
     const view = views[this.page.kind](this.page.data, this.app, this.viewport(scroll));
     if (!scroll && (mode !== "passive" || !ui.toolbar.contains(document.activeElement))) replace(ui.toolbar, [view.toolbar], {passive, announce});
-    replace(ui.list, view.nodes, {passive, scroll, announce});
+    replace(ui.list, view.nodes, {passive, scroll, announce, placed: () => this.app.deck.place()});
     this.next = view.next;
     if (!scroll) { this.#updatePager(); setStatus(view.status ?? ""); }
     if (mode === "enter") ui.mainHeading.focus();

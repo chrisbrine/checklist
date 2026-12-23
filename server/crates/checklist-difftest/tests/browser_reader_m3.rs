@@ -10,6 +10,8 @@ pub mod net;
 mod objects;
 #[path = "browser_reader/reader.rs"]
 pub mod reader;
+#[path = "browser_reader_m3/review.rs"]
+mod review;
 #[path = "browser_reader_m3/roles.rs"]
 mod roles;
 #[path = "browser_reader/seed.rs"]
@@ -49,6 +51,7 @@ async fn exact_browser_sources_and_revocation_through_private_tls() {
     roles::tamper_grant(&f, &edge, &lease).await;
     verify_other_endpoints(&browser, &assets, &project).await;
     drafts::check(&f, &browser, &assets.original(&project)).await;
+    review::check(&f, &browser).await;
     verify_refusals(&f, &browser, &attachment).await;
     watch::check(&f, &browser, &attachment, &lease).await;
     roles::assert_authority(&f, &profile, &lease, false).await;

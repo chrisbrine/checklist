@@ -87,13 +87,12 @@ async fn grow(f: &Fixture, events: i64, receipts: i64) {
     bulk_receipts(&f.pool, have + 1, receipts).await;
     sqlx::query(
         "VACUUM ANALYZE checklist.events, checklist.event_ids, checklist.commands,
-        checklist.epic_ref_targets, checklist.epic_ref_sources, checklist.epic_ref_edges,
-        checklist.epic_ref_shapes, checklist.epic_ref_shape_keys, checklist.operations",
+        checklist.epic_incoming_refs, checklist.operations",
     )
     .execute(&f.pool)
     .await
     .unwrap();
-    let refs: i64 = scalar(f, "SELECT count(*) FROM checklist.epic_ref_edges").await;
+    let refs: i64 = scalar(f, "SELECT count(*) FROM checklist.epic_incoming_refs").await;
     println!(
         "grew to {events} events, {receipts} receipts, {refs} index rows in {:?}",
         started.elapsed()

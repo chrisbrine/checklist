@@ -54,18 +54,16 @@ Fixture corpus `wl_disposable_120t_180m_154j_12o`: 2 projects, 120 tickets (60 q
 | `read_ticket_page_compact` | `reads` | 10 | <= 11 | 17,453 | <= 21,200 | 129 | <= 226 | <= 4.6 | 827-847 KiB | <= 1,783 KiB |
 | `read_task_context` | `reads` | 23 | <= 24 | 5,750-5,752 | <= 7,159 | 1,139-1,163 | <= 1,518 | <= 1,518.0 | 802-829 KiB | <= 1,756 KiB |
 | `read_browser_rich_tickets` | `reads` | 14 | <= 15 | 28,216-28,231 | <= 34,134 | 223 | <= 343 | <= 13.8 | 1,119-1,122 KiB | <= 2,195 KiB |
-| `claim_work_productive` | `claims` | 70 | <= 71 | 6,575-6,578 | <= 8,150 | 2,971-2,985 (CL-803 L3-only, down from CL-769 dual write 4,143-4,166; restored pre-L3 baseline 2,741) | <= 3,491 | <= 3,491.0 | 908-933 KiB | <= 1,876 KiB |
-| `claim_work_contended` | `claims` | 49 | <= 50 | 4,944 | <= 6,189 | 321-323 | <= 468 | n/a | 897-923 KiB | <= 1,868 KiB |
-| `claim_work_lock_wait` | `claims` | 70 | <= 71 | 6,563-6,578 | <= 8,150 | 1,054-1,060 (CL-803 L3-only, -36% vs pre-L3 1,650-1,662) | <= 2,142 | <= 2,142.0 | 923-932 KiB | <= 1,882 KiB |
-| `change_feed_initial` | `change_feeds` | 18 | <= 19 | 2,930-2,932 | <= 3,775 | 441-442 | <= 617 | <= 308.5 | 914-917 KiB | <= 1,861 KiB |
-| `change_feed_steady_empty` | `change_feeds` | 15 | <= 16 | 1,519 | <= 2,079 | 95 | <= 183 | n/a | 910-920 KiB | <= 1,853 KiB |
-| `retention_scan_turn` | `retention` | 17 | <= 18 | 409 | <= 747 | 1,169-1,171 | <= 1,468 | <= 1,468.0 | 910-913 KiB | <= 1,871 KiB |
-| `queue_claim_productive` | `background_queues` | 24 | <= 25 | 1,040 | <= 1,504 | 150 | <= 252 | <= 63.0 | 914-916 KiB | <= 1,864 KiB |
-| `queue_claim_empty_poll` | `background_queues` | 20 | <= 21 | 460 | <= 808 | 368 | <= 524 | n/a | 916-917 KiB | <= 1,864 KiB |
-| `backup_preseal_batch` | `backups` | 24 | <= 25 | 1,970 | <= 2,620 | 682-691 | <= 921 | <= 92.1 | 2,312-2,930 KiB | <= 4,534 KiB |
-| `backup_incremental_capture` | `backups` | 175 | <= 176 | 14,617 | <= 17,797 | 2,597-2,624 (CL-803 L3-only, below pre-L3 2,668-2,678 and CL-769 dual write 3,611-3,620) | <= 3,412 | <= 3,412.0 | 1,463-1,497 KiB | <= 2,717 KiB |
-
-CL-803 retires `epic_incoming_refs` and restores the pre-L3 `budget_table.rs` ceilings (`<= 3,491` for `claim_work_productive` and `<= 3,412` for `backup_incremental_capture`). On the steady-state warm claim (`claim_work_lock_wait`), L3-only drops buffers by 36% (`1,054-1,060` vs pre-L3 `1,650-1,662`), and `backup_incremental_capture` drops below pre-L3 (`2,597-2,624` vs `2,668-2,678`). `claim_work_productive` runs first on a cold backend and creates two shapes (`attempts` and `events`) absent from the seeded fixture, so one-time relcache and shape-creation touches leave it at `2,971-2,985` (506-520 buffers under the restored `3,491` ceiling and 1,181-1,195 below CL-769 dual write).
+| `claim_work_productive` | `claims` | 70 | <= 71 | 6,572-6,578 | <= 8,150 | 4,143-4,166 (temporary, CL-769 dual write; pre-L3 2,724-2,741, Phase C restores <= 3,491) | <= 5,272 | <= 5,272.0 | 905-909 KiB | <= 1,876 KiB |
+| `claim_work_contended` | `claims` | 49 | <= 50 | 4,941-4,944 | <= 6,189 | 321-323 | <= 468 | n/a | 901-904 KiB | <= 1,868 KiB |
+| `claim_work_lock_wait` | `claims` | 70 | <= 71 | 6,573-6,578 | <= 8,150 | 1,650-1,662 | <= 2,142 | <= 2,142.0 | 912-913 KiB | <= 1,882 KiB |
+| `change_feed_initial` | `change_feeds` | 18 | <= 19 | 2,932 | <= 3,775 | 441-442 | <= 617 | <= 308.5 | 898-899 KiB | <= 1,861 KiB |
+| `change_feed_steady_empty` | `change_feeds` | 15 | <= 16 | 1,519 | <= 2,079 | 95 | <= 183 | n/a | 894 KiB | <= 1,853 KiB |
+| `retention_scan_turn` | `retention` | 17 | <= 18 | 409 | <= 747 | 1,123 | <= 1,468 | <= 1,468.0 | 896-906 KiB | <= 1,871 KiB |
+| `queue_claim_productive` | `background_queues` | 24 | <= 25 | 1,040 | <= 1,504 | 150 | <= 252 | <= 63.0 | 898-901 KiB | <= 1,864 KiB |
+| `queue_claim_empty_poll` | `background_queues` | 20 | <= 21 | 460 | <= 808 | 368 | <= 524 | n/a | 900-901 KiB | <= 1,864 KiB |
+| `backup_preseal_batch` | `backups` | 24 | <= 25 | 1,970 | <= 2,620 | 684-685 | <= 921 | <= 92.1 | 2,237-2,681 KiB | <= 4,534 KiB |
+| `backup_incremental_capture` | `backups` | 175 | <= 176 | 14,617 | <= 17,797 | 3,611-3,620 (temporary, CL-769 dual write; pre-L3 2,668-2,678, Phase C restores <= 3,412) | <= 4,589 | <= 4,589.0 | 1,438-1,470 KiB | <= 2,717 KiB |
 
 ## Shipped-Budget Negative Proofs and Monitoring Overhead
 

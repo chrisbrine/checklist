@@ -9,7 +9,7 @@ from derived import DERIVED_READS, VIEW_READS
 from evidence import require
 
 
-EXTRA_MODELS = {"agents_received_rows", "agents_scope_revision",
+EXTRA_MODELS = {"agents_received_rows", "agents_scope_revision", "epic_incoming_refs",
                 "epic_unproven_sources", "ticket_search_grams"}
 
 

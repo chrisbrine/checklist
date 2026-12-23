@@ -35,7 +35,6 @@ CREATE FUNCTION refproto.apply(layout text, kind text, source text, project text
 RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
     CASE layout
-        WHEN 'l0_current' THEN PERFORM l0_current.apply(kind, source, project, keys, vals);
         WHEN 'l1_edges' THEN PERFORM l1_edges.apply(kind, source, project, keys, vals);
         WHEN 'l2_arrays' THEN PERFORM l2_arrays.apply(kind, source, project, keys, vals);
         WHEN 'l3_shape_edges' THEN PERFORM l3_shape_edges.apply(kind, source, project, keys, vals);

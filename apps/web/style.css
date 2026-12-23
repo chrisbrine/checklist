@@ -231,6 +231,31 @@ button.badge.chip[aria-pressed="true"] { background: var(--accent-soft); box-sha
 .media-kind { width: max-content; max-width: 100%; }
 .media-error p { margin: 0 0 .4rem; }
 
+/* The Media review page: a card for each waiting take, with its pictures at one size. */
+.takes { display: grid; gap: .75rem; }
+.take-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem; min-width: 0; }
+.take-head { display: flex; flex-wrap: wrap; gap: .1rem .75rem; align-items: baseline; margin-bottom: .4rem; }
+.take-head .title { text-align: left; font-weight: 650; min-height: 0; }
+.take-head .title[aria-current] { color: var(--text); }
+.take-head .meta { color: var(--muted); font-size: .82rem; }
+.take-stage { display: grid; gap: .6rem; grid-template-columns: minmax(0, 32rem); }
+.take-stage[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 25rem)); }
+.take-stage figure { margin: 0; min-width: 0; }
+.take-stage figcaption { display: flex; flex-wrap: wrap; gap: .1rem .6rem; align-items: center; min-height: 2.25rem; font-size: .82rem; }
+.take-label { font-weight: 600; }
+.take-screen {
+  position: relative; display: grid; place-items: center; overflow: hidden; aspect-ratio: var(--shape, 1);
+  background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.take-screen:has(.take-fault) { overflow: visible; }
+.take-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.take-status { position: relative; margin: 0; padding: .3rem .6rem; border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: .85rem; text-align: center; }
+.take-fault { display: grid; gap: .5rem; justify-items: center; padding: .6rem; text-align: center; font-size: .85rem; }
+.take-fault p { margin: 0; }
+.take-advice { margin-top: .5rem; }
+.take-advice p { margin: .2rem 0; }
+.take-note { white-space: pre-wrap; font-size: .9rem; }
+
 .inspector {
   width: min(72rem, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem);
   padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text);
@@ -301,6 +326,7 @@ button.danger { border-color: var(--tone-blocked); color: var(--tone-blocked); f
 @media (min-width: 1100px) {
   .shell { grid-template-columns: minmax(12rem, 15rem) minmax(0, 1.15fr) minmax(20rem, 1fr); height: calc(100dvh - 3.4rem); }
   .pane { overflow-y: auto; }
+  .shell[data-surface="media"] { grid-template-columns: minmax(12rem, 15rem) minmax(0, 2fr) minmax(18rem, 1fr); }
   .shell .list-pane, .shell .detail-pane, .shell[data-view] .list-pane, .shell[data-view] .detail-pane { display: block; }
   .detail-pane { border-left: 1px solid var(--line); background: var(--bg); }
   .back { display: none; }
@@ -327,6 +353,7 @@ button.danger { border-color: var(--tone-blocked); color: var(--tone-blocked); f
   button, select, input[type="search"], input[type="text"], textarea, .download, .choice { min-height: 44px; }
   .choice input { width: 1.4rem; height: 1.4rem; }
   .link { padding: .6rem 0; }
+  .take-stage figcaption { min-height: 44px; }
   .form-actions > button { flex: 1 1 8rem; }
 }
 

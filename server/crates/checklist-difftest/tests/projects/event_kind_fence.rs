@@ -128,10 +128,8 @@ async fn open_seeded() -> PgConnection {
         .await
         .expect("migrate through 070222");
     exec(&mut db, SEED).await;
-    // Migrate through 070257 (last pre-Phase-C migration; 070258 refuses populated stores without
-    // an L0 retirement receipt).
     migrator
-        .run_direct(Some(70257), &mut db, false)
+        .run_direct(None, &mut db, false)
         .await
         .expect("migrate through 070228 backfill");
     exec(&mut db, "ANALYZE checklist.event_fence_counters;").await;
