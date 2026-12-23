@@ -1,15 +1,23 @@
-//! CL-782: the operator gates around the L3 layout and the CL-769 review fixes (070254).
-//! Readers move to L3 only after a completed backfill and a passing latest validation;
-//! L0 retirement (phase C) is recorded only with readers on L3 for the soak, a passing
-//! validation started after the move and a verified backup generation completed after it.
-use crate::cutover::seeded;
-use crate::live::{L0_FINGERPRINT, import_proof, rebuild_and_validate, validate};
-use crate::oracle::{LIVE, assert_live_matches, count, edge_diff, exec};
-use sqlx::{Connection, PgConnection, PgPool};
-use std::time::Duration;
+//! CL-782 / CL-803: operator gates around the L3 reader switch and the Phase C retirement
+//! migration (070258). Tests a populated 070257 store through every 070257 NULL/soak/validation/
+//! backup gate refusal, proves 070258 refuses (55000) without a receipt or when the retirement
+//! check fails, and proves 070258-070261 succeed with a valid receipt and passing check.
+use crate::cutover::OBJECTS;
+use crate::fixture::{ARBITRARY, SEED};
+use crate::oracle::{count, exec, open_at};
+use sqlx::PgPool;
+
+const SET_L3: &str = "SELECT checklist.epic_ref_set_readers('l3')";
+const RETIRE: &str = "SELECT checklist.epic_ref_retire_l0()";
+const BACKUP: &str = "INSERT INTO checklist.backup_generations (id, revision, state, created_at,
+    completed_at, manifest_object, manifest_sha256, cleanup_proof_order, verified_at)
+    VALUES ('bk-2', 1, 'complete', now(), now(), 'c1782000-0000-4000-8000-000000000999',
+            sha256('manifest'), 2, now())";
+const MIG_070258: &str =
+    include_str!("../../../checklist-store-core/migrations/070258_retire_epic_incoming_refs.sql");
 
 /// The refusal's SQLSTATE and message.
-async fn refusal(pool: &PgPool, sql: &str) -> (String, String) {
+pub(crate) async fn refusal(pool: &PgPool, sql: &str) -> (String, String) {
     let err = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
         .execute(pool)
         .await
@@ -21,7 +29,7 @@ async fn refusal(pool: &PgPool, sql: &str) -> (String, String) {
     )
 }
 
-async fn assert_refused(pool: &PgPool, sql: &str, code: &str, reason: &str) {
+pub(crate) async fn assert_refused(pool: &PgPool, sql: &str, code: &str, reason: &str) {
     let (got, message) = refusal(pool, sql).await;
     assert!(
         got == code && message.contains(reason),
@@ -29,71 +37,43 @@ async fn assert_refused(pool: &PgPool, sql: &str, code: &str, reason: &str) {
     );
 }
 
-const SET_L3: &str = "SELECT checklist.epic_ref_set_readers('l3')";
-const RETIRE: &str = "SELECT checklist.epic_ref_retire_l0()";
-const BACKUP: &str = "INSERT INTO checklist.backup_generations (id, revision, state, created_at,
-    completed_at, manifest_object, manifest_sha256, cleanup_proof_order, verified_at)
-    VALUES ('bk-2', 1, 'complete', now(), now(), 'c1782000-0000-4000-8000-000000000999',
-            sha256('manifest'), 2, now())";
-
-/// The reader switch refuses an unknown layout and, for L3, a missing backfill or a
-/// backfill without a passing validation.
-async fn reader_switch(pool: &PgPool) {
-    assert_refused(
+async fn run_070257_validate(pool: &PgPool) -> (i64, bool) {
+    exec(
         pool,
-        "SELECT checklist.epic_ref_set_readers('l4')",
-        "22023",
-        "l0 or l3",
+        "CALL checklist.epic_ref_validate_run(batch => 50, pause_ratio => 0)",
     )
     .await;
-    assert_refused(
+    let diffs = count(
         pool,
-        "SELECT checklist.epic_ref_set_readers(NULL)",
-        "22023",
-        "l0 or l3",
+        "SELECT differences FROM checklist.epic_ref_validation_runs ORDER BY id DESC LIMIT 1",
     )
     .await;
-    assert_refused(pool, SET_L3, "55000", "completed backfill").await;
-    exec(pool, "SELECT checklist.epic_ref_l3_rebuild()").await;
-    exec(pool, "CALL checklist.epic_ref_backfill_run(batch => 50, pause_ratio => 0, max_wal_mb_per_s => 1000)").await;
-    assert_refused(pool, SET_L3, "55000", "passing latest validation").await;
-    assert_eq!(validate(pool).await, (0, true));
+    let validated = count(
+        pool,
+        "SELECT count(*) FROM checklist.epic_ref_layout l
+         JOIN checklist.epic_ref_validation_runs r ON r.id = l.validated_run
+         WHERE r.id = (SELECT max(id) FROM checklist.epic_ref_validation_runs)",
+    )
+    .await;
+    (diffs, validated == 1)
 }
 
-/// The receipt of the passing gate and the run it names; then a failing validation, which
-/// sends readers back to L0, closes the gate again.
-async fn retirement_receipt(pool: &PgPool) {
-    exec(pool, BACKUP).await;
-    let receipt = count(pool, RETIRE).await;
-    let recorded = count(
-        pool,
-        "SELECT count(*) FROM checklist.epic_ref_retirement_receipts",
-    )
-    .await;
-    let evidence = count(
-        pool,
-        &format!(
-            "SELECT (evidence->>'validated_run')::bigint
-        FROM checklist.epic_ref_retirement_receipts WHERE id = {receipt}"
-        ),
-    )
-    .await;
-    let latest = count(
-        pool,
-        "SELECT max(id) FROM checklist.epic_ref_validation_runs",
-    )
-    .await;
-    assert_eq!(
-        (recorded, evidence),
-        (1, latest),
-        "one receipt, naming the passing run"
-    );
-    exec(pool, "DELETE FROM checklist.epic_ref_edges WHERE source = (SELECT max(source) FROM checklist.epic_ref_edges)").await;
-    assert!(
-        validate(pool).await.0 >= 1,
-        "the lost edge fails validation"
-    );
-    assert_refused(pool, RETIRE, "55000", "readers do not use L3").await;
+async fn try_apply_070258_refused(pool: &PgPool, reason: &str) {
+    let mut tx = pool.begin().await.expect("070258 refusal tx");
+    let err = sqlx::raw_sql(MIG_070258)
+        .execute(&mut *tx)
+        .await
+        .expect_err("070258 must refuse");
+    let db = err.as_database_error().expect("database refusal");
+    assert_eq!(db.code().as_deref(), Some("55000"), "{err}");
+    assert!(db.message().contains(reason), "{err}");
+    tx.rollback().await.unwrap();
+    let still_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('checklist.epic_incoming_refs') IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(still_exists, "refused 070258 must keep epic_incoming_refs");
 }
 
 /// NULL arguments and NULL readers_since never bypass the reader or retirement gates.
@@ -104,12 +84,15 @@ async fn null_gate_guards(pool: &PgPool) {
     ] {
         assert_refused(pool, sql, "55000", "at least one day").await;
     }
-    let receipts = count(
-        pool,
-        "SELECT count(*) FROM checklist.epic_ref_retirement_receipts",
-    )
-    .await;
-    assert_eq!(receipts, 0, "NULL soak must record no retirement receipt");
+    assert_eq!(
+        count(
+            pool,
+            "SELECT count(*) FROM checklist.epic_ref_retirement_receipts"
+        )
+        .await,
+        0,
+        "NULL soak must record no retirement receipt"
+    );
     assert_refused(
         pool,
         "UPDATE checklist.epic_ref_layout SET readers_since = NULL",
@@ -136,141 +119,131 @@ async fn null_gate_guards(pool: &PgPool) {
         "{}",
         db.message()
     );
-    tx.rollback().await.expect("rollback null readers_since tx");
+    tx.rollback().await.unwrap();
 }
 
-/// The reader switch refuses without a completed, validated backfill; phase C refuses
-/// until every piece of recorded parity is there, then records a receipt with it.
-pub(crate) async fn reader_and_retirement_gates() {
-    let pool = seeded().await;
-    reader_switch(&pool).await;
-    assert_refused(&pool, RETIRE, "55000", "readers do not use L3").await;
-    exec(&pool, SET_L3).await;
-    assert_refused(&pool, RETIRE, "55000", "less than the soak").await;
+async fn l3_edge_count(pool: &PgPool) -> i64 {
+    count(
+        pool,
+        "SELECT (SELECT count(*) FROM checklist.epic_ref_edges)
+              + (SELECT count(*) FROM checklist.epic_ref_sources s
+                 JOIN checklist.epic_ref_shape_keys k ON k.shape = s.shape)",
+    )
+    .await
+}
+
+/// On a populated 070257 store, prove 070258 refuses without a receipt, with malformed receipts,
+/// or when epic_ref_l0_retirement_check fails.
+async fn verify_070258_refusals(pool: &PgPool) {
+    try_apply_070258_refused(pool, "no epic_ref_retirement_receipts receipt").await;
+    for bad_evidence in [
+        "'{\"soak\": null}'::jsonb",
+        "'{\"soak\": \"not-an-interval\"}'::jsonb",
+    ] {
+        exec(
+            pool,
+            &format!("INSERT INTO checklist.epic_ref_retirement_receipts (evidence) VALUES ({bad_evidence})"),
+        )
+        .await;
+        try_apply_070258_refused(pool, "malformed soak").await;
+        exec(pool, "DELETE FROM checklist.epic_ref_retirement_receipts").await;
+    }
+    exec(pool, BACKUP).await;
+    assert!(count(pool, RETIRE).await >= 1);
+    exec(pool, "SELECT checklist.epic_ref_set_readers('l0')").await;
+    try_apply_070258_refused(pool, "readers do not use L3").await;
+}
+
+/// Restore passing preconditions and prove 070258..070261 drop L0 cleanly and preserve L3 edges.
+async fn verify_070258_migration_gate(pool: &PgPool) {
+    verify_070258_refusals(pool).await;
+    exec(pool, SET_L3).await;
+    exec(
+        pool,
+        "UPDATE checklist.epic_ref_layout SET readers_since = now() - interval '8 days'",
+    )
+    .await;
+    assert_eq!(run_070257_validate(pool).await, (0, true));
+    exec(
+        pool,
+        "UPDATE checklist.backup_generations SET completed_at = now() + interval '1 second' WHERE id = 'bk-2'",
+    )
+    .await;
+    let l3_edges_before = l3_edge_count(pool).await;
+
+    checklist_store_core::migrate(pool)
+        .await
+        .expect("migrate 070257 store through 070261 with valid receipt");
+    let l0_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('checklist.epic_incoming_refs') IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(!l0_exists, "070258 must drop checklist.epic_incoming_refs");
+    let reads_l3: bool = sqlx::query_scalar("SELECT checklist.epic_ref_reads_l3()")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert!(reads_l3, "retired store must read L3");
+    assert_eq!(
+        l3_edges_before,
+        l3_edge_count(pool).await,
+        "L3 edges preserved across drop"
+    );
+}
+
+async fn verify_phase_b_reader_gates(pool: &PgPool) {
+    for sql in [
+        "SELECT checklist.epic_ref_set_readers('l4')",
+        "SELECT checklist.epic_ref_set_readers(NULL)",
+    ] {
+        assert_refused(pool, sql, "22023", "l0 or l3").await;
+    }
+    assert_refused(pool, SET_L3, "55000", "completed backfill").await;
+    exec(pool, "SELECT checklist.epic_ref_l3_rebuild()").await;
+    exec(
+        pool,
+        "CALL checklist.epic_ref_backfill_run(batch => 50, pause_ratio => 0, max_wal_mb_per_s => 1000)",
+    )
+    .await;
+    assert_refused(pool, SET_L3, "55000", "passing latest validation").await;
+    assert_eq!(run_070257_validate(pool).await, (0, true));
+}
+
+async fn verify_phase_c_receipt_gates(pool: &PgPool) {
+    assert_refused(pool, RETIRE, "55000", "readers do not use L3").await;
+    exec(pool, SET_L3).await;
+    assert_refused(pool, RETIRE, "55000", "less than the soak").await;
     assert_refused(
-        &pool,
+        pool,
         "SELECT checklist.epic_ref_retire_l0(interval '1 hour')",
         "55000",
         "at least one day",
     )
     .await;
-    null_gate_guards(&pool).await;
+    null_gate_guards(pool).await;
     exec(
-        &pool,
+        pool,
         "UPDATE checklist.epic_ref_layout SET readers_since = now() - interval '8 days'",
     )
     .await;
     exec(
-        &pool,
+        pool,
         "UPDATE checklist.epic_ref_validation_runs SET started_at = now() - interval '9 days'",
     )
     .await;
-    assert_refused(&pool, RETIRE, "55000", "started after readers moved").await;
-    assert_eq!(
-        validate(&pool).await,
-        (0, true),
-        "readers stay on L3 through a passing run"
-    );
-    assert_refused(&pool, RETIRE, "55000", "no verified backup generation").await;
-    retirement_receipt(&pool).await;
+    assert_refused(pool, RETIRE, "55000", "started after readers moved").await;
+    assert_eq!(run_070257_validate(pool).await, (0, true));
+    assert_refused(pool, RETIRE, "55000", "no verified backup generation").await;
 }
 
-/// Advice 1: a rebuild while a backfill run sleeps between batches stops that run, which
-/// must not stamp the emptied L3 complete; a new run completes it.
-async fn rebuild_during_backfill(pool: &PgPool) {
-    exec(pool, "SELECT checklist.epic_ref_l3_rebuild()").await;
-    let options = pool.connect_options();
-    let mut runner = PgConnection::connect_with(&options)
-        .await
-        .expect("second session");
-    let run = tokio::spawn(async move {
-        sqlx::raw_sql("CALL checklist.epic_ref_backfill_run(batch => 1, pause_ratio => 2000, max_wal_mb_per_s => 1000)")
-            .execute(&mut runner)
-            .await
-            .map(|_| ())
-    });
-    let read = "SELECT coalesce(sum(rows_read), 0)::bigint FROM checklist.epic_ref_backfill";
-    while count(pool, read).await == 0 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+/// Full Phase B & C gate test starting from a populated 070257 store.
+pub(crate) async fn reader_and_retirement_gates() {
+    let pool = open_at(70257).await;
+    for sql in [SEED, ARBITRARY, OBJECTS] {
+        exec(&pool, sql).await;
     }
-    exec(
-        pool,
-        "SET lock_timeout = '5s'; SELECT checklist.epic_ref_l3_rebuild(); RESET lock_timeout",
-    )
-    .await;
-    run.await
-        .expect("backfill task")
-        .expect("the stopped run returns normally");
-    let stamped = count(
-        pool,
-        "SELECT count(*) FROM checklist.epic_ref_layout
-        WHERE backfill_completed_at IS NOT NULL OR backfill_started_at IS NOT NULL",
-    )
-    .await;
-    assert_eq!(stamped, 0, "a rebuilt L3 must not be stamped complete");
-    assert!(
-        edge_diff(pool, LIVE).await > 100,
-        "L3 stays empty after the stopped run"
-    );
-}
-
-/// Advice 2: an importer-only source reindexed with a document that names nothing leaves
-/// no L3 source row behind (validation would report it missing from L0).
-async fn keyless_reindex(pool: &PgPool) {
-    import_proof(pool, ("record", "raw-keyless", Some("proj-a")), &["e-1"]).await;
-    exec(pool, "SELECT checklist.index_epic_reference_source('record', 'raw-keyless', 'proj-a', '{}'::jsonb)").await;
-    let left = count(
-        pool,
-        "SELECT count(*) FROM checklist.epic_ref_sources WHERE source_id = 'raw-keyless'",
-    )
-    .await;
-    assert_eq!(left, 0, "the emptied source is removed from L3");
-}
-
-/// Advice 3: new dictionary strings get IDs in bytewise order, the lock order of their
-/// unique index entries, whatever order the writer named them in.
-async fn dictionary_order(pool: &PgPool) {
-    exec(
-        pool,
-        "SELECT checklist.epic_ref_target_ids(ARRAY['zz-c', 'zz-a', 'zz-é', 'zz-b'])",
-    )
-    .await;
-    let order: Vec<String> = sqlx::query_scalar(
-        "SELECT target::text FROM checklist.epic_ref_targets WHERE target LIKE 'zz-%' ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .expect("dictionary order");
-    assert_eq!(order, ["zz-a", "zz-b", "zz-c", "zz-é"]);
-}
-
-/// Advice 5: objects.retain_until is masked from the index, so changing it reindexes
-/// nothing, and the backfill masks it too (no drift on the objects walk).
-async fn masked_retain_until(pool: &PgPool) {
-    let before = count(pool, L0_FINGERPRINT).await;
-    exec(pool, "UPDATE checklist.objects SET retain_until = retain_until + interval '1 day' WHERE display_name LIKE 'obj-%'").await;
-    assert_eq!(
-        count(pool, L0_FINGERPRINT).await,
-        before,
-        "retain_until is masked"
-    );
-    assert_live_matches(pool, "retain-until-masked").await;
-    rebuild_and_validate(pool, "retain-until-backfilled").await;
-    let drift = count(
-        pool,
-        "SELECT drift_sources FROM checklist.epic_ref_backfill WHERE source_table = 'objects'",
-    )
-    .await;
-    assert_eq!(drift, 0, "the backfill masks retain_until like the trigger");
-}
-
-pub(crate) async fn phase_a_review_fixes() {
-    let pool = seeded().await;
-    rebuild_during_backfill(&pool).await;
-    exec(&pool, "CALL checklist.epic_ref_backfill_run(batch => 50, pause_ratio => 0, max_wal_mb_per_s => 1000)").await;
-    assert_live_matches(&pool, "backfill-after-stopped-run").await;
-    keyless_reindex(&pool).await;
-    assert_live_matches(&pool, "keyless-reindex").await;
-    dictionary_order(&pool).await;
-    masked_retain_until(&pool).await;
+    verify_phase_b_reader_gates(&pool).await;
+    verify_phase_c_receipt_gates(&pool).await;
+    verify_070258_migration_gate(&pool).await;
 }

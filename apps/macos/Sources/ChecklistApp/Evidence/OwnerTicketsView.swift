@@ -2,14 +2,14 @@ import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-struct OwnerTicketPage {
-    struct Ticket: Identifiable {
-        let id: WatchID
-        let key: String
-        let title: String
+package struct OwnerTicketPage {
+    package struct Ticket: Identifiable {
+        package let id: WatchID
+        package let key: String
+        package let title: String
         let status: String?
 
-        init(_ row: WatchValue) throws {
+        package init(_ row: WatchValue) throws {
             id = try WatchID(row.requiredText("project_id"), row.requiredText("id"))
             key = try row.requiredText("key")
             title = try row.requiredText("title")
@@ -17,9 +17,9 @@ struct OwnerTicketPage {
         }
     }
 
-    let count: Int64
-    let rows: [Ticket]
-    let next: String?
+    package let count: Int64
+    package let rows: [Ticket]
+    package let next: String?
 
     init(_ result: WatchValue) throws {
         let page = result["tickets_page"]
@@ -33,7 +33,7 @@ struct OwnerTicketPage {
         }
     }
 
-    static func read(_ client: ChecklistClient, cursor: String?, limit: Int = 25, namespace: String? = nil) async throws -> Self {
+    package static func read(_ client: ChecklistClient, cursor: String?, limit: Int = 25, namespace: String? = nil) async throws -> Self {
         let arguments = [
             URLQueryItem(name: "filter", value: filter), .init(name: "limit", value: String(limit)),
             .init(name: "cursor", value: cursor),
@@ -47,7 +47,7 @@ struct OwnerTicketPage {
     }
 }
 
-struct OwnerTicketsView: View {
+package struct OwnerTicketsView: View {
     let client: ChecklistClient
     let visible: Set<OpaqueID>?
     let revoked: Set<OpaqueID>
@@ -58,7 +58,12 @@ struct OwnerTicketsView: View {
     @State private var cursor: String?
     @State private var next: String?
     @State private var issue: String?
-    var body: some View {
+
+    package init(client: ChecklistClient, visible: Set<OpaqueID>?, revoked: Set<OpaqueID>, namespace: String?, open: @escaping (WatchID) -> Void) {
+        (self.client, self.visible, self.revoked, self.namespace, self.open) = (client, visible, revoked, namespace, open)
+    }
+
+    package var body: some View {
         OwnerTicketRows(count: count, rows: rows.filter(allows), open: open) {
             if let issue {
                 OwnerIssueBanner(issue, retry: retry)

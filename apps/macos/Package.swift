@@ -9,12 +9,17 @@ let package = Package(
         .target(name: "ChecklistTransport", path: "Sources/ChecklistApp/Transport"),
         .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
         .target(
-            name: "ChecklistOwner",
+            name: "ChecklistEvidence",
             dependencies: ["ChecklistTransport", "ChecklistStyle"],
+            path: "Sources/ChecklistApp/Evidence"
+        ),
+        .target(
+            name: "ChecklistOwner",
+            dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistEvidence"],
             path: "Sources/ChecklistApp",
             exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
-                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage"],
-            sources: ["NeedsYou", "OwnerActions", "Evidence"]
+                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence"],
+            sources: ["NeedsYou", "OwnerActions"]
         ),
         .target(
             name: "ChecklistWatchCore",
@@ -123,9 +128,11 @@ let package = Package(
             name: "ChecklistTransportTests",
             dependencies: ["ChecklistTransport"]
         ),
+        // One hosted view for the test targets that press and draw real views.
+        .target(name: "ChecklistTestViews", path: "Tests/ChecklistTestViews"),
         .testTarget(
             name: "ChecklistOwnerActionsTests",
-            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner", "ChecklistStyle", "ChecklistMedia"],
+            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner", "ChecklistStyle", "ChecklistMedia", "ChecklistTestViews"],
             resources: [.copy("Fixtures/mixed-draft-publication.json")]
         ),
         .testTarget(
@@ -147,7 +154,8 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistStorageSettingsTests",
-            dependencies: ["ChecklistPreferences", "ChecklistOwner", "ChecklistTransport"]
+            dependencies: ["ChecklistPreferences", "ChecklistOwner", "ChecklistTransport", "ChecklistStyle", "ChecklistMedia",
+                           "ChecklistTestViews"]
         ),
     ]
 )

@@ -91,7 +91,8 @@ final class MediaUploadContinuationTests: XCTestCase {
     }
 
     private func sourceFile() throws -> URL {
-        try XCTUnwrap(Bundle.module.url(forResource: "mixed-draft-publication", withExtension: "json"))
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ChecklistOwnerActionsTests/Fixtures/mixed-draft-publication.json")
     }
 
     private func makeUpload(_ file: URL, _ fixture: OwnerFixture) -> MediaIntakeUpload {

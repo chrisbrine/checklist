@@ -47,12 +47,7 @@ struct MediaGroupInspection: View {
 
     private func load() async {
         do {
-            let current = try await api.exact(.item(round: header.requiredText("id"), id: action.row.id))
-            try Task.checkCancellation()
-            guard current["target"]["id"].string.opaqueID == action.row.record["target_id"].string.opaqueID else {
-                throw WatchIssue.changed
-            }
-            item = current
+            item = try await api.item(action.row, in: header)
             issue = nil
         } catch where !Task.isCancelled {
             item = nil

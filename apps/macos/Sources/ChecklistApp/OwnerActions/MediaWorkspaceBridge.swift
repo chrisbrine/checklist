@@ -1,3 +1,4 @@
+import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 public struct MediaSelectedReview: View {
@@ -28,14 +29,13 @@ public struct MediaSelectedReview: View {
 }
 public struct MediaRetainedInspection: View {
     private let originals: [MediaOriginal]?
+    private let item, schema: WatchValue
     private let client: ChecklistClient
+    @Environment(\.takePage) private var page
     @State private var inspected = Set<MediaOriginal>()
-    public init(item: WatchValue, client: ChecklistClient) {
-        self.client = client
+    public init(item: WatchValue, client: ChecklistClient, schema: WatchValue = .null) {
+        (self.item, self.client, self.schema) = (item, client, schema)
         originals = try? Self.originals(for: item)
-    }
-    package static func playbackOriginals(for item: WatchValue) throws -> [MediaPlaybackOriginal] {
-        try originals(for: item).filter(\.canInspect).map(MediaPlaybackOriginal.init)
     }
     private static func originals(for item: WatchValue) throws -> [MediaOriginal] {
         let scope = try MediaOriginal.Target(project: item.requiredText("project_id").opaqueID,
@@ -45,8 +45,14 @@ public struct MediaRetainedInspection: View {
     }
     public var body: some View {
         if let originals {
-            OwnerInspectionView(targets: originals.filter(\.canInspect), client: client, inspected: $inspected)
-                .id(originals)
+            if let page {
+                MediaCardPictures(pieces: .init(originals, item: item, schema: schema), client: client, page: page, inspected: $inspected,
+                                  missing: .constant(nil), framesPerSecond: MediaTakeLabel.rate(item["target"]["metadata"], schema)) {}
+                    .id(originals)
+            } else {
+                OwnerInspectionView(targets: originals.filter(\.canInspect), client: client, inspected: $inspected)
+                    .id(originals)
+            }
             if originals.contains(where: { !$0.canInspect }) {
                 Text(ownerIssue(MediaInspectionIssue.heldVersionMissing)).foregroundStyle(.secondary)
             }
@@ -56,18 +62,6 @@ public struct MediaRetainedInspection: View {
     }
 }
 
-package struct MediaPlaybackOriginal: Hashable, Identifiable, Sendable {
-    private let original: MediaOriginal
-
-    fileprivate init(_ original: MediaOriginal) { self.original = original }
-
-    package var id: Self { self }
-    package var name: String { original.name }
-
-    package func read(using client: ChecklistClient) async throws -> EvidenceFile {
-        try await original.readOriginal(using: client)
-    }
-}
 @ViewBuilder func mediaContextFacts(_ kind: MediaContextConfirmation.Action, review: MediaReview) -> some View {
     switch kind {
     case .approve:

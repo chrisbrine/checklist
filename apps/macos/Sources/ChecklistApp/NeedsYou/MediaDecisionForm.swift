@@ -12,6 +12,9 @@ extension MediaReview {
             .filter(["accepted", "changes_requested", "needs_look", "excluded"].contains)
     }
 
+    /// How the pictures and the picker name one of several candidates.
+    static func candidate(_ place: Int) -> String { "Candidate \(place + 1)" }
+
     /// The candidate that an approval signs.
     func approved(_ winner: String?) -> String? {
         let chosen = winner ?? (candidates.count == 1 ? candidates[0] : nil)
@@ -31,10 +34,14 @@ package enum MediaDecisionStep {
     }
 
     static func decision(_ review: MediaReview, inspected: Set<MediaOriginal>, choice: MediaDecisionConfirmation) -> String? {
+        any(review, inspected: inspected) ?? disposition(choice, for: review) ?? note(choice.note, for: choice.disposition)
+    }
+
+    /// What blocks every choice.
+    static func any(_ review: MediaReview, inspected: Set<MediaOriginal>) -> String? {
         if review.state != "open" { return "This round is not open for decisions." }
         if review.hasContextAttention { return "The round’s context changed. An agent must update the round first." }
-        return inspection(review, inspected: inspected) ?? disposition(choice, for: review)
-            ?? note(choice.note, for: choice.disposition)
+        return inspection(review, inspected: inspected)
     }
 
     private static func disposition(_ choice: MediaDecisionConfirmation, for review: MediaReview) -> String? {
@@ -80,7 +87,7 @@ struct MediaDecisionForm: View {
                 Text("Choose…").tag("")
                 ForEach(review.dispositions, id: \.self) { Text(MediaDecisionStep.title($0)).tag($0) }
             }
-            if disposition == "accepted", review.candidates.count > 1 { candidatePicker }
+            if disposition == "accepted", review.candidates.count > 1 { MediaCandidatePicker(review: review, winner: $winner) }
             TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
             OwnerStepButton("Sign decision for \(review.target.text("title") ?? review.targetID)",
                             blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: choice),
@@ -92,11 +99,18 @@ struct MediaDecisionForm: View {
     private var choice: MediaDecisionConfirmation {
         .init(disposition: disposition, note: note, winner: review.candidates.count > 1 && !winner.isEmpty ? winner : nil)
     }
+}
 
-    private var candidatePicker: some View {
+struct MediaCandidatePicker: View {
+    let review: MediaReview
+    @Binding var winner: String
+
+    var body: some View {
         Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
             Text("Choose…").tag("".opaqueID)
-            ForEach(review.candidates, id: \.opaqueID) { Text($0).tag($0.opaqueID) }
+            ForEach(Array(review.candidates.enumerated()), id: \.element.opaqueID) { place, id in
+                Text("\(MediaReview.candidate(place)) · \(id)").tag(id.opaqueID)
+            }
         }
     }
 }

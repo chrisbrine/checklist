@@ -74,4 +74,34 @@ final class ProjectionReadTests: XCTestCase, @unchecked Sendable {
         let url = try XCTUnwrap(URL(string: "\(origin)/v1/tickets?cursor=\(cursor)"))
         return ProjectionKey(installation: scope, query: QueryIdentity(url: url, projectID: nil, generation: nil))
     }
+
+    /// A read can start at the moment when its client closes, for example when the owner leaves a page and quits.
+    /// It fails, and nothing leaves. Each request tells the server whether `close()` had returned when it started.
+    func testNoRequestLeavesAClosedSession() async throws {
+        let server = try LoopbackHTTPS()
+        defer { server.close() }
+        server.route { _, reply in reply.json([:]) }
+        for attempt in 0..<30 {
+            let http = HTTPS(origin: server.directOrigin, configuration: .ephemeral, testRoots: [server.certificate]), closed = Record<Bool>()
+            let reads = (0..<8).map { place in
+                Task.detached {
+                    try? await Task.sleep(for: .microseconds(place * 40))
+                    return await Self.read(http, isLate: !closed.values.isEmpty)
+                }
+            }
+            try? await Task.sleep(for: .microseconds(attempt * 12))
+            http.close()
+            closed.add(true)
+            for read in reads { _ = await read.value }
+            let error = await Self.read(http, isLate: true)
+            XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(server.requests.filter { $0.path == "/late" }.count, 0)
+    }
+
+    private static func read(_ http: HTTPS, isLate: Bool) async -> (any Error)? {
+        do { _ = try await http.exchange(http.request("GET", [isLate ? "late" : "early"])) } catch { return error }
+        return nil
+    }
 }

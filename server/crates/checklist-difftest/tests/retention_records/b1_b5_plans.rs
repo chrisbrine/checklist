@@ -210,7 +210,7 @@ async fn check_b5_backup_and_missing(tx: &mut PgConnection) {
     assert_no_seq(&miss, &["object_references"], "missing/selection");
 }
 
-async fn check_b5_media_and_export(tx: &mut PgConnection) {
+async fn check_b5_media_edges(tx: &mut PgConnection) {
     let edges = generic_scans(
         tx,
         "p_edges",
@@ -219,8 +219,23 @@ async fn check_b5_media_and_export(tx: &mut PgConnection) {
         "('p',ARRAY['r'],ARRAY[]::text[],ARRAY[]::text[],ARRAY['r'],NULL,NULL)",
     )
     .await;
-    assert_uses(&edges, "epic_incoming_target_idx", "deletion_edges");
-    assert_no_seq(&edges, &["epic_incoming_refs", "objects"], "deletion_edges");
+    assert_uses(&edges, "epic_ref_targets_target_key", "deletion_edges");
+    assert_uses(&edges, "epic_ref_edges_target_idx", "deletion_edges");
+    assert_no_seq(
+        &edges,
+        &[
+            "epic_ref_targets",
+            "epic_ref_edges",
+            "epic_ref_sources",
+            "epic_ref_shape_keys",
+            "objects",
+        ],
+        "deletion_edges",
+    );
+}
+
+async fn check_b5_media_and_export(tx: &mut PgConnection) {
+    check_b5_media_edges(tx).await;
 
     let hist = generic_scans(
         tx,

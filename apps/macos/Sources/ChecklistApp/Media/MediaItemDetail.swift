@@ -80,12 +80,7 @@ struct MediaItemDetail: View {
 
     private func load() async {
         do {
-            let value = try await api.exact(.item(round: header.requiredText("id"), id: row.id))
-            try Task.checkCancellation()
-            guard value["target"]["id"].string.opaqueID == row.record["target_id"].string.opaqueID else {
-                throw WatchIssue.changed
-            }
-            item = value
+            item = try await api.item(row, in: header)
             issue = nil
         } catch is CancellationError {} catch {
             if !Task.isCancelled { item = nil; issue = ownerIssue(error) }

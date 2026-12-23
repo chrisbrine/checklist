@@ -4,14 +4,16 @@ import XCTest
 
 /// Hosts a view in a window that never opens. Tests draw it or use it through its accessibility elements.
 @MainActor
-final class HostedView {
+package final class HostedView {
     private let window: NSWindow
-    private let host: NSHostingView<AnyView>
+    private let host: NSView
+    private static var sheets = Set<ObjectIdentifier>()
 
-    init(_ content: some View, size: CGSize = CGSize(width: 900, height: 700), mode: ColorScheme = .light) {
+    package init(_ content: some View, size: CGSize = CGSize(width: 900, height: 700), mode: ColorScheme = .light) {
         _ = NSApplication.shared
-        host = NSHostingView(rootView: AnyView(content.frame(width: size.width, height: size.height, alignment: .topLeading)))
+        let host = NSHostingView(rootView: AnyView(content.frame(width: size.width, height: size.height, alignment: .topLeading)))
         host.frame = CGRect(origin: .zero, size: size)
+        self.host = host
         window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: mode == .light ? .aqua : .darkAqua)
@@ -19,13 +21,35 @@ final class HostedView {
         host.layoutSubtreeIfNeeded()
     }
 
-    func close() {
+    private init(_ window: NSWindow, _ host: NSView) { (self.window, self.host) = (window, host) }
+
+    /// The sheet that a press has just opened. Like its parent it never appears on the screen, but it can be pressed.
+    package func openedSheet() async throws -> HostedView {
+        for _ in 0..<150 {
+            for window in NSApplication.shared.windows where window.className.contains("SheetPresentationWindow") {
+                if let content = window.contentView, Self.sheets.insert(ObjectIdentifier(window)).inserted { return HostedView(window, content) }
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw CocoaError(.featureUnsupported)
+    }
+
+    package var width: CGFloat { host.bounds.width }
+
+    /// What SwiftUI does with a `Window` scene that the owner closes and opens again: the views keep their state.
+    package func leave() { window.contentView = NSView() }
+    package func comeBack() {
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+    }
+
+    package func close() {
         Self.publishElements(false)
         window.close()
         window.contentView = nil
     }
 
-    func image() throws -> CGImage {
+    package func image() throws -> CGImage {
         host.layoutSubtreeIfNeeded()
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -37,15 +61,31 @@ final class HostedView {
         return try XCTUnwrap(renderer.cgImage)
     }
 
+    /// The views of one kind that are in the window now.
+    package func views<View: NSView>(_ kind: View.Type) -> [View] {
+        var found: [View] = [], next: [NSView] = [host]
+        while let view = next.popLast() {
+            if let view = view as? View { found.append(view) }
+            next += view.subviews
+        }
+        return found.sorted { $0.convert(NSPoint.zero, to: nil).y > $1.convert(NSPoint.zero, to: nil).y }
+    }
+
+    /// Where a view is on the page. The top is 0.
+    package func place(_ view: NSView) -> CGRect {
+        let frame = view.convert(view.bounds, to: host)
+        return host.isFlipped ? frame : CGRect(x: frame.minX, y: host.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+    }
+
     /// The labels and values of every element, so a failure shows what the view offered.
-    var texts: [String] {
+    package var texts: [String] {
         elements.flatMap { element in
             ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].compactMap { Self.value($0, of: element) as? String }
         }
     }
 
     /// The verified file that a Quick Look preview shows now.
-    var previewFile: URL? {
+    package var previewFile: URL? {
         var next: [NSView] = [host]
         while let view = next.popLast() {
             if let preview = view as? QLPreviewView { return preview.previewItem?.previewItemURL }
@@ -54,23 +94,41 @@ final class HostedView {
         return nil
     }
 
-    func shows(_ text: String) -> Bool { texts.contains(text) }
+    package func shows(_ text: String) -> Bool { texts.contains(text) }
 
-    func isEnabled(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilityEnabled", of: $0) } ?? false }
+    package func isEnabled(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilityEnabled", of: $0) } ?? false }
 
-    func isSelected(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilitySelected", of: $0) } ?? false }
+    package func isSelected(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilitySelected", of: $0) } ?? false }
 
     /// What VoiceOver reads after the button's name.
-    func value(of button: String) -> String? { find(button).flatMap { Self.value("accessibilityValue", of: $0) as? String } }
+    package func value(of button: String) -> String? { find(button).flatMap { Self.value("accessibilityValue", of: $0) as? String } }
 
     /// The caller waits for the effect. A segmented control reports no success although it switches.
-    func press(_ button: String) async throws {
+    package func press(_ button: String) async throws {
         try await wait("an enabled “\(button)” button") { isEnabled(button) }
         _ = Self.flag("accessibilityPerformPress", of: try XCTUnwrap(find(button)))
     }
 
+    /// Presses every button of this name, one after another. After each press one more `mark` must stand there.
+    package func pressEach(_ button: String, until mark: String) async throws {
+        try await wait("an enabled “\(button)” button") { isEnabled(button) }
+        for place in named(button).indices {
+            _ = Self.flag("accessibilityPerformPress", of: named(button)[place])
+            try await wait("“\(mark)” number \(place + 1)") { places(of: mark) > place }
+        }
+    }
+
+    private func places(of mark: String) -> Int {
+        elements.count { element in ["accessibilityLabel", "accessibilityValue"].contains { Self.value($0, of: element) as? String == mark } }
+    }
+
+    /// Presses a button as it stands now, or nothing when it is gone or disabled.
+    package func pressNow(_ button: String) {
+        if isEnabled(button), let found = find(button) { _ = Self.flag("accessibilityPerformPress", of: found) }
+    }
+
     /// Picks an item of the pop-up menu that shows `current`. The menu never opens, so nothing appears on the screen.
-    func pick(_ item: String, from current: String) async throws {
+    package func pick(_ item: String, from current: String) async throws {
         let open = NSSelectorFromString("_popUpMenuRelativeToRect:inView:width:flags:selectedItemIndexProvider:")
         let method = try XCTUnwrap(class_getInstanceMethod(NSMenu.self, open), "AppKit opens its menus in another way")
         let choose: @convention(block) (NSMenu) -> Bool = { menu in
@@ -91,7 +149,7 @@ final class HostedView {
         }
     }
 
-    func wait(_ state: String, until done: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    package func wait(_ state: String, until done: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         Self.publishElements(true)
         let deadline = ContinuousClock.now + .seconds(6)
         host.layoutSubtreeIfNeeded()
@@ -111,9 +169,11 @@ final class HostedView {
                                      with: NSNumber(value: on), with: "AXEnhancedUserInterface" as NSString)
     }
 
-    private func find(_ button: String) -> NSObject? {
+    private func find(_ button: String) -> NSObject? { named(button).first }
+
+    private func named(_ button: String) -> [NSObject] {
         let roles = [NSAccessibility.Role.button, .link, .radioButton].map(\.rawValue)
-        return elements.first { element in
+        return elements.filter { element in
             (Self.value("accessibilityRole", of: element) as? String).map(roles.contains) == true &&
                 ["accessibilityLabel", "accessibilityTitle"].contains { Self.value($0, of: element) as? String == button }
         }

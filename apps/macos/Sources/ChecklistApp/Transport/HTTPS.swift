@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 public enum ClientError: Error, Equatable, Sendable {
@@ -77,15 +78,17 @@ public struct ServerOrigin: Hashable, Codable, Sendable, CustomStringConvertible
 
 private final class SessionPolicy: NSObject, URLSessionTaskDelegate, Sendable {
     let testRoots: [Data]
+    let isClosed = OSAllocatedUnfairLock(initialState: false)
 
     init(testRoots: [Data]) { self.testRoots = testRoots }
+
+    /// Runs before the request leaves.
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { if isClosed.withLock({ $0 }) { task.cancel() } }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
+    ) { completionHandler(nil) }
 
     func urlSession(
         _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
@@ -164,21 +167,23 @@ package struct HTTPReply: Sendable {
     }
 }
 
+/// Ends the session when no request can use it any more, because a request that starts on an ended session ends the app.
+private final class SessionLife: Sendable {
+    let session: URLSession
+    init(_ session: URLSession) { self.session = session }
+    deinit { session.invalidateAndCancel() }
+}
+
 struct HTTPS: Sendable {
     let origin: ServerOrigin
-    private let session: URLSession
+    private let life: SessionLife
+    private var session: URLSession { life.session }
     private let policy: SessionPolicy
 
-    init(origin: ServerOrigin) {
-        self.init(origin: origin, configuration: .ephemeral, testRoots: [])
-    }
-
     // The executable exposes no custom-trust setting.
-    init(origin: ServerOrigin, configuration: URLSessionConfiguration, testRoots: [Data]) {
+    init(origin: ServerOrigin, configuration: URLSessionConfiguration = .ephemeral, testRoots: [Data] = []) {
         self.origin = origin
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.urlCredentialStorage = nil
+        (configuration.urlCache, configuration.httpCookieStorage, configuration.urlCredentialStorage) = (nil, nil, nil)
         configuration.httpShouldSetCookies = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 45
@@ -186,14 +191,16 @@ struct HTTPS: Sendable {
         configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForResource = 20 * 60
         policy = SessionPolicy(testRoots: testRoots)
-        session = URLSession(configuration: configuration, delegate: policy, delegateQueue: nil)
+        life = SessionLife(URLSession(configuration: configuration, delegate: policy, delegateQueue: nil))
     }
 
-    func close() { session.invalidateAndCancel() }
+    /// A request that runs ends, and one that starts later never leaves.
+    func close() {
+        policy.isClosed.withLock { $0 = true }
+        session.getAllTasks { $0.forEach { $0.cancel() } }
+    }
 
-    func request(
-        _ method: String, _ path: [String], query: [URLQueryItem] = [], token: String? = nil
-    ) throws -> URLRequest {
+    func request(_ method: String, _ path: [String], query: [URLQueryItem] = [], token: String? = nil) throws -> URLRequest {
         guard !path.isEmpty, path.allSatisfy({ part in
             !part.isEmpty && part != "." && part != ".." &&
                 !part.utf8.contains(where: { $0 < 32 || $0 == 127 }) &&
@@ -237,19 +244,14 @@ struct HTTPS: Sendable {
         return signedCommand || protocolRead ? 256 * 1024 : nil
     }
 
-    func open(_ request: URLRequest, transferOrigin: ServerOrigin? = nil) async throws
-        -> (URLSession.AsyncBytes, HTTPURLResponse)
-    {
+    func open(_ request: URLRequest, transferOrigin: ServerOrigin? = nil) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
         guard let url = request.url, (transferOrigin ?? origin).matches(url) else {
             throw ClientError.invalidOrigin
         }
         do {
             let (bytes, response) = try await session.bytes(for: request, delegate: policy)
             do { return (bytes, try checked(response, for: url, origin: transferOrigin ?? origin)) }
-            catch {
-                bytes.task.cancel()
-                throw error
-            }
+            catch { bytes.task.cancel(); throw error }
         } catch { throw ClientError.network(error) }
     }
 

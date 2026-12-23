@@ -1,12 +1,14 @@
 import ChecklistTransport
 import SwiftUI
 
-struct OwnerResponseDelivery: View {
-    struct Source: Hashable {
-        let ticket: WatchID
-        let message: OpaqueID
+package struct OwnerResponseDelivery: View {
+    package struct Source: Hashable {
+        package let ticket: WatchID
+        package let message: OpaqueID
 
-        func read(using client: ChecklistClient, namespace: String? = nil) async throws -> [String] {
+        package init(ticket: WatchID, message: OpaqueID) { (self.ticket, self.message) = (ticket, message) }
+
+        package func read(using client: ChecklistClient, namespace: String? = nil) async throws -> [String] {
             let query = ProjectionQuery(["v1", "projects", ticket.project, "messages", message.rawValue, "deliveries"],
                                         arguments: [.init(name: "task_id", value: ticket.id)],
                                         projectID: ticket.project, scopeGeneration: namespace)
@@ -33,7 +35,10 @@ struct OwnerResponseDelivery: View {
     @Environment(\.ownerInboxReadNamespace) private var namespace
     @State private var details: [String]?
     @State private var loadID: UUID?
-    var body: some View {
+
+    package init(client: ChecklistClient, source: Source) { (self.client, self.source) = (client, source) }
+
+    package var body: some View {
         VStack(alignment: .leading) {
             if let details {
                 if details.isEmpty { Text("No delivery details").foregroundStyle(.secondary) }

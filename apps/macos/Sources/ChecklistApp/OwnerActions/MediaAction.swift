@@ -43,12 +43,15 @@ struct MediaReview: Sendable {
         async let header = client.ownerQuery("media_round_header", project: project, fields: ["round_id": roundID])
         async let selected = client.ownerQuery("media_item_get", project: project,
                                               fields: ["round_id": roundID, "item_id": entry.id.id])
-        let (round, item) = try await (header, selected)
+        return try await of(entry, round: header, item: selected, checkListedTarget: checkListedTarget)
+    }
+
+    static func of(_ entry: InboxEntry, round: WatchValue, item: WatchValue, checkListedTarget: Bool) throws -> Self {
+        let project = try entry.requiredProject(), roundID = try entry.record.requiredText("round_id")
         guard round["id"].string.opaqueID == roundID.opaqueID, round["project_id"].string.opaqueID == project.opaqueID,
               item["id"].string.opaqueID == entry.id.id.opaqueID, item["project_id"].string.opaqueID == project.opaqueID,
               item["round_id"].string.opaqueID == roundID.opaqueID else { throw WatchIssue.changed }
-        return try Self(entry: entry, project: project, roundID: roundID, round: round, item: item,
-                        checkListedTarget: checkListedTarget)
+        return try Self(entry: entry, project: project, roundID: roundID, round: round, item: item, checkListedTarget: checkListedTarget)
     }
 
     private init(entry: InboxEntry, project: String, roundID: String, round: WatchValue, item: WatchValue,
@@ -131,8 +134,7 @@ struct MediaReview: Sendable {
                 let version = try row.requiredRevision("object_version")
                 guard !id.isEmpty else { throw ClientError.invalidResponse }
                 let task = attachmentMappings.first { $0["attachment_id"].string.opaqueID == id.opaqueID }?["task_id"]
-                return .attachment(ref.opaqueID, RetainedAttachment(project: targetScope.project, attachment: id.opaqueID,
-                    task: task?.string.opaqueID, name: name, version: version, bytes: bytes, sha256: digest))
+                return .attachment(ref.opaqueID, .init(id.opaqueID, in: (targetScope.project, task?.string.opaqueID), name: name, object: (version, bytes, digest)))
             }
             guard row["object_id"].string.opaqueID == ref.opaqueID else { throw WatchIssue.changed }
             let version = try row.requiredRevision("object_version")
@@ -208,10 +210,6 @@ struct MediaReview: Sendable {
                   current.round["attention_sources"] == round["attention_sources"] else { throw WatchIssue.changed }
         }
     }
-}
-
-enum MediaInspectionIssue: Error {
-    case heldVersionMissing, inlineEvidenceMissing
 }
 
 struct MediaInlineOriginal: Hashable, Sendable {
@@ -330,7 +328,7 @@ enum MediaOriginal: OwnerInspectionTarget {
             let grant = try EvidenceReader.transferGrant(lease["transfer"], project: target.project.rawValue, scope: scope,
                                                          bytes: bytes, digest: digest)
             let url = try await reader.verifiedFile(grant, name: name, type: nil)
-            return EvidenceFile(url: url, representation: .original, version: version, sha256: digest, released: false)
+            return .stagedOriginal(url: url, version: version, sha256: digest, released: false)
         }
     }
 }
@@ -339,13 +337,14 @@ struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
     let disposition: String
     let note: String
     let winner: String?
+    var suggestion: String?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.disposition == rhs.disposition && lhs.note == rhs.note && lhs.winner.opaqueID == rhs.winner.opaqueID
+        lhs.disposition == rhs.disposition && lhs.note == rhs.note && lhs.winner.opaqueID == rhs.winner.opaqueID && lhs.suggestion == rhs.suggestion
     }
 
     func action(review: MediaReview, inspected: MediaInspection?, client: ChecklistClient) throws -> OwnerAction {
-        try review.decision(disposition, note: note, winner: winner, inspected: inspected, client: client)
+        try review.action(for: self, inspected: inspected, client: client)
     }
 
     @MainActor func send(review: MediaReview, inspected: MediaInspection?, using client: ChecklistClient) async throws -> OwnerResult {
@@ -355,15 +354,6 @@ struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
             try await action.send(using: client, scope: scope, feature: .init(
                 scope: MediaFeature.decision.scope(for: review.entry), content: JSONEncoder().encode(self)))
         }
-    }
-
-    static func recover(for entry: InboxEntry, using client: ChecklistClient) async throws
-        -> (result: OwnerResult, confirmation: Self?)? {
-        let scope = MediaFeature.decision.scope(for: entry)
-        guard let link = try await client.featureCommand(for: scope) else { return nil }
-        let result = try await OwnerResult.recoverFeature(link.id, target: scope, using: client)
-        let confirmation = try link.content.map { try JSONDecoder().decode(Self.self, from: $0) }
-        return (result, confirmation)
     }
 
     static func consume(_ result: OwnerResult, for entry: InboxEntry, using client: ChecklistClient) async throws {

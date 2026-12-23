@@ -169,8 +169,9 @@ Name · version · source · SHA-256 · availability
 Preview or exact comparison       [Mark inspected when requested, not for media]
 ```
 
-A media original has no Mark inspected button. In Media review, opening the
-verified original marks it, and a file that fails verification stays unmarked.
+A media original has no Mark inspected button. On the Media review page a picture
+counts after one watched loop, and in the closer look the opened verified original
+counts. A file that fails verification stays unmarked.
 
 Use scoped `task_get` and `task_context` resources, `history_list`,
 `relation_list` and `attachment_list`; see the [route manifest](api.md#route-manifest).
@@ -224,10 +225,13 @@ Answer and evidence notes                                [Send answer]
 
 ```text
 Media review (4)                  [Review type]  4 takes wait for your decision
-[Round status] [Round]            [Refresh round] [Actions]
-Verify an item: [Inspect original] [Disposition] [Decision note]
-(i) Open each original above first: take.mp4.
-[Sign decision, disabled until no reason is left]
+[Round status] [Round]            [Refresh round] [Actions] [Pause all takes]
+Grub · Gather · South-east · Take 1   Pending               [Closer look…]
+[New take, plays in a loop]  [Earlier take or model sheet]
+Hint. Accept suggested by Robin. Keep it or change it.
+[Decision note]
+[Keep] [Accept (suggested)] [Changes requested] [Needs look]
+(i) Watch one full loop of “New take”.
 
 For a first Draft media decision
 Publish ready items: [round and exact targets]          [Publish ready items]
@@ -272,7 +276,7 @@ stops with "Information may be out of date", and the owner can open it again.
 Media review opens the type and round of the first waiting take. It resolves
 the type through `media_round_header` and selects the item in the item list or
 marks its card. The list, the cards and the Cards and directions sheet share one
-open item. An item that the owner chooses, also with Inspect and decide, stays open
+open item. An item that the owner chooses, also with Closer look, stays open
 when more items load, the round reloads, a list option changes or the layout
 switches. A saved list filter that hides the take is set aside for
 this visit: the list says so, offers Use saved filter, and keeps the filter saved
@@ -293,7 +297,92 @@ one. With no waiting take, it starts on Open rounds, falls back to Draft when no
 is open, and selects a single round by itself. When the server refuses the list,
 the tab stays without a count and Media review names the failed read.
 
-Opening a verified original counts as inspecting it. Every disabled decision,
+The Cards layout is the page where the owner decides a round by scrolling (CL-824).
+It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428):
+
+- Each take in view plays by itself: without sound, in a loop, at its own rate, and
+  with sharp pixels. The rate is the item's field that the layout names in
+  `frame_rate_field_id` (without a name, `frame_rate`), else the layout's `frame_rate`,
+  else the rate of the file. A take out of view releases its pictures.
+- One comparison piece stands beside it at the same size: the first video reference,
+  else the first picture. A video starts together with the take. Further references
+  are small pictures in the same card.
+- A take keeps its place also when the page cannot draw its file, or when the item came
+  without one (CL-843). The place has the take's label and says why it has no picture. A
+  file that can be opened names the way: Inspect original in the same card. The decision
+  waits until it was opened. So an earlier take never stands alone in the place of the
+  new one. Only the file in the layout's `primary_slot_id` keeps a place like that. Any
+  other file without a picture, such as the sound of a clip, stays in the list. When the
+  layout names no such slot, a file has a place without a picture only when nothing else
+  of its candidate can be drawn. The web page follows the same rule, and both clients run the cases of
+  `apps/macos/Tests/Shared/take-pieces.json`.
+- Two pictures are up to 400 points wide at a content width of 828 points, and one
+  picture is up to 512. They shrink, down to 200 points, before the decision leaves
+  the screen. The controls of the round scroll away with the cards.
+- The card shows the newest current suggestion with its reason, author and note. The
+  server sends "Recorded worker" for an author without a name; the card then says
+  "the agent that prepared this round".
+- A suggestion fills in its note, and its candidate when there are several, once and
+  only where the owner has nothing. What it filled in belongs to it: a corrected
+  suggestion replaces it, and it leaves with a cleared suggestion or a replaced take.
+  Its note argues for its own candidate, so it also leaves while the owner picks
+  another one. What the owner typed stays. Only that is saved as an unsent note, so a
+  suggestion alone never keeps an item out of a group decision.
+- Every view signs what it shows. The suggestion's words and candidate belong to it only
+  on the card that shows them. Closer look and the media form of Needs You show no
+  suggestion, so what the owner writes or picks there is the owner's, also when it is
+  the same. The same goes for the note on a card while the owner picks another candidate.
+- Keep, or the suggested choice with an unchanged note and candidate, signs
+  `media_adopt_suggestion` with the same checks and fences as `media_decide`. Any other
+  choice, note or candidate signs `media_decide`. Clear flag signs
+  `media_suggestion_dismiss`. The receipt of a decision needs no other step on the page.
+- A take counts as inspected after its verified original drew one full loop, wholly
+  in view, in the key or main window of the active app. A still picture counts after
+  one second. A new target or fence needs a new loop. The card names what is missing,
+  and the reason goes away by itself.
+- A take that does not load, verify or play says why. A clip over a limit names the
+  limit: 1,024 pixels on a side, 32 MB, 600 seconds, 36,000 frames. Retry appears only
+  when another try can help. Otherwise the card points to Closer look.
+- Pause all takes stops them all, and each card has its own Play. With Reduce Motion
+  the page starts paused on the first frames.
+- When the owner closes the window, the page removes its verified copies. It loads them
+  again when the window opens.
+- When a change ends a decision before it was sent, the card says so. It never signs
+  again by itself. When the item changed before a press, nothing is signed, and the card
+  says so until the next press, also when it already shows the current take.
+
+One desk per round (`MediaRoundDesk`) keeps what its views share. The cards, Closer
+look, the group decisions and every window of the app use the same one. The views only
+draw its state and report presses.
+
+- Notes: the desk reads the owner's unsent notes and picks once and keeps them by item.
+  It saves one write after another, and each write changes only its own item in the
+  latest record. A note that the owner types or empties in one view is at once the same
+  in the others. When it cannot be saved, the card says so, and the desk tries again
+  with the next change, also after the owner left the page.
+- Reads: after a media change, Refresh round, a decision or closing Closer look, each
+  item in view reads once more, and another one when it comes into view. A read that
+  failed keeps its reason on the card until a read succeeds, and the next change
+  repeats it. The answer of an earlier read never replaces the one of a later read.
+- Decisions: an item has no open decision, one that is being sent, one without a final
+  reply, or a recorded one with or without its receipt. While the reply is missing,
+  every view says "Decision pending" and offers Check receipt, and no other decision of
+  that item can be sent. The next change also looks for the reply. A refusal that
+  arrives late frees the item again and gives its reason. A receipt that
+  another view has already settled counts as settled. A recorded decision removes only
+  the text and the pick that it signed. What the owner typed since then stays.
+- The lists of Needs You read again when a decision is recorded, also when its form was
+  closed meanwhile, and when a receipt is acknowledged. A receipt that waits stands alone
+  in its form, also when this Mac published the round.
+- A group decision leaves out items with an unsent note and items whose last decision
+  is not settled, and names both.
+
+Closer look opens the item with every original, its details and the same decision.
+Keep all recommendations, cards for missing directions, the details popover, the ticket
+controls, withdrawing a decision with a second press and the one-press decision in a
+Draft round of the CL-421, CL-422 and CL-428 cards are not in this app yet.
+
+In the closer look, opening a verified original counts as inspecting it. Every disabled decision,
 publication and retry button names its reason, including both Retry original
 buttons after a relaunch, group decisions and the context reasons. The reasons
 match what the client refuses to sign: a missing inspection, disposition,

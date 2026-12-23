@@ -198,6 +198,32 @@ final class RetryAfterRelaunchTests: XCTestCase {
         }
     }
 
+    /// CL-824: this Mac published the round and decided the take. Until the owner acknowledges it, the receipt stands alone, and both leave together.
+    func testTheReceiptOfADecisionComesBeforeTheKeptPublication() async throws {
+        let model = MediaFixture([.dropDecision]), fixture = try OwnerFixture(route: model.route)
+        try await fixture.withSession { scope in
+            let draft = try InboxEntry(wire(mediaEntry())), client = fixture.client
+            let review = try await MediaReview.read(client, entry: draft), plan = try await MediaPublication.read(client, project: "p", round: "round")
+            let content = try JSONEncoder().encode(MediaPublicationConfirmation(item: draft.id.id, plan: plan))
+            fixture.device.permit(2)
+            _ = try await plan.action(review: review, client: client, inspected: review.inspection)
+                .send(using: client, scope: scope, feature: .init(scope: MediaFeature.publication.scope(for: draft), content: content))
+            let published = try await MediaReview.read(client, entry: draft, checkListedTarget: false)
+            _ = try await MediaDecisionConfirmation(disposition: "accepted", note: "", winner: nil)
+                .send(review: published, inspected: published.inspection, using: client)
+            let kept = try await MediaDecisionHistory.entries(using: client), told = Record<Bool>()
+            let view = HostedView(ScrollView { OwnerMediaView(entry: kept[0], client: client, didSend: { told.add(true) }) })
+            defer { view.close() }
+            try await view.wait("the receipt alone") { view.isEnabled("Acknowledge receipt") && !view.texts.contains { $0.hasPrefix("Sign decision") } }
+            XCTAssertTrue(told.values.isEmpty, "The list knows this receipt")
+            try await view.press("Acknowledge receipt")
+            try await view.wait("the told list") { told.values.count == 1 }
+            let left = try await MediaDecisionHistory.entries(using: client), publication = try await client.featureCommand(for: MediaFeature.publication.scope(for: draft))
+            XCTAssertTrue(left.isEmpty)
+            XCTAssertNil(publication)
+        }
+    }
+
     private func assertOpeningEnables(_ button: String, entry: InboxEntry, fixture: OwnerFixture, choice: String = "") async throws {
         let view = HostedView(ScrollView {
             OwnerMediaView(entry: entry, client: fixture.client, didSend: {}, preferredDisposition: choice)

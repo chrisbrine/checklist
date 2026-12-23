@@ -80,7 +80,8 @@ final class MediaInterruptionTests: XCTestCase {
             try await view.wait("the tickets") { !view.shows("video scene") }
             network.hold(path, after: free)
             try await view.press("Media review")
-            try await view.wait("a running read") { network.heldReads == 2 }
+            // The page that was left can still ask for its round once.
+            try await view.wait("a running read") { network.heldReads >= 2 }
             for (index, family) in media.enumerated() {
                 let before = network.heldReads
                 network.titles.add("scene \(index)")
@@ -143,21 +144,22 @@ final class MediaInterruptionTests: XCTestCase {
             let view = windows[0].view
             try await view.press("Media review")
             try await view.wait("the marked take") { view.isSelected("video-take") }
+            try await view.wait("the cards' own items") { Set(network.items).count == 3 }
+            let own = network.items.count
             try await view.press("other")
             try await view.press("Item comparison")
-            try await view.wait("the chosen card's item") { !network.items.isEmpty }
+            try await view.wait("the chosen card's item") { network.items.count > own }
             try await view.press("Cards")
             try await view.press("approved, Accepted")
             try await view.wait("the chosen item") { network.items.last == "approved" }
-            let lists = network.lists.count
+            let lists = network.lists.count, reads = network.items.count
             try await view.press("Directions")
             try await view.wait("the changed list") { network.lists.count > lists }
             try await Task.sleep(for: .milliseconds(500))
-            XCTAssertEqual(network.items.last, "approved", "A changed list option keeps the item")
-            XCTAssertFalse(network.items.contains("video-take"), "\(network.items)")
+            XCTAssertTrue(network.items.dropFirst(reads).allSatisfy { $0 == "approved" }, "A changed list option keeps the item: \(network.items)")
             try await view.press("Back to cards")
             try await view.wait("the chosen card") { view.isSelected("approved") }
-            try await view.press("Inspect and decide…")
+            try await view.press("Closer look…")
             try await view.wait("the first card's mark") { view.isSelected("other") }
         }
     }
@@ -171,9 +173,12 @@ final class MediaInterruptionTests: XCTestCase {
                 try await view.wait("the marked take") { view.isSelected("video-take") }
                 if let pick { try await view.press(pick) }
                 try await view.wait("the marked card") { view.isSelected(marked) }
+                // The cards in view read their own items first.
+                try await Task.sleep(for: .milliseconds(500))
+                let reads = network.items.count
                 try await view.press("Keep selected…")
-                try await view.wait("its review") { !network.items.isEmpty }
-                XCTAssertEqual(Set(network.items), [marked])
+                try await view.wait("its review") { network.items.count > reads }
+                XCTAssertEqual(Set(network.items.dropFirst(reads)), [marked])
             }
         }
     }

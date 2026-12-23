@@ -125,7 +125,7 @@ extension MediaActionTests {
         let recoveryRow = try XCTUnwrap(history.first)
         XCTAssertEqual(history.count, 1)
         XCTAssertEqual(recoveryRow.id, entry.id)
-        let recovery = try await MediaDecisionConfirmation.recover(for: recoveryRow, using: resumed)
+        let recovery = try await recoverDecision(for: recoveryRow, using: resumed)
         let (decision, savedDecision) = try XCTUnwrap(recovery)
         XCTAssertEqual(savedDecision, confirmed)
         guard case .committed(let receiptID, let data) = decision else { return XCTFail("Expected the original decision receipt") }
@@ -193,7 +193,7 @@ extension MediaActionTests {
             try await inbox.read(using: resumed)
             let history = await inbox.mediaHistory
             let row = try XCTUnwrap(history.first)
-            let recovered = try await MediaDecisionConfirmation.recover(for: row, using: resumed)
+            let recovered = try await recoverDecision(for: row, using: resumed)
             let result = try XCTUnwrap(recovered?.result)
             guard case .committed(let receiptID, let data) = result else {
                 return XCTFail("Expected the original decision receipt")

@@ -4,7 +4,6 @@ import ChecklistTransport
 import SwiftUI
 
 struct MediaBulkView: View {
-    @Environment(\.mediaDecisionDrafts) private var drafts
     let api: MediaClient
     let header: WatchValue
     let rows: [MediaRow]
@@ -153,13 +152,14 @@ struct MediaBulkView: View {
             try Task.checkCancellation()
             let choice = MediaBulkChoice(disposition: disposition, note: note,
                                          undecidedOnly: mode != .explicit && options.disposition.isEmpty)
-            preview = try MediaBulkPreview(snapshot: snapshot, query: query, choice: choice, drafts: local)
+            preview = try await MediaBulkPreview(snapshot: snapshot, query: query, choice: choice, drafts: local,
+                                                 open: MediaRoundDesk.openItems(api.client, .init(api.project, query.round)))
             shownDrafts = query.selectedDrafts(local, snapshot: snapshot)
         } catch is CancellationError {} catch { issue = ownerIssue(error) }
     }
 
     private func readDrafts() async throws -> [OpaqueID: WatchValue] {
-        try await drafts?.read(api.client, .init(api.project, header.requiredText("id"))) ?? [:]
+        try await MediaRoundDesk.notes(api.client, .init(api.project, header.requiredText("id")))
     }
 
     private func query(explicit: [String]?, drafts: [OpaqueID: WatchValue]) throws -> MediaBulkSelection {
@@ -203,10 +203,9 @@ struct MediaBulkView: View {
     private func store(
         _ fields: [String: WatchValue], snapshot: WatchValue, query: MediaBulkSelection, local: [OpaqueID: WatchValue]
     ) async {
-        let reader = drafts?.read
         let command = MediaCommand(title: "Prepare group decision", method: "media_bulk_prepare",
                                    subject: query.round, fields: fields) {
-            try await query.revalidate(snapshot, local: local, drafts: reader)
+            try await query.revalidate(snapshot, local: local, drafts: MediaRoundDesk.notes)
         }
         if let data = await status.send(command, using: api) { install(data) }
     }

@@ -195,12 +195,15 @@ exists and is valid; migration `070252` then drops `objects_retention_idx` insid
 the fence right after `070241`, heals any invalid index if needed, and re-verifies
 both partial indexes are valid.
 
-Migrations `070243`-`070247` (CL-769) add the empty compact L3 reference layout and
-start dual writing it; they need no pre-fence step. They copy the explicit
-`epic_incoming_refs` write grants (the recovery role's) onto the new tables. After
-the deploy, an operator fills L3 online and validates it with
-[reference-l3-backfill.md](reference-l3-backfill.md); readers keep using
-`epic_incoming_refs` until a later validated cutover.
+Migrations `070243`-`070247` (CL-769) added the empty compact L3 reference layout and
+started dual writing it; `070254`-`070257` (CL-782) added the runtime reader switch and
+retirement receipt gate; `070258`-`070261` (CL-803, phase C) stop L0 writes, drop
+`checklist.epic_incoming_refs` (instant inside the deploy fence, refusing with `55000` on
+populated stores unless `epic_ref_retirement_receipts` has a row and
+`epic_ref_l0_retirement_check()` passes), add the online L0 rollback rebuild from L3
+(`epic_ref_l0_rebuild_prepare` / `CALL checklist.epic_ref_l0_rebuild_run`), and add orphan
+dictionary/shape garbage collection (`CALL checklist.epic_ref_gc_orphans_run`). See
+[reference-l3-backfill.md](reference-l3-backfill.md).
 
 The embedded migrations create schema objects without deployment role grants.
 After every successful migration, apply the following in the target database
@@ -282,8 +285,8 @@ GRANT INSERT, UPDATE ON checklist.commands, checklist.worker_jobs,
     checklist.storage_jobs, checklist.storage_job_items TO :"recovery";
 GRANT INSERT ON checklist.event_ids, checklist.events, checklist.portable_exports,
     checklist.portable_export_items, checklist.payloads, checklist.payload_parts TO :"recovery";
-GRANT INSERT, DELETE ON checklist.epic_incoming_refs, checklist.epic_unproven_sources TO :"recovery";
--- CL-769: the same trigger call also maintains the compact L3 reference layout.
+GRANT INSERT, DELETE ON checklist.epic_unproven_sources TO :"recovery";
+-- CL-769 / CL-803: the reference trigger maintains the compact L3 layout (epic_incoming_refs retired in 070258).
 GRANT INSERT, UPDATE, DELETE ON checklist.epic_ref_targets, checklist.epic_ref_shapes,
     checklist.epic_ref_shape_keys, checklist.epic_ref_sources, checklist.epic_ref_edges TO :"recovery";
 GRANT INSERT, UPDATE, DELETE ON checklist.ticket_category_counters TO :"recovery";

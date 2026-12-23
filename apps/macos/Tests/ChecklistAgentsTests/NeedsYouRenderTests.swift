@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
 @testable import ChecklistApp
+@testable import ChecklistEvidence
 import ChecklistMedia
 @testable import ChecklistOwner
 import ChecklistStyle
