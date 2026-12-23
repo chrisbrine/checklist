@@ -18,13 +18,18 @@ package struct TakePiece: Identifiable {
     package let id: AnyHashable
     let label: String
     let name: String
+    /// Why its place has no picture. Then nothing is loaded.
+    let gap: TakeGap?
     let read: @Sendable () async throws -> File
     var kind: TakeKind? { TakeKind(name: name) }
+    /// Nobody can look at a file that is missing.
+    var canBeSeen: Bool { gap == nil || gap?.step != nil }
 
-    package init(id: AnyHashable, label: String, name: String, read: @escaping @Sendable () async throws -> File) {
+    package init(id: AnyHashable, label: String, name: String, gap: TakeGap? = nil, read: @escaping @Sendable () async throws -> File) {
         self.id = id
         self.label = label
         self.name = name
+        self.gap = gap
         self.read = read
     }
 }

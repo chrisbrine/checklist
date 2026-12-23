@@ -128,13 +128,9 @@ extension MediaReview {
     }
 }
 
-/// The pictures of an item: its takes, the one comparison piece beside them, and other references (CL-421).
-/// The first video reference wins, because the owner compares takes. Without one it is the first picture in layout order.
+/// The files of an item for its card, from what the server says about slots and candidates. `TakeArrangement` puts them side by side.
 struct MediaPieces {
-    struct Piece {
-        let original: MediaOriginal
-        let label: String
-    }
+    typealias Piece = TakeArrangement<MediaOriginal>.Piece
 
     let main: [Piece]
     let others: [Piece]
@@ -142,25 +138,24 @@ struct MediaPieces {
     let rest: [MediaOriginal]
 
     init(_ originals: [MediaOriginal], item: WatchValue, schema: WatchValue) {
-        let drawn = originals.filter { $0.canInspect && $0.inlineText == nil && TakeKind(name: $0.name) != nil }
-        rest = originals.filter { !drawn.contains($0) && $0.canInspect }
+        rest = originals.filter { $0.canInspect && ($0.inlineText != nil || TakeKind(name: $0.name) == nil) }
         let layout = schema["layout"], one = layout["reference_slot_id"].string.map { [$0] } ?? []
         let order = layout["reference_slot_ids"].array.compactMap(\.string) + one
-        let slots = Self.slots(item)
-        let references = drawn.compactMap { original in
-            slots[original.reference].flatMap { slot in order.firstIndex(of: slot).map { (original: original, slot: slot, place: $0) } }
-        }.sorted { $0.place < $1.place }
-        let named = references.map { row -> Piece in
-            let label = schema["slots"].array.first { $0["id"].string == row.slot }?["label"].string
-            return Piece(original: row.original, label: label ?? words(row.slot))
-        }
-        let compared = named.first { TakeKind(name: $0.original.name) == .movie } ?? named.first
-        let takes = drawn.filter { original in !references.contains { $0.original == original } }
-        main = takes.map { take in
-            let candidate = Self.candidate(of: take.reference, in: item).map(MediaReview.candidate)
-            return Piece(original: take, label: candidate ?? (compared == nil ? "Take" : "New take"))
-        } + (compared.map { [$0] } ?? [])
-        others = named.filter { $0.original != compared?.original }
+        let slots = Self.slots(item), own = layout["primary_slot_id"].string
+        let arranged = TakeArrangement(originals.filter { $0.inlineText == nil }.map { original in
+            let uses = slots[original.reference] ?? [], reference = uses.last.flatMap { Self.reference($0, in: order, schema) }
+            var file = TakeFile(original, name: original.name, reference: reference, candidate: Self.candidate(of: original.reference, in: item).map(MediaReview.candidate),
+                                issue: original.canInspect ? nil : ownerIssue(MediaInspectionIssue.heldVersionMissing))
+            file.isOwn = own.map(uses.contains)
+            return file
+        })
+        (main, others) = (arranged.main, arranged.others)
+    }
+
+    /// The place and the label of a slot that the layout lists for references.
+    private static func reference(_ slot: String, in order: [String], _ schema: WatchValue) -> (place: Int, label: String)? {
+        let label = schema["slots"].array.first { $0["id"].string == slot }?["label"].string
+        return order.firstIndex(of: slot).map { ($0, label ?? words(slot)) }
     }
 
     /// The place of the candidate that shows this original, when the owner chooses between several.
@@ -171,17 +166,17 @@ struct MediaPieces {
         return shown.flatMap { ids.firstIndex(of: $0["id"].string.opaqueID) }
     }
 
-    /// The slot of each reference ID.
-    private static func slots(_ item: WatchValue) -> [OpaqueID: String] {
+    /// The slots of each reference ID. The last one says what the file is.
+    private static func slots(_ item: WatchValue) -> [OpaqueID: [String]] {
         let rows = item["originals"].array
-        var slots: [OpaqueID: String] = [:]
+        var slots: [OpaqueID: [String]] = [:]
         for slot in item["candidates"].array.flatMap({ $0["slots"].array }) {
             guard let id = slot["slot_id"].string else { continue }
             let row = rows.first { row in
                 ["object_id", "attachment_id"].contains { slot[$0].string != nil && slot[$0].string.opaqueID == row[$0].string.opaqueID } ||
                     slot["reference_id"].string != nil && slot["reference_id"].string.opaqueID == row["reference_id"].string.opaqueID
             }
-            if let reference = row?["reference_id"].string { slots[reference.opaqueID] = id }
+            if let reference = row?["reference_id"].string { slots[reference.opaqueID, default: []].append(id) }
         }
         return slots
     }

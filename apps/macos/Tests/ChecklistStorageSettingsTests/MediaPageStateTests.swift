@@ -94,6 +94,61 @@ final class MediaPageStateTests: MediaPageCase {
         }
     }
 
+    /// CL-843: the earlier take never stands alone in the place of the new one.
+    func testATakeWithoutAPictureKeepsItsPlaceBesideTheEarlierTake() async throws {
+        Self.isActive = false
+        let earlier = (slot: "reference", name: "earlier.mp4")
+        let network = try await MediaPageNetwork([.init(files: [earlier, ("take", "take.bin")]), .init(files: [earlier])])
+        try await network.open { views, fixture in
+            let view = views[0], why = "This page cannot draw “take.bin”. Open it with Inspect original."
+            fixture.device.permit(4)
+            try await view.wait("both earlier takes") { self.playing(view).count == 2 }
+            XCTAssertTrue(view.shows(why) && view.shows("This item came without a separate file of the new take. An agent must add it."), "\(view.texts)")
+            XCTAssertEqual(view.texts.filter { $0 == "New take" }.count, 2)
+            for picture in view.views(TakeCanvas.self) {
+                XCTAssertGreaterThan(view.place(picture).minX, picture.bounds.width, "The earlier take stands in the place of the new one")
+                XCTAssertGreaterThanOrEqual(picture.bounds.width, 380)
+            }
+            XCTAssertTrue(view.shows("“New take” has no picture here. Open it with Inspect original."), "\(view.texts)")
+            XCTAssertTrue(view.shows("Click this window, then watch one full loop of “Earlier take”."), "Nothing can be opened for a missing file: \(view.texts)")
+            Self.isActive = true
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            try await view.wait("the watched loop of the item without a take") { view.isEnabled(self.accept(1)) }
+            XCTAssertFalse(view.isEnabled(accept(0)), "The owner has not opened the new take")
+            XCTAssertEqual(network.downloads, 2, "The page loads a file that it cannot draw")
+            try await view.press("Inspect original")
+            try await view.press(accept(0))
+            try await view.wait("the decision") { network.decisions.values.count == 1 }
+            XCTAssertEqual(network.decisions.values.first?.fields["item"], "item-0")
+        }
+    }
+
+    /// The sound of a clip stays in the list. It does not push the earlier take out of the row.
+    func testTheSoundOfATakeHasNoPlace() async throws {
+        let network = try await MediaPageNetwork([.init(files: [("reference", "earlier.mp4"), ("sound", "steps.wav"), ("take", "take.mp4")]), alone])
+        try await network.open { views, _ in
+            let view = views[0]
+            try await view.wait("the pictures of both cards") { self.playing(view).count == 3 }
+            let places = playing(view).map(view.place).sorted { $0.minY < $1.minY }.prefix(2).sorted { $0.minX < $1.minX }
+            XCTAssertEqual(places[0].minY, places[1].minY, "The two takes do not stand side by side: \(places)")
+            XCTAssertGreaterThanOrEqual(places[0].width, 380)
+            XCTAssertEqual(view.texts.filter { $0 == "New take" }.count, 1, "\(view.texts)")
+            XCTAssertTrue(view.shows("steps.wav") && view.isEnabled("Inspect original"))
+            try await view.wait("what the decision waits for") { view.shows("Open each original above first: steps.wav.") }
+        }
+    }
+
+    func testASoundSaysThatItHasNoPictureAndNeedsNoLargePlace() async throws {
+        let network = try await MediaPageNetwork([.init(files: [("take", "take.wav"), ("reference", "earlier.wav")]), alone])
+        try await network.open(size: CGSize(width: 600, height: 1_300)) { views, _ in
+            let view = views[0]
+            try await view.wait("the take of the second card") { self.playing(view).count == 1 }
+            XCTAssertTrue(view.shows("“take.wav” is a sound and has no picture. Open it with Inspect original."), "\(view.texts)")
+            XCTAssertTrue(view.shows("“Take” has no picture here. Open it with Inspect original."))
+            XCTAssertLessThan(view.place(try XCTUnwrap(playing(view).first)).minY, 700, "The words take the room of a picture")
+        }
+    }
+
     /// A press during a reload decides the take beside the button. The other window cannot decide it a second time.
     func testAReloadAndASecondWindowKeepTheDecisionWithItsTake() async throws {
         let network = try await MediaPageNetwork([alone, alone])

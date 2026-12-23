@@ -307,6 +307,15 @@ It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428)
 - One comparison piece stands beside it at the same size: the first video reference,
   else the first picture. A video starts together with the take. Further references
   are small pictures in the same card.
+- A take keeps its place also when the page cannot draw its file, or when the item came
+  without one (CL-843). The place has the take's label and says why it has no picture. A
+  file that can be opened names the way: Inspect original in the same card. The decision
+  waits until it was opened. So an earlier take never stands alone in the place of the
+  new one. Only the file in the layout's `primary_slot_id` keeps a place like that. Any
+  other file without a picture, such as the sound of a clip, stays in the list. When the
+  layout names no such slot, a file has a place without a picture only when nothing else
+  of its candidate can be drawn. The web page follows the same rule, and both clients run the cases of
+  `apps/macos/Tests/Shared/take-pieces.json`.
 - Two pictures are up to 400 points wide at a content width of 828 points, and one
   picture is up to 512. They shrink, down to 200 points, before the decision leaves
   the screen. The controls of the round scroll away with the cards.

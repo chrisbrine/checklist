@@ -30,8 +30,8 @@ struct MediaCardPictures<Panel: View>: View {
     }
 
     private func take(_ piece: MediaPieces.Piece) -> TakePiece {
-        TakePiece(id: AnyHashable(piece.original), label: piece.label, name: piece.original.name) { [client] in
-            let file = try await piece.original.readOriginal(using: client)
+        TakePiece(id: piece.file.map(AnyHashable.init) ?? AnyHashable(piece.label), label: piece.label, name: piece.file?.name ?? "", gap: piece.gap) { [client] in
+            guard let file = try await piece.file?.readOriginal(using: client) else { throw CancellationError() }
             return .init(url: file.url, discard: file.discard)
         }
     }

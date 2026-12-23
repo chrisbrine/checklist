@@ -53,9 +53,12 @@ package struct TakeStage<Panel: View>: View {
     }
 
     private func pictures(_ plan: TakePlan) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.fixed(plan.side), spacing: TakePlan.gap), count: min(max(set.main.count, 1), 2)),
-                  alignment: .leading, spacing: Spacing.small) {
-            ForEach(set.main) { picture($0, box: plan.box(set.main.map { sizes[$0.id] }), in: plan.limit) }
+        let drawn = set.main.filter { $0.gap == nil }
+        // Without any picture a place needs only room for its words.
+        let box = drawn.isEmpty ? CGSize(width: plan.side, height: Self.small.height) : plan.box(drawn.map { sizes[$0.id] })
+        return LazyVGrid(columns: Array(repeating: GridItem(.fixed(plan.side), spacing: TakePlan.gap, alignment: .top), count: min(max(set.main.count, 1), 2)),
+                         alignment: .leading, spacing: Spacing.small) {
+            ForEach(set.main) { picture($0, box: box, in: plan.limit) }
         }.fixedSize()
     }
 
@@ -74,10 +77,11 @@ package struct TakeStage<Panel: View>: View {
 
     private func picture(_ piece: TakePiece, box: CGSize, in limit: CGSize) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
-            screen(piece, limit: limit).frame(width: box.width, height: box.height).background(Card.background)
+            if let gap = piece.gap { words(gap.text).frame(width: box.width).frame(minHeight: box.height).background(Card.background) }
+            else { screen(piece, limit: limit).frame(width: box.width, height: box.height).background(Card.background) }
             HStack(spacing: Spacing.small) {
                 Text(piece.label).checklistFont(.captionStrong).lineLimit(1).help(piece.name)
-                if piece.id == set.main.first?.id, loaded(piece)?.issue == nil { playButton }
+                if piece.id == set.main.first(where: { $0.gap == nil })?.id, loaded(piece)?.issue == nil { playButton }
             }
         }
         .task(id: Load(piece: piece.id, attempt: tries, visit: page.visit)) { await load(piece) }
@@ -111,6 +115,10 @@ package struct TakeStage<Panel: View>: View {
         }.padding(Spacing.small)
     }
 
+    private func words(_ text: String) -> some View {
+        Text(text).checklistFont(.caption).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(Spacing.small)
+    }
+
     private struct Load: Hashable {
         let piece: AnyHashable
         let attempt, visit: Int
@@ -126,7 +134,7 @@ package struct TakeStage<Panel: View>: View {
     private func loaded(_ piece: TakePiece) -> Loaded? { loads[piece.id].flatMap { $0.visit == page.visit ? $0 : nil } }
 
     private func load(_ piece: TakePiece) async {
-        guard loaded(piece) == nil else { return }
+        guard piece.gap == nil, loaded(piece) == nil else { return }
         let visit = page.visit
         do { loads[piece.id] = .init(visit: visit, url: try await page.file(for: piece)) }
         catch { if !Task.isCancelled { fail(piece, error) } }
@@ -146,7 +154,8 @@ package struct TakeStage<Panel: View>: View {
 
     /// What the first picture that still counts is waiting for, in plain words.
     private var reason: String? {
-        guard let piece = (set.main + set.others).first(where: { !set.seen.contains($0.id) }) else { return nil }
+        guard let piece = (set.main + set.others).first(where: { !set.seen.contains($0.id) && $0.canBeSeen }) else { return nil }
+        if let step = piece.gap?.step { return "“\(piece.label)” has no picture here. \(step)" }
         let task = piece.kind == .movie ? "watch one full loop of “\(piece.label)”" : "look at “\(piece.label)” for a second"
         if let issue = loaded(piece)?.issue {
             return issue.canRetry ? "“\(piece.label)” did not load. Press Retry." : "“\(piece.label)” cannot play here. Open it with Closer look."

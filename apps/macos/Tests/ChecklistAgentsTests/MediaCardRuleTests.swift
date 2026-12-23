@@ -60,22 +60,58 @@ final class MediaCardRuleTests: XCTestCase {
         XCTAssertEqual(form.value, "A")
     }
 
-    func testTheFirstVideoReferenceStandsBesideTheTakeElseTheFirstPicture() throws {
-        let order = [("model_sheet", "Model sheet"), ("concept_art", "Concept art"), ("reference", "Earlier take")]
-        let schema = try wire(["layout": ["reference_slot_ids": order.map(\.0)], "slots": order.map { ["id": $0.0, "label": $0.1] }])
+    /// The web page runs the same cases (CL-825, apps/web/takes.test.js).
+    func testEveryTakeHasItsPlaceAndOneReferenceStandsBesideIt() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../Shared/take-pieces.json")
+        let shared = try JSONDecoder().decode(WatchValue.self, from: Data(contentsOf: file)), slots = shared["slots"].array
         let scope = MediaOriginal.Target(project: "p".opaqueID, round: "r".opaqueID, item: "i".opaqueID, target: "t".opaqueID)
-        func labels(_ files: [(slot: String, name: String)]) throws -> [[String]] {
-            let item = try wire(["originals": files.map { ["reference_id": $0.slot] },
-                                 "candidates": [["slots": files.map { ["slot_id": $0.slot, "reference_id": $0.slot] }]]])
-            let originals = files.map { MediaOriginal.managed($0.slot.opaqueID, scope, $0.name, 1, fixtureDigest, 1) }
-            let pieces = MediaPieces(originals, item: item, schema: schema)
-            return [pieces.main.map(\.label), pieces.others.map(\.label), pieces.rest.map(\.name)]
+        XCTAssertGreaterThanOrEqual(shared["cases"].array.count, 24)
+        for row in shared["cases"].array {
+            let own = row.fields["own"] ?? shared["own"]
+            let schema = try wire(["layout": ["primary_slot_id": own.string as Any? ?? NSNull(), "reference_slot_ids": slots.compactMap { $0["id"].string }],
+                                   "slots": slots.map { ["id": $0["id"].string ?? "", "label": $0["label"].string ?? ""] }])
+            let files = row["files"].array.map { (id: $0["name"].string ?? "", candidate: $0["candidate"].integer ?? 1, slot: $0["slot"].string ?? "") }
+            let names = files.map(\.id).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            let candidates = Set(files.map(\.candidate)).sorted()
+            let item = try wire(["originals": names.map { ["reference_id": $0] }, "target": ["candidate_ids": candidates.map { "candidate-\($0)" }],
+                                 "candidates": candidates.map { place in
+                                     ["id": "candidate-\(place)", "slots": files.filter { $0.candidate == place }.map { ["slot_id": $0.slot, "reference_id": $0.id] }] as [String: Any]
+                                 }])
+            let pieces = MediaPieces(names.map { MediaOriginal.managed($0.opaqueID, scope, $0, 1, fixtureDigest, 1) }, item: item, schema: schema)
+            func told(_ piece: MediaPieces.Piece) -> [String] {
+                [piece.label, piece.file?.name ?? "", piece.gap == nil ? "" : piece.file == nil ? "no file" : "no picture"]
+            }
+            func wanted(_ list: String) -> [[String]] { row[list].array.map { row in (0..<3).map { row.array.count > $0 ? row.array[$0].string ?? "" : "" } } }
+            let name = row["name"].string ?? ""
+            XCTAssertEqual(pieces.main.map(told), wanted("main"), name)
+            XCTAssertEqual(pieces.others.map(told), wanted("others"), name)
+            // What has no picture stays in the list where the owner opens it, also when it has a place.
+            let places = pieces.main.filter { $0.gap != nil }.compactMap { $0.file?.name }
+            XCTAssertEqual(pieces.rest.map(\.name).filter { !places.contains($0) }, row["rest"].array.compactMap(\.string), name)
+            XCTAssertTrue(Set(places).isSubset(of: pieces.rest.map(\.name)), name)
         }
-        let take = ("take", "take.mp4"), pictures = [("concept_art", "art.png"), ("model_sheet", "sheet.png")]
-        XCTAssertEqual(try labels([take]), [["Take"], [], []])
-        XCTAssertEqual(try labels([take] + pictures), [["New take", "Model sheet"], ["Concept art"], []])
-        XCTAssertEqual(try labels([take] + pictures + [("reference", "earlier.mp4")]), [["New take", "Earlier take"], ["Model sheet", "Concept art"], []])
-        XCTAssertEqual(try labels([take, ("reference", "voice.wav")]), [["Take"], [], ["voice.wav"]])
+    }
+
+    func testAPlaceWithoutAPictureNamesTheReasonAndTheWay() throws {
+        let schema = try wire(["layout": ["reference_slot_ids": ["reference"]], "slots": [["id": "reference", "label": "Earlier take"]]])
+        let scope = MediaOriginal.Target(project: "p".opaqueID, round: "r".opaqueID, item: "i".opaqueID, target: "t".opaqueID)
+        func place(_ take: MediaOriginal?) throws -> String? {
+            let earlier = MediaOriginal.managed("earlier".opaqueID, scope, "earlier.mp4", 1, fixtureDigest, 1)
+            let rows = [["slot_id": "reference", "reference_id": "earlier"]] + (take == nil ? [] : [["slot_id": "take", "reference_id": "take"]])
+            let item = try wire(["originals": rows, "candidates": [["slots": rows]]])
+            let pieces = MediaPieces([earlier] + (take.map { [$0] } ?? []), item: item, schema: schema)
+            XCTAssertEqual(pieces.main.map(\.label), ["New take", "Earlier take"])
+            return pieces.main.first?.gap?.text
+        }
+        func take(_ name: String) -> MediaOriginal { .managed("take".opaqueID, scope, name, 1, fixtureDigest, 1) }
+        XCTAssertNil(try place(take("take.mov")))
+        XCTAssertEqual(try place(take("take")), "This page cannot draw “take”. Open it with Inspect original.")
+        XCTAssertEqual(try place(take("voice.wav")), "“voice.wav” is a sound and has no picture. Open it with Inspect original.")
+        XCTAssertEqual(try place(nil), "This item came without a separate file of the new take. An agent must add it.")
+        XCTAssertEqual(try place(.unversionedAttachment("take".opaqueID, "take.mp4", fixtureDigest)),
+                       "Not checked. The server did not supply the held attachment version.")
+        let long = try XCTUnwrap(place(take(String(repeating: "long ", count: 60) + "end.bin")))
+        XCTAssertTrue(long.count < 130 && long.contains("end.bin”"), long)
     }
 
     func testThePicturesShrinkBeforeTheDecisionLeavesTheScreen() {
