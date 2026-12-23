@@ -793,13 +793,20 @@ for the rest of its turn.
   (`EXTRA_HOLDER`), and a missing required holder still refuses after the last
   process. A scan that runs out of time twice is an operating error, never a pass.
   The Linux machine broker's Codex holder scan resumes in the same way.
-- **Journal.** A channel that ends with an I/O error logs
-  `checklist-container-host: channel ended: <error>` before `refused HOST_UNAVAILABLE`.
-  A client that leaves while the host still writes a reply is no refusal: the log says
-  `channel ended: its client left`, and nothing more (CL-830). Every other
-  `HOST_UNAVAILABLE` has a line with its reason: `operating error at <file>:<line>`,
-  `holder check failed`, `sock_diag peer query failed`, or a recheck that panicked, passed
-  too late or still runs. A refusal that a recheck latched logs its code.
+- **Journal.** Each connection to the host ends with one of these lines (CL-830):
+  - `channel ended: its client closed it` is the normal end.
+  - `channel ended: its client left (<error>)`: the client left while the host read a
+    request or wrote a reply. This is no refusal.
+  - `the recheck of a channel refused <CODE>; it closes`: the channel changed. A client
+    that leaves during a call can end this way too, because the host cannot tell a
+    holder that is gone from one that changed.
+  - `refused <CODE>`: the host did not admit the connection, or it ended the channel. For
+    `HOST_BUSY` the line before names the limit: `no free place in admission` or
+    `no free channel place`. For `HOST_UNAVAILABLE` the line before names the reason:
+    `channel ended: <error>`, `operating error at <file>:<line>`, `holder check failed`,
+    `sock_diag peer query failed`, or a recheck that panicked, passed too late or still
+    runs.
+
   A lost broker connection logs
   `broker connection ended (<error>); the next call connects again`, and the
   front end logs `Checklist broker connected again`. A pair that the broker ended

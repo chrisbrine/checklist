@@ -16,6 +16,8 @@ pub mod conversation;
 #[cfg(target_os = "linux")]
 mod gate;
 #[cfg(target_os = "linux")]
+mod journal;
+#[cfg(target_os = "linux")]
 mod machine;
 pub use checklist_cli_host::{passing, stdio};
 pub use checklist_cli_native_proof::procfs;

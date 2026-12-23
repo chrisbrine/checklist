@@ -313,29 +313,17 @@ fn check_long_non_ipc_fails_closed_for_ipc_fake_proc_and_other_errors() {
     let (reader, _writer) = io::pipe().unwrap();
     let pipe_fd_path = format!("/proc/self/fd/{}", reader.as_raw_fd());
     let self_exe = Path::new("/proc/self/exe");
+    let stat: Stat = |path| fs::metadata(path).map(|meta| meta.file_type());
+    let check = |entry, error, links: &[&str]| check_long_non_ipc(entry, error, links, stat);
 
-    assert!(check_long_non_ipc(real_proc, self_exe, &too_long, &["/not/an/ipc/link"]).is_none());
-    assert!(check_long_non_ipc(real_proc, self_exe, &eacces, &["pipe:[9]"]).is_none());
-    assert!(
-        check_long_non_ipc(
-            real_proc,
-            Path::new(&pipe_fd_path),
-            &too_long,
-            &["pipe:[9]"]
-        )
-        .is_none()
-    );
+    assert!(check((real_proc, self_exe), &too_long, &["/not/an/ipc/link"]).is_none());
+    assert!(check((real_proc, self_exe), &eacces, &["pipe:[9]"]).is_none());
+    let pipe = Path::new(&pipe_fd_path);
+    assert!(check((real_proc, pipe), &too_long, &["pipe:[9]"]).is_none());
 
     let fake = fake_proc(&[(10, &["pipe:[9]"])]);
-    assert!(
-        check_long_non_ipc(
-            &fake,
-            &fake.join("10/task/10/fd/0"),
-            &too_long,
-            &["pipe:[9]"]
-        )
-        .is_none()
-    );
+    let entry = fake.join("10/task/10/fd/0");
+    assert!(check((&fake, &entry), &too_long, &["pipe:[9]"]).is_none());
     fs::remove_dir_all(&fake).unwrap();
 }
 

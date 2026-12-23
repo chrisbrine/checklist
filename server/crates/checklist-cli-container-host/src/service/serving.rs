@@ -17,6 +17,7 @@ use super::{
 use crate::{
     Refusal,
     broker::{Enrollment, Host},
+    journal::log,
     machine::{Issuers, MachineStore},
     procfs::Process,
     relay,
@@ -78,22 +79,18 @@ impl Stores {
             .build()?;
         let Some(workspace) = &channel.workspace else {
             channel.recheck()?;
-            let diagnostics =
-                run_diagnostics_on(channel.requests.reader()?, channel.replies.writer()?);
-            return Ok(runtime.block_on(diagnostics)?);
+            let (input, output) = (channel.requests.reader()?, channel.replies.writer()?);
+            return refuse_end(runtime.block_on(serve_diagnostics(input, output)));
         };
         let issuer = &channel.issuer;
         let store = match self.0.get(issuer) {
             Ok(Some(store)) => store,
             Ok(None) => return diagnostics(channel),
             Err(error) => {
-                eprintln!("checklist-container-host: issuer {issuer}: {error}");
-                return Err(Refusal::Unavailable);
+                return Err(unavailable(format_args!("issuer {issuer}: {error}")));
             }
         };
-        let outcome = runtime
-            .block_on(serve(channel, workspace, &store, self))
-            .map_err(|error| unavailable(format_args!("channel ended: {error}")));
+        let outcome = refuse_end(runtime.block_on(serve(channel, workspace, &store, self)));
         runtime.shutdown_timeout(Duration::from_millis(100));
         outcome
     }
@@ -126,28 +123,46 @@ async fn serve(
     result
 }
 
-/// Serve the channel until it ends. A client may leave while the host still writes a reply, for
-/// example a command that its caller stopped. That is an end and no refusal (CL-830). Every other
-/// error, and an end after a recheck latched a refusal, stays an error.
+/// An end that is not the client's: the shim gets `HOST_UNAVAILABLE`, and the log the reason.
+fn refuse_end(served: io::Result<()>) -> Result<(), Refusal> {
+    served.map_err(|error| unavailable(format_args!("channel ended: {error}")))
+}
+
+/// Serve only the connection diagnostic, on a channel without a workspace.
+async fn serve_diagnostics(
+    input: impl AsyncRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    ended(run_diagnostics_on(input, output).await, true)
+}
+
+/// Serve the channel until it ends.
 async fn serve_until_left(
     host: &mut impl Host,
     route: (&str, bool),
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
-    match serve_io(host, route, input, output).await {
-        Err(error) if client_left(&error, host.recovers()) => {
-            eprintln!("checklist-container-host: channel ended: its client left ({error})");
-            Ok(())
-        }
-        result => result,
+    let served = serve_io(host, route, input, output).await;
+    ended(served, host.recovers())
+}
+
+/// Log how the client ended a served channel. It may close its end, or leave while the host reads a
+/// request or writes a reply, for example a command that its caller stopped. That is no refusal
+/// (CL-830). Every other error, and an end after a recheck latched a refusal, stays as it is.
+fn ended(served: io::Result<()>, recovers: bool) -> io::Result<()> {
+    match served {
+        Ok(()) if recovers => log(format_args!("channel ended: its client closed it")),
+        Err(error) if client_left(&error, recovers) => log(format_args!("channel ended: its client left ({error})")),
+        served => return served,
     }
+    Ok(())
 }
 
 /// `recovers` is false once a recheck refused the channel (`Host::recovers`).
 fn client_left(error: &io::Error, recovers: bool) -> bool {
-    use io::ErrorKind::{BrokenPipe, ConnectionReset};
-    recovers && matches!(error.kind(), BrokenPipe | ConnectionReset)
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    recovers && matches!(error.kind(), BrokenPipe | ConnectionReset | UnexpectedEof)
 }
 
 /// Run the shim front end on the provider's stdio and the broker on `host`.

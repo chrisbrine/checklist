@@ -48,7 +48,8 @@ async fn append_chunk(
         return Ok(FrameProgress::Eof);
     }
     if chunk.is_empty() {
-        return Err(io::Error::other("incomplete Checklist JSON frame"));
+        let error = "incomplete Checklist JSON frame";
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, error));
     }
     let newline = chunk.iter().position(|byte| *byte == b'\n');
     let count = newline.unwrap_or(chunk.len());

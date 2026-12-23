@@ -60,6 +60,31 @@ fn check_foreign_holder(long: OwnedFd) {
     assert!(both.is_ok(), "{both:?}");
     let refused = check(&[own]).unwrap_err();
     assert!(is_refusal(&refused), "{refused}");
+    check_answers_of_the_file_system(&link, own, foreign);
+}
+
+/// The file system of the held file answers `stat`. Whatever it says, the scan never passes over
+/// the channel in the next descriptor: `ESRCH` and `ENOENT` skip only the long path, and every
+/// other error stops the check.
+fn check_answers_of_the_file_system(link: &Path, own: i32, foreign: i32) {
+    let rules = [HolderRule {
+        link: link.to_str().unwrap(),
+        allowed: &[own],
+        required: own,
+    }];
+    let answers: [(Stat, bool); 3] = [
+        (|_| Err(io::Error::from_raw_os_error(libc::ESRCH)), true),
+        (|_| Err(io::Error::from_raw_os_error(libc::ENOENT)), true),
+        (|_| Err(io::Error::from_raw_os_error(libc::EIO)), false),
+    ];
+    for (stat, refuses) in answers {
+        let clock = Instant::now;
+        let mut scan = Scan::new(&rules, &clock);
+        scan.stat = stat;
+        let budget = Duration::from_secs(5);
+        let outcome = scan.pass(Path::new("/proc"), &[own, foreign], budget);
+        assert_eq!(is_refusal(&outcome.unwrap_err()), refuses);
+    }
 }
 
 #[test]
