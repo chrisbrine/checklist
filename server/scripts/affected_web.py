@@ -1,6 +1,8 @@
 """Web client affected-check routing split from affected.py."""
 
 WEB_APP_ROOT = "apps/web"
+# Cases that the web page and the Mac app both run.
+WEB_SHARED_CASES = "apps/macos/Tests/Shared"
 WEB_CORE_PACKAGE = "checklist-web-core"
 WEB_GATEWAY_PACKAGE = "checklist-web-gateway"
 TRANSFER_EDGE_PACKAGE = "checklist-transfer-edge"
@@ -13,6 +15,9 @@ WEB_TESTS = (
     "host.test.js",
     "write.test.js",
     "request-pane.test.js",
+    "takes.test.js",
+    "takes-browser.test.js",
+    "takes-loading.test.js",
 )
 
 
@@ -40,6 +45,8 @@ def register_web_gates(assembled_packages, database_url, gate_packages, gate_pat
 def add_web_paths(selection, routes, paths, within):
     remaining = []
     for path in paths:
+        if within(path, WEB_SHARED_CASES):
+            selection.web_app = True
         if within(path, WEB_APP_ROOT):
             selection.web_app = True
             if WEB_CORE_PACKAGE in routes.dependencies:
@@ -55,4 +62,6 @@ def web_commands(selection):
     if selection.mode in ("build", "check"):
         yield cargo_command("check", ["-p", WEB_CORE_PACKAGE, "--target", "wasm32-unknown-unknown"])
     if selection.mode in ("test", "check"):
-        yield ["node", "--test", *(f"../{WEB_APP_ROOT}/{name}" for name in WEB_TESTS)]
+        # Unlike "node --test", this one fails when a test was skipped.
+        runner = f"../{WEB_APP_ROOT}/testing/every-test.js"
+        yield ["node", runner, *(f"../{WEB_APP_ROOT}/{name}" for name in WEB_TESTS)]

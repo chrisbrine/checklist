@@ -10,6 +10,8 @@ export class FakeNode {
   listeners = new Map();
   text = "";
   hidden = false;
+  style = {setProperty() {}};
+  offsetHeight = 0;
   classList = {toggle: (name, on) => (on ? this.classes.add(name) : this.classes.delete(name))};
   constructor(tag) { this.tagName = tag.toUpperCase(); }
   set className(value) { this.classes = new Set(value.split(" ")); }

@@ -6,6 +6,7 @@ use super::{
 mod forms;
 mod history;
 mod readiness;
+mod review;
 
 pub(super) use history::history;
 
@@ -72,10 +73,13 @@ pub(super) async fn page(
             .bind(window.offset)
             .bind(&scope.media_ids)
             .bind(ready)
-            .fetch_one(db)
+            .fetch_one(&mut *db)
             .await?;
+    let mut selected = selected.0;
+    if media {
+        review::add(db, scope, &mut selected).await?;
+    }
     let rows = selected
-        .0
         .into_iter()
         .map(|row| typed!(RequestSummary, row))
         .collect::<Result<_, _>>()?;

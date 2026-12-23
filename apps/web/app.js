@@ -1,13 +1,14 @@
 import {ProjectionCache} from "./cache.js";
 import {DetailPane} from "./detail-pane.js";
-import {MediaShelf, releaseMedia} from "./dom.js";
+import {releaseMedia} from "./dom.js";
 import {
   announce, clearStoredNav, focusMain, readStoredNav, renderRail,
-  setHeadingIcon, setMode, setPager, setStatus, ui, writeStoredNav,
+  setHeadingIcon, setMode, setPager, setStatus, TakeDeck, ui, writeStoredNav,
 } from "./layout.js";
 import {Lane, Reader, interrupted} from "./loader.js";
 import {MainPane} from "./main-pane.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
+import {MediaShelf} from "./project-view.js";
 import {BrowserSession, readPage} from "./read.js";
 import {
   applySavedNav, defaultFilters, extractNav, isUnfilteredTickets,
@@ -51,6 +52,7 @@ export class App {
     const probe = () => this.probeSession();
     this.inspector = new MediaInspector(probe);
     this.shelf = new MediaShelf(probe);
+    this.deck = new TakeDeck(probe);
     this.iconLane = new Lane();
     this.probeLane = new Lane();
     this.probedAt = -Infinity;
@@ -150,6 +152,7 @@ export class App {
   releaseMedia() {
     this.inspector.teardown();
     this.shelf.clear();
+    this.deck.clear();
     setHeadingIcon(null);
   }
 

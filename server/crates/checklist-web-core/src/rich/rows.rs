@@ -153,6 +153,9 @@ row!(RequestSummary, "request", |r, _scope| {
         && r.originals
             .as_deref()
             .is_none_or(|rows| matches!(r.kind, RequestKind::Media) && originals_valid(rows))
+        && r.review
+            .as_ref()
+            .is_none_or(|review| matches!(r.kind, RequestKind::Media) && review_valid(review))
 });
 
 fn originals_valid(rows: &[MediaOriginal]) -> bool {
@@ -160,6 +163,26 @@ fn originals_valid(rows: &[MediaOriginal]) -> bool {
         && rows
             .iter()
             .all(|row| revision(&row.version) && digest(&row.sha256) && decimal(&row.size))
+        && rows.iter().all(|row| {
+            row.candidate.is_none_or(|place| (1..=8).contains(&place))
+                && row
+                    .reference
+                    .as_ref()
+                    .is_none_or(|slot| slot.place > 0 && slot.label.chars().count() <= 120)
+        })
+}
+
+fn review_valid(review: &MediaReview) -> bool {
+    review
+        .frame_rate
+        .is_none_or(|rate| (1.0..=240.0).contains(&rate))
+        && review.suggestion.as_ref().is_none_or(|advice| {
+            matches!(
+                advice.disposition.as_str(),
+                "accepted" | "changes_requested" | "needs_look"
+            ) && matches!(advice.source.as_str(), "agent" | "check")
+                && advice.note.chars().count() <= 4000
+        })
 }
 
 pub(super) fn category_valid(category: &str) -> bool {

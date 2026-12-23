@@ -1,8 +1,9 @@
-import {badge, el, facts, note, paragraphs} from "./dom.js";
+import {badge, el, facts, note, paragraphs, released, releaseMedia} from "./dom.js";
 import {projectIcon} from "./media-view.js";
 import {scopedKey} from "./routes.js";
 import {categoryLabels} from "./tickets-view.js";
 
+const shelfLimit = 64;
 const hexColor = /^#[0-9a-fA-F]{6}$/;
 
 function swatch(color) {
@@ -79,4 +80,88 @@ export function epicRows(page, ctx) {
     el("span", {className: "title", text: epic.title}),
     badge(epic.archived ? `Archived · ${epic.status}` : epic.status, "neutral"),
     el("span", {className: "meta", text: [`${epic.ticket_count} tickets`, epic.summary].filter(Boolean).join(" · ")})))))];
+}
+
+/** Page-memory thumbnails and icons: one reusable element per stable key and one passive load at a time. */
+export class MediaShelf {
+  #nodes = new Map();
+  #waiting = [];
+  #active = null;
+  #onError;
+
+  /** `onError()` runs after any refused or failed load, so the page can recheck its session. */
+  constructor(onError = () => {}) {
+    this.#onError = onError;
+  }
+
+  get size() { return this.#nodes.size; }
+
+  /** A wrapper that shows the image at `src`, or `fallback()` when the load fails. */
+  image(key, src, attrs, fallback) {
+    const known = this.#nodes.get(key);
+    if (known) return this.#revisit(key, known);
+    const {className, ...rest} = attrs;
+    const image = el("img", {className, attrs: {...rest, decoding: "async"}});
+    image.addEventListener("load", () => this.#done(image));
+    image.addEventListener("error", () => {
+      this.#done(image);
+      if (released(image)) return;
+      image.replaceWith(fallback());
+      this.#onError();
+    });
+    const slot = el("span", {className: "media-slot"}, image);
+    this.#nodes.set(key, slot);
+    this.#evict();
+    this.#queue(image, src);
+    return slot;
+  }
+
+  #revisit(key, slot) {
+    this.#nodes.delete(key);
+    this.#nodes.set(key, slot);
+    const image = slot.querySelector("img[data-pending]");
+    if (image) this.#queue(image, image.dataset.pending);
+    return slot;
+  }
+
+  #queue(image, src) {
+    image.dataset.pending = src;
+    this.#waiting.push(image);
+    queueMicrotask(() => this.#next());
+  }
+
+  #next() {
+    while (!this.#active && this.#waiting.length) {
+      const image = this.#waiting.shift();
+      if (released(image) || !image.isConnected || !image.dataset.pending) continue;
+      this.#active = image;
+      image.setAttribute("src", image.dataset.pending);
+      delete image.dataset.pending;
+    }
+  }
+
+  #done(image) {
+    if (this.#active !== image) return;
+    this.#active = null;
+    this.#next();
+  }
+
+  #evict() {
+    for (const [key, slot] of this.#nodes) {
+      if (this.#nodes.size <= shelfLimit) return;
+      this.#drop(key, slot);
+    }
+  }
+
+  #drop(key, slot) {
+    releaseMedia(slot);
+    this.#nodes.delete(key);
+    for (const image of slot.querySelectorAll("img")) this.#done(image);
+  }
+
+  clear() {
+    for (const [key, slot] of this.#nodes) this.#drop(key, slot);
+    this.#waiting = [];
+    this.#active = null;
+  }
 }

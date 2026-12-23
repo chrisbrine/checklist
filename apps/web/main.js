@@ -25,6 +25,7 @@ function wire(current) {
   window.addEventListener("pagehide", () => workspace.revoke("Checklist closed this page's data. Reload to continue."));
   window.addEventListener("pageshow", event => { if (event.persisted) void workspace.bootstrap(false); });
   document.addEventListener("visibilitychange", () => {
+    current.deck.wake();
     if (document.visibilityState === "visible") workspace.recheck();
   });
 }

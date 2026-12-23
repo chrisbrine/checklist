@@ -1,8 +1,8 @@
-import {badge, el, facts, note, paragraphs} from "./dom.js";
+import {badge, button, el, facts, note, paragraphs} from "./dom.js";
 import {record, when} from "./detail-view.js";
 import {inboxToolbar} from "./filters-view.js";
 import {nextCursor} from "./loader.js";
-import {mediaCards, originalItem} from "./media-view.js";
+import {downloadLink, mediaCards, originalItem, takePieces, unavailableText} from "./media-view.js";
 import {scopedKey} from "./routes.js";
 import {formStatus, macOnly, requestArgs, requestControls, textArea, unresolvedNotice} from "./write-view.js";
 
@@ -16,9 +16,9 @@ function requestKey(row) {
   return `request:${scopedKey(row.project_id, row.id)}`;
 }
 
-/** Needs You or Media review rows; selecting one opens its detail. */
-export function requestRows(page, ctx, empty = "Nothing needs you in this view.") {
-  if (!page.rows.length) return [note(empty)];
+/** Needs You rows; selecting one opens its detail. */
+export function requestRows(page, ctx) {
+  if (!page.rows.length) return [note("Nothing needs you in this view.")];
   return [el("ul", {className: "rows"}, ...page.rows.map(row => el("li", {},
     el("button", {
       className: "row request",
@@ -41,11 +41,57 @@ export function inboxPage(data, app) {
   };
 }
 
-/** The Media review page: every take that waits for an owner decision. */
+const suggested = {accepted: "Accept", changes_requested: "Changes requested", needs_look: "Needs look"};
+
+/** What an agent suggests. It is free text and advice, never a decision. */
+function suggestion(given) {
+  if (!given) return null;
+  return el("div", {className: "take-advice"},
+    el("p", {}, badge(`Suggested: ${suggested[given.disposition] ?? given.disposition}`, given.disposition === "accepted" ? "ready" : "review"),
+      el("span", {className: "hint", text: ` ${given.source === "check" ? "From checks by" : "By"} the agent that prepared this round. This is advice, not a decision.`})),
+    given.note ? el("p", {className: "take-note", text: given.note}) : null);
+}
+
+/** The pictures of a take, each in its own place or why it has none, and the files that only the details have. */
+function pictures(row, key, app) {
+  const {main, others, rest} = takePieces(row, app.media(row.project_id).selector), more = [...others, ...rest].map(file => file.label), rate = row.review?.frame_rate;
+  if (!main.length && !more.length) return [note(row.originals ? "No originals are available for this review target." : unavailableText, "warning")];
+  const pieces = main.map(({file, label}) => ({label, name: file.label, src: file.reason ? null : file.src, reason: file.reason, video: file.kind === "video",
+    help: () => downloadLink(file)}));
+  // Alone, an earlier take would look like the new one.
+  if (row.review && main.every(({file}) => file.reference)) pieces.unshift({label: "New take", name: "", src: null, reason: "This item came without a separate file of the new take."});
+  const slot = [key, row.target_id, rate, ...pieces.flatMap(piece => [piece.label, piece.src ?? piece.name])].join("|");
+  return [app.deck.slot(slot, pieces, {rate, name: row.title}),
+    more.length ? note(`More in the details: ${more.join(", ")}`, "hint") : null];
+}
+
+function takeCard(row, app, ctx) {
+  const key = requestKey(row);
+  return el("li", {className: "take-card"},
+    el("div", {className: "take-head"},
+      button(row.title, event => ctx.onSelect(row, event.currentTarget), {className: "link title", data: {key},
+        attrs: {"aria-current": ctx.selected === key ? "true" : null}}),
+      el("span", {className: "meta", text: [ctx.projectName(row.project_id), when(row.created_at)].filter(Boolean).join(" · ")})),
+    ...pictures(row, key, app), suggestion(row.review?.suggestion));
+}
+
+/** Stops or plays every take of the page. A card has its own button too. */
+function takesToolbar(deck) {
+  const words = () => (deck.paused ? "Play all takes" : "Pause all takes");
+  return el("div", {className: "toolbar"}, button(words(), event => {
+    deck.pause(!deck.paused);
+    event.currentTarget.textContent = words();
+  }, {data: {key: "takes:pause"}}));
+}
+
+/** The Media review page: every take that waits for an owner decision plays in its card. */
 export function mediaPage(data, app) {
+  const ctx = app.listContext(), rows = data.rows;
   return {
-    nodes: requestRows(data, app.listContext(), "No media is waiting for your review."), next: nextCursor("media", data),
-    status: `${data.open_count} waiting`,
+    toolbar: rows.length ? takesToolbar(app.deck) : null,
+    nodes: rows.length ? [note("Watch the takes here. Decide in the Checklist Mac app: open the project, then Media review.", "notice"),
+      el("ul", {className: "takes"}, ...rows.map(row => takeCard(row, app, ctx)))] : [note("No media is waiting for your review.")],
+    next: nextCursor("media", data), status: `${data.open_count} waiting`,
   };
 }
 

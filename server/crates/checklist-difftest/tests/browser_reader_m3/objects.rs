@@ -269,7 +269,7 @@ impl Assets {
     }
 }
 
-async fn insert_object(
+pub(super) async fn insert_object(
     f: &Fixture,
     kind: &str,
     ticket: Option<&str>,

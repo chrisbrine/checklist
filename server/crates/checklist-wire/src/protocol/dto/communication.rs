@@ -46,18 +46,32 @@ pub struct RequestSummary {
     pub round_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub originals: Option<Vec<MediaOriginal>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<MediaReview>,
     pub title: String,
     status: RequestStatus,
     blocking: bool,
     pub created_at: String,
 }
 
+// `candidate` is the place among several candidates, from 1. `take` says whether the file stands in the
+// slot of the take itself, when the layout names that slot. A file without a `reference` is shown as a take.
 record!(MediaOriginal {
-    reference_id: String,
-    version: String,
-    sha256: String,
-    filename: String,
-    size: String,
+    reference_id: String, version: String, sha256: String, filename: String, size: String,
+    candidate: Option<u32>, reference: Option<MediaReference>, take: Option<bool>,
+});
+// A reference of the layout: its place in the layout's order and the label of its slot.
+record!(MediaReference {
+    place: u32,
+    label: String
+});
+// What the Media review page draws besides the files. An older server sends none (CL-825).
+record!(MediaReview { frame_rate: Option<f64>, suggestion: Option<MediaSuggestion> });
+// The agent's free text and its choice. It is advice and never a decision.
+record!(MediaSuggestion {
+    disposition: String,
+    note: String,
+    source: String
 });
 
 #[derive(Deserialize, Serialize)]

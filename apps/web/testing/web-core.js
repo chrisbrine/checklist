@@ -4,7 +4,7 @@ import {join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 
 /** The newest package from apps/web/build.sh, or CHECKLIST_WEB_PACKAGE when set. */
-function packageDirectory() {
+export function packageDirectory() {
   if (process.env.CHECKLIST_WEB_PACKAGE) return process.env.CHECKLIST_WEB_PACKAGE;
   const server = resolve(fileURLToPath(new URL("../../../server", import.meta.url)));
   const target = resolve(server, process.env.CARGO_TARGET_DIR ?? "target");

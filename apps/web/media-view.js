@@ -65,6 +65,51 @@ export function originalItem(summary, original, selector) {
     download => mediaPaths.original(target, download));
 }
 
+/** Whether a file is a video or a picture by its name, also in a format that browsers do not show. */
+function pictureKind(file) {
+  if (file.kind) return file.kind === "audio" ? null : file.kind;
+  if (/\.(mov|m4v|avi|mkv|mpe?g)$/i.test(file.label ?? "")) return "video";
+  return /\.(gif|heic|heif|tiff?|bmp|avif)$/i.test(file.label ?? "") ? "image" : null;
+}
+
+/** Why the page has no picture of a file. */
+function reason(file) {
+  if (["video", "image"].includes(file.kind)) return null;
+  return file.kind === "audio" ? "A sound has no picture. Open the details to listen to it."
+    : "This browser does not show files of this format. Download it, or look at it in the Mac app.";
+}
+
+/**
+ * The pictures of a waiting take, by the rule of the Mac card (TakeArrangement): its takes, then one comparison piece beside them.
+ * That is the first video reference, else the first picture, in the order of the layout. Otherwise the server's order
+ * counts, which is the same for both. Both clients run the cases of apps/macos/Tests/Shared/take-pieces.json.
+ * What the page cannot draw gives its `reason` in its place: the take itself, so that nobody takes the earlier take for the new one,
+ * and an earlier take in another format, so that the new one does not look as if there was nothing to compare.
+ * Any other file without a picture, such as the sound of a clip, takes no place. When the layout does not name the slot of the take,
+ * a file has a place without a picture only when nothing else of its candidate can be drawn.
+ * An older server names no references. Then the files stand there under their own names.
+ */
+export function takePieces(row, selector) {
+  let files = (row.originals ?? []).map(original => {
+    const file = originalItem(row, original, selector);
+    return {...file, candidate: original.candidate, reference: original.reference, own: original.take ?? null, reason: reason(file)};
+  });
+  if (!row.review) {
+    const drawn = files.filter(file => !file.reason), named = [...drawn.filter(file => file.kind === "video"), ...drawn.filter(file => file.kind === "image")];
+    const main = [...named.slice(0, 2), ...files.filter(file => file.reason)].map(file => ({file, label: file.label}));
+    return {main, others: named.slice(2), rest: []};
+  }
+  // One file can stand in the slot of the take and in that of a reference. It is the take when no other file is.
+  if (!files.some(file => file.own && !file.reference)) files = files.map(file => (file.own ? {...file, reference: null} : file));
+  const references = files.filter(file => file.reference && pictureKind(file)).sort((a, b) => a.reference.place - b.reference.place);
+  const compared = references.find(file => pictureKind(file) === "video") ?? references[0], shown = files.filter(file => !file.reference && !file.reason);
+  const hasPlace = file => !file.reason || (file.own ?? !shown.some(other => other.candidate === file.candidate));
+  const takes = files.filter(file => !file.reference && hasPlace(file));
+  const main = takes.map(file => ({file, label: file.candidate ? `Candidate ${file.candidate}` : compared ? "New take" : "Take"}));
+  if (compared) main.push({file: compared, label: compared.reference.label});
+  return {main, others: references.filter(file => file !== compared), rest: files.filter(file => !takes.includes(file) && !references.includes(file))};
+}
+
 /** Plain metadata for one item; the digest is shown in full. */
 export function mediaFacts(item) {
   return facts([["Name", item.label], ["Type", item.mime ?? "Unknown type"], ["Size", item.size ? `${item.size} bytes` : null],
