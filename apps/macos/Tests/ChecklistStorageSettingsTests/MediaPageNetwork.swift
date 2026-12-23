@@ -92,6 +92,9 @@ final class MediaPageNetwork: @unchecked Sendable {
     static let hint = "Grub bends, scoops small things off the ground with both hands and stands up with them, again and again. The scene adds " +
         "the acorns. Scenes: he repacks his acorn sack while the others talk, and he picks up one acorn. Look at: the hands stop at his waist."
 
+    /// How a decision goes wrong. The request is lost, or it arrives only after the app has asked for it, or only its reply is lost.
+    enum Loss { case request, late, reply }
+
     let takes: [Take]
     /// Every decision command with its fields.
     let decisions = Record<(method: String, fields: [String: String])>()
@@ -104,8 +107,10 @@ final class MediaPageNetwork: @unchecked Sendable {
     let outcome = Record<String?>()
     /// An item whose read is refused, whether decisions are refused, and the longest random time in seconds that an item read or a decision takes.
     let refused = Record<Int?>(), denied = Record<Bool>(), jitter = Record<Double>(), sending = Record<Double>()
-    private let sent = Record<(id: String, item: Int)>()
-    private let decided = Record<(item: Int, disposition: String)>(), dismissed = Record<Int>(), leases = Record<String>()
+    /// How the next decisions go wrong, whether a 404 is not the server's own, and the suggestions that the owner cleared.
+    let loss = Record<Loss?>(), foreign = Record<Bool>(), dismissed = Record<Int>()
+    private let sent = Record<(id: String, item: Int)>(), late = Record<(id: String, arrive: @Sendable () -> Void)>()
+    private let decided = Record<(item: Int, disposition: String)>(), leases = Record<String>()
     private let clips: [Data], sheet: Data
     private let grant = UUID().uuidString.lowercased()
 
@@ -172,8 +177,7 @@ final class MediaPageNetwork: @unchecked Sendable {
         case "/v1/commands/media_original_read": return lease(request, reply, service)
         case "/v1/commands/media_decide", "/v1/commands/media_adopt_suggestion", "/v1/commands/media_suggestion_dismiss":
             command(request, reply, service)
-        case let path where sent.values.contains { path == "/v1/commands/" + $0.id }: receipt(String(path.split(separator: "/").last ?? ""), reply)
-        default: return transfer(request, reply)
+        default: return lookUp(request, reply)
         }
         return true
     }
@@ -198,7 +202,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
     private func target(_ index: Int) -> String { "target-\(index)" + String(repeating: "x", count: replaced.values.filter { $0 == index }.count) }
     private func disposition(_ index: Int) -> String { decided.values.last { $0.item == index }?.disposition ?? "pending" }
-    private func revision(_ index: Int) -> Int { 3 + decided.values.filter { $0.item == index }.count }
+    private func revision(_ index: Int) -> Int { 3 + decided.values.count { $0.item == index } + replaced.values.count { $0 == index } }
     private func reference(_ index: Int, _ slot: Int) -> String {
         String(format: "00000000-0000-4000-8000-%04d%04d%04d", replaced.values.count { $0 == index }, index, slot)
     }
@@ -284,6 +288,13 @@ final class MediaPageNetwork: @unchecked Sendable {
         return nil
     }
 
+    /// Every other command is a lookup by its ID.
+    private func lookUp(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
+        guard request.path.hasPrefix("/v1/commands/") else { return transfer(request, reply) }
+        receipt(String(request.path.split(separator: "/").last ?? ""), reply)
+        return true
+    }
+
     private func transfer(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
         guard request.path.hasPrefix("/checklist-managed/"), request.headers["x-checklist-grant"] == grant,
               let (index, slot) = place(String(request.path.split(separator: "/").last ?? "")) else { return false }
@@ -312,16 +323,28 @@ final class MediaPageNetwork: @unchecked Sendable {
         }
         let choice = fields["disposition"] as? String ?? advised(index)?.disposition ?? ""
         let id = request.headers["checklist-command-id"] ?? ""
-        sent.add((id, index))
-        if outcome.values.last ?? nil != nil { receipt(id, reply) }
-        else { OwnerFixture.accept(request, using: service, reply, data: ["target_id": target(index), "disposition": choice]) }
-        decisions.add((method, ["item": item(index), "disposition": choice, "note": fields["note"] as? String ?? "",
-                                "winner": fields["winner_id"] as? String ?? "", "suggestion": fields["suggestion_id"] as? String ?? ""]))
-        decided.add((index, choice))
+        let decision = ["item": item(index), "disposition": choice, "note": fields["note"] as? String ?? "",
+                        "winner": fields["winner_id"] as? String ?? "", "suggestion": fields["suggestion_id"] as? String ?? ""]
+        let arrive: @Sendable () -> Void = { [self] in
+            sent.add((id, index))
+            decisions.add((method, decision))
+            decided.add((index, choice))
+        }
+        if let loss = loss.values.last ?? nil {
+            if loss == .late { late.add((id, arrive)) } else if loss == .reply { arrive() }
+            return reply.json(503, ["error": ["code": "STORE_UNAVAILABLE"]])
+        }
+        let answer = ["target_id": target(index), "disposition": choice]
+        arrive()
+        if outcome.values.last ?? nil != nil { receipt(id, reply) } else { OwnerFixture.accept(request, using: service, reply, data: answer) }
     }
 
     private func receipt(_ id: String, _ reply: LoopbackHTTPS.Reply) {
-        guard let item = sent.values.last(where: { $0.id == id })?.item else { return }
+        guard let item = sent.values.last(where: { $0.id == id })?.item else {
+            // A late decision arrives just after the server has looked, so this answer does not know it yet.
+            late.values.last { $0.id == id }?.arrive()
+            return reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: foreign.values.last == true ? [:] : ["Cache-Control": "no-store"])
+        }
         let data = ["target_id": target(item), "disposition": disposition(item)]
         if outcome.values.last ?? nil == nil { reply.json(OwnerFixture.receipt(id, data: data), headers: ["Cache-Control": "no-store"]) }
         else { reply.json(202, ["command_id": id, "command_outcome": "accepted", "operation_id": UUID().uuidString.lowercased()], headers: ["Cache-Control": "no-store"]) }

@@ -19,10 +19,10 @@ extension ChecklistClient {
         guard let scope = binding?.scope else { return [] }
         return try journal(scope).commands.filter { $0.settled != true && (!awaitingReceiptOnly || !$0.hasTerminalReceipt) }.map(\.admission.command_id)
     }
-    public func featureCommand(for target: DraftScope) throws -> (id: String, content: Data?)? {
+    public func featureCommand(for target: DraftScope) throws -> (id: String, content: Data?, arguments: Data)? {
         try checkJournalTarget(target)
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
-        return try journal(scope).commands.first { $0.feature?.scope == target }.map { ($0.admission.command_id, $0.feature?.content) }
+        return try journal(scope).commands.first { $0.feature?.scope == target }.map { ($0.admission.command_id, $0.feature?.content, $0.intent.arguments) }
     }
     func exactFeatureCommand(_ intent: OwnerIntent, scope: InstallationScope) throws -> String {
         try checkJournalTarget(intent.target)
@@ -52,6 +52,11 @@ extension ChecklistClient {
         value.commands.remove(at: index)
         if removeDraft { value.drafts.removeAll { $0.target == target } }
         try save(value, scope: scope)
+    }
+    /// A media decision leaves only with the server's own word that it holds no such command.
+    private func retireSuperseded(_ target: DraftScope, commandID id: String, absence reply: HTTPReply) throws {
+        let methods = ["media_context_approve", "media_context_reconcile"] + (reply.isAuthoritativeCommandAbsence ? ["media_decide", "media_adopt_suggestion"] : [])
+        try retireFeature(target, commandID: id, removeDraft: false) { !commandFlights.contains(id.opaqueID) && !$0.hasTerminalReceipt && $0.feature?.content != nil && methods.contains($0.intent.method) }
     }
     func checkJournalTarget(_ target: DraftScope) throws {
         try ensureOpen()
@@ -100,15 +105,15 @@ extension ChecklistClient {
         try checkConflict(intent, feature: nil, in: saved)
         return try await submit(.init(admission: Admission(command_id: commandID, command_admission: nil), intent: intent), scope: scope, firstSend: true, verifyTarget: verifyTarget)
     }
-    public func recoverCommand(_ id: String, retiringSupersededContext target: DraftScope? = nil) async throws -> CommandReceipt? {
-        try await recoverCommand(id, retiringSupersededContext: target, rejectedCutoverOperation: nil)
+    public func recoverCommand(_ id: String, retiringSuperseded target: DraftScope? = nil) async throws -> CommandReceipt? {
+        try await recoverCommand(id, retiringSuperseded: target, rejectedCutoverOperation: nil)
     }
     func recoverRejectedCutoverCommand(_ id: String, operation: String) async throws -> CommandReceipt? {
         guard operation.isWireUUID else { throw ClientError.invalidRequest }
-        return try await recoverCommand(id, retiringSupersededContext: nil, rejectedCutoverOperation: operation)
+        return try await recoverCommand(id, retiringSuperseded: nil, rejectedCutoverOperation: operation)
     }
 
-    private func recoverCommand(_ id: String, retiringSupersededContext target: DraftScope?, rejectedCutoverOperation: String?) async throws -> CommandReceipt? {
+    private func recoverCommand(_ id: String, retiringSuperseded target: DraftScope?, rejectedCutoverOperation: String?) async throws -> CommandReceipt? {
         try ensureOpen()
         guard id.isWireUUID, let scope = binding?.scope,
               let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }) else { throw ClientError.invalidRequest }
@@ -118,12 +123,7 @@ extension ChecklistClient {
         let status = reply.response.statusCode
         noteRefusal(status, project: command.intent.target.projectID)
         if status == 404 && (command.intent != CutoverBackup.intent || reply.isAuthoritativeCommandAbsence) {
-            if let target {
-                try retireFeature(target, commandID: id, removeDraft: false) {
-                    !commandFlights.contains(id.opaqueID) && !$0.hasTerminalReceipt && $0.feature?.content != nil &&
-                        ["media_context_approve", "media_context_reconcile"].contains($0.intent.method)
-                }
-            }
+            if let target { try retireSuperseded(target, commandID: id, absence: reply) }
             return nil
         }
         if [401, 404, 410].contains(status) { try reply.validate() }

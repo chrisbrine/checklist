@@ -67,10 +67,12 @@ package extension View {
 package struct OwnerReceiptView: View {
     let result: OwnerResult
     let title: String
+    /// What the owner has to know while the result is pending.
+    let waiting: String?
     let recover: (() -> Void)?
 
-    package init(result: OwnerResult, title: String, recover: (() -> Void)? = nil) {
-        (self.result, self.title, self.recover) = (result, title, recover)
+    package init(result: OwnerResult, title: String, waiting: String? = nil, recover: (() -> Void)? = nil) {
+        (self.result, self.title, self.waiting, self.recover) = (result, title, waiting, recover)
     }
 
     package var body: some View {
@@ -79,6 +81,7 @@ package struct OwnerReceiptView: View {
             case .pending(let id):
                 Label("\(title) pending", systemImage: "clock")
                     .checklistFont(.bodyStrong).accessibilityAddTraits(.isHeader)
+                if let waiting { Text(waiting).fixedSize(horizontal: false, vertical: true) }
                 receiptID(id)
                 if let recover { Button("Check receipt", action: recover) }
             case .committed(let id, let data):

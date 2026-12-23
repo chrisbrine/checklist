@@ -404,7 +404,7 @@ struct MediaReceipts: View {
             OwnerReceiptView(result: publication, title: "Publication", recover: refresh)
             if case .committed = publication, decision == nil { Text("Decision pending") }
         }
-        if let decision { OwnerReceiptView(result: decision, title: "Decision", recover: refresh) }
+        if let decision { OwnerReceiptView(result: decision, title: "Decision", waiting: MediaDecisionIssue.waiting, recover: refresh) }
         if let decision, case .committed(_, let data) = decision {
             facts(data, fields: ["target_id", "disposition"])
             if let acknowledge { Button("Acknowledge receipt", action: acknowledge).disabled(busy) }

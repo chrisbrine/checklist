@@ -366,11 +366,18 @@ draw its state and report presses.
   repeats it. The answer of an earlier read never replaces the one of a later read.
 - Decisions: an item has no open decision, one that is being sent, one without a final
   reply, or a recorded one with or without its receipt. While the reply is missing,
-  every view says "Decision pending" and offers Check receipt, and no other decision of
-  that item can be sent. The next change also looks for the reply. A refusal that
-  arrives late frees the item again and gives its reason. A receipt that
-  another view has already settled counts as settled. A recorded decision removes only
-  the text and the pick that it signed. What the owner typed since then stays.
+  every view says "Decision pending" and that it is not certain whether the server has
+  the decision. It offers Check receipt, and no other decision of that item can be sent.
+  The next change also looks for the reply. A refusal that arrives late frees the item
+  again and gives its reason. A receipt that another view has already settled counts as
+  settled. A recorded decision removes only the text and the pick that it signed. What
+  the owner typed since then stays.
+- A decision that never reached the server has one way out. The server takes a decision
+  only for the round revision, item revision and context token that it was signed for,
+  and none of them comes back. When one of them has changed, and the server's own
+  `NOT_FOUND` for the command comes after that, the item is free again. It keeps the
+  owner's note and says that the decision never arrived. No failure and no other 404
+  proves this. While nothing has changed, Retry original decision sends the same command.
 - The lists of Needs You read again when a decision is recorded, also when its form was
   closed meanwhile, and when a receipt is acknowledged. A receipt that waits stands alone
   in its form, also when this Mac published the round.

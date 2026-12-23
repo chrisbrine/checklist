@@ -419,7 +419,7 @@ struct MediaContextConfirmation: Codable, Equatable, Sendable {
         guard try !matches(review) else { return .pending(id) }
         let scope = MediaFeature.context.scope(for: review.entry)
         // Look again after reading the changed round in case the old action produced that change.
-        guard let receipt = try await client.recoverCommand(id, retiringSupersededContext: scope) else { return nil }
+        guard let receipt = try await client.recoverCommand(id, retiringSuperseded: scope) else { return nil }
         return try await OwnerResult.observe(receipt, feature: scope, using: client)
     }
 }

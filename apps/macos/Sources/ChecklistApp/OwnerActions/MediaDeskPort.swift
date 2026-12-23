@@ -77,7 +77,9 @@ struct MediaSentDecision: Equatable {
     }
 
     func receipt(_ sent: MediaSentDecision, _ entry: InboxEntry) async throws -> OwnerResult {
-        try await OwnerResult.recoverFeature(sent.id, target: MediaFeature.decision.scope(for: entry), using: client)
+        try await OwnerResult.recoverDecision(sent.id, feature: MediaFeature.decision.scope(for: entry), using: client) {
+            (try await header(), (try? await item(entry.id.id)) ?? .null)
+        }
     }
 
     func send(_ choice: MediaDecisionConfirmation, _ review: MediaReview, inspected: MediaInspection?, retry: String?) async throws -> OwnerResult {

@@ -94,6 +94,29 @@ final class MediaDeskModelTests: XCTestCase {
         XCTAssertEqual(state.changes, 1)
         XCTAssertTrue(world.signed.isEmpty)
     }
+
+    /// CL-833: the decision never reached the server. The item waits until the round moves on. Then it says so, keeps the owner's note and takes a decision again.
+    func testALostDecisionFreesTheItemWhenTheRoundMovesOn() async throws {
+        let world = MediaDeskWorld(), desk = MediaRoundDesk(world), state = desk.state(try MediaDeskWorld.entry("a"))
+        (world.isOpen, world.fate) = (true, .lost)
+        desk.open(state, isCard: false)
+        try await desk.refresh(state)
+        desk.typeOwn("Look.", in: state)
+        for signed in [0, 1] {
+            let review = try XCTUnwrap(state.review)
+            await desk.decide(.init(disposition: "needs_look", note: "Look.", winner: nil), on: review, Set(review.evidence), in: state)
+            XCTAssertEqual(world.signed.count, signed)
+            guard signed == 0 else { break }
+            try await desk.refresh(state)
+            XCTAssertTrue(state.decision.isUnknown)
+            (world.fate, _) = (.recorded, world.changeContext())
+            try await desk.refresh(state)
+            XCTAssertEqual(state.decision, .none)
+            XCTAssertEqual(state.problems, [ownerIssue(MediaDecisionIssue.neverArrived)])
+            XCTAssertEqual([state.note.own, String(state.changes)], ["Look.", "1"])
+        }
+        XCTAssertTrue(state.decision.isReceipt)
+    }
 }
 
 /// Time and checks of a run.
@@ -177,6 +200,8 @@ extension MediaDeskRun {
         await drain()
         for name in names { if let state = state(name) { checkAge(name, state) } }
         world.answerAll()
+        // A lost decision has its way out when the round moves on.
+        world.changeContext()
         closeCloserLook()
         closeNeedsYou()
         if !isPageOpen { enter() }

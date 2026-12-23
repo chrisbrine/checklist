@@ -13,7 +13,7 @@ import XCTest
     }
 
     /// What happens to a decision that arrives at the server.
-    enum Fate: CaseIterable { case recorded, replyLost, late, refusedLater, refused, ended, offline }
+    enum Fate: CaseIterable { case recorded, replyLost, late, lost, refusedLater, refused, ended, offline }
 
     struct Signed: Equatable {
         let item: String, target: String
@@ -24,6 +24,8 @@ import XCTest
         let sent: MediaSentDecision, signed: Signed
         /// Whether the reply is recorded or refused. Nil while it is open.
         var isRecorded: Bool?
+        /// Where the item and the round stood when a decision set out that never reached the server.
+        var lostAt: [Int]?
     }
 
     var items = ["a": Item(), "b": Item(), "c": Item()]
@@ -63,6 +65,7 @@ import XCTest
         return answered.contains(item) && links[item] == nil || open.contains(item) && isDecided
     }
 
+    private func place(_ item: String) -> [Int] { [items[item]?.revision ?? 0, context] }
     private func target(_ item: String) -> String { "target-\(item)-\(items[item]?.target ?? 0)" }
 
     // MARK: Events
@@ -81,7 +84,7 @@ import XCTest
 
     /// The open replies arrive.
     func answerAll() {
-        for (item, link) in links where link.isRecorded == nil { links[item]?.isRecorded = link.sent.id.hasSuffix("refused") ? false : true }
+        for (item, link) in links where link.isRecorded == nil && link.lostAt == nil { links[item]?.isRecorded = link.sent.id.hasSuffix("refused") ? false : true }
         for link in links.values where link.isRecorded == true && !signed.contains(link.signed) { record(link.signed) }
     }
 
@@ -135,6 +138,10 @@ import XCTest
         await gate()
         if failsReads { throw ClientError.offline }
         guard let link = links[entry.id.id], link.sent == sent else { throw ClientError.invalidRequest }
+        if let place = link.lostAt, place != self.place(entry.id.id) {
+            links[entry.id.id] = nil
+            throw MediaDecisionIssue.neverArrived
+        }
         guard let isRecorded = link.isRecorded else { return .pending(sent.id) }
         if isRecorded { return reply(link.signed, sent.id) }
         links[entry.id.id] = nil
@@ -162,6 +169,11 @@ import XCTest
         default: break
         }
         if let retry {
+            if let place = links[item]?.lostAt {
+                guard place == self.place(item) else { throw ClientError.stale }
+                links[item]?.lostAt = nil
+                links[item]?.isRecorded = true
+            }
             answerAll()
             return try await receipt(.init(id: retry, choice: choice), review.entry)
         }
@@ -180,7 +192,7 @@ import XCTest
         commands += 1
         let sent = MediaSentDecision(id: "command-\(commands)" + (fate == .refusedLater ? "-refused" : ""), choice: decision.choice)
         let isRecorded = fate == .recorded || fate == .replyLost
-        links[decision.item] = Link(sent: sent, signed: decision, isRecorded: isRecorded ? true : nil)
+        links[decision.item] = Link(sent: sent, signed: decision, isRecorded: isRecorded ? true : nil, lostAt: fate == .lost ? place(decision.item) : nil)
         if isRecorded { record(decision) }
         return sent
     }
