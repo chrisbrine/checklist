@@ -5,6 +5,7 @@ import XCTest
 @testable import ChecklistStyle
 
 /// The windows of the tests never open, so they say here whether their pictures are seen.
+/// Every page shows at least two cards and keeps the owner's notes, as in the app.
 @MainActor
 class MediaPageCase: XCTestCase {
     static var isActive = true
@@ -19,6 +20,24 @@ class MediaPageCase: XCTestCase {
 
     func playing(_ view: HostedView) -> [TakeCanvas] { view.views(TakeCanvas.self).filter { $0.shown != nil } }
     func accept(_ item: Int) -> String { "Accept, " + MediaPageNetwork.name(item) }
+    func keep(_ item: Int) -> String { "Keep, " + MediaPageNetwork.name(item) }
+
+    /// The note boxes from the top of the page down.
+    func notes(_ view: HostedView) -> [NSTextField] { view.views(NSTextField.self).filter(\.isEditable) }
+
+    func type(_ text: String, into field: NSTextField) {
+        field.stringValue = text
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+    }
+
+    func page(_ view: HostedView) throws -> NSScrollView {
+        try XCTUnwrap(view.views(NSScrollView.self).max { $0.bounds.height < $1.bounds.height })
+    }
+
+    func move(_ scroll: NSScrollView, _ distance: CGFloat) {
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY + distance))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
 }
 
 /// CL-824: the round page plays each take beside its decision. The tests look at the drawn pixels.
@@ -28,7 +47,7 @@ final class MediaPageTests: MediaPageCase {
     /// A still box, a poster, a paused take or another file fails here.
     func testEachTakeInViewDrawsItsOwnMovingFrames() async throws {
         let network = try await MediaPageNetwork([alone, alone])
-        try await network.open(size: CGSize(width: 868, height: 1_250)) { views, _ in
+        try await network.open { views, _ in
             let view = views[0]
             try await view.wait("two takes in view") { self.playing(view).count >= 2 }
             let takes = playing(view).prefix(2).map { $0 }
@@ -79,9 +98,9 @@ final class MediaPageTests: MediaPageCase {
     func testKeepAdoptsExactlyTheSuggestion() async throws {
         for disposition in ["accepted", "needs_look", "changes_requested"] {
             let take = MediaPageNetwork.Take(suggestion: (disposition, MediaPageNetwork.note))
-            let network = try await MediaPageNetwork([take])
+            let network = try await MediaPageNetwork([take, alone])
             try await network.open { views, fixture in
-                let view = views[0], keep = "Keep, " + MediaPageNetwork.name(0)
+                let view = views[0], keep = keep(0)
                 fixture.device.permit(4)
                 try await view.wait("the note of the suggestion") { view.shows(MediaPageNetwork.note) }
                 XCTAssertFalse(view.texts.contains { $0.contains("Recorded worker") })
@@ -98,14 +117,12 @@ final class MediaPageTests: MediaPageCase {
     }
 
     func testAChangedNoteIsTheOwnersOwnDecision() async throws {
-        let network = try await MediaPageNetwork([.init(suggestion: ("accepted", MediaPageNetwork.note))])
+        let network = try await MediaPageNetwork([.init(suggestion: ("accepted", MediaPageNetwork.note)), alone])
         try await network.open { views, fixture in
-            let view = views[0], keep = "Keep, " + MediaPageNetwork.name(0)
+            let view = views[0]
             fixture.device.permit(4)
-            try await view.wait("the watched loop") { view.isEnabled(keep) }
-            let field = try XCTUnwrap(view.views(NSTextField.self).first { $0.stringValue == MediaPageNetwork.note })
-            field.stringValue = "The arms jump."
-            field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+            try await view.wait("the watched loop") { view.isEnabled(self.keep(0)) }
+            type("The arms jump.", into: notes(view)[0])
             try await view.press("Accept (suggested), " + MediaPageNetwork.name(0))
             try await view.wait("the decision") { network.decisions.values.count == 1 }
             let sent = try XCTUnwrap(network.decisions.values.first)
@@ -115,7 +132,7 @@ final class MediaPageTests: MediaPageCase {
     }
 
     func testClearFlagRemovesTheAdviceAndItsNoteAndDecidesNothing() async throws {
-        let network = try await MediaPageNetwork([.init(suggestion: ("needs_look", MediaPageNetwork.note))])
+        let network = try await MediaPageNetwork([.init(suggestion: ("needs_look", MediaPageNetwork.note)), alone])
         try await network.open { views, fixture in
             let view = views[0], flag = "Clear flag, " + MediaPageNetwork.name(0)
             fixture.device.permit(2)
@@ -129,11 +146,11 @@ final class MediaPageTests: MediaPageCase {
 
     /// The earlier take wins over the model sheet, stands beside the take at the same size and runs in step with it.
     func testTheEarlierTakePlaysInStepBesideTheTake() async throws {
-        let network = try await MediaPageNetwork([compared])
-        try await network.open { views, _ in
+        let network = try await MediaPageNetwork([compared, alone])
+        try await network.open(size: CGSize(width: 868, height: 850)) { views, _ in
             let view = views[0]
-            try await view.wait("three pictures") { self.playing(view).count == 3 }
-            let pictures = view.views(TakeCanvas.self).sorted { view.place($0).minX < view.place($1).minX }.sorted { $0.bounds.width > $1.bounds.width }
+            try await view.wait("four pictures") { self.playing(view).count == 4 }
+            let pictures = view.views(TakeCanvas.self).prefix(3).sorted { view.place($0).minX < view.place($1).minX }.sorted { $0.bounds.width > $1.bounds.width }
             XCTAssertEqual(pictures[0].bounds.size, pictures[1].bounds.size)
             XCTAssertGreaterThanOrEqual(pictures[0].bounds.width, 380)
             XCTAssertLessThan(pictures[2].bounds.width, 120, "The model sheet stays reachable as a small picture")

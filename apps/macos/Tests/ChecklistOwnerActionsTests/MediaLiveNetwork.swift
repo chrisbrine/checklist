@@ -1,4 +1,5 @@
 import SwiftUI
+@_exported import ChecklistTestViews
 import XCTest
 @testable import ChecklistApp
 @testable import ChecklistMedia

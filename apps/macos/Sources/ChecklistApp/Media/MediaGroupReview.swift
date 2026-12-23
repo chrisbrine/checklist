@@ -47,7 +47,7 @@ struct MediaGroupReview: View {
             .onChange(of: access.refresh) { _, version in page.version = version }
             .onAppear { page.open(); if reduceMotion { page.paused = true } }
             .onDisappear { page.close() }
-            .sheet(item: $request) { action in
+            .sheet(item: $request, onDismiss: { page.version = UUID() }) { action in
                 MediaGroupInspection(api: api, header: header, action: action, changed: changed, access: access)
             }
     }

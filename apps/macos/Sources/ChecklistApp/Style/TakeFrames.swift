@@ -64,7 +64,8 @@ actor TakeReel {
 
     private static func images(_ url: URL, limit: MediaPlaybackBudget.Limit) throws -> TakeReel {
         let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard bytes > 0, bytes <= limit.bytesPerTake else { throw MediaPlaybackBudget.Refusal.capacity }
+        guard bytes > 0 else { throw MediaPlaybackBudget.Refusal.empty }
+        guard bytes <= limit.bytesPerTake else { throw MediaPlaybackBudget.Refusal.size(bytes, over: limit.bytesPerTake) }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), let first = image(source, 0) else {
             throw MediaPlaybackBudget.Refusal.decoding
         }

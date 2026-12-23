@@ -18,13 +18,36 @@ package enum MediaTakeLabel {
     }
 
     /// The rate that the item states. Without one, a clip keeps its own.
-    static func rate(_ metadata: WatchValue) -> Double? {
-        metadata["frame_rate"].display.flatMap(Double.init).flatMap { (0.1...120).contains($0) ? $0 : nil }
+    static func rate(_ metadata: WatchValue, _ schema: WatchValue) -> Double? {
+        let layout = schema["layout"], field = layout["frame_rate_field_id"].string ?? "frame_rate"
+        return [metadata[field], layout["frame_rate"]].compactMap { $0.display.flatMap(Double.init) }.first { (1...240).contains($0) }
     }
 
     private static func words(_ value: String?) -> String? {
         let text = (value ?? "").split { $0 == "_" || $0.isWhitespace }.joined(separator: " ")
         return text.isEmpty ? nil : text.prefix(1).uppercased() + text.dropFirst()
+    }
+}
+
+/// A value on the card that a suggestion may fill in. What the suggestion filled in belongs to it and leaves with it.
+/// What the owner typed or picked belongs to the owner: it stays, and only it is saved.
+struct MediaAdvised: Equatable {
+    var value = ""
+    private var filled: String?
+    private var suggestion: String?
+
+    /// The owner's own value, or nothing while the suggestion's stands there. The saved decisions read and write only this.
+    var own: String {
+        get { value == filled ? "" : value }
+        set { if !newValue.isEmpty || value != filled { (value, filled) = (newValue, nil) } }
+    }
+
+    /// Fills in the advice of a new suggestion, once, where the owner has nothing.
+    mutating func follow(_ suggestion: String?, _ advice: String?) {
+        guard suggestion != self.suggestion else { return }
+        let isFree = own.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (self.suggestion, filled) = (suggestion, isFree ? advice ?? "" : nil)
+        if isFree { value = advice ?? "" }
     }
 }
 
@@ -35,6 +58,8 @@ struct MediaSuggestion: Equatable {
     let id: String
     let disposition: String
     let note: String
+    /// The candidate that an approval of this suggestion signs.
+    let winner: String?
     private let author: String?
     private let fromCheck: Bool
 
@@ -45,6 +70,7 @@ struct MediaSuggestion: Equatable {
         self.id = id
         self.disposition = disposition
         note = Self.trimmed(row["note"].string)
+        winner = item["suggestions"].array.first { $0["id"].string == id }?["winner_id"].string
         // The server has no name for a worker and says so with these words.
         let name = Self.trimmed(row["author_display"].string)
         author = name.isEmpty || name == "Recorded worker" ? nil : name
@@ -68,8 +94,11 @@ struct MediaSuggestion: Equatable {
         }
     }
 
-    /// The owner changed neither the choice nor the note.
-    func keeps(_ disposition: String, note: String) -> Bool { disposition == self.disposition && Self.trimmed(note) == self.note }
+    /// The owner changed neither the choice nor the note, and picked no other candidate.
+    func keeps(_ disposition: String, note: String, winner: String?) -> Bool {
+        guard disposition == self.disposition, Self.trimmed(note) == self.note else { return false }
+        return disposition != "accepted" || winner == nil || winner.opaqueID == self.winner.opaqueID
+    }
 
     private static func trimmed(_ text: String?) -> String { (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 }
@@ -82,7 +111,7 @@ extension MediaReview {
     func action(for choice: MediaDecisionConfirmation, inspected: MediaInspection?, client: ChecklistClient) throws -> OwnerAction {
         let own = try decision(choice.disposition, note: choice.note, winner: choice.winner, inspected: inspected, client: client)
         guard let kept = choice.suggestion else { return own }
-        guard let suggestion, suggestion.id == kept, suggestion.keeps(choice.disposition, note: choice.note)
+        guard let suggestion, suggestion.id == kept, suggestion.keeps(choice.disposition, note: choice.note, winner: choice.winner)
         else { throw WatchIssue.changed }
         var fields = fence.fields
         fields["suggestion_id"] = .string(suggestion.id)
@@ -122,8 +151,19 @@ struct MediaPieces {
         }
         let compared = named.first { TakeKind(name: $0.original.name) == .movie } ?? named.first
         let takes = drawn.filter { original in !references.contains { $0.original == original } }
-        main = takes.map { Piece(original: $0, label: compared == nil ? "Take" : "New take") } + (compared.map { [$0] } ?? [])
+        main = takes.map { take in
+            let candidate = Self.candidate(of: take.reference, in: item).map(MediaReview.candidate)
+            return Piece(original: take, label: candidate ?? (compared == nil ? "Take" : "New take"))
+        } + (compared.map { [$0] } ?? [])
         others = named.filter { $0.original != compared?.original }
+    }
+
+    /// The place of the candidate that shows this original, when the owner chooses between several.
+    private static func candidate(of reference: OpaqueID, in item: WatchValue) -> Int? {
+        let ids = item["target"]["candidate_ids"].array.map(\.string.opaqueID)
+        guard ids.count > 1 else { return nil }
+        let shown = item["candidates"].array.first { slots(.object(["candidates": .array([$0]), "originals": item["originals"]]))[reference] != nil }
+        return shown.flatMap { ids.firstIndex(of: $0["id"].string.opaqueID) }
     }
 
     /// The slot of each reference ID.

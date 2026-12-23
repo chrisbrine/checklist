@@ -55,18 +55,15 @@ struct MediaDecisionCard<Extra: View>: View {
     let clear: (MediaSuggestion) -> Void
     @ViewBuilder let extra: () -> Extra
 
-    @Environment(\.mediaDecisionDrafts) private var drafts
     @State private var missing: String?
-    @State private var seeded: String?
 
     var body: some View {
         MediaCardPictures(pieces: .init(review.evidence, item: review.item, schema: review.round["type_revision"]["schema"]), client: client,
-                          page: page, inspected: $inspected, missing: $missing, framesPerSecond: MediaTakeLabel.rate(review.metadata)) {
+                          page: page, inspected: $inspected, missing: $missing, framesPerSecond: MediaTakeLabel.rate(review.metadata, review.round["type_revision"]["schema"])) {
             if let text = review.metadata["hint"].display, !text.isEmpty { MediaCardHint(text: text) }
             if canDecide, !review.dispositions.isEmpty { decision }
             extra()
         }
-        .task(id: review.suggestion?.id) { await seedNote() }
     }
 
     @ViewBuilder private var decision: some View {
@@ -78,7 +75,7 @@ struct MediaDecisionCard<Extra: View>: View {
             HStack(spacing: Spacing.small) { buttons }
             VStack(alignment: .leading, spacing: Spacing.small) { buttons }
         }.disabled(busy)
-        OwnerStepHint(text: busy ? "Working…" : blocked ?? noteStep)
+        OwnerStepHint(text: busy ? "Working…" : blocked ?? next)
     }
 
     private func advice(_ suggestion: MediaSuggestion) -> some View {
@@ -109,8 +106,9 @@ struct MediaDecisionCard<Extra: View>: View {
 
     /// An unchanged suggestion is kept as it is. Any other choice or note is the owner's own decision.
     private func confirmation(_ choice: String) -> MediaDecisionConfirmation {
-        .init(disposition: choice, note: note, winner: review.candidates.count > 1 && !winner.isEmpty ? winner : nil,
-              suggestion: review.suggestion.flatMap { $0.keeps(choice, note: note) ? $0.id : nil })
+        let winner = review.candidates.count > 1 && !winner.isEmpty ? winner : nil
+        return .init(disposition: choice, note: note, winner: winner,
+                     suggestion: review.suggestion.flatMap { $0.keeps(choice, note: note, winner: winner) ? $0.id : nil })
     }
 
     private var name: String { MediaTakeLabel.text(review.metadata) ?? review.target.text("title") ?? review.targetID }
@@ -121,17 +119,10 @@ struct MediaDecisionCard<Extra: View>: View {
         return step == MediaDecisionStep.inspection(review, inspected: inspected) ? missing ?? step : step
     }
 
-    private var noteStep: String? {
-        note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Write a note to request changes." : nil
-    }
-
-    /// The suggestion's note goes once into an empty note box. A note that the owner saved before comes first.
-    private func seedNote() async {
-        guard let suggestion = review.suggestion, seeded != suggestion.id, !suggestion.note.isEmpty else { return }
-        let saved = try? await drafts?.read(client, .init(review.entry.id.project ?? "", review.roundID))[review.entry.id.id.opaqueID]
-        guard !Task.isCancelled else { return }
-        seeded = suggestion.id
-        if note.isEmpty, saved?["note"].string?.isEmpty != false { note = suggestion.note }
+    /// What a single button still needs.
+    private var next: String? {
+        if review.candidates.count > 1, winner.isEmpty { return "Choose the approved candidate to accept one." }
+        return note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Write a note to request changes." : nil
     }
 }
 

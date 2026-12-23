@@ -134,10 +134,18 @@ struct TakePicture: NSViewRepresentable {
         if let scroll = enclosingScrollView {
             scroll.contentView.postsBoundsChangedNotifications = true
             center.addObserver(self, selector: #selector(changed), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
-            center.addObserver(self, selector: #selector(changed), name: NSView.frameDidChangeNotification, object: scroll.documentView)
+            // SwiftUI places the cards a moment after the page scrolled, so every view between the picture and the page counts.
+            for view in sequence(first: self as NSView, next: \.superview) {
+                view.postsFrameChangedNotifications = true
+                center.addObserver(self, selector: #selector(changed), name: NSView.frameDidChangeNotification, object: view)
+                if view === scroll.documentView { break }
+            }
         }
         look()
     }
+
+    override func viewDidHide() { super.viewDidHide(); look() }
+    override func viewDidUnhide() { super.viewDidUnhide(); look() }
 
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)

@@ -57,17 +57,26 @@ private struct MediaRetainedTake: View {
     let refresh: UUID?
     @State private var item: WatchValue?
     @State private var issue: String?
+    @State private var attempt = 0
 
     var body: some View {
         Group {
+            if let issue {
+                MediaError(message: issue)
+                Button("Retry") { attempt += 1 }
+            }
             if let item { MediaRetainedInspection(item: item, client: api.client, schema: header["type_revision"]["schema"]) }
-            else if let issue { MediaError(message: issue) }
-            else { ProgressView("Opening item…") }
+            else if issue == nil { ProgressView("Opening item…") }
         }
-        .task(id: refresh) {
+        .task(id: Read(change: refresh, attempt: attempt)) {
             do { (item, issue) = (try await api.item(row, in: header), nil) }
-            catch { if !Task.isCancelled { (item, issue) = (nil, ownerIssue(error)) } }
+            catch { if !Task.isCancelled { issue = ownerIssue(error) } }
         }
+    }
+
+    private struct Read: Equatable {
+        let change: UUID?
+        let attempt: Int
     }
 }
 

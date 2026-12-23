@@ -9,7 +9,7 @@ import XCTest
 final class MediaPageStateTests: MediaPageCase {
     func testFourteenTakesAreDecidedByScrollingAndOnlyThoseInViewHoldPictures() async throws {
         let network = try await MediaPageNetwork(Array(repeating: alone, count: 14))
-        try await network.open { views, fixture in
+        try await network.open(size: CGSize(width: 868, height: 636)) { views, fixture in
             let view = views[0]
             fixture.device.permit(40)
             try await view.wait("the first take") { !self.playing(view).isEmpty }
@@ -29,7 +29,7 @@ final class MediaPageStateTests: MediaPageCase {
     /// The next take is half in view for more than one loop. It counts only after it was wholly in view.
     func testATakePartlyInViewDoesNotCount() async throws {
         let network = try await MediaPageNetwork([alone, alone])
-        try await network.open { views, _ in
+        try await network.open(size: CGSize(width: 868, height: 636)) { views, _ in
             let view = views[0]
             try await view.wait("the first watched loop") { view.isEnabled(self.accept(0)) }
             let scroll = try self.page(view)
@@ -42,18 +42,9 @@ final class MediaPageStateTests: MediaPageCase {
         }
     }
 
-    private func move(_ scroll: NSScrollView, _ distance: CGFloat) {
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY + distance))
-        scroll.reflectScrolledClipView(scroll.contentView)
-    }
-
     /// The pictures that the owner sees from edge to edge.
     private func whole(_ view: HostedView, in scroll: NSScrollView) -> Bool {
         view.views(TakeCanvas.self).contains { view.place(scroll).insetBy(dx: -1, dy: -1).contains(view.place($0)) }
-    }
-
-    private func page(_ view: HostedView) throws -> NSScrollView {
-        try XCTUnwrap(view.views(NSScrollView.self).max { $0.bounds.height < $1.bounds.height })
     }
 
     /// Goes down the page like the owner does, until something is in reach.
@@ -68,31 +59,38 @@ final class MediaPageStateTests: MediaPageCase {
         XCTAssertTrue(whole(view, in: scroll), "No picture was wholly in view")
     }
 
-    func testAReplacedTargetNeedsItsOwnLoop() async throws {
-        let network = try await MediaPageNetwork([alone])
-        try await network.open { views, fixture in
-            let view = views[0]
-            fixture.device.permit(4)
-            try await view.wait("the watched loop") { view.isEnabled(self.accept(0)) }
-            network.replaced.add(0)
-            try await view.press("Refresh round")
-            try await view.wait("the original of the new target") { network.downloads == 2 }
-            XCTAssertFalse(view.isEnabled(self.accept(0)), "The loop of the old target still counts")
-            try await view.press(self.accept(0))
-            try await view.wait("the decision of the new target") { network.decisions.values.count == 1 }
+    /// The take is replaced by a new target, or its original has a new digest on the same target.
+    func testAReplacedOriginalNeedsItsOwnLoop() async throws {
+        let other = try await PageClip.movie(3)
+        for hasNewTarget in [true, false] {
+            let network = try await MediaPageNetwork([alone, alone])
+            try await network.open { views, fixture in
+                let view = views[0]
+                fixture.device.permit(4)
+                try await view.wait("the watched loop") { view.isEnabled(self.accept(0)) }
+                if hasNewTarget { network.replaced.add(0) } else { network.faults.add((0, other, true)) }
+                try await view.press("Refresh round")
+                try await view.wait("the new original") { network.downloads == 3 }
+                XCTAssertFalse(view.isEnabled(accept(0)), "The loop of the old original still counts")
+                try await view.press(accept(0))
+                try await view.wait("the decision of the new original") { network.decisions.values.count == 1 }
+            }
         }
     }
 
     func testAFailedTakeSaysWhyAndRetryPlaysIt() async throws {
-        let network = try await MediaPageNetwork([alone])
+        let network = try await MediaPageNetwork([alone, alone])
         network.failing.add("media_original_read")
         try await network.open { views, _ in
             let view = views[0]
             try await view.wait("the reason") { view.shows("Request refused · STORE_UNAVAILABLE") && view.shows("“Take” did not load. Press Retry.") }
             XCTAssertTrue(view.views(TakeCanvas.self).isEmpty, "A failed take shows no still box")
             network.failing.add(nil)
-            try await view.press("Retry")
-            try await view.wait("the playing take") { !self.playing(view).isEmpty && view.isEnabled(self.accept(0)) }
+            for take in 1...2 {
+                try await view.press("Retry")
+                try await view.wait("playing take \(take)") { self.playing(view).count == take }
+            }
+            try await view.wait("the watched loops") { view.isEnabled(self.accept(0)) && view.isEnabled(self.accept(1)) }
         }
     }
 
@@ -114,7 +112,7 @@ final class MediaPageStateTests: MediaPageCase {
     }
 
     func testAChangeThatEndsTheSendingSaysSoAndSendsNothing() async throws {
-        let network = try await MediaPageNetwork([alone])
+        let network = try await MediaPageNetwork([alone, alone])
         try await network.open { views, fixture in
             let view = views[0], text = "The round changed at that moment, so nothing was sent. Press again."
             fixture.device.permit(8)
@@ -146,10 +144,10 @@ final class MediaPageStateTests: MediaPageCase {
 
     func testAPausedPageSaysWhatToDoAndPlaysAgain() async throws {
         Self.isActive = false
-        let network = try await MediaPageNetwork([alone])
+        let network = try await MediaPageNetwork([alone, alone])
         try await network.open { views, _ in
             let view = views[0]
-            try await view.wait("the take") { !self.playing(view).isEmpty }
+            try await view.wait("the takes") { self.playing(view).count == 2 }
             try await view.press("Pause all takes")
             Self.isActive = true
             try await view.wait("the hint") { view.shows("Playback is paused. Press Play, then watch one full loop of “Take”.") }

@@ -1,9 +1,11 @@
 import AVFoundation
 import ImageIO
 import SwiftUI
+@_exported import ChecklistTestViews
 import UniformTypeIdentifiers
 @testable import ChecklistMedia
 @testable import ChecklistOwner
+@testable import ChecklistPreferences
 @testable import ChecklistStyle
 @testable import ChecklistTransport
 
@@ -14,12 +16,12 @@ enum PageClip {
     /// How a video without colour information shows these shades.
     static let drawnShades = [0.16, 0.41, 0.6, 0.76]
 
-    static func movie(_ clip: Int) async throws -> Data {
+    static func movie(_ clip: Int, size: (width: Int, height: Int) = (512, 512)) async throws -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("clip-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 512, AVVideoHeightKey: 512,
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
         ])
         let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferCGImageCompatibilityKey as String: true,
@@ -30,10 +32,10 @@ enum PageClip {
         for number in 0..<8 {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
             var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, 512, 512, kCVPixelFormatType_32BGRA, nil, &buffer)
+            CVPixelBufferCreate(nil, size.width, size.height, kCVPixelFormatType_32BGRA, nil, &buffer)
             guard let buffer else { throw CocoaError(.fileWriteUnknown) }
             CVPixelBufferLockBaseAddress(buffer, [])
-            draw(clip, number, size: (512, 512), into: CVPixelBufferGetBaseAddress(buffer), row: CVPixelBufferGetBytesPerRow(buffer))
+            draw(clip, number, size: size, into: CVPixelBufferGetBaseAddress(buffer), row: CVPixelBufferGetBytesPerRow(buffer))
             CVPixelBufferUnlockBaseAddress(buffer, [])
             frames.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(number), timescale: 8))
         }
@@ -74,6 +76,16 @@ final class MediaPageNetwork: @unchecked Sendable {
         var suggestion: (disposition: String, note: String)?
         /// Slot and file name of each original.
         var files: [(slot: String, name: String)] = [("take", "take.mp4")]
+        /// The second file is a second candidate.
+        var isPair = false
+    }
+
+    /// What an agent suggests now for an item.
+    struct Advice: Sendable {
+        let item: Int
+        var id = "corrected"
+        let disposition, note: String
+        var winner: String?
     }
 
     static let note = "Good. Both open palms scoop low and come up together, so it reads as picking things up. Small flaws: the hands stop at " +
@@ -86,6 +98,12 @@ final class MediaPageNetwork: @unchecked Sendable {
     let decisions = Record<(method: String, fields: [String: String])>()
     /// An item whose target changed, a path that fails now, and one that answers late.
     let replaced = Record<Int>(), failing = Record<String?>(), slow = Record<String?>()
+    let advice = Record<Advice>(), contexts = Record<String>()
+    /// Other bytes for the take of an item. The item names their digest, or still that of the right file.
+    let faults = Record<(item: Int, bytes: Data?, isNamed: Bool)>()
+    /// The outcome of the next decisions: "pending" leaves it open.
+    let outcome = Record<String?>()
+    private let sent = Record<(id: String, item: Int)>()
     private let decided = Record<(item: Int, disposition: String)>(), dismissed = Record<Int>(), leases = Record<String>()
     private let clips: [Data], sheet: Data
     private let grant = UUID().uuidString.lowercased()
@@ -100,7 +118,7 @@ final class MediaPageNetwork: @unchecked Sendable {
 
     var downloads: Int { leases.values.count }
 
-    @MainActor func open(size: CGSize = CGSize(width: 868, height: 636), scale: CGFloat = 1, mode: ColorScheme = .light, windows: Int = 1,
+    @MainActor func open(size: CGSize = CGSize(width: 868, height: 1_300), scale: CGFloat = 1, mode: ColorScheme = .light, windows: Int = 1,
                          _ test: ([HostedView], OwnerFixture) async throws -> Void) async throws {
         let fixture = try OwnerFixture { [self] request, reply, service in
             guard let path = slow.values.last ?? nil, request.path.contains(path) else { return respond(request, reply, service) }
@@ -108,14 +126,28 @@ final class MediaPageNetwork: @unchecked Sendable {
             return true
         }
         try await fixture.withSession { _ in
-            let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: "page", countingTakes: true)
-            let views = (0..<windows).map { _ in
-                HostedView(MediaWorkspace(project: "p", client: fixture.client, configuration: configuration) { _ in }
-                    .environment(\.checklistTextScale, scale).font(.system(size: 13 * scale))
-                    .background(Color(nsColor: .windowBackgroundColor)).colorScheme(mode), size: size, mode: mode)
-            }
+            var views: [HostedView] = []
+            for _ in 0..<windows { views.append(try await Self.page(fixture, size: size, scale: scale, mode: mode)) }
             defer { views.forEach { $0.close() } }
             try await test(views, fixture)
+        }
+    }
+
+    /// The page as the app shows it, with the decisions that the owner has not sent.
+    @MainActor static func page(_ fixture: OwnerFixture, size: CGSize = CGSize(width: 868, height: 1_300), scale: CGFloat = 1,
+                                mode: ColorScheme = .light) async throws -> HostedView {
+        let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: UUID().uuidString, countingTakes: true)
+        return HostedView(MediaWorkspace(project: "p", client: fixture.client, configuration: configuration) { _ in }
+            .environment(\.mediaDecisionDrafts, StoredMediaDecisions.hooks)
+            .environment(\.checklistTextScale, scale).font(.system(size: 13 * scale))
+            .background(Color(nsColor: .windowBackgroundColor)).colorScheme(mode), size: size, mode: mode)
+    }
+
+    /// The notes that this Mac keeps for the owner, by item. A read that meets a running save starts again.
+    @MainActor static func notes(_ fixture: OwnerFixture) async throws -> [OpaqueID: WatchValue] {
+        while true {
+            do { return try await StoredMediaDecisions.read(fixture.client, .init("p", "round")) }
+            catch ClientError.stale { try await Task.sleep(for: .milliseconds(10)) }
         }
     }
 
@@ -126,7 +158,8 @@ final class MediaPageNetwork: @unchecked Sendable {
         switch request.path {
         case "/v1/workspace":
             let rows = takes.indices.filter { disposition($0) == "pending" }.map { index in
-                mediaEntry(item(index), state: "open", target: target(index)).merging(["round_id": "round"]) { $1 }
+                ["id": item(index), "kind": "media", "project_id": "p", "project_name": "Fixture project", "title": "Review item", "status": "open",
+                 "target_id": target(index), "round_id": "round", "round_state": "open"]
             }
             OwnerFixture.respond(reply, data: ["owner_inbox": ["version": 1, "status": "open", "actionable_count": rows.count, "has_more": false,
                                                                "next_cursor": NSNull(), "rows": rows]])
@@ -142,6 +175,7 @@ final class MediaPageNetwork: @unchecked Sendable {
         case "/v1/commands/media_original_read": return lease(request, reply, service)
         case "/v1/commands/media_decide", "/v1/commands/media_adopt_suggestion", "/v1/commands/media_suggestion_dismiss":
             command(request, reply, service)
+        case let path where sent.values.contains { path == "/v1/commands/" + $0.id }: receipt(String(path.split(separator: "/").last ?? ""), reply)
         default: return transfer(request, reply)
         }
         return true
@@ -159,6 +193,12 @@ final class MediaPageNetwork: @unchecked Sendable {
         ["character": "Grub", "animation_label": "gather", "direction": "SE", "take": "take \(index + 1)", "frame_rate": 8, "hint": Self.hint]
     }
 
+    /// What the item says about a file, and what the server sends for it.
+    private func bytes(_ index: Int, _ name: String, sent: Bool) -> Data {
+        if name == "take.mp4", let fault = faults.values.last(where: { $0.item == index }), let bytes = fault.bytes, sent || fault.isNamed { return bytes }
+        return bytes(index, name)
+    }
+
     private func bytes(_ index: Int, _ name: String) -> Data {
         name.hasSuffix(".png") ? sheet : clips[(index + (name.contains("earlier") ? 1 : 0)) % clips.count]
     }
@@ -166,7 +206,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     private var round: [String: Any] {
         let slots = [("take", "Take"), ("model_sheet", "Model sheet"), ("concept_art", "Concept art"), ("reference", "Earlier take")]
         return ["id": "round", "project_id": "p", "type_id": "video", "title": "Chapter 1 quests, part A: Posy reach, Grub gather, Scamper set down",
-                "state": "open", "revision": 2 + dismissed.values.count, "observed_context_token": "context", "attention": [[String: Any]](),
+                "state": "open", "revision": 2 + dismissed.values.count, "observed_context_token": contexts.values.last ?? "context", "attention": [[String: Any]](),
                 "manifest": ["id": "manifest", "digest": fixtureDigest],
                 "type_revision": ["schema": [
                     "layout": ["kind": "video_compare", "loop": true, "review_in_draft": true, "primary_slot_id": "take",
@@ -181,9 +221,9 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     private func detail(_ index: Int) -> [String: Any] {
-        let take = takes[index], candidate = "candidate-\(index)"
+        let take = takes[index], candidate = "candidate-\(index)", candidates = take.isPair ? [candidate, candidate + "-b"] : [candidate]
         let originals = take.files.enumerated().map { slot, file -> [String: Any] in
-            let data = bytes(index, file.name)
+            let data = bytes(index, file.name, sent: false)
             return ["reference_id": reference(index, slot), "object_id": reference(index, slot), "object_version": 1, "name": file.name,
                     "size": data.count, "sha256": data.ownerDigest, "availability": "available"]
         }
@@ -191,22 +231,30 @@ final class MediaPageNetwork: @unchecked Sendable {
         var detail: [String: Any] = [
             "id": item(index), "project_id": "p", "round_id": "round", "revision": revision(index), "published": true, "publication_ready": true,
             "disposition": disposition(index), "owner_dispositions": ["accepted", "changes_requested", "needs_look", "excluded"],
-            "originals": originals, "candidates": [["id": candidate, "slots": slots]],
+            "originals": originals,
+            "candidates": candidates.enumerated().map { ["id": $1, "slots": take.isPair ? [slots[$0]] : slots] },
             "target": ["id": target(index), "title": "Item \(index)", "revision": 1, "review_basis_signature": Data(target(index).utf8).ownerDigest,
-                       "candidate_ids": [candidate], "attachment_reference_ids": [String](), "manifest_id": "manifest", "metadata": metadata(index)],
+                       "candidate_ids": candidates, "attachment_reference_ids": [String](), "manifest_id": "manifest", "metadata": metadata(index)],
         ]
         if disposition(index) != "pending" { detail["decision"] = ["disposition": disposition(index), "origin": "human_ui"] }
-        if let suggestion = take.suggestion, !dismissed.values.contains(index) {
-            detail["agent_suggestions"] = [["id": "suggestion-\(index)", "disposition": suggestion.disposition, "note": suggestion.note,
+        if let advice = advised(index) {
+            detail["agent_suggestions"] = [["id": advice.id, "disposition": advice.disposition, "note": advice.note,
                                             "author_display": "Recorded worker", "source": "agent"]]
+            detail["suggestions"] = [["id": advice.id, "winner_id": advice.winner ?? candidate]]
         }
         return detail
+    }
+
+    private func advised(_ index: Int) -> Advice? {
+        if let latest = advice.values.last(where: { $0.item == index }) { return latest }
+        guard let first = takes[index].suggestion, !dismissed.values.contains(index) else { return nil }
+        return .init(item: index, id: "suggestion-\(index)", disposition: first.disposition, note: first.note)
     }
 
     private func lease(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
         guard let id = request.fields["reference_id"] as? String, let (index, slot) = place(id) else { return false }
         leases.add(id)
-        let file = takes[index].files[slot], data = bytes(index, file.name)
+        let file = takes[index].files[slot], data = bytes(index, file.name, sent: false)
         let expires = ISO8601DateFormatter().string(from: Date().addingTimeInterval(180))
         OwnerFixture.respond(reply, data: [
             "lease_id": UUID().uuidString.lowercased(), "expires_at": expires, "reference_id": id,
@@ -225,14 +273,14 @@ final class MediaPageNetwork: @unchecked Sendable {
     private func transfer(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
         guard request.path.hasPrefix("/checklist-managed/"), request.headers["x-checklist-grant"] == grant,
               let (index, slot) = place(String(request.path.split(separator: "/").last ?? "")) else { return false }
-        reply.send(200, bytes: bytes(index, takes[index].files[slot].name), headers: ["Cache-Control": "no-store"])
+        reply.send(200, bytes: bytes(index, takes[index].files[slot].name, sent: true), headers: ["Cache-Control": "no-store"])
         return true
     }
 
     /// Checks the fences of a decision as the server does, for the one item and target that it names.
     private func command(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) {
         let fields = request.fields, items = fields["items"] as? [[String: Any]] ?? [], method = request.path.split(separator: "/").last.map(String.init) ?? ""
-        let suggested = takes.indices.first { "suggestion-\($0)" == fields["suggestion_id"] as? String }
+        let suggested = takes.indices.first { advised($0)?.id == fields["suggestion_id"] as? String }
         if method == "media_suggestion_dismiss" {
             if let suggested { dismissed.add(suggested) }
             return OwnerFixture.accept(request, using: service, reply, data: ["id": "round"], allowed: suggested != nil)
@@ -242,10 +290,20 @@ final class MediaPageNetwork: @unchecked Sendable {
               fields["manifest_id"] as? String == "manifest", method == "media_decide" || suggested == index else {
             return OwnerFixture.accept(request, using: service, reply, data: [:], allowed: false)
         }
-        let choice = fields["disposition"] as? String ?? takes[index].suggestion?.disposition ?? ""
-        OwnerFixture.accept(request, using: service, reply, data: ["target_id": target(index), "disposition": choice])
+        let choice = fields["disposition"] as? String ?? advised(index)?.disposition ?? ""
+        let id = request.headers["checklist-command-id"] ?? ""
+        sent.add((id, index))
+        if outcome.values.last ?? nil != nil { receipt(id, reply) }
+        else { OwnerFixture.accept(request, using: service, reply, data: ["target_id": target(index), "disposition": choice]) }
         decisions.add((method, ["item": item(index), "disposition": choice, "note": fields["note"] as? String ?? "",
                                 "winner": fields["winner_id"] as? String ?? "", "suggestion": fields["suggestion_id"] as? String ?? ""]))
         decided.add((index, choice))
+    }
+
+    private func receipt(_ id: String, _ reply: LoopbackHTTPS.Reply) {
+        guard let item = sent.values.last(where: { $0.id == id })?.item else { return }
+        let data = ["target_id": target(item), "disposition": disposition(item)]
+        if outcome.values.last ?? nil == nil { reply.json(OwnerFixture.receipt(id, data: data), headers: ["Cache-Control": "no-store"]) }
+        else { reply.json(202, ["command_id": id, "command_outcome": "accepted", "operation_id": UUID().uuidString.lowercased()], headers: ["Cache-Control": "no-store"]) }
     }
 }

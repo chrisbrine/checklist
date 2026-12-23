@@ -4,11 +4,11 @@ import XCTest
 
 /// Hosts a view in a window that never opens. Tests draw it or use it through its accessibility elements.
 @MainActor
-final class HostedView {
+package final class HostedView {
     private let window: NSWindow
     private let host: NSHostingView<AnyView>
 
-    init(_ content: some View, size: CGSize = CGSize(width: 900, height: 700), mode: ColorScheme = .light) {
+    package init(_ content: some View, size: CGSize = CGSize(width: 900, height: 700), mode: ColorScheme = .light) {
         _ = NSApplication.shared
         host = NSHostingView(rootView: AnyView(content.frame(width: size.width, height: size.height, alignment: .topLeading)))
         host.frame = CGRect(origin: .zero, size: size)
@@ -19,15 +19,22 @@ final class HostedView {
         host.layoutSubtreeIfNeeded()
     }
 
-    var width: CGFloat { host.bounds.width }
+    package var width: CGFloat { host.bounds.width }
 
-    func close() {
+    /// What SwiftUI does with a `Window` scene that the owner closes and opens again: the views keep their state.
+    package func leave() { window.contentView = NSView() }
+    package func comeBack() {
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+    }
+
+    package func close() {
         Self.publishElements(false)
         window.close()
         window.contentView = nil
     }
 
-    func image() throws -> CGImage {
+    package func image() throws -> CGImage {
         host.layoutSubtreeIfNeeded()
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -40,7 +47,7 @@ final class HostedView {
     }
 
     /// The views of one kind that are in the window now.
-    func views<View: NSView>(_ kind: View.Type) -> [View] {
+    package func views<View: NSView>(_ kind: View.Type) -> [View] {
         var found: [View] = [], next: [NSView] = [host]
         while let view = next.popLast() {
             if let view = view as? View { found.append(view) }
@@ -50,20 +57,20 @@ final class HostedView {
     }
 
     /// Where a view is on the page. The top is 0.
-    func place(_ view: NSView) -> CGRect {
+    package func place(_ view: NSView) -> CGRect {
         let frame = view.convert(view.bounds, to: host)
         return host.isFlipped ? frame : CGRect(x: frame.minX, y: host.bounds.height - frame.maxY, width: frame.width, height: frame.height)
     }
 
     /// The labels and values of every element, so a failure shows what the view offered.
-    var texts: [String] {
+    package var texts: [String] {
         elements.flatMap { element in
             ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].compactMap { Self.value($0, of: element) as? String }
         }
     }
 
     /// The verified file that a Quick Look preview shows now.
-    var previewFile: URL? {
+    package var previewFile: URL? {
         var next: [NSView] = [host]
         while let view = next.popLast() {
             if let preview = view as? QLPreviewView { return preview.previewItem?.previewItemURL }
@@ -72,23 +79,23 @@ final class HostedView {
         return nil
     }
 
-    func shows(_ text: String) -> Bool { texts.contains(text) }
+    package func shows(_ text: String) -> Bool { texts.contains(text) }
 
-    func isEnabled(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilityEnabled", of: $0) } ?? false }
+    package func isEnabled(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilityEnabled", of: $0) } ?? false }
 
-    func isSelected(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilitySelected", of: $0) } ?? false }
+    package func isSelected(_ button: String) -> Bool { find(button).map { Self.flag("isAccessibilitySelected", of: $0) } ?? false }
 
     /// What VoiceOver reads after the button's name.
-    func value(of button: String) -> String? { find(button).flatMap { Self.value("accessibilityValue", of: $0) as? String } }
+    package func value(of button: String) -> String? { find(button).flatMap { Self.value("accessibilityValue", of: $0) as? String } }
 
     /// The caller waits for the effect. A segmented control reports no success although it switches.
-    func press(_ button: String) async throws {
+    package func press(_ button: String) async throws {
         try await wait("an enabled “\(button)” button") { isEnabled(button) }
         _ = Self.flag("accessibilityPerformPress", of: try XCTUnwrap(find(button)))
     }
 
     /// Picks an item of the pop-up menu that shows `current`. The menu never opens, so nothing appears on the screen.
-    func pick(_ item: String, from current: String) async throws {
+    package func pick(_ item: String, from current: String) async throws {
         let open = NSSelectorFromString("_popUpMenuRelativeToRect:inView:width:flags:selectedItemIndexProvider:")
         let method = try XCTUnwrap(class_getInstanceMethod(NSMenu.self, open), "AppKit opens its menus in another way")
         let choose: @convention(block) (NSMenu) -> Bool = { menu in
@@ -109,7 +116,7 @@ final class HostedView {
         }
     }
 
-    func wait(_ state: String, until done: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    package func wait(_ state: String, until done: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         Self.publishElements(true)
         let deadline = ContinuousClock.now + .seconds(6)
         host.layoutSubtreeIfNeeded()

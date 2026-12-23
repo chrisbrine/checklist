@@ -68,15 +68,22 @@ private struct Editor: View {
     @State private var loaded: WatchValue?
     @State private var key: StoredMediaDecisions.Key?
     @State private var issue: String?
+    /// The note as this view last read or saved it. Another one is the owner's typing that no read may replace.
+    @State private var known = ""
 
     var body: some View {
         Color.clear.frame(height: 0).overlay(alignment: .bottom) {
             if let issue { Text(issue).padding(6).background(.regularMaterial) }
         }
         .allowsHitTesting(false)
-        .task(id: input.fence) { await restore() }
+        .task(id: Visit(fence: input.fence, visit: input.visit)) { await restore() }
         .onChange(of: draft) { _, latest in save(latest) }
         .onChange(of: input.committed) { _, committed in if committed { save(draft) } }
+    }
+
+    private struct Visit: Equatable {
+        let fence: WatchValue?
+        let visit: UUID?
     }
 
     private var target: WatchValue { input.fence?["items"].array.first ?? .null }
@@ -97,10 +104,11 @@ private struct Editor: View {
             let locator = StoredMediaDecisions.Key(installation: scope, round: .init(input.item.project, round))
             let saved = try await StoredMediaDecisions.rows(input.client, key: locator)[input.item.id.opaqueID]
             try Task.checkCancellation()
-            let edited = opening != draft
+            let edited = opening != draft || known != input.note.wrappedValue
             if let saved, !edited { apply(saved, over: opening) }
             key = locator
             loaded = fence
+            known = input.note.wrappedValue
             if edited { save(draft) }
         } catch is CancellationError {} catch {
             if !Task.isCancelled { issue = ownerIssue(error) }
@@ -108,7 +116,7 @@ private struct Editor: View {
     }
 
     private func apply(_ saved: WatchValue, over opening: WatchValue) {
-        if input.note.wrappedValue.isEmpty { input.note.wrappedValue = saved["note"].string ?? "" }
+        input.note.wrappedValue = saved["note"].string ?? ""
         if opening["target_id"] == saved["target_id"], opening["review_basis_signature"] == saved["review_basis_signature"] {
             input.winner.wrappedValue = saved["winner_id"].string ?? ""
         }
@@ -116,6 +124,7 @@ private struct Editor: View {
 
     private func save(_ value: WatchValue) {
         guard let key, let loaded, loaded == input.fence else { return }
+        known = value["note"].string ?? ""
         let write = StoredMediaDecisions.queue(input.client, key: key, item: input.item.id.opaqueID,
                                                value: value, committed: input.committed)
         Task {

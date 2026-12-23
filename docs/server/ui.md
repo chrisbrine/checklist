@@ -309,25 +309,37 @@ It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428)
   picture is up to 512. They shrink, down to 200 points, before the decision leaves
   the screen. The controls of the round scroll away with the cards.
 - The card shows the newest current suggestion with its reason, author and note. The
-  note goes once into an empty note box. The server sends "Recorded worker" for an
-  author without a name; the card then says "the agent that prepared this round".
-- Keep, or the suggested choice with an unchanged note, signs `media_adopt_suggestion`
-  with the same checks and fences as `media_decide`. Any other choice or note signs
-  `media_decide`. Clear flag signs `media_suggestion_dismiss`. The receipt of a
-  decision on the page needs no other step.
+  server sends "Recorded worker" for an author without a name; the card then says
+  "the agent that prepared this round".
+- A suggestion fills in its note, and its candidate when there are several, once and
+  only where the owner has nothing. What it filled in belongs to it: a corrected
+  suggestion replaces it, and it leaves with a cleared suggestion or a replaced take.
+  What the owner typed stays. Only that is saved as an unsent note, so a suggestion
+  alone never keeps an item out of a group decision.
+- Keep, or the suggested choice with an unchanged note and candidate, signs
+  `media_adopt_suggestion` with the same checks and fences as `media_decide`. Any other
+  choice, note or candidate signs `media_decide`. Clear flag signs
+  `media_suggestion_dismiss`. The receipt of a decision needs no other step on the page.
+- Each card reads its review again after a media change or Refresh round, under a read
+  name of its own, and says so when it could not.
 - A take counts as inspected after its verified original drew one full loop, wholly
   in view, in the key or main window of the active app. A still picture counts after
   one second. A new target or fence needs a new loop. The card names what is missing,
   and the reason goes away by itself.
-- A take that does not load, verify or play says why and offers Retry.
+- A take that does not load, verify or play says why. A clip over a limit names the
+  limit: 1,024 pixels on a side, 32 MB, 600 seconds, 36,000 frames. Retry appears only
+  when another try can help. Otherwise the card points to Closer look.
 - Pause all takes stops them all, and each card has its own Play. With Reduce Motion
   the page starts paused on the first frames.
+- When the owner closes the window, the page removes its verified copies. It loads them
+  again when the window opens.
 - When a change ends a decision before it was sent, the card says so. It never signs
   again by itself.
 
 Closer look opens the item with every original, its details and the same decision.
-Keep all recommendations, cards for missing directions, the details popover and the
-ticket controls of the CL-421 cards are not in this app yet.
+Keep all recommendations, cards for missing directions, the details popover, the ticket
+controls, withdrawing a decision with a second press and the one-press decision in a
+Draft round of the CL-421, CL-422 and CL-428 cards are not in this app yet.
 
 In the closer look, opening a verified original counts as inspecting it. Every disabled decision,
 publication and retry button names its reason, including both Retry original

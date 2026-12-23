@@ -26,8 +26,7 @@ package struct TakeStage<Panel: View>: View {
 
     @Environment(\.checklistTextScale) private var scale
     @State private var clock = TakeClock()
-    @State private var files: [AnyHashable: URL] = [:]
-    @State private var issues: [AnyHashable: String] = [:]
+    @State private var loads: [AnyHashable: Loaded] = [:]
     @State private var sizes: [AnyHashable: CGSize] = [:]
     @State private var watches: [AnyHashable: TakeWatch] = [:]
     @State private var tries = 0
@@ -78,10 +77,10 @@ package struct TakeStage<Panel: View>: View {
             screen(piece, limit: limit).frame(width: box.width, height: box.height).background(Card.background)
             HStack(spacing: Spacing.small) {
                 Text(piece.label).checklistFont(.captionStrong).lineLimit(1).help(piece.name)
-                if piece.id == set.main.first?.id { playButton }
+                if piece.id == set.main.first?.id, loaded(piece)?.issue == nil { playButton }
             }
         }
-        .task(id: Load(piece: piece.id, attempt: tries)) { await load(piece) }
+        .task(id: Load(piece: piece.id, attempt: tries, visit: page.visit)) { await load(piece) }
     }
 
     private var playButton: some View {
@@ -90,12 +89,9 @@ package struct TakeStage<Panel: View>: View {
     }
 
     @ViewBuilder private func screen(_ piece: TakePiece, limit: CGSize) -> some View {
-        if let issue = issues[piece.id] {
-            VStack(spacing: Spacing.small) {
-                Text(issue).checklistFont(.caption).multilineTextAlignment(.center)
-                Button("Retry") { retry(piece) }
-            }.padding(Spacing.small)
-        } else if let url = files[piece.id] {
+        if let issue = loaded(piece)?.issue {
+            fault(issue, of: piece)
+        } else if let url = loaded(piece)?.url {
             let size = TakePlan.fit(sizes[piece.id] ?? limit, in: limit)
             TakePicture(url: url, clock: clock, framesPerSecond: piece.kind == .movie ? set.framesPerSecond : nil, paused: isPaused,
                         watched: set.seen.contains(piece.id),
@@ -108,25 +104,42 @@ package struct TakeStage<Panel: View>: View {
         } else { ProgressView("Loading…").controlSize(.small) }
     }
 
-    private struct Load: Hashable {
-        let piece: AnyHashable
-        let attempt: Int
+    private func fault(_ issue: TakeIssue, of piece: TakePiece) -> some View {
+        VStack(spacing: Spacing.small) {
+            Text(issue.text).checklistFont(.caption).multilineTextAlignment(.center)
+            if issue.canRetry { Button("Retry") { retry(piece) } }
+        }.padding(Spacing.small)
     }
 
+    private struct Load: Hashable {
+        let piece: AnyHashable
+        let attempt, visit: Int
+    }
+
+    /// The verified copy or the fault of one visit of the page. Closing the page removes the copies.
+    private struct Loaded {
+        let visit: Int
+        var url: URL?
+        var issue: TakeIssue?
+    }
+
+    private func loaded(_ piece: TakePiece) -> Loaded? { loads[piece.id].flatMap { $0.visit == page.visit ? $0 : nil } }
+
     private func load(_ piece: TakePiece) async {
-        guard files[piece.id] == nil, issues[piece.id] == nil else { return }
-        do { files[piece.id] = try await page.file(for: piece) } catch { if !Task.isCancelled { fail(piece, error) } }
+        guard loaded(piece) == nil else { return }
+        let visit = page.visit
+        do { loads[piece.id] = .init(visit: visit, url: try await page.file(for: piece)) }
+        catch { if !Task.isCancelled { fail(piece, error) } }
     }
 
     private func fail(_ piece: TakePiece, _ error: any Error) {
         guard !(error is CancellationError) else { return }
-        files[piece.id] = nil
-        issues[piece.id] = page.describe(error)
+        loads[piece.id] = .init(visit: page.visit, issue: TakeIssue(error, describe: page.describe))
         page.forget(piece)
     }
 
     private func retry(_ piece: TakePiece) {
-        issues[piece.id] = nil
+        loads[piece.id] = nil
         watches[piece.id] = nil
         tries += 1
     }
@@ -135,7 +148,9 @@ package struct TakeStage<Panel: View>: View {
     private var reason: String? {
         guard let piece = (set.main + set.others).first(where: { !set.seen.contains($0.id) }) else { return nil }
         let task = piece.kind == .movie ? "watch one full loop of “\(piece.label)”" : "look at “\(piece.label)” for a second"
-        if issues[piece.id] != nil { return "“\(piece.label)” did not load. Press Retry." }
+        if let issue = loaded(piece)?.issue {
+            return issue.canRetry ? "“\(piece.label)” did not load. Press Retry." : "“\(piece.label)” cannot play here. Open it with Closer look."
+        }
         return switch watches[piece.id] ?? .loading {
         case .loading: "“\(piece.label)” is loading."
         case .paused: "Playback is paused. Press Play, then \(task)."

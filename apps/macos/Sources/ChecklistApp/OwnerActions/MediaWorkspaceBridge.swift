@@ -47,7 +47,7 @@ public struct MediaRetainedInspection: View {
         if let originals {
             if let page {
                 MediaCardPictures(pieces: .init(originals, item: item, schema: schema), client: client, page: page, inspected: $inspected,
-                                  missing: .constant(nil), framesPerSecond: MediaTakeLabel.rate(item["target"]["metadata"])) {}
+                                  missing: .constant(nil), framesPerSecond: MediaTakeLabel.rate(item["target"]["metadata"], schema)) {}
                     .id(originals)
             } else {
                 OwnerInspectionView(targets: originals.filter(\.canInspect), client: client, inspected: $inspected)

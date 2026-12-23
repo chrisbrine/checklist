@@ -7,6 +7,8 @@ package struct MediaDecisionDraftInput {
     package let fence: WatchValue?
     package let note, winner: Binding<String>
     package let committed: Bool
+    /// A new value reads the saved decision again, because another view of the same item may have changed it.
+    package let visit: UUID?
 }
 package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient, WatchID) async throws -> [OpaqueID: WatchValue]
 

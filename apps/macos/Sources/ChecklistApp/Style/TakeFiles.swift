@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 
@@ -25,6 +26,24 @@ package struct TakePiece: Identifiable {
         self.label = label
         self.name = name
         self.read = read
+    }
+}
+
+/// Why a picture does not show, in plain words, and whether another try can help.
+struct TakeIssue {
+    private static let broken: Set<AVError.Code> = [.fileFormatNotRecognized, .fileFailedToParse, .decodeFailed]
+    let text: String
+    let canRetry: Bool
+
+    init(_ error: any Error, describe: (any Error) -> String) {
+        switch error {
+        case let error as MediaPlaybackBudget.Refusal: (text, canRetry) = (error.localizedDescription, error.canRetry)
+        case let error as AVError:
+            text = [error.localizedDescription, (error as NSError).localizedFailureReason].compactMap { $0?.trimmingCharacters(in: ["."]).appending(".") }
+                .joined(separator: " ")
+            canRetry = !Self.broken.contains(error.code)
+        default: (text, canRetry) = (describe(error), true)
+        }
     }
 }
 
@@ -58,6 +77,8 @@ package struct TakePiece: Identifiable {
     package var version: UUID?
     /// The visible part of the page.
     package var room = CGSize.zero
+    /// Counts how often the page opened. Closing it removes the copies, so a card asks for them again at the next visit.
+    private(set) var visit = 0
     @ObservationIgnored let judge: (any Error) -> Failure
     @ObservationIgnored let describe: (any Error) -> String
     @ObservationIgnored private var files: [AnyHashable: TakePiece.File] = [:]
@@ -99,7 +120,10 @@ package struct TakePiece: Identifiable {
     /// Retry reads and verifies the original again.
     func forget(_ piece: TakePiece) { files.removeValue(forKey: piece.id)?.discard() }
 
-    package func open() { closed = false }
+    package func open() {
+        if closed { visit += 1 }
+        closed = false
+    }
 
     package func close() {
         closed = true

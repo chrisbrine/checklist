@@ -11,8 +11,11 @@ final class MediaCardRuleTests: XCTestCase {
                        "Vesper tyrants mantle · Sit · South-west · Take 2")
         XCTAssertEqual(MediaTakeLabel.text(try wire(["character": "Grub", "take": "take 1"])), "Grub · Action not set · Direction not set · Take 1")
         XCTAssertNil(MediaTakeLabel.text(try wire([:])))
-        XCTAssertEqual(MediaTakeLabel.rate(try wire(["frame_rate": 8])), 8)
-        XCTAssertNil(MediaTakeLabel.rate(try wire(["frame_rate": 0])))
+        let named = try wire(["layout": ["frame_rate_field_id": "speed"]]), fixed = try wire(["layout": ["frame_rate": 24]])
+        XCTAssertEqual(MediaTakeLabel.rate(try wire(["frame_rate": 8]), .null), 8)
+        XCTAssertNil(MediaTakeLabel.rate(try wire(["frame_rate": 0]), .null))
+        XCTAssertEqual(MediaTakeLabel.rate(try wire(["speed": 240, "frame_rate": 8]), named), 240)
+        XCTAssertEqual(MediaTakeLabel.rate(try wire([:]), fixed), 24)
     }
 
     func testTheNewestCurrentSuggestionIsAdviceWithItsAuthor() throws {
@@ -21,12 +24,36 @@ final class MediaCardRuleTests: XCTestCase {
         }
         let named = try XCTUnwrap(MediaSuggestion(item("pending", ["disposition": "accepted", "note": " Good. ", "author_display": "Robin"])))
         XCTAssertEqual(named.reason, "Accept suggested by Robin. Keep it or change it.")
-        XCTAssertTrue(named.keeps("accepted", note: "Good.\n"))
-        XCTAssertFalse(named.keeps("accepted", note: "Good, but slow."))
-        XCTAssertFalse(named.keeps("needs_look", note: "Good."))
+        XCTAssertTrue(named.keeps("accepted", note: "Good.\n", winner: nil))
+        XCTAssertFalse(named.keeps("accepted", note: "Good, but slow.", winner: nil))
+        XCTAssertFalse(named.keeps("needs_look", note: "Good.", winner: nil))
         let flag = try XCTUnwrap(MediaSuggestion(item("stale", ["disposition": "needs_look", "author_display": "Recorded worker", "source": "check"])))
         XCTAssertEqual(flag.reason, "Flagged from checks by the agent that prepared this round. Keep it or change it.")
         XCTAssertNil(MediaSuggestion(try item("accepted", ["disposition": "accepted"])), "The owner decided already")
+    }
+
+    /// Each row: what fills the box, what the owner does, the next suggestion, then the shown and the saved text.
+    func testASuggestionsTextLeavesWithItAndTheOwnersStays() {
+        let rows: [(typed: String?, next: (String, String)?, shown: String, saved: String)] = [
+            (nil, ("a", "A"), "A", ""), (nil, ("b", "B"), "B", ""), (nil, ("b", ""), "", ""), (nil, nil, "", ""),
+            ("mine", ("a", "A"), "mine", "mine"), ("mine", ("b", "B"), "mine", "mine"), ("mine", nil, "mine", "mine"),
+            ("", ("a", "A"), "", ""), ("", ("b", "B"), "B", ""), (" \n", ("b", "B"), "B", ""), ("", nil, "", ""), ("A", ("b", "B"), "B", ""),
+        ]
+        for row in rows {
+            var box = MediaAdvised()
+            box.follow("a", "A")
+            if let typed = row.typed { box.value = typed }
+            box.follow(row.next?.0, row.next?.1)
+            XCTAssertEqual([box.value, box.own], [row.shown, row.saved], "\(row)")
+        }
+        var restored = MediaAdvised()
+        restored.follow("a", "A")
+        restored.own = ""
+        XCTAssertEqual(restored.value, "A", "No saved note leaves the suggestion's")
+        restored.own = "mine"
+        restored.follow("b", "mine")
+        restored.follow("c", "C")
+        XCTAssertEqual(restored.value, "mine", "The owner's own text stays, also when an agent writes the same")
     }
 
     func testTheFirstVideoReferenceStandsBesideTheTakeElseTheFirstPicture() throws {

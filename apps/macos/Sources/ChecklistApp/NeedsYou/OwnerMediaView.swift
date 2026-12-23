@@ -5,34 +5,37 @@ import SwiftUI
 struct OwnerMediaView: View {
     /// The client sends one decision at a time. On the page the next card waits for its turn.
     private static let turns = TakeTurns(1)
-    private static let unsent = "The round changed at that moment, so nothing was sent. Press again."
+    static let unsent = "The round changed at that moment, so nothing was sent. Press again."
     @Environment(\.ownerInboxReadNamespace) private var readNamespace
     @Environment(\.mediaDecisionDrafts) private var drafts
-    @Environment(\.takePage) private var page
+    @Environment(\.takePage) var page
     let entry: InboxEntry
     let client: ChecklistClient
     let didSend: () -> Void
     var preferredDisposition = ""
-    @State private var review: MediaReview?
-    @State private var inspected = Set<MediaOriginal>()
+    @State var review: MediaReview?
+    @State var inspected = Set<MediaOriginal>()
     @State private var preview: MediaPublication?
     @State private var publicationConfirmation: MediaPublicationConfirmation?
-    @State private var decisionConfirmation: MediaDecisionConfirmation?
+    @State var decisionConfirmation: MediaDecisionConfirmation?
     @State private var publication: OwnerResult?
-    @State private var decision: OwnerResult?
+    @State var decision: OwnerResult?
     @State private var decisionConsumed = false
     @State private var contextApproval: OwnerResult?
     @State private var contextConfirmation: MediaContextConfirmation?
     @State private var contextNotice: String?
-    @State private var note = ""
+    @State var note = MediaAdvised()
     @State private var reconciliationReason = ""
-    @State private var winner = ""
+    @State var winner = MediaAdvised()
     @State private var disposition = ""
-    @State private var busy = false
-    @State private var issue: String?
+    @State var busy = false
+    @State var issue: String?
+    /// The change of the page that this review shows, and why it could not follow a later one.
+    @State var followed: UUID?
+    @State var outdated: String?
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
-            if let issue { OwnerIssueBanner(issue) }
+            if let issue = issue ?? outdated { OwnerIssueBanner(issue) }
             if let page, let review { card(review, on: page) }
             else if let review { detail(review) }
             else if issue == nil, decision == nil { ProgressView("Opening review…") }
@@ -45,31 +48,25 @@ struct OwnerMediaView: View {
             }
         }
         .task { await refresh() }
-        .task(id: page?.version) { await follow() }
+        .task(id: MediaCardTurn(version: page?.version, busy: busy)) { await follow() }
         .overlay(alignment: .bottom) {
             drafts?.editor(.init(client: client, item: .init(entry.id.project ?? "", entry.id.id), fence: review?.fence,
-                                 note: $note, winner: $winner, committed: decision?.isPending == false))
+                                 note: $note.own, winner: $winner.own, committed: decision?.isPending == false, visit: page?.version))
         }
-    }
-
-    private func card(_ review: MediaReview, on page: TakePage) -> some View {
-        MediaDecisionCard(review: review, client: client, page: page, inspected: $inspected, note: $note, winner: $winner, busy: busy,
-                          canDecide: review.state == "open" && decision == nil,
-                          decide: { choice in Task { await decide(review, choice) } },
-                          clear: { flag in Task { await clear(flag, review) } }) { detail(review) }
     }
 
     private var working: String? { busy && review != nil ? "Working. The buttons return when this step ends." : nil }
 
     @MainActor private func acknowledge(_ decision: OwnerResult) async {
         await run {
+            if page != nil { return try await settle(decision) }
             try await MediaDecisionConfirmation.consume(decision, for: entry, using: client)
             decisionConsumed = true
             didSend()
         }
     }
 
-    private func detail(_ review: MediaReview) -> some View {
+    func detail(_ review: MediaReview) -> some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             if page == nil {
                 MediaReviewSummary(review: review, title: entry.title)
@@ -88,8 +85,8 @@ struct OwnerMediaView: View {
                     Task { await decide(review, confirmation, retry: id) }
                 }
             } else if decision == nil, page == nil {
-                MediaDecisionForm(review: review, inspected: inspected, disposition: $disposition, note: $note,
-                                  winner: $winner) { choice in Task { await decide(review, choice) } }
+                MediaDecisionForm(review: review, inspected: inspected, disposition: $disposition, note: $note.value,
+                                  winner: $winner.value) { choice in Task { await decide(review, choice) } }
             }
         }
         .disabled(busy)
@@ -153,12 +150,12 @@ struct OwnerMediaView: View {
         }
     }
 
-    private func inspection(_ review: MediaReview) -> MediaInspection? {
+    func inspection(_ review: MediaReview) -> MediaInspection? {
         guard let target = review.inspection, Set(target.evidence).isSubset(of: inspected) else { return nil }
         return target
     }
 
-    @MainActor private func run(repeatsEndedReads: Bool = false, ended: String? = nil, _ perform: () async throws -> Void) async {
+    @MainActor func run(repeatsEndedReads: Bool = false, ended: String? = nil, _ perform: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
         issue = nil
@@ -170,12 +167,13 @@ struct OwnerMediaView: View {
         }
     }
 
-    @MainActor private func refresh(useCurrentTarget: Bool = false) async {
+    @MainActor func refresh(useCurrentTarget: Bool = false) async {
         await run(repeatsEndedReads: true) {
+            followed = page?.version
             if let (result, confirmation) = try await MediaDecisionConfirmation.recover(for: entry, using: client) {
                 decision = result
                 decisionConfirmation = confirmation
-                if case .committed = result { return }
+                if case .committed = result { return try await settle(result) }
             } else if decision?.isPending == true {
                 decision = nil
                 decisionConfirmation = nil
@@ -280,14 +278,17 @@ struct OwnerMediaView: View {
         }
     }
 
-    private func setReview(_ current: MediaReview) {
+    func setReview(_ current: MediaReview) {
         if review?.inspection != current.inspection || review?.fence != current.fence {
             inspected = []
             preview = nil
             disposition = review == nil ? preferredDisposition : ""
-            winner = ""
+            winner = .init()
         }
         review = current
+        guard page != nil else { return }
+        note.follow(current.suggestion?.id, current.suggestion?.note)
+        winner.follow(current.suggestion?.id, current.suggestion?.winner)
     }
 
     @MainActor private func prepare(_ review: MediaReview) async {
@@ -363,30 +364,23 @@ struct OwnerMediaView: View {
         }
     }
 
-    /// Reads the review again after a change on the page. The owner goes on typing, and a running step is not touched.
-    @MainActor private func follow() async {
-        guard review != nil, !busy else { return }
-        if let current = try? await MediaReview.read(client, entry: entry), !busy, !Task.isCancelled { setReview(current) }
-    }
-
-    @MainActor private func clear(_ flag: MediaSuggestion, _ review: MediaReview) async {
-        await run(ended: Self.unsent) {
-            try await flag.clear(from: review, using: client)
-            if flag.keeps(flag.disposition, note: note) { note = "" }
-            // The flag is cleared now. A read that ends here must not say that nothing was sent.
-            if let current = try? await MediaReview.read(client, entry: entry) { setReview(current) }
-            didSend()
-        }
-    }
-
     /// On the page the card shows the saved decision itself, so its receipt needs no other step.
     @MainActor private func settle(_ result: OwnerResult) async throws {
+        guard page != nil else { return }
         try await MediaDecisionConfirmation.consume(result, for: entry, using: client)
-        (decision, decisionConfirmation, note, winner) = (nil, nil, "", "")
-        if let current = try? await MediaReview.read(client, entry: entry) { setReview(current) }
+        (decision, decisionConfirmation, note, winner) = (nil, nil, .init(), .init())
+        didSend()
+        await reread()
     }
 
-    @MainActor private func decide(_ review: MediaReview, _ confirmed: MediaDecisionConfirmation, retry: String? = nil) async {
+    /// A decision that the owner sent in Closer look can leave its receipt. The card shows that decision, so it holds up no other one.
+    /// Another window can take the receipt at the same moment. Then nothing is left to forget.
+    private func forgetEarlierReceipt() async {
+        guard let earlier = try? await MediaDecisionConfirmation.recover(for: entry, using: client)?.result, !earlier.isPending else { return }
+        try? await MediaDecisionConfirmation.consume(earlier, for: entry, using: client)
+    }
+
+    @MainActor func decide(_ review: MediaReview, _ confirmed: MediaDecisionConfirmation, retry: String? = nil) async {
         await run(ended: Self.unsent) {
             let target = MediaFeature.decision.scope(for: entry)
             let result: OwnerResult
@@ -396,14 +390,15 @@ struct OwnerMediaView: View {
                 let scope = try await client.currentScope()
                 result = try await action.retry(retry, using: client, scope: scope, feature: target)
             } else {
+                if page != nil { await forgetEarlierReceipt() }
                 guard decision == nil, try await client.featureCommand(for: target) == nil else { throw WatchIssue.changed }
                 result = try await Self.turns.take { try await confirmed.send(review: review, inspected: inspection(review), using: client) }
             }
             decision = result
             decisionConfirmation = confirmed
             guard case .committed = result else { return }
-            didSend()
-            if page != nil { try await settle(result) }
+            if page == nil { didSend() }
+            try await settle(result)
         }
     }
 }
