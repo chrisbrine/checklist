@@ -144,9 +144,11 @@ final class MediaInterruptionTests: XCTestCase {
             let view = windows[0].view
             try await view.press("Media review")
             try await view.wait("the marked take") { view.isSelected("video-take") }
+            try await view.wait("the cards' own items") { Set(network.items).count == 3 }
+            let own = network.items.count
             try await view.press("other")
             try await view.press("Item comparison")
-            try await view.wait("the chosen card's item") { !network.items.isEmpty }
+            try await view.wait("the chosen card's item") { network.items.count > own }
             try await view.press("Cards")
             try await view.press("approved, Accepted")
             try await view.wait("the chosen item") { network.items.last == "approved" }
