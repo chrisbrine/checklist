@@ -14,8 +14,8 @@ pub use checklist_store_activity::{
     Cursor, CursorKey, EventPage, HistoryQuery, HistorySubject, Start,
 };
 pub use health::{
-    HealthAnswer, HealthFacts, HealthLookup, HealthTarget, Progress, health_get, health_respond,
-    observe_activity_health, reconcile_health_reply, validate_settings,
+    HealthAnswer, HealthFacts, HealthLookup, HealthNotes, HealthTarget, Progress, health_get,
+    health_respond, observe_activity_health, reconcile_health_reply, validate_settings,
 };
 pub use history::activity_history;
 pub use stream::{

@@ -27,7 +27,7 @@ use checklist_store_runtime::{
     identity::{IdentityService, OperatorAuthority},
     media_decisions::MediaDecisions,
     media_intake::{MediaIntake, MediaObjects},
-    production::{JobLane, LaneDriver, OperationServices},
+    production::{HealthNotes, JobLane, LaneDriver, OperationServices},
     project_transfer::{ObjectStageReader, ProjectTransfer},
     retention_records::Retention,
 };
@@ -128,7 +128,7 @@ impl Application {
         handles.push(tokio::spawn(workers(
             stores,
             worker_identity,
-            services,
+            (services, settings.health_notes()),
             startup.primary,
             lanes,
         )));
@@ -315,7 +315,7 @@ fn skip_tick(mut timer: tokio::time::Interval) -> tokio::time::Interval {
 async fn workers(
     stores: [Arc<Store>; 3],
     identity: Arc<IdentityService>,
-    services: OperationServices,
+    (services, notes): (OperationServices, HealthNotes),
     mut primary: PoolConnection<Postgres>,
     mut lanes: LaneDriver,
 ) {
@@ -341,7 +341,7 @@ async fn workers(
                 worker.prepare_event_window().await,
                 "event window maintenance refused",
             ),
-            Tick::Maintenance => maintenance_turn(worker, &mut schedule).await,
+            Tick::Maintenance => maintenance_turn(worker, &mut schedule, notes).await,
         }
     }
 }

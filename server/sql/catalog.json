@@ -308,18 +308,6 @@
       ]
     },
     {
-      "id": "03a56373e5c5",
-      "sql": "SELECT t.project_id::text,t.id::text FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id WHERE NOT p.archived AND NOT t.archived AND NOT t.purged AND NOT t.trashed AND t.health_due_at <= statement_timestamp() ORDER BY t.health_due_at,t.project_id,t.id LIMIT 16",
-      "sites": [
-        {
-          "crate": "checklist-store-operations",
-          "file": "server/crates/checklist-store-operations/src/health.rs",
-          "function": "due_health_targets",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "03bedc4edfb4",
       "sql": "UPDATE checklist.tickets t SET health_due_at=statement_timestamp() FROM checklist.statuses s WHERE t.project_id=$1 AND s.project_id=t.project_id AND s.id=t.status_id AND s.category IN ('active','review') AND NOT t.archived AND NOT t.purged AND NOT t.trashed",
       "sites": [
@@ -10448,6 +10436,18 @@
       ]
     },
     {
+      "id": "6910670683a1",
+      "sql": "SELECT t.project_id::text AS project,t.id::text AS task,t.key::text AS key FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id WHERE NOT p.archived AND NOT t.archived AND NOT t.purged AND NOT t.trashed AND t.health_due_at <= statement_timestamp() ORDER BY t.health_due_at,t.project_id,t.id LIMIT 16",
+      "sites": [
+        {
+          "crate": "checklist-store-operations",
+          "file": "server/crates/checklist-store-operations/src/health.rs",
+          "function": "due_health_targets",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "696d933dbb47",
       "sql": "DELETE FROM checklist.backup_sealed_objects WHERE retiring_by_backup_id=$1::checklist.entity_id",
       "sites": [
@@ -10649,6 +10649,18 @@
           "file": "server/crates/checklist-store-native/src/source_capture/registration.rs",
           "function": "publication_binding",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "6c6cdd16a6f8",
+      "sql": "UPDATE checklist.tickets SET health_due_at=statement_timestamp()+interval '5 minutes' WHERE project_id=$1 AND id=$2 AND health_due_at<=statement_timestamp()",
+      "sites": [
+        {
+          "crate": "checklist-store-operations",
+          "file": "server/crates/checklist-store-operations/src/health.rs",
+          "function": "postpone_health",
+          "kind": "query"
         }
       ]
     },
@@ -10930,18 +10942,6 @@
           "crate": "checklist-transfer-edge",
           "file": "server/crates/checklist-transfer-edge/src/transfer_edge/db/grant.rs",
           "function": "check_read_hold",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "6e6e7ebee860",
-      "sql": "UPDATE checklist.tickets SET details=details || jsonb_build_object('work_health',$3::jsonb), health_due_at=to_timestamp($4::bigint::double precision),revision=revision+1 WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
-      "sites": [
-        {
-          "crate": "checklist-store-activity-service",
-          "file": "server/crates/checklist-store-activity-service/src/activity/health.rs",
-          "function": "save",
           "kind": "query_scalar"
         }
       ]
@@ -12444,6 +12444,18 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/passes.rs",
           "function": "create_receipt",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "7d048f18bfce",
+      "sql": "UPDATE checklist.tickets SET details=details || jsonb_build_object('work_health',$3::jsonb), health_due_at=to_timestamp($4::bigint::double precision),revision=revision+$5::bigint WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/activity/health/saving.rs",
+          "function": "save",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -15056,6 +15068,18 @@
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/browser/enrollment/activation.rs",
           "function": "activate_reader",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "985d6d2a5cdc",
+      "sql": "UPDATE checklist.tickets SET health_due_at=to_timestamp($3::bigint::double precision) WHERE project_id=$1 AND id=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-activity-service",
+          "file": "server/crates/checklist-store-activity-service/src/activity/health/saving.rs",
+          "function": "set_due",
           "kind": "query"
         }
       ]

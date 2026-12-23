@@ -1,11 +1,13 @@
+mod lookup;
 mod observation;
 mod projection;
-mod lookup;
 mod reply;
+mod saving;
 mod ticket_sql;
 pub use observation::observe_activity_health;
 use projection::view;
 pub use reply::{health_respond, reconcile_health_reply};
+use saving::{save, save_check, set_due};
 
 use super::ActivitySubject as Subject;
 use super::{ActivityRequest, AuthorizeActivity};
@@ -25,7 +27,18 @@ use sqlx::PgConnection;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-pub use checklist_store_activity::health::{HealthFacts, HealthLookup, HealthTarget, Progress};
+pub use checklist_store_activity::health::{
+    HealthFacts, HealthLookup, HealthTarget, Progress, validate_settings,
+};
+use checklist_store_activity::health_state::{Open, State, Wait};
+
+/// Whether the check sends the notes that are due, or only records that one is due.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HealthNotes {
+    #[default]
+    Withheld,
+    Sent,
+}
 
 #[derive(sqlx::FromRow)]
 struct Ticket {
@@ -68,46 +81,17 @@ impl Ticket {
         }
     }
 
+    /// The state that this service saved. A record without `baseline` is from the retired Mac
+    /// service. It has other fields and says nothing about these checks, so it counts as none.
     fn state(&self) -> Result<State, Error> {
         self.health
             .clone()
+            .filter(|saved| saved.get("baseline").is_some())
             .map(serde_json::from_value)
             .transpose()
             .map(|state| state.unwrap_or_default())
             .map_err(|_| Error::Conflict)
     }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-struct State {
-    target: Option<HealthTarget>,
-    #[serde(default)]
-    settings: Settings,
-    settings_generation: Option<String>,
-    acceptance: Option<i64>,
-    manifest: Option<String>,
-    observed: Option<i64>,
-    baseline: i64,
-    progress: Option<Progress>,
-    open: Option<Open>,
-    wait: Option<Wait>,
-    #[serde(default)]
-    wait_overdue: bool,
-    response_without_new_progress: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-struct Open {
-    id: String,
-    deadline: i64,
-    silence_id: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-struct Wait {
-    reason: String,
-    since: i64,
-    request_id: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -133,29 +117,6 @@ pub struct HealthAnswer {
     pub request_id: String,
     pub progress: Option<String>,
     pub known_wait: Option<String>,
-}
-
-pub fn validate_settings(value: &Value) -> Result<Settings, Error> {
-    let body = value
-        .as_object()
-        .filter(|body| body.len() == 3)
-        .ok_or(Error::InvalidInput)?;
-    let minutes = |key: &str| -> Result<u16, Error> {
-        let number = body
-            .get(key)
-            .and_then(Value::as_f64)
-            .filter(|n| n.fract() == 0.0 && (1.0..=10_080.0).contains(n))
-            .ok_or(Error::InvalidInput)?;
-        Ok(number as u16)
-    };
-    Ok(Settings {
-        enabled: body
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .ok_or(Error::InvalidInput)?,
-        inactivity_minutes: minutes("inactivity_minutes")?,
-        response_grace_minutes: minutes("response_grace_minutes")?,
-    })
 }
 
 async fn ticket(
@@ -214,7 +175,14 @@ pub async fn health_get(
     let (task_id, row) = lookup::resolve_and_load(&mut tx, project, task, false).await?;
     let facts = lookup.facts(&mut tx, project, &task_id).await?;
     let data = view(&mut tx, project, &row, &facts).await?;
-    let etag = resource_etag(&coverage.binding(primary.identity()), "work_health_get", Some(project), &json!({"task_id":task}), &data, None)?;
+    let etag = resource_etag(
+        &coverage.binding(primary.identity()),
+        "work_health_get",
+        Some(project),
+        &json!({"task_id":task}),
+        &data,
+        None,
+    )?;
     tx.commit().await?;
     Ok(ResourceView { data, etag })
 }
@@ -275,6 +243,9 @@ async fn close_request(
         return Ok(());
     }
     request.outcome = Some(outcome.into());
+    if input.notes == HealthNotes::Withheld {
+        return Ok(write_request(db, input.project, id, &request, events).await?);
+    }
     record_outcome(db, (input.project, input.task), id, &request, None, events).await?;
     Ok(())
 }
@@ -300,51 +271,13 @@ async fn record_outcome(
     }
 }
 
-async fn save(
-    db: &mut PgConnection,
-    target: (&str, &str),
-    previous_request: Option<&str>,
-    state: &State,
-    due: Option<i64>,
-    events: &mut Vec<EventDraft>,
-) -> Result<(), Error> {
-    let (project, task) = target;
-    let revision: i64 = sqlx::query_scalar(
-        "UPDATE checklist.tickets SET details=details || jsonb_build_object('work_health',$3::jsonb),
-            health_due_at=to_timestamp($4::bigint::double precision),revision=revision+1
-         WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
-    ).bind(project).bind(task).bind(json!(state)).bind(due).fetch_one(db).await?;
-    let message_id = state.open.as_ref().map(|open| open.id.as_str());
-    let new_notice = if message_id != previous_request {
-        message_id
-    } else {
-        state
-            .open
-            .as_ref()
-            .and_then(|open| open.silence_id.as_deref())
-    };
-    events.push(EventDraft {
-        id: Uuid::new_v4(),
-        project_id: Some(project.into()),
-        entity_id: Some(task.into()),
-        actor: "system".into(),
-        kind: "work_health_changed".into(),
-        entity_kind: Some("task".into()),
-        entity_revision: Some(revision),
-        visibility: "project".into(),
-        visibility_key: None,
-        owner_proof_id: None,
-        payload: new_notice.map_or_else(|| json!({}), |id| json!({"message_id":id})),
-    });
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 struct Observation<'a> {
     project: &'a str,
     task: &'a str,
     at: i64,
     incarnation: Uuid,
+    notes: HealthNotes,
 }
 
 fn baseline(ticket: &Ticket, facts: &HealthFacts, old: Option<i64>, now: i64) -> i64 {

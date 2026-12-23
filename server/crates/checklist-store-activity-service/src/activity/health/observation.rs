@@ -8,6 +8,7 @@ pub async fn observe_activity_health(
     project: &str,
     task: &str,
     observed_at: OffsetDateTime,
+    notes: HealthNotes,
 ) -> Result<bool, ReadError> {
     let (mut tx, _) = primary.begin(Lane::Write).await?;
     lock_project_work(&mut tx, project).await?;
@@ -18,6 +19,7 @@ pub async fn observe_activity_health(
         task,
         at: observed_at.unix_timestamp(),
         incarnation: primary.identity().incarnation,
+        notes,
     };
     let events = observe(&mut tx, observation, &selected, &facts).await?;
     let changed = !events.is_empty();
@@ -31,17 +33,14 @@ async fn observe(
     ticket: &Ticket,
     facts: &HealthFacts,
 ) -> Result<Vec<EventDraft>, ReadError> {
-    let Observation {
-        project,
-        task,
-        at,
-        incarnation: _,
-    } = input;
+    let Observation { project, task, .. } = input;
     let mut state = ticket.state()?;
     let prior = state.clone();
     let settings = ticket.settings()?;
     let eligible = ticket.eligible(facts);
     if state.observed.is_none() && (!eligible || !settings.enabled) {
+        // Nothing to check until the ticket or the settings change. That sets the time again.
+        set_due(db, (project, task), None).await?;
         return Ok(Vec::new());
     }
     let mut events = Vec::new();
@@ -56,21 +55,40 @@ async fn observe(
     if settings.enabled {
         state.progress.clone_from(&facts.progress);
     }
-    apply_assessment(db, input, ticket, facts, &mut state, &mut events).await?;
-    if state != prior || prior.observed.is_none() {
-        state.observed = Some(at);
-        let due = assess(settings, eligible, check(&state, ticket, facts, at), at).next_check;
-        save(
-            db,
-            (project, task),
-            prior.open.as_ref().map(|r| r.id.as_str()),
-            &state,
-            due,
-            &mut events,
-        )
-        .await?;
-    }
+    let due = assess_and_note(db, input, ticket, facts, &mut state, &mut events).await?;
+    save_check(db, input, &prior, state, due, &mut events).await?;
     Ok(events)
+}
+
+/// Send the note that is due, or record that it is withheld. Returns the time of the next check.
+async fn assess_and_note(
+    db: &mut PgConnection,
+    input: Observation<'_>,
+    ticket: &Ticket,
+    facts: &HealthFacts,
+    state: &mut State,
+    events: &mut Vec<EventDraft>,
+) -> Result<Option<i64>, ReadError> {
+    let (settings, eligible, at) = (ticket.settings()?, ticket.eligible(facts), input.at);
+    let assessed = |state: &State| assess(settings, eligible, check(state, ticket, facts, at), at);
+    state.withheld =
+        input.notes == HealthNotes::Withheld && note_is_due(state, assessed(state).advisory);
+    if state.withheld {
+        // The time when a withheld note can go out is not known, so look again each interval.
+        let interval = i64::from(settings.inactivity_minutes) * 60;
+        return Ok(Some(at.saturating_add(interval)));
+    }
+    apply_assessment(db, input, ticket, facts, state, events).await?;
+    Ok(assessed(state).next_check)
+}
+
+fn note_is_due(state: &State, advisory: Advisory) -> bool {
+    let open = state.open.as_ref();
+    match advisory {
+        Advisory::Request => true,
+        Advisory::NoResponse => open.is_some_and(|open| open.silence_id.is_none()),
+        _ => false,
+    }
 }
 
 async fn reconcile_observation(
@@ -157,10 +175,7 @@ async fn apply_assessment(
     events: &mut Vec<EventDraft>,
 ) -> Result<(), ReadError> {
     let Observation {
-        project,
-        task,
-        at,
-        incarnation,
+        project, task, at, ..
     } = input;
     let settings = ticket.settings()?;
     let eligible = ticket.eligible(facts);
@@ -171,7 +186,7 @@ async fn apply_assessment(
             let deadline = at.saturating_add(grace);
             let request = Request {
                 target: facts.target.clone(),
-                incarnation,
+                incarnation: input.incarnation,
                 task_revision: ticket.revision,
                 acceptance_revision: ticket.acceptance,
                 manifest_id: ticket.manifest.clone(),

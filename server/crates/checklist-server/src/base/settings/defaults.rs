@@ -44,6 +44,7 @@ impl Default for Settings {
             backup_pg_service_file: None,
             backup_wal_state_dir: None,
             backup_interval_hours: None,
+            work_health_notes: false,
         }
     }
 }

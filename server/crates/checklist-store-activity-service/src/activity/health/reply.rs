@@ -95,7 +95,8 @@ async fn respond(
         ));
     }
     let facts = lookup.facts(db, input.project, input.task).await?;
-    let mut state = ticket.state()?;
+    let prior = ticket.state()?;
+    let mut state = prior.clone();
     let mut request = read_request(db, input.project, input.task, &input.answer.request_id).await?;
     verify_recipient(db, input.subject, &request).await?;
     let (incarnation, at): (Uuid, i64) = sqlx::query_as(
@@ -115,8 +116,7 @@ async fn respond(
     request.response_id = Some(response_id.clone());
     let mut events = record_response(db, input, ticket.revision, &request, &response_id).await?;
     let due = apply_reply_state(&mut state, &ticket, &facts, input, at, resumed)?;
-    save(db, (input.project, input.task), Some(&input.answer.request_id), &state, due, &mut events)
-        .await?;
+    save(db, (input.project, input.task), &prior, &state, due, &mut events).await?;
     Ok(reply_work(outcome, &input.answer.request_id, &response_id, events))
 }
 

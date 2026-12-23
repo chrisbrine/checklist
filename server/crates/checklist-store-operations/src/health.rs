@@ -156,9 +156,33 @@ async fn running_jobs(
         ).bind(project).bind(task).fetch_all(db).await?)
 }
 
-pub async fn due_health_targets(db: &mut PgConnection) -> Result<Vec<(String, String)>, Error> {
+#[derive(sqlx::FromRow)]
+pub struct DueHealth {
+    pub project: String,
+    pub task: String,
+    pub key: String,
+}
+
+/// Put off the due check of one ticket by five minutes, so that the others get their turn.
+pub async fn postpone_health(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE checklist.tickets SET health_due_at=statement_timestamp()+interval '5 minutes'
+         WHERE project_id=$1 AND id=$2 AND health_due_at<=statement_timestamp()",
+    )
+    .bind(project)
+    .bind(task)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn due_health_targets(db: &mut PgConnection) -> Result<Vec<DueHealth>, Error> {
     Ok(sqlx::query_as(
-            "SELECT t.project_id::text,t.id::text FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
+            "SELECT t.project_id::text AS project,t.id::text AS task,t.key::text AS key FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
              WHERE NOT p.archived AND NOT t.archived AND NOT t.purged AND NOT t.trashed
                AND t.health_due_at <= statement_timestamp()
              ORDER BY t.health_due_at,t.project_id,t.id LIMIT 16",

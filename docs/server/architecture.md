@@ -360,6 +360,10 @@ waits one retry period, and the next attempt logs its code. A refused check paus
 the checks for 1 hour in memory and logs one warning. Without the setting the
 server starts no backup.
 
+Work health: the same 30-second turn checks the due tickets. It sends notes only
+with `work_health_notes = true`; without it the check keeps its state
+([notes switch](../work-health.md#notes-switch-cl-829)).
+
 Media round deletion (CL-828): the search for the stored command answers that name
 the round reads every finished answer of the project once, before any fence
 (`checklist-store-retention-effects`, `receipt_scan.rs`). One statement reads 2,500

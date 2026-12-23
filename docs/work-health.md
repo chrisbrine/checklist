@@ -14,6 +14,12 @@ After inactivity, one durable correlated request message captures exact target k
 
 After grace, one no-response ticket note and attention flag appear. Repeated ticks/restarts preserve the request/deadline and do not repeat the note. Sleep runs the overdue transition once on wake. Backward wall-clock movement rebases the remaining window rather than generating a negative age or immediate timeout. One check remains outstanding until substantive current/accepted-child progress is observed or its exact recipient responds. A changed target gets its own independent health cycle; old requests stay in history for explicit reconciliation.
 
+## Notes switch (CL-829)
+
+The server sends work health notes only when its setting `work_health_notes` is `true` (`server.toml`, or `CHECKLIST_SERVER_WORK_HEALTH_NOTES`). It is off by default, for every project. While it is off, the check still runs every 30 seconds for up to 16 due tickets and keeps the progress, the target and the wait of each ticket, but it sends no request, no no-response note and no outcome note. When a note is due, the ticket records it: `work_health_get` returns `note_withheld:true`, no `next_check_at` and `state=current`, or `awaiting_response` for a request from before the switch went off. The check looks at such a ticket again after each inactivity interval, so the first request goes out within one interval after the switch goes on.
+
+An observation that writes no note leaves the ticket revision alone, so it cannot refuse an agent's next command with `REVISION_CONFLICT`. A ticket whose check fails is logged with its key and the code, and waits five minutes; the other due tickets get their turn. A finished, queued or paused ticket that was never observed leaves the queue until it changes. A record that the retired Mac service saved counts as no observation.
+
 ## Queued tickets
 
 A Queued, Parked or Blocked ticket with no active attempt gets no request, no relay and no next check, for the whole inactivity interval and later, whatever Triage it is in (CL-414; the Active rule of the owner's decision of 22 October 2026 counts a ticket's own status). A Triage checkpoint does not start a check. `work_health_get` shows `state=inactive` with no `next_check_at`, and still names the orchestrator in `current_target`. A ticket with an active attempt keeps its check whatever its status. A Review or Active member with no active attempt keeps its check on the Triage target, under the limits below.
