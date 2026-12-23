@@ -49,9 +49,11 @@ WITH journal AS NOT MATERIALIZED (
     JOIN checklist.object_references r
       ON r.project_id=$1 AND r.ref_kind IN ('attachment_import','storage_job') AND r.ref_id=o.id
     UNION ALL
+    -- A lease on a media original names what it was opened for, and its row stays when it has
+    -- ended. It keeps the file, which the file cleanup checks, and never a record.
     SELECT checklist.epic_reference_source_id('storage_holds','record',jsonb_build_object('id',h.id))
     FROM checklist.storage_holds h WHERE h.project_id=$1 AND h.kind='reader'
-        AND EXISTS(SELECT FROM media m WHERE m.id=h.details->>'media_target_id')
+        AND h.details ? 'media_target_id'
     UNION ALL
     -- The bare ID of a ticket is a different typed identity. A ticket whose
     -- own body actually references the round is checked independently.

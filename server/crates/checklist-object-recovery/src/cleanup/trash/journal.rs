@@ -94,7 +94,11 @@ pub(super) async fn exact_next(
          WHERE j.id=$1 AND i.section IN ('files','originals') AND i.state='pending'
            AND (admitted.id IS NOT NULL OR (j.state IN ('queued','running')
              AND COALESCE((j.details->>'not_before')::timestamptz <= clock_timestamp(),true)))
-         ORDER BY (admitted.id IS NULL),i.section,i.ordinal LIMIT 1",
+         ORDER BY (admitted.id IS NULL),
+            -- A file with a running lease waits, and the others go first.
+            EXISTS(SELECT FROM checklist.storage_holds h WHERE h.object_id=i.object_id AND h.kind='reader'
+                AND h.state='active' AND h.expires_at>clock_timestamp() OFFSET 0),
+            i.section,i.ordinal LIMIT 1",
     ).bind(job).bind(worker).fetch_optional(db).await?)
 }
 
@@ -124,11 +128,14 @@ pub(super) async fn exact_recheck(
     let own = existing
         .filter(|prior| prior.cleanup_worker_id == Some(permit.job_id))
         .map(|prior| prior.id);
+    // A lease outlives its transfer grant. A file of a deleted round waits for the end of both.
     let reader: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM checklist.transfer_grants g WHERE g.object_id=$1 AND g.method='GET'
              AND (g.expires_at>clock_timestamp() OR EXISTS(SELECT FROM checklist.transfer_admissions a
-                     WHERE a.grant_id=g.id AND a.finished_at IS NULL AND a.deadline>clock_timestamp())))",
-    ).bind(item.object_id).fetch_one(&mut *db).await?;
+                     WHERE a.grant_id=g.id AND a.finished_at IS NULL AND a.deadline>clock_timestamp())))
+         OR ($2 AND EXISTS(SELECT FROM checklist.storage_holds h WHERE h.object_id=$1
+             AND h.kind='reader' AND h.state='active' AND h.expires_at>clock_timestamp()))",
+    ).bind(item.object_id).bind(item.cause=="media_round_delete").fetch_one(&mut *db).await?;
     if reader {
         return Err(Error::Busy);
     }

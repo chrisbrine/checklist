@@ -95,8 +95,8 @@ async fn select(
     let receipts = receipts.caught_up(db).await?;
     let corpus = (project, &receipts);
     let candidates = selection::candidates(db, corpus, scope, own, recovery_imports, limit).await?;
-    if candidates.iter().any(|row| row.protected) {
-        return Err(Fault::rule("MEDIA_ROUND_REFERENCED"));
+    if let Some(row) = candidates.iter().find(|row| row.protected) {
+        return Err(super::referenced(&row.kind, &row.id));
     }
     if candidates.len() as i64 > MAX_ROWS
         || candidates.iter().any(|row| row.bytes > MAX_TOTAL_BYTES)

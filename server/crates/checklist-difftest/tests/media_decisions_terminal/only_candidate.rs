@@ -4,7 +4,8 @@
 use crate::deletions::{Deletions, SLICE};
 use crate::identity_fixture::{PROJECT, sign_command};
 use crate::round_fixture::{RoundFixture, fault, success};
-use crate::suggestions::{decisions, publish, read, send_suggestion};
+use crate::round_worker::send;
+use crate::suggestions::{decisions, publish, read};
 use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_media_authoring::Method as A;
 use checklist_store_media_decisions::Method as M;
@@ -65,7 +66,7 @@ async fn suggest(h: &RoundFixture, round: &Value, item: &Value, winner: Option<&
     let args = json!({"round_id":round,"expected_revision":read["revision"],
         "observed_context_token":read["observed_context_token"],
         "disposition":"accepted","items":[entry]});
-    send_suggestion(h, &decisions(h), &args).await
+    send(h, &decisions(h), M::Suggest, &args).await
 }
 
 fn refusal(receipt: Receipt) -> (String, Value) {

@@ -13,6 +13,9 @@ pub(crate) use interrupted_capture::restart_capture;
 #[path = "private_capture.rs"]
 mod private_capture;
 pub(crate) use private_capture::*;
+#[path = "round_files.rs"]
+mod round_files;
+pub(crate) use round_files::deleted_round_moves_its_files;
 #[path = "incremental_async.rs"]
 pub(crate) mod incremental_async;
 
@@ -37,6 +40,7 @@ use std::{
     env,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -53,7 +57,12 @@ extend_backup_gear!(Gear);
 
 impl Gear {
     async fn new() -> Self {
-        let (backup, _objects, backup_root) = BackupGear::open().await;
+        Self::over(Arc::new(Fixture::new().await)).await
+    }
+
+    /// The gear on the store of `fixture`.
+    async fn over(fixture: Arc<Fixture>) -> Self {
+        let (backup, _objects, backup_root) = BackupGear::open(fixture).await;
         Self {
             backup,
             backup_root,

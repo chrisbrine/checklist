@@ -54,7 +54,7 @@ macro_rules! extend_backup_gear {
 pub(super) use extend_backup_gear;
 
 pub(super) struct BackupGear {
-    pub(super) f: Fixture,
+    pub(super) f: Arc<Fixture>,
     pub(super) managed: ExactStorage,
     pub(super) recovery: ExactStorage,
     pub(super) exports: ExactStorage,
@@ -74,10 +74,9 @@ pub(super) fn setting(name: &str) -> &'static str {
 }
 
 impl BackupGear {
-    /// Open the gate gear once. Also return the configured objects, which the retention
+    /// Open the gate gear once on the store of `f`. Also return the configured objects, which the retention
     /// routes use, and the backup root, which the capture cases read.
-    pub(super) async fn open() -> (Self, Arc<Objects>, PathBuf) {
-        let f = Fixture::new().await;
+    pub(super) async fn open(f: Arc<Fixture>) -> (Self, Arc<Objects>, PathBuf) {
         f.store.prepare_event_window().await.unwrap();
         let address = env::var("CHECKLIST_TEST_S3_ADDR").unwrap();
         assert!(address.starts_with("127.0.0.1:"));

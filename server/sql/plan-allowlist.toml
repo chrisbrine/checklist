@@ -45,7 +45,7 @@ ticket = "CL-691"
 max_worst_cost = 112.0
 
 [[allow]]
-id = "0b0f2e3bc811"
+id = "7f4eec26bfe2"
 rule = "correlated_subplan_seq"
 reason = "Pre-B5 media deletion query (correlated_subplan_seq) at inventory.rs"
 ticket = "CL-691"
@@ -192,14 +192,14 @@ ticket = "CL-691"
 max_worst_cost = 46.0
 
 [[allow]]
-id = "d932e91e9a61"
+id = "3dab2a49c6e3"
 rule = "large_sort"
 reason = "Post-B1/B5 media deletion inventory (large_sort; real production L3 stats estimate shape-key fan-out on epic_refs_to, real execution <1 ms and 25 kB sorts) at inventory.rs"
 ticket = "CL-803"
 max_worst_cost = 125000000.0
 
 [[allow]]
-id = "d932e91e9a61"
+id = "3dab2a49c6e3"
 rule = "uuid_text_cast"
 reason = "Post-B1/B5 media deletion inventory (uuid_text_cast; real production L3 stats estimate shape-key fan-out on epic_refs_to, real execution <1 ms) at inventory.rs"
 ticket = "CL-803"

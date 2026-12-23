@@ -153,7 +153,8 @@ pub async fn recheck_round_item(
            AND o.ticket_id IS NULL AND NOT o.hold
            AND o.revision=(i.descriptor->>'revision')::bigint AND o.size=i.size AND o.sha256=i.sha256
            AND o.kind=i.descriptor->>'kind'
-           AND NOT EXISTS(SELECT FROM checklist.object_references a WHERE a.object_id=o.id AND a.active)
+           AND NOT checklist.clear_object_reference_active(o)
+           AND NOT checklist.clear_object_reference_retained(o)
            AND NOT EXISTS(SELECT FROM checklist.storage_holds h WHERE h.object_id=o.id
                 AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp()))
            AND NOT EXISTS(SELECT FROM checklist.object_removal_intents d WHERE d.object_id=o.id

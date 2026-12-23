@@ -1,4 +1,6 @@
-use super::{Descriptor, MAX_ROW_BYTES, MAX_ROWS, MAX_TOTAL_BYTES, Owned, capture, rule};
+use super::{
+    Descriptor, MAX_ROW_BYTES, MAX_ROWS, MAX_TOTAL_BYTES, Owned, Plan, capture, rule, runnable,
+};
 use crate::engine::Fault;
 use serde_json::json;
 use sqlx::PgConnection;
@@ -101,12 +103,27 @@ pub(super) async fn references(
         if family == "owner_request" {
             return Err(rule("MEDIA_OWNER_REQUEST_PENDING"));
         }
+        let (family, id) = record_behind(db, project, (family, id)).await?;
         return Err(referenced(&family, &id));
     }
     Ok(())
 }
 
-fn referenced(family: &str, id: &str) -> Fault {
+/// The reference index knows a record only by a hashed source. Give its type and ID instead.
+async fn record_behind(
+    db: &mut PgConnection,
+    project: &str,
+    blocked: (String, String),
+) -> Result<(String, String), Fault> {
+    let named = sqlx::query_as(include_str!("../deletion_source.sql"))
+        .bind(project)
+        .bind(&blocked.1)
+        .fetch_optional(db)
+        .await?;
+    Ok(named.unwrap_or(blocked))
+}
+
+pub(super) fn referenced(family: &str, id: &str) -> Fault {
     Fault::Rule(
         "MEDIA_ROUND_REFERENCED",
         json!({"record_type":family,"record_id":id}),
@@ -132,4 +149,21 @@ pub(super) async fn files(
         return Err(rule("CLEANUP_INVENTORY_LIMIT"));
     }
     Ok(rows)
+}
+
+/// Whether a file of the plan is not the same any more. A lease that opens or ends meanwhile
+/// changes only the reason why the cleanup of its file waits.
+pub(super) async fn files_changed(
+    db: &mut PgConnection,
+    project: &str,
+    media: &[&str],
+    plan: &Plan,
+) -> Result<bool, Fault> {
+    let now = files(db, project, media, &plan.capture).await?;
+    let basis = |file: &Descriptor| {
+        let mut basis = json!(file);
+        basis["reason"] = json!(file.reason.as_deref().filter(|why| !runnable(Some(why))));
+        basis
+    };
+    Ok(!now.iter().map(basis).eq(plan.files.iter().map(basis)))
 }

@@ -4,6 +4,12 @@
 mod cases;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "media_decisions_terminal/opened_round.rs"]
+mod opened_round;
+#[path = "media_decisions/round_fixture.rs"]
+mod round_fixture;
+#[path = "media_decisions_terminal/round_worker.rs"]
+mod round_worker;
 
 use cases::serial;
 
@@ -124,4 +130,14 @@ async fn narrowed_barrier_and_resumable_retirement() {
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
         cases::incremental_async::narrowed_barrier_and_resumable_retirement().await;
     }
+}
+
+/// CL-844: from the agent's command to the end of the file cleanup.
+#[tokio::test]
+async fn a_deleted_round_moves_the_files_that_no_ticket_keeps() {
+    let _serial = serial().await;
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::deleted_round_moves_its_files().await;
 }

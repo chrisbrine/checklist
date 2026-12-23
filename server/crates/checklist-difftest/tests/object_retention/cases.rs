@@ -46,6 +46,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use std::{
     env,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use time::OffsetDateTime;
@@ -69,7 +70,8 @@ extend_backup_gear!(Gear);
 
 impl Gear {
     async fn new() -> Self {
-        let (backup, objects, _backup_root) = BackupGear::open().await;
+        let (backup, objects, _backup_root) =
+            BackupGear::open(Arc::new(Fixture::new().await)).await;
         let incarnation = backup.f.store.identity().incarnation;
         let routes = Routes::new(
             backup.f.service.clone(),

@@ -7,15 +7,16 @@ use checklist_store_identity::Credentials;
 use checklist_store_media_authoring as media_authoring;
 use checklist_store_media_decisions::{self as media_decisions, Fault};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(crate) struct RoundFixture {
-    pub(crate) fixture: Fixture,
+    pub(crate) fixture: Arc<Fixture>,
     pub(crate) worker: Credentials,
 }
 
 impl RoundFixture {
     pub(crate) async fn new() -> Self {
-        let fixture = Fixture::new().await;
+        let fixture = Arc::new(Fixture::new().await);
         fixture.store.prepare_event_window().await.unwrap();
         for project in [PROJECT, OTHER_PROJECT] {
             sqlx::query("INSERT INTO checklist.project_work_fences(project_id) VALUES($1)")

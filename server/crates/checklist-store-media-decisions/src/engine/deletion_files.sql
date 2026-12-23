@@ -55,6 +55,9 @@ SELECT o.id AS object_id,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex'
         ) THEN 'keep_original'
         WHEN EXISTS (
             SELECT FROM checklist.object_references r WHERE r.object_id=o.id AND r.active
+            -- The head of the file's own version series is no use of the file.
+            AND NOT (r.ref_kind='object_series' AND r.representation='current'
+                AND r.ref_id=o.object_series_id::text)
             AND NOT (r.project_id IS NOT DISTINCT FROM $1::text AND (
                 (r.ref_id=ANY($2) AND r.ref_kind IN ('media_item_target','media_intake_row','media_candidate'))
                 OR (r.ref_id=ANY($4) AND r.ref_kind='attachment')

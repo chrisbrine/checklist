@@ -6,10 +6,16 @@ mod deletions;
 pub mod identity_fixture;
 #[path = "media_decisions_terminal/only_candidate.rs"]
 mod only_candidate;
+#[path = "media_decisions_terminal/opened_files.rs"]
+mod opened_files;
+#[path = "media_decisions_terminal/opened_round.rs"]
+mod opened_round;
 #[path = "media_decisions_terminal/receipts.rs"]
 mod receipts;
 #[path = "media_decisions/round_fixture.rs"]
 mod round_fixture;
+#[path = "media_decisions_terminal/round_worker.rs"]
+mod round_worker;
 #[path = "media_decisions/terminal.rs"]
 mod scenarios;
 #[path = "media_decisions_terminal/settlement.rs"]
