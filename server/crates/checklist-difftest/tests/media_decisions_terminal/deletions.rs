@@ -1,26 +1,22 @@
 //! Round deletions through the production worker turn, on a disposable store (CL-828).
 
-use crate::identity_fixture::{PROJECT, RECOVERY_TEST_KEY, sign_command};
+use crate::identity_fixture::{PROJECT, sign_command};
 use crate::round_fixture::{RoundFixture, fault};
+pub(crate) use crate::round_worker::SLICE;
+use crate::round_worker::{self, services};
 use checklist_store_admission::ReceiptOutcome;
 use checklist_store_core::Error;
 use checklist_store_media_authoring::Method as A;
 use checklist_store_media_decisions::Method;
-use checklist_store_runtime::{
-    media_decisions::MediaDecisions, media_intake::MediaIntake, production::OperationServices,
-    project_transfer::ProjectTransfer, retention_records::Retention,
-};
+use checklist_store_runtime::production::OperationServices;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// The production slice. `Duration::ZERO` stops after each unit instead.
-pub(crate) const SLICE: Duration = Duration::from_millis(750);
-
 pub(crate) struct Deletions {
     pub(crate) h: RoundFixture,
-    services: OperationServices,
+    pub(crate) services: OperationServices,
 }
 
 impl Deletions {
@@ -68,41 +64,16 @@ impl Deletions {
 
     /// One worker turn, with every waiting job due.
     pub(crate) async fn turn(&self) -> Result<bool, Error> {
-        sqlx::query(
-            "UPDATE checklist.worker_jobs SET available_at=clock_timestamp() WHERE state='ready'",
-        )
-        .execute(self.pool())
-        .await
-        .unwrap();
-        let identity = &self.h.fixture.service;
-        identity
-            .production_operation_turn(Uuid::new_v4(), &self.services)
-            .await
+        round_worker::turn(&self.h, &self.services).await
     }
 
     /// Run turns until the operation ends. Its state and the code of its error receipt.
     pub(crate) async fn finish(&self, operation: Uuid) -> (String, Option<String>) {
-        let mut ended = self.outcome(operation).await;
-        let mut turns = 0;
-        while matches!(ended.0.as_str(), "queued" | "running") {
-            assert!(turns < 60, "the deletion never ended");
-            self.turn().await.expect("worker turn");
-            ended = self.outcome(operation).await;
-            turns += 1;
-        }
-        ended
+        round_worker::finish(&self.h, &self.services, operation).await
     }
 
     pub(crate) async fn outcome(&self, operation: Uuid) -> (String, Option<String>) {
-        sqlx::query_as(
-            "SELECT o.state,COALESCE(c.outcome_code,o.interruption_code) FROM checklist.operations o
-             LEFT JOIN checklist.commands c ON (c.principal,c.command_id)=(o.principal,o.error_command_id)
-             WHERE o.id=$1",
-        )
-        .bind(operation)
-        .fetch_one(self.pool())
-        .await
-        .unwrap()
+        round_worker::outcome(self.pool(), operation).await
     }
 
     pub(crate) async fn round_state(&self, round: &Value) -> Option<String> {
@@ -149,20 +120,6 @@ async fn blocked(db: &PgPool, text: &str) {
         .unwrap();
     }
     panic!("no statement with {text} waited: {waiting:?}");
-}
-
-fn services(h: &RoundFixture, slice: Duration) -> OperationServices {
-    let (store, identity) = (h.fixture.store.clone(), h.fixture.service.clone());
-    let key = RECOVERY_TEST_KEY;
-    OperationServices {
-        intake: MediaIntake::new(identity.clone(), store.clone(), key, 1, None),
-        decisions: MediaDecisions::new(store.clone(), identity.clone(), key, 1)
-            .with_scan_slice(slice),
-        retention: Retention::new(store.clone(), identity.clone(), key),
-        transfer: ProjectTransfer::new(store, identity),
-        stages: None,
-        backup_schedule: None,
-    }
 }
 
 /// Store a finished command of `project` whose answer is `result`.

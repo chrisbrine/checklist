@@ -3,12 +3,11 @@
 use crate::deletions::{Deletions, SLICE};
 use crate::identity_fixture::{PROJECT, RECOVERY_TEST_KEY, sign_command};
 use crate::round_fixture::{RoundFixture, fault, success};
-use checklist_domain::identity::Audience;
-use checklist_store_admission::{Receipt, ReceiptOutcome};
+use crate::round_worker::send;
+use checklist_store_admission::ReceiptOutcome;
 use checklist_store_media_authoring::Method as A;
 use checklist_store_media_decisions::Method as M;
 use checklist_store_media_intake::Method as P;
-use checklist_store_runtime::identity::Mutation;
 use checklist_store_runtime::{media_decisions::MediaDecisions, media_intake::MediaIntake};
 use serde_json::{Value, json};
 
@@ -101,26 +100,9 @@ async fn suggest(
     let args = json!({"round_id":round,"expected_revision":read["revision"],
         "observed_context_token":read["observed_context_token"],
         "disposition":disposition,"note":note,"items":[entry]});
-    let done = success(send_suggestion(h, decisions, &args).await).unwrap();
+    let done = success(send(h, decisions, M::Suggest, &args).await).unwrap();
     assert_eq!(done["decisions"][0]["target_phase"], "draft");
     done["decisions"][0].clone()
-}
-
-pub(crate) async fn send_suggestion(
-    h: &RoundFixture,
-    decisions: &MediaDecisions,
-    args: &Value,
-) -> Receipt {
-    let access = &h.worker.access_token;
-    let admission = h.fixture.service.mint(access, Audience::Agent).await;
-    let admission = admission.unwrap();
-    let mutation = Mutation {
-        command_id: &admission.command_id.to_string(),
-        admission: Some(admission.proof()),
-        signature: None,
-    };
-    let receipt = decisions.write(access, M::Suggest, PROJECT, args, mutation);
-    receipt.await.map_err(fault).unwrap()
 }
 
 pub(crate) async fn publish(worker: &Deletions, round: &Value) {

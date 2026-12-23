@@ -51,6 +51,7 @@ pub(super) async fn record_removals(
     Ok(())
 }
 
+/// Records of the round are gone in these steps, so a refusal names what blocks, not a change.
 pub(super) async fn recheck_references(
     db: &mut PgConnection,
     context: &Context<'_>,
@@ -69,22 +70,6 @@ pub(super) async fn recheck_references(
         Some(&job.id),
     )
     .await
-    .map_err(|error| match error {
-        Fault::Rule("MEDIA_ROUND_REFERENCED", mut details) => {
-            details["check"] = json!("changed_reference");
-            with_timings(Fault::Rule("MEDIA_CONTEXT_CHANGED", details), &job.details)
-        }
-        Fault::Rule("MEDIA_OWNER_REQUEST_PENDING", _) => with_timings(
-            Fault::Rule(
-                "MEDIA_CONTEXT_CHANGED",
-                json!({
-                    "check":"owner_request","record_type":"media_round","record_id":job.round
-                }),
-            ),
-            &job.details,
-        ),
-        error => error,
-    })
 }
 
 async fn late_history(

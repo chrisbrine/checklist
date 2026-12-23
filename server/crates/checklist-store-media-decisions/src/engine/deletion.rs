@@ -16,7 +16,7 @@ mod projection;
 mod search;
 
 pub use history::check_deletion_projection;
-use inventory::{ReferenceScope, files, records, references};
+use inventory::{ReferenceScope, files, files_changed, records, referenced, references};
 pub use journal::{Prepared, Step};
 pub(super) use projection::read;
 pub use projection::recheck_round_item;
@@ -254,7 +254,7 @@ async fn fence(
             error => error,
         });
     }
-    if files(db, project, &selection.media, &plan.capture).await? != plan.files {
+    if files_changed(db, project, &selection.media, plan).await? {
         return Err(changed("object_inventory"));
     }
     Ok(())
