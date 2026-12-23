@@ -318,7 +318,7 @@ from the old rule. Its records never set the installation count.
 
 ### Epic deletion
 
-Maintain `epic_incoming_refs` with every structural record and event insert, edit,
+Maintain the structural reference index (originally `epic_incoming_refs`, retired to the compact L3 tables in CL-803) with every structural record and event insert, edit,
 delete or scrub in the same transaction, including projectless/foreign sources and
 nested object keys and string values plus typed identity fields. Index byte-exact
 refs, excluding command result snapshots as in Swift. Compare full UTF-8 bytes
@@ -416,10 +416,30 @@ restarts the L3 identities. Migration `070257` (phase C, first step) adds the re
 `epic_ref_retire_l0(soak)` records a receipt in `epic_ref_retirement_receipts` only when readers have
 used L3 for the soak (default 7 days, at least 1), the latest finished validation passed on the
 current backfill and started after the move, and a verified complete backup generation finished
-after it; otherwise it refuses (55000) and names what is missing. Dropping `epic_incoming_refs`,
-its indexes and its writers is a later migration (CL-803) that requires such a receipt and calls
-`epic_ref_l0_retirement_check()`; until then L0 stays dual-written and `l0` stays the rollback.
-After that drop, rollback rebuilds L0 from L3 (a pure projection of it) before readers return.
+after it; otherwise it refuses (55000) and names what is missing.
+Migrations `070258`-`070261` (CL-803, phase C retirement) stop all L0 reads and writes and drop
+`checklist.epic_incoming_refs` and its indexes (instant inside the deploy fence). On any
+populated store, `070258` refuses (`SQLSTATE '55000'`) unless `epic_ref_retirement_receipts`
+has a row and `epic_ref_l0_retirement_check()` passes for the receipt's soak (default 7 days,
+at least 1 day); on a brand-new empty store it proceeds cleanly while keeping `epic_ref_layout`
+and rollout tables empty (`move_verify` `empty_relations`). `070258` adds metadata-only
+`epic_ref_sources.val_digest` (no index rebuild inside the fence) so unchanged re-indexes skip
+dictionary/edge work (`epic_ref_l3_add_values` clears `val_digest` on existing sources), replaces
+`epic_refs_to`/`epic_refs_from` with pure inlined L3-only SQL (fencing both `epic_ref_edges` and
+`epic_ref_shape_keys` source lookups via `OFFSET 0`), and streamlines `index_epic_reference_source`
+and `maintain_epic_reference_row` for steady-state L3-only writes. `070259` keeps L0-dependent
+backfill and validation helpers valid via dynamic SQL after the drop and refuses disabling or
+resetting L3 while L0 is absent. `070260` adds the tested online L0 rollback rebuild from L3
+(`epic_ref_l0_rebuild_prepare()` recreates `epic_incoming_refs`, its unique constraint, target
+index and mirrored grants and installs layout-aware dual writers via `epic_ref_install_dual_writers()`;
+`CALL checklist.epic_ref_l0_rebuild_run(...)` copies L3 sources in resumable throttled batches under
+`epic_reference_fence` with a 200 ms `lock_timeout`; `epic_ref_install_dual_readers()` installs
+L0-capable readers once `epic_ref_set_readers('l0')` confirms a passing latest validation against
+the completed rebuild). `070261` updates `epic_ref_target_ids` (using `JOIN unnest` for index-only
+dictionary lookups at scale), updates `epic_ref_set_readers` and `epic_ref_l0_retirement_check`,
+and adds orphan dictionary and shape garbage collection (`epic_ref_gc_orphans_step`,
+`CALL checklist.epic_ref_gc_orphans_run`) under `epic_reference_fence FOR UPDATE` with a 200 ms
+`lock_timeout` and conflict retries. `move_verify` `REFERENCE_PROOFS` now reads directly from L3.
 A writer after deletion rechecks retired Epic/event IDs and
 refuses a new live reference to a removed target. An earlier writer is visible to
 the deletion. Incomplete, oversized or unprovable indexing fails closed. Migration `070233`
@@ -472,17 +492,18 @@ or explicitly mark the proof unavailable and refuse Epic deletion.
 The deletion path inside that budget: lock the fence exclusively, read the Epic and at most
 10,001 of its events, and prove the references with `epics/delete_proof.sql`. That statement
 refuses first on any `epic_unproven_sources` row, then probes each key alone through
-`epic_incoming_target_idx` (CL-768). Then delete the history events in one statement, delete
+`epic_refs_to` (originally `epic_incoming_target_idx` in CL-768, moved to L3 in CL-782/CL-803). Then delete the history events in one statement, delete
 the Epic row and reserve every proven key in `retired_epic_targets`. Deleting the events does
 no per-row index work: migration `070251` (CL-776) keeps `epic_ref_row` on `events` for INSERT
 and UPDATE only. Its statement trigger `epic_ref_gone` (AFTER DELETE, transition table `gone`)
 groups the deleted events by project. For each project it calls `epic_ref_forget_events`, which
-removes exactly what the row trigger removed for each row. That is the sources'
-`epic_incoming_refs` rows and `epic_unproven_sources` rows, plus, while L3 is maintained, their
-`epic_ref_sources` rows with their `epic_ref_edges`. It uses one statement per table, so each
+removes exactly what the row trigger removed for each row: the sources'
+`epic_unproven_sources` rows and their `epic_ref_sources` rows with their `epic_ref_edges`
+(plus `epic_incoming_refs` only while live L0 write-through is enabled for an online L0 rollback
+rebuild). It uses one statement per table, so each
 statement walks the unique (project, kind, source) index once for all the sources; the NULL
-project scope has its own statements. Deleting 10,000 history events (200,000 `epic_incoming_refs`
-rows, 70,000 L3 edges) takes about 0.1 s instead of 0.4-2 s, so a 10,000-event Epic deletes in
+project scope has its own statements. Deleting 10,000 history events (70,000 L3 edges) takes
+about 0.1 s instead of 0.4-2 s, so a 10,000-event Epic deletes in
 about 0.18 s of its 250 ms. Like `epic_ref_lock`, the statement trigger sits on the partitioned
 parent. Every event writer goes through `checklist.events`, and partitions are only dropped
 whole (event retirement). Every other table, and event inserts and updates, keep the row trigger.

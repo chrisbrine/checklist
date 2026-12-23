@@ -4,12 +4,11 @@
 use crate::identity_fixture::disposable_pool;
 use sqlx::PgPool;
 
-pub(crate) const LAYOUTS: [&str; 4] =
-    ["l1_edges", "l2_arrays", "l3_shape_edges", "l4_shape_arrays"];
+const LAYOUTS: [&str; 4] = ["l1_edges", "l2_arrays", "l3_shape_edges", "l4_shape_arrays"];
 const SHAPED: [&str; 2] = ["l3_shape_edges", "l4_shape_arrays"];
 const CURRENT: &str = "l0_current";
-/// The production L3 tables (migrations 070243-070247) behind the same interface.
-pub(crate) const LIVE: &str = "l3_live";
+/// The production L3 tables behind the same interface.
+const LIVE: &str = "l3_live";
 const COMPARED: [&str; 5] = [
     "l1_edges",
     "l2_arrays",
@@ -55,7 +54,8 @@ const UNPROVEN_DIFF: &str = r#"SELECT count(*) FROM (
 /// Every distinct target (current edges, retired targets, every dictionary
 /// string including orphans, one absent string) in every project scope, plus
 /// each source's whole target set as one multi-key probe.
-const PROBES: &str = r#"TRUNCATE refproto.probes RESTART IDENTITY;
+const PROBES: &str = r#"ANALYZE l0_current.refs;
+TRUNCATE refproto.probes RESTART IDENTITY;
 DELETE FROM refproto.decisions;
 INSERT INTO refproto.probes (project, keys)
 SELECT p.id, ARRAY[t.target] FROM (
@@ -69,8 +69,8 @@ INSERT INTO refproto.probes (project, keys)
 SELECT source_project_id, array_agg(target ORDER BY target COLLATE "C")
 FROM l0_current.all_edges GROUP BY source_project_id, source_kind, source_id;"#;
 
-const COVERAGE: &str = r#"SELECT (SELECT count(*) FROM checklist.epic_incoming_refs),
-    (SELECT count(*) FROM (SELECT DISTINCT source_project_id, source_kind, source_id FROM checklist.epic_incoming_refs) s),
+const COVERAGE: &str = r#"SELECT (SELECT count(*) FROM l3_live.all_edges),
+    (SELECT count(*) FROM checklist.epic_ref_sources),
     (SELECT count(*) FROM checklist.epic_unproven_sources),
     (SELECT count(*) FROM refproto.probes),
     (SELECT count(*) FROM refproto.decisions
@@ -93,6 +93,22 @@ pub(crate) async fn open() -> PgPool {
         .expect("migrate through latest");
     install(&pool).await;
     pool
+}
+
+pub(crate) async fn open_at(version: i64) -> PgPool {
+    let pool = disposable_pool("reference-layout-at").await;
+    let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
+    migrator.dangerous_set_table_name("public._sqlx_migrations");
+    let mut conn = pool.acquire().await.expect("acquire");
+    migrator
+        .run_direct(Some(version), &mut *conn, false)
+        .await
+        .expect("migrate through version");
+    pool
+}
+
+pub(crate) async fn refresh_probes(pool: &PgPool) {
+    exec(pool, PROBES).await;
 }
 
 async fn install(pool: &PgPool) {
@@ -123,7 +139,7 @@ async fn install(pool: &PgPool) {
     ] {
         exec(pool, body).await;
     }
-    install_decisions(pool, CURRENT, "checklist.epic_unproven_sources").await;
+    install_decisions(pool, CURRENT, "refproto.unproven_sources").await;
     install_decisions(pool, LIVE, "checklist.epic_unproven_sources").await;
     for layout in LAYOUTS {
         install_decisions(pool, layout, "refproto.unproven_sources").await;
@@ -169,16 +185,6 @@ async fn record_decisions(pool: &PgPool, schema: &str) {
 /// Compare every layout with the oracle: complete edge sets, per-source proof
 /// digests, both lookup directions, unproven sources and consumer decisions.
 pub(crate) async fn assert_layouts_match(pool: &PgPool, step: &str) -> Coverage {
-    assert_some_match(pool, step, &COMPARED).await
-}
-
-/// Compare only the production L3 layout, after writes the prototypes do not model
-/// (move-import Epic proofs, rebuild and backfill).
-pub(crate) async fn assert_live_matches(pool: &PgPool, step: &str) -> Coverage {
-    assert_some_match(pool, step, &[LIVE]).await
-}
-
-async fn assert_some_match(pool: &PgPool, step: &str, layouts: &[&str]) -> Coverage {
     exec(pool, PROBES).await;
     record_decisions(pool, CURRENT).await;
     let oracle_proofs = proofs(pool, CURRENT).await;
@@ -187,20 +193,32 @@ async fn assert_some_match(pool: &PgPool, step: &str, layouts: &[&str]) -> Cover
         0,
         "unproven sources differ at {step}"
     );
-    for layout in layouts {
+    for layout in COMPARED {
         assert_layout_matches(pool, layout, step, &oracle_proofs).await;
     }
     let coverage = coverage(pool).await;
     println!(
         "CL-712 oracle step={step} layouts={} {coverage:?}",
-        layouts.len()
+        COMPARED.len()
     );
     coverage
 }
 
-/// Edge rows in which `layout` and the oracle differ, without the other checks.
-pub(crate) async fn edge_diff(pool: &PgPool, layout: &str) -> i64 {
-    count(pool, &EDGE_DIFF.replace("@schema@", layout)).await
+/// Edge rows in which `checklist.epic_incoming_refs` (rebuilt L0) and `l3_live` differ.
+pub(crate) async fn rebuilt_l0_diff(pool: &PgPool) -> i64 {
+    count(
+        pool,
+        r#"WITH l0 AS (
+               SELECT source_project_id::text, source_kind::text, source_id::text, target::text
+               FROM checklist.epic_incoming_refs
+           )
+           SELECT count(*) FROM (
+               (SELECT * FROM l0 EXCEPT ALL SELECT * FROM l3_live.all_edges)
+               UNION ALL
+               (SELECT * FROM l3_live.all_edges EXCEPT ALL SELECT * FROM l0)
+           ) d"#,
+    )
+    .await
 }
 
 async fn assert_layout_matches(pool: &PgPool, layout: &str, step: &str, oracle_proofs: &[String]) {

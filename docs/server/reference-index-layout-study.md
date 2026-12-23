@@ -330,13 +330,90 @@ first proof that still spends the budget refuses as `reference_budget_exceeded` 
 (CL-702). L3 is slower than L0 when everything is cached (about 18 against 5 buffer touches per key).
 Evidence: `/evidence/checklist/2026-12-19-nalgrove-cl-782/`.
 
+### 6.3 L0 retirement, online rollback rebuild and orphan GC as built (CL-803, 20 December 2026)
+
+Step 6 of the plan (phase C) is implemented in migrations `070258`-`070261`:
+
+- **Receipt and precondition gate (`070258`).** On any populated store (`projects`,
+  `epic_incoming_refs`, `epic_ref_layout`, or `epic_ref_sources` non-empty), `070258` refuses
+  with `SQLSTATE '55000'` unless `epic_ref_retirement_receipts` has a row with well-formed
+  `evidence` and `epic_ref_l0_retirement_check(soak)` passes (readers on `'l3'` for at least
+  `soak` >= 1 day, latest finished validation passing after `readers_since`, and a verified
+  complete backup generation finished after that validation). Brand-new empty stores proceed
+  directly to L3-only while leaving `epic_ref_layout` empty (preserving `move_verify`
+  `empty_relations`).
+- **L3-only write path and `val_digest` skip (`070258`, `070261`).** All writes to
+  `epic_incoming_refs` stop across `index_epic_reference_source`, `epic_ref_forget_events`, and
+  the importer statement (`epic_proof_insert_epic_incoming_refs.sql`, which now calls
+  `epic_ref_l3_add_values` only). `070258` adds metadata-only `epic_ref_sources.val_digest bytea`
+  (no table rewrite or index build inside the deploy fence) storing the SHA-256 of sorted
+  hex-encoded value-only tokens (`'\x'` when value-less) so unchanged re-indexes return
+  immediately without touching `epic_ref_edges`; `epic_ref_l3_add_values` clears `val_digest` on
+  existing sources so added proofs are never treated as unchanged. `epic_ref_target_ids` uses a
+  single-CTE `JOIN unnest(tokens)` probe (pure `Index Only Scan` on `epic_ref_targets_target_key`
+  at production scale).
+- **L3-only read path and instant drop (`070258`).** `epic_refs_to` and `epic_refs_from` are
+  replaced with pure inlined L3-only SQL (no `epic_incoming_refs` arm; `epic_ref_reads_l3()`
+  returns `true` whenever `epic_incoming_refs` is absent), with both `epic_ref_sources` lookups
+  in `epic_refs_to` fenced via `CROSS JOIN LATERAL (... OFFSET 0)` so project/kind filters always
+  probe `epic_ref_sources_pkey` / `epic_ref_sources_shape_idx` (eliminating `history_candidates`
+  `f03e5ff02f09` `index_filter_heavy` under real production L3 statistics from CL-802). `070258`
+  then executes `DROP TABLE checklist.epic_incoming_refs;` (instant inside the deploy fence).
+- **Workload budgets restored.** Pre-L3 `budget_table.rs` ceilings are restored (`<= 3,491` for
+  `claim_work_productive` and `<= 3,412` for `backup_incremental_capture`). Across 5 consecutive
+  disposable PG 19 runs: `backup_incremental_capture` measured **2,597-2,624** buffers (below
+  pre-L3 `2,668-2,678` and down ~1,000 from CL-769 dual write `3,611-3,620`), warm steady-state
+  `claim_work_lock_wait` measured **1,054-1,060** buffers (**-36 %** vs pre-L3 `1,650-1,662`),
+  and cold-backend first-write `claim_work_productive` (which also creates two shapes absent from
+  the seeded corpus) dropped from `4,143-4,166` to **2,971-2,985** (506-520 buffers below the
+  restored `3,491` ceiling).
+- **Online L0 rollback rebuild (`070259`-`070261`).** All L0-referencing helpers and parity
+  validators use dynamic SQL so no catalog function breaks after `DROP TABLE`, and
+  `epic_ref_l3_disable`/`epic_ref_l3_rebuild`/`epic_ref_l3_retire`/`epic_ref_backfill_prepare`/
+  `epic_ref_set_readers('l0')` refuse with `55000` while L0 is retired. To roll back to L0 after
+  Phase C, an operator runs `epic_ref_l0_rebuild_prepare()` (recreates `epic_incoming_refs`, its
+  unique constraint, `epic_incoming_target_idx`, mirrored grants from `epic_ref_sources`, and
+  live dual writers), `CALL checklist.epic_ref_l0_rebuild_run(...)` (short batched copy under
+  `epic_reference_fence` with `200ms` `lock_timeout`, `pause_ratio`, and `max_wal_mb_per_s`),
+  `CALL checklist.epic_ref_validate_run(...)` (0 differences required), and
+  `epic_ref_set_readers('l0')` (installs dual-arm readers and switches to `'l0'`).
+- **Orphan dictionary and shape GC (`070261`).** `epic_ref_gc_orphans_step(batch)` and resumable
+  `CALL checklist.epic_ref_gc_orphans_run(batch, pause_ratio, max_seconds)` reclaim unreferenced
+  `epic_ref_shapes` (and `epic_ref_shape_keys`) followed by unreferenced `epic_ref_targets` in
+  bounded batches under exclusive `epic_reference_fence FOR UPDATE` with `200ms` `lock_timeout`
+  and lock-conflict retries (revoked from `PUBLIC`).
+- **Production L3 stats (`production-stats.json`, `sql_plans`).** Real production L3 stats from
+  CL-802 (`1,212,397` sources, `13,061,061` value edges, `1,795,410` targets, `1,749` shapes,
+  `81,920` shape keys; `/evidence/checklist/2026-12-20-nalgrove-cl-802/l3-stats-prod.txt`) are
+  merged into `server/sql/production-stats.json` (and `epic_incoming_refs` removed), with the 6
+  estimate-driven `epic_refs_to` shape-key fan-out findings allowlisted in `plan-allowlist.toml`.
+
+**CL-803 Phase C production-shaped rehearsal (20 December 2026, capped disposable PostgreSQL 19 on
+HDD `/mnt/pool/scratch/checklist-tests/cl803/prod-pg`: 4 CPUs, 4 GiB RAM, 0 swap,
+`io.max` 48 MiB/s `/dev/md0` and 96 MiB/s `/dev/md127`, `shared_buffers=256MB`,
+`wal_compression=lz4`, `random_page_cost=4`, `jit=off`, `1,197,593` sources / `29.48 M` L0 edges /
+`9.99 M` L3 value edges / `3.07 M` targets; full logs in
+`/evidence/checklist/2026-12-20-nalgrove-cl-803/`):**
+
+| Rehearsal check | Result |
+| --- | --- |
+| `070258` gate refusals (no receipt; receipt with soak < 7d; receipt without verified post-validation backup) | All 3 refused with `SQLSTATE 55000`; `epic_incoming_refs` untouched |
+| Passing deploy-fence migrations (`070258`-`070261`) | `480.6 + 98.3 + 91.7 + 100.8 = 771.3 ms` (< 0.8 s inside 1-2 min fence) |
+| Instant `DROP TABLE epic_incoming_refs` reclaimed space | `12,432,121,856 B` (`11.58 GiB`: `4.20 GiB` heap + `7.38 GiB` indexes); DB `16.91 -> 5.33 GiB` (`-68.5 %`); L3 unchanged at `2.26 GiB` |
+| Warm post-drop L3-only `EXPLAIN (ANALYZE, BUFFERS)` | `delete_proof` (10,001 keys) `126.3 ms`; `history_candidates` (568 keys) `8.62 ms`; `purge_edges` (568 keys) `4.88 ms`; `deletion_edges` (50 keys) `1.00 ms`; `retained_probe` (2 keys) `0.051 ms` |
+| `val_digest` skip & `add_values` invalidation | Unchanged re-index: `0` edge inserts / `0` deletes; `add_values` cleared digest (`true`), subsequent re-index restored digest (`true`) |
+| Orphan GC at 1.2 M-source / 3.07 M-target scale (501 orphan shapes, 1,005 orphan targets) | `epic_ref_gc_orphans_step(100)`: `3.11 ms` (100 shapes); `epic_ref_gc_orphans_run(2000, 0.0)`: `24.17 s` (401 shapes, 1,005 targets, 384 batches, 0 conflicts); `0` orphans left, all `1,197,593` live sources untouched |
+| Online L0 rollback rebuild (1.2 M store, resumable throttled) | `set_readers('l0')` refused `55000` before prepare and before completion; `prepare()` `46.5 ms`; two 45 s slices (`pause_ratio=0.5`, `max_wal_mb_per_s=32`): `52` batches, `0` conflicts, `104,000` sources (`2.35 M` L0 edges); concurrent dual-write wrote `2` L0 / `2` L3 rows |
+| Full 100 % online L0 rollback (`25,008` corpus sources, `771,021` L0 edges) | `prepare()` `12.9 ms`; `rebuild_run` `21.5 s` (13 batches, 0 conflicts); `validate_run` `10.5 s` (`0` differences); `set_readers('l0')` succeeded; 200-target L3-only vs rebuilt-L0 `epic_refs_to`: `0` differences |
+
 ## 7. Not measured
 
 Concurrency (contention on hot dictionary rows and on the edge-index leaves of hot targets, the 40001
 retry rate; CL-782 saw cross-statement dictionary deadlocks only in a loader that wrote 2,000 sources per
-transaction from four sessions, which commands retry as 40P01), orphan growth, `int4` IDs (would shrink edge
-rows further), partitioning by kind or by event month,
-and the real backfill walk over production documents with detached payloads.
+transaction from four sessions, which commands retry as 40P01), long-horizon production orphan growth
+rate (online orphan GC is now implemented and tested in CL-803), `int4` IDs (would shrink edge rows
+further), partitioning by kind or by event month, and the real backfill walk over production documents
+with detached payloads.
 
 ## 8. Reproduce
 
