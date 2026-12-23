@@ -31,18 +31,20 @@ pub(super) async fn add(
         let row = usize::try_from(place).ok().and_then(|at| rows.get_mut(at));
         let row = row.ok_or(Error::Conflict)?;
         if let Some(originals) = row["originals"].as_array_mut() {
-            let file =
-                |original: &Value| &files[original["reference_id"].as_str().unwrap_or_default()];
-            originals.sort_by_key(|original| file(original)["order"].as_i64().unwrap_or(i64::MAX));
-            for original in originals {
-                let said = ["candidate", "reference", "take"]
-                    .map(|name| (name, file(original)[name].clone()));
-                for (name, value) in said {
-                    original[name] = value;
-                }
-            }
+            describe(originals, &files);
         }
         row["review"] = review;
     }
     Ok(())
+}
+
+/// Puts the files of a take in the order of the Mac card and says of each one what it is. `files` has the answers by file.
+fn describe(originals: &mut [Value], files: &Value) {
+    let file = |original: &Value| &files[original["reference_id"].as_str().unwrap_or_default()];
+    originals.sort_by_key(|original| file(original)["order"].as_i64().unwrap_or(i64::MAX));
+    for original in originals {
+        for name in ["candidate", "reference", "take"] {
+            original[name] = file(original)[name].clone();
+        }
+    }
 }

@@ -17,9 +17,16 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>) {
     }
     let rows = rows(browser).await;
     assert!(rows.iter().all(|row| row["project_id"] == PROJECT));
-    let [take, sheet, earlier, first, second] = &files[0];
+    assert_whole(&rows, &files[0]);
+    assert_own_slot(&rows, &files[0]);
+    assert_order(&rows, &files[0]);
+    assert_choice(&rows, &files[0]);
+    assert_twice(&rows, &files[0]);
+    assert_readers(f, browser).await;
+}
 
-    let whole = find(&rows, "whole");
+fn assert_whole(rows: &[Value], [take, sheet, earlier, ..]: &[Uuid; 5]) {
+    let whole = find(rows, "whole");
     assert_eq!(whole["review"]["frame_rate"], 12.0);
     let advice = json!({"disposition":"needs_look","note":MARKUP,"source":"check"});
     assert_eq!(whole["review"]["suggestion"], advice);
@@ -28,47 +35,49 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>) {
     assert_eq!(place(whole, sheet), json!([null, slot]));
     let slot = json!({"place":3,"label":"Earlier take"});
     assert_eq!(place(whole, earlier), json!([null, slot]));
+}
+
+fn assert_own_slot(rows: &[Value], [.., first, _]: &[Uuid; 5]) {
     // The first layout names the slot of the take itself, the second one does not.
-    let own = |row: &Value| {
-        row["originals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|file| file["take"].clone())
-            .collect::<Value>()
-    };
-    assert_eq!(own(whole), json!([true, false, false]));
-    assert_eq!(own(find(&rows, "choice")), json!([null, null]));
+    assert_eq!(own(find(rows, "whole")), json!([true, false, false]));
+    assert_eq!(own(find(rows, "choice")), json!([null, null]));
     // One file in three slots, and only the middle one is that of the take. Its last slot says the rest.
-    let both = find(&rows, "both");
+    let both = find(rows, "both");
     assert_eq!(own(both), json!([true]));
     let slot = json!({"place":1,"label":"Model sheet"});
     assert_eq!(place(both, first), json!([null, slot]));
+}
 
-    assert_order(&rows, &files[0]);
+/// What the row says of each file: whether it stands in the slot of the take itself.
+fn own(row: &Value) -> Value {
+    let files = row["originals"].as_array().unwrap().iter();
+    files.map(|file| file["take"].clone()).collect()
+}
 
+fn assert_choice(rows: &[Value], [.., first, second]: &[Uuid; 5]) {
     // The flag is dismissed, so the older suggestion of the Draft is the current one.
-    let choice = find(&rows, "choice");
+    let choice = find(rows, "choice");
     assert_eq!(choice["review"]["frame_rate"], 8.0);
     assert_eq!(choice["review"]["suggestion"]["disposition"], "accepted");
     let note = choice["review"]["suggestion"]["note"].as_str().unwrap();
     assert_eq!(note.chars().count(), 4000);
     assert_eq!(place(choice, first), json!([1, null]));
     assert_eq!(place(choice, second), json!([2, null]));
+}
 
+fn assert_twice(rows: &[Value], [.., first, second]: &[Uuid; 5]) {
     // One file in two candidates: its first place, and what its last slot says.
-    let twice = find(&rows, "twice");
+    let twice = find(rows, "twice");
     let slot = json!({"place":1,"label":"Earlier take"});
     assert_eq!(place(twice, first), json!([1, slot]));
     assert_eq!(place(twice, second), json!([2, null]));
     let rate = twice["review"]["frame_rate"].as_f64().unwrap();
     assert!((rate - 24_000.0 / 1_001.0).abs() < 1e-9, "{rate}");
 
-    let bare = find(&rows, "bare");
+    let bare = find(rows, "bare");
     assert_eq!(bare["review"]["frame_rate"], 8.0);
     assert!(bare["review"]["suggestion"].is_null());
     assert_eq!(bare["originals"], json!([]));
-    assert_readers(f, browser).await;
 }
 
 /// The same capabilities that open the files open the review. Another project's reader gets neither.
@@ -310,18 +319,7 @@ impl Records<'_> {
         let mut ids = Vec::new();
         for (at, slots) in candidates.as_array().unwrap().iter().enumerate() {
             let id = self.id("candidate", &format!("{name}-{at}"));
-            let slots =
-                slots.as_array().unwrap().iter().map(
-                    |slot| json!({"slot_id":slot[0],"attachment_id":slot[1],"object_id":slot[1]}),
-                );
-            let slots: Vec<_> = slots.collect();
-            for slot in &slots {
-                self.reference(&target, slot["object_id"].as_str().unwrap())
-                    .await;
-            }
-            let body = json!({"slots":slots});
-            self.add("media_candidate", &id, Some(["", &round, &item]), body)
-                .await;
+            self.candidate(&id, [&round, &item, &target], slots).await;
             ids.push(id);
         }
         let body = json!({"title":format!("review {name}"),"candidate_ids":ids,"metadata":metadata,
@@ -334,6 +332,18 @@ impl Records<'_> {
             body,
         )
         .await;
+    }
+
+    /// `slots` holds the slot and the file of each one. `parents` are the round, the item and the target.
+    async fn candidate(&self, id: &str, [round, item, target]: [&str; 3], slots: &Value) {
+        let mut listed = Vec::new();
+        for slot in slots.as_array().unwrap() {
+            self.reference(target, slot[1].as_str().unwrap()).await;
+            listed.push(json!({"slot_id":slot[0],"attachment_id":slot[1],"object_id":slot[1]}));
+        }
+        let body = json!({"slots":listed});
+        self.add("media_candidate", id, Some(["", round, item]), body)
+            .await;
     }
 
     async fn reference(&self, target: &str, object: &str) {
