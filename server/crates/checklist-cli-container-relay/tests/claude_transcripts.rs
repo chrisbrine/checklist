@@ -1,8 +1,17 @@
-use super::*;
-use std::{
-    fs,
-    path::{Path, PathBuf},
+//! The proof of a Claude call by its transcript line, through the public interface.
+
+use checklist_cli_container_relay::{
+    ConversationTarget, Refusal,
+    claude_transcripts::{Seen, TranscriptAccess, pinned_fallback, session},
 };
+use std::{
+    ffi::OsStr,
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+use uuid::Uuid;
 
 struct HookAccess<F>(F);
 
@@ -65,6 +74,15 @@ fn call_line(id: &str, name: &str) -> String {
     )
 }
 
+fn first_look(
+    access: &impl TranscriptAccess,
+    dir: &Path,
+    tool_use_id: &str,
+    now: SystemTime,
+) -> Result<ConversationTarget, Refusal> {
+    session(access, dir, tool_use_id, now, &mut Seen::default())
+}
+
 fn write_timed(path: &Path, content: &str, modified: SystemTime) {
     fs::write(path, content).unwrap();
     File::open(path).unwrap().set_modified(modified).unwrap();
@@ -79,7 +97,7 @@ fn unread_inventoried_transcript_prevents_positive_proof_and_fallback() {
             .flatten()
     });
     assert_eq!(
-        session(&blocked, &fixture.dir, "toolu_01", fixture.now),
+        first_look(&blocked, &fixture.dir, "toolu_01", fixture.now),
         Err(Refusal::AmbiguousSession)
     );
     assert_eq!(
@@ -95,7 +113,7 @@ fn unread_inventoried_transcript_prevents_positive_proof_and_fallback() {
 
     let readable = HookAccess(|path: &Path| File::open(path).ok());
     assert_eq!(
-        session(&readable, &fixture.dir, "toolu_01", fixture.now),
+        first_look(&readable, &fixture.dir, "toolu_01", fixture.now),
         Ok(ConversationTarget::root(fixture.a))
     );
     assert_eq!(
@@ -134,7 +152,7 @@ fn replacing_an_inventoried_transcript_with_an_older_file_fails_closed() {
     });
     stage();
     assert_eq!(
-        session(&replacing, &fixture.dir, "toolu_01", fixture.now),
+        first_look(&replacing, &fixture.dir, "toolu_01", fixture.now),
         Err(Refusal::AmbiguousSession)
     );
     stage();
@@ -148,4 +166,29 @@ fn replacing_an_inventoried_transcript_with_an_older_file_fails_closed() {
         ),
         Err(Refusal::NoSessionId)
     );
+}
+
+/// CL-820: a later look finds the call in the new part of a transcript, also when an earlier look
+/// saw half of its line. It still sees a second transcript with the same call.
+#[test]
+fn a_later_look_reads_the_new_lines_and_a_line_that_was_not_complete() {
+    let fixture = PairFixture::new("cl-later");
+    let access = HookAccess(|path: &Path| File::open(path).ok());
+    let path_a = fixture.dir.join(format!("{}.jsonl", fixture.a));
+    let mut seen = Seen::default();
+    let mut look = || session(&access, &fixture.dir, "toolu_late", fixture.now, &mut seen);
+    let line = call_line("toolu_late", "mcp__checklist__task_list");
+    let (start, end) = line.split_at(line.len() / 2);
+    let append = |path: &Path, text: &str| {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    };
+    assert_eq!(look(), Err(Refusal::NoSessionId));
+    append(&path_a, start);
+    assert_eq!(look(), Err(Refusal::NoSessionId));
+    append(&path_a, end);
+    assert_eq!(look(), Ok(ConversationTarget::root(fixture.a)));
+    fs::write(&path_a, &line).unwrap();
+    let anew = look();
+    assert_eq!(anew, Ok(ConversationTarget::root(fixture.a)));
 }

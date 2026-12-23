@@ -31,6 +31,7 @@
     "checklist-store-retention/src/retention_records/bytes.rs",
     "checklist-store-retention/src/retention_records/objects.sql"
   ],
+  "epic_incoming_refs": [],
   "epic_unproven_sources": [
     "checklist-store-media-decisions/src/engine/deletion_edges.sql",
     "checklist-store-operations/src/maintenance/clear_candidate.sql",
@@ -57,6 +58,7 @@
   ],
   "media_deletion_journal_members": [
     "checklist-store-media-decisions/src/engine/deletion/history/candidates.sql",
+    "checklist-store-media-decisions/src/engine/deletion/search.rs",
     "checklist-store-media-decisions/src/engine/deletion_edges.sql"
   ],
   "media_terminal_links": [

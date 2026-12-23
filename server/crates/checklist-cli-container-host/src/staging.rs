@@ -17,6 +17,8 @@ mod helper;
 #[cfg(target_os = "linux")]
 mod host_path;
 #[cfg(target_os = "linux")]
+mod mount_path;
+#[cfg(target_os = "linux")]
 mod stager;
 
 #[cfg(target_os = "linux")]

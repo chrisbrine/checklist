@@ -22,7 +22,7 @@ pub fn send_stdio(socket: &UnixStream, stdin: BorrowedFd<'_>, stdout: BorrowedFd
 }
 
 /// Send `stdin` and `stdout` over `socket`, marking whether the shim reconnected (CL-701).
-pub(crate) fn send_stdio_flag(
+pub fn send_stdio_flag(
     socket: &UnixStream, (stdin, stdout): (BorrowedFd<'_>, BorrowedFd<'_>), reconnected: bool,
 ) -> io::Result<()> {
     send_fds(socket, &[stdin.as_raw_fd(), stdout.as_raw_fd()], u8::from(reconnected))

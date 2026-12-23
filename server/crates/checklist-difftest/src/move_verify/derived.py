@@ -132,18 +132,18 @@ def verify_derived(db):
     return reports
 
 
-# CL-803: target-schema rules for the compact L3 reference layout (sole reference index).
-# Its tables are verified by EpicReferences.verify (REFERENCE_PROOFS); the operator's rollout
-# state starts empty.
+# CL-769: target-schema rules for the compact reference layout, which the reference trigger and
+# the importer dual write. Its tables are verified by verify_compact_layout (their edge sets equal
+# the verified epic_incoming_refs proof); the operator's rollout state starts empty.
 COMPACT_RULES = SimpleNamespace(
     columns={fields[0]: frozenset(fields[1:]) for fields in map(str.split, """
 epic_ref_edges source target
 epic_ref_shape_keys shape target
 epic_ref_shapes digest id key_strings
-epic_ref_sources id shape source_id source_kind source_project_id val_digest
+epic_ref_sources id shape source_id source_kind source_project_id
 epic_ref_targets id target
 """.strip().splitlines())},
-    routes={"verify_epic_references": set(COMPACT_REFERENCE_TABLES)},
+    routes={"verify_compact_layout": set(COMPACT_REFERENCE_TABLES)},
     sequences=dict.fromkeys(("epic_ref_shapes_id_seq", "epic_ref_sources_id_seq", "epic_ref_targets_id_seq"),
                             "Identity allocator of the compact reference layout, which its proof verifies."),
     fresh_sequences={"epic_ref_validation_runs_id_seq": "Destination-only allocator for compact reference validation runs.",

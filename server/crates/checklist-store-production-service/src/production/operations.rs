@@ -86,6 +86,9 @@ pub async fn operation_lane_turn(
         Ok(())
     }))
     .await;
+    if lane == OperationLane::Deletion && results.iter().any(Result::is_err) {
+        admission.settle_failed_operations(DELETION).await?;
+    }
     results.into_iter().collect::<Result<(), Error>>()?;
     Ok(worked)
 }

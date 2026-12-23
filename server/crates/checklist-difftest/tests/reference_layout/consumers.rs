@@ -31,17 +31,19 @@ const REASONS: &str = "SELECT o.display_name || ':' ||
 const MANIFEST: &str = "SELECT string_agg(i->>'display_name' || ':' || coalesce(i->>'reason', '-')
     || ':' || (i->>'state'), ',' ORDER BY i->>'display_name')
     FROM checklist.clear_schedules s CROSS JOIN LATERAL jsonb_array_elements(s.manifest) i WHERE s.id = $1";
-/// Both lookup directions of the gated relations for every target and source in L3.
+/// Both lookup directions of the gated relations for every target and source either layout holds.
 const RELATIONS: &str = r#"SELECT md5(string_agg(line, ';' ORDER BY line COLLATE "C")) FROM (
     SELECT 'to ' || t || '=' || coalesce((SELECT string_agg(coalesce(r.source_project_id, '~') || '|'
         || r.source_kind || '|' || r.source_id, ',' ORDER BY coalesce(r.source_project_id, '~') COLLATE "C",
         r.source_kind COLLATE "C", r.source_id COLLATE "C") FROM checklist.epic_refs_to(t) r), '') AS line
-    FROM (SELECT target::text AS t FROM checklist.epic_ref_targets UNION SELECT 'absent-target') targets
+    FROM (SELECT target::text AS t FROM checklist.epic_incoming_refs
+          UNION SELECT target::text FROM checklist.epic_ref_targets UNION SELECT 'absent-target') targets
     UNION ALL
     SELECT 'from ' || coalesce(p, '~') || '|' || k || '|' || s || '=' || coalesce((SELECT string_agg(t, ','
         ORDER BY t COLLATE "C") FROM checklist.epic_refs_from(k, s, p) t), '')
     FROM (SELECT source_project_id::text AS p, source_kind::text AS k, source_id::text AS s
-          FROM checklist.epic_ref_sources) sources
+          FROM checklist.epic_incoming_refs
+          UNION SELECT source_project_id::text, source_kind::text, source_id::text FROM checklist.epic_ref_sources) sources
 ) lines"#;
 
 type Probe = (Option<String>, Vec<String>);

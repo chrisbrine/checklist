@@ -2,6 +2,7 @@ mod selection;
 use super::{MAX_ROWS, MAX_TOTAL_BYTES};
 use checklist_store_core::Error;
 use checklist_store_media_authoring::Fault;
+use checklist_store_retention_effects::ReceiptScan;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -53,40 +54,29 @@ impl Plan {
 
 pub(super) async fn plan(
     db: &mut PgConnection,
-    project: &str,
+    corpus: (&str, &ReceiptScan),
     members: &[(&str, &str)],
-    principal: &str,
-    command: &str,
+    own: (&str, &str),
     recovery_imports: &[&str],
 ) -> Result<Plan, Fault> {
-    select(
-        db,
-        project,
-        Scope::Prepared(members),
-        (principal, command),
-        recovery_imports,
-        MAX_ROWS + 1,
-    )
-    .await
+    let scope = Scope::Prepared(members);
+    select(db, corpus, scope, own, recovery_imports, MAX_ROWS + 1).await
 }
 
 pub(super) async fn late_pass(
     db: &mut PgConnection,
-    project: &str,
+    corpus: (&str, &ReceiptScan),
     job: &str,
-    principal: &str,
-    command: &str,
+    own: (&str, &str),
 ) -> Result<Vec<Entry>, Fault> {
-    Ok(select(
-        db,
-        project,
-        Scope::Journal(job),
-        (principal, command),
-        &[],
-        PASS_ROWS as i64,
-    )
-    .await?
-    .entries)
+    let keys = super::search::journal_keys(db, job).await?;
+    if !corpus.1.covers(corpus.0, keys.iter().map(String::as_str)) {
+        return Err(Error::Conflict.into()); // The next attempt prepares with the journal's members.
+    }
+    let scope = Scope::Journal(job);
+    Ok(select(db, corpus, scope, own, &[], PASS_ROWS as i64)
+        .await?
+        .entries)
 }
 
 enum Scope<'a> {
@@ -96,15 +86,15 @@ enum Scope<'a> {
 
 async fn select(
     db: &mut PgConnection,
-    project: &str,
+    (project, receipts): (&str, &ReceiptScan),
     scope: Scope<'_>,
-    address: (&str, &str),
+    own: (&str, &str),
     recovery_imports: &[&str],
     limit: i64,
 ) -> Result<Plan, Fault> {
-    let (principal, command) = address;
-    let candidates =
-        selection::candidates(db, project, scope, address, recovery_imports, limit).await?;
+    let receipts = receipts.caught_up(db).await?;
+    let corpus = (project, &receipts);
+    let candidates = selection::candidates(db, corpus, scope, own, recovery_imports, limit).await?;
     if candidates.iter().any(|row| row.protected) {
         return Err(Fault::rule("MEDIA_ROUND_REFERENCED"));
     }
@@ -141,8 +131,8 @@ async fn select(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(Plan {
-        principal: principal.into(),
-        command: command.into(),
+        principal: own.0.into(),
+        command: own.1.into(),
         entries,
     })
 }

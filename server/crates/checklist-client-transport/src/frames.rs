@@ -48,7 +48,8 @@ async fn append_chunk(
         return Ok(FrameProgress::Eof);
     }
     if chunk.is_empty() {
-        return Err(io::Error::other("incomplete Checklist JSON frame"));
+        let error = "incomplete Checklist JSON frame";
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, error));
     }
     let newline = chunk.iter().position(|byte| *byte == b'\n');
     let count = newline.unwrap_or(chunk.len());
@@ -227,9 +228,22 @@ pub const CATALOG_CHANGED: &str = "checklist_catalog_changed";
 
 /// Remove the broker's catalog change mark from `reply` and report whether it was there.
 pub fn take_catalog_mark(reply: &mut Value) -> bool {
+    take_mark(reply, CATALOG_CHANGED)
+}
+
+/// The member that the container broker adds to the refusal of a call whose conversation proof
+/// may still come (CL-820). The shim removes it, keeps the call and asks again.
+pub const PROOF_PENDING: &str = "checklist_proof_pending";
+
+/// Remove the broker's pending proof mark from `reply` and report whether it was there.
+pub fn take_proof_mark(reply: &mut Value) -> bool {
+    take_mark(reply, PROOF_PENDING)
+}
+
+fn take_mark(reply: &mut Value, mark: &str) -> bool {
     reply
         .as_object_mut()
-        .is_some_and(|reply| reply.remove(CATALOG_CHANGED).is_some())
+        .is_some_and(|reply| reply.remove(mark).is_some())
 }
 
 pub async fn while_shim_idle<T>(

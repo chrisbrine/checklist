@@ -7,18 +7,18 @@ use std::{
 };
 
 /// A fixed number of connection permits, with a separate limit per key.
-pub struct Gate {
+pub(crate) struct Gate {
     used: Mutex<BTreeMap<String, usize>>,
     limit: usize,
     per_key: usize,
 }
 
 /// One connection permit. Dropping it frees the permit.
-pub struct Permit(Arc<Gate>, String);
+pub(crate) struct Permit(Arc<Gate>, String);
 
 impl Gate {
     /// Create a gate with `limit` total permits and at most `per_key` per key.
-    pub fn new(limit: usize, per_key: usize) -> Arc<Self> {
+    pub(crate) fn new(limit: usize, per_key: usize) -> Arc<Self> {
         Arc::new(Self {
             used: Mutex::default(),
             limit,
@@ -27,12 +27,12 @@ impl Gate {
     }
 
     /// A permit for `key`, or `None` when all permits or all permits of `key` are in use.
-    pub fn try_acquire(self: &Arc<Self>, key: &str) -> Option<Permit> {
+    pub(crate) fn try_acquire(self: &Arc<Self>, key: &str) -> Option<Permit> {
         self.acquire(key).ok().flatten()
     }
 
     /// As with `try_acquire`, with a separate error if the limit cannot be checked.
-    pub fn acquire(self: &Arc<Self>, key: &str) -> io::Result<Option<Permit>> {
+    pub(crate) fn acquire(self: &Arc<Self>, key: &str) -> io::Result<Option<Permit>> {
         let mut used = self
             .used
             .lock()
@@ -93,12 +93,14 @@ mod tests {
         assert!(gate.acquire("b").unwrap().is_none());
 
         let poisoned = Arc::clone(&gate);
-        assert!(std::thread::spawn(move || {
-            let _held = poisoned.used.lock().unwrap();
-            panic!("poison the fixture mutex");
-        })
-        .join()
-        .is_err());
+        assert!(
+            std::thread::spawn(move || {
+                let _held = poisoned.used.lock().unwrap();
+                panic!("poison the fixture mutex");
+            })
+            .join()
+            .is_err()
+        );
         assert!(gate.acquire("b").is_err());
         assert!(gate.try_acquire("b").is_none());
     }

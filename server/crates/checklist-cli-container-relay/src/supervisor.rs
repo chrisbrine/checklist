@@ -10,7 +10,7 @@
 //! an overdue recheck keeps the one slot until it ends, its late result never
 //! verifies, and a later call starts a fresh recheck.
 
-use crate::Refusal;
+use crate::{Refusal, unavailable};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -77,10 +77,34 @@ impl Supervisor {
     /// Ensure the channel is verified within `bound`, running `recheck` on a
     /// blocking thread off the channel's Tokio runtime.
     pub async fn check(&self) -> Result<(), Refusal> {
+        let outcome = self.verified().await;
+        if let (Err(Refusal::Unavailable), Some(time)) = (outcome, self.unfinished()) {
+            let limit = self.bound;
+            return Err(unavailable(format_args!(
+                "a call was not sent: the recheck of its channel runs for {time:.1?} (limit {limit:?})"
+            )));
+        }
+        outcome
+    }
+
+    /// The channel ended (CL-830). Every later check is refused. A recheck that still runs changes nothing.
+    pub fn close(&self) {
+        let mut inner = lock_state(&self.inner);
+        inner.in_flight = None;
+        inner.failed.get_or_insert(Refusal::Unavailable);
+    }
+
+    async fn verified(&self) -> Result<(), Refusal> {
         let Some((generation, rx, deadline)) = self.prepare_check()? else {
             return Ok(());
         };
         self.wait_for(generation, rx, deadline).await
+    }
+
+    /// How long a recheck has run that did not finish yet. A finished one logged its own reason.
+    fn unfinished(&self) -> Option<Duration> {
+        let inner = lock_state(&self.inner);
+        inner.in_flight.map(|flight| flight.started_at.elapsed())
     }
 
     fn check_live_state(&self, inner: &Inner, now: Instant) -> Result<(), Refusal> {
@@ -122,9 +146,8 @@ impl Supervisor {
         let inner = lock_state(&self.inner);
         let now = Instant::now();
         self.check_live_state(&inner, now)?;
-        is_fresh(inner.verified_at, now, self.bound)
-            .then_some(())
-            .ok_or(Refusal::Unavailable)
+        let fresh = is_fresh(inner.verified_at, now, self.bound);
+        fresh.then_some(()).ok_or(Refusal::Unavailable)
     }
 
     fn start_in_flight(&self, inner: &mut Inner, now: Instant) {
@@ -141,7 +164,7 @@ impl Supervisor {
         tokio::task::spawn_blocking(move || {
             let result = match catch_unwind(AssertUnwindSafe(|| (recheck)())) {
                 Ok(outcome) => outcome,
-                Err(_) => Err(Refusal::Unavailable),
+                Err(_) => Err(unavailable("the recheck of a channel panicked")),
             };
             finish_in_flight(&state, &updates, generation, bound, result);
         });
@@ -187,10 +210,9 @@ impl Supervisor {
 
     fn timeout_generation(&self, generation: u64) -> Result<(), Refusal> {
         let inner = lock_state(&self.inner);
-        let failed = inner.failed.map(Err);
-        failed
-            .or_else(|| self.finished(&inner, generation))
-            .unwrap_or(Err(Refusal::Unavailable))
+        let finished = || self.finished(&inner, generation);
+        let outcome = inner.failed.map(Err).or_else(finished);
+        outcome.unwrap_or(Err(Refusal::Unavailable))
     }
 
     /// The outcome of a finished recheck generation: only a fresh pass verified it.
@@ -217,12 +239,26 @@ fn finish_in_flight(
     let Some(flight) = inner.in_flight.take_if(|f| f.generation == generation) else {
         return;
     };
+    let time = flight.started_at.elapsed();
     match result {
-        Ok(()) if flight.started_at.elapsed() < bound => inner.verified_at = Some(Instant::now()),
-        Ok(()) | Err(Refusal::Unavailable) => {}
-        Err(refusal) => inner.failed = Some(refusal),
+        Ok(()) if time < bound => inner.verified_at = Some(Instant::now()),
+        Ok(()) => log(format_args!(
+            "the recheck of a channel passed too late, after {time:.1?} (limit {bound:?})"
+        )),
+        Err(Refusal::Unavailable) => {}
+        Err(refusal) => {
+            log(format_args!(
+                "the recheck of a channel refused {}; it closes",
+                refusal.code()
+            ));
+            inner.failed = Some(refusal);
+        }
     }
     notify(&mut inner, updates);
+}
+
+fn log(text: std::fmt::Arguments<'_>) {
+    eprintln!("checklist-container-host: {text}");
 }
 
 fn is_fresh(verified_at: Option<Instant>, now: Instant, bound: Duration) -> bool {

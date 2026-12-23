@@ -57,8 +57,7 @@ key capacity in effect on primary, foreign-key and compound indexes.
 | `conversations` | `id` (E), `project_id` (E) | `details` (S) |
 | `deliveries` | `deduplication_ref` (E), `external_outcome` (T), `hook_state` (T), `id` (E), `message_id` (E), `project_id` (E), `provider_effect_id` (T), `push_state` (T), `recipient_attempt_id` (E), `recipient_role` (T), `recipient_session_id` (E), `state` (T) | `details` (S) |
 | `direction_dispositions` | `actor` (E), `attempt_id` (E), `direction_id` (E), `disposition` (T), `id` (E), `project_id` (E), `task_id` (E) | `details` (S) |
-| `epic_ref_sources` | `source_id` (E), `source_kind` (T), `source_project_id` (E) | — |
-| `epic_ref_targets` | `target` (E) | — |
+| `epic_incoming_refs` | `source_id` (E), `source_kind` (T), `source_project_id` (E), `target` (E) | — |
 | `epic_unproven_sources` | `reason` (T), `source_id` (E), `source_kind` (T), `source_project_id` (E) | — |
 | `epics` | `id` (E), `key` (T), `name` (T, legacy 200), `project_id` (E) | `details` (S) |
 | `event_ids` | `id` (E) | — |

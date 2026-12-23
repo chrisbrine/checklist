@@ -4,7 +4,7 @@
 //! before the next request after it lost its broker connection (CL-742), or after
 //! its broker closed the connection behind a reply that it sent (CL-791).
 
-use super::{Channel, DISCONNECTED, StdioInput, unavailable};
+use super::{Channel, DISCONNECTED, StdioInput, unsent::unavailable};
 use checklist_cli_skill_status::disconnected;
 use checklist_client::commands::mcp::{channel::requested_write_id, unknown_outcome};
 use serde_json::Value;

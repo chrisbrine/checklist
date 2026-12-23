@@ -11,6 +11,7 @@ impl DecisionContext<'_> {
         let project = scope.project().ok_or(Error::InvalidInput)?;
         let (args, command_id, proof) = operation_intent(run, Method::RoundDelete)?;
         let auth = self.binding(caller, scope, proof)?;
+        let mut receipts = self.scans.of(run.id());
         let started = std::time::Instant::now();
         let (mut db, _) = self.primary.begin(Lane::Snapshot).await?;
         let plan = async {
@@ -18,10 +19,13 @@ impl DecisionContext<'_> {
                 return Err(Fault::rule("FORBIDDEN"));
             }
             authorize(&mut db, &auth, Method::RoundDelete, project, command_id).await?;
-            engine::prepare_deletion(&mut db, project, args, &auth, command_id).await
+            let own = (auth.principal.as_str(), command_id);
+            engine::prepare_deletion(&mut db, project, args, own, &mut receipts).await
         }
         .await;
         db.commit().await?;
+        let receipts = Arc::new(receipts);
+        self.scans.keep(run.id(), &receipts);
         Ok(PreparedDeletion {
             command_id: command_id.to_owned(),
             proof,
@@ -32,6 +36,7 @@ impl DecisionContext<'_> {
                 args,
             )?,
             plan: Some(plan),
+            receipts,
             elapsed: started.elapsed().as_secs_f64(),
         })
     }
@@ -62,6 +67,7 @@ impl DecisionContext<'_> {
             .target_id
             .parse()
             .map_err(|_| Error::LeaseLost)?;
+        let receipts = prepared.receipts.clone();
         let context = DeletionContext {
             project,
             args,
@@ -69,8 +75,13 @@ impl DecisionContext<'_> {
             command,
             operation,
             elapsed: prepared.elapsed,
+            receipts: &receipts,
         };
-        self.advance_context(request, &context, prepared).await
+        let progress = self.advance_context(request, &context, prepared).await?;
+        if progress == DeletionProgress::Finished {
+            self.scans.forget(operation);
+        }
+        Ok(progress)
     }
 
     async fn advance_context<P: Authorize>(
@@ -87,6 +98,10 @@ impl DecisionContext<'_> {
             policy,
         } = request;
         let plan = match prepared.plan.as_ref().ok_or(Error::Conflict)? {
+            Ok(PreparedDeletionPlan::Scanning) => {
+                *prepared = self.prepare_deletion(caller, scope, run).await?;
+                return Ok(DeletionProgress::Committed);
+            }
             Ok(plan) => plan,
             Err(_) => return self.finish_failed_plan(request, context, prepared).await,
         };

@@ -1,3 +1,4 @@
+use checklist_domain::activity::Settings;
 use checklist_store_core::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,4 +41,27 @@ pub trait HealthLookup: Send + Sync {
         project: &str,
         task: &str,
     ) -> impl Future<Output = Result<HealthFacts, Error>> + Send;
+}
+
+pub fn validate_settings(value: &Value) -> Result<Settings, Error> {
+    let body = value
+        .as_object()
+        .filter(|body| body.len() == 3)
+        .ok_or(Error::InvalidInput)?;
+    let minutes = |key: &str| -> Result<u16, Error> {
+        let number = body
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.fract() == 0.0 && (1.0..=10_080.0).contains(n))
+            .ok_or(Error::InvalidInput)?;
+        Ok(number as u16)
+    };
+    Ok(Settings {
+        enabled: body
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .ok_or(Error::InvalidInput)?,
+        inactivity_minutes: minutes("inactivity_minutes")?,
+        response_grace_minutes: minutes("response_grace_minutes")?,
+    })
 }

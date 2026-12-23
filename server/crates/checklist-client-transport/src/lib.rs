@@ -11,6 +11,7 @@ pub mod http;
 pub mod mcp;
 pub mod object;
 pub mod projection;
+pub mod reply_write;
 pub mod source;
 pub mod sse;
 mod staged_file;

@@ -11,6 +11,8 @@ mod bench_stats;
 mod bench_workers;
 #[path = "job_wakeups/deletion.rs"]
 mod deletion;
+#[path = "job_wakeups/due_health.rs"]
+mod due_health;
 #[path = "job_wakeups/horizon.rs"]
 mod horizon;
 #[path = "identity/fixtures.rs"]
@@ -106,4 +108,9 @@ async fn a_parked_job_sleeps_until_it_is_unparked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deletion_follower_wakes_when_its_head_ends_elsewhere() {
     deletion::a_deletion_follower_wakes_when_its_head_ends_elsewhere().await;
+}
+
+#[tokio::test]
+async fn the_due_check_keeps_its_state_without_notes() {
+    due_health::the_due_check_keeps_its_state_without_notes().await;
 }

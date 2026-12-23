@@ -41,6 +41,8 @@ const SCAN_PASSES: usize = 2;
 
 /// The clock of a scan; tests pass a fake one.
 type Clock<'a> = &'a dyn Fn() -> Instant;
+/// The kind of file behind a descriptor link; tests pass a file system that answers with an error.
+type Stat = fn(&Path) -> io::Result<fs::FileType>;
 
 /// Refuse when a process outside `allowed` holds the object, or `required` does not hold it.
 pub fn verify_holders(proc: &Path, rule: &HolderRule<'_>, budget: Duration) -> io::Result<()> {
@@ -85,6 +87,7 @@ struct Scan<'a> {
     /// The index of the first process that no pass finished.
     next: usize,
     clock: Clock<'a>,
+    stat: Stat,
 }
 
 impl<'a> Scan<'a> {
@@ -95,6 +98,7 @@ impl<'a> Scan<'a> {
             found: vec![false; rules.len()],
             next: 0,
             clock,
+            stat: |path| fs::metadata(path).map(|meta| meta.file_type()),
         }
     }
 
@@ -102,7 +106,8 @@ impl<'a> Scan<'a> {
     fn pass(&mut self, proc: &Path, pids: &[i32], budget: Duration) -> io::Result<()> {
         let deadline = (self.clock)() + budget;
         while let Some(&pid) = pids.get(self.next) {
-            let held = process_holds(proc, pid, &self.links, (deadline, self.clock))?;
+            let reads = (deadline, self.clock, self.stat);
+            let held = process_holds(proc, pid, &self.links, reads)?;
             self.record(pid, &held)?;
             self.next += 1;
         }
@@ -182,7 +187,7 @@ fn process_holds(
     proc: &Path,
     pid: i32,
     links: &[&str],
-    deadline: (Instant, Clock<'_>),
+    reads: (Instant, Clock<'_>, Stat),
 ) -> io::Result<Vec<bool>> {
     let mut held = vec![false; links.len()];
     let task = proc.join(pid.to_string()).join("task");
@@ -200,7 +205,7 @@ fn process_holds(
         if read.iter().any(|done| same_table(proc, *done, tid)) {
             continue;
         }
-        if scan_thread_table(proc, &thread.path(), links, &mut held, deadline)? {
+        if scan_thread_table(proc, &thread.path(), links, &mut held, reads)? {
             read.push(tid);
         }
     }
@@ -212,12 +217,12 @@ fn scan_thread_table(
     thread_dir: &Path,
     links: &[&str],
     held: &mut [bool],
-    deadline: (Instant, Clock<'_>),
+    reads: (Instant, Clock<'_>, Stat),
 ) -> io::Result<bool> {
     let Some(descriptors) = inventory(&thread_dir.join("fd"))? else {
         return Ok(false);
     };
-    table_holds(proc, descriptors, links, held, deadline)
+    table_holds(proc, descriptors, links, held, reads)
 }
 
 fn next_entry(entry: io::Result<fs::DirEntry>) -> io::Result<Option<fs::DirEntry>> {
@@ -239,7 +244,7 @@ fn table_holds(
     descriptors: ReadDir,
     links: &[&str],
     held: &mut [bool],
-    (deadline, clock): (Instant, Clock<'_>),
+    (deadline, clock, stat): (Instant, Clock<'_>, Stat),
 ) -> io::Result<bool> {
     for entry in descriptors {
         if clock() >= deadline {
@@ -248,7 +253,7 @@ fn table_holds(
         let Some(entry) = next_entry(entry)? else {
             return Ok(false);
         };
-        let target = match read_descriptor_target(proc, &entry.path(), links)? {
+        let target = match read_descriptor_target(proc, &entry.path(), links, stat)? {
             DescriptorRead::Target(target) => target,
             DescriptorRead::Skip => continue,
             DescriptorRead::ThreadVanished => return Ok(false),
@@ -260,12 +265,17 @@ fn table_holds(
     Ok(true)
 }
 
-fn read_descriptor_target(proc: &Path, path: &Path, links: &[&str]) -> io::Result<DescriptorRead> {
+fn read_descriptor_target(
+    proc: &Path,
+    path: &Path,
+    links: &[&str],
+    stat: Stat,
+) -> io::Result<DescriptorRead> {
     match fs::read_link(path) {
         Ok(target) => Ok(DescriptorRead::Target(target)),
         Err(error) if is_esrch(&error) => Ok(DescriptorRead::ThreadVanished),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(DescriptorRead::Skip),
-        Err(error) => match check_long_non_ipc(proc, path, &error, links) {
+        Err(error) => match check_long_non_ipc((proc, path), &error, links, stat) {
             Some(disposition) => Ok(disposition),
             None => Err(error),
         },
@@ -277,12 +287,17 @@ fn read_descriptor_target(proc: &Path, path: &Path, links: &[&str]) -> io::Resul
 /// Kernel IPC objects (`pipe:[ino]`, `socket:[ino]`) never exceed ~30 bytes; verify via
 /// `stat(2)` on the real `/proc` magic link (no path resolution) that the fd is neither a
 /// FIFO nor a socket before skipping it.
+///
+/// `stat` follows the link, so the file system of the held file gives its answer, and an error of
+/// it says nothing about the thread. For `ESRCH` and `ENOENT` the scan skips this one descriptor and
+/// reads on, as for a descriptor that was closed. Any other error, for example `EIO`, ends the scan
+/// with the first error, so the host refuses.
 #[cfg(target_os = "linux")]
 fn check_long_non_ipc(
-    proc: &Path,
-    path: &Path,
+    (proc, path): (&Path, &Path),
     error: &io::Error,
     links: &[&str],
+    stat: Stat,
 ) -> Option<DescriptorRead> {
     use std::os::unix::fs::FileTypeExt;
     if proc != Path::new("/proc")
@@ -293,18 +308,20 @@ fn check_long_non_ipc(
     {
         return None;
     }
-    match fs::metadata(path) {
-        Ok(meta) if !meta.file_type().is_fifo() && !meta.file_type().is_socket() => {
-            Some(DescriptorRead::Skip)
-        }
-        Err(err) if is_esrch(&err) => Some(DescriptorRead::ThreadVanished),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Some(DescriptorRead::Skip),
+    match stat(path) {
+        Ok(kind) if !kind.is_fifo() && !kind.is_socket() => Some(DescriptorRead::Skip),
+        Err(err) if vanished(&err) => Some(DescriptorRead::Skip),
         _ => None,
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn check_long_non_ipc(_: &Path, _: &Path, _: &io::Error, _: &[&str]) -> Option<DescriptorRead> {
+fn check_long_non_ipc(
+    _: (&Path, &Path),
+    _: &io::Error,
+    _: &[&str],
+    _: Stat,
+) -> Option<DescriptorRead> {
     None
 }
 

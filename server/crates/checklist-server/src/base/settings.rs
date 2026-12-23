@@ -1,7 +1,7 @@
 mod browser;
 mod defaults;
+mod worker;
 use axum::http::uri::Authority;
-use checklist_store_runtime::production::BackupSchedule;
 use figment::{
     Figment,
     providers::{Env, Format, Toml},
@@ -75,6 +75,8 @@ pub(super) struct Settings {
     pub backup_pg_service_file: Option<PathBuf>,
     pub backup_wal_state_dir: Option<PathBuf>,
     backup_interval_hours: Option<u16>,
+    /// Send the notes of the work health check. Without it the check only keeps its state.
+    work_health_notes: bool,
 }
 
 #[derive(Deserialize)]
@@ -113,15 +115,6 @@ impl Settings {
         settings.validate_browser()?;
         settings.backup_schedule()?;
         Ok(settings)
-    }
-
-    /// The API server admits a scheduled verified backup at this interval.
-    pub(super) fn backup_schedule(&self) -> Result<Option<BackupSchedule>, &'static str> {
-        self.backup_interval_hours
-            .map(|hours| {
-                BackupSchedule::every_hours(hours).ok_or("backup interval must be 1 to 168 hours")
-            })
-            .transpose()
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -341,23 +334,5 @@ mod tests {
         );
         assert!(approved_compose_address([internal, external].into_iter()).is_err());
         assert!(approved_compose_address([].into_iter()).is_err());
-    }
-
-    #[test]
-    fn backup_interval_is_optional_and_bounded() {
-        let parse = |toml: &str| {
-            Figment::new()
-                .merge(Toml::string(toml))
-                .extract::<Settings>()
-                .unwrap()
-                .backup_schedule()
-        };
-        assert_eq!(parse(""), Ok(None));
-        assert_eq!(
-            parse("backup_interval_hours = 24"),
-            Ok(BackupSchedule::every_hours(24))
-        );
-        assert!(parse("backup_interval_hours = 0").is_err());
-        assert!(parse("backup_interval_hours = 169").is_err());
     }
 }

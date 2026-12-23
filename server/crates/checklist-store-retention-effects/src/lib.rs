@@ -3,6 +3,7 @@ mod archive;
 mod fences;
 mod lifecycle;
 mod preview_payloads;
+mod receipt_scan;
 pub mod record_proofs;
 
 pub use archive::{cancel_archive_job, cancel_for_unarchive};
@@ -12,6 +13,7 @@ pub use lifecycle::{
     ticket_status_changed,
 };
 pub use preview_payloads::{discard_unowned, remove_previews, retire_exclusive_previews};
+pub use receipt_scan::ReceiptScan;
 
 mod target;
 

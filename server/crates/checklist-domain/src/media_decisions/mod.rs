@@ -1,5 +1,8 @@
 //! Input rules shared by the media decision and follow-up paths.
 
+mod choice;
+
+pub use choice::{Choice, Refusal};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -325,55 +328,4 @@ pub fn selected_all(args: &Value) -> Result<&[Value], Rule> {
         text(&entry["review_basis_signature"], 64)?;
     }
     Ok(items)
-}
-
-#[derive(Clone, Copy)]
-pub struct Choice<'a> {
-    pub disposition: &'a str,
-    pub winner: Option<&'a str>,
-    pub none_fit: bool,
-}
-
-impl<'a> Choice<'a> {
-    pub fn check(input: &'a Value, entry: &'a Value, candidates: &[Value]) -> Result<Self, Rule> {
-        let disposition = input["disposition"].as_str().ok_or(INVALID)?;
-        if !matches!(
-            disposition,
-            "accepted" | "needs_look" | "changes_requested" | "excluded"
-        ) {
-            return Err(INVALID);
-        }
-        for field in ["note", "no_follow_up_reason"] {
-            if input.get(field).is_some() || field == "note" && disposition == "excluded" {
-                text(&input[field], 4000)?;
-            }
-        }
-        let raw_winner = shared(input, entry, "winner_id")?;
-        let winner = raw_winner.map(entity).transpose()?;
-        let none_fit = shared(input, entry, "none_fit")?
-            .map(|v| v.as_bool().ok_or(INVALID))
-            .transpose()?
-            .unwrap_or(false);
-        match disposition {
-            "accepted"
-                if winner.is_some_and(|id| candidates.iter().any(|v| v == id)) && !none_fit => {}
-            "changes_requested" if winner.is_none() && (candidates.len() <= 1 || none_fit) => {}
-            "needs_look" | "excluded" if winner.is_none() && !none_fit => {}
-            _ => return Err(INVALID),
-        }
-        Ok(Self {
-            disposition,
-            winner,
-            none_fit,
-        })
-    }
-}
-
-fn shared<'a>(input: &'a Value, entry: &'a Value, key: &str) -> Result<Option<&'a Value>, Rule> {
-    let common = input.get(key);
-    let local = entry.get(key);
-    if local.zip(common).is_some_and(|(a, b)| a != b) {
-        return Err(INVALID);
-    }
-    Ok(local.or(common))
 }

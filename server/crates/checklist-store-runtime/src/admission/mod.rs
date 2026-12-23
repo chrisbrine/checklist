@@ -46,6 +46,13 @@ impl Store {
             .await
     }
 
+    /// End each media round deletion whose worker job has failed for good.
+    pub async fn settle_failed_deletions(&self) -> Result<usize, Error> {
+        self.admission
+            .settle_failed_operations("media_round_delete")
+            .await
+    }
+
     pub async fn expire_receipts(&self, limit: u16) -> Result<u64, Error> {
         self.admission.expire_receipts(limit).await
     }

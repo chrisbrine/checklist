@@ -124,6 +124,8 @@ impl Host for StubHost {
         Ok(())
     }
 
+    fn close(&self) {}
+
     fn discovery_current(&self) -> bool {
         self.discovery_current
     }

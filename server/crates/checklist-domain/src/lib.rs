@@ -1,12 +1,11 @@
 //! Checklist domain rules and types.
 
-pub use checklist_wire::{acceptance, browser_media, browser_selector, browser_write, evidence_wire, json_input, protocol};
+pub use checklist_wire::{acceptance, browser_media, browser_selector, browser_write, error_recovery, evidence_wire, json_input, protocol};
 
 #[cfg(feature = "native")]
 pub mod catalog_rules;
 pub use checklist_wire::council;
 #[cfg(feature = "native")]
-pub mod error_recovery;
 #[cfg(feature = "native")]
 pub mod identity;
 #[cfg(feature = "native")]

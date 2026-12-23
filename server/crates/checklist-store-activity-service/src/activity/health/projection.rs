@@ -37,7 +37,8 @@ pub(super) async fn view(
             || current && saved.response_without_new_progress),
         "response_without_new_progress":current && saved.response_without_new_progress,
         "reported_wait_overdue":overdue_wait,
-        "reconciliation_needed":saved.observed.is_some() && !current
+        "reconciliation_needed":saved.observed.is_some() && !current,
+        "note_withheld":note_withheld(&saved, active, current)
     });
     if let Some(next) = next {
         view["next_check_at"] = time_value(next);
@@ -46,6 +47,10 @@ pub(super) async fn view(
         append_delivery(db, project, pending, &mut view).await?;
     }
     Ok(view)
+}
+
+fn note_withheld(saved: &State, active: bool, current: bool) -> bool {
+    active && current && saved.withheld
 }
 
 fn state_name(
@@ -94,7 +99,8 @@ fn next_check(
     let wait = saved.wait.as_ref().filter(|_| current);
     let active = ticket.eligible(facts);
     let interval = i64::from(settings.inactivity_minutes) * 60;
-    if active && settings.enabled && pending.is_none_or(|item| item.silence_id.is_none()) {
+    let waiting = pending.is_none_or(|item| item.silence_id.is_none());
+    if active && settings.enabled && waiting && !(current && saved.withheld) {
         Some(pending.map(|item| item.deadline).unwrap_or_else(|| {
             let observed = saved.observed.filter(|_| current).map(|_| saved.baseline);
             baseline(ticket, facts, observed, current_time)

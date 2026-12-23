@@ -162,16 +162,13 @@ fn client_decorator_shapes_unknown_and_changed_intent_and_stays_idempotent() {
         Some(cmd),
     );
     let data = &unknown["result"]["structuredContent"];
+    let recovery = &data["recovery"];
+    let policy = &recovery["retry"]["intent_policy"];
     assert_eq!(data["write_outcome"], "unknown");
-    assert_eq!(
-        data["recovery"]["retry"]["intent_policy"],
-        "reconcile_original_intent"
-    );
-    assert_eq!(data["recovery"]["next_action"]["tool"], "command_status");
-    assert_eq!(
-        data["recovery"]["next_action"]["arguments"],
-        json!({"command_id": cmd})
-    );
+    assert_eq!(policy, "reconcile_original_intent");
+    let next = &recovery["next_action"];
+    assert_eq!(next["tool"], "command_status");
+    assert_eq!(next["arguments"], json!({"command_id": cmd}));
 
     let changed = decorate_client_reply(
         json!({"jsonrpc":"2.0","id":2,"result":{"isError":true,"structuredContent":{
@@ -197,6 +194,31 @@ fn client_decorator_shapes_unknown_and_changed_intent_and_stays_idempotent() {
         decorate_client_reply(server_decorated.clone(), None),
         server_decorated
     );
+}
+
+/// The text of each refusal says that the call was not sent and what comes first, so the advice says
+/// the same.
+#[test]
+fn a_call_that_the_channel_could_not_send_may_be_sent_again() {
+    let step = "Follow the next step in the message, then send the identical call again.";
+    let again = ("CHECKLIST_UNAVAILABLE", "Send the identical call again.");
+    let channel = CHANNEL.split(' ').map(|code| (code, step));
+    for (code, advice) in channel.chain([again]) {
+        let reply = decorate_client_reply(
+            json!({"jsonrpc":"2.0","id":1,"result":{"isError":true,"structuredContent":{
+                "error":{"code":code,"message":"not sent","details":{}}
+            }}}),
+            None,
+        );
+        let data = &reply["result"]["structuredContent"];
+        assert_eq!(data["write_outcome"], "rejected_before_execution", "{code}");
+        let retry = &data["recovery"]["retry"];
+        assert_eq!(retry["retryable"], true, "{code}");
+        assert!(
+            retry["advice"].as_str().unwrap().contains(advice),
+            "{retry}"
+        );
+    }
 }
 
 #[test]

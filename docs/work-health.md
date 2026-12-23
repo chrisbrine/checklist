@@ -14,6 +14,41 @@ After inactivity, one durable correlated request message captures exact target k
 
 After grace, one no-response ticket note and attention flag appear. Repeated ticks/restarts preserve the request/deadline and do not repeat the note. Sleep runs the overdue transition once on wake. Backward wall-clock movement rebases the remaining window rather than generating a negative age or immediate timeout. One check remains outstanding until substantive current/accepted-child progress is observed or its exact recipient responds. A changed target gets its own independent health cycle; old requests stay in history for explicit reconciliation.
 
+## Notes switch (CL-829)
+
+The server sends work health notes only when its setting `work_health_notes` is `true` (`server.toml`, or `CHECKLIST_SERVER_WORK_HEALTH_NOTES`). It is off by default, for every project. While it is off, the check still runs every 30 seconds for up to 16 due tickets and keeps the progress, the target and the wait of each ticket, but it sends no request, no no-response note and no outcome note. When a note is due, the ticket records it: `work_health_get` returns `note_withheld:true`, no `next_check_at` and `state=current`, or `awaiting_response` for a request from before the switch went off. The check looks at such a ticket again after each inactivity interval, so the first request goes out within one interval after the switch goes on.
+
+An observation that writes no note leaves the ticket revision alone, so it cannot refuse an agent's next command with `REVISION_CONFLICT`. A request that is still open from the time when the notes were on is the exception: when the check closes it or moves its deadline, the ticket revision rises by 1, also without a note. A ticket whose check fails is logged with its key and the code, and waits five minutes; the other due tickets get their turn. A finished, queued or paused ticket that was never observed leaves the queue until it changes. A record that the retired Mac service saved counts as no observation.
+
+## Roll back to a server older than CL-829
+
+A server older than CL-829 has no notes switch. Once a server with CL-829 has run, the older one sends notes in every project where **Check active work** is on. Before, it was silent only because old records and finished tickets blocked its queue, and the newer server clears that queue in about 19 minutes. In a test with the production numbers of 23 December 2026, the older server then sent 17 requests in two turns, and none with the check off. So turn the check off in every project before the rollback, while the newer server still runs.
+
+1. List every project and keep the result, because step 6 needs it. Run this query through the [read-only database route](../skills/checklist/references/diagnose.md):
+
+   ```sql
+   SELECT p.key_prefix, p.id, p.revision, p.agent_rule_changes,
+          COALESCE(p.details->'work_health_settings',
+                   '{"enabled":true,"inactivity_minutes":20,"response_grace_minutes":20}') AS check_active_work,
+          (SELECT count(*) FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
+             WHERE t.project_id=p.id AND s.category IN ('active','review') AND NOT (t.archived OR t.purged OR t.trashed)) AS working,
+          (SELECT count(*) FROM checklist.tickets t WHERE t.project_id=p.id
+             AND t.health_due_at<=statement_timestamp() AND NOT (t.archived OR t.purged OR t.trashed)) AS due
+   FROM checklist.projects p WHERE NOT p.archived ORDER BY p.key_prefix;
+   ```
+
+   `working` counts the tickets in progress or in review. These get the notes, so start with the projects where it is not 0.
+
+2. For each project with `"enabled": true`, send `project_edit` with `project_id`, `expected_revision` (the column `revision`) and `work_health_settings={"enabled":false,"inactivity_minutes":20,"response_grace_minutes":20}`. Keep the two numbers of the project. An agent session reaches only the projects that its `project_list` shows. In the other projects, and where `agent_rule_changes` is `owner_only`, the owner turns off **Check active work** in Project Settings of the Mac app.
+3. Wait one minute, then run the query again. The check is off everywhere when each row shows `"enabled": false`. When `due` is 0 in each row, the newer server has read the change. Otherwise the older server reads it: it still sends nothing, but it raises the revision of each working ticket once.
+4. Roll back. `server.toml` needs no change: it holds `work_health_notes` only if someone switched the notes on. The older server refuses that setting, so start it with the settings slot of its own release.
+5. Leave the check off until a server with CL-829 runs again. A project that is created in the meantime has the check on by default, so turn it off there too, and also in a project that is restored from the archive.
+6. When the newer server is back, run the query again. Then send `project_edit` with the values from step 1 and the current `revision` to each project that you changed. The revision from step 1 is out of date and gives `REVISION_CONFLICT`. A project that was off before stays off.
+
+These steps are enough only while `work_health_notes` was never on. After that, the older server still sends one outcome note for each open request that ends, also with the check off.
+
+Sometimes the order cannot be kept: the newer server takes no commands, or a failed deploy went back by itself. Then do steps 1 to 3 right after the rollback. Until you finish, the older server can send one request for each quiet ticket. Each request that it has sent brings one outcome note later, also with the check off.
+
 ## Queued tickets
 
 A Queued, Parked or Blocked ticket with no active attempt gets no request, no relay and no next check, for the whole inactivity interval and later, whatever Triage it is in (CL-414; the Active rule of the owner's decision of 22 October 2026 counts a ticket's own status). A Triage checkpoint does not start a check. `work_health_get` shows `state=inactive` with no `next_check_at`, and still names the orchestrator in `current_target`. A ticket with an active attempt keeps its check whatever its status. A Review or Active member with no active attempt keeps its check on the Triage target, under the limits below.

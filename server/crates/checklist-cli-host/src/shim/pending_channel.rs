@@ -166,15 +166,14 @@ impl StdioInput {
             read_frame_into(&mut self.reader, MAX_MCP_REQUEST_BYTES, &mut self.buffer)
                 .await?
                 .map(|frame| Request {
-                    deadline: Instant::now() + self.budget,
+                    arrived: Instant::now(),
                     value: decode_stdio_request(&frame, self.policy.shared_proof),
                     bytes: frame.len(),
+                    refusal: None,
                 }),
         )
     }
-}
 
-impl StdioInput {
     pub(super) fn cancel_notification(&mut self, notification: &Value, id: Option<&Value>) -> bool {
         let Some(target) = cancellation(notification) else {
             return false;
@@ -182,13 +181,14 @@ impl StdioInput {
         if Some(target) == id {
             return true;
         }
+        self.proofs.cancel(target);
         self.queued
             .retain(|queued| keep_request(queued, target, &mut self.queued_bytes));
         false
     }
 }
 
-fn keep_request(queued: &Request, target: &Value, bytes: &mut usize) -> bool {
+pub(super) fn keep_request(queued: &Request, target: &Value, bytes: &mut usize) -> bool {
     let cancelled = queued
         .value
         .as_ref()
@@ -197,7 +197,7 @@ fn keep_request(queued: &Request, target: &Value, bytes: &mut usize) -> bool {
     !cancelled
 }
 
-fn notification(request: &Request) -> Option<&Value> {
+pub(super) fn notification(request: &Request) -> Option<&Value> {
     request.value.as_ref().ok().filter(|value| {
         value["jsonrpc"] == "2.0"
             && value.get("id").is_none()

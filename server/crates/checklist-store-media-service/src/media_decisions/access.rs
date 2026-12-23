@@ -1,10 +1,9 @@
-use super::{DecisionContext, live_scope};
-use super::{DeletionProgress, DeletionRun, PreparedDeletion};
+use super::{live_scope, scans::ReceiptScans};
 use crate::media_authoring as media;
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
 use checklist_store_admission::{
-    AdmissionStore, Authorize, Caller, CommandId, CommandOutcome, IssuerKind, OperationRun,
-    Receipt, RemovalScope, Scope, Terminal, TransactionWork, queues::Lease,
+    AdmissionStore, Caller, CommandId, CommandOutcome, IssuerKind, Receipt, RemovalScope, Scope,
+    Terminal, TransactionWork,
 };
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_identity_access::{
@@ -23,13 +22,14 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct MediaDecisions {
-    primary: Arc<Primary>,
-    admission: Arc<AdmissionStore>,
+    pub(super) primary: Arc<Primary>,
+    pub(super) admission: Arc<AdmissionStore>,
     hooks: &'static dyn ProjectHooks,
     identity: Arc<IdentityService>,
-    key: hmac::Key,
+    pub(super) key: hmac::Key,
     cursor_key: ring::aead::LessSafeKey,
-    key_version: i32,
+    pub(super) key_version: i32,
+    pub(super) scans: Arc<ReceiptScans>,
 }
 
 impl MediaDecisions {
@@ -55,6 +55,7 @@ impl MediaDecisions {
                     .expect("SHA-256"),
             ),
             key_version,
+            scans: Arc::default(),
         }
     }
 
@@ -242,53 +243,6 @@ impl MediaDecisions {
         let auth = self.binding(caller, scope, None)?;
         let resolved = checklist_store_projects::keys::resolve_args(db, project, args).await?;
         engine::read(db, method, project, &resolved, &auth, &self.cursor_key).await
-    }
-
-    /// Prepare against a fixed snapshot after the common runner starts the operation.
-    pub async fn prepare_deletion(
-        &self,
-        caller: Caller<'_>,
-        scope: Scope<'_>,
-        run: &OperationRun,
-    ) -> Result<PreparedDeletion, Error> {
-        self.execution_context()
-            .prepare_deletion(caller, scope, run)
-            .await
-    }
-    pub async fn advance_deletion(
-        &self,
-        request: DeletionRun<'_, impl Authorize>,
-        prepared: &mut PreparedDeletion,
-    ) -> Result<DeletionProgress, Error> {
-        self.execution_context()
-            .advance_deletion(request, prepared)
-            .await
-    }
-    pub async fn finish_successor(
-        &self,
-        caller: Caller<'_>,
-        scope: Scope<'_>,
-        run: &OperationRun,
-        lease: &Lease,
-        policy: &impl Authorize,
-    ) -> Result<(), Error> {
-        self.execution_context()
-            .finish_successor(DeletionRun {
-                caller,
-                scope,
-                run,
-                lease,
-                policy,
-            })
-            .await
-    }
-    fn execution_context(&self) -> DecisionContext<'_> {
-        DecisionContext {
-            primary: &self.primary,
-            admission: &self.admission,
-            key: &self.key,
-            key_version: self.key_version,
-        }
     }
 
     fn binding(

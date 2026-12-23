@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    admission::ProviderKind,
     config::Issuer,
     container::LiveContainer,
     conversation::codex_workspace::Directory,
@@ -32,9 +33,9 @@ fn shared_selector_ignores_session_turn_and_argument_ids() {
         "arguments":{"threadId":id},
         "_meta":{"sessionId":id,"turnId":id}
     }});
-    assert_eq!(required_thread(&request), Err(Refusal::CodexThreadRequired));
+    assert_eq!(proof::required_thread(&request), Err(Refusal::CodexThreadRequired));
     request["params"]["_meta"]["threadId"] = json!(id);
-    assert_eq!(required_thread(&request).unwrap().to_string(), id);
+    assert_eq!(proof::required_thread(&request).unwrap().to_string(), id);
 }
 
 type Serving = (Arc<Channel>, Workspace, Arc<MachineStore>);
@@ -148,7 +149,7 @@ fn sessions<'a>(
         issuers,
         registry,
         supervisor,
-        pinned_claude: Cell::new(None),
+        claude: ClaudeCalls::default(),
         host_can_capture,
         read_cwd: fixture_cwd,
     }
@@ -262,10 +263,7 @@ async fn a_bindable_folder_lists_its_catalog_and_work_source_capture_before_any_
     let serving = fixture.channel(FOLDER, false, false);
     assert!(!serving.1.repo_bound && !serving.0.is_dynamic());
     serving.2.catalogs.remember(FOLDER, catalog("folder_tool"));
-    serving
-        .2
-        .catalogs
-        .remember(APPROVED, catalog("approved_tool"));
+    serving.2.catalogs.remember(APPROVED, catalog("approved_tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     for name in [
         "folder_tool",
@@ -283,10 +281,7 @@ async fn a_bindable_folder_lists_its_catalog_and_work_source_capture_before_any_
 async fn a_bindable_folder_without_its_own_catalog_lists_the_approved_workspace_catalog() {
     let fixture = Fixture::new();
     let serving = fixture.channel(FOLDER, false, false);
-    serving
-        .2
-        .catalogs
-        .remember(APPROVED, catalog("approved_tool"));
+    serving.2.catalogs.remember(APPROVED, catalog("approved_tool"));
     let tools = fixture.initial_tools(&serving, || true).await;
     assert!(lists(&tools, "approved_tool") && lists(&tools, "work_source_capture"));
 }
@@ -331,5 +326,7 @@ async fn a_bindable_folder_whose_cwd_moved_after_admission_lists_no_work_source_
     assert!(!lists(&tools, "work_source_capture"));
 }
 
+mod ended_tests;
+mod proof_tests;
 mod relay_tests;
 mod verified_tests;

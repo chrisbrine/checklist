@@ -10,7 +10,7 @@ pub use crate::identity::workflow::workflow_method;
 pub use checklist_store_production_service::production::{
     Horizon, JobLane, LaneDriver, Outcome, Timing, Turn, private_operation_lane,
 };
-pub use health::Health;
+pub use health::{Health, HealthFailure, HealthNotes};
 pub use operations::OperationServices;
 pub(crate) use operations::{production_method, retention_method, transfer_method};
 pub use private_operations::PrivateOperation;

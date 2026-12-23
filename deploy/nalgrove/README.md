@@ -195,15 +195,12 @@ exists and is valid; migration `070252` then drops `objects_retention_idx` insid
 the fence right after `070241`, heals any invalid index if needed, and re-verifies
 both partial indexes are valid.
 
-Migrations `070243`-`070247` (CL-769) added the empty compact L3 reference layout and
-started dual writing it; `070254`-`070257` (CL-782) added the runtime reader switch and
-retirement receipt gate; `070258`-`070261` (CL-803, phase C) stop L0 writes, drop
-`checklist.epic_incoming_refs` (instant inside the deploy fence, refusing with `55000` on
-populated stores unless `epic_ref_retirement_receipts` has a row and
-`epic_ref_l0_retirement_check()` passes), add the online L0 rollback rebuild from L3
-(`epic_ref_l0_rebuild_prepare` / `CALL checklist.epic_ref_l0_rebuild_run`), and add orphan
-dictionary/shape garbage collection (`CALL checklist.epic_ref_gc_orphans_run`). See
-[reference-l3-backfill.md](reference-l3-backfill.md).
+Migrations `070243`-`070247` (CL-769) add the empty compact L3 reference layout and
+start dual writing it; they need no pre-fence step. They copy the explicit
+`epic_incoming_refs` write grants (the recovery role's) onto the new tables. After
+the deploy, an operator fills L3 online and validates it with
+[reference-l3-backfill.md](reference-l3-backfill.md); readers keep using
+`epic_incoming_refs` until a later validated cutover.
 
 The embedded migrations create schema objects without deployment role grants.
 After every successful migration, apply the following in the target database
@@ -285,8 +282,8 @@ GRANT INSERT, UPDATE ON checklist.commands, checklist.worker_jobs,
     checklist.storage_jobs, checklist.storage_job_items TO :"recovery";
 GRANT INSERT ON checklist.event_ids, checklist.events, checklist.portable_exports,
     checklist.portable_export_items, checklist.payloads, checklist.payload_parts TO :"recovery";
-GRANT INSERT, DELETE ON checklist.epic_unproven_sources TO :"recovery";
--- CL-769 / CL-803: the reference trigger maintains the compact L3 layout (epic_incoming_refs retired in 070258).
+GRANT INSERT, DELETE ON checklist.epic_incoming_refs, checklist.epic_unproven_sources TO :"recovery";
+-- CL-769: the same trigger call also maintains the compact L3 reference layout.
 GRANT INSERT, UPDATE, DELETE ON checklist.epic_ref_targets, checklist.epic_ref_shapes,
     checklist.epic_ref_shape_keys, checklist.epic_ref_sources, checklist.epic_ref_edges TO :"recovery";
 GRANT INSERT, UPDATE, DELETE ON checklist.ticket_category_counters TO :"recovery";
@@ -697,6 +694,22 @@ only after each decrypt succeeds and the isolated verifier confirms digests,
 counts and target identity. Keep plaintext out of the HDD backup tree. Move
 private restore scratch to the Trash according to the host recovery procedure
 after preserving the verification receipt.
+
+A server older than CL-829 has no switch for work health notes. Once a server
+with CL-829 has run, the older one sends these notes. Before a rollback to it:
+
+1. Turn **Check active work** off in every project, while the newer server
+   still runs.
+2. Wait one minute, then roll back.
+3. Leave it off until the newer server is back. A project that is created in
+   the meantime has the check on by default, so turn it off there too.
+
+This is enough only while `work_health_notes` was never on. After that, the
+older server still sends an outcome note for each open request that ends. The
+same is true for each request that the older server itself has already sent.
+[Work health](../../docs/work-health.md#roll-back-to-a-server-older-than-cl-829)
+has the command, the query that shows every project, and the way to put the
+earlier values back.
 
 For a compatible rollback, pass the previous verified release and settings
 slot that use this Fleet stack's PostgreSQL and Garage. Run one command from

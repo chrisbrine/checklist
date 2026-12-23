@@ -8,7 +8,6 @@ use checklist_cli_codex_rollout::rollout_thread;
 use checklist_cli_container_relay::{ConversationTarget, claude_transcripts as transcript};
 use std::{
     path::Path,
-    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -36,38 +35,65 @@ pub fn claude_slug(cwd: &str) -> String {
         .collect()
 }
 
-const POLL: Duration = Duration::from_millis(50);
+/// How long a call may wait for its proof.
+#[derive(Clone, Copy)]
+pub struct Patience {
+    /// After this time the pinned conversation may stand in, once.
+    pub pinned: Duration,
+    /// After this time the call is refused.
+    pub refused: Duration,
+}
 
-/// Wait for a Claude root or subagent transcript to prove this MCP call.
-pub fn claude_session_settled(
-    dir: &Path,
-    tool_use_id: &str,
-    budget: Duration,
-    pinned: Option<Uuid>,
-) -> Result<ConversationTarget, Refusal> {
-    if !transcript::valid_tool_use_id(tool_use_id) {
-        return Err(Refusal::NoSessionId);
-    }
-    let deadline = Instant::now() + budget;
-    loop {
-        let now = SystemTime::now();
-        match claude_session(dir, tool_use_id, now) {
-            Err(Refusal::NoSessionId) if Instant::now() < deadline => thread::sleep(POLL),
-            Err(Refusal::NoSessionId) => {
-                return transcript::pinned_fallback(&ClaudeFiles, dir, tool_use_id, pinned, now);
-            }
-            result => return result,
+/// The search for the Claude root or subagent transcript that proves one MCP call. Claude Code
+/// writes the line of a call only when the whole message is complete, so the first looks may
+/// find nothing (CL-820).
+pub struct ClaudeSearch {
+    started: Instant,
+    seen: transcript::Seen,
+    tried_pinned: bool,
+}
+
+impl Default for ClaudeSearch {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            seen: transcript::Seen::default(),
+            tried_pinned: false,
         }
     }
 }
 
-/// Find the Claude root or subagent transcript that contains this MCP call.
-pub fn claude_session(
-    dir: &Path,
-    tool_use_id: &str,
-    now: SystemTime,
-) -> Result<ConversationTarget, Refusal> {
-    transcript::session(&ClaudeFiles, dir, tool_use_id, now)
+impl ClaudeSearch {
+    /// The time since the first look.
+    pub fn waited(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Look once, without a wait. `ProofPending` asks for another look later.
+    pub fn look(
+        &mut self,
+        (dir, tool_use_id): (&Path, &str),
+        pinned: Option<Uuid>,
+        patience: Patience,
+    ) -> Result<ConversationTarget, Refusal> {
+        if !transcript::valid_tool_use_id(tool_use_id) {
+            return Err(Refusal::NoSessionId);
+        }
+        let (waited, now) = (self.waited(), SystemTime::now());
+        let mut found = transcript::session(&ClaudeFiles, dir, tool_use_id, now, &mut self.seen);
+        // Only one try, as before CL-820: with each further one, another conversation that
+        // waits for its own line could look like the pinned one.
+        if found == Err(Refusal::NoSessionId)
+            && waited >= patience.pinned
+            && !std::mem::replace(&mut self.tried_pinned, true)
+        {
+            found = transcript::pinned_fallback(&ClaudeFiles, dir, tool_use_id, pinned, now);
+        }
+        match found {
+            Err(Refusal::NoSessionId) if waited < patience.refused => Err(Refusal::ProofPending),
+            found => found,
+        }
+    }
 }
 
 /// The thread ID of the one open rollout under `codex_home`, or the one that `thread` names.
@@ -91,6 +117,3 @@ pub fn codex_rollout(
         _ => Err(Refusal::NoSessionId),
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -6,7 +6,7 @@
 //! serving. Only a client that reads nothing for the whole budget ends the shim: a frame
 //! that was cut off part way would corrupt every later reply on the same output.
 
-use checklist_client::commands::mcp::channel::write_frame;
+use crate::frames::write_frame;
 use serde_json::{Value, json};
 use std::{io, time::Duration};
 use tokio::{
@@ -15,11 +15,11 @@ use tokio::{
 };
 
 /// The shortest time a reply write gets, measured from the moment the reply is ready.
-pub(super) const REPLY_WRITE_BUDGET: Duration = Duration::from_secs(10);
+const REPLY_WRITE_BUDGET: Duration = Duration::from_secs(10);
 
 /// Write `reply` and, when the tool list changed, the `list_changed` notice. The writes
 /// may use the rest of the request window, and at least `REPLY_WRITE_BUDGET`.
-pub(super) async fn write_replies(
+pub async fn write_replies(
     output: &mut (impl AsyncWrite + Unpin),
     reply: Option<&Value>,
     list_changed: bool,
@@ -62,5 +62,4 @@ async fn write_before(
 }
 
 #[cfg(test)]
-#[path = "reply_write_tests.rs"]
 mod tests;

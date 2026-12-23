@@ -99,7 +99,18 @@ async fn apply_choice(
         } else {
             args
         };
-        let choice = Choice::check(input, entry, array(&fields["candidate_ids"])).map_err(rule)?;
+        let candidates = fields["candidate_ids"].clone();
+        let only = match array(&candidates) {
+            [only] if method == Method::Suggest => only.as_str(),
+            _ => None,
+        };
+        let choice = Choice::check(input, entry, array(&candidates), only).map_err(|refused| {
+            Fault::Rule(
+                "INVALID_INPUT",
+                json!({"field":refused.field,"reason":refused.reason,
+                    "item_id":item.id(),"candidate_ids":candidates}),
+            )
+        })?;
         set_choice(fields, input, choice);
         if method == Method::Suggest {
             let source = args.get("source").map_or(Some("agent"), Value::as_str);

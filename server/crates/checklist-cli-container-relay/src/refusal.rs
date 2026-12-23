@@ -24,6 +24,8 @@ pub enum Refusal {
     DiagnosticsOnly,
     /// The call carries no conversation key, or no transcript or rollout matches it.
     NoSessionId,
+    /// No transcript holds the call yet, and the host still waits for one (CL-820).
+    ProofPending,
     /// More than one transcript or rollout matches.
     AmbiguousSession,
     /// The issuer does not permit the shared Codex app-server route.
@@ -61,7 +63,7 @@ impl Refusal {
 
     fn conversation_code(self) -> &'static str {
         match self {
-            Self::NoSessionId => "NO_SESSION_ID",
+            Self::NoSessionId | Self::ProofPending => "NO_SESSION_ID",
             Self::AmbiguousSession => "AMBIGUOUS_SESSION",
             Self::CodexSharedModeDisabled => "CODEX_SHARED_MODE_DISABLED",
             Self::CodexThreadRequired => "CODEX_THREAD_REQUIRED",
@@ -74,9 +76,24 @@ impl Refusal {
     }
 }
 
+/// `HOST_UNAVAILABLE`: the host cannot tell whether the channel is right. The shim gets only the
+/// code, so the log gets the reason, on one line.
+pub fn unavailable(reason: impl std::fmt::Display) -> Refusal {
+    let reason = reason.to_string().replace(char::is_control, " ");
+    eprintln!("checklist-container-host: {reason}");
+    Refusal::Unavailable
+}
+
 impl From<std::io::Error> for Refusal {
-    fn from(_: std::io::Error) -> Self {
-        Self::Unavailable
+    /// The system's error text names no object, so the log also gets the place of the `?`.
+    #[track_caller]
+    fn from(error: std::io::Error) -> Self {
+        let place = std::panic::Location::caller();
+        unavailable(format_args!(
+            "operating error at {}:{}: {error}",
+            place.file(),
+            place.line()
+        ))
     }
 }
 
@@ -102,8 +119,25 @@ pub fn retry_transient_holder(
 
 #[cfg(test)]
 mod tests {
-    use super::{EXTRA_HOLDER_BACKOFF_MS, Refusal, retry_transient_holder};
-    use std::cell::Cell;
+    use super::{EXTRA_HOLDER_BACKOFF_MS, Refusal, retry_transient_holder, unavailable};
+    use std::{cell::Cell, env, process::Command};
+
+    /// The test runs itself again to read what the log gets.
+    #[test]
+    fn a_reason_with_a_line_break_stays_one_line() {
+        if env::var_os("CHECKLIST_LOG_A_REASON").is_some() {
+            unavailable("channel ended: x\nchecklist-container-host: refused WRONG_USER");
+            return;
+        }
+        let logged = Command::new(env::current_exe().unwrap())
+            .args(["a_reason_with_a_line_break_stays_one_line", "--nocapture"])
+            .env("CHECKLIST_LOG_A_REASON", "yes")
+            .output()
+            .unwrap();
+        let logged = String::from_utf8(logged.stderr).unwrap();
+        let line = "checklist-container-host: channel ended: x checklist-container-host: refused WRONG_USER";
+        assert!(logged.lines().any(|seen| seen == line), "{logged}");
+    }
 
     #[test]
     fn transient_extra_holder_retries_and_succeeds() {

@@ -43,6 +43,9 @@ const CONVERSATION_LIMIT: usize = 64;
 
 pub type Enrollment<S> = BeforeDispatch<Result<(S, Tools), Box<dyn std::fmt::Display>>>;
 
+/// Log a refused call: its code, the time that it waited, and the reason. Both texts are fixed.
+pub type CallRefused = Box<dyn Fn(&'static str, std::time::Duration, &'static str)>;
+
 /// The host side of one admitted channel. The service uses a current-thread runtime.
 pub trait Host {
     /// One enrolled conversation.
@@ -51,6 +54,20 @@ pub trait Host {
     /// The conversation that this `tools/call` belongs to.
     fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal>;
 
+    /// An earlier `conversation` for this call was `ProofPending` (CL-820).
+    fn waits_for_proof(&self, _request: &Value) -> bool {
+        false
+    }
+
+    /// The log of the calls that the front end refuses (CL-820).
+    fn call_refused(&self) -> CallRefused {
+        Box::new(|code, waited, reason| {
+            eprintln!(
+                "checklist-container-host: call refused code={code} waited={waited:?} reason={reason}"
+            );
+        })
+    }
+
     /// The shim, the provider and the pipe holders are unchanged.
     fn recheck(&self) -> impl Future<Output = Result<(), Refusal>>;
 
@@ -58,6 +75,9 @@ pub trait Host {
     fn recovers(&self) -> bool {
         false
     }
+
+    /// The channel ended: close its supervisor before the end is logged.
+    fn close(&self);
 
     /// Refresh off-thread discovery verification before listing tools on shared channels.
     fn prepare_discovery(&self) -> impl Future<Output = ()> {
@@ -219,10 +239,17 @@ async fn call<H: Host>(
     if request["method"].as_str() != Some("tools/call") {
         return respond(rpc_error(id, -32601, "Method not found"));
     }
+    // A call that waits for its proof is asked for many times. The channel needs its recheck only
+    // once the proof is there, and before the enrollment and the dispatch (CL-820).
+    let waited = host.waits_for_proof(&request);
+    let waited = waited.then(|| host.conversation(&request));
+    if let Some(Err(refusal @ Refusal::ProofPending)) = waited {
+        return respond(unidentified(id, refusal));
+    }
     if let ControlFlow::Break(reply) = recheck_channel(host, io, &id, deadline).await? {
         return Ok(reply);
     }
-    let conversation = match host.conversation(&request) {
+    let conversation = match waited.unwrap_or_else(|| host.conversation(&request)) {
         Ok(conversation) => conversation,
         Err(refusal) => return respond(unidentified(id, refusal)),
     };
@@ -251,5 +278,7 @@ async fn call<H: Host>(
     .await)
 }
 
+#[cfg(test)]
+mod proof_tests;
 #[cfg(test)]
 mod tests;

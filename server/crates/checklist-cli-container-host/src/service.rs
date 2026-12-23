@@ -12,13 +12,13 @@ pub mod serving;
 mod workspace;
 
 use crate::{
-    Refusal, admission::{Admission, Policy, ProviderKind, admit, admit_read_only},
+    Refusal, unavailable, admission::{Admission, Policy, ProviderKind, admit, admit_read_only},
     config::{Config, Issuer}, container::{LiveContainer, docker_id, inspect_all, members},
-    passing::receive_stdio, procfs::{Process, Stat}, stdio::Stdio,
+    gate::{Gate, Permit}, journal::log, passing::receive_stdio, procfs::{Process, Stat}, stdio::Stdio,
 };
 use crate::shim::{answer, answer_with_pin};
 use checklist_cli_container_relay::{
-    Gate, Permit, accept_loop, read_only_socket_path, retry_transient_holder, spawn_accept,
+    accept_loop, read_only_socket_path, retry_transient_holder, spawn_accept,
 };
 use std::{
     io,
@@ -154,7 +154,10 @@ pub fn run(
 /// Start a connection thread under an admission permit. Refuse at once when none is free.
 fn start<S>(host: &Arc<Host>, serve: &Arc<S>, gate: &Arc<Gate>, stream: UnixStream, read_only: bool)
 where S: Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static {
-    let Some(permit) = gate.try_acquire(&admission_key(&host.proc, &stream)) else {
+    let key = admission_key(&host.proc, &stream);
+    let Some(permit) = gate.try_acquire(&key) else {
+        log(format_args!("no free place in admission (peer container {key:.12}, read-only {read_only})"));
+        log_refusal(Refusal::Busy);
         let _ = stream.set_nonblocking(true);
         let _ = answer(&stream, Err(Refusal::Busy));
         return;
@@ -163,7 +166,7 @@ where S: Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static {
     if let Err(error) = std::thread::Builder::new().name("checklist-channel".into())
         .spawn(move || host.connection(&stream, permit, read_only, &*serve))
     {
-        eprintln!("checklist-container-host: no connection thread: {error}");
+        log(format_args!("no connection thread: {error}"));
     }
 }
 
@@ -198,20 +201,20 @@ impl Host {
             .set_read_timeout(Some(IO_TIMEOUT))
             .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)));
         let admitted = timeouts
-            .map_err(Refusal::from)
+            .map_err(|error| unavailable(format_args!("no time limit on a shim socket: {error}")))
             .and_then(|()| self.admit(stream, read_only));
         let mut permit = Some(permit);
         let outcome = admitted.and_then(|channel| {
             let _slot = self.slot(&channel.container.name, channel.read_only)?;
             drop(permit.take());
-            eprintln!(
-                "checklist-container-host: admitted container={} provider={:?} issuer={} ro={}",
+            log(format_args!(
+                "admitted container={} provider={:?} issuer={} ro={}",
                 channel.container.name, channel.provider, channel.issuer, channel.read_only
-            );
+            ));
             serve(&Arc::new(channel))
         });
         if let Err(refusal) = outcome {
-            eprintln!("checklist-container-host: refused {}", refusal.code());
+            log_refusal(refusal);
         }
         let pin = (!read_only).then_some(self.config.shim_sha256.as_str());
         let _ = answer_with_pin(stream, outcome, pin);
@@ -305,13 +308,22 @@ impl Host {
     fn slot(&self, container: &str, read_only: bool) -> Result<Permit, Refusal> {
         let pool = if read_only { &self.live_ro } else { &self.live };
         pool.acquire(container)
-            .map_err(|_| Refusal::Unavailable)?
-            .ok_or(Refusal::Busy)
+            .map_err(|_| unavailable("the channel slots are not usable"))?
+            .ok_or_else(|| {
+                log(format_args!("no free channel place (container={container} ro={read_only})"));
+                Refusal::Busy
+            })
     }
 }
+
+/// The last line of a refused connection. The line before it names the reason of a code that has several.
+fn log_refusal(refusal: Refusal) { log(format_args!("refused {}", refusal.code())); }
 
 /// Diagnostics mode: recheck the admitted channel, log it and refuse to serve MCP.
 pub fn diagnostics(channel: &Channel) -> Result<(), Refusal> {
     channel.recheck()?;
     Err(Refusal::DiagnosticsOnly)
 }
+
+#[cfg(test)]
+mod exit_tests;

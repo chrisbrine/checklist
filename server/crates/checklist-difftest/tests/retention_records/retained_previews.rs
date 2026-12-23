@@ -56,13 +56,9 @@ pub(super) async fn retention_migration_keeps_preview_with_retired_event_token()
         .await
         .unwrap();
     seed_retired_preview(&mut connection).await;
-    // Migrate through 070257 (last pre-Phase-C migration; 070258 requires an L0 retirement receipt
-    // on populated stores, tested in reference_layout::gates).
-    migrator
-        .run_direct(Some(70257), &mut *connection, false)
-        .await
-        .unwrap();
     drop(connection);
+
+    checklist_store_core::migrate(&pool).await.unwrap();
     let preserved: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM checklist.cleanup_previews p JOIN checklist.payloads b ON b.id=p.payload_id
                    JOIN checklist.payload_parts part ON part.payload_id=b.id

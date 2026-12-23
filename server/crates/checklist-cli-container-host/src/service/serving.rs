@@ -8,7 +8,7 @@ mod enrollment;
 mod folder;
 mod proof;
 mod recovery;
-use proof::{claude, codex, required_thread};
+use proof::ClaudeCalls;
 
 use super::{
     Channel, diagnostics,
@@ -16,19 +16,18 @@ use super::{
 };
 use crate::{
     Refusal,
-    admission::ProviderKind,
     broker::{Enrollment, Host},
-    conversation,
+    journal::log,
     machine::{Issuers, MachineStore},
     procfs::Process,
     relay,
     staging::Stager,
 };
 use checklist_cli_container_relay::{
-    ActiveSession, ConversationTarget, RECHECK_BOUND, Registry, Supervisor, Tools,
+    ActiveSession, ConversationTarget, RECHECK_BOUND, Registry, Supervisor, Tools, unavailable,
 };
 use checklist_cli_host::shim::{
-    self,
+    self, CallRefused,
     container::{run_diagnostics_on, serve_channel},
 };
 use checklist_cli_native_proof::desktop::NativeRecipient;
@@ -37,7 +36,7 @@ use checklist_client::commands::mcp::{
     listing::DeclaredSnapshot,
 };
 use serde_json::Value;
-use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, io, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufRead, AsyncRead, AsyncWrite},
     time::Instant,
@@ -80,22 +79,18 @@ impl Stores {
             .build()?;
         let Some(workspace) = &channel.workspace else {
             channel.recheck()?;
-            let diagnostics =
-                run_diagnostics_on(channel.requests.reader()?, channel.replies.writer()?);
-            return runtime.block_on(diagnostics).map_err(Refusal::from);
+            let (input, output) = (channel.requests.reader()?, channel.replies.writer()?);
+            return refuse_end(runtime.block_on(serve_diagnostics(input, output)));
         };
         let issuer = &channel.issuer;
         let store = match self.0.get(issuer) {
             Ok(Some(store)) => store,
             Ok(None) => return diagnostics(channel),
             Err(error) => {
-                eprintln!("checklist-container-host: issuer {issuer}: {error}");
-                return Err(Refusal::Unavailable);
+                return Err(unavailable(format_args!("issuer {issuer}: {error}")));
             }
         };
-        let outcome = runtime
-            .block_on(serve(channel, workspace, &store, self))
-            .map_err(Refusal::from);
+        let outcome = refuse_end(runtime.block_on(serve(channel, workspace, &store, self)));
         runtime.shutdown_timeout(Duration::from_millis(100));
         outcome
     }
@@ -116,19 +111,59 @@ async fn serve(
         issuers: &stores.0,
         registry: &stores.1,
         supervisor: Supervisor::new(move || probe.recheck(), RECHECK_BOUND, true),
-        pinned_claude: Cell::new(None),
+        claude: ClaudeCalls::default(),
         host_can_capture: Stager::host_can_capture,
         read_cwd: Cwd::read,
     };
     let shared = workspace.shared.is_some();
-    let result = serve_io(&mut host, (store.origin(), shared), input, output).await;
-    if let Err(error) = &result {
-        eprintln!("checklist-container-host: channel ended: {error}");
-    }
+    let result = serve_until_left(&mut host, (store.origin(), shared), input, output).await;
     if let Some(key) = channel.channel_key() {
         store.declared.remove(&key);
     }
     result
+}
+
+/// An end that is not the client's: the shim gets `HOST_UNAVAILABLE`, and the log the reason.
+fn refuse_end(served: io::Result<()>) -> Result<(), Refusal> {
+    served.map_err(|error| unavailable(format_args!("channel ended: {error}")))
+}
+
+/// Serve only the connection diagnostic, on a channel without a workspace.
+async fn serve_diagnostics(
+    input: impl AsyncRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    ended(run_diagnostics_on(input, output).await, true)
+}
+
+/// Serve the channel until it ends.
+async fn serve_until_left(
+    host: &mut impl Host,
+    route: (&str, bool),
+    input: impl AsyncRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    let served = serve_io(host, route, input, output).await;
+    host.close();
+    ended(served, host.recovers())
+}
+
+/// Log how the client ended a served channel. It may close its end, or leave while the host reads a
+/// request or writes a reply, for example a command that its caller stopped. That is no refusal
+/// (CL-830). Every other error, and an end after a recheck latched a refusal, stays as it is.
+fn ended(served: io::Result<()>, recovers: bool) -> io::Result<()> {
+    match served {
+        Ok(()) if recovers => log(format_args!("channel ended: its client closed it")),
+        Err(error) if client_left(&error, recovers) => log(format_args!("channel ended: its client left ({error})")),
+        served => return served,
+    }
+    Ok(())
+}
+
+/// `recovers` is false once a recheck refused the channel (`Host::recovers`).
+fn client_left(error: &io::Error, recovers: bool) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    recovers && matches!(error.kind(), BrokenPipe | ConnectionReset | UnexpectedEof)
 }
 
 /// Run the shim front end on the provider's stdio and the broker on `host`.
@@ -138,8 +173,9 @@ async fn serve_io(
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
+    let budget = (shim::DEFAULT_TIMEOUT, host.call_refused());
     let serve = async |connection| recovery::serve_once(host, origin, connection).await;
-    serve_channel((origin, shared_codex), shim::DEFAULT_TIMEOUT, (input, output), serve).await
+    serve_channel((origin, shared_codex), budget, (input, output), serve).await
 }
 
 struct Sessions<'a> {
@@ -149,7 +185,7 @@ struct Sessions<'a> {
     issuers: &'a Issuers,
     registry: &'a Registry,
     supervisor: Supervisor,
-    pinned_claude: Cell<Option<Uuid>>,
+    claude: ClaudeCalls,
     /// `Stager::host_can_capture`: the host can run Git capture.
     host_can_capture: fn() -> bool,
     /// `Cwd::read`: the provider's cwd from the kernel's `/proc/<pid>/cwd` link.
@@ -161,23 +197,14 @@ impl Host for Sessions<'_> {
     type Session = ActiveSession;
 
     fn conversation(&self, request: &Value) -> Result<ConversationTarget, Refusal> {
-        if self.channel.read_only {
-            return Ok(ConversationTarget::root(super::read_only::conversation_id(
-                &self.channel.container.name,
-                &self.workspace.path,
-            )));
-        }
-        if let Some(shared) = &self.workspace.shared {
-            let thread = required_thread(request)?;
-            shared.check(thread)?;
-            return Ok(ConversationTarget::root(thread));
-        }
-        let process = Process::new(&self.channel.proc, self.channel.parent.0);
-        match self.channel.provider {
-            ProviderKind::Claude => self.prove_claude(&process, request),
-            ProviderKind::Codex => codex(&process, request).map(ConversationTarget::root),
-            ProviderKind::Gemini => conversation::gemini::prove(&process, request),
-        }
+        proof::conversation(self, request)
+    }
+
+    fn waits_for_proof(&self, request: &Value) -> bool { self.claude.wait_for(request) }
+
+    fn call_refused(&self) -> CallRefused {
+        let channel = Arc::clone(self.channel);
+        Box::new(move |code, waited, reason| proof::log_refusal(&channel, code, waited, reason))
     }
 
     async fn recheck(&self) -> Result<(), Refusal> { self.supervisor.check().await }
@@ -187,6 +214,8 @@ impl Host for Sessions<'_> {
         let state = self.supervisor.is_verified_nonblocking();
         !matches!(state, Err(refusal) if refusal != Refusal::Unavailable)
     }
+
+    fn close(&self) { self.supervisor.close(); }
 
     async fn prepare_discovery(&self) {
         if self.workspace.shared.is_some() { let _ = self.supervisor.check().await; }
@@ -266,12 +295,6 @@ impl Host for Sessions<'_> {
 }
 
 impl Sessions<'_> {
-    fn prove_claude(&self, process: &Process, request: &Value) -> Result<ConversationTarget, Refusal> {
-        let target = claude(process, request, self.pinned_claude.get())?;
-        if target.subagent.is_none() { self.pinned_claude.set(Some(target.conversation)); }
-        Ok(target)
-    }
-
     /// One supervisor check, and one fresh recheck after an operating error that did not
     /// latch, so one slow scan does not revoke an enrolled conversation (CL-742).
     async fn verified(&self) -> Result<(), Refusal> {
@@ -285,7 +308,7 @@ impl Sessions<'_> {
     async fn current(&self, thread: Uuid, reenroll: bool) -> io::Result<Option<Value>> {
         if reenroll { return Err(io::Error::other("container conversation must enroll again")); }
         let check = match (self.verified().await, self.workspace.shared.clone()) {
-            (Ok(()), Some(shared)) => tokio::task::spawn_blocking(move || shared.check(thread)).await.unwrap_or(Err(Refusal::Unavailable)),
+            (Ok(()), Some(shared)) => tokio::task::spawn_blocking(move || shared.check(thread)).await.unwrap_or_else(|error| Err(unavailable(error))),
             (outcome, _) => outcome,
         };
         check.map(|()| None).map_err(|refusal| {

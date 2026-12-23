@@ -576,7 +576,9 @@ of its Docker scope (`/sys/fs/cgroup/system.slice/docker-<id>.scope`) and of the
 scope's child cgroups. It keeps a listed PID only while the process is still in the
 container's PID namespace or in that cgroup tree, so a reused PID is not read. One
 pass checks every stdio object of the channel, and it reads each descriptor table
-once (threads that share a table count once). Limit: the check does not read
+once (threads that share a table count once). It skips an open file or folder whose
+path is longer than 4,096 bytes, which the kernel cannot show (`ENAMETOOLONG`), after
+it checked that the descriptor is no pipe and no socket. Limit: the check does not read
 processes outside the container. Such a process can hold a descriptor of the
 container in these ways. A process inside the container passes it out, which is
 inside the accepted trust domain. A host root process takes it, and the host is
@@ -704,6 +706,45 @@ command applies at most once. Refusals (`UNKNOWN_SHIM`, `UNKNOWN_PROCESS`,
 next step without bypassing executable or parent-chain checks. An already closed
 provider MCP client still needs its native runtime to reopen it.
 
+#### Late Claude proof (CL-820)
+
+The host proves a Claude call by the transcript line that holds its `tool_use` ID.
+Claude Code starts a tool as soon as its block of the message is complete, and writes
+the lines of the message only when the whole message is complete. When a long text or
+more tool calls follow in the same message, the line comes many seconds after the call.
+
+- The broker answers such a call with a refusal that carries the internal mark
+  `checklist_proof_pending`. The front end removes the mark, keeps the call, goes on
+  with the other calls of the channel, and asks again every 100 ms. With more than four
+  calls it asks less often for each, so a channel makes at most about 40 looks a second.
+  Each look reads only what is new in the recent transcripts.
+- The wait ends 45 s after the first look, or 1 s before the call's own 60 s window
+  ends. The client then gets `NO_SESSION_ID`, and nothing was sent to the server.
+- One channel lets 64 calls with 4 MiB together wait, and keeps at most 256 searches, those of
+  cancelled calls included. One more call gets its answer from a single look.
+- The proof itself is the same as before. After 8 s the conversation that the channel
+  proved last may stand in once, and only if every other recent transcript is older. No
+  later look repeats that try.
+- A late proof counts only after a new recheck of the channel, before the enrollment and
+  the dispatch.
+- Calls that wait have no order among them. When the lines of one message arrive, the
+  call whose next look comes first is sent first. A client that needs an order waits for
+  the reply to the first call before it sends the second.
+- A restart of the host loses the calls that wait. They were never sent to the server, and
+  the client gets no reply to them. It has to send them again after its own timeout.
+- The host logs each refusal as `conversation proof refused` with the code, the
+  provider, the container, the time that the call waited and the reason. This includes the
+  refusals of the front end: no room for one more call that waits, no time left for one
+  more look, or a time that ended while other calls ran. A call that got
+  `CHECKLIST_UNAVAILABLE` or `HOST_UNAVAILABLE` on the channel has one such line under the
+  name `call refused`, also when an operating error stopped its proof. Its reason is a fixed
+  text for each code, because the text of a reply can come from the server; the line before
+  it names what failed. A proof that took 8 s or longer is logged as
+  `conversation proof came late`.
+
+Codex needs no wait. It opens its rollout file before the first call of a turn, and the
+proof reads the open file and no line of the call.
+
 #### Channel recovery (CL-742)
 
 A transient fault on a long-lived container channel refuses at most the calls that
@@ -763,8 +804,24 @@ for the rest of its turn.
   (`EXTRA_HOLDER`), and a missing required holder still refuses after the last
   process. A scan that runs out of time twice is an operating error, never a pass.
   The Linux machine broker's Codex holder scan resumes in the same way.
-- **Journal.** A channel that ends with an I/O error logs
-  `checklist-container-host: channel ended: <error>` before `refused HOST_UNAVAILABLE`.
+- **Journal.** Each connection to the host ends with one of these lines (CL-830):
+  - `channel ended: its client closed it` is the normal end.
+  - `channel ended: its client left (<error>)`: the client left while the host read a
+    request or wrote a reply. This is no refusal.
+  - `the recheck of a channel refused <CODE>; it closes`: the channel changed. A client
+    that leaves during a call can end this way too, because the host cannot tell a
+    holder that is gone from one that changed. A recheck that ends after the channel
+    refuses nothing and has no such line.
+  - `refused <CODE>`: the host did not admit the connection, or it ended the channel. For
+    `HOST_BUSY` the line before names the limit: `no free place in admission` or
+    `no free channel place`. For `HOST_UNAVAILABLE` the line before names the reason:
+    `channel ended: <error>`, `operating error at <file>:<line>`, `holder check failed`,
+    `sock_diag peer query failed`, or a recheck that panicked, passed too late or still
+    runs. A recheck that still ran when the client left can log its reason after the end.
+    Without a refusal after it, that line belongs to none.
+  - `thread 'checklist-channel' ... panicked at <file>:<line>`: a fault of the host. The
+    shim gets no reply line and connects again.
+
   A lost broker connection logs
   `broker connection ended (<error>); the next call connects again`, and the
   front end logs `Checklist broker connected again`. A pair that the broker ended

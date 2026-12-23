@@ -61,9 +61,15 @@ impl Store {
     ) -> Result<(), ReadError> {
         service::activity_history(&self.primary, &Authority(auth), key, query, output).await
     }
-    pub async fn activity_changes(&self, auth: &impl AuthorizeActivity, key: &CursorKey, query: service::ChangesQuery<'_>) -> Result<Value, ReadError> {
+    pub async fn activity_changes(
+        &self,
+        auth: &impl AuthorizeActivity,
+        key: &CursorKey,
+        query: service::ChangesQuery<'_>,
+    ) -> Result<Value, ReadError> {
         service::activity_changes(&self.primary, &Authority(auth), key, query).await
     }
+    /// One check that sends its notes.
     pub async fn observe_activity_health(
         &self,
         lookup: &impl HealthLookup,
@@ -71,7 +77,9 @@ impl Store {
         task: &str,
         observed_at: OffsetDateTime,
     ) -> Result<bool, ReadError> {
-        service::observe_activity_health(&self.primary, lookup, project, task, observed_at).await
+        let notes = service::HealthNotes::Sent;
+        service::observe_activity_health(&self.primary, lookup, project, task, observed_at, notes)
+            .await
     }
 }
 

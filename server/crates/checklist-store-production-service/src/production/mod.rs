@@ -6,7 +6,7 @@ mod operations;
 mod private_operations;
 mod retention;
 mod service_backup;
-pub use health::observe_due_health;
+pub use health::{HealthFailure, observe_due_health};
 pub use lanes::{
     CONTEXT_NOTICE_KIND, Horizon, JobLane, LaneDriver, Outcome, ProductionWorker, Timing, Turn,
     WorkerTurns, private_operation_lane,

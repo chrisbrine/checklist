@@ -43,7 +43,7 @@ async fn serve_with(
     client: impl Future<Output = ()>,
     brokers: impl Future<Output = ()>,
 ) {
-    let shim = run_on(connect, 2, input, output);
+    let shim = run_on(connect, (2, to_stderr()), input, output);
     let (served, (), ()) = tokio::join!(shim, client, brokers);
     served.unwrap();
 }

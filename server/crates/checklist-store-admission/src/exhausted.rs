@@ -11,10 +11,12 @@ use uuid::Uuid;
 
 const EXHAUSTED_CODE: &str = "WORKER_ATTEMPTS_EXHAUSTED";
 
-struct LockedExhausted {
+/// Settle at most this many operations in one turn. The next turn goes on.
+const SETTLE: usize = 16;
+
+struct LockedOpen {
     command: CommandRow,
     row: OperationRow,
-    job_id: Uuid,
     removal_epoch: i64,
 }
 
@@ -45,22 +47,55 @@ impl AdmissionStore {
         F: for<'db> AsyncFnOnce(&'db mut PgConnection) -> Result<Vec<EventDraft>, Error>,
     {
         let (mut tx, _) = self.begin(Lane::Write).await?;
-        let Some(locked) = self.lock_exhausted(&mut tx, id, method).await? else {
+        let locked = self.lock_open(&mut tx, id, method).await?;
+        let job = lock_exhausted_job(&mut tx, id).await?;
+        let Some((locked, job)) = locked.zip(job) else {
             tx.commit().await?;
             return Ok(false);
         };
-        commit_exhausted_outcome(tx, locked, id, apply).await?;
+        commit_exhausted_outcome(tx, locked, job, id, apply).await?;
         Ok(true)
     }
 
-    async fn lock_exhausted(
+    /// End the active operations of `method` whose worker job has failed for good, each with the
+    /// code of its job. Nothing else would end them: no worker claims a failed job again.
+    pub async fn settle_failed_operations(&self, method: &str) -> Result<usize, Error> {
+        let mut settled = 0;
+        while settled < SETTLE && self.settle_next(method).await? {
+            settled += 1;
+        }
+        Ok(settled)
+    }
+
+    async fn settle_next(&self, method: &str) -> Result<bool, Error> {
+        let (mut tx, _) = self.begin(Lane::Write).await?;
+        let next: Option<(Uuid, String, Option<Uuid>)> =
+            sqlx::query_as(include_str!("operations/next_failed.sql"))
+                .bind(self.identity.incarnation)
+                .bind(method)
+                .bind(EXHAUSTED_CODE)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((id, code, suspended)) = next else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        // Another worker that settled it first leaves nothing to lock.
+        if let Some(locked) = self.lock_open(&mut tx, id, method).await? {
+            end_failed(&mut tx, &locked, id, &code, suspended).await?;
+        }
+        finish_transaction(tx, Vec::new(), true).await?;
+        Ok(true)
+    }
+
+    async fn lock_open(
         &self,
         db: &mut PgConnection,
         id: Uuid,
         method: &str,
-    ) -> Result<Option<LockedExhausted>, Error> {
+    ) -> Result<Option<LockedOpen>, Error> {
         let Some((principal, command_id, project_id, removal_scope)) =
-            self.exhausted_address(db, id, method).await?
+            self.address(db, id, method).await?
         else {
             return Ok(None);
         };
@@ -78,17 +113,14 @@ impl AdmissionStore {
         {
             return Ok(None);
         }
-        Ok(lock_exhausted_job(db, id)
-            .await?
-            .map(|job_id| LockedExhausted {
-                command,
-                row,
-                job_id,
-                removal_epoch,
-            }))
+        Ok(Some(LockedOpen {
+            command,
+            row,
+            removal_epoch,
+        }))
     }
 
-    async fn exhausted_address(
+    async fn address(
         &self,
         db: &mut PgConnection,
         id: Uuid,
@@ -130,30 +162,41 @@ async fn lock_exhausted_job(db: &mut PgConnection, id: Uuid) -> Result<Option<Uu
     .await?)
 }
 
-async fn record_exhausted_terminal(
+async fn end_failed(
     db: &mut PgConnection,
-    locked: &LockedExhausted,
+    locked: &LockedOpen,
     id: Uuid,
+    code: &str,
+    suspended: Option<Uuid>,
+) -> Result<(), Error> {
+    if repair_semantic_commits(db, Some(id)).await? > 0 {
+        return Ok(());
+    }
+    record_terminal(db, locked, id, code).await?;
+    match suspended {
+        Some(job) => set_exhausted_job_failed(db, job).await,
+        None => Ok(()),
+    }
+}
+
+async fn record_terminal(
+    db: &mut PgConnection,
+    locked: &LockedOpen,
+    id: Uuid,
+    code: &str,
 ) -> Result<(), Error> {
     if locked.command.expired || locked.row.captured_removal_epoch != Some(locked.removal_epoch) {
-        retire_publication(db, &locked.command, id).await?;
+        retire_publication(db, &locked.command, id).await
     } else {
         let body = ReceiptBody::Inline(json!({"failure_id": id}));
-        save_failure(
-            db,
-            &locked.command,
-            &locked.row,
-            EXHAUSTED_CODE,
-            Some(&body),
-        )
-        .await?;
+        save_failure(db, &locked.command, &locked.row, code, Some(&body)).await
     }
-    set_exhausted_job_failed(db, locked.job_id).await
 }
 
 async fn commit_exhausted_outcome<F>(
     mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
-    locked: LockedExhausted,
+    locked: LockedOpen,
+    job: Uuid,
     id: Uuid,
     apply: F,
 ) -> Result<(), Error>
@@ -165,7 +208,8 @@ where
         return Ok(());
     }
     let events = apply(&mut tx).await?;
-    record_exhausted_terminal(&mut tx, &locked, id).await?;
+    record_terminal(&mut tx, &locked, id, EXHAUSTED_CODE).await?;
+    set_exhausted_job_failed(&mut tx, job).await?;
     finish_transaction(tx, events, true).await
 }
 

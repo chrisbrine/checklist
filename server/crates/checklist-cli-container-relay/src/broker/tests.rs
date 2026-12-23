@@ -78,6 +78,10 @@ impl Host for Fake {
         }
     }
 
+    fn close(&self) {
+        self.supervisor.iter().for_each(Supervisor::close);
+    }
+
     async fn prepare_discovery(&self) {
         if let Some(supervisor) = &self.supervisor {
             let _ = supervisor.check().await;
@@ -356,7 +360,11 @@ async fn assert_recheck_closed_before_dispatch(host: &mut Fake, expected_code: &
     )
     .await;
     assert_eq!(replies.len(), 1);
-    assert!(replies[0].to_string().contains(expected_code));
+    supervisor::assert_not_sent(
+        &replies[0],
+        expected_code,
+        "Connect the Checklist MCP server again.",
+    );
     assert!(host.enrolls.is_empty());
     assert_eq!(host.exchanges, 0);
 }
@@ -426,8 +434,10 @@ async fn read_only_channel_filters_catalog_and_refuses_mutations() {
     .await;
     assert_eq!(names(&replies[0]), ["service_info", "task_list"]);
     assert_eq!(replies[1]["result"]["conversation"], A);
-    assert!(replies[2].to_string().contains("READ_ONLY_CLI_CHANNEL"));
-    assert!(replies[3].to_string().contains("READ_ONLY_CLI_CHANNEL"));
+    for reply in &replies[2..=3] {
+        let next_step = "Run mutating tools from an active agent MCP session.";
+        supervisor::assert_not_sent(reply, "READ_ONLY_CLI_CHANNEL", next_step);
+    }
     assert_eq!(names(&replies[4]), ["service_info", "ticket_get"]);
     assert_eq!(host.exchanges, 1);
 }

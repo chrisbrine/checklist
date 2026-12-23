@@ -21,6 +21,12 @@ impl MediaDecisions {
             key_version,
         ))
     }
+
+    /// Spend at most `slice` on the receipt search of one deletion turn.
+    #[cfg(feature = "difftest-fixture")]
+    pub fn with_scan_slice(self, slice: std::time::Duration) -> Self {
+        Self(self.0.with_scan_slice(slice))
+    }
 }
 impl std::ops::Deref for MediaDecisions {
     type Target = service::MediaDecisions;

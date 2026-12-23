@@ -7,6 +7,7 @@ use crate::{
     container::LiveContainer,
     procfs::fdinfo_pid,
     stdio::{Kind, Stdio},
+    unavailable,
 };
 pub(super) use checklist_cli_native_proof::socket_peer::{
     identity, peer_credentials as credentials, peer_pidfd as pidfd,
@@ -81,10 +82,8 @@ pub(super) fn verify_ends(
 /// The peer endpoint of the socket `local`, asked in the container's network namespace.
 /// A failed kernel query is an operating error: it refuses as unavailable and is logged.
 fn query(net: BorrowedFd<'_>, local: u32) -> Result<u32, Refusal> {
-    peer_inode_in(net, local).map_err(|error| {
-        eprintln!("checklist-container-host: sock_diag peer query failed: {error}");
-        Refusal::Unavailable
-    })
+    peer_inode_in(net, local)
+        .map_err(|error| unavailable(format_args!("sock_diag peer query failed: {error}")))
 }
 
 /// The container's network namespace, opened from the provider. The shim, the provider
@@ -112,7 +111,7 @@ fn own_link(fd: &OwnedFd) -> Result<String, Refusal> {
     let link = link
         .into_os_string()
         .into_string()
-        .map_err(|_| Refusal::Unavailable)?;
+        .map_err(|_| unavailable("the link of a stdio descriptor is not UTF-8"))?;
     if link.starts_with("pipe:[") {
         Ok(link)
     } else {

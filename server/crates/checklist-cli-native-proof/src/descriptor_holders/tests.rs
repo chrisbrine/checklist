@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod foreign_holder;
+
 use super::*;
 use std::os::unix::fs::symlink;
 
@@ -253,6 +256,19 @@ impl Drop for LongPathFixture {
     }
 }
 
+/// Check this process again while a thread of another test ends during the check: `readlink` on
+/// one of its descriptors then answers `EACCES` to every reader.
+#[cfg(target_os = "linux")]
+fn settled(check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let ends = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
+    let mut outcome = check();
+    while outcome.as_ref().is_err_and(ends) && Instant::now() < deadline {
+        outcome = check();
+    }
+    outcome
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn long_non_ipc_descriptor_is_skipped_without_weakening_holder_checks() {
@@ -277,26 +293,17 @@ fn long_non_ipc_descriptor_is_skipped_without_weakening_holder_checks() {
         allowed: &[pid],
         required: pid,
     }];
-    verify_rules(
-        real_proc,
-        &Scope::Only(&[pid]),
-        &allowed,
-        Duration::from_secs(2),
-    )
-    .expect("long regular-file fd must not fail pipe holder check");
+    let budget = Duration::from_secs(2);
+    settled(|| verify_rules(real_proc, &Scope::Only(&[pid]), &allowed, budget))
+        .expect("long regular-file fd must not fail pipe holder check");
 
     let forbidden = [HolderRule {
         link: &pipe_link,
         allowed: &[],
         required: pid,
     }];
-    let refused = verify_rules(
-        real_proc,
-        &Scope::Only(&[pid]),
-        &forbidden,
-        Duration::from_secs(2),
-    )
-    .unwrap_err();
+    let refused = settled(|| verify_rules(real_proc, &Scope::Only(&[pid]), &forbidden, budget));
+    let refused = refused.unwrap_err();
     assert!(is_refusal(&refused));
 }
 
@@ -310,29 +317,17 @@ fn check_long_non_ipc_fails_closed_for_ipc_fake_proc_and_other_errors() {
     let (reader, _writer) = io::pipe().unwrap();
     let pipe_fd_path = format!("/proc/self/fd/{}", reader.as_raw_fd());
     let self_exe = Path::new("/proc/self/exe");
+    let stat: Stat = |path| fs::metadata(path).map(|meta| meta.file_type());
+    let check = |entry, error, links: &[&str]| check_long_non_ipc(entry, error, links, stat);
 
-    assert!(check_long_non_ipc(real_proc, self_exe, &too_long, &["/not/an/ipc/link"]).is_none());
-    assert!(check_long_non_ipc(real_proc, self_exe, &eacces, &["pipe:[9]"]).is_none());
-    assert!(
-        check_long_non_ipc(
-            real_proc,
-            Path::new(&pipe_fd_path),
-            &too_long,
-            &["pipe:[9]"]
-        )
-        .is_none()
-    );
+    assert!(check((real_proc, self_exe), &too_long, &["/not/an/ipc/link"]).is_none());
+    assert!(check((real_proc, self_exe), &eacces, &["pipe:[9]"]).is_none());
+    let pipe = Path::new(&pipe_fd_path);
+    assert!(check((real_proc, pipe), &too_long, &["pipe:[9]"]).is_none());
 
     let fake = fake_proc(&[(10, &["pipe:[9]"])]);
-    assert!(
-        check_long_non_ipc(
-            &fake,
-            &fake.join("10/task/10/fd/0"),
-            &too_long,
-            &["pipe:[9]"]
-        )
-        .is_none()
-    );
+    let entry = fake.join("10/task/10/fd/0");
+    assert!(check((&fake, &entry), &too_long, &["pipe:[9]"]).is_none());
     fs::remove_dir_all(&fake).unwrap();
 }
 
