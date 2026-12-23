@@ -157,7 +157,7 @@ final class MediaInterruptionTests: XCTestCase {
             XCTAssertFalse(network.items.contains("video-take"), "\(network.items)")
             try await view.press("Back to cards")
             try await view.wait("the chosen card") { view.isSelected("approved") }
-            try await view.press("Inspect and decide…")
+            try await view.press("Closer look…")
             try await view.wait("the first card's mark") { view.isSelected("other") }
         }
     }

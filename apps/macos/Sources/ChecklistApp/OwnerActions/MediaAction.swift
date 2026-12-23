@@ -131,8 +131,7 @@ struct MediaReview: Sendable {
                 let version = try row.requiredRevision("object_version")
                 guard !id.isEmpty else { throw ClientError.invalidResponse }
                 let task = attachmentMappings.first { $0["attachment_id"].string.opaqueID == id.opaqueID }?["task_id"]
-                return .attachment(ref.opaqueID, RetainedAttachment(project: targetScope.project, attachment: id.opaqueID,
-                    task: task?.string.opaqueID, name: name, version: version, bytes: bytes, sha256: digest))
+                return .attachment(ref.opaqueID, .init(id.opaqueID, in: (targetScope.project, task?.string.opaqueID), name: name, object: (version, bytes, digest)))
             }
             guard row["object_id"].string.opaqueID == ref.opaqueID else { throw WatchIssue.changed }
             let version = try row.requiredRevision("object_version")
@@ -330,7 +329,7 @@ enum MediaOriginal: OwnerInspectionTarget {
             let grant = try EvidenceReader.transferGrant(lease["transfer"], project: target.project.rawValue, scope: scope,
                                                          bytes: bytes, digest: digest)
             let url = try await reader.verifiedFile(grant, name: name, type: nil)
-            return EvidenceFile(url: url, representation: .original, version: version, sha256: digest, released: false)
+            return .stagedOriginal(url: url, version: version, sha256: digest, released: false)
         }
     }
 }
@@ -339,13 +338,14 @@ struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
     let disposition: String
     let note: String
     let winner: String?
+    var suggestion: String?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.disposition == rhs.disposition && lhs.note == rhs.note && lhs.winner.opaqueID == rhs.winner.opaqueID
+        lhs.disposition == rhs.disposition && lhs.note == rhs.note && lhs.winner.opaqueID == rhs.winner.opaqueID && lhs.suggestion == rhs.suggestion
     }
 
     func action(review: MediaReview, inspected: MediaInspection?, client: ChecklistClient) throws -> OwnerAction {
-        try review.decision(disposition, note: note, winner: winner, inspected: inspected, client: client)
+        try review.action(for: self, inspected: inspected, client: client)
     }
 
     @MainActor func send(review: MediaReview, inspected: MediaInspection?, using client: ChecklistClient) async throws -> OwnerResult {

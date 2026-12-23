@@ -1,0 +1,109 @@
+import Foundation
+import Observation
+
+/// One picture that a card can show. `read` loads and verifies its original.
+package struct TakePiece: Identifiable {
+    /// A verified copy on this Mac.
+    package struct File: Sendable {
+        let url: URL
+        let discard: @Sendable () -> Void
+
+        package init(url: URL, discard: @escaping @Sendable () -> Void) {
+            self.url = url
+            self.discard = discard
+        }
+    }
+
+    package let id: AnyHashable
+    let label: String
+    let name: String
+    let read: @Sendable () async throws -> File
+    var kind: TakeKind? { TakeKind(name: name) }
+
+    package init(id: AnyHashable, label: String, name: String, read: @escaping @Sendable () async throws -> File) {
+        self.id = id
+        self.label = label
+        self.name = name
+        self.read = read
+    }
+}
+
+/// Lets a few tasks run at a time, the newest first: on a page that scrolls, that is the one in view.
+@MainActor package final class TakeTurns {
+    /// The client allows two downloads at a time, in all windows together.
+    static let downloads = TakeTurns(2)
+    private var free: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    package init(_ count: Int) { free = count }
+
+    package func take<Value>(_ work: () async throws -> Value) async throws -> Value {
+        if free > 0 { free -= 1 }
+        else { await withCheckedContinuation { waiting.append($0) } }
+        defer {
+            if let next = waiting.popLast() { next.resume() } else { free += 1 }
+        }
+        try Task.checkCancellation()
+        return try await work()
+    }
+}
+
+/// What the cards of one page share: the verified copies, the pause and the room for a picture.
+@MainActor @Observable package final class TakePage {
+    /// What to do after a failed read: a change ended it, another read was in the way, or it failed for good.
+    package enum Failure { case ended, busy, final }
+
+    package var paused = false
+    /// A new value makes every card read its review again.
+    package var version: UUID?
+    /// The visible part of the page.
+    package var room = CGSize.zero
+    @ObservationIgnored let judge: (any Error) -> Failure
+    @ObservationIgnored let describe: (any Error) -> String
+    @ObservationIgnored private var files: [AnyHashable: TakePiece.File] = [:]
+    @ObservationIgnored private var closed = false
+
+    package init(judge: @escaping (any Error) -> Failure, describe: @escaping (any Error) -> String) {
+        self.judge = judge
+        self.describe = describe
+    }
+
+    func file(for piece: TakePiece) async throws -> URL {
+        if let file = files[piece.id] { return file.url }
+        return try await TakeTurns.downloads.take {
+            if let file = files[piece.id] { return file.url }
+            let file = try await read(piece)
+            guard !closed else { file.discard(); throw CancellationError() }
+            files[piece.id] = file
+            return file.url
+        }
+    }
+
+    /// A read that a change ended is no failure: it runs again. One that was in the way of others waits a moment.
+    private func read(_ piece: TakePiece) async throws -> TakePiece.File {
+        var busy = 0
+        while true {
+            do { return try await piece.read() } catch {
+                try Task.checkCancellation()
+                switch judge(error) {
+                case .ended: try await Task.sleep(for: .milliseconds(50))
+                case .busy where busy < 5:
+                    busy += 1
+                    try await Task.sleep(for: .milliseconds(200 << busy))
+                default: throw error
+                }
+            }
+        }
+    }
+
+    /// Retry reads and verifies the original again.
+    func forget(_ piece: TakePiece) { files.removeValue(forKey: piece.id)?.discard() }
+
+    package func open() { closed = false }
+
+    package func close() {
+        closed = true
+        files.values.forEach { $0.discard() }
+        files = [:]
+    }
+}

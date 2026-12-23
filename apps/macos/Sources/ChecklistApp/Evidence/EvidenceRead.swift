@@ -6,8 +6,8 @@ public enum EvidenceRepresentation: String, CaseIterable, Sendable { case previe
 public struct EvidenceTarget: Hashable, Sendable {
     public let ticket: WatchID
     private let attachmentID: OpaqueID
-    var attachment: String { attachmentID.rawValue }
-    let revision: Int64?
+    package var attachment: String { attachmentID.rawValue }
+    package let revision: Int64?
     package let objectVersion: Int64?
     package let sha256: String?
     let previewSHA256: String?
@@ -15,7 +15,7 @@ public struct EvidenceTarget: Hashable, Sendable {
     let source: String?
     let availability: String?
     let mode: String?
-    let retained: RetainedAttachment?
+    package let retained: RetainedAttachment?
     package var isRetained: Bool { retained != nil }
 
     public init?(_ value: WatchValue, ticket: WatchID, reference: Bool = false) {
@@ -44,8 +44,7 @@ public struct EvidenceTarget: Hashable, Sendable {
                   availability == "available", mode == "managed",
                   value["project_id"].string.opaqueID == ticket.project.opaqueID,
                   value["task_id"].string.opaqueID == ticket.id.opaqueID else { return nil }
-            retained = .init(project: ticket.project.opaqueID, attachment: attachment.opaqueID,
-                             task: ticket.id.opaqueID, name: name, version: objectVersion, bytes: size, sha256: digest)
+            retained = .init(attachment.opaqueID, in: (ticket.project.opaqueID, ticket.id.opaqueID), name: name, object: (objectVersion, size, digest))
         } else { retained = nil }
     }
 
@@ -59,7 +58,7 @@ public struct EvidenceTarget: Hashable, Sendable {
         ])
     }
 
-    static func isDigest(_ value: String?) -> Bool {
+    package static func isDigest(_ value: String?) -> Bool {
         guard let value, value.utf8.count == 64 else { return false }
         return value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
@@ -68,9 +67,9 @@ public struct EvidenceTarget: Hashable, Sendable {
 public struct EvidenceFile: Sendable {
     public let url: URL
     package let representation: EvidenceRepresentation
-    let version: Int64
+    package let version: Int64
     package let sha256: String
-    let released: Bool
+    package let released: Bool
 
     package static func stagedOriginal(url: URL, version: Int64, sha256: String, released: Bool) -> EvidenceFile {
         .init(url: url, representation: .original, version: version, sha256: sha256, released: released)
@@ -78,14 +77,19 @@ public struct EvidenceFile: Sendable {
     public func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
-struct RetainedAttachment: Hashable, Sendable {
-    let project: OpaqueID
+package struct RetainedAttachment: Hashable, Sendable {
+    package let project: OpaqueID
     let attachment: OpaqueID
     let task: OpaqueID?
-    let name: String
-    let version: Int64
+    package let name: String
+    package let version: Int64
     let bytes: Int64
-    let sha256: String
+    package let sha256: String
+
+    package init(_ attachment: OpaqueID, in scope: (project: OpaqueID, task: OpaqueID?), name: String, object: (version: Int64, bytes: Int64, sha256: String)) {
+        (self.attachment, project, task, self.name) = (attachment, scope.project, scope.task, name)
+        (version, bytes, sha256) = object
+    }
 }
 
 public struct EvidenceReader: Sendable {
@@ -125,7 +129,7 @@ public struct EvidenceReader: Sendable {
         }
     }
 
-    func readRetained(_ target: RetainedAttachment) async throws -> EvidenceFile {
+    package func readRetained(_ target: RetainedAttachment) async throws -> EvidenceFile {
         let scope = try await client.currentScope()
         let project = target.project.rawValue
         let attachment = target.attachment.rawValue

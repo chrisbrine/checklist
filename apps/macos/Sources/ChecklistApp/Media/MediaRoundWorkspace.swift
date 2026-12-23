@@ -5,6 +5,7 @@ import SwiftUI
 
 struct MediaRoundWorkspace: View {
     @Environment(\.mediaDecisionDrafts) private var drafts
+    @Environment(\.mediaHeader) private var controls
     let api: MediaClient
     let roundID: String
     let openTicket: (WatchID) -> Void
@@ -33,14 +34,12 @@ struct MediaRoundWorkspace: View {
 
     var body: some View {
         Group {
-            if let header {
-                round(header)
-            } else if let issue {
-                MediaError(message: issue)
-            } else if unavailable {
-                ContentUnavailableView("Round unavailable", systemImage: "photo.on.rectangle")
-            } else {
-                ProgressView("Opening round…")
+            if let header { round(header) }
+            else {
+                VStack(alignment: .leading, spacing: Spacing.control) {
+                    controls
+                    waiting
+                }
             }
         }
         .task(id: [access.refresh, refresh]) { await loadRound() }
@@ -49,13 +48,23 @@ struct MediaRoundWorkspace: View {
         }
     }
 
+    @ViewBuilder private var waiting: some View {
+        if let issue { MediaError(message: issue) }
+        else if unavailable { ContentUnavailableView("Round unavailable", systemImage: "photo.on.rectangle") }
+        else { ProgressView("Opening round…") }
+    }
+
+    /// The card page scrolls everything above the cards away, so that a take and its decision fit on the screen.
+    @ViewBuilder private func top(_ header: WatchValue) -> some View {
+        controls
+        toolbar(header)
+        if let setAside { MediaFilterNotice { listing = listing.filtered(like: setAside) } }
+    }
+
     private func round(_ header: WatchValue) -> some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
-            toolbar(header)
-            if let issue { MediaError(message: issue) }
-            if let setAside { MediaFilterNotice { listing = listing.filtered(like: setAside) } }
             if presentation(header) == .cards, !comparing { cards(header) }
-            else { itemComparison(header) }
+            else { top(header); itemComparison(header) }
         }
         .task(id: MediaRoundItemsRead(options: listing, observation: materialRefresh)) { await loadItems() }
         .onChange(of: listing) { old, value in
@@ -82,15 +91,18 @@ struct MediaRoundWorkspace: View {
     }
 
     private func cards(_ header: WatchValue) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
+        let above = VStack(alignment: .leading, spacing: Spacing.control) {
+            top(header)
             dispositionPicker
             if let issue = page.issue { MediaError(message: issue) }
-            MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload,
-                             presentation: .cards(listing), access: materialAccess, selected: selection)
-            if page.next != nil {
-                Button("Load more items", action: loadMore).disabled(page.loading)
-            }
-        }.accessibilityIdentifier("media-simple-review")
+        }
+        return MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload,
+                                presentation: .cards(listing), access: materialAccess, selected: selection, above: AnyView(above), below: AnyView(more))
+            .accessibilityIdentifier("media-simple-review")
+    }
+
+    @ViewBuilder private var more: some View {
+        if page.next != nil { Button("Load more items", action: loadMore).disabled(page.loading) }
     }
 
     private var dispositionPicker: some View {
@@ -279,22 +291,7 @@ struct MediaRoundWorkspace: View {
     }
 }
 
-struct MediaRoundAccess {
-    var refresh: UUID?
-    var historyOnly = false
-
-    var allowsWrites: Bool { !historyOnly }
-
-    func allows(_ sheet: MediaRoundSheet) -> Bool { allowsWrites || sheet == .group }
-}
-
 private struct MediaRoundItemsRead: Equatable {
     let options: MediaListOptions
     let observation: UUID
-}
-
-enum MediaRoundSheet: String, Identifiable {
-    case item, link, intake, publication, bulk, cancel, close, group, archive, send, rework, successor, delete
-
-    var id: String { rawValue }
 }

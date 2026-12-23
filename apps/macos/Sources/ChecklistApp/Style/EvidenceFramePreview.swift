@@ -125,9 +125,11 @@ public struct EvidenceFramePreview: View {
 
     private var frameDuration: Double {
         if usesGrid { return 1 / Double(framesPerSecond) }
-        guard let source,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-        else { return 0.125 }
+        return source.map { Self.delay(of: $0, at: index) } ?? 0.125
+    }
+
+    nonisolated static func delay(of source: CGImageSource, at index: Int) -> Double {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else { return 0.125 }
         for format in [kCGImagePropertyGIFDictionary, kCGImagePropertyPNGDictionary] {
             guard let values = properties[format] as? [CFString: Any] else { continue }
             let delay = values[kCGImagePropertyGIFUnclampedDelayTime] ?? values[kCGImagePropertyAPNGUnclampedDelayTime]

@@ -169,8 +169,9 @@ Name · version · source · SHA-256 · availability
 Preview or exact comparison       [Mark inspected when requested, not for media]
 ```
 
-A media original has no Mark inspected button. In Media review, opening the
-verified original marks it, and a file that fails verification stays unmarked.
+A media original has no Mark inspected button. On the Media review page a picture
+counts after one watched loop, and in the closer look the opened verified original
+counts. A file that fails verification stays unmarked.
 
 Use scoped `task_get` and `task_context` resources, `history_list`,
 `relation_list` and `attachment_list`; see the [route manifest](api.md#route-manifest).
@@ -224,10 +225,13 @@ Answer and evidence notes                                [Send answer]
 
 ```text
 Media review (4)                  [Review type]  4 takes wait for your decision
-[Round status] [Round]            [Refresh round] [Actions]
-Verify an item: [Inspect original] [Disposition] [Decision note]
-(i) Open each original above first: take.mp4.
-[Sign decision, disabled until no reason is left]
+[Round status] [Round]            [Refresh round] [Actions] [Pause all takes]
+Grub · Gather · South-east · Take 1   Pending               [Closer look…]
+[New take, plays in a loop]  [Earlier take or model sheet]
+Hint. Accept suggested by Robin. Keep it or change it.
+[Decision note]
+[Keep] [Accept (suggested)] [Changes requested] [Needs look]
+(i) Watch one full loop of “New take”.
 
 For a first Draft media decision
 Publish ready items: [round and exact targets]          [Publish ready items]
@@ -272,7 +276,7 @@ stops with "Information may be out of date", and the owner can open it again.
 Media review opens the type and round of the first waiting take. It resolves
 the type through `media_round_header` and selects the item in the item list or
 marks its card. The list, the cards and the Cards and directions sheet share one
-open item. An item that the owner chooses, also with Inspect and decide, stays open
+open item. An item that the owner chooses, also with Closer look, stays open
 when more items load, the round reloads, a list option changes or the layout
 switches. A saved list filter that hides the take is set aside for
 this visit: the list says so, offers Use saved filter, and keeps the filter saved
@@ -293,7 +297,39 @@ one. With no waiting take, it starts on Open rounds, falls back to Draft when no
 is open, and selects a single round by itself. When the server refuses the list,
 the tab stays without a count and Media review names the failed read.
 
-Opening a verified original counts as inspecting it. Every disabled decision,
+The Cards layout is the page where the owner decides a round by scrolling (CL-824).
+It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428):
+
+- Each take in view plays by itself: without sound, in a loop, at the item's
+  `frame_rate`, and with sharp pixels. A take out of view releases its pictures.
+- One comparison piece stands beside it at the same size: the first video reference,
+  else the first picture. A video starts together with the take. Further references
+  are small pictures in the same card.
+- Two pictures are up to 400 points wide at a content width of 828 points, and one
+  picture is up to 512. They shrink, down to 200 points, before the decision leaves
+  the screen. The controls of the round scroll away with the cards.
+- The card shows the newest current suggestion with its reason, author and note. The
+  note goes once into an empty note box. The server sends "Recorded worker" for an
+  author without a name; the card then says "the agent that prepared this round".
+- Keep, or the suggested choice with an unchanged note, signs `media_adopt_suggestion`
+  with the same checks and fences as `media_decide`. Any other choice or note signs
+  `media_decide`. Clear flag signs `media_suggestion_dismiss`. The receipt of a
+  decision on the page needs no other step.
+- A take counts as inspected after its verified original drew one full loop, wholly
+  in view, in the key or main window of the active app. A still picture counts after
+  one second. A new target or fence needs a new loop. The card names what is missing,
+  and the reason goes away by itself.
+- A take that does not load, verify or play says why and offers Retry.
+- Pause all takes stops them all, and each card has its own Play. With Reduce Motion
+  the page starts paused on the first frames.
+- When a change ends a decision before it was sent, the card says so. It never signs
+  again by itself.
+
+Closer look opens the item with every original, its details and the same decision.
+Keep all recommendations, cards for missing directions, the details popover and the
+ticket controls of the CL-421 cards are not in this app yet.
+
+In the closer look, opening a verified original counts as inspecting it. Every disabled decision,
 publication and retry button names its reason, including both Retry original
 buttons after a relaunch, group decisions and the context reasons. The reasons
 match what the client refuses to sign: a missing inspection, disposition,

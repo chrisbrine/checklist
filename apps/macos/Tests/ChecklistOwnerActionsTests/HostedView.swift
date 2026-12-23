@@ -19,6 +19,8 @@ final class HostedView {
         host.layoutSubtreeIfNeeded()
     }
 
+    var width: CGFloat { host.bounds.width }
+
     func close() {
         Self.publishElements(false)
         window.close()
@@ -35,6 +37,22 @@ final class HostedView {
                                                                                           height: host.bounds.height))
         renderer.scale = 1
         return try XCTUnwrap(renderer.cgImage)
+    }
+
+    /// The views of one kind that are in the window now.
+    func views<View: NSView>(_ kind: View.Type) -> [View] {
+        var found: [View] = [], next: [NSView] = [host]
+        while let view = next.popLast() {
+            if let view = view as? View { found.append(view) }
+            next += view.subviews
+        }
+        return found.sorted { $0.convert(NSPoint.zero, to: nil).y > $1.convert(NSPoint.zero, to: nil).y }
+    }
+
+    /// Where a view is on the page. The top is 0.
+    func place(_ view: NSView) -> CGRect {
+        let frame = view.convert(view.bounds, to: host)
+        return host.isFlipped ? frame : CGRect(x: frame.minX, y: host.bounds.height - frame.maxY, width: frame.width, height: frame.height)
     }
 
     /// The labels and values of every element, so a failure shows what the view offered.

@@ -2,7 +2,6 @@ import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct MediaGroupReview: View {
     let api: MediaClient
@@ -13,8 +12,12 @@ struct MediaGroupReview: View {
     var access = MediaRoundAccess()
     /// The open item of the round. Its card is marked.
     var selected: Binding<MediaRow?> = .constant(nil)
+    /// What scrolls with the cards of a round, above and below them.
+    var above = AnyView(EmptyView())
+    var below = AnyView(EmptyView())
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mediaDecisionDrafts) private var drafts
     @State private var group = ""
     @State private var currentGroup: MediaItemGroup?
@@ -24,39 +27,71 @@ struct MediaGroupReview: View {
     @State private var groupRead = UUID()
     @State private var readingCatalogue = false
     @State private var readingGroup = false
-    @State private var slots: [OpaqueID: [MediaPlaybackOriginal]] = [:]
-    @State private var choices: [OpaqueID: MediaPlaybackOriginal] = [:]
-    @State private var playbackPage = 0
-    @State private var playback: [EvidenceFile] = []
-    @State private var playbackIssues: [String] = []
+    @State private var page = TakePage(judge: MediaClient.judge, describe: ownerIssue)
+    /// The card that the owner picked here. It is in view already.
+    @State private var picked: String?
+    /// The waiting take that the page still brings to the top while its card grows.
+    @State private var landing: String?
     @State private var issue: String?
-    @State private var loading = false
-    @State private var revision = UUID()
     @State private var request: MediaGroupAction?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
-            if !embedded { heading("Cards and directions") }
-            if !groups.isEmpty { groupPicker }
-            pageControls
-            controls
-            if let issue { MediaError(message: issue) }
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.control) {
-                    grid
-                    player
-                }
-            }
+            if !embedded { heading("Cards and directions"); tools }
+            ScrollViewReader(content: scroll)
         }.padding(embedded ? Spacing.none : Spacing.page)
             .frame(minWidth: embedded ? nil : 850, idealWidth: embedded ? nil : 1050, minHeight: embedded ? nil : 560)
             .task(id: access.refresh) { await discoverGroups() }
             .task(id: MediaGroupRead(criteria: groupCriteria, refresh: access.refresh)) { await readGroup(group) }
             .onChange(of: groupCriteria) { _, _ in resetGroupSelection() }
-            .onChange(of: access.refresh) { _, _ in release() }
-            .onDisappear(perform: release)
+            .onChange(of: access.refresh) { _, version in page.version = version }
+            .onAppear { page.open(); if reduceMotion { page.paused = true } }
+            .onDisappear { page.close() }
             .sheet(item: $request) { action in
                 MediaGroupInspection(api: api, header: header, action: action, changed: changed, access: access)
             }
+    }
+
+    private func scroll(_ reader: ScrollViewProxy) -> some View {
+        ScrollView { cards }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { page.room = $0 }
+            .onChange(of: selected.wrappedValue?.id, initial: true) { _, id in show(id, in: reader) }
+            .onChange(of: activeRows.map(\.id)) { _, _ in show(selected.wrappedValue?.id, in: reader) }
+            .onPreferenceChange(MediaCardHeights.self) { _ in if let landing { reader.scrollTo(landing, anchor: .top) } }
+            .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { _ in landing = nil }
+            .task(id: landing) { if (try? await Task.sleep(for: .seconds(3))) != nil { landing = nil } }
+    }
+
+    private var cards: some View {
+        LazyVStack(alignment: .leading, spacing: Spacing.control) {
+            if embedded { above; tools }
+            ForEach(activeRows) { row in
+                MediaTakeCard(api: api, header: header, row: row, selected: row == chosen, access: access,
+                              select: { pick(row) }, inspect: { inspect(row, "") }, changed: changed)
+                    .environment(\.takePage, page)
+                    .background(GeometryReader { card in Color.clear.preference(key: MediaCardHeights.self, value: card.size.height) })
+            }
+            below
+        }
+    }
+
+    @ViewBuilder private var tools: some View {
+        if !groups.isEmpty { groupPicker }
+        pageControls
+        controls
+        if let issue { MediaError(message: issue) }
+    }
+
+    /// Brings the waiting take into view once, and not a card that the owner picked on the page.
+    private func show(_ id: String?, in reader: ScrollViewProxy) {
+        guard let id, id != picked, activeRows.contains(where: { $0.id == id }) else { return }
+        (picked, landing) = (id, id)
+        reader.scrollTo(id, anchor: .top)
+    }
+
+    private func pick(_ row: MediaRow) {
+        (picked, landing) = (row.id, nil)
+        selected.wrappedValue = row
     }
 
     private var embedded: Bool { if case .cards = presentation { true } else { false } }
@@ -69,10 +104,6 @@ struct MediaGroupReview: View {
         guard let currentGroup, !refreshed.contains(where: { $0.id == currentGroup.id }) else { return refreshed }
         return [currentGroup] + refreshed
     }
-    private var playbackRows: ArraySlice<MediaRow> {
-        activeRows.dropFirst(playbackPage * MediaPlaybackBudget.group.takes).prefix(MediaPlaybackBudget.group.takes)
-    }
-
     @ViewBuilder private var pageControls: some View {
         if catalogue.next != nil {
             Button("Load more direction groups") { Task { await discoverGroups(more: true) } }.disabled(readingCatalogue)
@@ -80,30 +111,19 @@ struct MediaGroupReview: View {
         if !group.isEmpty, selectedGroup.next != nil {
             Button("Load more items") { Task { await readGroup(group, more: true) } }.disabled(readingGroup)
         }
-        if activeRows.count > MediaPlaybackBudget.group.takes { playbackPages }
-    }
-
-    private var playbackPages: some View {
-        Stepper(value: $playbackPage, in: 0...max(0, (activeRows.count - 1) / MediaPlaybackBudget.group.takes)) {
-            Text("Playback items \(playbackPage * MediaPlaybackBudget.group.takes + 1)–\(playbackPage * MediaPlaybackBudget.group.takes + playbackRows.count)")
-        }
-        .onChange(of: playbackPage) { release() }
-        .disabled(loading)
     }
 
     private var groupPicker: some View {
         Picker("Direction group", selection: $group) {
             Text("Current list").tag("")
             ForEach(groups) { Text($0.title).tag($0.id) }
-        }.disabled(loading)
+        }
     }
 
     private var controls: some View {
         HStack {
-            if !embedded { Button("Done", role: .cancel) { dismiss() }.disabled(loading) }
-            Button(playback.isEmpty ? "Load group playback" : "Reload group playback", action: load)
-                .disabled(loading || activeRows.isEmpty)
-            if !playback.isEmpty { Button("Unload group", action: release) }
+            if !embedded { Button("Done", role: .cancel) { dismiss() } }
+            Button(page.paused ? "Play all takes" : "Pause all takes") { page.paused.toggle() }.disabled(activeRows.isEmpty)
             Spacer()
             if allowsQuickDecisions {
                 OwnerStepHint(text: chosen == nil ? "Select an item to keep or flag it." : nil)
@@ -119,137 +139,12 @@ struct MediaGroupReview: View {
         return access.allowsWrites && (state == "open" || (state == "draft" && schema["layout"]["review_in_draft"].bool == true))
     }
 
-    private var grid: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 205))], alignment: .leading, spacing: Spacing.control) {
-            ForEach(activeRows) { row in card(row) }
-        }
-    }
-
-    private func card(_ row: MediaRow) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            if !embedded, let direction = row.record["metadata"].text("direction") {
-                Text(direction).checklistFont(.captionStrong)
-            }
-            Button(embedded ? MediaTakeTitle.make(row) : row.title) { selected.wrappedValue = row }
-                .buttonStyle(.link).accessibilityAddTraits(row == chosen ? .isSelected : [])
-            MediaCardState(row: row, selected: row == chosen)
-            let suggestions = row.record["agent_suggestion_dispositions"].array.compactMap(\.string)
-            if !suggestions.isEmpty {
-                Text(suggestions.map(mediaTitle).joined(separator: " · ")).checklistFont(.caption)
-            }
-            slotPicker(row)
-            Button(access.allowsWrites ? "Inspect and decide…" : "Inspect original…") {
-                inspect(row, "")
-            }
-            if embedded, allowsQuickDecisions { quickActions(row) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .checklistCard(padding: Spacing.control)
-    }
-
-    private func quickActions(_ row: MediaRow) -> some View {
-        Menu("Decide") {
-            Button("Accept…") { inspect(row, "accepted") }
-            Button("Request changes…") { inspect(row, "changes_requested") }
-            Button("Needs look…") { inspect(row, "needs_look") }
-        }
-    }
-
-    @ViewBuilder private func slotPicker(_ row: MediaRow) -> some View {
-        let id = row.id.opaqueID
-        if let options = slots[id], let first = options.first, options.count > 1 {
-            Picker("Playback original", selection: Binding(get: { choices[id] ?? first }, set: { option in
-                choices[id] = option
-                release()
-            })) {
-                ForEach(options) { Text($0.name).tag($0) }
-            }
-            .disabled(loading)
-        }
-    }
-
-    @ViewBuilder private var player: some View {
-        if loading { ProgressView("Verifying group originals…") }
-        if !playbackIssues.isEmpty { Text(playbackIssues.joined(separator: "\n")).checklistFont(.caption) }
-        if !playback.isEmpty, !loading {
-            MediaPlayback(urls: playback.map(\.url), limit: MediaPlaybackBudget.group).id(revision)
-        }
-    }
-
     private func inspect(_ row: MediaRow?, _ disposition: String) {
         guard let row else { return }
-        selected.wrappedValue = row
+        pick(row)
         request = .init(row: row, disposition: disposition)
     }
 
-    private func load() {
-        release()
-        revision = UUID()
-        Task { await loadGroup() }
-    }
-
-    private func loadGroup() async {
-        loading = true
-        issue = nil
-        defer { loading = false }
-        let generation = revision
-        do {
-            let round = try header.requiredText("id")
-            for row in playbackRows {
-                await prepare(row, round: round, generation: generation)
-            }
-        } catch { issue = ownerIssue(error) }
-    }
-
-    private func prepare(_ row: MediaRow, round: String, generation: UUID) async {
-        guard revision == generation else { return }
-        do {
-            let item = try await checked(row, round: round)
-            let options = try MediaRetainedInspection.playbackOriginals(for: item).filter { supportsPlayback($0.name) }
-            guard revision == generation else { return }
-            let id = row.id.opaqueID
-            slots[id] = options
-            if let option = try playbackOriginal(id, options: options) {
-                let exact = try await option.read(using: api.client)
-                guard revision == generation, !Task.isCancelled else { exact.discard(); return }
-                playback.append(exact)
-            } else {
-                playbackIssues.append("\(row.title) has no playable original.")
-            }
-        } catch {
-            if revision == generation { playbackIssues.append("\(row.title) · \(ownerIssue(error))") }
-        }
-    }
-
-    private func playbackOriginal(_ id: OpaqueID, options: [MediaPlaybackOriginal]) throws -> MediaPlaybackOriginal? {
-        guard let choice = choices[id] else { return options.first }
-        guard options.contains(choice) else {
-            choices[id] = nil
-            throw WatchIssue.changed
-        }
-        return choice
-    }
-
-    private func checked(_ row: MediaRow, round: String) async throws -> WatchValue {
-        let item = try await api.exact(.item(round: round, id: row.id))
-        guard item["target"]["id"].string.opaqueID == row.record["target_id"].string.opaqueID else {
-            throw WatchIssue.changed
-        }
-        return item
-    }
-
-    private func supportsPlayback(_ name: String) -> Bool {
-        let extensionName = (name as NSString).pathExtension
-        guard let type = UTType(filenameExtension: extensionName) else { return false }
-        return type.conforms(to: .movie) || type.conforms(to: .audio)
-    }
-
-    private func release() {
-        revision = UUID()
-        playback.forEach { $0.discard() }
-        playback = []
-        playbackIssues = []
-    }
 }
 
 private extension MediaGroupReview {
@@ -272,12 +167,8 @@ private extension MediaGroupReview {
     }
 
     private func resetGroupSelection() {
-        release()
         currentGroup = groups.first { $0.id == group }
         selectedGroup = MediaGroupPager()
-        slots = [:]
-        choices = [:]
-        playbackPage = 0
     }
 
     private func readGroup(_ id: String, more: Bool = false) async {
@@ -321,6 +212,11 @@ private extension MediaGroupReview {
         fields["cursor"] = cursor.map(WatchValue.string)
         return try await MediaPage(api.query("media_item_page", fields), round: round)
     }
+}
+
+private struct MediaCardHeights: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
 }
 
 private struct MediaGroupRead: Equatable {

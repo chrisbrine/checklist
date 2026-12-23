@@ -10,6 +10,7 @@ struct MediaTypeWorkspace: View {
     let openTicket: (WatchID) -> Void
     private let entry: MediaTypeEntry
 
+    @Environment(\.mediaHeader) private var controls
     @State private var issue: String?
     @State private var revision = UUID()
     @State private var state: MediaRoundState
@@ -38,9 +39,8 @@ struct MediaTypeWorkspace: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
-            if let issue { MediaError(message: issue) }
-            roundList.disabled(loading)
-            roundDetail
+            if roundID == nil { above }
+            roundDetail.environment(\.mediaHeader, AnyView(VStack(alignment: .leading, spacing: Spacing.control) { above }))
         }
         .task(id: "\(state.rawValue):\(refresh):\(revision):\(offset)") { await loadRounds() }
         .onChange(of: state, changeState)
@@ -51,6 +51,12 @@ struct MediaTypeWorkspace: View {
                 creatingRound = false
             }
         }
+    }
+
+    @ViewBuilder private var above: some View {
+        controls
+        if let issue { MediaError(message: issue) }
+        roundList.disabled(loading)
     }
 
     private var roundList: some View {

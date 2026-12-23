@@ -9,12 +9,17 @@ let package = Package(
         .target(name: "ChecklistTransport", path: "Sources/ChecklistApp/Transport"),
         .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
         .target(
-            name: "ChecklistOwner",
+            name: "ChecklistEvidence",
             dependencies: ["ChecklistTransport", "ChecklistStyle"],
+            path: "Sources/ChecklistApp/Evidence"
+        ),
+        .target(
+            name: "ChecklistOwner",
+            dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistEvidence"],
             path: "Sources/ChecklistApp",
             exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
-                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage"],
-            sources: ["NeedsYou", "OwnerActions", "Evidence"]
+                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage", "Evidence"],
+            sources: ["NeedsYou", "OwnerActions"]
         ),
         .target(
             name: "ChecklistWatchCore",

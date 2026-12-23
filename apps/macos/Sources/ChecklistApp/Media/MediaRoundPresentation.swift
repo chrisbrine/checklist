@@ -1,4 +1,5 @@
 import ChecklistOwner
+import Foundation
 
 enum MediaRoundPresentation: Equatable {
     case cards, comparison
@@ -22,10 +23,20 @@ enum MediaRoundPresentation: Equatable {
 }
 
 enum MediaTakeTitle {
-    static func make(_ row: MediaRow) -> String {
-        let metadata = row.record["metadata"]
-        let fields = MediaRoundPresentation.takeFields
-        let values = fields.compactMap { metadata[$0].display }.filter { !$0.isEmpty }
-        return values.isEmpty ? row.title : values.joined(separator: " · ")
-    }
+    static func make(_ row: MediaRow) -> String { MediaTakeLabel.text(row.record["metadata"]) ?? row.title }
+}
+
+struct MediaRoundAccess {
+    var refresh: UUID?
+    var historyOnly = false
+
+    var allowsWrites: Bool { !historyOnly }
+
+    func allows(_ sheet: MediaRoundSheet) -> Bool { allowsWrites || sheet == .group }
+}
+
+enum MediaRoundSheet: String, Identifiable {
+    case item, link, intake, publication, bulk, cancel, close, group, archive, send, rework, successor, delete
+
+    var id: String { rawValue }
 }

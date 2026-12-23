@@ -59,14 +59,14 @@ package struct MediaWorkspace: View {
 
     package var body: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
-            header
-            ForEach([configuration.waitingIssue, notice].compactMap { $0 }, id: \.self) { MediaError(message: $0) }
+            if locating || typeID == nil { top }
             if locating {
                 ProgressView("Opening Media review…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let current = typeID {
                 MediaTypeWorkspace(api: api, typeID: current, refresh: refresh, openTicket: openTicket,
                                    entry: location.map(MediaTypeEntry.take) ?? .rounds)
                     .id([current, location?.id.uuidString])
+                    .environment(\.mediaHeader, AnyView(VStack(alignment: .leading, spacing: Spacing.control) { top }))
             }
         }
         .padding(Spacing.section)
@@ -76,6 +76,11 @@ package struct MediaWorkspace: View {
             guard let takes = configuration.waiting?.takes, let item = location?.item else { return }
             location?.waits = takes.contains { $0.id.id.opaqueID == item.opaqueID }
         }
+    }
+
+    @ViewBuilder private var top: some View {
+        header
+        ForEach([configuration.waitingIssue, notice].compactMap { $0 }, id: \.self) { MediaError(message: $0) }
     }
 
     private var typeID: String? {

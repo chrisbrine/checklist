@@ -31,10 +31,14 @@ package enum MediaDecisionStep {
     }
 
     static func decision(_ review: MediaReview, inspected: Set<MediaOriginal>, choice: MediaDecisionConfirmation) -> String? {
+        any(review, inspected: inspected) ?? disposition(choice, for: review) ?? note(choice.note, for: choice.disposition)
+    }
+
+    /// What blocks every choice.
+    static func any(_ review: MediaReview, inspected: Set<MediaOriginal>) -> String? {
         if review.state != "open" { return "This round is not open for decisions." }
         if review.hasContextAttention { return "The round’s context changed. An agent must update the round first." }
-        return inspection(review, inspected: inspected) ?? disposition(choice, for: review)
-            ?? note(choice.note, for: choice.disposition)
+        return inspection(review, inspected: inspected)
     }
 
     private static func disposition(_ choice: MediaDecisionConfirmation, for review: MediaReview) -> String? {
@@ -80,7 +84,7 @@ struct MediaDecisionForm: View {
                 Text("Choose…").tag("")
                 ForEach(review.dispositions, id: \.self) { Text(MediaDecisionStep.title($0)).tag($0) }
             }
-            if disposition == "accepted", review.candidates.count > 1 { candidatePicker }
+            if disposition == "accepted", review.candidates.count > 1 { MediaCandidatePicker(review: review, winner: $winner) }
             TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
             OwnerStepButton("Sign decision for \(review.target.text("title") ?? review.targetID)",
                             blocked: MediaDecisionStep.decision(review, inspected: inspected, choice: choice),
@@ -92,11 +96,75 @@ struct MediaDecisionForm: View {
     private var choice: MediaDecisionConfirmation {
         .init(disposition: disposition, note: note, winner: review.candidates.count > 1 && !winner.isEmpty ? winner : nil)
     }
+}
 
-    private var candidatePicker: some View {
+struct MediaCandidatePicker: View {
+    let review: MediaReview
+    @Binding var winner: String
+
+    var body: some View {
         Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
             Text("Choose…").tag("".opaqueID)
             ForEach(review.candidates, id: \.opaqueID) { Text($0).tag($0.opaqueID) }
+        }
+    }
+}
+
+struct MediaReviewSummary: View {
+    let review: MediaReview
+    let title: String
+
+    var body: some View {
+        Text(review.target.text("title") ?? title).checklistFont(.title).accessibilityAddTraits(.isHeader)
+        facts(review.round, fields: ["title", "state", "revision", "context_id", "observed_context_token"])
+        facts(review.target, fields: ["id", "revision", "review_basis_signature", "published_from_target_id"])
+        if review.item["decision"] != .null {
+            Text("Previous decision").checklistFont(.sectionTitle)
+            facts(review.item["decision"], fields: ["disposition", "note", "created_at", "target_id"])
+        }
+        if review.evidence.isEmpty { Text("Evidence for this target is unavailable.").foregroundStyle(.secondary) }
+        if review.hasUnversionedOriginal { Text(ownerIssue(MediaInspectionIssue.heldVersionMissing)).foregroundStyle(.secondary) }
+    }
+}
+
+struct MediaReadyItems: View {
+    let items: [MediaSelection]
+    let decided: String
+
+    var body: some View {
+        LazyVStack(alignment: .leading) {
+            ForEach(items, id: \.id.opaqueID) { item in
+                VStack(alignment: .leading) {
+                    Text(item.id.opaqueID == decided.opaqueID ? "\(item.title) · decision item" : item.title)
+                    Text("Revision \(item.revision) · \(item.target) · \(item.basis)")
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+/// What became of the actions of a review, in the order in which the owner takes them.
+struct MediaReceipts: View {
+    let notice: String?
+    let context: OwnerResult?
+    let publication: OwnerResult?
+    let decision: OwnerResult?
+    let busy: Bool
+    let acknowledge: ((OwnerResult) -> Void)?
+    let refresh: () -> Void
+
+    var body: some View {
+        if let notice { Text(notice).foregroundStyle(.secondary) }
+        if let context { OwnerReceiptView(result: context, title: "Context action", recover: refresh) }
+        if let publication {
+            OwnerReceiptView(result: publication, title: "Publication", recover: refresh)
+            if case .committed = publication, decision == nil { Text("Decision pending") }
+        }
+        if let decision { OwnerReceiptView(result: decision, title: "Decision", recover: refresh) }
+        if let decision, case .committed(_, let data) = decision {
+            facts(data, fields: ["target_id", "disposition"])
+            if let acknowledge { Button("Acknowledge receipt") { acknowledge(decision) }.disabled(busy) }
         }
     }
 }
