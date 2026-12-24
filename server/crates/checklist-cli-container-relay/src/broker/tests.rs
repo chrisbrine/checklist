@@ -406,37 +406,37 @@ async fn list_around_enrollment(host: &mut Fake) -> Vec<Value> {
 
 #[tokio::test]
 async fn read_only_channel_filters_catalog_and_refuses_mutations() {
+    let ro = |name, ro| json!({"name":name,"annotations":{"readOnlyHint":ro}});
     let mut host = Fake {
         ro: true,
-        stored: vec![
-            json!({"name":"task_list","annotations":{"readOnlyHint":true}}),
-            json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
-        ],
+        stored: vec![ro("task_list", true), ro("task_create", false)],
         ..Fake::default()
     };
-    let call_tool = |id, name| {
-        let mut req = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
-            "name":name,"arguments":{},"_meta":{"conversation":A}
-        }});
-        stamp_deadline(&mut req, Instant::now() + Duration::from_secs(10)).unwrap();
+    let call = |(id, name)| {
+        let mut req = request(id, "tools/call", Some(A));
+        req["params"]["name"] = json!(name);
         req
     };
-    let replies = drive(
-        &mut host,
-        vec![
-            request(1, "tools/list", None),
-            call_tool(2, "ticket_get"),
-            call_tool(3, "task_create"),
-            call_tool(4, "unknown_tool"),
-            request(5, "tools/list", None),
-        ],
-    )
-    .await;
+    let mut reqs = vec![request(1, "tools/list", None)];
+    reqs.extend([(2, "ticket_get"), (3, "task_create"), (4, "unknown_tool")].map(call));
+    reqs.push(request(5, "tools/list", None));
+    let replies = drive(&mut host, reqs).await;
     assert_eq!(names(&replies[0]), ["service_info", "task_list"]);
     assert_eq!(replies[1]["result"]["conversation"], A);
     for reply in &replies[2..=3] {
-        let next_step = "Run mutating tools from an active agent MCP session.";
-        supervisor::assert_not_sent(reply, "READ_ONLY_CLI_CHANNEL", next_step);
+        let res = &reply["result"];
+        let text = res["content"][0]["text"].as_str().unwrap();
+        let data = &res["structuredContent"];
+        let rec = &data["recovery"];
+        let adv = rec["retry"]["advice"].as_str().unwrap();
+        assert!(text.starts_with("READ_ONLY_CLI_CHANNEL: Checklist did not send this call"));
+        assert!(text.ends_with("Run mutating tools from an active agent MCP session."));
+        assert_eq!(data["error"]["code"], "READ_ONLY_CLI_CHANNEL");
+        assert_eq!(data["write_outcome"], "rejected_before_execution");
+        assert_eq!(rec["affected"]["resource"], "channel");
+        assert_eq!(rec["retry"]["retryable"], false);
+        assert_eq!(rec["retry"]["intent_policy"], "do_not_retry");
+        assert!(adv.contains("does not help") && adv.contains("active agent MCP session"));
     }
     assert_eq!(names(&replies[4]), ["service_info", "ticket_get"]);
     assert_eq!(host.exchanges, 1);

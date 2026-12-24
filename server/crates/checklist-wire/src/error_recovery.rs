@@ -1,7 +1,6 @@
 //! Consistent MCP error recovery and write-outcome contract (CL-636).
-use serde::Serialize;
 use serde_json::{Value, json};
-use {IntentPolicy::*, WriteOutcome::*};
+use {IntentPolicy::*, WriteOutcome::*, serde::Serialize};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WriteOutcome {
@@ -89,8 +88,7 @@ pub fn decorate_client_reply(mut reply: Value, command: Option<&str>) -> Value {
         rec["affected"]["field"] = json!(f);
     }
     if !t.is_empty() {
-        let a = (t == "command_status").then(|| json!({"command_id": cmd}));
-        let args = a.unwrap_or(json!({}));
+        let args = &[json!({}), json!({"command_id": cmd})][usize::from(t == "command_status")];
         rec["next_action"] = json!({"tool":t,"kind":"read","arguments":args,"description":desc});
     }
     (data["write_outcome"], data["recovery"]) = (json!(out), rec);
@@ -111,11 +109,12 @@ fn client_rule(c: &str, msg: &str, ctx: (WriteOutcome, IntentPolicy, bool)) -> [
 }
 fn fall<'a>(c: &str, o: WriteOutcome, auth: bool, u: (&'a str, &'a str)) -> [&'a str; 5] {
     let adv = [A_DEF, A_AGAIN][usize::from(c == "CHECKLIST_UNAVAILABLE")];
-    let loc = ["conversation", "channel"][usize::from(has(CHANNEL, c))];
+    let loc = ["conversation", "channel"][usize::from(!has(PROOF, c))];
+    let ch = [A_PROOF, A_RO][usize::from(c == "READ_ONLY_CLI_CHANNEL")];
     match c {
         "FILE_ACCESS_REQUIRED" => ["file_scopes", "workspace", "project_resolve", A_FILE, D_PRJ],
         "PAYLOAD_TOO_LARGE" => ["", "request", "", A_DEF, ""],
-        c if unproven(c) => ["", loc, "", A_PROOF, ""],
+        c if unproven(c) => ["", loc, "", ch, ""],
         c if has(NO_RETRY, c) => ["", "workspace", "project_resolve", A_FILE, D_PRJ],
         c if auth || has(AUTH, c) => ["", "authorization", "service_info", A_AUTH, D_SVC],
         _ if o == Unknown => ["", "command", u.0, A_UNK, u.1],
@@ -123,7 +122,7 @@ fn fall<'a>(c: &str, o: WriteOutcome, auth: bool, u: (&'a str, &'a str)) -> [&'a
     }
 }
 fn unproven(code: &str) -> bool {
-    has(PROOF, code) || has(CHANNEL, code)
+    has(PROOF, code) || has(CHANNEL, code) || code == "READ_ONLY_CLI_CHANNEL"
 }
 fn has(list: &str, code: &str) -> bool {
     list.split(' ').any(|item| item == code)
@@ -142,16 +141,17 @@ const A_APP_REC: &str = "The write applied, but its receipt exceeded one reply. 
 const A_DEF: &str = "No write applied. Fix inputs, scope, or request size (check service_info if needed), then submit a new intent (omit command_id).";
 const A_AGAIN: &str = "Rejected before execution; no write occurred. Send the identical call again. Check service_info if it is refused again.";
 const A_PROOF: &str = "Rejected before execution; no write occurred. Follow the next step in the message, then send the identical call again.";
+const A_RO: &str = "Rejected before execution; no write occurred. Repeating on this read-only CLI channel does not help; run mutating tools from an active agent MCP session instead.";
 const PROOF: &str = "NO_SESSION_ID AMBIGUOUS_SESSION CODEX_THREAD_REQUIRED CODEX_ROLLOUT_MISSING CODEX_ROLLOUT_UNPROVEN CODEX_WORKSPACE_MISMATCH";
-/// The refusals of a container channel. Their message names the next step.
-const CHANNEL: &str = "HOST_UNAVAILABLE UNKNOWN_CONTAINER WRONG_CONTAINER WRONG_USER UNKNOWN_SHIM UNKNOWN_PROCESS EXTRA_HOLDER NO_WORKSPACE FOLDER_ROUTE_CHANGED CODEX_SHARED_MODE_DISABLED READ_ONLY_CLI_CHANNEL";
+/// Retryable refusals of a container channel. Their message names the next step.
+const CHANNEL: &str = "HOST_UNAVAILABLE UNKNOWN_CONTAINER WRONG_CONTAINER WRONG_USER UNKNOWN_SHIM UNKNOWN_PROCESS EXTRA_HOLDER NO_WORKSPACE FOLDER_ROUTE_CHANGED CODEX_SHARED_MODE_DISABLED";
 const STALE: &str = "REVISION_CONFLICT CURSOR_RESET CLAIM_CONFLICT STALE_CLAIM CLAIM_RECOVERY_REQUIRED EVIDENCE_STALE REVIEW_TARGET_MISMATCH POLICY_CHANGED POLICY_ACK_REQUIRED CHECKPOINT_REQUIRED RECIPIENT_CHANGED TARGET_CHANGED MEDIA_BASIS_CHANGED MEMBERSHIP_CONFLICT BULK_CONFLICT DEPENDENCY_UNSATISFIED IMPORT_ROLLBACK_CHANGED RECOVERY_REQUIRED";
 const UNKNOWN: &str = "RECEIPT_UNAVAILABLE COMMAND_OUTCOME_UNKNOWN EFFECT_REQUIRES_RECONCILIATION OBJECT_TRANSFER_IN_FLIGHT COMMAND_RESULT_EXPIRED OPERATION_NOT_FOUND";
 const NO_REC_RETRY: &str = "COMMAND_RESULT_EXPIRED COMMAND_ADMISSION_REQUIRED OPERATION_NOT_FOUND";
 const TRANSIENT: &str = "BATCH_REVIEW_RETRY OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY STORE_UNAVAILABLE CHECKLIST_UNAVAILABLE";
-const AUTH: &str = "FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE SESSION_REFRESH_FAILED PROJECT_SETUP_REFUSED";
+const AUTH: &str = "FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED READ_ONLY_CLI_CHANNEL TOOL_UNAVAILABLE METHOD_UNAVAILABLE SESSION_REFRESH_FAILED PROJECT_SETUP_REFUSED";
 const NO_RETRY: &str = "PAYLOAD_TOO_LARGE SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE";
-const PRE: &str = "INVALID_INPUT REVISION_REQUIRED FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE FILE_ACCESS_REQUIRED BROKER_REQUIRED SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE SOURCE_CAPTURE_IN_PROGRESS SOURCE_CAPTURE_REPLAY_REQUIRED SESSION_REFRESH_FAILED PAYLOAD_TOO_LARGE OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY CHECKLIST_UNAVAILABLE STORE_UNAVAILABLE STORE_FENCED STORE_CONTINUITY_UNPROVED BATCH_REVIEW_RETRY COMMAND_ADMISSION_REQUIRED PROJECT_SETUP_REQUIRED WORKSPACE_MISMATCH PROJECT_SETUP_REFUSED";
+const PRE: &str = "INVALID_INPUT REVISION_REQUIRED FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED READ_ONLY_CLI_CHANNEL TOOL_UNAVAILABLE METHOD_UNAVAILABLE FILE_ACCESS_REQUIRED BROKER_REQUIRED SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE SOURCE_CAPTURE_IN_PROGRESS SOURCE_CAPTURE_REPLAY_REQUIRED SESSION_REFRESH_FAILED PAYLOAD_TOO_LARGE OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY CHECKLIST_UNAVAILABLE STORE_UNAVAILABLE STORE_FENCED STORE_CONTINUITY_UNPROVED BATCH_REVIEW_RETRY COMMAND_ADMISSION_REQUIRED PROJECT_SETUP_REQUIRED WORKSPACE_MISMATCH PROJECT_SETUP_REFUSED";
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -207,6 +207,29 @@ fn applied_receipt_unavailable_emits_applied_advice_without_service_info() {
                 "retryable": false,
                 "intent_policy": "do_not_retry",
                 "advice": A_APP_REC,
+            }
+        })
+    );
+}
+#[cfg(test)]
+#[test]
+fn read_only_cli_channel_is_not_retryable_and_names_active_mcp_session() {
+    let reply = decorate_client_reply(
+        json!({"jsonrpc":"2.0","id":11,"result":{"isError":true,"structuredContent":{"error":{"code":"READ_ONLY_CLI_CHANNEL","message":"read-only","details":{}}}}}),
+        None,
+    );
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(data["write_outcome"], "rejected_before_execution");
+    assert_eq!(
+        data["recovery"],
+        json!({
+            "code": "READ_ONLY_CLI_CHANNEL",
+            "write_outcome": "rejected_before_execution",
+            "affected": {"resource": "channel"},
+            "retry": {
+                "retryable": false,
+                "intent_policy": "do_not_retry",
+                "advice": A_RO,
             }
         })
     );

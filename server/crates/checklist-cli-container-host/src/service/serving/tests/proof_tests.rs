@@ -50,8 +50,11 @@ fn with_host(check: impl FnOnce(&Path, &Sessions<'_>)) {
     check(&folder, &host);
 }
 
-/// Run `check` with the host of an admitted Claude channel whose calls wait for half a second.
-async fn with_brief_host<T>(check: impl AsyncFnOnce(&mut Sessions<'_>) -> T) -> T {
+/// Run `check` with the host of an admitted Claude channel whose calls wait for `refused`.
+async fn with_brief_host<T>(
+    refused: Duration,
+    check: impl AsyncFnOnce(&mut Sessions<'_>) -> T,
+) -> T {
     let (fixture, _folder) = claude_fixture();
     let serving = fixture.channel(APPROVED, false, false);
     let (issuers, registry) = (Issuers::new(&fixture.dir), Registry::default());
@@ -59,7 +62,7 @@ async fn with_brief_host<T>(check: impl AsyncFnOnce(&mut Sessions<'_>) -> T) -> 
     let mut host = sessions(&serving, (&issuers, &registry), supervisor, || false);
     host.claude.patience = Patience {
         pinned: Duration::from_millis(100),
-        refused: Duration::from_millis(500),
+        refused,
     };
     check(&mut host).await
 }
@@ -139,7 +142,10 @@ fn a_call_that_names_no_tool_use_never_waits() {
 async fn a_waiting_call_holds_up_nothing_and_its_refusal_says_what_to_do() {
     let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
     let calls = [call(1, "toolu_never"), list];
-    let seen = with_brief_host(async |host| exchange(host, &calls).await).await;
+    let seen = with_brief_host(Duration::from_millis(500), async |host| {
+        exchange(host, &calls).await
+    })
+    .await;
     assert_eq!((&seen[0]["id"], &seen[1]["id"]), (&json!(2), &json!(1)));
     let error = &seen[1]["result"]["structuredContent"]["error"];
     assert_eq!(error["code"], "NO_SESSION_ID");
@@ -181,13 +187,32 @@ async fn an_operating_error_during_the_proof_is_reported_once() {
 }
 
 /// Send 70 calls whose line never comes, and read their refusals.
+///
+/// Calls 1..=64 go in batches of 8 (below the shim's 16-request queue cap), each
+/// synchronized with a `tools/list` reply so all 64 fill the waiting slots with no
+/// load-sensitive sleeps before calls 65..=70 arrive.
 async fn seventy_calls(mut client: DuplexStream, replies: DuplexStream) {
-    for id in 1..=70 {
+    let mut lines = BufReader::new(replies).lines();
+    for batch in 0..8u64 {
+        for offset in 1..=8u64 {
+            let id = batch * 8 + offset;
+            let frame = format!("{}\n", call(id, &format!("toolu_{id}")));
+            client.write_all(frame.as_bytes()).await.unwrap();
+        }
+        let barrier = 1000 + batch;
+        let list = json!({"jsonrpc":"2.0","id":barrier,"method":"tools/list","params":{}});
+        client
+            .write_all(format!("{list}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = lines.next_line().await.unwrap().expect("a barrier reply");
+        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(parsed["id"], barrier, "{reply}");
+    }
+    for id in 65..=70 {
         let frame = format!("{}\n", call(id, &format!("toolu_{id}")));
         client.write_all(frame.as_bytes()).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(3)).await;
     }
-    let mut lines = BufReader::new(replies).lines();
     for _ in 1..=70 {
         let reply = lines.next_line().await.unwrap().expect("a reply line");
         assert!(reply.contains("NO_SESSION_ID: "), "{reply}");
@@ -201,7 +226,10 @@ async fn every_refused_call_has_its_line_in_the_log() {
     let ((client, input), (output, replies)) = (duplex(64 * 1024), duplex(64 * 1024));
     let serve =
         async |host: &mut Sessions<'_>| serve_io(host, (ORIGIN, false), input, output).await;
-    let ((), served) = tokio::join!(seventy_calls(client, replies), with_brief_host(serve));
+    let ((), served) = tokio::join!(
+        seventy_calls(client, replies),
+        with_brief_host(Duration::from_secs(2), serve),
+    );
     served.unwrap();
     let start = "conversation proof refused code=NO_SESSION_ID provider=Claude container=synthetic waited_ms=";
     let log = taken();

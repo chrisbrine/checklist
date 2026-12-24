@@ -2,7 +2,9 @@ use crate::identity_fixture::{Fixture, PROJECT};
 use checklist_store_owner_service::owner_inbox::{WorkspaceCursorKey, WorkspaceQuery};
 use checklist_store_runtime::owner_inbox::workspace;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, pool::PoolConnection};
+use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 const PART_BYTES: usize = 256 * 1024;
@@ -56,23 +58,71 @@ async fn one_row_pages_read_a_4096_member_detached_manifest_once() {
 }
 
 async fn payload_parts_read(pool: &PgPool) -> i64 {
-    // Keep all of this fixture's connections checked out until each backend has
-    // flushed its cumulative I/O. The inbox can have used any of them.
-    let mut connections = Vec::new();
-    for _ in 0..pool.size() {
-        connections.push(pool.acquire().await.unwrap());
-    }
-    for db in &mut connections {
-        sqlx::query("SELECT pg_stat_force_next_flush()")
-            .execute(&mut **db)
-            .await
-            .unwrap();
-    }
+    // Wait for every backend of this fixture's pool (including any connection
+    // whose sqlx Drop handler is still returning it asynchronously) to return
+    // without opening new connections, flush each backend's cumulative stats,
+    // and verify no other client backend remains on this disposable database.
+    let mut connections = drain_and_flush_backends(pool).await;
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&mut *connections[0])
+        .await
+        .unwrap();
     sqlx::query_scalar(
-        "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_user_tables
+        "SELECT COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0)
+         FROM pg_stat_user_tables
          WHERE relid='checklist.payload_parts'::regclass",
     )
     .fetch_one(&mut *connections[0])
+    .await
+    .unwrap()
+}
+
+async fn drain_and_flush_backends(pool: &PgPool) -> Vec<PoolConnection<Postgres>> {
+    let mut connections = Vec::new();
+    let mut flushed_pids = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        while let Some(mut conn) = pool.try_acquire() {
+            flushed_pids.push(flush_backend(&mut conn).await);
+            connections.push(conn);
+        }
+        if connections.is_empty() && pool.size() == 0 {
+            let mut conn = pool.acquire().await.unwrap();
+            flushed_pids.push(flush_backend(&mut conn).await);
+            connections.push(conn);
+        }
+        if !connections.is_empty()
+            && connections.len() >= pool.size() as usize
+            && other_client_backends(&mut connections[0], &flushed_pids).await == 0
+        {
+            return connections;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pool backends did not finish returning and flushing ({}/{})",
+            connections.len(),
+            pool.size()
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+async fn flush_backend(conn: &mut PoolConnection<Postgres>) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid() FROM pg_stat_force_next_flush()")
+        .fetch_one(&mut **conn)
+        .await
+        .unwrap()
+}
+
+async fn other_client_backends(conn: &mut PoolConnection<Postgres>, flushed: &[i32]) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = current_database()
+           AND backend_type = 'client backend'
+           AND NOT (pid = ANY($1))",
+    )
+    .bind(flushed)
+    .fetch_one(&mut **conn)
     .await
     .unwrap()
 }

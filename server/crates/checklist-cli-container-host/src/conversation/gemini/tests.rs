@@ -260,19 +260,71 @@ fn missing_or_malformed_planner_timestamps_cannot_prove_a_match() {
     assert_eq!(fixture.select(Duration::ZERO), Ok(fixture.held[1]));
 }
 
+fn select_after_final_settle(
+    fixture: &Fixture,
+    records: &[Value],
+) -> (Result<Uuid, Refusal>, bool) {
+    use checklist_cli_container_relay::gemini_transcripts::{
+        TranscriptFile, select as select_transcript,
+    };
+    use std::cell::Cell;
+
+    let logs = fixture
+        .dir
+        .join(format!("brain/{}/.system_generated/logs", fixture.held[1]));
+    fs::create_dir_all(&logs).unwrap();
+    let child_path = logs.join(TranscriptFile::Compact.file_name());
+    let child_lines: String = records.iter().map(|value| format!("{value}\n")).collect();
+    let brain = format!("{}/brain/", fixture.dir.display());
+    let held = fixture.descriptors();
+    let request = json!({"params":{"name":"service_info","arguments":{}}});
+    // Budget 198 ms gives reserve = 99 ms and a 99 ms settle window (one 50 ms
+    // POLL sleep plus a 49 ms final settle sleep). Writing `held[1]` once
+    // `scan >= 2` and `elapsed >= 60 ms` keeps it absent through scan 2 on normal
+    // timing (so skipping the final settle rescan fails) while leaving a 39 ms
+    // buffer before `remaining <= reserve` under heavy load.
+    let budget = Duration::from_millis(198);
+    let settle = Duration::from_millis(60);
+    let started = std::time::Instant::now();
+    let child_scans = Cell::new(0usize);
+    let wrote_child = Cell::new(false);
+    let result = select_transcript(
+        |id, file| {
+            let is_child = id == fixture.held[1] && file == TranscriptFile::Compact;
+            let scan = child_scans.get() + usize::from(is_child);
+            child_scans.set(scan);
+            if is_child && !wrote_child.get() && scan >= 2 && started.elapsed() >= settle {
+                fs::write(&child_path, &child_lines).unwrap();
+                wrote_child.set(true);
+            }
+            contained::open_regular(
+                Path::new("/"),
+                &format!("{brain}{id}/.system_generated/logs/{}", file.file_name()),
+            )
+        },
+        &held,
+        &request,
+        budget,
+    );
+    (result, wrote_child.get())
+}
+
 #[test]
 fn final_settle_sleep_rescans_before_selecting_finished_match() {
-    let budget = Duration::from_millis(80);
     let finished_tie = Fixture::both();
     finished_tie.write(0, &[planner(eager()), result()]);
-    assert_eq!(
-        select_with_delayed_child(&finished_tie, budget, &[planner(lazy()), result()]),
-        Err(Refusal::AmbiguousSession)
+    let (outcome, wrote) = select_after_final_settle(&finished_tie, &[planner(lazy()), result()]);
+    assert!(
+        wrote,
+        "final rescan must run before selecting finished match"
     );
+    assert_eq!(outcome, Err(Refusal::AmbiguousSession));
     let pending_child = Fixture::both();
     pending_child.write(0, &[planner(eager()), result()]);
-    assert_eq!(
-        select_with_delayed_child(&pending_child, budget, &[planner(lazy())]),
-        Ok(pending_child.held[1])
+    let (outcome, wrote) = select_after_final_settle(&pending_child, &[planner(lazy())]);
+    assert!(
+        wrote,
+        "final rescan must run before selecting finished match"
     );
+    assert_eq!(outcome, Ok(pending_child.held[1]));
 }

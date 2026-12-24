@@ -257,7 +257,8 @@ impl Drop for LongPathFixture {
 }
 
 /// Check this process again while a thread of another test ends during the check: `readlink` on
-/// one of its descriptors then answers `EACCES` to every reader.
+/// one of its descriptors then answers `EACCES` to a normal user (not to root with the
+/// capabilities of the live unit).
 #[cfg(target_os = "linux")]
 fn settled(check: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
