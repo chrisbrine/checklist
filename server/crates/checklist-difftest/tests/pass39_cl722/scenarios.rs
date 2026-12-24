@@ -268,7 +268,7 @@ fn assert_policy_claim_and_wait(claim: &Value, wait: &Value) {
             &json!("task_context"),
             &json!("work_checkpoint"),
             &json!(false),
-            vec!["claim_token", "progress", "policy_revision"],
+            vec!["claim_token", "progress"],
         ),
         "{claim}"
     );
@@ -314,6 +314,10 @@ async fn verify_checkpoint_required(
         "{cp_req}"
     );
     cat_a.validate_call(cp_next);
+    cat_a.validate_template(
+        &cp_next["action_template"],
+        cp_next["missing_inputs"].as_array().unwrap(),
+    );
     env.ok(mcp_a, "policy_get", cp_next["arguments"].clone())
         .await;
 }
@@ -362,6 +366,10 @@ async fn verify_stale_and_recovery_claims(
         "{rec}"
     );
     cat_a.validate_call(&rec_next["next_read"]);
+    cat_a.validate_template(
+        &rec_next["action_template"],
+        rec_next["missing_inputs"].as_array().unwrap(),
+    );
     env.ok(
         mcp_a,
         "work_resume",

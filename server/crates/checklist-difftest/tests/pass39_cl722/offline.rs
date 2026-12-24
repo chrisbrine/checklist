@@ -15,6 +15,7 @@ pub(crate) fn run() {
     check_linked_reply_and_delivery();
     check_policy_and_credential_templates();
     check_narrowed_capabilities();
+    check_active_review_and_single_role_phases();
     check_recovery_templates();
 }
 
@@ -55,10 +56,28 @@ fn check_policy_and_credential_templates() {
     let mut waits = claim_wait_rows(&claims);
     enrich_section("active_claims", &mut claims, &caps);
     enrich_section("waits", &mut waits, &caps);
-    assert_eq!(claims[0]["next_action"]["tool"], "task_context");
-    assert_eq!(claims[0]["action_template"]["tool"], "work_checkpoint");
-    assert_eq!(waits[0]["next_action"]["tool"], "task_context");
-    assert_eq!(waits[0]["action_template"]["tool"], "work_checkpoint");
+    let claim_missing: Vec<&str> = claims[0]["missing_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["field"].as_str())
+        .collect();
+    assert_eq!(
+        (
+            &claims[0]["next_action"]["tool"],
+            &claims[0]["action_template"]["tool"],
+            claim_missing,
+            &waits[0]["next_action"]["tool"],
+            &waits[0]["action_template"]["tool"],
+        ),
+        (
+            &json!("task_context"),
+            &json!("work_checkpoint"),
+            vec!["claim_token", "progress"],
+            &json!("task_context"),
+            &json!("work_checkpoint"),
+        )
+    );
     assert_no_secrets(&claims[0], &["secret-claim-token"]);
     assert_no_secrets(&waits[0], &["secret-claim-token"]);
 }
@@ -88,6 +107,57 @@ fn check_narrowed_capabilities() {
     assert!(coord[0]["action_template"].is_null());
 }
 
+fn check_active_review_and_single_role_phases() {
+    let caps = json!([
+        "my_work",
+        "task_context",
+        "review_context",
+        "work_claim",
+        "work_takeover",
+        "review_record"
+    ]);
+    let mk = |roles: Value| {
+        let live = LiveAgentActions::from_row(
+            "proj-1".into(),
+            1,
+            "write".into(),
+            roles,
+            [caps.clone(), caps.clone(), caps.clone(), caps.clone()],
+            None,
+        );
+        CallerCapabilities::decode_rows(&CallerCapabilities::encode_live(&[live]))
+    };
+    let (worker, reviewer) = (mk(json!(["worker"])), mk(json!(["reviewer"])));
+    let mut rev = vec![json!({
+        "claim_state": "active_review", "project_id": "proj-1", "task_id": "t-r",
+        "task_revision": 2, "attempt_id": "att-r", "phase": "review",
+        "review_request_id": "req-1", "target_manifest_id": "man-1", "gate": "review"
+    })];
+    enrich_section("active_reviews", &mut rev, &reviewer);
+    let mut elig_rev = vec![json!({
+        "claim_state": "unclaimed_review", "project_id": "proj-1", "task_id": "t-r",
+        "task_revision": 2, "review_request_id": "req-1", "target_manifest_id": "man-1",
+        "gate": "review", "next_action": {"tool": "work_claim", "arguments": {"expected_revision": 2}}
+    })];
+    enrich_section("eligible_reviews", &mut elig_rev, &worker);
+    let mut sugg = vec![json!({
+        "claim_state": "unclaimed_suggestion", "project_id": "proj-1", "task_id": "t-i",
+        "task_revision": 1, "next_action": {"tool": "work_claim", "arguments": {"expected_revision": 1}}
+    })];
+    enrich_section("eligible_suggestions", &mut sugg, &reviewer);
+    assert_eq!(
+        (
+            &rev[0]["action_template"]["arguments"]["target_manifest_id"],
+            rev[0]["action_template"]["arguments"]
+                .get("manifest_id")
+                .is_none(),
+            elig_rev[0]["action_template"].is_null(),
+            sugg[0]["action_template"].is_null(),
+        ),
+        (&json!("man-1"), true, true, true)
+    );
+}
+
 fn check_recovery_templates() {
     let secret = "super-secret-claim-token-value";
     let args = json!({"project_id": "proj-1", "attempt_id": "att-1", "claim_token": secret});
@@ -114,9 +184,26 @@ fn check_recovery_templates() {
     );
     assert_no_secrets(&reply, &[secret]);
     let next: &Value = &reply["structuredContent"]["recovery"]["next_action"];
-    assert_eq!(next["tool"], "policy_get");
-    assert_eq!(next["callable"], true);
-    assert_eq!(next["action_template"]["tool"], "policy_acknowledge");
-    assert_eq!(next["action_template"]["callable"], false);
-    assert_eq!(next["missing_inputs"][0]["field"], "claim_token");
+    let rec_fields: Vec<&str> = next["missing_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["field"].as_str())
+        .collect();
+    assert_eq!(
+        (
+            &next["tool"],
+            &next["callable"],
+            &next["action_template"]["tool"],
+            &next["action_template"]["callable"],
+            rec_fields,
+        ),
+        (
+            &json!("policy_get"),
+            &json!(true),
+            &json!("policy_acknowledge"),
+            &json!(false),
+            vec!["claim_token", "reason"],
+        )
+    );
 }

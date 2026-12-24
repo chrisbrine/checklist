@@ -22,13 +22,18 @@ fn policy_ack_and_checkpoint_required_return_callable_read_and_credential_free_t
         &Value::Null,
     )
     .unwrap();
+    let ack_fields: Vec<&str> = ack["missing_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["field"].as_str())
+        .collect();
     assert_eq!(ack["tool"], "policy_get");
     assert_eq!(ack["kind"], "read");
     assert_eq!(ack["callable"], true);
     assert_eq!(ack["action_template"]["tool"], "policy_acknowledge");
     assert_eq!(ack["action_template"]["callable"], false);
-    assert_eq!(ack["missing_inputs"][0]["field"], "claim_token");
-    assert_eq!(ack["missing_inputs"][1]["field"], "reason");
+    assert_eq!(ack_fields, vec!["claim_token", "reason"]);
     assert!(!ack.to_string().contains("secret-token-never-echo"));
 
     let cp = dispatch(
@@ -42,10 +47,16 @@ fn policy_ack_and_checkpoint_required_return_callable_read_and_credential_free_t
         &Value::Null,
     )
     .unwrap();
+    let cp_fields: Vec<&str> = cp["missing_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["field"].as_str())
+        .collect();
     assert_eq!(cp["tool"], "policy_get");
     assert_eq!(cp["callable"], true);
     assert_eq!(cp["action_template"]["tool"], "work_checkpoint");
-    assert_eq!(cp["missing_inputs"][1]["field"], "progress");
+    assert_eq!(cp_fields, vec!["claim_token", "progress"]);
     assert!(!cp.to_string().contains("secret-token-never-echo"));
 }
 

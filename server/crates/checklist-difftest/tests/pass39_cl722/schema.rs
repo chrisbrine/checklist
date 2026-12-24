@@ -46,6 +46,56 @@ impl ToolCatalog {
             validator.iter_errors(args).collect::<Vec<_>>()
         );
     }
+
+    pub(crate) fn validate_template(&self, tpl: &Value, missing: &[Value]) {
+        let tool = tpl["tool"].as_str().expect("action_template.tool");
+        let schema = self
+            .schemas
+            .get(tool)
+            .unwrap_or_else(|| panic!("action_template tool {tool:?} not in caller's tools/list"));
+        let props = schema["properties"]
+            .as_object()
+            .unwrap_or_else(|| panic!("tool {tool} inputSchema missing properties"));
+        let args = tpl["arguments"]
+            .as_object()
+            .unwrap_or_else(|| panic!("action_template.arguments object missing for {tool}"));
+        for key in args.keys() {
+            assert!(
+                key != "claim_token" && props.contains_key(key),
+                "action_template {tool} has undeclared or secret arg {key:?} (props={:?})",
+                props.keys().collect::<Vec<_>>()
+            );
+        }
+        for entry in missing {
+            let field = entry["field"].as_str().expect("missing_inputs.field");
+            assert!(
+                props.contains_key(field),
+                "missing_inputs field {field:?} not declared in {tool} schema (props={:?})",
+                props.keys().collect::<Vec<_>>()
+            );
+        }
+        if tpl["callable"] == true {
+            self.validate_call(tpl);
+        }
+    }
+}
+
+pub(crate) fn missing_field_names(item: &Value) -> Vec<&str> {
+    item["missing_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["field"].as_str())
+        .collect()
+}
+
+pub(crate) fn missing_source<'a>(item: &'a Value, field: &str) -> Option<&'a str> {
+    item["missing_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["field"] == field)
+        .and_then(|m| m["source"].as_str())
 }
 
 pub(crate) fn assert_no_secrets(val: &Value, secrets: &[&str]) {
@@ -124,11 +174,10 @@ fn assert_read_and_template(item: &Value, catalog: &ToolCatalog) {
     }
     if !item["action_template"].is_null() {
         let tpl = &item["action_template"];
-        let tool = tpl["tool"].as_str().expect("action_template.tool");
-        assert!(
-            catalog.contains(tool) && tpl["arguments"].get("claim_token").is_none(),
-            "invalid action_template {tool} on {item}"
-        );
+        let missing = item["missing_inputs"]
+            .as_array()
+            .expect("missing_inputs array");
+        catalog.validate_template(tpl, missing);
     }
 }
 

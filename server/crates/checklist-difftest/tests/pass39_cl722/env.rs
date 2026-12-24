@@ -119,6 +119,18 @@ impl Cl722Env {
             .await
     }
 
+    pub(crate) async fn enroll_role_worker(
+        &self,
+        conversation: &str,
+        roles: &[&str],
+    ) -> Credentials {
+        let mut binding = full_binding(conversation);
+        binding.roles = roles.iter().map(|s| (*s).to_owned()).collect();
+        self.fixture
+            .agent(&self.machine_key, &self.machine_creds, &binding)
+            .await
+    }
+
     pub(crate) fn mcp(&self, caller: &Credentials) -> Mcp {
         let server = Server::new(&self.origin, Trust::PemRoots(self.roots.as_bytes())).unwrap();
         let session = server.session(&self.origin, &caller.access_token).unwrap();

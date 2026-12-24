@@ -23,18 +23,23 @@ const TOOL_SPECS: &[(&str, Permission, &[&str])] = &[
     ("my_work", Permission::Read, PICKUP),
     ("message_send", Permission::Write, WORK_REV),
     ("message_ack", Permission::Write, PICKUP),
-    ("work_claim", Permission::Write, WORK_REV),
-    ("work_checkpoint", Permission::Write, WORK_REV),
-    ("work_takeover", Permission::Write, WORK_REV),
     ("policy_acknowledge", Permission::Write, WORK_REV),
     ("review_record", Permission::Write, &["reviewer"]),
     ("triage_orchestrate", Permission::Write, &["orchestrator"]),
 ];
 
+const PHASE_TOOLS: &[(&str, Permission)] = &[
+    ("work_claim", Permission::Write),
+    ("work_checkpoint", Permission::Write),
+    ("work_takeover", Permission::Write),
+];
+const PHASE_ROLES: &[&str] = &["worker", "reviewer"];
+
 /// Authorized tool names for one project under the caller's live grant intersection.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct ProjectTools {
     allowed: BTreeSet<String>,
+    role_allowed: BTreeSet<String>,
 }
 
 fn spec_permitted(
@@ -53,21 +58,60 @@ fn spec_permitted(
     })
 }
 
-fn encode_project_tools(live: &LiveAgentActions) -> Value {
-    let tools: Vec<String> = ProjectTools::from_live(live).allowed.into_iter().collect();
-    json!({"project_id": live.project, "tools": tools})
+fn role_permitted(
+    live: &LiveAgentActions,
+    method: &'static str,
+    permission: Permission,
+    role: &'static str,
+) -> Option<String> {
+    let act = AgentAction {
+        method,
+        capability: method,
+        role,
+        permission,
+    };
+    live.permits(act).then(|| format!("{method}:{role}"))
 }
 
-fn decode_project_tools(row: &Value) -> Option<(String, ProjectTools)> {
-    let project_id = row["project_id"].as_str()?;
-    let allowed = row["tools"]
-        .as_array()
+fn collect_role_tools(live: &LiveAgentActions) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for &(method, permission) in PHASE_TOOLS {
+        out.extend(
+            PHASE_ROLES
+                .iter()
+                .filter_map(|&role| role_permitted(live, method, permission, role)),
+        );
+    }
+    out
+}
+
+fn decode_string_set(val: &Value) -> BTreeSet<String> {
+    val.as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .map(str::to_owned)
-        .collect();
-    Some((project_id.to_owned(), ProjectTools { allowed }))
+        .collect()
+}
+
+fn encode_project_tools(live: &LiveAgentActions) -> Value {
+    let pt = ProjectTools::from_live(live);
+    let tools: Vec<String> = pt.allowed.into_iter().collect();
+    let role_tools: Vec<String> = pt.role_allowed.into_iter().collect();
+    json!({"project_id": live.project, "tools": tools, "role_tools": role_tools})
+}
+
+fn decode_project_tools(row: &Value) -> Option<(String, ProjectTools)> {
+    let project_id = row["project_id"].as_str()?;
+    let allowed = decode_string_set(&row["tools"]);
+    let role_allowed = decode_string_set(&row["role_tools"]);
+    Some((
+        project_id.to_owned(),
+        ProjectTools {
+            allowed,
+            role_allowed,
+        },
+    ))
 }
 
 impl ProjectTools {
@@ -77,11 +121,19 @@ impl ProjectTools {
             .filter(|&&(method, permission, roles)| spec_permitted(live, method, permission, roles))
             .map(|&(method, _, _)| method.to_owned())
             .collect();
-        Self { allowed }
+        let role_allowed = collect_role_tools(live);
+        Self {
+            allowed,
+            role_allowed,
+        }
     }
 
     fn permits(&self, tool: &str) -> bool {
         tool == "service_info" || self.allowed.contains(tool)
+    }
+
+    fn permits_role(&self, tool: &str, role: &str) -> bool {
+        self.role_allowed.contains(&format!("{tool}:{role}"))
     }
 }
 
@@ -128,6 +180,21 @@ impl CallerCapabilities {
             CapabilitiesInner::Scoped(map) => project_id
                 .and_then(|pid| map.get(pid))
                 .is_some_and(|tools| tools.permits(tool)),
+        }
+    }
+
+    pub(super) fn permits_for_phase(
+        &self,
+        project_id: Option<&str>,
+        tool: &str,
+        is_review: bool,
+    ) -> bool {
+        let role = if is_review { "reviewer" } else { "worker" };
+        match &self.0 {
+            CapabilitiesInner::Unrestricted => true,
+            CapabilitiesInner::Scoped(map) => project_id
+                .and_then(|pid| map.get(pid))
+                .is_some_and(|tools| tools.permits_role(tool, role)),
         }
     }
 }

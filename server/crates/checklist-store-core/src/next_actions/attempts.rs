@@ -47,15 +47,16 @@ fn attempt_changed_generation(item: &Value, caps: &CallerCapabilities) -> Advice
         "Inspect active session scope and authorization generation.",
     );
     let (action_template, missing_inputs) = takeover_template(item, caps);
+    let reason = if action_template.is_some() {
+        "Inspect work_resume after session authorization generation changed, then decide whether to recover the claim with work_takeover and a reason."
+    } else {
+        "Inspect work_resume after session authorization generation changed; current session roles or grants do not permit work_takeover for this phase."
+    };
     Advice {
         next_read,
         action_template,
         missing_inputs,
-        judgment_needed: judgment(
-            true,
-            "agent",
-            "Inspect work_resume after session authorization generation changed, then decide whether to recover the claim with work_takeover and a reason.",
-        ),
+        judgment_needed: judgment(true, "agent", reason),
         direct_command: false,
     }
 }
@@ -132,7 +133,7 @@ fn attempt_pending_policy(item: &Value, caps: &CallerCapabilities) -> Advice {
         "Record a checkpoint with your local claim_token and progress, then call policy_acknowledge with your claim_token and reason.",
     );
     let miss = if tpl.is_some() {
-        checkpoint_missing(true)
+        checkpoint_missing()
     } else {
         Vec::new()
     };
@@ -216,7 +217,7 @@ fn attempt_active_claim(item: &Value, caps: &CallerCapabilities) -> Advice {
         "Record checkpoint progress with your local claim_token and progress summary.",
     );
     let miss = if tpl.is_some() {
-        checkpoint_missing(false)
+        checkpoint_missing()
     } else {
         Vec::new()
     };

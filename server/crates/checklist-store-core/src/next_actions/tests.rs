@@ -1,11 +1,14 @@
 //! Unit tests for callable `next_read`, `action_template`, `missing_inputs`,
 //! `judgment_needed`, capability filtering, and secret exclusion (CL-722).
 
+#[path = "role_tests.rs"]
+mod role_tests;
+
 use super::*;
 use crate::agent_actions::LiveAgentActions;
 use serde_json::json;
 
-fn scoped_caps(permission: &str, roles: &[&str], caps: &[&str]) -> CallerCapabilities {
+pub(super) fn scoped_caps(permission: &str, roles: &[&str], caps: &[&str]) -> CallerCapabilities {
     let cap_val = json!(caps);
     let live = LiveAgentActions::from_row(
         "p1".into(),
@@ -177,7 +180,7 @@ fn pending_policy_and_resource_wait_replace_incomplete_checkpoint_with_callable_
             &json!("work_checkpoint"),
             &json!(false),
             true,
-            vec!["claim_token", "progress", "policy_revision"],
+            vec!["claim_token", "progress"],
             &json!("caller_session_state"),
         )
     );

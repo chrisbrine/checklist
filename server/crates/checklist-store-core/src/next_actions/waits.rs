@@ -114,7 +114,7 @@ fn wait_resource(
         "Clear or update this resource wait with your local claim_token, progress, and waits=[].",
     );
     let miss = if tpl.is_some() {
-        checkpoint_missing(false)
+        checkpoint_missing()
     } else {
         Vec::new()
     };

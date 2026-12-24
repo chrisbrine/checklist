@@ -4,8 +4,8 @@ use super::capabilities::CallerCapabilities;
 use super::model::{command_template, missing, safe_str};
 use serde_json::{Value, json};
 
-pub(super) fn checkpoint_missing(include_policy: bool) -> Vec<Value> {
-    let mut out = vec![
+pub(super) fn checkpoint_missing() -> Vec<Value> {
+    vec![
         missing(
             "claim_token",
             "caller_session_state",
@@ -18,16 +18,11 @@ pub(super) fn checkpoint_missing(include_policy: bool) -> Vec<Value> {
             "agent_authored_progress_summary",
             "Summarize your current work progress.",
         ),
-    ];
-    if include_policy {
-        out.push(missing(
-            "policy_revision",
-            "prior_read",
-            "policy_get.policy_revision_or_task_context.source_revisions.policy_revision",
-            "Verify the pending project policy revision and rules before calling policy_acknowledge with a reason.",
-        ));
-    }
-    out
+    ]
+}
+
+fn is_review_phase(item: &Value) -> bool {
+    item["phase"].as_str() == Some("review")
 }
 
 pub(super) fn checkpoint_template(
@@ -38,7 +33,7 @@ pub(super) fn checkpoint_template(
 ) -> Option<Value> {
     let project = safe_str(&item["project_id"])?;
     let attempt_id = safe_str(&item["attempt_id"])?;
-    if !caps.permits(Some(project), "work_checkpoint") {
+    if !caps.permits_for_phase(Some(project), "work_checkpoint", is_review_phase(item)) {
         return None;
     }
     let mut args = json!({"project_id": project, "attempt_id": attempt_id});
@@ -73,14 +68,15 @@ fn attach_task_revision(
     }
 }
 
-fn scoped_task_for<'a>(
+fn scoped_task_for_phase<'a>(
     item: &'a Value,
     caps: &CallerCapabilities,
     tool: &str,
+    is_review: bool,
 ) -> Option<(&'a str, &'a str)> {
     let project = safe_str(&item["project_id"])?;
     let task_id = safe_str(&item["task_id"])?;
-    caps.permits(Some(project), tool)
+    caps.permits_for_phase(Some(project), tool, is_review)
         .then_some((project, task_id))
 }
 
@@ -88,7 +84,9 @@ pub(super) fn takeover_template(
     item: &Value,
     caps: &CallerCapabilities,
 ) -> (Option<Value>, Vec<Value>) {
-    let Some((project, task_id)) = scoped_task_for(item, caps, "work_takeover") else {
+    let Some((project, task_id)) =
+        scoped_task_for_phase(item, caps, "work_takeover", is_review_phase(item))
+    else {
         return (None, Vec::new());
     };
     let mut args = json!({"project_id": project, "task_id": task_id});
@@ -121,7 +119,7 @@ pub(super) fn reclaim_template(
     policy_source: &str,
     desc: &str,
 ) -> (Option<Value>, Vec<Value>) {
-    let Some((project, task_id)) = scoped_task_for(item, caps, "work_claim") else {
+    let Some((project, task_id)) = scoped_task_for_phase(item, caps, "work_claim", false) else {
         return (None, Vec::new());
     };
     let mut args = json!({"project_id": project, "task_id": task_id, "phase": "implementation"});
@@ -165,7 +163,7 @@ pub(super) fn review_record_template(
         "project_id": project,
         "review_request_id": req_id,
         "attempt_id": attempt_id,
-        "manifest_id": manifest,
+        "target_manifest_id": manifest,
         "gate": gate,
     });
     let mut miss = vec![
@@ -184,8 +182,8 @@ pub(super) fn review_record_template(
         missing(
             "direction_cursor",
             "prior_read",
-            "task_context.direction_cursor",
-            "Pass the current direction_cursor from task_context.",
+            "review_context.direction_cursor_or_task_context.direction_cursor",
+            "Pass the current direction_cursor from review_context or task_context.",
         ),
     ];
     attach_task_revision(

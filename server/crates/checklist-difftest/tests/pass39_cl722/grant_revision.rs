@@ -1,6 +1,9 @@
 //! End-to-end PostgreSQL 19 + live MCP scenarios for changed authorization generation,
 //! narrowed read-only grants, and stale revisions (CL-722).
 
+#[path = "roles_reviews.rs"]
+mod roles_reviews;
+
 use super::env::{Cl722Env, TASK_A1, TASK_A2, TRIAGE_A};
 use super::schema::{ToolCatalog, validate_and_execute_my_work};
 use crate::identity_fixture::PROJECT;
@@ -28,6 +31,7 @@ pub(crate) async fn run() {
 
     verify_narrowed_grant(&env, &mut mcp_narrow, &cat_narrow).await;
     verify_stale_revision(&env, &mut mcp_a3, &mut mcp_b, &cat_a3, &gen3_view).await;
+    roles_reviews::verify(&env, &mut mcp_a3, &cat_a3).await;
 }
 
 async fn verify_reenrolled_orchestration(

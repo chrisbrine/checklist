@@ -93,13 +93,6 @@ fn build_policy_template(project: &str, attempt: &str, is_ack: bool) -> (Value, 
             description: second.2,
         }
         .into_json(),
-        InputSpec {
-            field: "policy_revision",
-            supplied_by: "prior_read",
-            source: "policy_get.policy_revision",
-            description: "Verify the current project policy revision and rules via policy_get or task_context.",
-        }
-        .into_json(),
     ];
     (command_tpl(&cmd, true), miss)
 }

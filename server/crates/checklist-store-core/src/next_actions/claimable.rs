@@ -31,10 +31,19 @@ pub(super) fn enrich_claimable(
     }
     let (action_template, missing_inputs, direct_command) =
         claim_template(item, project, task_id, is_review, caps);
-    let reason = if is_review {
-        "Inspect review_context or confirm independent reviewer eligibility before claiming this review request."
-    } else {
-        "Read task_context to verify scope and acceptance before claiming this ready ticket."
+    let reason = match (is_review, action_template.is_some()) {
+        (true, true) => {
+            "Inspect review_context or confirm independent reviewer eligibility before claiming this review request."
+        }
+        (true, false) => {
+            "Inspect review_context or task_context; current session roles or grants do not permit claiming this review request."
+        }
+        (false, true) => {
+            "Read task_context to verify scope and acceptance before claiming this ready ticket."
+        }
+        (false, false) => {
+            "Read task_context; current session roles or grants do not permit claiming this implementation ticket."
+        }
     };
     Advice {
         next_read,
@@ -96,7 +105,7 @@ fn claim_template(
     let (Some(project), Some(task_id)) = (project, task_id) else {
         return (None, Vec::new(), false);
     };
-    if !caps.permits(Some(project), "work_claim") {
+    if !caps.permits_for_phase(Some(project), "work_claim", is_review) {
         return (None, Vec::new(), false);
     }
     let existing = &item["next_action"]["arguments"];
