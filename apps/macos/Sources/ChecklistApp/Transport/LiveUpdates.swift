@@ -1,7 +1,7 @@
 import Foundation
 
 public enum StreamStatus: Sendable, Equatable {
-    case resynchronizing, current, stale, waitingForReconciliation, revoked, authenticationRequired
+    case resynchronizing, current, stale, waitingForReconciliation, waitingForUnlock, revoked, authenticationRequired
 }
 
 package struct DeliveryEventAddress: Hashable, Decodable, Sendable {
@@ -111,10 +111,7 @@ private actor EventBatch {
         stopWaitingForInput()
         if inputTimedOut { throw ClientError.offline }
         if let failure { throw failure }
-        if frame.type == "reset" {
-            failure = ClientError.reset
-            throw ClientError.reset
-        }
+        if frame.type == "reset" { failure = ClientError.reset; throw ClientError.reset }
         guard ["change", "ready", "checkpoint"].contains(frame.type) else { return }
         guard let cursor = frame.cursor, cursor.isOpaqueHeader else { throw ClientError.invalidResponse }
         if frame.type == "change" {
@@ -125,8 +122,7 @@ private actor EventBatch {
                 events.contains(where: { $0.id.opaqueID == change.id.opaqueID }) { return }
             events.append(change)
         }
-        frontier = cursor
-        startFlush()
+        frontier = cursor; startFlush()
         if events.count == Self.pendingLimit {
             // Pause the reader before accepting another frame. The scheduled
             // flush commits each batch only after reconciliation succeeds.
@@ -161,8 +157,7 @@ private actor EventBatch {
         if !changes.isEmpty { try await reconcile(changes) }
         try Task.checkCancellation()
         guard !stopped, failure == nil else { return }
-        coverage.cursor = cursor
-        coverage.fromBootstrap = false
+        coverage.cursor = cursor; coverage.fromBootstrap = false
         coverage.applied.append(contentsOf: changes.map { $0.id.opaqueID })
         coverage.applied = Array(coverage.applied.suffix(512))
     }
@@ -170,18 +165,15 @@ private actor EventBatch {
     private func drain() async {
         while let flush { await flush.value }
     }
-
     func reconcileFrontier() async throws {
         await drain()
         if let failure { throw failure }
     }
-
     func reconcileReady() async throws {
         try await reconcileFrontier()
         if coverage.needsRevalidation { try await reconcile([]) }
         reconciledReady = true
     }
-
     func finish(commitPending: Bool) async {
         if commitPending { await drain() }
         stopped = true; flush?.cancel(); await flush?.value
@@ -261,10 +253,11 @@ extension ChecklistClient {
 
     private func waitToReconnect(stamp: UUID, backoff: Double, status: @Sendable (StreamStatus) async -> Void) async throws -> Double {
         try checkStamp(stamp); live = false; cancelTransfers(); await status(.stale)
+        let epoch = reconnectEpoch
         let retryAt = ContinuousClock.now + .seconds(min(30, backoff * Double.random(in: 1...1.25)))
         try await waitForReconciliation(stamp: stamp, status: status)
-        try await Task.sleep(until: retryAt, clock: .continuous)
-        return min(30, backoff * 2)
+        try await sleepOrWake(until: retryAt, since: epoch)
+        return reconnectEpoch == epoch ? min(30, backoff * 2) : 1
     }
 
     private func runReconciliation(

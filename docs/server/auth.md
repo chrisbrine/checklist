@@ -79,6 +79,8 @@ remain Mac-only. [Credential approval](web-client.md#credential-model-and-approv
    complete owner reauthentication. During cutover, promotion registers the prepared device
    with its pinned key. The operator's hidden app command verifies the destination,
    reauthenticates that device and saves its first refresh credential before normal use.
+5. The Secure Enclave key signs only while the Mac is unlocked. When access expires behind
+   the lock screen, the app requests no challenge. It waits, then renews access after unlock.
 
 Pairing claims key possession. A bare public key proves no Apple hardware attestation.
 Production trusts independently confirmed device fingerprints and the signed app's key creation controls.

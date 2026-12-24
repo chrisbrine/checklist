@@ -1,3 +1,4 @@
+import AppKit
 import ChecklistTransport
 import Foundation
 
@@ -7,7 +8,34 @@ final class PendingNotificationToken: @unchecked Sendable {
     deinit { NotificationCenter.default.removeObserver(token) }
 }
 
+final class ConnectionWakeObserver: @unchecked Sendable {
+    private let registrations: [(NotificationCenter, NSObjectProtocol)]
+    init(centers: [(NotificationCenter, Notification.Name)] = ConnectionWakeObserver.defaultNotifications,
+         onWake: @escaping @MainActor @Sendable () -> Void) {
+        registrations = centers.map { center, name in
+            (center, center.addObserver(forName: name, object: nil, queue: .main) { _ in MainActor.assumeIsolated { onWake() } })
+        }
+    }
+    deinit { for (center, token) in registrations { center.removeObserver(token) } }
+    static var defaultNotifications: [(NotificationCenter, Notification.Name)] {
+        [(DistributedNotificationCenter.default(), .init("com.apple.screenIsUnlocked")),
+         (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidWakeNotification),
+         (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+         (NotificationCenter.default, NSApplication.didBecomeActiveNotification)]
+    }
+}
+
 extension ConnectionModel {
+    func handleWake() {
+        guard credentialsEnabled else { return }
+        if watchTask != nil, let client { Task { await client.wakeReconnect() } }
+        else if retryOnWake, !busy, !canReplace, streamStatus != .revoked { Task { await retryAfterWake() } }
+    }
+    func reconnect() {
+        guard credentialsEnabled else { return }
+        if watchTask != nil, let client { Task { await client.wakeReconnect() } } else { Task { await connect() } }
+    }
+
     func observePendingChanges() -> PendingNotificationToken {
         PendingNotificationToken(MediaDecisionIssue.observePending { [weak self] changedClient, added in
             self?.notePendingChanged(changedClient, added: added)

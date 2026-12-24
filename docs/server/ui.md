@@ -647,6 +647,13 @@ commands. [Native handoff contract](api.md#codex-ticket-handoff)
   cursor only after reconciliation. Repeated invalidation is safe. Reconnect
   using the last applied opaque `Last-Event-ID`. After 45 s without a frame,
   reconnect with jittered backoff from 1 to 30 s while active.
+- The reconnect loop ends only when the owner must act: an untrusted
+  certificate, a changed installation identity, a credential file of another
+  installation, revoked access or required pairing. It tries again after every
+  other failure. A cut TLS handshake is an outage, not an untrusted certificate.
+- While the Mac is locked the app shows "Waiting for this Mac to unlock to
+  reconnect." Unlock, wake, app activation and Reconnect start the next attempt
+  at once. They also check an untrusted certificate again.
 - Use an ephemeral `URLSession` with shared HTTP caching disabled. Retain at
   most 8 MiB of reusable in-memory projection data for current views. A 304
   applies only to the same origin, installation, incarnation, issuer, scope,

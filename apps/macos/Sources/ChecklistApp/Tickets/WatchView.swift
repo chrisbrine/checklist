@@ -4,6 +4,7 @@ import SwiftUI
 struct WatchView: View {
     let model: WatchModel
     let connectionLabel: String
+    @Environment(\.workspaceRoutes) private var routes
     @FocusState private var focus: WatchFocus?
     @State private var selection = TicketListSelection()
     @State private var pointerOverTickets = false
@@ -62,15 +63,24 @@ struct WatchView: View {
 
     private var listing: some View {
         VStack(alignment: .leading, spacing: Spacing.none) {
-            listingHeader
-            Divider()
-            if model.status == .stale || model.status == .waitingForReconciliation {
-                Label("Offline. Displayed information may be out of date.", systemImage: "wifi.slash")
-                    .foregroundStyle(Color.checklistSecondaryText).padding(Spacing.control)
-                    .help(connectionLabel)
+            listingHeader; Divider()
+            if model.status == .stale || model.status == .waitingForReconciliation || model.status == .waitingForUnlock {
+                offlineBanner
             }
             if model.tab == .tickets { ticketList } else { epicList }
         }
+    }
+
+    private var offlineBanner: some View {
+        let locked = model.status == .waitingForUnlock
+        return HStack {
+            Label(locked ? connectionLabel : "Offline. Displayed information may be out of date.",
+                  systemImage: locked ? "lock.fill" : "wifi.slash")
+                .foregroundStyle(Color.checklistSecondaryText).help(connectionLabel)
+            Spacer()
+            Button("Reconnect", action: routes.reconnect).buttonStyle(.borderless)
+        }
+        .padding(Spacing.control)
     }
 
     private var listingHeader: some View {
@@ -161,24 +171,17 @@ struct WatchView: View {
     }
 
     private func epicCards(_ epics: [WatchRow]) -> some View {
-        VStack(spacing: Spacing.control) {
-            ForEach(epics) { epicButton($0) }
-        }
-        .padding(Spacing.section)
+        VStack(spacing: Spacing.control) { ForEach(epics) { epicButton($0) } }.padding(Spacing.section)
     }
 
     private func epicButton(_ row: WatchRow) -> some View {
         let target = WatchDestination.epic(row.id)
         return Button { model.open(target) } label: { WatchEpicRow(row: row) }
-            .buttonStyle(.plain)
-            .id(target)
-            .focused($focus, equals: .row(target))
+            .buttonStyle(.plain).id(target).focused($focus, equals: .row(target))
     }
 
     private func scrollToFocusedRow(_ proxy: ScrollViewProxy) {
-        if model.navigation.current == nil, case .row(let row) = model.navigation.focus {
-            proxy.scrollTo(row)
-        }
+        if model.navigation.current == nil, case .row(let row) = model.navigation.focus { proxy.scrollTo(row) }
     }
 
     private func restoreFocus() {
@@ -191,20 +194,12 @@ struct WatchView: View {
     }
 }
 
-private extension WatchLoad {
-    var hasFailed: Bool { if case .failed = self { true } else { false } }
-}
+private extension WatchLoad { var hasFailed: Bool { if case .failed = self { true } else { false } } }
 
 private extension WatchView {
-    var ticketInteractionActive: Bool {
-        if case .row(.ticket(_))? = focus { return true }
-        return pointerOverTickets
-    }
+    var ticketInteractionActive: Bool { if case .row(.ticket(_))? = focus { true } else { pointerOverTickets } }
 
-    func resetTicketInteraction() {
-        selection = .init()
-        selection.holdUpdates(ticketInteractionActive, on: nil)
-    }
+    func resetTicketInteraction() { selection = .init(); selection.holdUpdates(ticketInteractionActive, on: nil) }
 
     var heldPage: WatchTicketPage? {
         guard model.status == .current, let projects = model.projects.value else { return nil }
@@ -304,41 +299,25 @@ private extension WatchView {
     }
 }
 
-struct TicketTraversal {
-    let canMove: Bool
-    let move: @MainActor (Int) -> Void
-}
-
-private struct TicketTraversalFocus: FocusedValueKey {
-    typealias Value = TicketTraversal
-}
-
+struct TicketTraversal { let canMove: Bool; let move: @MainActor (Int) -> Void }
+private struct TicketTraversalFocus: FocusedValueKey { typealias Value = TicketTraversal }
 extension FocusedValues {
     var checklistTicketTraversal: TicketTraversal? {
         get { self[TicketTraversalFocus.self] }
         set { self[TicketTraversalFocus.self] = newValue }
     }
 }
-
-@ViewBuilder
-func load<Value, Content: View>(_ state: WatchLoad<Value>,
-                               @ViewBuilder content: (Value) -> Content) -> some View {
+@ViewBuilder func load<Value, Content: View>(_ state: WatchLoad<Value>, @ViewBuilder content: (Value) -> Content) -> some View {
     switch state {
     case .loading: ProgressView("Loading…").padding(12)
     case .loaded(let value): content(value)
     case .failed(let issue): empty(issue.title, icon: issue == .denied ? "lock" : "exclamationmark.circle")
     }
 }
-
 func empty(_ title: String, icon: String = "tray") -> some View {
-    Label(title, systemImage: icon)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(12)
+    Label(title, systemImage: icon).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity).padding(12)
 }
-
-@MainActor @ViewBuilder
-func paging(previous: (() -> Void)?, next: (() -> Void)?) -> some View {
+@MainActor @ViewBuilder func paging(previous: (() -> Void)?, next: (() -> Void)?) -> some View {
     if previous != nil || next != nil {
         HStack {
             Button("Previous", systemImage: "chevron.left") { previous?() }.disabled(previous == nil)

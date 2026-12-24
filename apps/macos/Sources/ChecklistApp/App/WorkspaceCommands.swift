@@ -35,7 +35,8 @@ struct WorkspaceCommands: Commands {
                 .disabled(!canMove)
             Button("Next Ticket") { moveTicket(1) }.keyboardShortcut(.downArrow, modifiers: [.option, .command])
                 .disabled(!canMove)
-            Button("Refresh", action: refresh).keyboardShortcut("r").disabled(!active.watcher.canRefresh)
+            Button("Refresh", action: refresh).keyboardShortcut("r")
+                .disabled(active.watcher.status == .current && !active.watcher.canRefresh)
         }
     }
 
@@ -71,8 +72,8 @@ struct WorkspaceCommands: Commands {
     }
 
     private func refresh() {
-        active.watcher.refresh()
-        active.inbox.invalidate()
+        if active.watcher.status == .current { active.watcher.refresh(); active.inbox.invalidate() }
+        else { runtime.reconnect() }
     }
 
     private func moveTicket(_ direction: Int) {

@@ -52,7 +52,7 @@ struct AgentsView: View {
     @ViewBuilder private var content: some View {
         if visible {
             roster
-        } else if watcher.status == .stale || watcher.status == .waitingForReconciliation {
+        } else if watcher.status == .stale || watcher.status == .waitingForReconciliation || watcher.status == .waitingForUnlock {
             ContentUnavailableView("Agents unavailable", systemImage: "wifi.slash",
                                    description: Text("Reconnect to refresh the agent roster."))
         } else {
