@@ -289,7 +289,8 @@ GRANT INSERT, DELETE ON checklist.epic_unproven_sources TO :"recovery";
 -- CL-769 / CL-803: the reference trigger maintains the compact L3 layout (epic_incoming_refs retired in 070258).
 GRANT INSERT, UPDATE, DELETE ON checklist.epic_ref_targets, checklist.epic_ref_shapes,
     checklist.epic_ref_shape_keys, checklist.epic_ref_sources, checklist.epic_ref_edges TO :"recovery";
-GRANT INSERT, UPDATE, DELETE ON checklist.ticket_category_counters TO :"recovery";
+GRANT INSERT, UPDATE, DELETE ON checklist.ticket_category_counters,
+    checklist.retention_record_proofs TO :"recovery";
 GRANT UPDATE ON checklist.installation, checklist.object_references, checklist.operations,
     checklist.promotion_boundary, checklist.tickets TO :"recovery";
 GRANT UPDATE (last_backup_proof_order) ON checklist.storage_job_descriptor_pages TO :"recovery";
@@ -298,6 +299,7 @@ GRANT UPDATE (id) ON checklist.projects TO :"recovery";
 GRANT UPDATE (epoch) ON checklist.store_removal_fence,
     checklist.project_removal_fences TO :"recovery";
 GRANT UPDATE (singleton) ON checklist.epic_reference_fence TO :"recovery";
+GRANT INSERT, UPDATE (project_id) ON checklist.project_work_fences TO :"recovery";
 -- Row locks during operation authority and event publication need column UPDATE.
 GRANT UPDATE (display_label) ON checklist.issuer_bindings TO :"recovery";
 GRANT UPDATE (project_id) ON checklist.project_grants TO :"recovery";
@@ -666,6 +668,14 @@ first release whose server accepts it. An older server refuses the setting and
 does not start. Later slots carry it forward. Before the second scheduled
 backup, pin or protect any generation you want to keep as a fixed rollback
 point: with `keep_count = 2`, retention removes older verified generations.
+
+Work health notes stay off by default (`work_health_notes = false`, omitted in
+`server.toml`). Switching them on or off through the release route uses
+`prepare-object-release.py --work-health-notes` or `--no-work-health-notes`
+(requires the companion Fleet `stacks/checklist/api_release_settings.py` /
+`prepare-object-release.py` option; omitting it carries the prior slot's
+setting). Check the read-only production switch-day count first
+([work health notes switch](../../docs/work-health.md#notes-switch-cl-829-cl-834)).
 
 For an extra backup, from an enrolled owner request, issue `POST /v1/commands/backup_create`
 using the normal Checklist signing and command admission. Wait for the
