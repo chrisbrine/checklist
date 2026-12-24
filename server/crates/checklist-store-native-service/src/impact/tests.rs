@@ -23,7 +23,7 @@ use fixture::build_fixture_loaded;
 use serde_json::{Value, json};
 
 #[test]
-fn normalizes_paths_rejects_traversal_and_redacts_host_prefixes() {
+fn normalizes_paths_and_rejects_traversal() {
     let p = normalize_proposed_path("./server/crates/checklist-store-native/src/file_scopes.rs/")
         .unwrap();
     assert_eq!(
@@ -34,12 +34,27 @@ fn normalizes_paths_rejects_traversal_and_redacts_host_prefixes() {
         p.canonical,
         "/server/crates/checklist-store-native/src/file_scopes.rs"
     );
-
+    let ws = normalize_proposed_path(
+        "/workspaces/checklist/server/crates/checklist-store-native/src/file_scopes.rs",
+    )
+    .unwrap();
+    assert_eq!((&ws.relative, &ws.canonical), (&p.relative, &p.canonical));
+    let srv = normalize_proposed_path(
+        "/srv/ai/workspaces/checklist/server/crates/checklist-store-native/src/file_scopes.rs",
+    )
+    .unwrap();
+    assert_eq!(srv.relative, p.relative);
+    let stored_ws = "/workspaces/checklist/server/crates/checklist-store-native/src/file_scopes.rs";
+    assert_eq!(
+        match_stored_path(&ws, stored_ws, stored_ws),
+        Some((OverlapRelation::Exact, p.relative))
+    );
     for bad in [
         "",
         "/",
         ".",
         "../secret.rs",
+        "/workspaces/checklist/../secret.rs",
         "a\\b.rs",
         "C:/foo",
         "a\0b",
@@ -50,7 +65,12 @@ fn normalizes_paths_rejects_traversal_and_redacts_host_prefixes() {
             "expected error for {bad:?}"
         );
     }
+}
 
+#[test]
+fn redacts_host_prefixes_on_stored_paths() {
+    let p =
+        normalize_proposed_path("server/crates/checklist-store-native/src/file_scopes.rs").unwrap();
     assert_eq!(
         sanitize_stored_path("/srv/ai/workspaces/checklist/server/crates/foo/src/lib.rs")
             .as_deref(),
@@ -65,7 +85,6 @@ fn normalizes_paths_rejects_traversal_and_redacts_host_prefixes() {
         None
     );
     assert_eq!(sanitize_stored_path("/opt/homebrew/bin/git"), None);
-
     let host_dir = "/Users/chris/private-checkout/server/crates/checklist-store-native/src";
     let (rel, matched) = match_stored_path(&p, host_dir, host_dir)
         .expect("host-prefixed ancestor should match without leaking prefix");
@@ -115,11 +134,18 @@ fn pipeline_covers_all_six_scenarios_confidence_and_redaction() {
     let args = json!({
         "paths": ["server/crates/checklist-store-native/src/file_scopes.rs"],
         "triage_id": "tri-1",
-        "expected_task_revisions": {"t-shared": 1, "t-trashed": 2}
+        "expected_task_revisions": {"t-shared": 1}
     });
     let query = parse_query(&args).unwrap();
     let signals = build_signals(&query.paths, &query.keywords);
     let loaded = build_fixture_loaded();
+
+    let bad_rev = parse_query(&json!({
+        "paths": ["server/crates/checklist-store-native/src/file_scopes.rs"],
+        "expected_task_revisions": {"t-trashed": 2}
+    }))
+    .unwrap();
+    assert!(evaluate_stale_inputs(&bad_rev, &loaded).is_empty());
 
     let stale = evaluate_stale_inputs(&query, &loaded);
     let (conflicts, missing) = collect_scope_conflicts("proj-1", &query, &loaded);
@@ -166,14 +192,12 @@ fn assert_read_only_and_stale(out: &Value) {
         rows.iter()
             .any(|r| r["task_id"] == "t-shared" && r["actual_revision"] == 4)
     );
-    assert!(rows.iter().any(|r| r["task_id"] == "t-trashed"
-        && r["reason"] == "ticket_unavailable"
-        && r["key"].is_null()));
 }
 
 fn assert_six_scenarios(out: &Value) {
     assert_conflicts_and_regressions(out);
     assert_evidence_and_reviews(out);
+    assert_inferred_and_unscoped_provenance(out);
 }
 
 fn assert_conflicts_and_regressions(out: &Value) {
@@ -193,6 +217,7 @@ fn assert_conflicts_and_regressions(out: &Value) {
             .iter()
             .any(|c| c["kind"] == "frozen_batch_scope_overlap" && c["batch_id"] == "batch-1")
     );
+    assert!(!confs.iter().any(|c| c["batch_id"] == "batch-dup"));
     assert!(!confs.iter().any(|c| c["task_id"] == "t-disjoint"));
 
     let miss = out["missing_or_stale_scopes"].as_array().unwrap();
@@ -248,7 +273,64 @@ fn assert_evidence_and_reviews(out: &Value) {
 
     let revs = out["independent_reviews_at_risk"].as_array().unwrap();
     assert!(revs.iter().any(|r| r["review_request_id"] == "rr-1" && r["active_review_attempt_id"] == "att-rev"));
+    assert!(revs.iter().any(|r| r["review_request_id"] == "rr-unscoped" && r["confidence"] == MISSING_OR_STALE));
     assert!(!revs.iter().any(|r| r["review_request_id"] == "rr-disjoint"));
+}
+
+fn assert_inferred_and_unscoped_provenance(out: &Value) {
+    let regs = out["past_regressions"].as_array().unwrap();
+    let linked = regs
+        .iter()
+        .find(|r| r["finding_id"] == "find-linked")
+        .expect("relation-linked finding");
+    assert_eq!(linked["basis"]["kind"], "ticket_relation");
+    let carried = out["carried_checks_at_risk"].as_array().unwrap();
+    assert!(
+        carried.iter().any(|c| {
+            c["check_name"] == "unscoped_suite" && c["confidence"] == MISSING_OR_STALE
+        })
+    );
+    let unc = out["uncertain_coverage"].as_array().unwrap();
+    assert!(
+        unc.iter()
+            .any(|u| u["kind"] == "manifest_missing_path_metadata"),
+        "{unc:?}"
+    );
+}
+
+#[test]
+fn inferred_name_and_instruction_matches_emit_accurate_basis() {
+    let loaded = build_fixture_loaded();
+    let query = parse_query(&json!({"paths": ["AGENTS.md"]})).unwrap();
+    let signals = build_signals(&query.paths, &query.keywords);
+    let profiles = build_ticket_profiles(&query, &signals, &loaded);
+    let ev = collect_evidence_risk("proj-1", &query.paths, &signals, &loaded, &profiles);
+    let man = ev
+        .stale_evidence
+        .iter()
+        .find(|e| e["manifest_id"] == "man-disj")
+        .expect("AGENTS.md manifest match");
+    assert_eq!(man["confidence"], CONFIRMED_OVERLAP);
+    assert_eq!(man["basis"]["kind"], "source_capture_instruction_ref");
+
+    let q2 = parse_query(&json!({"paths": ["src/unique_check_target.rs"]})).unwrap();
+    let s2 = build_signals(&q2.paths, &q2.keywords);
+    let p2 = build_ticket_profiles(&q2, &s2, &loaded);
+    let ev2 = collect_evidence_risk("proj-1", &q2.paths, &s2, &loaded, &p2);
+    let chk = ev2
+        .carried_checks
+        .iter()
+        .find(|c| c["check_name"] == "unique_check_target_suite")
+        .expect("check-name-only match");
+    assert_eq!(chk["confidence"], INFERRED_RISK);
+    assert_eq!(chk["basis"]["kind"], "check_name_match");
+    let att = ev2
+        .stale_evidence
+        .iter()
+        .find(|e| e["attachment_id"] == "att-cited-name")
+        .expect("attachment name match");
+    assert_eq!(att["confidence"], INFERRED_RISK);
+    assert_eq!(att["basis"]["kind"], "attachment_name_match");
 }
 
 fn assert_all_sections_have_citations(out: &Value) {

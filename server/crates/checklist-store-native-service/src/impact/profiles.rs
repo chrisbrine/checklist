@@ -18,8 +18,8 @@ pub(crate) fn build_ticket_profiles(
         .iter()
         .map(|t| (t.id.clone(), init_profile(t, signals, loaded)))
         .collect();
-    record_reservation_hits(query, loaded, &mut profiles);
-    record_workflow_hits(query, loaded, &mut profiles);
+    record_reservation_hits(&query.paths, loaded, &mut profiles);
+    record_workflow_hits(&query.paths, loaded, &mut profiles);
     record_relation_signals(query, loaded, &mut profiles);
     profiles
 }
@@ -42,96 +42,97 @@ fn init_profile(
 }
 
 fn record_reservation_hits(
-    query: &ImpactQuery,
+    paths: &[ProposedPath],
     loaded: &LoadedImpact,
     profiles: &mut BTreeMap<String, TicketProfile>,
 ) {
-    for row in &loaded.project_file_scopes {
-        let Some(p) = profiles.get_mut(&row.task_id) else {
-            continue;
-        };
-        p.has_recorded_scope = true;
-        let src = if row.active {
+    for r in loaded.active_attempts.iter().filter(|r| r.has_reservation) {
+        record_scope(
+            profiles,
+            &r.task_id,
+            paths,
+            (
+                &r.canonical_path,
+                &r.declared_path,
+                "active_file_reservation",
+            ),
+        );
+    }
+    for r in &loaded.project_file_scopes {
+        let src = if r.active {
             "active_file_reservation"
         } else {
             "prior_file_reservation"
         };
-        push_hits(
-            &query.paths,
-            &row.canonical_path,
-            &row.declared_path,
-            src,
-            p,
+        record_scope(
+            profiles,
+            &r.task_id,
+            paths,
+            (&r.canonical_path, &r.declared_path, src),
         );
     }
-    for row in &loaded.historical_scopes {
-        if let Some(p) = profiles.get_mut(&row.task_id) {
-            p.has_recorded_scope = true;
-            push_hits(
-                &query.paths,
-                &row.canonical_path,
-                &row.declared_path,
-                "historical_file_scope",
-                p,
+    for r in &loaded.historical_scopes {
+        record_scope(
+            profiles,
+            &r.task_id,
+            paths,
+            (&r.canonical_path, &r.declared_path, "historical_file_scope"),
+        );
+    }
+    for r in &loaded.active_batches {
+        for entry in r.file_scopes.as_array().into_iter().flatten() {
+            let (canon, decl) = batch_scope_paths(entry);
+            record_scope(
+                profiles,
+                &r.task_id,
+                paths,
+                (canon, decl, "frozen_batch_file_scope"),
             );
         }
     }
-    for row in &loaded.active_batches {
-        let Some(p) = profiles.get_mut(&row.task_id) else {
-            continue;
-        };
-        for entry in row.file_scopes.as_array().into_iter().flatten() {
-            p.has_recorded_scope = true;
-            let (canon, decl) = batch_scope_paths(entry);
-            push_hits(&query.paths, canon, decl, "frozen_batch_file_scope", p);
-        }
+}
+
+fn record_scope(
+    profiles: &mut BTreeMap<String, TicketProfile>,
+    task_id: &str,
+    paths: &[ProposedPath],
+    (canon, decl, source_kind): (&str, &str, &'static str),
+) {
+    if let Some(p) = profiles.get_mut(task_id) {
+        p.has_recorded_scope = true;
+        push_hits(paths, canon, decl, source_kind, p);
     }
 }
 
 fn record_workflow_hits(
-    query: &ImpactQuery,
+    paths: &[ProposedPath],
     loaded: &LoadedImpact,
     profiles: &mut BTreeMap<String, TicketProfile>,
 ) {
     for (tid, ckpts) in &loaded.evidence.checkpoints {
-        if let Some(p) = profiles.get_mut(tid) {
-            record_checkpoint_hits(&query.paths, ckpts, p);
+        let Some(p) = profiles.get_mut(tid) else {
+            continue;
+        };
+        for raw in ckpts
+            .iter()
+            .flat_map(|c| c.touched_paths.as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+        {
+            p.has_recorded_scope = true;
+            push_hits(paths, raw, raw, "checkpoint_touched_path", p);
         }
     }
     for (tid, caps) in &loaded.evidence.captures {
-        if let Some(p) = profiles.get_mut(tid) {
-            record_capture_hits(&query.paths, caps, p);
+        let Some(p) = profiles.get_mut(tid) else {
+            continue;
+        };
+        for raw in caps
+            .iter()
+            .flat_map(|c| c.instruction_refs.as_array().into_iter().flatten())
+            .filter_map(|i| i["path"].as_str())
+        {
+            push_hits(paths, raw, raw, "source_capture_instruction_ref", p);
         }
-    }
-}
-
-fn record_checkpoint_hits(
-    paths: &[ProposedPath],
-    ckpts: &[super::db::CheckpointRow],
-    p: &mut TicketProfile,
-) {
-    for raw in ckpts
-        .iter()
-        .flat_map(|ck| ck.touched_paths.as_array().into_iter().flatten())
-        .filter_map(Value::as_str)
-    {
-        p.has_recorded_scope = true;
-        push_hits(paths, raw, raw, "checkpoint_touched_path", p);
-    }
-}
-
-fn record_capture_hits(
-    paths: &[ProposedPath],
-    caps: &[super::db::SourceCaptureRow],
-    p: &mut TicketProfile,
-) {
-    for raw in caps
-        .iter()
-        .flat_map(|cap| cap.instruction_refs.as_array().into_iter().flatten())
-        .filter_map(|item| item["path"].as_str())
-    {
-        p.has_recorded_scope = true;
-        push_hits(paths, raw, raw, "source_capture_instruction_ref", p);
     }
 }
 

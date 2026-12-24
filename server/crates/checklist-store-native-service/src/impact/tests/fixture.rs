@@ -3,7 +3,7 @@
 use super::super::db::{
     ActiveAttemptRow, AttachmentRow, BatchMemberRow, CandidateTicketRow, CrossProjectOverlapRow,
     ExpectedRevisionRow, FindingRow, HistoricalScopeRow, HydratedImpactEvidence, LoadedImpact,
-    ManifestRow, OpenReviewRequestRow, ProjectFileScopeRow, ProjectHeader, ReviewRow,
+    ManifestRow, OpenReviewRequestRow, ProjectFileScopeRow, ProjectHeader, RelationRow, ReviewRow,
     SourceCaptureRow,
 };
 use serde_json::{Value, json};
@@ -33,10 +33,55 @@ fn ticket(
     }
 }
 
+fn review_req(
+    id: &str,
+    (tid, key, rev, acc): (&str, &str, i64, i64),
+    mid: &str,
+) -> OpenReviewRequestRow {
+    OpenReviewRequestRow {
+        review_request_id: id.into(),
+        review_request_revision: rev,
+        task_id: tid.into(),
+        task_key: key.into(),
+        task_revision: rev,
+        acceptance_revision: acc,
+        manifest_id: mid.into(),
+        manifest_revision: rev,
+        gate: "review".into(),
+        state: "queued".into(),
+    }
+}
+
+fn manifest(id: &str, tid: &str, rev: i64, acc: i64, ch: &str, evidence: Value) -> ManifestRow {
+    ManifestRow {
+        id: id.into(),
+        task_id: tid.into(),
+        revision: rev,
+        digest: ch.repeat(64),
+        acceptance_revision: acc,
+        author_principal: Some("worker-1".into()),
+        evidence,
+    }
+}
+
+fn capture(id: &str, tid: &str, att: Option<&str>, acc: i64, ch: &str) -> SourceCaptureRow {
+    SourceCaptureRow {
+        id: id.into(),
+        task_id: tid.into(),
+        attempt_id: att.map(str::to_owned),
+        revision: 1,
+        state: "verified".into(),
+        sha256: Some(ch.repeat(64)),
+        base_revision: Some("0".repeat(40)),
+        acceptance_revision: Some(acc),
+        instruction_refs: json!([{"path": "AGENTS.md"}]),
+    }
+}
+
 pub(super) fn build_fixture_loaded() -> LoadedImpact {
     let mut evidence = HydratedImpactEvidence::default();
-    seed_fixture_findings_and_reviews(&mut evidence);
-    seed_fixture_manifests_and_captures(&mut evidence);
+    seed_findings_and_reviews(&mut evidence);
+    seed_manifests_and_captures(&mut evidence);
     LoadedImpact {
         header: ProjectHeader {
             key_prefix: "CL".into(),
@@ -44,96 +89,67 @@ pub(super) fn build_fixture_loaded() -> LoadedImpact {
             policy_revision: 3,
         },
         seed_task: None,
-        expected_revisions: fixture_expected_revisions(),
-        triage_members: BTreeSet::from(["t-shared".into(), "t-unscoped".into()]),
+        expected_revisions: vec![ExpectedRevisionRow {
+            id: "t-shared".into(),
+            key: "CL-101".into(),
+            revision: 4,
+            archived: false,
+        }],
+        triage_members: BTreeSet::from([
+            "t-shared".into(),
+            "t-unscoped".into(),
+            "t-unscoped-rev".into(),
+        ]),
         active_attempts: fixture_attempts(),
         cross_project_overlaps: vec![CrossProjectOverlapRow {
             canonical_path: "/server/crates/checklist-store-native/src/file_scopes.rs".into(),
         }],
-        project_file_scopes: fixture_scopes(),
+        // Omit t-shared here so tests verify profiles.rs merges loaded.active_attempts.
+        project_file_scopes: vec![ProjectFileScopeRow {
+            task_id: "t-disjoint".into(),
+            canonical_path: "/apps/web/viewer.js".into(),
+            declared_path: "/apps/web/viewer.js".into(),
+            active: true,
+        }],
         historical_scopes: vec![HistoricalScopeRow {
             task_id: "t-reg".into(),
             canonical_path: "/server/crates/checklist-store-native/src/file_scopes.rs".into(),
             declared_path: "/server/crates/checklist-store-native/src/file_scopes.rs".into(),
         }],
-        active_batches: vec![BatchMemberRow {
+        active_batches: fixture_batches(),
+        open_reviews: vec![
+            review_req("rr-1", ("t-shared", "CL-101", 2, 2), "man-1"),
+            review_req(
+                "rr-unscoped",
+                ("t-unscoped-rev", "CL-104", 1, 2),
+                "man-unscoped",
+            ),
+            review_req("rr-disjoint", ("t-disjoint", "CL-999", 1, 2), "man-disj"),
+        ],
+        tickets: fixture_tickets(),
+        pool_truncated: false,
+        scope_truncated: false,
+        evidence,
+    }
+}
+
+fn fixture_batches() -> Vec<BatchMemberRow> {
+    vec![
+        BatchMemberRow {
             batch_id: "batch-1".into(),
             batch_revision: 1,
             triage_id: Some("tri-1".into()),
             task_id: "t-batch".into(),
             task_key: "CL-103".into(),
             file_scopes: json!([{"path": "server/crates/checklist-store-native/src", "access": "write"}]),
-        }],
-        open_reviews: fixture_open_reviews(),
-        tickets: fixture_tickets(),
-        pool_truncated: false,
-        evidence,
-    }
-}
-
-fn fixture_expected_revisions() -> Vec<ExpectedRevisionRow> {
-    vec![
-        ExpectedRevisionRow {
-            id: "t-shared".into(),
-            key: "CL-101".into(),
-            revision: 4,
-            archived: false,
-            trashed: false,
-            purged: false,
         },
-        ExpectedRevisionRow {
-            id: "t-trashed".into(),
-            key: "CL-888".into(),
-            revision: 2,
-            archived: false,
-            trashed: true,
-            purged: false,
-        },
-    ]
-}
-
-fn fixture_scopes() -> Vec<ProjectFileScopeRow> {
-    vec![
-        ProjectFileScopeRow {
-            task_id: "t-shared".into(),
-            canonical_path: "/server/crates/checklist-store-native/src/file_scopes.rs".into(),
-            declared_path: "/server/crates/checklist-store-native/src/file_scopes.rs".into(),
-            active: true,
-        },
-        ProjectFileScopeRow {
-            task_id: "t-disjoint".into(),
-            canonical_path: "/apps/web/viewer.js".into(),
-            declared_path: "/apps/web/viewer.js".into(),
-            active: true,
-        },
-    ]
-}
-
-fn fixture_open_reviews() -> Vec<OpenReviewRequestRow> {
-    vec![
-        OpenReviewRequestRow {
-            review_request_id: "rr-1".into(),
-            review_request_revision: 2,
+        BatchMemberRow {
+            batch_id: "batch-dup".into(),
+            batch_revision: 1,
+            triage_id: Some("tri-1".into()),
             task_id: "t-shared".into(),
             task_key: "CL-101".into(),
-            task_revision: 4,
-            acceptance_revision: 2,
-            manifest_id: "man-1".into(),
-            manifest_revision: 3,
-            gate: "review".into(),
-            state: "queued".into(),
-        },
-        OpenReviewRequestRow {
-            review_request_id: "rr-disjoint".into(),
-            review_request_revision: 1,
-            task_id: "t-disjoint".into(),
-            task_key: "CL-999".into(),
-            task_revision: 1,
-            acceptance_revision: 1,
-            manifest_id: "man-disj".into(),
-            manifest_revision: 1,
-            gate: "review".into(),
-            state: "queued".into(),
+            file_scopes: json!([{"path": "server/crates/checklist-store-native/src/file_scopes.rs", "access": "write"}]),
         },
     ]
 }
@@ -167,6 +183,26 @@ fn fixture_tickets() -> Vec<CandidateTicketRow> {
             ("General cleanup", "Cleanup work", json!(["Finish cleanup"])),
         ),
         ticket(
+            "t-unscoped-rev",
+            "CL-104",
+            ("work", "review"),
+            (
+                "Pending triage audit",
+                "Submitted without path metadata.",
+                json!(["Audit passes"]),
+            ),
+        ),
+        ticket(
+            "t-linked",
+            "CL-105",
+            ("work", "active"),
+            (
+                "Downstream follow-up",
+                "Depends on upstream ticket",
+                json!(["Keep downstream green"]),
+            ),
+        ),
+        ticket(
             "t-disjoint",
             "CL-999",
             ("work", "review"),
@@ -179,7 +215,7 @@ fn fixture_tickets() -> Vec<CandidateTicketRow> {
     ]
 }
 
-fn seed_fixture_findings_and_reviews(ev: &mut HydratedImpactEvidence) {
+fn seed_findings_and_reviews(ev: &mut HydratedImpactEvidence) {
     ev.findings.insert(
         "t-reg".into(),
         vec![FindingRow {
@@ -190,6 +226,29 @@ fn seed_fixture_findings_and_reviews(ev: &mut HydratedImpactEvidence) {
             severity: "blocking".into(),
             state: "resolved".into(),
             body: "Symlink escape in file_scopes.rs allowed cross-root lock.".into(),
+        }],
+    );
+    ev.findings.insert(
+        "t-linked".into(),
+        vec![FindingRow {
+            id: "find-linked".into(),
+            task_id: "t-linked".into(),
+            revision: 1,
+            gate: "review".into(),
+            severity: "advice".into(),
+            state: "open".into(),
+            body: "Check ordering constraint.".into(),
+        }],
+    );
+    ev.relations.insert(
+        "t-linked".into(),
+        vec![RelationRow {
+            id: "rel-1".into(),
+            revision: 1,
+            owner_task_id: "t-linked".into(),
+            relation: "depends_on".into(),
+            other_task_id: "t-shared".into(),
+            other_key: "CL-101".into(),
         }],
     );
     ev.reviews.insert(
@@ -209,40 +268,45 @@ fn seed_fixture_findings_and_reviews(ev: &mut HydratedImpactEvidence) {
     );
 }
 
-fn seed_fixture_manifests_and_captures(ev: &mut HydratedImpactEvidence) {
-    ev.manifests.insert(
-        "t-shared".into(),
-        vec![ManifestRow {
-            id: "man-1".into(),
-            task_id: "t-shared".into(),
-            revision: 3,
-            digest: "a".repeat(64),
-            acceptance_revision: 2,
-            author_principal: Some("worker-1".into()),
-            evidence: json!({
-                "source_capture": {"capture_id": "cap-1", "sha256": "b".repeat(64),
-                    "instruction_refs": [{"path": "server/crates/checklist-store-native/src/file_scopes.rs"}]},
-                "artifact_refs": [{"artifact_id": "att-1", "sha256": "c".repeat(64)}],
-                "checks": [{"name": "checklist-store-native-unit", "result": "passed"}],
-                "acceptance_evidence": [{"item": 0, "evidence_refs": [
-                    {"kind": "carried", "producer": "reviewer-0", "target": "man-0",
-                     "sha256": "d".repeat(64), "check_name": "carried_native_gate"}
-                ]}]
-            }),
-        }],
-    );
+fn seed_manifests_and_captures(ev: &mut HydratedImpactEvidence) {
+    ev.manifests.insert("t-shared".into(), vec![manifest("man-1", "t-shared", 3, 2, "a", json!({
+        "source_capture": {"capture_id": "cap-1", "sha256": "b".repeat(64), "instruction_refs": [{"path": "AGENTS.md"}]},
+        "artifact_refs": [{"artifact_id": "att-1", "sha256": "c".repeat(64)}],
+        "checks": [{"name": "checklist-store-native-unit", "result": "passed"}],
+        "acceptance_evidence": [{"item": 0, "evidence_refs": [
+            {"kind": "carried", "producer": "reviewer-0", "target": "man-0", "sha256": "d".repeat(64), "check_name": "carried_native_gate"}
+        ]}]
+    }))]);
+    ev.manifests.insert("t-unscoped-rev".into(), vec![manifest("man-unscoped", "t-unscoped-rev", 1, 2, "e", json!({
+        "source_capture": {"capture_id": "cap-unscoped", "sha256": "e".repeat(64), "instruction_refs": [{"path": "AGENTS.md"}]},
+        "checks": [{"name": "unscoped_suite", "result": "passed"}]
+    }))]);
+    ev.manifests.insert("t-disjoint".into(), vec![manifest("man-disj", "t-disjoint", 1, 2, "f", json!({
+        "source_capture": {"capture_id": "cap-disj", "sha256": "f".repeat(64), "instruction_refs": [{"path": "AGENTS.md"}]},
+        "artifact_refs": [{"artifact_id": "att-cited-name", "sha256": "f".repeat(64)}],
+        "checks": [{"name": "unique_check_target_suite", "result": "passed"}]
+    }))]);
+    ev.manifests.insert("t-linked".into(), vec![manifest("man-linked", "t-linked", 1, 2, "9", json!({
+        "source_capture": {"capture_id": "cap-linked", "sha256": "9".repeat(64), "instruction_refs": [{"path": "AGENTS.md"}]}
+    }))]);
     ev.captures.insert(
         "t-shared".into(),
-        vec![SourceCaptureRow {
-            id: "cap-1".into(),
-            task_id: "t-shared".into(),
-            attempt_id: Some("att-1".into()),
+        vec![capture("cap-1", "t-shared", Some("att-1"), 2, "b")],
+    );
+    ev.captures.insert(
+        "t-unscoped-rev".into(),
+        vec![capture("cap-unscoped", "t-unscoped-rev", None, 2, "e")],
+    );
+    ev.attachments.insert(
+        "t-disjoint".into(),
+        vec![AttachmentRow {
+            id: "att-cited-name".into(),
+            task_id: "t-disjoint".into(),
             revision: 1,
-            state: "verified".into(),
-            sha256: Some("b".repeat(64)),
-            base_revision: Some("0".repeat(40)),
-            acceptance_revision: Some(2),
-            instruction_refs: json!([{"path": "server/crates/checklist-store-native/src/file_scopes.rs"}]),
+            artifact_id: Some("att-cited-name".into()),
+            name: "unique_check_target-log.txt".into(),
+            mode: "managed".into(),
+            sha256: Some("f".repeat(64)),
         }],
     );
     ev.attachments.insert(

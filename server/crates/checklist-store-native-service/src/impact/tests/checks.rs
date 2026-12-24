@@ -7,7 +7,7 @@ use super::super::paths::normalize_proposed_path;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-fn empty_loaded(pool_truncated: bool) -> LoadedImpact {
+fn empty_loaded(pool_truncated: bool, scope_truncated: bool) -> LoadedImpact {
     LoadedImpact {
         header: ProjectHeader {
             key_prefix: "CL".into(),
@@ -25,6 +25,7 @@ fn empty_loaded(pool_truncated: bool) -> LoadedImpact {
         open_reviews: Vec::new(),
         tickets: Vec::new(),
         pool_truncated,
+        scope_truncated,
         evidence: HydratedImpactEvidence::default(),
     }
 }
@@ -41,7 +42,13 @@ fn plan_targets(raw: &[&str]) -> (Vec<String>, Vec<Value>) {
         .iter()
         .map(|p| normalize_proposed_path(p).unwrap())
         .collect();
-    let plan = plan_checks("proj-1", &paths, &empty_loaded(false), &[], (&[], &[], &[]));
+    let plan = plan_checks(
+        "proj-1",
+        &paths,
+        &empty_loaded(false, false),
+        &[],
+        (&[], &[], &[]),
+    );
     let names = targets(&plan.recommended_checks)
         .into_iter()
         .map(str::to_owned)
@@ -74,6 +81,10 @@ fn recommends_only_relevant_rust_and_sql_checks() {
 fn recommends_macos_only_for_macos_paths_and_web_only_for_web_paths() {
     assert_eq!(
         plan_targets(&["apps/macos/Sources/ChecklistApp/App.swift"]).0,
+        vec!["macos:check"]
+    );
+    assert_eq!(
+        plan_targets(&["/workspaces/checklist/apps/macos/Sources/ChecklistApp/App.swift"]).0,
         vec!["macos:check"]
     );
     assert_eq!(plan_targets(&["apps/web/board.js"]).0, vec!["web:tests"]);
@@ -122,7 +133,7 @@ fn explains_uncertain_coverage_for_unmapped_paths_missing_scopes_and_stale_input
     let plan = plan_checks(
         "proj-1",
         &paths,
-        &empty_loaded(true),
+        &empty_loaded(true, true),
         &carried,
         (&missing_scopes, &stale_inputs, &manifests_missing),
     );
@@ -149,6 +160,7 @@ fn explains_uncertain_coverage_for_unmapped_paths_missing_scopes_and_stale_input
         "{kinds:?}"
     );
     assert!(kinds.contains(&"candidate_pool_truncated"), "{kinds:?}");
+    assert!(kinds.contains(&"scope_discovery_truncated"), "{kinds:?}");
     assert!(
         plan.uncertain_coverage
             .iter()

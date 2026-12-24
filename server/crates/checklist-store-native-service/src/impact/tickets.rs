@@ -108,14 +108,12 @@ fn format_acceptance_item(
     (idx, text, has_carried): (usize, &str, bool),
     im: &TextMatch,
 ) -> Value {
-    let confirmed = !p.confirmed_hits.is_empty() || !im.exact_path_hits.is_empty();
-    let conf = if confirmed {
+    let conf = if !p.confirmed_hits.is_empty() || !im.exact_path_hits.is_empty() {
         CONFIRMED_OVERLAP
     } else {
         INFERRED_RISK
     };
     let (excerpt, truncated) = bound_excerpt(text, EXCERPT_CHARS);
-    let reason = acceptance_reason(t, p, (idx, has_carried), im);
     let mut src = task_source_ref(
         project,
         "acceptance_item",
@@ -132,18 +130,18 @@ fn format_acceptance_item(
     json!({
         "task_id": t.id, "key": t.key, "item_index": idx, "ticket_revision": t.revision,
         "acceptance_revision": t.acceptance_revision, "relies_on_carried_evidence": has_carried,
-        "excerpt": excerpt, "truncated": truncated, "confidence": conf, "reason": reason,
+        "excerpt": excerpt, "truncated": truncated, "confidence": conf,
+        "reason": acceptance_reason(&t.key, p, (idx, has_carried), im),
         "basis": basis, "source_ref": src
     })
 }
 
 fn acceptance_reason(
-    t: &CandidateTicketRow,
+    k: &str,
     p: &TicketProfile,
     (idx, has_carried): (usize, bool),
     im: &TextMatch,
 ) -> String {
-    let k = &t.key;
     if let Some(path) = im.exact_path_hits.first() {
         format!("{k} acceptance item [{idx}] directly cites {path}.")
     } else if has_carried {

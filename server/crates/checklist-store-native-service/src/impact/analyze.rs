@@ -7,6 +7,15 @@ use super::paths::{ProposedPath, batch_scope_paths, match_stored_path, overlap_r
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+type ConflictKey = (String, String, String);
+
+#[derive(Default)]
+struct ConflictAcc {
+    conflicts: Vec<Value>,
+    missing: Vec<Value>,
+    seen: BTreeSet<ConflictKey>,
+}
+
 pub(crate) fn evaluate_stale_inputs(query: &ImpactQuery, loaded: &LoadedImpact) -> Vec<Value> {
     let live: BTreeMap<&str, _> = loaded
         .expected_revisions
@@ -15,36 +24,25 @@ pub(crate) fn evaluate_stale_inputs(query: &ImpactQuery, loaded: &LoadedImpact) 
         .collect();
     let mut stale = Vec::new();
     for (tid, &exp) in &query.expected_task_revisions {
-        let info = match live.get(tid.as_str()) {
-            Some(r) if r.trashed || r.purged => (
-                None,
-                None,
-                "ticket_unavailable",
-                "Recheck visibility before acting.",
-            ),
-            Some(r) if r.archived => (
-                Some(r.key.as_str()),
-                Some(r.revision),
+        let Some(r) = live.get(tid.as_str()) else {
+            continue;
+        };
+        let (reason, action) = if r.archived {
+            (
                 "ticket_archived",
                 "Re-read task_context before acting on an archived ticket.",
-            ),
-            Some(r) if r.revision != exp => (
-                Some(r.key.as_str()),
-                Some(r.revision),
+            )
+        } else if r.revision != exp {
+            (
                 "revision_mismatch",
                 "Re-read task_context and rerun work_impact_preview with the live revision.",
-            ),
-            None => (
-                None,
-                None,
-                "ticket_not_found",
-                "Verify task_id before acting.",
-            ),
-            _ => continue,
+            )
+        } else {
+            continue;
         };
         stale.push(json!({
-            "task_id": tid, "key": info.0, "expected_revision": exp,
-            "actual_revision": info.1, "reason": info.2, "action": info.3
+            "task_id": tid, "key": r.key, "expected_revision": exp,
+            "actual_revision": r.revision, "reason": reason, "action": action
         }));
     }
     stale
@@ -55,59 +53,53 @@ pub(crate) fn collect_scope_conflicts(
     query: &ImpactQuery,
     loaded: &LoadedImpact,
 ) -> (Vec<Value>, Vec<Value>) {
-    let (mut conf, mut miss) = (Vec::new(), Vec::new());
-    collect_attempt_conflicts(
-        project,
-        query,
-        &loaded.active_attempts,
-        &mut conf,
-        &mut miss,
-    );
+    let mut acc = ConflictAcc::default();
+    collect_attempt_conflicts(project, query, &loaded.active_attempts, &mut acc);
     collect_cross_project(
         project,
         &query.paths,
         &loaded.cross_project_overlaps,
-        &mut conf,
+        &mut acc.conflicts,
     );
-    collect_batch_conflicts(project, query, &loaded.active_batches, &mut conf, &mut miss);
-    (conf, miss)
+    collect_batch_conflicts(project, query, &loaded.active_batches, &mut acc);
+    (acc.conflicts, acc.missing)
 }
 
 fn collect_attempt_conflicts(
     project: &str,
     query: &ImpactQuery,
     attempts: &[ActiveAttemptRow],
-    conflicts: &mut Vec<Value>,
-    missing: &mut Vec<Value>,
+    acc: &mut ConflictAcc,
 ) {
     let mut seen_missing = BTreeSet::new();
-    for row in attempts {
-        if row.phase == "review" || query.task_id.as_deref() == Some(row.task_id.as_str()) {
+    for r in attempts {
+        if r.phase == "review" || query.task_id.as_deref() == Some(r.task_id.as_str()) {
             continue;
         }
-        if !row.has_reservation {
-            let fresh = seen_missing.insert(row.attempt_id.clone());
-            missing.extend(fresh.then(|| missing_attempt_entry(project, row)));
+        if !r.has_reservation {
+            let fresh = seen_missing.insert(r.attempt_id.clone());
+            acc.missing
+                .extend(fresh.then(|| missing_attempt_entry(project, r)));
             continue;
         }
-        match_attempt_paths(project, &query.paths, row, conflicts);
+        push_attempt_paths(project, &query.paths, r, acc);
     }
 }
 
-fn match_attempt_paths(
+fn push_attempt_paths(
     project: &str,
     paths: &[ProposedPath],
-    row: &ActiveAttemptRow,
-    conflicts: &mut Vec<Value>,
+    r: &ActiveAttemptRow,
+    acc: &mut ConflictAcc,
 ) {
-    for proposed in paths {
-        if let Some((rel, matched)) =
-            match_stored_path(proposed, &row.canonical_path, &row.declared_path)
-        {
-            conflicts.push(attempt_conflict(
+    for p in paths {
+        if let Some((rel, matched)) = match_stored_path(p, &r.canonical_path, &r.declared_path) {
+            acc.seen
+                .insert((r.task_id.clone(), p.relative.clone(), matched.clone()));
+            acc.conflicts.push(attempt_conflict(
                 project,
-                row,
-                &proposed.relative,
+                r,
+                &p.relative,
                 (rel.as_str(), &matched),
             ));
         }
@@ -172,21 +164,15 @@ fn collect_cross_project(
     conflicts: &mut Vec<Value>,
 ) {
     let mut seen = BTreeSet::new();
-    for row in overlaps {
-        push_cross_project_hits(project, paths, &row.canonical_path, &mut seen, conflicts);
-    }
-}
-
-fn push_cross_project_hits(
-    project: &str,
-    paths: &[ProposedPath],
-    canonical: &str,
-    seen: &mut BTreeSet<String>,
-    conflicts: &mut Vec<Value>,
-) {
     for p in paths {
-        let hit = overlap_relation(&p.canonical, canonical).is_some()
-            || match_stored_path(p, canonical, canonical).is_some();
+        let hit = overlaps.iter().any(|row| {
+            let c = row.canonical_path.as_str();
+            overlap_relation(&p.canonical, c).is_some()
+                || p.raw_canonical
+                    .as_deref()
+                    .is_some_and(|rc| overlap_relation(rc, c).is_some())
+                || match_stored_path(p, c, c).is_some()
+        });
         if !hit || !seen.insert(p.relative.clone()) {
             continue;
         }
@@ -208,8 +194,7 @@ fn collect_batch_conflicts(
     project: &str,
     query: &ImpactQuery,
     batches: &[BatchMemberRow],
-    conflicts: &mut Vec<Value>,
-    missing: &mut Vec<Value>,
+    acc: &mut ConflictAcc,
 ) {
     for row in batches {
         if query.task_id.as_deref() == Some(row.task_id.as_str()) {
@@ -227,7 +212,7 @@ fn collect_batch_conflicts(
                 row.batch_revision,
                 (&row.task_id, &row.task_key),
             );
-            missing.push(json!({
+            acc.missing.push(json!({
                 "kind": "frozen_batch_missing_file_scopes", "confidence": MISSING_OR_STALE,
                 "batch_id": row.batch_id, "triage_id": row.triage_id, "task_id": row.task_id,
                 "key": row.task_key, "reason": why,
@@ -236,7 +221,7 @@ fn collect_batch_conflicts(
             continue;
         }
         for scope in scopes {
-            push_batch_overlap(project, query, row, scope, conflicts);
+            push_batch_overlap(project, query, row, scope, acc);
         }
     }
 }
@@ -246,7 +231,7 @@ fn push_batch_overlap(
     query: &ImpactQuery,
     row: &BatchMemberRow,
     scope: &Value,
-    conflicts: &mut Vec<Value>,
+    acc: &mut ConflictAcc,
 ) {
     let (canon, decl) = batch_scope_paths(scope);
     let access = scope["access"].as_str().unwrap_or("write");
@@ -254,6 +239,12 @@ fn push_batch_overlap(
         let Some((rel, matched)) = match_stored_path(p, canon, decl) else {
             continue;
         };
+        if acc
+            .seen
+            .contains(&(row.task_id.clone(), p.relative.clone(), matched.clone()))
+        {
+            continue;
+        }
         let why = format!(
             "Proposed edit to {} ({}) overlaps frozen batch {} scope {matched} for {}.",
             p.relative,
@@ -267,7 +258,7 @@ fn push_batch_overlap(
             row.batch_revision,
             (&row.task_id, &row.task_key),
         );
-        conflicts.push(json!({
+        acc.conflicts.push(json!({
             "kind": "frozen_batch_scope_overlap", "severity": if access == "write" { "blocking" } else { "warning" },
             "confidence": CONFIRMED_OVERLAP, "batch_id": row.batch_id, "task_id": row.task_id,
             "key": row.task_key, "proposed_path": p.relative, "reserved_path": matched,

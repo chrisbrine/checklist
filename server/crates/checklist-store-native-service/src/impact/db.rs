@@ -4,8 +4,8 @@ mod discovery;
 mod hydrate;
 
 pub(crate) use hydrate::{
-    AttachmentRow, CheckpointRow, FindingRow, HydratedImpactEvidence, ManifestRow, RelationRow,
-    ReviewRow, SourceCaptureRow, hydrate_evidence,
+    AttachmentRow, FindingRow, HydratedImpactEvidence, ManifestRow, RelationRow, ReviewRow,
+    SourceCaptureRow, hydrate_evidence,
 };
 
 use super::input::ImpactQuery;
@@ -13,7 +13,7 @@ use super::paths::PathSignals;
 use checklist_store_core::Error;
 use checklist_store_projects::ReadError;
 use discovery::{
-    collect_forced_ids, extend_workflow_path_ids, load_cross_project_overlaps,
+    collect_forced_ids, extend_relation_ids, extend_workflow_path_ids, load_cross_project_overlaps,
     load_expected_revisions, load_scope_tables, load_seed_task, load_triage_members,
 };
 use serde_json::Value;
@@ -42,8 +42,6 @@ pub(crate) struct ExpectedRevisionRow {
     pub(crate) key: String,
     pub(crate) revision: i64,
     pub(crate) archived: bool,
-    pub(crate) trashed: bool,
-    pub(crate) purged: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -136,6 +134,7 @@ pub(crate) struct LoadedImpact {
     pub(crate) open_reviews: Vec<OpenReviewRequestRow>,
     pub(crate) tickets: Vec<CandidateTicketRow>,
     pub(crate) pool_truncated: bool,
+    pub(crate) scope_truncated: bool,
     pub(crate) evidence: HydratedImpactEvidence,
 }
 
@@ -155,27 +154,9 @@ pub(crate) async fn load_impact(
     let triage_members = load_triage_members(db, project, query.triage_id.as_deref()).await?;
     let cross_project_overlaps = load_cross_project_overlaps(db, project, &query.paths).await?;
     let sc = load_scope_tables(db, project).await?;
-    let mut forced = collect_forced_ids(
-        query,
-        &triage_members,
-        &sc.active_attempts,
-        &sc.project_file_scopes,
-        &sc.historical_scopes,
-        (&sc.active_batches, &sc.open_reviews),
-    );
-    extend_workflow_path_ids(db, project, &query.paths, &mut forced).await?;
-    let forced_vec: Vec<String> = forced.into_iter().collect();
-    let tickets: Vec<CandidateTicketRow> =
-        sqlx::query_as(include_str!("sql/candidate_tickets.sql"))
-            .bind(project)
-            .bind(query.include_completed)
-            .bind(&forced_vec)
-            .bind(&signals.fts_simple)
-            .fetch_all(&mut *db)
-            .await?;
-    let pool_truncated = tickets.len() >= 200;
-    let task_ids: Vec<String> = tickets.iter().map(|t| t.id.clone()).collect();
-    let evidence = hydrate_evidence(db, project, &task_ids).await?;
+    let seed_ids = collect_forced_ids(query, &triage_members, &sc);
+    let (tickets, wf_trunc, evidence) =
+        load_candidates(db, project, query, signals, seed_ids).await?;
     Ok(LoadedImpact {
         header,
         seed_task,
@@ -187,8 +168,33 @@ pub(crate) async fn load_impact(
         historical_scopes: sc.historical_scopes,
         active_batches: sc.active_batches,
         open_reviews: sc.open_reviews,
+        pool_truncated: tickets.len() >= 200,
+        scope_truncated: sc.scope_truncated || wf_trunc,
         tickets,
-        pool_truncated,
         evidence,
     })
+}
+
+async fn load_candidates(
+    db: &mut PgConnection,
+    project: &str,
+    query: &ImpactQuery,
+    signals: &PathSignals,
+    (mut forced, mut seeds): (BTreeSet<String>, BTreeSet<String>),
+) -> Result<(Vec<CandidateTicketRow>, bool, HydratedImpactEvidence), ReadError> {
+    let wf_trunc =
+        extend_workflow_path_ids(db, project, &query.paths, &mut forced, &mut seeds).await?;
+    extend_relation_ids(db, project, &seeds, &mut forced).await?;
+    let forced_vec: Vec<String> = forced.into_iter().collect();
+    let tickets: Vec<CandidateTicketRow> =
+        sqlx::query_as(include_str!("sql/candidate_tickets.sql"))
+            .bind(project)
+            .bind(query.include_completed)
+            .bind(&forced_vec)
+            .bind(&signals.fts_simple)
+            .fetch_all(&mut *db)
+            .await?;
+    let task_ids: Vec<String> = tickets.iter().map(|t| t.id.clone()).collect();
+    let evidence = hydrate_evidence(db, project, &task_ids).await?;
+    Ok((tickets, wf_trunc, evidence))
 }

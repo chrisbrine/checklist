@@ -3,7 +3,7 @@
 mod uncertain;
 
 use super::db::LoadedImpact;
-use super::model::{CONFIRMED_OVERLAP, INFERRED_RISK, project_source_ref};
+use super::model::{CONFIRMED_OVERLAP, INFERRED_RISK, MISSING_OR_STALE, project_source_ref};
 use super::paths::{ProposedPath, extract_crate_name};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,11 +84,12 @@ pub(crate) fn plan_checks(
         }
     }
     add_recorded_manifest_checks(carried_checks, &mut col);
+    let trunc = (loaded.pool_truncated, loaded.scope_truncated);
     let uncertain_coverage = uncertain::build_uncertain_coverage(
         paths,
         (&mapped, !carried_checks.is_empty()),
         uncertain_inputs,
-        loaded.pool_truncated,
+        trunc,
         &src,
     );
     let recommended_checks = col.specs.into_values().map(format_spec).collect();
@@ -114,31 +115,26 @@ fn map_static_checks(rel: &str, col: &mut CheckCollector<'_>) -> bool {
 }
 
 fn add_rust_crate_checks(rel: &str, krate: &str, col: &mut CheckCollector<'_>) {
-    if krate == "checklist-difftest"
+    let (tgt, kind, cmd, why) = if krate == "checklist-difftest"
         && let Some(t) = difftest_target_name(rel)
     {
-        let cmd = format!(
-            "cd server && cargo test --locked -p checklist-difftest --features assembled-3i --test {t}"
-        );
-        let why = format!("Path {rel} belongs to integration test target {t}.");
-        col.add(
-            &format!("difftest:{t}"),
+        (
+            format!("difftest:{t}"),
             "rust_integration_test",
-            &cmd,
-            &why,
-            rel,
-        );
+            format!(
+                "cd server && cargo test --locked -p checklist-difftest --features assembled-3i --test {t}"
+            ),
+            format!("Path {rel} belongs to integration test target {t}."),
+        )
     } else {
-        let cmd = format!("cd server && cargo test --locked -p {krate} --lib");
-        let why = format!("Path {rel} belongs to Rust crate {krate}.");
-        col.add(
-            &format!("rust_crate:{krate}"),
+        (
+            format!("rust_crate:{krate}"),
             "rust_crate_unit_tests",
-            &cmd,
-            &why,
-            rel,
-        );
-    }
+            format!("cd server && cargo test --locked -p {krate} --lib"),
+            format!("Path {rel} belongs to Rust crate {krate}."),
+        )
+    };
+    col.add(&tgt, kind, &cmd, &why, rel);
     if matches!(
         krate,
         "checklist-wire" | "checklist-api-registry" | "checklist-client-transport"
@@ -156,17 +152,10 @@ fn add_rust_crate_checks(rel: &str, krate: &str, col: &mut CheckCollector<'_>) {
 
 fn map_non_rust_surface(rel: &str, col: &mut CheckCollector<'_>) -> bool {
     for line in SURFACE_SPECS.lines() {
-        let mut cols = line.split('|');
-        let (Some(pfx), Some(tgt), Some(kind), Some(cmd), Some(lbl)) = (
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-            cols.next(),
-        ) else {
-            continue;
-        };
-        if rel.starts_with(pfx) {
+        let cols: Vec<&str> = line.split('|').collect();
+        if let [pfx, tgt, kind, cmd, lbl] = cols.as_slice()
+            && rel.starts_with(pfx)
+        {
             let why = format!("Path {rel} belongs to {lbl}.");
             col.add(tgt, kind, cmd, &why, rel);
             return true;
@@ -196,15 +185,14 @@ fn add_recorded_manifest_checks(carried: &[Value], col: &mut CheckCollector<'_>)
         let Some(name) = c["check_name"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let conf = if c["confidence"] == CONFIRMED_OVERLAP {
-            CONFIRMED_OVERLAP
-        } else {
-            INFERRED_RISK
+        let conf = match c["confidence"].as_str() {
+            Some(CONFIRMED_OVERLAP) => CONFIRMED_OVERLAP,
+            Some(MISSING_OR_STALE) => MISSING_OR_STALE,
+            _ => INFERRED_RISK,
         };
         let tkey = c["key"].as_str().unwrap_or("ticket");
+        let (tgt, cmd) = (format!("recorded_check:{name}"), format!("Rerun '{name}'"));
         let why = format!("Carried passing check '{name}' on {tkey} may be affected; rerun.");
-        let tgt = format!("recorded_check:{name}");
-        let cmd = format!("Rerun '{name}'");
         col.add_ref(
             &tgt,
             ("recorded_carried_check", &cmd),

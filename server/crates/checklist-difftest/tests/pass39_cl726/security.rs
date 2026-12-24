@@ -218,18 +218,40 @@ async fn check_authorization_and_revocation(env: &Cl726Env) {
         .await;
     assert_eq!(foreign["error"]["code"], "FORBIDDEN", "{foreign}");
 
-    // Passing a foreign project's ticket key in expected_task_revisions must return NOT_FOUND (no existence leak!).
-    let foreign_key = env
-        .call_err(
-            &mut alpha,
-            json!({
-                "project_id": PROJECT,
-                "paths": ["server/crates/checklist-store-native/src/secure_file.rs"],
-                "expected_task_revisions": {"BETA-77": 2}
-            }),
-        )
-        .await;
-    assert_eq!(foreign_key["error"]["code"], "NOT_FOUND", "{foreign_key}");
+    // Passing a foreign, trashed, or purged ticket key in expected_task_revisions, or an archived
+    // ticket as task_id, must uniformly return NOT_FOUND without leaking internal UUIDs.
+    for payload in [
+        json!({
+            "project_id": PROJECT,
+            "paths": ["server/crates/checklist-store-native/src/secure_file.rs"],
+            "expected_task_revisions": {"BETA-77": 2}
+        }),
+        json!({
+            "project_id": PROJECT,
+            "paths": ["server/crates/checklist-store-native/src/secure_file.rs"],
+            "expected_task_revisions": {"CL-702": 1}
+        }),
+        json!({
+            "project_id": PROJECT,
+            "paths": ["server/crates/checklist-store-native/src/secure_file.rs"],
+            "expected_task_revisions": {"CL-703": 1}
+        }),
+        json!({
+            "project_id": PROJECT,
+            "task_id": "CL-704",
+            "paths": ["server/crates/checklist-store-native/src/secure_file.rs"]
+        }),
+    ] {
+        let resp = env.call_err(&mut alpha, payload).await;
+        assert_eq!(resp["error"]["code"], "NOT_FOUND", "{resp}");
+        let raw = resp.to_string();
+        assert!(
+            !raw.contains("sec-trashed")
+                && !raw.contains("sec-purged")
+                && !raw.contains("sec-archived"),
+            "internal ID leaked: {raw}"
+        );
+    }
 
     // Revoking project grant denies subsequent preview calls with NOT_AUTHORIZED.
     sqlx::query("UPDATE checklist.project_grants SET revoked_at = statement_timestamp() WHERE project_id=$1 AND issuer_id=$2")

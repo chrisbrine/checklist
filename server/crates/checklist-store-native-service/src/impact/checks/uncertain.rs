@@ -9,7 +9,7 @@ pub(super) fn build_uncertain_coverage(
     paths: &[ProposedPath],
     (mapped_paths, has_recorded): (&BTreeSet<String>, bool),
     gaps: (&[Value], &[Value], &[Value]),
-    pool_truncated: bool,
+    truncated: (bool, bool),
     src: &Value,
 ) -> Vec<Value> {
     let mut out = Vec::new();
@@ -37,13 +37,13 @@ pub(super) fn build_uncertain_coverage(
             Some(&p.relative),
         ));
     }
-    push_gaps(gaps, pool_truncated, src, &mut out);
+    push_gaps(gaps, truncated, src, &mut out);
     out
 }
 
 fn push_gaps(
     (missing, stale, no_paths): (&[Value], &[Value], &[Value]),
-    truncated: bool,
+    (pool_trunc, scope_trunc): (bool, bool),
     src: &Value,
     out: &mut Vec<Value>,
 ) {
@@ -78,13 +78,15 @@ fn push_gaps(
             json!({"kind": "manifest_without_paths", "manifests": no_paths}),
         );
     }
-    if truncated {
+    if pool_trunc {
         let w = "Candidate discovery reached its 200-ticket cap; narrow paths or add triage_id/keywords.";
-        push(
-            "candidate_pool_truncated",
-            w,
-            json!({"kind": "bounded_scan", "cap": 200}),
-        );
+        let b = json!({"kind": "bounded_scan", "cap": 200});
+        push("candidate_pool_truncated", w, b);
+    }
+    if scope_trunc {
+        let w = "Scope/workflow discovery hit its scan cap; older scopes, checkpoints, or captures may be omitted.";
+        let b = json!({"kind": "bounded_scope_scan"});
+        push("scope_discovery_truncated", w, b);
     }
 }
 

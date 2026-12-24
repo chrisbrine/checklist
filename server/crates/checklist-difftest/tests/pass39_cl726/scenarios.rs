@@ -7,6 +7,7 @@ use super::seed::seed_scenarios;
 pub(super) async fn run(env: &Cl726Env, mcp: &mut Mcp) {
     seed_scenarios(env).await;
     verify_shared_overlap_regression_evidence_and_review(env, mcp).await;
+    verify_seed_relations_and_workspace_prefix(env, mcp).await;
     verify_disjoint_macos_web_and_uncertain_coverage(env, mcp).await;
 }
 
@@ -34,6 +35,20 @@ fn verify_conflicts_and_regressions(out: &Value) {
             .iter()
             .any(|c| c["key"] == "CL-301" && c["confidence"] == "confirmed_overlap"),
         "{out}"
+    );
+    assert!(
+        conflicts
+            .iter()
+            .any(|c| c["kind"] == "frozen_batch_scope_overlap"
+                && c["batch_id"] == "batch-prepared-live"),
+        "expected prepared unclaimed batch overlap: {conflicts:?}"
+    );
+    assert!(
+        !conflicts.iter().any(|c| matches!(
+            c["batch_id"].as_str(),
+            Some("batch-hist-claimed" | "batch-active-claimed")
+        )),
+        "historical or already-claimed batch must not report frozen conflict: {conflicts:?}"
     );
     assert!(
         !conflicts.iter().any(|c| c["key"] == "CL-303"),
@@ -102,10 +117,65 @@ fn verify_evidence_and_reviews(out: &Value) {
         "{reviews:?}"
     );
     assert!(
+        reviews.iter().any(|r| {
+            r["review_request_id"] == "rr-unscoped-open"
+                && r["confidence"] == "missing_or_stale_scope_data"
+        }),
+        "unscoped review with AGENTS.md instruction_refs must surface: {reviews:?}"
+    );
+    assert!(
+        carried.iter().any(|c| {
+            c["check_name"] == "unscoped_carried_check"
+                && c["confidence"] == "missing_or_stale_scope_data"
+        }),
+        "unscoped carried check must classify as missing_or_stale_scope_data: {carried:?}"
+    );
+    assert!(
         !reviews
             .iter()
             .any(|r| r["review_request_id"] == "rr-disjoint-open"),
         "{reviews:?}"
+    );
+}
+
+async fn verify_seed_relations_and_workspace_prefix(env: &Cl726Env, mcp: &mut Mcp) {
+    let rel = env
+        .call_ok(
+            mcp,
+            json!({
+                "project_id": PROJECT,
+                "task_id": "CL-308",
+                "paths": ["/workspaces/checklist/server/crates/checklist-store-native/src/file_scopes.rs"]
+            }),
+        )
+        .await;
+    let related = rel["related_tickets"].as_array().unwrap();
+    assert!(
+        !related.iter().any(|t| t["key"] == "CL-308"),
+        "seed task must be excluded from related_tickets: {related:?}"
+    );
+    assert!(
+        related
+            .iter()
+            .any(|t| t["key"] == "CL-309" && t["basis"]["kind"] == "ticket_relation"),
+        "direct relation neighbor CL-309 must be seeded and returned: {related:?}"
+    );
+    let confs = rel["active_scope_conflicts"].as_array().unwrap();
+    assert!(
+        confs
+            .iter()
+            .any(|c| c["key"] == "CL-301" && c["confidence"] == "confirmed_overlap"),
+        "workspace-prefixed path must match CL-301: {confs:?}"
+    );
+    let checks: Vec<&str> = rel["recommended_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["target"].as_str())
+        .collect();
+    assert!(
+        checks.contains(&"rust_crate:checklist-store-native"),
+        "workspace-prefixed path must map crate check: {checks:?}"
     );
 }
 

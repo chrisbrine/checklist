@@ -17,6 +17,7 @@ const HOST_PREFIXES: &str = "/srv/ /users/ /home/ /var/ /tmp/ /private/ /volumes
 pub(crate) struct ProposedPath {
     pub(crate) relative: String,
     pub(crate) canonical: String,
+    pub(crate) raw_canonical: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +50,14 @@ pub(crate) fn normalize_proposed_path(raw: &str) -> Result<ProposedPath, ReadErr
     if parts.is_empty() {
         return Err(invalid_path("path with at least one non-root segment"));
     }
-    let relative = parts.join("/");
+    let (rel_parts, stripped) = strip_workspace_segments(&parts);
+    let relative = rel_parts.join("/");
     let canonical = format!("/{relative}");
+    let raw_canonical = stripped.then(|| format!("/{}", parts.join("/")));
     Ok(ProposedPath {
         relative,
         canonical,
+        raw_canonical,
     })
 }
 
@@ -96,28 +100,28 @@ pub(crate) fn sanitize_stored_path(raw: &str) -> Option<String> {
     if s.is_empty() || s.contains(['\0', '\\']) || s.chars().any(char::is_control) {
         return None;
     }
-    let clean = strip_workspace_root(s);
-    let lower = clean.to_ascii_lowercase();
-    if HOST_PREFIXES
-        .split_ascii_whitespace()
-        .any(|p| lower.starts_with(p))
-    {
-        return None;
-    }
-    let parts = split_clean_segments(clean).ok()?;
-    (!parts.is_empty()).then(|| parts.join("/"))
-}
-
-fn strip_workspace_root(path: &str) -> &str {
-    for marker in ["/srv/ai/workspaces/", "/workspaces/"] {
-        if let Some(rest) = path.strip_prefix(marker)
-            && let Some((_, tail)) = rest.split_once('/')
-            && !tail.is_empty()
+    let parts = split_clean_segments(s).ok()?;
+    let (rel_parts, stripped) = strip_workspace_segments(&parts);
+    if !stripped {
+        let lower = s.to_ascii_lowercase();
+        if HOST_PREFIXES
+            .split_ascii_whitespace()
+            .any(|p| lower.starts_with(p))
         {
-            return tail;
+            return None;
         }
     }
-    path
+    (!rel_parts.is_empty()).then(|| rel_parts.join("/"))
+}
+
+fn strip_workspace_segments<'a>(parts: &'a [&'a str]) -> (&'a [&'a str], bool) {
+    if parts.len() > 4 && parts[0] == "srv" && parts[1] == "ai" && parts[2] == "workspaces" {
+        (&parts[4..], true)
+    } else if parts.len() > 2 && parts[0] == "workspaces" {
+        (&parts[2..], true)
+    } else {
+        (parts, false)
+    }
 }
 
 /// Match a proposed path against a stored reservation path without leaking host prefixes.

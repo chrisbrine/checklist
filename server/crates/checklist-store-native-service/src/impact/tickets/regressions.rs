@@ -102,7 +102,7 @@ fn format_finding(
     let (excerpt, truncated) = bound_excerpt(&f.body, EXCERPT_CHARS);
     let basis = if !bm.exact_path_hits.is_empty() {
         json!({"kind": "finding_path_reference", "exact_path_hits": bm.exact_path_hits})
-    } else if !p.confirmed_hits.is_empty() {
+    } else if !p.confirmed_hits.is_empty() || bm.token_hits.is_empty() {
         basis_for_profile(p)
     } else {
         json!({"kind": "finding_component_match", "matched_terms": bm.token_hits})

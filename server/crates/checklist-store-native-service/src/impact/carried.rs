@@ -8,19 +8,21 @@ use super::model::{
     CONFIRMED_OVERLAP, INFERRED_RISK, MISSING_OR_STALE, TicketProfile, basis_for_profile,
     review_source_ref, task_source_ref,
 };
-use super::paths::PathSignals;
+use super::paths::{PathSignals, TextMatch};
 use super::tickets::sort_by_confidence;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+type TicketCtx<'a> = (&'a CandidateTicketRow, &'a TicketProfile, &'a PathSignals);
+type OutBuf<'a> = (&'a mut BTreeSet<String>, &'a mut Vec<Value>);
+
 pub(crate) fn collect_manifest_carried(
     project: &str,
-    t: &CandidateTicketRow,
+    ctx: TicketCtx<'_>,
     m: &ManifestRow,
-    p: &TicketProfile,
-    signals: &PathSignals,
-    (seen, out): (&mut BTreeSet<String>, &mut Vec<Value>),
+    out: OutBuf<'_>,
 ) {
+    let (t, p, signals) = ctx;
     let prod = m.author_principal.as_deref().unwrap_or("implementer");
     let src = task_source_ref(project, "manifest", &m.id, (&t.id, &t.key, m.revision));
     let meta = (
@@ -30,13 +32,7 @@ pub(crate) fn collect_manifest_carried(
         m.digest.as_str(),
         "mcheck",
     );
-    push_passing_checks(
-        &m.evidence["checks"],
-        (t, p, signals),
-        meta,
-        &src,
-        (seen, out),
-    );
+    push_passing_checks(&m.evidence["checks"], ctx, meta, &src, (out.0, out.1));
     let evs = m.evidence["acceptance_evidence"]
         .as_array()
         .into_iter()
@@ -53,12 +49,14 @@ pub(crate) fn collect_manifest_carried(
             continue;
         };
         let name = r["check_name"].as_str().unwrap_or(tgt);
-        let hit = p.is_impacted() || signals.match_text(&format!("{name} {tgt}")).has_match();
-        if hit && seen.insert(format!("cref:{}:{tgt}:{sha}", m.id)) {
-            out.push(carried_entry(
+        let nm = signals.match_text(&format!("{name} {tgt}"));
+        let watch = p.is_impacted() || nm.has_match() || (p.in_triage && !p.has_recorded_scope);
+        if watch && out.0.insert(format!("cref:{}:{tgt}:{sha}", m.id)) {
+            out.1.push(carried_entry(
                 t,
                 p,
                 ("carried_evidence_ref", name, pr, tgt, sha),
+                &nm,
                 src.clone(),
             ));
         }
@@ -67,12 +65,17 @@ pub(crate) fn collect_manifest_carried(
 
 pub(crate) fn collect_review_carried(
     project: &str,
-    (t, p, signals): (&CandidateTicketRow, &TicketProfile, &PathSignals),
+    ctx: TicketCtx<'_>,
     reviews: &[ReviewRow],
-    (seen, out): (&mut BTreeSet<String>, &mut Vec<Value>),
+    out: OutBuf<'_>,
 ) {
     for rev in reviews {
-        let src = task_source_ref(project, "review", &rev.id, (&t.id, &t.key, rev.revision));
+        let src = task_source_ref(
+            project,
+            "review",
+            &rev.id,
+            (&ctx.0.id, &ctx.0.key, rev.revision),
+        );
         let meta = (
             "review_passing_check",
             rev.actor.as_str(),
@@ -80,16 +83,16 @@ pub(crate) fn collect_review_carried(
             "",
             "rcheck",
         );
-        push_passing_checks(&rev.checks, (t, p, signals), meta, &src, (seen, out));
+        push_passing_checks(&rev.checks, ctx, meta, &src, (out.0, out.1));
     }
 }
 
 fn push_passing_checks(
     checks: &Value,
-    (t, p, signals): (&CandidateTicketRow, &TicketProfile, &PathSignals),
+    (t, p, signals): TicketCtx<'_>,
     (kind, producer, target, sha, prefix): (&str, &str, &str, &str, &str),
     src: &Value,
-    (seen, out): (&mut BTreeSet<String>, &mut Vec<Value>),
+    (seen, out): OutBuf<'_>,
 ) {
     for check in checks.as_array().into_iter().flatten() {
         if !matches!(check["result"].as_str(), Some("pass" | "passed")) {
@@ -98,13 +101,14 @@ fn push_passing_checks(
         let Some(name) = check["name"].as_str().or_else(|| check["label"].as_str()) else {
             continue;
         };
-        if (p.is_impacted() || signals.match_text(name).has_match())
-            && seen.insert(format!("{prefix}:{target}:{name}"))
-        {
+        let nm = signals.match_text(name);
+        let watch = p.is_impacted() || nm.has_match() || (p.in_triage && !p.has_recorded_scope);
+        if watch && seen.insert(format!("{prefix}:{target}:{name}")) {
             out.push(carried_entry(
                 t,
                 p,
                 (kind, name, producer, target, sha),
+                &nm,
                 src.clone(),
             ));
         }
@@ -115,14 +119,20 @@ fn carried_entry(
     t: &CandidateTicketRow,
     p: &TicketProfile,
     (kind, name, producer, target, sha): (&str, &str, &str, &str, &str),
+    nm: &TextMatch,
     source_ref: Value,
 ) -> Value {
-    let conf = if !p.confirmed_hits.is_empty() {
-        CONFIRMED_OVERLAP
-    } else if p.is_impacted() || p.has_recorded_scope {
-        INFERRED_RISK
+    let (conf, basis) = if !p.confirmed_hits.is_empty() {
+        (CONFIRMED_OVERLAP, basis_for_profile(p))
+    } else if !p.is_impacted() && nm.has_match() {
+        (
+            INFERRED_RISK,
+            json!({"kind": "check_name_match", "exact_path_hits": nm.exact_path_hits, "matched_terms": nm.token_hits}),
+        )
+    } else if !p.has_recorded_scope {
+        (MISSING_OR_STALE, basis_for_profile(p))
     } else {
-        MISSING_OR_STALE
+        (INFERRED_RISK, basis_for_profile(p))
     };
     let why = format!(
         "Carried passing check '{name}' on {} (target {target}) requires fresh recheck if edited.",
@@ -133,7 +143,7 @@ fn carried_entry(
         "sha256": if sha.is_empty() { Value::Null } else { json!(sha) },
         "task_id": t.id, "key": t.key, "requires_fresh_recheck": true,
         "invalidation_performed": false, "confidence": conf, "reason": why,
-        "basis": basis_for_profile(p), "source_ref": source_ref
+        "basis": basis, "source_ref": source_ref
     })
 }
 
@@ -153,12 +163,10 @@ pub(crate) fn collect_independent_reviews(
         let Some(p) = profiles.get(&rr.task_id) else {
             continue;
         };
-        let watch = p.is_impacted() || (p.in_triage && !p.has_recorded_scope);
-        if !watch {
+        if !(p.is_impacted() || (p.in_triage && !p.has_recorded_scope)) {
             continue;
         }
         let att = active.get(rr.review_request_id.as_str()).copied();
-        let why = review_reason(rr, p);
         let meta = (
             rr.task_id.as_str(),
             rr.task_key.as_str(),
@@ -178,8 +186,8 @@ pub(crate) fn collect_independent_reviews(
             "active_review_attempt_id": att.map(|a| a.attempt_id.as_str()),
             "reviewer_session_id": att.and_then(|a| a.session_id.as_deref()),
             "review_invalidated": false, "review_dispatched": false,
-            "confidence": p.confidence(), "reason": why, "basis": basis_for_profile(p),
-            "source_ref": src
+            "confidence": p.confidence(), "reason": review_reason(rr, p),
+            "basis": basis_for_profile(p), "source_ref": src
         }));
     }
     sort_by_confidence(&mut out);
