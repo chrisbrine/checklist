@@ -1,21 +1,16 @@
 //! Bounded streaming inspection of child Claude compaction transcripts (CL-839).
 
-use serde::Deserialize;
+pub(crate) use crate::wire::{
+    BG_COMPACT_TITLE, EventStamp, ForkedFrom, LineFields, LineRead, MAX_LINE_BYTES, MsgContent,
+    is_non_bg_title, line_identity_ok, parse_distinct_uuid, parse_nonblank, read_bounded_line,
+};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Seek, SeekFrom},
 };
 use uuid::Uuid;
 
-pub(crate) const BG_COMPACT_TITLE: &str = "T3 Code (background compaction)";
-pub(crate) const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const TAIL_SAMPLE_COUNT: usize = 4;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EventStamp {
-    pub(crate) uuid: String,
-    pub(crate) kind: Option<String>,
-}
 
 pub(crate) struct ChildCompaction {
     pub(crate) parent_id: Uuid,
@@ -30,53 +25,6 @@ pub(crate) struct ChildCompaction {
     pub(crate) boundary_len: usize,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ForkedFrom {
-    pub(crate) session_id: String,
-    pub(crate) message_uuid: String,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct CompactMetadata {
-    pub(crate) trigger: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub(crate) enum MsgContent {
-    Text(String),
-    Other(serde::de::IgnoredAny),
-}
-
-#[derive(Deserialize)]
-pub(crate) struct MsgWrapper {
-    pub(crate) content: Option<MsgContent>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LineFields {
-    #[serde(rename = "type")]
-    pub(crate) kind: Option<String>,
-    pub(crate) subtype: Option<String>,
-    pub(crate) uuid: Option<String>,
-    pub(crate) parent_uuid: Option<String>,
-    pub(crate) logical_parent_uuid: Option<String>,
-    pub(crate) session_id: Option<String>,
-    pub(crate) is_sidechain: Option<bool>,
-    pub(crate) is_compact_summary: Option<bool>,
-    pub(crate) is_meta: Option<bool>,
-    pub(crate) cwd: Option<String>,
-    pub(crate) entrypoint: Option<String>,
-    pub(crate) operation: Option<String>,
-    pub(crate) content: Option<String>,
-    pub(crate) custom_title: Option<String>,
-    pub(crate) forked_from: Option<ForkedFrom>,
-    pub(crate) compact_metadata: Option<CompactMetadata>,
-    pub(crate) message: Option<MsgWrapper>,
-}
-
 /// Stream `child_id.jsonl` through its background-compaction switchover and verify
 /// every structural invariant before any new turn.
 pub(crate) fn inspect_child(
@@ -86,16 +34,15 @@ pub(crate) fn inspect_child(
     file.seek(SeekFrom::Start(0))?;
     let (mut reader, mut buf, mut offset) = (BufReader::new(file), Vec::new(), 0u64);
     let mut state = ChildScan::new(child_id);
-    while let Some(n) = read_bounded_line(&mut reader, &mut buf)? {
+    loop {
+        let n = match read_bounded_line(&mut reader, &mut buf)? {
+            LineRead::Eof => break,
+            LineRead::TooLong => return Ok(None),
+            LineRead::Line(n) => n,
+        };
         let line_off = offset;
         offset += n as u64;
-        let Some(parsed) = parse_nonblank(&buf) else {
-            continue;
-        };
-        let Some(line) = parsed else {
-            return Ok(None);
-        };
-        match state.visit(line, line_off, n) {
+        match visit_child_line(&mut state, &buf, line_off, n) {
             Visit::Continue => {}
             Visit::Stop => {
                 state.prefix_end = offset;
@@ -108,6 +55,16 @@ pub(crate) fn inspect_child(
         state.prefix_end = offset;
     }
     Ok(state.finish())
+}
+
+fn visit_child_line(state: &mut ChildScan, buf: &[u8], line_off: u64, n: usize) -> Visit {
+    let Some(parsed) = parse_nonblank(buf) else {
+        return Visit::Continue;
+    };
+    let Some(line) = parsed else {
+        return Visit::Reject;
+    };
+    state.visit(line, line_off, n)
 }
 
 enum Visit {
@@ -271,38 +228,6 @@ impl ChildScan {
     }
 }
 
-pub(crate) fn parse_nonblank(buf: &[u8]) -> Option<Option<LineFields>> {
-    (!buf.iter().all(u8::is_ascii_whitespace))
-        .then(|| serde_json::from_slice::<LineFields>(buf).ok())
-}
-
-pub(crate) fn read_bounded_line(
-    reader: &mut BufReader<&mut File>,
-    buf: &mut Vec<u8>,
-) -> io::Result<Option<usize>> {
-    buf.clear();
-    let n = reader
-        .take((MAX_LINE_BYTES + 1) as u64)
-        .read_until(b'\n', buf)?;
-    Ok((n > 0 && n <= MAX_LINE_BYTES).then_some(n))
-}
-
-pub(crate) fn line_identity_ok(line: &LineFields, expected_sid: &str) -> bool {
-    line.is_sidechain != Some(true)
-        && line
-            .session_id
-            .as_deref()
-            .is_none_or(|sid| sid == expected_sid)
-}
-
-pub(crate) fn is_non_bg_title(line: &LineFields) -> bool {
-    line.kind.as_deref() == Some("custom-title")
-        && line
-            .custom_title
-            .as_deref()
-            .is_some_and(|t| !t.is_empty() && t != BG_COMPACT_TITLE)
-}
-
 fn is_real_post_compact_turn(line: &LineFields) -> bool {
     match line.kind.as_deref() {
         Some("assistant") => true,
@@ -315,10 +240,4 @@ fn is_real_post_compact_turn(line: &LineFields) -> bool {
         }
         _ => false,
     }
-}
-
-pub(crate) fn parse_distinct_uuid(raw: &str, self_id: Uuid) -> Option<Uuid> {
-    (raw.len() == 36)
-        .then(|| Uuid::parse_str(raw).ok())?
-        .filter(|id| !id.is_nil() && *id != self_id)
 }

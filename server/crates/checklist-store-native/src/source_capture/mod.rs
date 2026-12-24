@@ -19,6 +19,17 @@ fn rule(code: &'static str) -> ReadError {
     ReadError::Rule(code, json!({}))
 }
 
+pub(super) async fn stale_capture(
+    db: &mut sqlx::PgConnection,
+    target: (&str, &str, &str),
+    caller: (&str, i64, &str),
+    revs: (i64, i64),
+) -> ReadError {
+    match checklist_store_claim_stale::stale_capture_fault(db, target, caller, revs).await {
+        Ok(fault) | Err(fault) => fault.into(),
+    }
+}
+
 fn stale(reason: &str, expected: Value, actual: Value) -> ReadError {
     Fault::stale_evidence(
         reason,
@@ -76,6 +87,21 @@ fn uuid(value: &Value) -> Result<Uuid, Error> {
 
 fn sha(value: &Value) -> Result<Digest, Error> {
     serde_json::from_value(value.clone()).map_err(|_| Error::InvalidInput)
+}
+
+fn relative(value: &Value) -> Result<&str, Error> {
+    value
+        .as_str()
+        .filter(|path| {
+            !path.is_empty()
+                && path.len() <= 1024
+                && !path.contains(['\\', ':'])
+                && !path.chars().any(char::is_control)
+                && !path.split('/').any(|part| {
+                    matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git")
+                })
+        })
+        .ok_or(Error::InvalidInput)
 }
 
 /// Require the source fingerprint as well as the ID at submission. Imported

@@ -114,7 +114,7 @@ async fn apply_inner(
     if task != prepared.task || !storage.is_subset(&prepared.fences.storage) {
         return Err(retry_discovery(db).await);
     }
-    let worker = verified_worker(db, p, &subject).await?;
+    let worker = verified_worker(db, p, &task, &subject).await?;
     verify_files(args, proof, &worker)?;
     let mut work = load_work(db, p, &task, &subject, worker, proof).await?;
     let output = match method {
@@ -140,6 +140,7 @@ struct Application<'a> {
 async fn verified_worker(
     db: &mut PgConnection,
     p: &str,
+    task: &str,
     subject: &Subject<'_>,
 ) -> WorkResult<Option<Binding>> {
     let worker = match *subject {
@@ -150,7 +151,10 @@ async fn verified_worker(
         } => {
             let worker = binding(db, p, session).await?;
             if worker.principal != principal || worker.generation != generation {
-                return Err(Fault::code("STALE_CLAIM"));
+                let ticket = tickets::raw(db, p, task).await?;
+                return Err(checklist_store_claim_stale::stale_session_generation(
+                    &ticket, task, session,
+                ));
             }
             Some(worker)
         }

@@ -1,6 +1,6 @@
 //! Publication and review checks for a machine's verified source object.
 
-use super::{FORMAT, exact_fields, id, object_error, positive, rule, sha, uuid};
+use super::{FORMAT, exact_fields, id, object_error, positive, relative, rule, sha, uuid};
 
 use checklist_domain::identity::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret};
 use checklist_store_admission::{
@@ -225,12 +225,15 @@ impl Registration {
         .bind(&target.attempt)
         .fetch_optional(&mut *db)
         .await?;
+        let scope = (&self.project[..], &target.task[..], &target.attempt[..]);
+        let caller = (&self.session[..], self.generation, &target.workspace[..]);
+        let revs = (target.ticket_revision, target.attempt_revision);
         let Some((_, acceptance)) =
             revisions.filter(|(revision, _)| *revision == target.ticket_revision)
         else {
-            return Err(rule("STALE_CLAIM"));
+            return Err(super::stale_capture(db, scope, caller, revs).await);
         };
-        let binding: Binding = sqlx::query_as(include_str!("binding.sql"))
+        let Some(binding): Option<Binding> = sqlx::query_as(include_str!("binding.sql"))
             .bind(&self.project)
             .bind(&self.session)
             .bind(self.generation)
@@ -241,7 +244,9 @@ impl Registration {
             .bind(target.root_fingerprint.as_bytes())
             .fetch_optional(&mut *db)
             .await?
-            .ok_or_else(|| rule("STALE_CLAIM"))?;
+        else {
+            return Err(super::stale_capture(db, scope, caller, revs).await);
+        };
         self.verify(&binding)?;
         Ok((binding, acceptance))
     }
@@ -386,21 +391,6 @@ fn normalize_instructions(input: &Value, object: Uuid, source_sha: Digest) -> Re
         result.push(item);
     }
     Ok(json!(result))
-}
-
-fn relative(value: &Value) -> Result<&str, Error> {
-    value
-        .as_str()
-        .filter(|path| {
-            !path.is_empty()
-                && path.len() <= 1024
-                && !path.contains(['\\', ':'])
-                && !path.chars().any(char::is_control)
-                && !path.split('/').any(|part| {
-                    matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git")
-                })
-        })
-        .ok_or(Error::InvalidInput)
 }
 
 fn validate_capture(capture: &Value) -> Result<(), Error> {

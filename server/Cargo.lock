@@ -1775,6 +1775,7 @@ dependencies = [
  "checklist-domain",
  "checklist-object-operations",
  "checklist-store-admission",
+ "checklist-store-claim-stale",
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-projects",
@@ -2040,6 +2041,7 @@ name = "checklist-store-review"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-store-claim-stale",
  "checklist-store-core",
  "checklist-store-projects",
  "ring",

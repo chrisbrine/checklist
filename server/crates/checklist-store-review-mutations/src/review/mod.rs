@@ -79,14 +79,6 @@ struct Review<'a> {
 }
 
 impl Review<'_> {
-    fn claim(&self) -> checklist_store_review::claim::Claim<'_> {
-        checklist_store_review::claim::Claim {
-            task: self.task,
-            current_attempt: attempt_id(&self.ticket),
-            actor: &self.actor,
-        }
-    }
-
     async fn load<'a>(
         db: &mut PgConnection,
         project_id: &'a str,

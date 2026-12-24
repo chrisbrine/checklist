@@ -5277,8 +5277,8 @@
       "sql": "SELECT a.id::text, a.session_id::text, s.state, s.ended_at IS NOT NULL, (a.authority_incarnation IS NOT DISTINCT FROM i.incarnation AND a.authority_epoch IS NOT DISTINCT FROM i.authority_epoch) AS same_store FROM checklist.attempts a CROSS JOIN checklist.installation i LEFT JOIN checklist.sessions s ON s.id = a.session_id WHERE i.singleton AND a.project_id=$1 AND a.task_id=$2 AND a.state='active' AND a.parent_attempt_id IS NULL ORDER BY COALESCE(a.review_request_id = $3, false) DESC, a.started_at DESC LIMIT 1",
       "sites": [
         {
-          "crate": "checklist-store-review",
-          "file": "server/crates/checklist-store-review/src/helpers.rs",
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/review.rs",
           "function": "active_review_conflict",
           "kind": "query_as"
         }
@@ -6205,6 +6205,18 @@
           "crate": "checklist-store-agent-service",
           "file": "server/crates/checklist-store-agent-service/src/handoff_prepare/db_triage.rs",
           "function": "load_triage_header_and_members",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "3a0b055fab7c",
+      "sql": "SELECT t.revision::bigint AS revision, t.active_attempt_id::text AS active_attempt_id, s.category::text AS status_category, t.purged, t.trashed FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id = t.project_id AND s.id = t.status_id WHERE t.project_id = $1 AND t.id = $2",
+      "sites": [
+        {
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/capture.rs",
+          "function": "load_ticket",
           "kind": "query_as"
         }
       ]
@@ -8223,6 +8235,18 @@
           "file": "server/crates/checklist-store-native-service/src/desktop_observations/observations.rs",
           "function": "record_open_result",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "4fc1d8c8274e",
+      "sql": "SELECT COALESCE( h.provider = c.provider AND h.native_subagent_id IS NOT DISTINCT FROM c.native_subagent_id AND h.reported_uuid_collision IS NULL AND c.reported_uuid_collision IS NULL AND ( (h.native_conversation_id IS NOT NULL AND h.native_conversation_id = c.native_conversation_id) OR ( h.reported_conversation_uuid IS NOT NULL AND h.conversation_proof_location IS NOT NULL AND c.conversation_proof_location IS NOT NULL AND h.native_subagent_id IS NULL AND c.native_subagent_id IS NULL AND h.parent_session_id IS NULL AND c.parent_session_id IS NULL AND h.reported_conversation_uuid = c.reported_conversation_uuid ) ), false ) FROM checklist.sessions h JOIN checklist.sessions c ON c.id = $2 WHERE h.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/stale.rs",
+          "function": "same_native_conversation",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -11746,6 +11770,18 @@
       ]
     },
     {
+      "id": "7339f6e90bb7",
+      "sql": "SELECT a.id::text AS id, a.task_id::text AS task_id, a.state::text AS state, a.phase::text AS phase, a.session_id::text AS session_id, a.authorization_generation::bigint AS generation, a.revision::bigint AS revision, a.details->>'workspace_id' AS workspace_id, a.parent_attempt_id::text AS parent_attempt_id, (i.incarnation IS NOT DISTINCT FROM a.authority_incarnation AND i.authority_epoch IS NOT DISTINCT FROM a.authority_epoch) AS same_store FROM checklist.installation i JOIN checklist.attempts a ON a.project_id = $1 AND a.id = $2 WHERE i.singleton",
+      "sites": [
+        {
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/capture.rs",
+          "function": "load_attempt",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "7357ca49b891",
       "sql": "WITH RECURSIVE direct(family, tbl, doc) AS ( SELECT 'attachments','attachments',to_jsonb(t) FROM checklist.attachments t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'attempts','attempts',to_jsonb(t) FROM checklist.attempts t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'archive_jobs','storage_jobs',to_jsonb(j) FROM checklist.storage_jobs j WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup' AND state IN ('completed','canceled') UNION ALL SELECT 'cleanup_preview','cleanup_previews', to_jsonb(p)||jsonb_build_object('payload_sha256',encode(body.sha256,'hex')) FROM checklist.cleanup_previews p LEFT JOIN checklist.payloads body ON body.id=p.payload_id WHERE p.project_id=$1 AND p.task_id=$2 UNION ALL SELECT 'directions','direction_dispositions',to_jsonb(t) FROM checklist.direction_dispositions t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'findings','findings',to_jsonb(t) FROM checklist.findings t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'handoffs','handoffs',to_jsonb(t) FROM checklist.handoffs t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'manifests','manifests',to_jsonb(t) FROM checklist.manifests t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'messages','messages',to_jsonb(t) FROM checklist.messages t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'relations','relations',to_jsonb(t) FROM checklist.relations t WHERE project_id=$1 AND source_task_id=$2 UNION ALL SELECT 'requests','human_requests',to_jsonb(t) FROM checklist.human_requests t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'reviews','reviews',to_jsonb(t) FROM checklist.reviews t WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'review_requests','review_requests',to_jsonb(t) FROM checklist.review_requests t WHERE project_id=$1 AND task_id=$2 ), linked(family, tbl, doc) AS ( SELECT 'responses','request_responses',to_jsonb(r) FROM checklist.request_responses r JOIN checklist.human_requests h ON (h.project_id,h.id)=(r.project_id,r.request_id) WHERE h.project_id=$1 AND h.task_id=$2 UNION ALL SELECT 'deliveries','deliveries',to_jsonb(d) FROM checklist.deliveries d JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id) WHERE m.project_id=$1 AND m.task_id=$2 UNION ALL SELECT 'archive_job_pages','storage_job_descriptor_pages',to_jsonb(p)||jsonb_build_object('id',p.page_id) FROM direct j CROSS JOIN LATERAL ( SELECT p.* FROM checklist.storage_job_descriptor_pages p WHERE p.project_id=$1 AND p.job_id=(j.doc->>'id') COLLATE \"C\" OFFSET 0 ) p WHERE j.family='archive_jobs' ), owners(id) AS ( SELECT ($2::text COLLATE \"C\") UNION SELECT (doc->>'id') COLLATE \"C\" FROM direct UNION SELECT (doc->>'id') COLLATE \"C\" FROM linked ), workflow_seed(id) AS ( SELECT w.id::text COLLATE \"C\" FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.task_id=$2 UNION SELECT w.id::text COLLATE \"C\" FROM owners o CROSS JOIN LATERAL ( SELECT w.id FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.parent_id=o.id AND w.task_id IS NULL OFFSET 0 ) w ), workflow(id) AS ( SELECT id FROM workflow_seed UNION SELECT w.id::text COLLATE \"C\" FROM workflow p CROSS JOIN LATERAL ( SELECT w.id FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.parent_id=p.id AND (w.task_id IS NULL OR w.task_id=$2) OFFSET 0 ) w ), selected AS ( SELECT * FROM direct UNION ALL SELECT * FROM linked UNION ALL SELECT 'workflow','workflow_records',to_jsonb(w) FROM workflow c CROSS JOIN LATERAL ( SELECT * FROM checklist.workflow_records w WHERE w.id=c.id OFFSET 0 ) w UNION ALL SELECT 'import','import_records',to_jsonb(r) FROM workflow p CROSS JOIN LATERAL ( SELECT * FROM checklist.import_records r WHERE r.project_id=$1 AND r.import_receipt_id=p.id OFFSET 0 ) r ) SELECT family, doc->>'id' AS id, CASE WHEN tbl='cleanup_previews' THEN doc->>'preview_id' END AS alias, checklist.epic_reference_source_id(tbl,'record',doc)::text AS source_id, encode(sha256(convert_to(doc::text,'UTF8')),'hex') AS hash FROM selected ORDER BY family,id LIMIT $3",
       "sites": [
@@ -13118,15 +13154,9 @@
       "sql": "SELECT s.principal::text,s.authorization_generation::bigint AS generation,s.provider, s.native_installation::text AS installation,bw.binding_scope::text AS domain,COALESCE(w.id,bw.id)::text AS workspace, COALESCE(w.revision,bw.revision)::bigint AS workspace_revision,  CASE WHEN b.attestation->'roles' ? 'worker' AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='[\"full\"]'::jsonb AND g.capabilities='[\"full\"]'::jsonb AND COALESCE(wc.capabilities,bwc.capabilities)='[\"full\"]'::jsonb THEN (b.attestation->'roles')||'[\"reviewer\",\"orchestrator\"]'::jsonb ELSE b.attestation->'roles' END AS roles FROM checklist.sessions s JOIN checklist.issuer_bindings i ON i.id=s.id JOIN checklist.identity_broker_sessions b ON b.session_id=s.id JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=$1 JOIN checklist.project_grants g ON g.issuer_id=s.id AND g.project_id=sp.project_id JOIN checklist.issuer_bindings machine ON machine.id=s.machine_id AND machine.kind='machine' JOIN checklist.identity_machines im ON im.issuer_id=machine.id AND im.providers ? s.provider JOIN checklist.workspace_grants bw ON bw.id=b.workspace_id AND bw.machine_id=machine.id AND bw.revision=b.workspace_revision AND bw.revoked_at IS NULL AND bw.binding_scope=b.attestation->>'binding_scope' JOIN checklist.identity_workspace_capabilities bwc ON bwc.workspace_id=bw.id JOIN checklist.project_grants pg_primary ON pg_primary.project_id=bw.project_id AND pg_primary.issuer_id=s.id AND pg_primary.workspace_id=bw.id AND pg_primary.revoked_at IS NULL JOIN checklist.project_grants mg_primary ON mg_primary.project_id=bw.project_id AND mg_primary.issuer_id=machine.id AND mg_primary.generation=b.machine_grant_generation AND mg_primary.revoked_at IS NULL AND (mg_primary.workspace_id IS NULL OR mg_primary.workspace_id=bw.id) JOIN checklist.project_grants mg ON mg.project_id=sp.project_id AND mg.issuer_id=machine.id AND mg.revoked_at IS NULL JOIN checklist.projects p ON p.id=sp.project_id LEFT JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=g.workspace_id AND w.project_id=sp.project_id AND w.machine_id=machine.id AND w.binding_scope=bw.binding_scope AND w.revoked_at IS NULL AND (w.id=bw.id OR checklist.container_scope(bw.binding_scope)) AND (mg.workspace_id IS NULL OR mg.workspace_id=w.id) LEFT JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.native_installation IS NOT NULL AND s.native_conversation_id IS NOT NULL AND i.kind='agent_session' AND i.principal=s.principal AND i.generation=s.authorization_generation AND sp.generation=s.authorization_generation AND sp.status='active' AND machine.generation=b.machine_generation AND i.revoked_at IS NULL AND machine.revoked_at IS NULL AND g.revoked_at IS NULL AND ( (w.id IS NOT NULL AND wc.workspace_id IS NOT NULL AND w.permission='write') OR (sp.workspace_id IS NULL AND g.workspace_id IS NULL AND mg.workspace_id IS NULL AND im.all_projects AND checklist.container_scope(bw.binding_scope) AND NOT p.archived AND bw.permission='write') )",
       "sites": [
         {
-          "crate": "checklist-store-review",
-          "file": "server/crates/checklist-store-review/src/claim.rs",
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/review_claim.rs",
           "function": "lookup",
-          "kind": "query_as"
-        },
-        {
-          "crate": "checklist-store-review",
-          "file": "server/crates/checklist-store-review/src/submit_prepare/db.rs",
-          "function": "read_binding",
           "kind": "query_as"
         }
       ]
@@ -22169,8 +22199,8 @@
       "sql": "SELECT a.id::text,a.task_id::text AS task,a.principal::text,a.session_id::text AS session, a.revision::bigint,a.authorization_generation::bigint AS generation,a.token_epoch AS epoch, a.manifest_id::text AS manifest,a.review_request_id::text AS request,a.gate,a.phase,a.state, a.policy_revision::bigint,a.return_triage_id::text AS return_triage,a.details, a.token_verifier::bytea AS verifier,a.parent_attempt_id::text AS parent, COALESCE(a.authority_incarnation=i.incarnation AND a.authority_epoch=i.authority_epoch,false) AS same_store FROM checklist.attempts a CROSS JOIN checklist.installation i WHERE a.project_id=$1 AND a.id=$2 AND i.singleton",
       "sites": [
         {
-          "crate": "checklist-store-review",
-          "file": "server/crates/checklist-store-review/src/claim.rs",
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/review_claim.rs",
           "function": "load",
           "kind": "query_as"
         }
@@ -23169,18 +23199,6 @@
           "file": "server/crates/checklist-store-project-access/src/operations.rs",
           "function": "project_operation",
           "kind": "query_as"
-        }
-      ]
-    },
-    {
-      "id": "e3f053346d0e",
-      "sql": "SELECT COALESCE( h.provider = c.provider AND h.native_subagent_id IS NOT DISTINCT FROM c.native_subagent_id AND ( (h.native_conversation_id IS NOT NULL AND h.native_conversation_id = c.native_conversation_id) OR ( h.reported_conversation_uuid IS NOT NULL AND h.conversation_proof_location IS NOT NULL AND c.conversation_proof_location IS NOT NULL AND h.reported_conversation_uuid = c.reported_conversation_uuid ) ), false ) FROM checklist.sessions h JOIN checklist.sessions c ON c.id = $2 WHERE h.id = $1",
-      "sites": [
-        {
-          "crate": "checklist-store-claim-stale",
-          "file": "server/crates/checklist-store-claim-stale/src/stale.rs",
-          "function": "same_native_conversation",
-          "kind": "query_scalar"
         }
       ]
     },
@@ -25772,8 +25790,8 @@
       "sql": "SELECT s.principal::text,s.authorization_generation::bigint AS generation,s.provider, s.native_installation::text AS installation,bw.binding_scope::text AS domain,COALESCE(w.id,bw.id)::text AS workspace, COALESCE(w.revision,bw.revision)::bigint AS workspace_revision,  CASE WHEN b.attestation->'roles' ? 'worker' AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='[\"full\"]'::jsonb AND g.capabilities='[\"full\"]'::jsonb AND COALESCE(wc.capabilities,bwc.capabilities)='[\"full\"]'::jsonb THEN (b.attestation->'roles')||'[\"reviewer\",\"orchestrator\"]'::jsonb ELSE b.attestation->'roles' END AS roles FROM checklist.sessions s JOIN checklist.issuer_bindings i ON i.id=s.id JOIN checklist.identity_broker_sessions b ON b.session_id=s.id JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=$1 JOIN checklist.project_grants g ON g.issuer_id=s.id AND g.project_id=sp.project_id JOIN checklist.issuer_bindings machine ON machine.id=s.machine_id AND machine.kind='machine' JOIN checklist.identity_machines im ON im.issuer_id=machine.id AND im.providers ? s.provider JOIN checklist.workspace_grants bw ON bw.id=b.workspace_id AND bw.machine_id=machine.id AND bw.revision=b.workspace_revision AND bw.revoked_at IS NULL AND bw.binding_scope=b.attestation->>'binding_scope' JOIN checklist.identity_workspace_capabilities bwc ON bwc.workspace_id=bw.id JOIN checklist.project_grants pg_primary ON pg_primary.project_id=bw.project_id AND pg_primary.issuer_id=s.id AND pg_primary.workspace_id=bw.id AND pg_primary.revoked_at IS NULL JOIN checklist.project_grants mg_primary ON mg_primary.project_id=bw.project_id AND mg_primary.issuer_id=machine.id AND mg_primary.generation=b.machine_grant_generation AND mg_primary.revoked_at IS NULL AND (mg_primary.workspace_id IS NULL OR mg_primary.workspace_id=bw.id) JOIN checklist.project_grants mg ON mg.project_id=sp.project_id AND mg.issuer_id=machine.id AND mg.revoked_at IS NULL JOIN checklist.projects p ON p.id=sp.project_id LEFT JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=g.workspace_id AND w.project_id=sp.project_id AND w.machine_id=machine.id AND w.binding_scope=bw.binding_scope AND w.revoked_at IS NULL AND (w.id=bw.id OR checklist.container_scope(bw.binding_scope)) AND (mg.workspace_id IS NULL OR mg.workspace_id=w.id) LEFT JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.native_installation IS NOT NULL AND s.native_conversation_id IS NOT NULL AND i.kind='agent_session' AND i.principal=s.principal AND i.generation=s.authorization_generation AND sp.generation=s.authorization_generation AND sp.status='active' AND machine.generation=b.machine_generation AND i.revoked_at IS NULL AND machine.revoked_at IS NULL AND g.revoked_at IS NULL AND ( (w.id IS NOT NULL AND wc.workspace_id IS NOT NULL AND w.permission='write') OR (sp.workspace_id IS NULL AND g.workspace_id IS NULL AND mg.workspace_id IS NULL AND im.all_projects AND checklist.container_scope(bw.binding_scope) AND NOT p.archived AND bw.permission='write') ) FOR SHARE OF s,i,b,sp,g,bw,bwc,machine,im,pg_primary,mg_primary,mg",
       "sites": [
         {
-          "crate": "checklist-store-review",
-          "file": "server/crates/checklist-store-review/src/claim.rs",
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/review_claim.rs",
           "function": "lookup",
           "kind": "query_as"
         }

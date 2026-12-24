@@ -12,7 +12,7 @@ pub(super) async fn previous(
         || old.parent.is_some()
         || !old.same_store(work.generation)
     {
-        return Err(Fault::code("STALE_CLAIM"));
+        return Err(claims::stale_for_attempt(db, work, &old).await?);
     }
     if old.session.as_deref() == Some(&target.session) {
         if !target.holds(&old) {

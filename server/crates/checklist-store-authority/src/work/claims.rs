@@ -1,6 +1,5 @@
 mod acquire; mod checkpoint; mod checkpoint_details; mod credential; mod owner_closure; mod recovery;
-pub(super) use checkpoint::checkpoint;
-pub(super) use credential::recover_credential;
+pub(super) use {checkpoint::checkpoint, checkpoint_details::stale_for_attempt, credential::recover_credential};
 
 use super::{
     Binding, FrozenClaim, Result, Work, arg_revision,
@@ -260,7 +259,7 @@ fn require_owner_release(work: &Work<'_>, attempt: &Attempt, args: &Value) -> Re
         || attempt.generation.is_some()
         || work.ticket["active_attempt_id"].as_str() != Some(&attempt.id)
     {
-        return Err(Fault::code("STALE_CLAIM"));
+        return Err(checklist_store_claim_stale::stale_no_active_attempt(&work.ticket, work.task, Some(&attempt.id)));
     }
     if attempt.phase == "review" && (attempt.request.is_none() || attempt.manifest.is_none()) {
         return Err(Fault::code("REVIEW_TARGET_MISMATCH"));

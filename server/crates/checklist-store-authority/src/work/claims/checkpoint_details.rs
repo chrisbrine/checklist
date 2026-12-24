@@ -63,29 +63,13 @@ pub(super) fn stale_snapshot<'a>(
     }
 }
 
-pub(super) async fn stale_for_attempt(
+pub(in crate::work) async fn stale_for_attempt(
     db: &mut PgConnection,
     work: &Work<'_>,
     attempt: &attempts::Attempt,
 ) -> Result<Fault> {
     let snap = stale_snapshot(work, attempt);
     checklist_store_claim_stale::stale_for_attempt(db, &work.ticket, work.task, &snap).await
-}
-
-pub(super) async fn authenticate_checkpoint(
-    db: &mut PgConnection,
-    work: &Work<'_>,
-    args: &Value,
-) -> Result<attempts::Attempt> {
-    match attempts::authenticate(db, work, args).await {
-        Ok(attempt) => Ok(attempt),
-        Err(Fault::Rule("STALE_CLAIM", _)) => {
-            let attempt =
-                attempts::load(db, work.project, crate::projects::id(&args["attempt_id"])?).await?;
-            Err(stale_for_attempt(db, work, &attempt).await?)
-        }
-        Err(other) => Err(other),
-    }
 }
 
 pub(super) fn check_expected_revision(args: &Value, attempt: &attempts::Attempt) -> Result<()> {

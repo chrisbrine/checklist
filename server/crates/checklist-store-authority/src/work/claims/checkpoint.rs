@@ -1,6 +1,6 @@
 use super::checkpoint_details::{
-    PriorCheckpoint, StructuredCheckpoint, authenticate_checkpoint, check_expected_revision,
-    load_changes_since_prior, load_prior_checkpoint, load_required_dependencies, prepare_report,
+    PriorCheckpoint, StructuredCheckpoint, check_expected_revision, load_changes_since_prior,
+    load_prior_checkpoint, load_required_dependencies, prepare_report,
 };
 use super::{Result, Work, attempts, eligible, reservations, scope_input};
 use crate::WorkProofs;
@@ -18,7 +18,7 @@ pub(in crate::work) async fn checkpoint(
     args: &Value,
     proofs: WorkProofs<'_>,
 ) -> Result<Value> {
-    let mut attempt = authenticate_checkpoint(db, work, args).await?;
+    let mut attempt = attempts::authenticate(db, work, args).await?;
     check_expected_revision(args, &attempt)?;
     let scopes = maybe_adjust_scopes(db, work, &attempt, method, args, proofs.files).await?;
     let is_cp = method == "work_checkpoint";

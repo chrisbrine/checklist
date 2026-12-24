@@ -9,6 +9,7 @@ checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-domain = { path = "../checklist-domain" }
 checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-store-claim-stale = { path = "../checklist-store-claim-stale" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 serde_json.workspace = true

@@ -1,8 +1,8 @@
 //! Parent-transcript head/tail inspection and parent-child lineage matching (CL-839).
 
 use crate::scan::{
-    ChildCompaction, EventStamp, LineFields, MAX_LINE_BYTES, is_non_bg_title, line_identity_ok,
-    parse_distinct_uuid, parse_nonblank, read_bounded_line,
+    ChildCompaction, EventStamp, LineFields, LineRead, MAX_LINE_BYTES, is_non_bg_title,
+    line_identity_ok, parse_distinct_uuid, parse_nonblank, read_bounded_line,
 };
 use std::{
     collections::BTreeMap,
@@ -120,8 +120,10 @@ fn scan_head(
     file.seek(SeekFrom::Start(0))?;
     let (mut reader, mut buf, mut read_total) = (BufReader::new(file), Vec::new(), 0u64);
     while read_total < HEAD_SCAN_LIMIT {
-        let Some(n) = read_bounded_line(&mut reader, &mut buf)? else {
-            return Ok(true);
+        let n = match read_bounded_line(&mut reader, &mut buf)? {
+            LineRead::Eof => return Ok(true),
+            LineRead::TooLong => return Ok(false),
+            LineRead::Line(n) => n,
         };
         read_total += n as u64;
         let Some(parsed) = parse_nonblank(&buf) else {
@@ -142,28 +144,46 @@ type ParentTail = (EventStamp, BTreeMap<String, EventStamp>, bool);
 fn read_parent_tail(file: &mut File, expected: &str, start: u64) -> io::Result<Option<ParentTail>> {
     file.seek(SeekFrom::Start(start))?;
     let (mut reader, mut buf) = (BufReader::new(file), Vec::new());
-    if start > 0 && read_bounded_line(&mut reader, &mut buf)?.is_none() {
+    if start > 0 && !matches!(read_bounded_line(&mut reader, &mut buf)?, LineRead::Line(_)) {
         return Ok(None);
     }
     let (mut last, mut stamps, mut titled) = (None, BTreeMap::new(), false);
-    while read_bounded_line(&mut reader, &mut buf)?.is_some() {
-        let Some(Some(line)) = parse_nonblank(&buf) else {
-            continue;
-        };
-        if !line_identity_ok(&line, expected) {
-            return Ok(None);
+    loop {
+        match read_bounded_line(&mut reader, &mut buf)? {
+            LineRead::Eof => break,
+            LineRead::TooLong => return Ok(None),
+            LineRead::Line(_) => {}
         }
-        titled |= is_non_bg_title(&line);
-        if let Some(uuid) = line.uuid.filter(|u| !u.is_empty()) {
-            let stamp = EventStamp {
-                uuid: uuid.clone(),
-                kind: line.kind,
-            };
-            stamps.insert(uuid, stamp.clone());
-            last = Some(stamp);
+        if !record_parent_tail_line(&buf, expected, &mut last, &mut stamps, &mut titled) {
+            return Ok(None);
         }
     }
     Ok(last.map(|end| (end, stamps, titled)))
+}
+
+fn record_parent_tail_line(
+    buf: &[u8],
+    expected: &str,
+    last: &mut Option<EventStamp>,
+    stamps: &mut BTreeMap<String, EventStamp>,
+    titled: &mut bool,
+) -> bool {
+    let Some(parsed) = parse_nonblank(buf) else {
+        return true;
+    };
+    let Some(line) = parsed.filter(|l| line_identity_ok(l, expected)) else {
+        return false;
+    };
+    *titled |= is_non_bg_title(&line);
+    if let Some(uuid) = line.uuid.filter(|u| !u.is_empty()) {
+        let stamp = EventStamp {
+            uuid: uuid.clone(),
+            kind: line.kind,
+        };
+        stamps.insert(uuid, stamp.clone());
+        *last = Some(stamp);
+    }
+    true
 }
 
 /// Cross-verify that `child` is a linear background-compaction continuation of `parent`.
@@ -178,13 +198,19 @@ pub(crate) fn matches_parent(child: &ChildCompaction, parent: &ParentSummary) ->
     {
         return false;
     }
-    child
-        .tail_forks
-        .iter()
-        .all(|sample| match parent.tail_stamps.get(&sample.uuid) {
+    let total = child.tail_forks.len();
+    let required = if parent.tail_complete {
+        total
+    } else {
+        total.min(parent.tail_stamps.len())
+    };
+    let must_exist_from = total.saturating_sub(required);
+    child.tail_forks.iter().enumerate().all(|(idx, sample)| {
+        match parent.tail_stamps.get(&sample.uuid) {
             Some(found) => same(found, sample),
-            None => !parent.tail_complete,
-        })
+            None => idx < must_exist_from,
+        }
+    })
 }
 
 /// Read exact slice at `(offset, len)` for O(1) cache revalidation.

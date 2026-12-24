@@ -2,6 +2,8 @@
 
 #[path = "claude_transcripts_lineage/forged.rs"]
 mod forged;
+#[path = "claude_transcripts_lineage/hardening.rs"]
+mod hardening;
 #[path = "claude_transcripts_lineage/security.rs"]
 mod security;
 #[path = "claude_transcripts_lineage/support.rs"]

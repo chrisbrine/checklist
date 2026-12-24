@@ -3,6 +3,7 @@
 mod lineage;
 mod parent;
 mod scan;
+mod wire;
 
 pub use lineage::resolve_root;
 

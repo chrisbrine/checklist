@@ -1,6 +1,7 @@
 use super::{Binding, Result, StoreGeneration, Work};
 use crate::projects::{Fault, ReadError, id, new_id};
 use checklist_domain::authority::{Access, FileScope, Lane, Scopes};
+use checklist_store_claim_stale::review_claim::binding_details_match;
 use checklist_store_core::Error;
 use ring::{digest, hmac};
 use serde_json::{Value, json};
@@ -73,13 +74,11 @@ impl Attempt {
         self.incarnation == Some(store.incarnation) && self.authority_epoch == Some(store.epoch)
     }
 
-    pub(super) fn bound_to(&self, binding: &Binding) -> bool {
-        binding.holds(self)
-            && self.generation == Some(binding.generation)
-            && self.details["installation"] == binding.installation
-            && self.details["execution_domain"] == binding.domain
-            && self.details["workspace_id"] == binding.workspace
-            && self.details["workspace_revision"] == binding.workspace_revision
+    pub(super) fn bound_to(&self, b: &Binding) -> bool {
+        let d = (&b.installation[..], &b.domain[..], &b.workspace[..]);
+        b.holds(self)
+            && self.generation == Some(b.generation)
+            && binding_details_match(&self.details, (d.0, d.1, d.2, b.workspace_revision))
     }
 
     pub(super) fn policy_current(&self) -> Result<()> {
@@ -163,7 +162,7 @@ pub(super) async fn authenticate(
         _ => false,
     };
     if !caller || !verified || attempt.state != "active" || !attempt.same_store(work.generation) {
-        return Err(Fault::code("STALE_CLAIM"));
+        return Err(super::claims::stale_for_attempt(db, work, &attempt).await?);
     }
     Ok(attempt)
 }

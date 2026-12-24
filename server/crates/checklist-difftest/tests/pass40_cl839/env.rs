@@ -2,7 +2,7 @@
 
 use crate::{
     identity_fixture::{Fixture, Key, PROJECT, machine_approval, native_binding},
-    server,
+    pass36_https, s3_stub,
 };
 use checklist_client::commands::mcp::Mcp;
 use checklist_domain::identity::{BrokerBinding, Digest, KeyPurpose, Permission};
@@ -18,6 +18,8 @@ pub(crate) const TASK_GEN: &str = "cl839-task-gen";
 pub(crate) const TASK_CONV: &str = "cl839-task-conv";
 pub(crate) const TASK_ENDED: &str = "cl839-task-ended";
 pub(crate) const TASK_TAKEN: &str = "cl839-task-taken";
+pub(crate) const TASK_FLOW: &str = "cl839-task-flow";
+pub(crate) const TASK_OWNER: &str = "cl839-task-owner";
 
 const CAPS: &[&str] = &[
     "task_get",
@@ -29,6 +31,12 @@ const CAPS: &[&str] = &[
     "work_release",
     "work_takeover",
     "work_resume",
+    "work_submit",
+    "work_submit_prepare",
+    "review_context",
+    "review_evidence_add",
+    "review_record",
+    "review_prepare_assessment",
 ];
 
 pub(crate) struct Cl839Env {
@@ -39,6 +47,7 @@ pub(crate) struct Cl839Env {
     pub(crate) second_machine: Credentials,
     pub(crate) origin: String,
     roots_pem: String,
+    _objects: s3_stub::ObjectStack,
     handle: JoinHandle<()>,
 }
 
@@ -60,7 +69,11 @@ impl Cl839Env {
             enroll_claude_machine(&fixture, "cl839-machine-1", "cl839-ws-1", "cl839-root-1").await;
         let (second_key, second_machine) =
             enroll_claude_machine(&fixture, "cl839-machine-2", "cl839-ws-2", "cl839-root-2").await;
-        let (origin, roots_pem, handle) = server::start(&fixture).await;
+        let _ = pass36_https::wait_transfer_closed;
+        let (roots_pem, tls) = pass36_https::make_tls().await;
+        let objects =
+            s3_stub::ObjectStack::start(&fixture.pool, fixture.store.identity(), &tls).await;
+        let (origin, handle) = pass36_https::spawn_https(&fixture, &objects, tls).await;
         Some(Self {
             fixture,
             machine_key,
@@ -69,6 +82,7 @@ impl Cl839Env {
             second_machine,
             origin,
             roots_pem,
+            _objects: objects,
             handle,
         })
     }
@@ -236,10 +250,10 @@ async fn seed_project(fixture: &Fixture) {
 
 async fn seed_tickets(pool: &sqlx::PgPool) {
     let ids = [
-        TASK_KEEP, TASK_OTHER, TASK_GEN, TASK_CONV, TASK_ENDED, TASK_TAKEN,
+        TASK_KEEP, TASK_OTHER, TASK_GEN, TASK_CONV, TASK_ENDED, TASK_TAKEN, TASK_FLOW, TASK_OWNER,
     ];
     let keys = [
-        "CL839-1", "CL839-2", "CL839-3", "CL839-4", "CL839-5", "CL839-6",
+        "CL839-1", "CL839-2", "CL839-3", "CL839-4", "CL839-5", "CL839-6", "CL839-7", "CL839-8",
     ];
     let titles = [
         "Continuity ticket",
@@ -248,12 +262,16 @@ async fn seed_tickets(pool: &sqlx::PgPool) {
         "Same conversation new session ticket",
         "Ended attempt ticket",
         "Taken over attempt ticket",
+        "Cross-tool stale flow ticket",
+        "Owner-held stale ticket",
     ];
     sqlx::query(
         "INSERT INTO checklist.tickets
          (project_id,id,key,revision,epic_id,status_id,title,brief,kind,priority,readiness,details)
-         SELECT $1,t.id,t.key,1,$2,'queued',t.title,'CL-839 test brief','work','normal','ready',
-                '{\"acceptance\":[\"Item 1\"]}'::jsonb
+         SELECT $1,t.id,t.key,1,$2,'queued',t.title,'CL-839 test brief',
+                CASE WHEN t.id = $6 THEN 'question' ELSE 'work' END,'normal','ready',
+                CASE WHEN t.id = $6 THEN '{\"acceptance\":[]}'::jsonb
+                     ELSE '{\"acceptance\":[\"Item 1\"]}'::jsonb END
          FROM unnest($3::text[],$4::text[],$5::text[]) AS t(id,key,title)",
     )
     .bind(PROJECT)
@@ -261,6 +279,7 @@ async fn seed_tickets(pool: &sqlx::PgPool) {
     .bind(&ids[..])
     .bind(&keys[..])
     .bind(&titles[..])
+    .bind(TASK_FLOW)
     .execute(pool)
     .await
     .unwrap();

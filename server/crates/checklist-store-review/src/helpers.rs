@@ -1,10 +1,9 @@
 //! Shared review conflict and structured input-validation helpers.
 
 use crate::validation;
-use checklist_store_core::Error;
-use checklist_store_projects::{Fault, ReadError, id};
+pub use checklist_store_claim_stale::active_review_conflict;
+use checklist_store_projects::{Fault, id};
 use serde_json::{Value, json};
-use sqlx::PgConnection;
 
 const ASSESSMENT_FIELDS: [&str; 8] = [
     "target_manifest_id",
@@ -128,67 +127,6 @@ pub fn validate_cause_task<'a>(check: &'a Value, task: &str) -> Result<Option<&'
             json!({"field":"checks[].failure_cause","expected":"defect, environment, or other_ticket (with cause_task_id)"}),
         )),
     }
-}
-
-type ReviewConflictRow = (String, Option<String>, Option<String>, bool, bool);
-
-pub async fn active_review_conflict(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-    request_id: &str,
-    caller_issuer: &str,
-) -> Result<ReadError, ReadError> {
-    let holder: Option<ReviewConflictRow> = sqlx::query_as(
-        "SELECT a.id::text, a.session_id::text, s.state, s.ended_at IS NOT NULL,
-                (a.authority_incarnation IS NOT DISTINCT FROM i.incarnation
-                 AND a.authority_epoch IS NOT DISTINCT FROM i.authority_epoch) AS same_store
-         FROM checklist.attempts a
-         CROSS JOIN checklist.installation i
-         LEFT JOIN checklist.sessions s ON s.id = a.session_id
-         WHERE i.singleton AND a.project_id=$1 AND a.task_id=$2 AND a.state='active'
-           AND a.parent_attempt_id IS NULL
-         ORDER BY COALESCE(a.review_request_id = $3, false) DESC, a.started_at DESC LIMIT 1",
-    )
-    .bind(project)
-    .bind(task)
-    .bind(request_id)
-    .fetch_optional(db)
-    .await
-    .map_err(Error::from)?;
-    let Some((attempt_id, session_id, session_state, ended, same_store)) = holder else {
-        return Ok(Fault::Rule(
-            "REVIEW_TARGET_MISMATCH",
-            json!({"review_request_id":request_id,"request_state":"active","expected_state":"queued"}),
-        )
-        .into());
-    };
-    let self_held = session_id.as_deref() == Some(caller_issuer);
-    let (recovery, next_step) = if self_held && !same_store {
-        (
-            "work_recover",
-            "Call work_recover with project_id, task_id, expected_revision, action=\"confirm_stopped_revoke\", observation_refs, file_state_refs, and reason.",
-        )
-    } else {
-        (
-            "work_takeover",
-            "Call work_takeover with project_id, task_id, current expected_revision, and a reason to take over the active review claim.",
-        )
-    };
-    Ok(Fault::Rule(
-        "CLAIM_CONFLICT",
-        json!({
-            "current_attempt_id": attempt_id,
-            "review_request_id": request_id,
-            "holder_is_caller": self_held,
-            "holder_session_id": session_id,
-            "holder_session_state": session_state,
-            "holder_session_ended": ended,
-            "recovery_tool": recovery,
-            "next_step": next_step,
-        }),
-    )
-    .into())
 }
 
 pub fn owner_approval_verdict(

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-store-claim-stale = { path = "../checklist-store-claim-stale" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-domain = { path = "../checklist-domain" }

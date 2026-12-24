@@ -1,5 +1,12 @@
 //! Current review attempt bindings, claim tokens and claim transitions.
-use checklist_store_core::{BROKER_PROJECT_BINDING, Error};
+
+use checklist_store_claim_stale::review_auth::{auth_failure, check_live_top};
+pub(crate) use checklist_store_claim_stale::review_auth::{load_owned_top, verify_binding_for};
+pub(crate) use checklist_store_claim_stale::review_claim::lookup;
+pub use checklist_store_claim_stale::review_claim::{
+    Attempt, Binding, Claim, allowed, authorized, binding, load, validate_actor,
+};
+use checklist_store_core::Error;
 use checklist_store_projects::{Actor, Fault, id};
 use ring::hmac;
 use serde_json::{Value, json};
@@ -7,159 +14,13 @@ use sqlx::PgConnection;
 
 type Result<T> = std::result::Result<T, Fault>;
 
-#[derive(sqlx::FromRow)]
-pub struct Attempt {
-    pub id: String,
-    pub task: String,
-    pub principal: Option<String>,
-    pub session: Option<String>,
-    pub generation: Option<i64>,
-    pub revision: i64,
-    pub epoch: i64,
-    pub manifest: Option<String>,
-    pub request: Option<String>,
-    pub gate: Option<String>,
-    pub phase: String,
-    pub state: String,
-    pub policy_revision: Option<i64>,
-    pub return_triage: Option<String>,
-    pub details: Value,
-    verifier: Option<Vec<u8>>,
-    parent: Option<String>,
-    same_store: bool,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct Binding {
-    pub principal: String,
-    pub generation: i64,
-    pub provider: String,
-    pub installation: String,
-    pub domain: String,
-    pub workspace: String,
-    pub workspace_revision: i64,
-    pub roles: Value,
-}
-
-pub async fn binding(db: &mut PgConnection, p: &str, session: &str) -> Result<Option<Binding>> {
-    lookup(db, p, session, true).await
-}
-
-pub(crate) async fn lookup(
-    db: &mut PgConnection,
-    p: &str,
-    session: &str,
-    lock: bool,
-) -> Result<Option<Binding>> {
-    let mut query = format!(
-        include_str!("claim_binding.sql"),
-        binding = BROKER_PROJECT_BINDING
-    );
-    if lock {
-        query.push_str(" FOR SHARE OF s,i,b,sp,g,bw,bwc,machine,im,pg_primary,mg_primary,mg");
-    }
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
-        .bind(p)
-        .bind(session)
-        .fetch_optional(db)
-        .await?)
-}
-
-pub async fn authorized(db: &mut PgConnection, p: &str, actor: &Actor) -> Result<Option<Binding>> {
-    if actor.proof.is_some() {
-        return Ok(None);
-    }
-    let live = binding(db, p, &actor.issuer)
-        .await?
-        .ok_or_else(|| Fault::code("UNVERIFIED_SESSION"))?;
-    if live.generation != actor.generation || live.principal != actor.principal {
-        return Err(Fault::code("STALE_CLAIM"));
-    }
-    Ok(Some(live))
-}
-
-pub async fn validate_actor(
-    db: &mut PgConnection,
-    project: &str,
-    actor: &Actor,
-    write: bool,
-) -> Result<()> {
-    if write {
-        authorized(db, project, actor).await?;
-    } else if actor.proof.is_none() {
-        let live = lookup(db, project, &actor.issuer, false)
-            .await?
-            .ok_or_else(|| Fault::code("UNVERIFIED_SESSION"))?;
-        if live.principal != actor.principal || live.generation != actor.generation {
-            return Err(Fault::code("STALE_CLAIM"));
+fn verify_token(raw: Option<&str>, verifier: Option<&[u8]>) -> bool {
+    match (raw, verifier) {
+        (Some(raw), Some(verifier)) if raw.len() == 64 => {
+            let key = hmac::Key::new(hmac::HMAC_SHA256, raw.as_bytes());
+            hmac::verify(&key, b"checklist.work.claim.v1", verifier).is_ok()
         }
-    }
-    Ok(())
-}
-
-pub fn allowed(policy: &Value, binding: &Binding, review: bool) -> bool {
-    let (role, enrolled) = if review {
-        ("reviewer", "reviewer")
-    } else {
-        ("implementer", "worker")
-    };
-    fn has(list: &Value, value: &str) -> bool {
-        list.as_array()
-            .is_some_and(|list| list.iter().any(|entry| entry == value))
-    }
-    has(&binding.roles, enrolled)
-        && has(&policy["allowed_providers"], &binding.provider)
-        && has(&policy["roles"][role]["providers"], &binding.provider)
-}
-
-pub async fn load(db: &mut PgConnection, p: &str, attempt: &str) -> Result<Attempt> {
-    sqlx::query_as(
-        "SELECT a.id::text,a.task_id::text AS task,a.principal::text,a.session_id::text AS session,
-          a.revision::bigint,a.authorization_generation::bigint AS generation,a.token_epoch AS epoch,
-          a.manifest_id::text AS manifest,a.review_request_id::text AS request,a.gate,a.phase,a.state,
-          a.policy_revision::bigint,a.return_triage_id::text AS return_triage,a.details,
-          a.token_verifier::bytea AS verifier,a.parent_attempt_id::text AS parent,
-          COALESCE(a.authority_incarnation=i.incarnation AND a.authority_epoch=i.authority_epoch,false) AS same_store
-         FROM checklist.attempts a CROSS JOIN checklist.installation i
-         WHERE a.project_id=$1 AND a.id=$2 AND i.singleton",
-    ).bind(p).bind(attempt).fetch_optional(db).await?
-        .ok_or_else(|| Fault::code("NOT_FOUND"))
-}
-
-pub struct Claim<'a> {
-    pub task: &'a str,
-    pub current_attempt: Option<&'a str>,
-    pub actor: &'a Actor,
-}
-
-impl Attempt {
-    pub fn same_store(&self) -> bool {
-        self.same_store
-    }
-
-    pub fn bound_to(&self, binding: &Binding) -> bool {
-        self.principal.as_deref() == Some(&binding.principal)
-            && self.generation == Some(binding.generation)
-            && self.details["installation"] == binding.installation
-            && self.details["execution_domain"] == binding.domain
-            && self.details["workspace_id"] == binding.workspace
-            && self.details["workspace_revision"] == binding.workspace_revision
-    }
-
-    pub fn live_top(&self, claim: &Claim<'_>, phase: &str) -> Result<()> {
-        if self.task != claim.task
-            || self.parent.is_some()
-            || self.state != "active"
-            || self.phase != phase
-            || !self.same_store
-            || claim.current_attempt != Some(&self.id)
-        {
-            return Err(Fault::code("STALE_CLAIM"));
-        }
-        if self.details["policy_authority_revoked"] == true {
-            return Err(Fault::code("POLICY_DENIED"));
-        }
-        Ok(())
+        _ => false,
     }
 }
 
@@ -171,31 +32,15 @@ pub async fn authenticate(
     phase: &str,
 ) -> Result<Attempt> {
     let attempt = load(db, project, id(&args["attempt_id"])?).await?;
-    attempt.live_top(claim, phase)?;
-    let owned = match authorized(db, project, claim.actor).await? {
-        Some(live) => {
-            attempt.session.as_deref() == Some(&claim.actor.issuer) && attempt.bound_to(&live)
-        }
-        None => {
-            attempt.session.is_none()
-                && attempt.principal.as_deref() == Some(&claim.actor.principal)
-        }
+    check_live_top(db, claim, &attempt, None, (phase, false)).await?;
+    let live = if claim.actor.proof.is_some() {
+        None
+    } else {
+        Some(verify_binding_for(db, (project, claim.task), claim.ticket, claim.actor, true).await?)
     };
-    let verified = match (args["claim_token"].as_str(), attempt.verifier.as_ref()) {
-        (Some(raw), Some(verifier)) if raw.len() == 64 => {
-            let key = hmac::Key::new(hmac::HMAC_SHA256, raw.as_bytes());
-            hmac::verify(&key, b"checklist.work.claim.v1", verifier).is_ok()
-        }
-        _ => false,
-    };
-    if !owned || !verified {
-        if claim.actor.proof.is_none()
-            && attempt.session.as_deref() == Some(&claim.actor.issuer)
-            && attempt.principal.as_deref() == Some(&claim.actor.principal)
-        {
-            return Err(Fault::claim_recovery_required(&attempt.id));
-        }
-        return Err(Fault::code("STALE_CLAIM"));
+    let verified = verify_token(args["claim_token"].as_str(), attempt.verifier.as_deref());
+    if !attempt.owned_by(claim.actor, live.as_ref()) || !verified {
+        return Err(auth_failure(db, claim, &attempt, live.as_ref()).await);
     }
     if !attempt.details["pending_policy_revision"].is_null() {
         return Err(Fault::policy_ack_required(&attempt.details));
@@ -221,7 +66,11 @@ pub async fn finish(
                 EXISTS(SELECT 1 FROM checklist.workflow_records w WHERE w.project_id=$1 AND w.family='source_execution'
                    AND (w.parent_id=$2 OR w.parent_id IN (SELECT id FROM descendants))
                    AND (w.state IN ('queued','running','interrupted') OR w.details->'process_stop_unverified'='true'::jsonb))",
-    ).bind(project).bind(&a.id).fetch_one(&mut *db).await?;
+    )
+    .bind(project)
+    .bind(&a.id)
+    .fetch_one(&mut *db)
+    .await?;
     if writes {
         return Err(Fault::code("CHILD_WRITERS_ACTIVE"));
     }
@@ -243,7 +92,14 @@ pub async fn finish(
             UPDATE checklist.reservations r SET released_at=e.ended_at FROM ended e
              WHERE r.project_id=$1 AND r.attempt_id=e.id AND r.released_at IS NULL
           ) SELECT EXISTS(SELECT 1 FROM ended WHERE id=$2)",
-    ).bind(project).bind(&a.id).bind(a.revision).bind(state).bind(details).fetch_one(db).await?;
+    )
+    .bind(project)
+    .bind(&a.id)
+    .bind(a.revision)
+    .bind(state)
+    .bind(details)
+    .fetch_one(db)
+    .await?;
     if !ended {
         return Err(Error::Conflict.into());
     }

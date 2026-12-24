@@ -13,7 +13,25 @@ pub(super) use checklist_store_review::claim::{
 };
 
 pub(super) async fn validate_actor(db: &mut PgConnection, work: &Review<'_>) -> Result<()> {
-    claim::validate_actor(db, work.project, &work.actor, work.write).await
+    claim::validate_actor(
+        db,
+        (work.project, work.task),
+        &work.ticket,
+        &work.actor,
+        work.write,
+    )
+    .await
+}
+
+impl Review<'_> {
+    pub(super) fn claim(&self) -> claim::Claim<'_> {
+        claim::Claim {
+            task: self.task,
+            ticket: &self.ticket,
+            current_attempt: super::attempt_id(&self.ticket),
+            actor: &self.actor,
+        }
+    }
 }
 
 pub(super) async fn authenticate(

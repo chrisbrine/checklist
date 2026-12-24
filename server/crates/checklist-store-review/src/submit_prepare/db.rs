@@ -7,7 +7,6 @@ pub(super) use history::{BlockersData, CheckpointRow, load_attempt_checkpoint, l
 
 use crate::claim::{self, Binding};
 use crate::evidence_attachment::{self, AttachmentScope};
-use checklist_store_core::BROKER_PROJECT_BINDING;
 use checklist_store_projects::Fault;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, types::Uuid};
@@ -40,8 +39,7 @@ pub(super) struct ReportProvenance {
 }
 
 pub(crate) async fn read_binding(db: &mut PgConnection, project: &str, session: &str) -> Result<Option<Binding>, Fault> {
-    let query = format!(include_str!("../claim_binding.sql"), binding = BROKER_PROJECT_BINDING);
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(query)).bind(project).bind(session).fetch_optional(db).await?)
+    claim::lookup(db, project, session, false).await
 }
 
 pub(crate) async fn load_ticket(db: &mut PgConnection, project: &str, task: &str) -> Result<Value, Fault> {

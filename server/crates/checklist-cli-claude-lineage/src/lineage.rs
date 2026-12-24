@@ -236,13 +236,34 @@ fn sibling_allows(
     let Some(mut other_file) = open_regular(open, &dir.join(&name)) else {
         return false;
     };
-    if probe_fork_parent(&mut other_file, other_id).ok().flatten() != Some(parent_id) {
+    let Ok(fork_parent) = probe_fork_parent(&mut other_file, other_id) else {
+        return false;
+    };
+    if fork_parent != Some(parent_id) {
         return true;
     }
-    !matches!(inspect_child(&mut other_file, other_id), Ok(Some(_)))
+    matches!(inspect_child(&mut other_file, other_id), Ok(None))
 }
 
 fn open_regular(open: &impl Fn(&Path) -> Option<File>, path: &Path) -> Option<File> {
     let file = open(path)?;
     file.metadata().ok()?.is_file().then_some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{inspect_child, probe_fork_parent};
+    use std::fs::{self, OpenOptions};
+    use uuid::Uuid;
+
+    #[test]
+    fn write_only_fd_triggers_io_error_in_probe_and_inspect() {
+        let path = std::env::temp_dir().join(format!("cl839-wronly-{}.jsonl", Uuid::new_v4()));
+        fs::write(&path, b"{}\n").unwrap();
+        let mut f = OpenOptions::new().write(true).open(&path).unwrap();
+        let id = Uuid::new_v4();
+        assert!(probe_fork_parent(&mut f, id).is_err());
+        assert!(inspect_child(&mut f, id).is_err());
+        let _ = fs::remove_file(&path);
+    }
 }
