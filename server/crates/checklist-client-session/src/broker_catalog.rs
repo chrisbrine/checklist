@@ -8,7 +8,7 @@ use checklist_client_transport::{
     },
 };
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, sync::Mutex};
 use uuid::Uuid;
 
 /// Wire name of the challenge-response conversation proof tool used only on
@@ -119,8 +119,35 @@ fn attach_tool_index_slice(reply: &mut Value, tools: &[Value]) {
     attach_to_result(reply, "tool_index", build_tool_index(items, false));
 }
 
+/// Shared error returned when Mac conversation proof or local broker state is unavailable.
+pub fn mac_unavailable() -> io::Error {
+    io::Error::other("Mac conversation proof or broker unavailable")
+}
+
+/// Read the sanitized cached Mac workspace catalog or pre-auth `service_info` fallback.
+pub fn read_cached_tools(
+    catalogs: &Mutex<BTreeMap<String, Vec<Value>>>,
+    workspace_id: &str,
+) -> io::Result<Vec<Value>> {
+    let stored = catalogs.lock().map_err(|_| mac_unavailable())?;
+    Ok(stored_or_fallback(stored.get(workspace_id)))
+}
+
+/// Update the cached Mac workspace catalog under the shared mutex.
+pub fn cache_workspace_tools(
+    catalogs: &Mutex<BTreeMap<String, Vec<Value>>>,
+    workspace_id: String,
+    tools: Vec<Value>,
+) -> io::Result<()> {
+    catalogs
+        .lock()
+        .map_err(|_| mac_unavailable())?
+        .insert(workspace_id, tools);
+    Ok(())
+}
+
 /// Return a sanitized stored Mac workspace catalog or the pre-auth `service_info` fallback.
-pub fn stored_or_fallback(stored: Option<&Vec<Value>>) -> Vec<Value> {
+fn stored_or_fallback(stored: Option<&Vec<Value>>) -> Vec<Value> {
     stored
         .map(|tools| sanitize_tools(tools.clone()))
         .filter(|tools| !tools.is_empty())
@@ -222,7 +249,7 @@ fn build_tool_index<'a>(
         }
     }
 
-    let counts: Map<String, Value> = SETS
+    let mut counts: Map<String, Value> = SETS
         .iter()
         .map(|(label, _)| ((*label).into(), json!(grouped[label].len())))
         .collect();
@@ -231,6 +258,7 @@ fn build_tool_index<'a>(
         .map(|(label, _)| ((*label).into(), json!(grouped[label])))
         .collect();
     if !other.is_empty() {
+        counts.insert("Other".into(), json!(other.len()));
         sets.insert("Other".into(), json!(other));
     }
     let guide: Map<String, Value> = SETS

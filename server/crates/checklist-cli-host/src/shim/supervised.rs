@@ -311,7 +311,8 @@ mod tests {
 
     #[tokio::test]
     async fn mac_codex_exec_direct_admission_preserves_the_kernel_audit_generation() {
-        use super::super::{Channel, PROTOCOL, initialize};
+        use super::super::{Channel, initialize};
+        use checklist_client::commands::mcp::PROTOCOL;
         use serde_json::json;
         let (shim, supervisor) = UnixStream::pair().unwrap();
         let initial = audit_token(&supervisor);
@@ -372,7 +373,8 @@ mod tests {
         let request = json!({"id":1});
         let end = io::Error::new(io::ErrorKind::UnexpectedEof, "fixture broker EOF");
         let (reply, close) =
-            super::super::exchange_outcome(&request, Err(end), false, Some(command)).unwrap();
+            super::super::exchange_outcome(request["id"].clone(), Err(end), false, Some(command))
+                .unwrap();
         let expected = checklist_client::commands::mcp::unknown_outcome(json!(1), command);
         assert_eq!(reply, Some(expected));
         assert!(close);

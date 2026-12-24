@@ -55,8 +55,8 @@ impl Channel {
     }
 
     /// A `list_changed` notice follows a catalog change, a reply that the broker marked
-    /// (the shim strips the mark), or the first successful call on a broker that never
-    /// marks (the Mac broker in Local mode).
+    /// (the shim strips the mark), or the first successful call on an older broker that
+    /// does not mark catalog changes (one-shot fallback; cleared on the first mark).
     pub(super) fn notice_due(&mut self, reply: Option<&mut Value>) -> bool {
         let Some(reply) = reply else {
             return std::mem::take(&mut self.refresh_catalog);

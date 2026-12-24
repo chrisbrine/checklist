@@ -148,3 +148,28 @@ fn tool_index_and_mac_local_lifecycle_track_sets_drift_and_revocation() {
     mark_revoked_reply(&mut announced, &mut revoked, pin, std::iter::empty());
     assert_eq!(revoked[CATALOG_CHANGED], json!(true));
 }
+
+#[test]
+fn tool_index_counts_unlabelled_other_tools_in_counts_and_total() {
+    let items = [
+        def("task_context", "Work: Read ticket.", true),
+        def("custom_probe", "Unlabelled probe.", true),
+    ];
+    let listed = listing::current([items.as_slice()]);
+    let mut reply = empty_service_info();
+    attach_tool_index_map(&mut reply, &listed);
+    let idx = &reply["result"]["structuredContent"]["tool_index"];
+    assert_eq!(idx["total"], 3);
+    assert_eq!(
+        idx["counts"],
+        json!({"Work": 2, "Coordination": 0, "Review": 0, "Admin": 0, "Other": 1})
+    );
+    assert_eq!(idx["sets"]["Other"], json!(["custom_probe"]));
+    let sum: u64 = idx["counts"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    assert_eq!(sum, idx["total"].as_u64().unwrap());
+}

@@ -1,20 +1,21 @@
 use super::{MacStore, Workload};
 use crate::shim::supervised::{LOCAL_PROVIDER, write_mode};
 use checklist_cli_native_proof::macos::conversation::Conversation;
-use checklist_client::broker_catalog;
-use checklist_client::commands::mcp::channel::SourceCapture;
-use checklist_client::commands::{
-    BrokerBinding, Machine,
-    mcp::{
-        channel::{
-            BrokerIo, Disposition, SharedEnrollment, broker_deadline, cancel_request, read_value,
+use checklist_client::{
+    broker_catalog::{self, mac_unavailable},
+    commands::{
+        BrokerBinding, Machine,
+        mcp::{
+            channel::{
+                BrokerIo, Disposition, SharedEnrollment, SourceCapture, broker_deadline,
+                cancel_request, read_value,
+            },
+            host_thread,
+            listing::Announced,
+            rpc_error,
         },
-        host_thread,
-        listing::Announced,
-        rpc_error,
     },
 };
-
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 use tokio::{io::BufReader, net::UnixStream, time::timeout};
@@ -111,8 +112,7 @@ impl<'a> Channel<'a> {
         let tools = match pin {
             Some(pin) => self.refresh_catalog(sessions, thread, pin).await?,
             None => {
-                let stored = self.store.catalogs.lock().map_err(|_| unavailable())?;
-                broker_catalog::stored_or_fallback(stored.get(&self.initial.workspace_id))
+                broker_catalog::read_cached_tools(&self.store.catalogs, &self.initial.workspace_id)?
             }
         };
         Ok(broker_catalog::record_listed(
@@ -129,16 +129,24 @@ impl<'a> Channel<'a> {
         thread: Option<Uuid>,
         pin: Conversation,
     ) -> io::Result<Vec<Value>> {
-        let active = sessions.get_mut(&pin.id).ok_or_else(unavailable)?;
+        let active = sessions.get_mut(&pin.id).ok_or_else(mac_unavailable)?;
+        if active.pin != pin {
+            return Err(mac_unavailable());
+        }
         let mut verify = async |renew| self.verify(thread, pin, renew).await;
+        active
+            .session
+            .refresh_if_due(&active.machine, &mut verify)
+            .await
+            .map_err(io::Error::other)?;
         let discovered = active.session.discover(&mut verify).await;
         let tools = broker_catalog::sanitize_tools(discovered.map_err(io::Error::other)?);
         active.tools = tools.clone();
-        self.store
-            .catalogs
-            .lock()
-            .map_err(|_| unavailable())?
-            .insert(self.initial.workspace_id.clone(), tools.clone());
+        broker_catalog::cache_workspace_tools(
+            &self.store.catalogs,
+            self.initial.workspace_id.clone(),
+            tools.clone(),
+        )?;
         Ok(tools)
     }
 
@@ -150,7 +158,7 @@ impl<'a> Channel<'a> {
         request: Value,
     ) -> io::Result<Option<Value>> {
         let id = request["id"].clone();
-        let deadline = broker_deadline(&request).ok_or_else(unavailable)?;
+        let deadline = broker_deadline(&request).ok_or_else(mac_unavailable)?;
         let thread = host_thread(&serde_json::to_vec(&request)?)?;
         let Some(pin) = self.peer.conversation(thread) else {
             return Ok(Some(broker_catalog::no_mac_session_error(id)));
@@ -162,11 +170,11 @@ impl<'a> Channel<'a> {
         if enrolling {
             announced.enrolled(pin.id);
         }
-        let result = active
+        let Some(outcome) = active
             .session
             .exchange(&mut active.machine, rpc, &mut verify, request, deadline)
-            .await?;
-        let Some(outcome) = result else {
+            .await?
+        else {
             return Ok(None);
         };
         finish_call(
@@ -186,17 +194,16 @@ impl<'a> Channel<'a> {
         pin: Conversation,
     ) -> io::Result<&'s mut Active<'a>> {
         if !sessions.contains_key(&pin.id) && sessions.len() >= 32 {
-            return Err(unavailable());
+            return Err(mac_unavailable());
         }
         let active = match sessions.entry(pin.id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let active = self.enroll(thread, pin).await?;
-                entry.insert(active)
+                entry.insert(self.enroll(thread, pin).await?)
             }
         };
         if active.pin != pin {
-            return Err(unavailable());
+            return Err(mac_unavailable());
         }
         Ok(active)
     }
@@ -214,7 +221,7 @@ impl<'a> Channel<'a> {
         };
         self.peer.check()?;
         if self.peer.conversation(thread) != Some(pin) {
-            return Err(unavailable());
+            return Err(mac_unavailable());
         }
         Ok(credentials)
     }
@@ -229,18 +236,14 @@ impl<'a> Channel<'a> {
         let mut session = SharedEnrollment::enroll(&machine, &binding, &mut verify, source)
             .await
             .map_err(io::Error::other)?;
-        let tools = broker_catalog::sanitize_tools(
-            session
-                .discover(&mut verify)
-                .await
-                .map_err(io::Error::other)?,
-        );
+        let discovered = session.discover(&mut verify).await;
+        let tools = broker_catalog::sanitize_tools(discovered.map_err(io::Error::other)?);
         self.peer.check()?;
-        self.store
-            .catalogs
-            .lock()
-            .map_err(|_| unavailable())?
-            .insert(binding.workspace_id, tools.clone());
+        broker_catalog::cache_workspace_tools(
+            &self.store.catalogs,
+            binding.workspace_id,
+            tools.clone(),
+        )?;
         Ok(Active {
             _lease: lease,
             pin,
@@ -269,8 +272,4 @@ async fn finish_call(
         broker_catalog::decorate_local_reply(announced, &mut reply, pin_id, flags, &current.tools);
     }
     Ok(Some(reply))
-}
-
-fn unavailable() -> io::Error {
-    io::Error::other("Mac conversation proof or broker unavailable")
 }
