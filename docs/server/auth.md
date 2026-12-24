@@ -1068,6 +1068,26 @@ not receive the key. A flaw in host Git could still let
 repository input execute code with the restricted provider UID inside the Git
 sandbox.
 
+File scope reservations (CL-805): for `work_claim`, `work_scope_adjust`,
+`work_checkpoint`, `work_delegate`, `work_takeover` and `batch_prepare`, the
+container host resolves each requested path against the verified workspace root
+in both the host and container mount namespaces and signs coordinates under the
+verified `physical_root` (from `/proc/self/mountinfo` and the container's
+`mountinfo`). Non-frozen calls accept project-relative paths, paths inside the
+admitted container workspace path (`/workspaces/<slug>`), and Checklist-returned
+canonical paths under the verified `physical_root` when `physical_root` and the
+container workspace path are distinct non-overlapping absolute roots (never `/`
+or an ancestor of the container workspace). Frozen calls (`batch_claim`,
+`work_handoff_accept`, `work_child_accept`) continue to match `physical_root`
+only. Every resolved selector still passes segment validation (refusing empty,
+`.` and `..` segments), `openat2` containment (`RESOLVE_BENEATH`,
+`RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_XDEV`) and `(dev, ino)` matching in both
+namespaces, container-only symlink expansion (`aliases`), mount-shadow refusal
+and double-checked mount stability. Paths outside the approved workspace,
+sibling-prefix paths, symlink escapes, mount shadows and unapproved host roots
+refuse with `FILE_ACCESS_REQUIRED` and a static `next_step` without exposing
+host paths.
+
 The host keeps the machine state of each issuer in
 `/var/lib/checklist-container-host/<issuer>/machine.json`. It skips an issuer
 folder that has no `machine.json`: that issuer stays in diagnostics mode, and the

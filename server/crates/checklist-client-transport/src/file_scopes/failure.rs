@@ -60,7 +60,7 @@ impl FileScopeFailure {
             "FILE_SCOPE_OUTSIDE_WORKSPACE" => Self::refused(
                 "path_outside_workspace",
                 "A requested path is outside the verified workspace.",
-                "Use a path inside the approved workspace for this project.",
+                "Use a project-relative path, a path inside the approved container/workspace root, or a Checklist-returned canonical path for this workspace.",
             ),
             "FILE_SCOPE_INVALID_PATH" => Self::refused(
                 "invalid_scope_path",
@@ -138,4 +138,38 @@ pub fn preflight(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outside_workspace_failure_guides_caller_without_leaking_host_paths() {
+        let failure = FileScopeFailure::local("FILE_SCOPE_OUTSIDE_WORKSPACE");
+        assert_eq!(failure.code, "FILE_ACCESS_REQUIRED");
+        assert_eq!(failure.details["reason"], "path_outside_workspace");
+        let next = failure.details["next_step"].as_str().unwrap();
+        assert!(next.contains("project-relative"), "{next}");
+        assert!(next.contains("container/workspace"), "{next}");
+        assert!(next.contains("canonical path"), "{next}");
+        let reply = failure.reply(&json!(1)).to_string();
+        assert!(!reply.contains("/srv"), "{reply}");
+        assert!(!reply.contains("/workspaces"), "{reply}");
+    }
+
+    #[test]
+    fn broker_errors_never_expose_private_host_paths() {
+        let invalid = FileScopeFailure::local("FILE_SCOPE_INVALID_PATH");
+        assert_eq!(invalid.code, "FILE_ACCESS_REQUIRED");
+        assert_eq!(invalid.details["reason"], "invalid_scope_path");
+        let leaked = FileScopeFailure::local(
+            "openat2 failed at /srv/ai/workspaces/darklord/secret: Permission denied",
+        );
+        assert_eq!(leaked.code, "FILE_ACCESS_REQUIRED");
+        assert_eq!(leaked.details["reason"], "verification_failed");
+        let reply = leaked.reply(&json!(2)).to_string();
+        assert!(!reply.contains("/srv/ai/workspaces/darklord"), "{reply}");
+        assert!(!reply.contains("secret"), "{reply}");
+    }
 }

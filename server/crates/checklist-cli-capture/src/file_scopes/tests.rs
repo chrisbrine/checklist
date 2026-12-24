@@ -137,3 +137,129 @@ fn file_scope_selectors_distinguish_outside_paths_from_invalid_segments() {
     assert_eq!(relative("/", "/src/lib.rs").unwrap(), "src/lib.rs");
     assert_eq!(relative("/", "/").unwrap(), ".");
 }
+
+#[test]
+fn resolve_selector_accepts_canonical_host_paths_when_non_overlapping() {
+    let provider = "/workspaces/darklord";
+    let physical = "/srv/ai/workspaces/darklord";
+    assert_eq!(
+        resolve_selector(provider, physical, false, "src/lib.rs").unwrap(),
+        "src/lib.rs"
+    );
+    assert_eq!(
+        resolve_selector(provider, physical, false, "/workspaces/darklord/src/lib.rs").unwrap(),
+        "src/lib.rs"
+    );
+    assert_eq!(
+        resolve_selector(provider, physical, false, "/workspaces/darklord").unwrap(),
+        "."
+    );
+    assert_eq!(
+        resolve_selector(
+            provider,
+            physical,
+            false,
+            "/srv/ai/workspaces/darklord/src/lib.rs"
+        )
+        .unwrap(),
+        "src/lib.rs"
+    );
+    assert_eq!(
+        resolve_selector(provider, physical, false, "/srv/ai/workspaces/darklord").unwrap(),
+        "."
+    );
+    assert_eq!(
+        resolve_selector(
+            provider,
+            physical,
+            true,
+            "/srv/ai/workspaces/darklord/src/lib.rs"
+        )
+        .unwrap(),
+        "src/lib.rs"
+    );
+    assert_eq!(
+        resolve_selector(provider, physical, true, "/workspaces/darklord/src/lib.rs")
+            .unwrap_err()
+            .to_string(),
+        "FILE_SCOPE_OUTSIDE_WORKSPACE"
+    );
+}
+
+#[test]
+fn resolve_selector_rejects_siblings_traversals_and_overlapping_roots() {
+    let provider = "/workspaces/darklord";
+    let physical = "/srv/ai/workspaces/darklord";
+    for outside in [
+        "/srv/ai/workspaces/darklord-other/src/lib.rs",
+        "/srv/ai/workspaces/darklord-other",
+        "/workspaces/darklord-other/src/lib.rs",
+        "/workspaces/darklord-other",
+        "/srv/ai/workspaces/other/src/lib.rs",
+        "/workspaces/other/src/lib.rs",
+        "/etc/passwd",
+        "/",
+    ] {
+        assert_eq!(
+            resolve_selector(provider, physical, false, outside)
+                .unwrap_err()
+                .to_string(),
+            "FILE_SCOPE_OUTSIDE_WORKSPACE",
+            "{outside}"
+        );
+    }
+    for invalid in [
+        "/srv/ai/workspaces/darklord/../other",
+        "/srv/ai/workspaces/darklord/src/../secret",
+        "/srv/ai/workspaces/darklord/.",
+        "/srv/ai/workspaces/darklord/..",
+        "/srv/ai/workspaces/darklord/./src",
+        "/srv/ai/workspaces/darklord/src//lib.rs",
+        "/srv/ai/workspaces/darklord/",
+        "/srv/ai/workspaces/darklord/src/",
+        "/workspaces/darklord/../other",
+        "../secret",
+    ] {
+        assert_eq!(
+            resolve_selector(provider, physical, false, invalid)
+                .unwrap_err()
+                .to_string(),
+            "FILE_SCOPE_INVALID_PATH",
+            "{invalid}"
+        );
+    }
+    assert_overlap_safety();
+}
+
+fn assert_overlap_safety() {
+    let provider = "/workspaces/darklord";
+    for physical in ["/", "/workspaces", "/srv/ai/workspaces/darklord/"] {
+        for blocked in ["/etc/passwd", "/workspaces/other/file", "/src/lib.rs", "/"] {
+            assert_eq!(
+                resolve_selector(provider, physical, false, blocked)
+                    .unwrap_err()
+                    .to_string(),
+                "FILE_SCOPE_OUTSIDE_WORKSPACE",
+                "physical={physical} blocked={blocked}"
+            );
+        }
+        assert_eq!(
+            resolve_selector(provider, physical, false, "/workspaces/darklord/src/lib.rs").unwrap(),
+            "src/lib.rs"
+        );
+    }
+    assert_eq!(
+        resolve_selector(provider, "/", true, "/src/lib.rs").unwrap(),
+        "src/lib.rs"
+    );
+    assert_eq!(
+        resolve_selector(
+            "/workspaces",
+            "/workspaces/darklord",
+            false,
+            "/workspaces/darklord/file"
+        )
+        .unwrap(),
+        "darklord/file"
+    );
+}
