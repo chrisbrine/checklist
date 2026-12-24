@@ -314,5 +314,3 @@ fn args_or_empty<'a>(args: &'a Value, empty: &'a Value) -> &'a Value {
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_fallback;

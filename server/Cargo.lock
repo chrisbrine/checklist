@@ -1001,6 +1001,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-cli-claude-lineage"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-cli-codex-rollout"
 version = "0.1.0"
 dependencies = [
@@ -1032,6 +1041,7 @@ dependencies = [
 name = "checklist-cli-container-relay"
 version = "0.1.0"
 dependencies = [
+ "checklist-cli-claude-lineage",
  "checklist-client",
  "reqwest",
  "serde",
@@ -1480,6 +1490,7 @@ version = "0.1.0"
 dependencies = [
  "checklist-domain",
  "checklist-store-admission",
+ "checklist-store-claim-stale",
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-projects",
@@ -1507,6 +1518,16 @@ dependencies = [
  "sqlx",
  "time",
  "uuid",
+]
+
+[[package]]
+name = "checklist-store-claim-stale"
+version = "0.1.0"
+dependencies = [
+ "checklist-store-core",
+ "checklist-store-projects",
+ "serde_json",
+ "sqlx",
 ]
 
 [[package]]

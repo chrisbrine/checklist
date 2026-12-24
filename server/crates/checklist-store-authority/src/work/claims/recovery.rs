@@ -1,4 +1,6 @@
 use super::*;
+use checklist_store_claim_stale::{attach_final_report, continuation, recovery_details_json};
+
 pub(super) async fn attempt(
     db: &mut PgConnection,
     work: &Work<'_>,
@@ -16,33 +18,54 @@ pub(super) async fn attempt(
     }) else {
         return Ok(None);
     };
+    let attempt = load_active_attempt(db, work, attempt_id).await?;
+    if !attempt.same_store(work.generation) {
+        verify_prior_store_files(db, work, &attempt, proof).await?;
+    }
+    Ok(Some(attempt))
+}
+
+async fn load_active_attempt(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    attempt_id: &Value,
+) -> Result<Attempt> {
     let attempt = attempts::load(db, work.project, id(attempt_id)?).await?;
     if attempt.task != work.task {
         return Err(Fault::code("NOT_FOUND"));
     }
     if attempt.state != "active" {
-        return Err(Fault::code("STALE_CLAIM"));
+        return Err(super::checkpoint_details::stale_for_attempt(db, work, &attempt).await?);
     }
-    if !attempt.same_store(work.generation) {
-        let proof = proof.ok_or_else(|| Fault::code("FILE_ACCESS_REQUIRED"))?;
-        let prior = attempts::scopes(db, work.project, &attempt.id, false).await?;
-        if !compatible_files(&prior, proof) {
-            return Err(Fault::code("ROOT_MISMATCH"));
-        }
-    }
-    Ok(Some(attempt))
+    Ok(attempt)
 }
+
+async fn verify_prior_store_files(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    attempt: &Attempt,
+    proof: Option<&VerifiedFiles>,
+) -> Result<()> {
+    let proof = proof.ok_or_else(|| Fault::code("FILE_ACCESS_REQUIRED"))?;
+    let prior = attempts::scopes(db, work.project, &attempt.id, false).await?;
+    if !compatible_files(&prior, proof) {
+        return Err(Fault::code("ROOT_MISMATCH"));
+    }
+    Ok(())
+}
+
 fn compatible_files(prior: &Scopes, proof: &VerifiedFiles) -> bool {
     prior.files.is_empty()
         || (proof.files().len() == prior.files.len()
             && prior.files.iter().all(|old| {
-                proof.files().iter().any(|file| {
-                    file.storage_id == old.storage_id
-                        && file.canonical_path == old.canonical_path
-                        && file.access == old.access
+                proof.files().iter().any(|f| {
+                    f.storage_id == old.storage_id
+                        && f.canonical_path == old.canonical_path
+                        && f.access == old.access
                 })
             }))
 }
+
 pub(super) async fn details(
     db: &mut PgConnection,
     work: &Work<'_>,
@@ -57,9 +80,16 @@ pub(super) async fn details(
         }
         let observations = evidence_refs(args, "observation_refs")?;
         let file_state = evidence_refs(args, "file_state_refs")?;
-        let details = json!({"recovery_reason":reason,"recovery_origin":work.actor.origin(),
-            "recovered_by":work.actor.principal,"recovery_session_id":work.binding.as_ref().map(|b| b.session.as_str()),
-            "stop_observation_refs":observations,"file_state_refs":file_state});
+        let details = recovery_details_json(
+            (
+                reason,
+                work.actor.origin(),
+                &work.actor.principal,
+                work.binding.as_ref().map(|b| b.session.as_str()),
+            ),
+            observations,
+            file_state,
+        );
         stop_runs(db, work, attempt, args, &details).await?;
         details
     } else {
@@ -69,60 +99,11 @@ pub(super) async fn details(
         if args.get("final_report").is_some() {
             work.worker()?;
             let report = required_text(args, "final_report", 64000)?;
-            details["final_report"] = json!(report);
-            details["final_report_author"] = json!(work.actor.principal);
-            details["final_report_origin"] = json!("agent");
-            details["final_report_sha256"] =
-                json!(checklist_domain::identity::Digest::hash(report.as_bytes()));
+            let digest = checklist_domain::identity::Digest::hash(report.as_bytes()).to_string();
+            attach_final_report(&mut details, report, &work.actor.principal, &digest);
         }
         details
     };
 
     Ok(details)
-}
-
-fn continuation<'a>(phase: &str, args: &'a Value) -> Result<&'a str> {
-    let review = phase == "review";
-    match args.get("continuation") {
-        None => Ok(if review { "review" } else { "queue" }),
-        Some(value) => match (review, value.as_str()) {
-            (true, Some("review")) => Ok("review"),
-            (false, Some(next @ ("queue" | "changes_requested" | "blocked"))) => Ok(next),
-            (_, Some("queue" | "changes_requested" | "blocked" | "review")) => {
-                Err(Fault::code("INVALID_TRANSITION"))
-            }
-            _ => Err(Fault::code("INVALID_INPUT")),
-        },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn omitted_continuation_preserves_phase_defaults() {
-        let args = json!({});
-        assert_eq!(continuation("implementation", &args).unwrap(), "queue");
-        assert_eq!(continuation("review", &args).unwrap(), "review");
-    }
-
-    #[test]
-    fn explicit_continuation_must_match_phase() {
-        let queue = json!({"continuation":"queue"});
-        let changes = json!({"continuation":"changes_requested"});
-        let review = json!({"continuation":"review"});
-        assert_eq!(
-            continuation("implementation", &changes).unwrap(),
-            "changes_requested"
-        );
-        assert!(matches!(
-            continuation("review", &queue),
-            Err(Fault::Rule("INVALID_TRANSITION", _))
-        ));
-        assert!(matches!(
-            continuation("implementation", &review),
-            Err(Fault::Rule("INVALID_TRANSITION", _))
-        ));
-    }
 }

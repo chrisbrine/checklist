@@ -1,18 +1,13 @@
 //! Checkpoint revision guards, prior lookup, and change summary helpers (CL-644).
 
 use super::{Result, Work, attempts};
+pub(super) use checklist_store_claim_stale::PriorCheckpoint;
 pub(super) use checklist_store_projects::checkpoint::{
-    AttemptMeta, StructuredCheckpoint, load_required_dependencies, sanitize_ordinary_reply,
+    AttemptMeta, StructuredCheckpoint, load_required_dependencies,
 };
 use checklist_store_projects::{Fault, checkpoint};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-
-pub(super) struct PriorCheckpoint {
-    pub id: String,
-    pub created_at: String,
-    pub policy_revision: Option<i64>,
-}
 
 pub(super) fn prepare_report(
     args: &Value,
@@ -49,26 +44,52 @@ pub(super) fn prepare_report(
     Ok(parsed)
 }
 
-pub(super) fn check_expected_revision(args: &Value, attempt: &attempts::Attempt) -> Result<()> {
-    let Some(raw) = args.get("expected_revision").filter(|v| !v.is_null()) else {
-        return Ok(());
-    };
-    let expected = raw.as_i64().filter(|&v| v >= 0).ok_or_else(|| {
-        Fault::Rule(
-            "INVALID_INPUT",
-            json!({"field": "expected_revision", "expected": "nonnegative integer"}),
-        )
-    })?;
-    if expected != attempt.revision {
-        return Err(Fault::Rule(
-            "REVISION_CONFLICT",
-            json!({
-                "field": "expected_revision", "attempt_id": attempt.id,
-                "expected_revision": expected, "current_revision": attempt.revision
-            }),
-        ));
+pub(super) fn stale_snapshot<'a>(
+    work: &'a Work<'_>,
+    attempt: &'a attempts::Attempt,
+) -> checklist_store_claim_stale::StaleAttempt<'a> {
+    let caller_holds_session = work.binding.as_ref().map_or_else(
+        || attempt.session.is_none() && attempt.principal.as_deref() == Some(&work.actor.principal),
+        |b| b.holds(attempt),
+    );
+    checklist_store_claim_stale::StaleAttempt {
+        id: &attempt.id,
+        state: &attempt.state,
+        session: attempt.session.as_deref(),
+        same_store: attempt.same_store(work.generation),
+        caller_holds_session,
+        binding_changed: work.binding.as_ref().is_some_and(|b| !attempt.bound_to(b)),
+        caller_session: work.binding.as_ref().map(|b| b.session.as_str()),
     }
-    Ok(())
+}
+
+pub(super) async fn stale_for_attempt(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    attempt: &attempts::Attempt,
+) -> Result<Fault> {
+    let snap = stale_snapshot(work, attempt);
+    checklist_store_claim_stale::stale_for_attempt(db, &work.ticket, work.task, &snap).await
+}
+
+pub(super) async fn authenticate_checkpoint(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    args: &Value,
+) -> Result<attempts::Attempt> {
+    match attempts::authenticate(db, work, args).await {
+        Ok(attempt) => Ok(attempt),
+        Err(Fault::Rule("STALE_CLAIM", _)) => {
+            let attempt =
+                attempts::load(db, work.project, crate::projects::id(&args["attempt_id"])?).await?;
+            Err(stale_for_attempt(db, work, &attempt).await?)
+        }
+        Err(other) => Err(other),
+    }
+}
+
+pub(super) fn check_expected_revision(args: &Value, attempt: &attempts::Attempt) -> Result<()> {
+    checklist_store_claim_stale::check_expected_revision(args, &attempt.id, attempt.revision)
 }
 
 pub(super) async fn load_prior_checkpoint(
@@ -77,11 +98,7 @@ pub(super) async fn load_prior_checkpoint(
     task: &str,
 ) -> Result<Option<PriorCheckpoint>> {
     let row = checkpoint::load_latest_checkpoint_record(db, project, task).await?;
-    Ok(row.map(|(id, created_at, _, details)| PriorCheckpoint {
-        id,
-        created_at,
-        policy_revision: details["policy_revision"].as_i64(),
-    }))
+    Ok(row.map(PriorCheckpoint::from_row))
 }
 
 pub(super) async fn load_changes_since_prior(
@@ -92,48 +109,20 @@ pub(super) async fn load_changes_since_prior(
 ) -> Result<Value> {
     let directions = checkpoint::load_open_directions(db, work.project, work.task).await?;
     let requests = load_task_requests(db, work.project, work.task).await?;
-    let current_policy_rev = work.settings["policy_revision"].as_i64().unwrap_or(1);
-    let baseline_policy_rev = prior
-        .and_then(|p| p.policy_revision)
-        .or(attempt.policy_revision)
-        .unwrap_or(current_policy_rev);
-    let pending_policy_rev = attempt.details["pending_policy_revision"].as_i64();
-    let policy_revoked = attempt.details["policy_authority_revoked"] == true;
-    let policy_changed =
-        pending_policy_rev.is_some() || current_policy_rev != baseline_policy_rev || policy_revoked;
-    let health_pending = work
-        .ticket
-        .get("health_due_at")
-        .is_some_and(|v| !v.is_null());
-    let work_control_changed = pending_policy_rev.is_some() || policy_revoked || health_pending;
-    let has_changes =
-        !directions.is_empty() || policy_changed || work_control_changed || !requests.is_empty();
-    let mut out = json!({
-        "prior_checkpoint_id": prior.map(|p| p.id.as_str()),
-        "prior_checkpoint_at": prior.map(|p| p.created_at.as_str()),
-        "has_changes": has_changes,
-        "new_directions": directions,
-        "policy_changed": policy_changed,
-        "current_policy_revision": current_policy_rev,
-        "pending_policy_revision": pending_policy_rev,
-        "work_control_changed": work_control_changed,
-        "work_control": {
-            "claim_state": attempt.state,
-            "pending_policy_revision": pending_policy_rev,
-            "policy_authority_revoked": policy_revoked,
-            "health_check_pending": health_pending
+    Ok(checklist_store_claim_stale::format_changes_since_prior(
+        checklist_store_claim_stale::ChangesSincePriorInput {
+            prior_id: prior.map(|p| p.id.as_str()),
+            prior_created_at: prior.map(|p| p.created_at.as_str()),
+            prior_policy_revision: prior.and_then(|p| p.policy_revision),
+            settings_policy_revision: work.settings["policy_revision"].as_i64(),
+            attempt_policy_revision: attempt.policy_revision,
+            attempt_state: &attempt.state,
+            attempt_details: &attempt.details,
+            ticket: &work.ticket,
+            directions,
+            requests,
         },
-        "request_updates": requests
-    });
-    if policy_changed
-        && let Some(pending) = attempt
-            .details
-            .get("pending_policy_snapshot")
-            .filter(|v| !v.is_null())
-    {
-        out["changed_policy"] = pending.clone();
-    }
-    Ok(out)
+    ))
 }
 
 async fn load_task_requests(

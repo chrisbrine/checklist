@@ -1,6 +1,9 @@
 //! Bound transcript discovery before proving a Claude conversation.
 
 use super::{ConversationTarget, RECENT, Refusal, TranscriptAccess, valid_tool_use_id};
+use checklist_cli_claude_lineage::{
+    directory_id, file_id, is_recent, open_recent_file, scan_directory, transcript_stem,
+};
 use std::{
     ffi::OsString,
     fs::{self, File},
@@ -11,8 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const MAX_FILES: usize = 64;
-const MAX_DIR_ENTRIES: usize = 1024;
+pub(super) const MAX_FILES: usize = 64;
 
 #[derive(Default)]
 pub(super) struct Transcripts {
@@ -90,7 +92,7 @@ impl Inventory {
             return Ok(());
         };
         let changed = meta.modified()?;
-        if recent(changed, self.now, RECENT) {
+        if is_recent(changed, self.now, RECENT) {
             self.add(Transcript {
                 target: ConversationTarget::root(id),
                 name,
@@ -113,7 +115,7 @@ impl Inventory {
             return Ok(());
         };
         let path = subagents.as_ref();
-        if recent(fs::metadata(path)?.modified()?, self.now, RECENT) {
+        if is_recent(fs::metadata(path)?.modified()?, self.now, RECENT) {
             self.files.child_activity = true;
         }
         let complete = scan_directory(fs::read_dir(path)?, |entry| {
@@ -138,7 +140,7 @@ impl Inventory {
             return Ok(());
         }
         let changed = meta.modified()?;
-        if !recent(changed, self.now, RECENT) {
+        if !is_recent(changed, self.now, RECENT) {
             return Ok(());
         }
         self.files.child_activity = true;
@@ -173,47 +175,6 @@ impl Inventory {
     }
 }
 
-fn scan_directory(
-    mut entries: fs::ReadDir,
-    mut visit: impl FnMut(fs::DirEntry) -> io::Result<()>,
-) -> bool {
-    let mut complete = true;
-    for _ in 0..MAX_DIR_ENTRIES {
-        let Some(entry) = entries.next() else {
-            return complete;
-        };
-        complete &= entry.and_then(&mut visit).is_ok();
-    }
-    false
-}
-
-fn directory_id(metadata: &fs::Metadata, name: &OsString) -> Option<Uuid> {
-    metadata
-        .is_dir()
-        .then(|| name.to_str().and_then(parse_uuid))?
-}
-
-fn file_id(metadata: &fs::Metadata, name: &OsString) -> Option<Uuid> {
-    metadata
-        .is_file()
-        .then(|| transcript_stem(name).and_then(parse_uuid))?
-}
-
-fn transcript_stem(name: &OsString) -> Option<&str> {
-    name.to_str()?.strip_suffix(".jsonl")
-}
-
-fn parse_uuid(stem: &str) -> Option<Uuid> {
-    (stem.len() == 36)
-        .then(|| Uuid::parse_str(stem).ok())?
-        .filter(|id| !id.is_nil())
-}
-
-fn recent(changed: SystemTime, now: SystemTime, window: Duration) -> bool {
-    now.duration_since(changed)
-        .map_or(true, |age| age <= window)
-}
-
 pub(super) fn recent_file_with_mtime(
     access: &impl TranscriptAccess,
     path: &Path,
@@ -221,16 +182,6 @@ pub(super) fn recent_file_with_mtime(
     window: Duration,
     expected: Option<(u64, u64)>,
 ) -> Result<Option<(File, SystemTime)>, Refusal> {
-    let Some(file) = access.open(path) else {
-        return Ok(None);
-    };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Ok(None);
-    }
-    if expected.is_some_and(|id| (metadata.dev(), metadata.ino()) != id) {
-        return Ok(None);
-    }
-    let changed = metadata.modified()?;
-    Ok(recent(changed, now, window).then_some((file, changed)))
+    let open = |p: &Path| access.open(p);
+    Ok(open_recent_file(&open, path, now, window, expected)?)
 }

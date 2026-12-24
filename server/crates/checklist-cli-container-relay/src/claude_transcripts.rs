@@ -3,6 +3,8 @@
 mod inventory;
 use self::inventory::{newest_transcripts, recent_file_with_mtime};
 use crate::{ConversationTarget, Refusal, file_tail::read_tail_after};
+pub use checklist_cli_claude_lineage::valid_tool_use_id;
+use checklist_cli_claude_lineage::{resolve_root, tail_holds_call};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -29,7 +31,6 @@ pub trait TranscriptAccess {
 const RECENT: Duration = Duration::from_secs(600);
 /// Tighter recency window for pinned single-conversation fallback.
 const PINNED_RECENT: Duration = Duration::from_secs(60);
-const TOOL_PREFIX: &str = "mcp__checklist__";
 
 /// How far the earlier looks for one call read each transcript, by device and inode (CL-820).
 #[derive(Default)]
@@ -46,20 +47,20 @@ pub fn pinned_fallback(
     let Some(id) = pinned else {
         return Err(Refusal::NoSessionId);
     };
-    let path = dir.join(format!("{id}.jsonl"));
-    let Some((_, pinned_mtime)) = recent_file_with_mtime(access, &path, now, PINNED_RECENT, None)?
-    else {
-        return Err(Refusal::NoSessionId);
-    };
     let files = newest_transcripts(access, dir, now)?;
     if files.truncated || files.child_activity {
         return Err(Refusal::NoSessionId);
     }
+    let Some((active_file_id, pinned_mtime)) =
+        find_pinned_active(access, dir, &files.entries, id, now)?
+    else {
+        return Err(Refusal::NoSessionId);
+    };
     if other_transcript_blocks_fallback(
         access,
         dir,
         files.entries,
-        id,
+        (id, active_file_id),
         tool_use_id,
         (pinned_mtime, now),
     )? {
@@ -68,23 +69,64 @@ pub fn pinned_fallback(
     Ok(ConversationTarget::root(id))
 }
 
+fn find_pinned_active(
+    access: &impl TranscriptAccess,
+    dir: &Path,
+    entries: &[inventory::Transcript],
+    pinned: Uuid,
+    now: SystemTime,
+) -> Result<Option<(Uuid, SystemTime)>, Refusal> {
+    let open = |path: &Path| access.open(path);
+    let mut best = recent_file_with_mtime(
+        access,
+        &dir.join(format!("{pinned}.jsonl")),
+        now,
+        PINNED_RECENT,
+        None,
+    )?
+    .map(|(_, mtime)| (pinned, mtime));
+    for transcript in entries {
+        if transcript.target.subagent.is_some() || transcript.target.conversation == pinned {
+            continue;
+        }
+        let path = dir.join(format!("{}.jsonl", transcript.target.conversation));
+        let Some((_, mtime)) =
+            recent_file_with_mtime(access, &path, now, PINNED_RECENT, Some(transcript.identity))?
+        else {
+            continue;
+        };
+        if resolve_root(&open, dir, transcript.target.conversation) == pinned
+            && best.is_none_or(|(_, prior)| mtime > prior)
+        {
+            best = Some((transcript.target.conversation, mtime));
+        }
+    }
+    Ok(best)
+}
+
 fn other_transcript_blocks_fallback(
     access: &impl TranscriptAccess,
     dir: &Path,
     entries: Vec<inventory::Transcript>,
-    pinned: Uuid,
+    (pinned, active_file_id): (Uuid, Uuid),
     tool_use_id: &str,
     (pinned_mtime, now): (SystemTime, SystemTime),
 ) -> Result<bool, Refusal> {
+    let open = |path: &Path| access.open(path);
     for transcript in entries {
-        if transcript.target.conversation == pinned && transcript.target.subagent.is_none() {
+        let conv = transcript.target.conversation;
+        let same_root = transcript.target.subagent.is_none()
+            && (conv == active_file_id
+                || conv == pinned
+                || resolve_root(&open, dir, conv) == pinned);
+        if same_root {
             continue;
         }
         let Some((mut file, mtime)) = transcript.open(access, dir, now)? else {
             return Ok(true);
         };
-        let whole_tail = &mut 0;
-        if mtime >= pinned_mtime || holds_call(&mut file, tool_use_id, whole_tail)? {
+        if mtime >= pinned_mtime || holds_call(&mut file, &transcript.target, tool_use_id, &mut 0)?
+        {
             return Ok(true);
         }
     }
@@ -104,8 +146,7 @@ pub fn session(
         return Err(Refusal::NoSessionId);
     }
     let files = newest_transcripts(access, dir, now)?;
-    let mut incomplete = files.truncated;
-    let mut found = None;
+    let (mut incomplete, mut found) = (files.truncated, None);
     for transcript in files.entries {
         match transcript_matches(access, dir, &transcript, (tool_use_id, seen), now)? {
             TranscriptCheck::NoMatch => {}
@@ -116,7 +157,13 @@ pub fn session(
     if incomplete && found.is_some() {
         return Err(Refusal::AmbiguousSession);
     }
-    found.ok_or(Refusal::NoSessionId)
+    let open = |path: &Path| access.open(path);
+    found
+        .map(|target| ConversationTarget {
+            conversation: resolve_root(&open, dir, target.conversation),
+            subagent: target.subagent,
+        })
+        .ok_or(Refusal::NoSessionId)
 }
 
 fn record_match(
@@ -147,53 +194,22 @@ fn transcript_matches(
         return Ok(TranscriptCheck::Unread);
     };
     let checked = seen.0.entry(transcript.identity).or_default();
-    if holds_call(&mut file, tool_use_id, checked)? {
+    if holds_call(&mut file, &transcript.target, tool_use_id, checked)? {
         Ok(TranscriptCheck::Match)
     } else {
         Ok(TranscriptCheck::NoMatch)
     }
 }
 
-/// Check the bounded Claude identifier syntax.
-pub fn valid_tool_use_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
 /// Read `file` from `checked` on, and move `checked` to the end of its last complete line.
-fn holds_call(file: &mut File, tool_use_id: &str, checked: &mut u64) -> Result<bool, Refusal> {
+fn holds_call(
+    file: &mut File,
+    target: &ConversationTarget,
+    tool_use_id: &str,
+    checked: &mut u64,
+) -> Result<bool, Refusal> {
     let (tail, complete) = read_tail_after(file, *checked)?;
     *checked = complete;
-    let needle = tool_use_id.as_bytes();
-    if !contains_bytes(&tail, needle) {
-        return Ok(false);
-    }
-    Ok(tail
-        .split(|byte| *byte == b'\n')
-        .filter(|line| contains_bytes(line, needle))
-        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
-        .any(|line| line_holds_call(&line, tool_use_id)))
-}
-
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
-}
-
-fn line_holds_call(line: &serde_json::Value, tool_use_id: &str) -> bool {
-    let Some(content) = line["message"]["content"].as_array() else {
-        return false;
-    };
-    line["type"] == "assistant"
-        && content.iter().any(|block| {
-            block["type"] == "tool_use"
-                && block["id"] == tool_use_id
-                && block["name"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with(TOOL_PREFIX))
-        })
+    let (expected_sid, is_root) = (target.conversation.to_string(), target.subagent.is_none());
+    Ok(tail_holds_call(&tail, tool_use_id, &expected_sid, is_root))
 }

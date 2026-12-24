@@ -7,20 +7,17 @@ pub(super) async fn resume_returned(
     frozen: Option<&FrozenClaim<'_>>,
     live: Attempt,
 ) -> Result<Value> {
-    if phase == "implementation"
-        && live.phase == phase
-        && live.parent.is_none()
-        && live.state == "active"
-        && live.same_store(work.generation)
-        && !live.details["returned_from_review_id"].is_null()
-        && work
-            .binding
-            .as_ref()
-            .is_some_and(|binding| live.bound_to(binding))
-        && args.get("file_scopes").is_none()
-        && args.get("lane_scopes").is_none()
-        && frozen.is_none()
-    {
+    let bound = work.binding.as_ref().is_some_and(|b| live.bound_to(b));
+    if checklist_store_claim_stale::can_resume_returned(
+        (phase, &live.phase, &live.state),
+        (
+            live.parent.is_some(),
+            live.same_store(work.generation),
+            bound,
+            frozen.is_some(),
+        ),
+        (&live.details, args),
+    ) {
         live.policy_current()?;
         let token = attempts::rotate(db, work.project, &live).await?;
         let scopes = attempts::scopes(db, work.project, &live.id, false).await?;
@@ -32,26 +29,10 @@ pub(super) async fn resume_returned(
     if self_held && live.same_store(work.generation) && frozen.is_none() {
         return Err(Fault::claim_recovery_required(&live.id));
     }
-    let (recovery, next_step) = if self_held {
-        (
-            "work_recover",
-            "Call work_recover with project_id, task_id, expected_revision, action=\"confirm_stopped_revoke\", observation_refs, file_state_refs, and reason.",
-        )
-    } else {
-        (
-            "work_takeover",
-            "Call work_takeover with project_id, task_id, current expected_revision, and a reason.",
-        )
-    };
-    Err(Fault::Rule(
-        "CLAIM_CONFLICT",
-        json!({
-            "current_attempt_id": live.id,
-            "holder_is_caller": self_held,
-            "holder_session_id": live.session,
-            "recovery_tool": recovery,
-            "next_step": next_step,
-        }),
+    Err(checklist_store_claim_stale::claim_conflict_fault(
+        &live.id,
+        live.session.as_deref(),
+        self_held,
     ))
 }
 

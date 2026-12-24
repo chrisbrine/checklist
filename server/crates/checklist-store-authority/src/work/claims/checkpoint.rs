@@ -1,6 +1,6 @@
 use super::checkpoint_details::{
-    PriorCheckpoint, StructuredCheckpoint, check_expected_revision, load_changes_since_prior,
-    load_prior_checkpoint, load_required_dependencies, prepare_report, sanitize_ordinary_reply,
+    PriorCheckpoint, StructuredCheckpoint, authenticate_checkpoint, check_expected_revision,
+    load_changes_since_prior, load_prior_checkpoint, load_required_dependencies, prepare_report,
 };
 use super::{Result, Work, attempts, eligible, reservations, scope_input};
 use crate::WorkProofs;
@@ -18,16 +18,26 @@ pub(in crate::work) async fn checkpoint(
     args: &Value,
     proofs: WorkProofs<'_>,
 ) -> Result<Value> {
-    let mut attempt = attempts::authenticate(db, work, args).await?;
+    let mut attempt = authenticate_checkpoint(db, work, args).await?;
     check_expected_revision(args, &attempt)?;
     let scopes = maybe_adjust_scopes(db, work, &attempt, method, args, proofs.files).await?;
     let is_cp = method == "work_checkpoint";
     let (prior, structured) = prepare_checkpoint(db, work, &attempt, args, is_cp).await?;
-    let report = structured.as_ref().map_or_else(|| json!({}), |s| s.report.clone());
+    let report = structured
+        .as_ref()
+        .map_or_else(|| json!({}), |s| s.report.clone());
     update_attempt(db, work, &mut attempt, &report, is_cp).await?;
     let mut value = attempt.view(work.project, &scopes);
     if let Some(parsed) = structured.as_ref() {
-        record_checkpoint(db, work, &attempt, (args, parsed, prior.as_ref()), proofs.directions.as_ref(), &mut value).await?;
+        record_checkpoint(
+            db,
+            work,
+            &attempt,
+            (args, parsed, prior.as_ref()),
+            proofs.directions.as_ref(),
+            &mut value,
+        )
+        .await?;
     }
     emit_checkpoint_event(
         work,
@@ -48,7 +58,10 @@ async fn maybe_adjust_scopes(
     files: Option<&VerifiedFiles>,
 ) -> Result<Scopes> {
     let scopes = attempts::scopes(db, work.project, &attempt.id, false).await?;
-    if method == "work_scope_adjust" || args.get("file_scopes").is_some() || args.get("lane_scopes").is_some() {
+    if method == "work_scope_adjust"
+        || args.get("file_scopes").is_some()
+        || args.get("lane_scopes").is_some()
+    {
         return adjust_scopes(db, work, attempt, args, files, scopes).await;
     }
     Ok(scopes)
@@ -76,17 +89,15 @@ fn emit_checkpoint_event(
     is_cp: bool,
     (structured, checkpoint_id): (Option<&StructuredCheckpoint>, Option<&str>),
 ) {
-    let payload = match structured {
-        Some(parsed) => json!({
-            "attempt_id": attempt.id,
-            "checkpoint_id": checkpoint_id,
-            "waiting_for_resource": parsed.waiting_for_resource,
-            "waits": parsed.waits,
-            "next_responsible_role": parsed.next_responsible_role
-        }),
-        None => json!({"attempt_id": attempt.id}),
+    let fields = structured.map(|p| (&p.waiting_for_resource, &p.waits, &p.next_responsible_role));
+    let payload =
+        checklist_store_claim_stale::checkpoint_event_payload(&attempt.id, checkpoint_id, fields);
+    let event = if is_cp {
+        method
+    } else {
+        "work_scopes_adjusted"
     };
-    work.event(if is_cp { method } else { "work_scopes_adjusted" }, attempt.revision, payload);
+    work.event(event, attempt.revision, payload);
 }
 
 async fn update_attempt(
@@ -161,20 +172,16 @@ async fn record_checkpoint(
     let coordination_waits =
         checklist_store_projects::waits::load_task_waits(db, work.project, work.task).await?;
     let changes_since_prior = load_changes_since_prior(db, work, attempt, prior).await?;
-    sanitize_ordinary_reply(value);
-    value["checkpoint_id"] = json!(checkpoint);
-    value["attempt_id"] = json!(attempt.id);
-    value["attempt_revision"] = json!(attempt.revision);
-    value["next_step"] = parsed.next_step.clone();
-    value["next_responsible_role"] = json!(parsed.next_responsible_role);
-    value["remaining_steps"] = parsed.remaining_steps.clone();
-    value["open_issues"] = parsed.open_issues.clone();
-    value["waits"] = parsed.waits.clone();
-    value["coordination_waits"] = coordination_waits;
-    value["required_dependencies"] = json!(required_dependencies);
-    value["evidence_refs"] = parsed.evidence_refs.clone();
-    value["handoff"] = parsed.handoff.clone();
-    value["changes_since_prior"] = changes_since_prior;
+    checklist_store_claim_stale::populate_checkpoint_reply(
+        value,
+        (&checkpoint, &attempt.id, attempt.revision),
+        parsed,
+        (
+            coordination_waits,
+            required_dependencies,
+            changes_since_prior,
+        ),
+    );
     attach_direction_context(db, work, proof, &scope, value).await
 }
 
@@ -234,10 +241,11 @@ async fn adjust_scopes(
         {
             return Err(Fault::code("CHILD_WRITERS_ACTIVE"));
         }
-        if child.parent.as_deref() == Some(&attempt.id) {
-            for lane in reserved.lanes {
-                *delegated.entry(lane.lane_id).or_default() += lane.units;
-            }
+        if child.parent.as_deref() != Some(&attempt.id) {
+            continue;
+        }
+        for lane in reserved.lanes {
+            *delegated.entry(lane.lane_id).or_default() += lane.units;
         }
     }
     if delegated

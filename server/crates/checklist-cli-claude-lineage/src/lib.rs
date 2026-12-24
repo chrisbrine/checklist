@@ -1,0 +1,144 @@
+//! Host-verified Claude transcript compaction lineage and call-matching primitives (CL-839).
+
+mod lineage;
+mod parent;
+mod scan;
+
+pub use lineage::resolve_root;
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+use uuid::Uuid;
+
+/// Maximum directory entries inspected when scanning a Claude project directory.
+pub const MAX_DIR_ENTRIES: usize = 1024;
+const TOOL_PREFIX: &str = "mcp__checklist__";
+
+/// Check the bounded Claude identifier syntax.
+pub fn valid_tool_use_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// True when any JSONL line in `tail` is an unforked Claude assistant `tool_use` for
+/// `tool_use_id` matching `expected_sid` and root/sidechain expectations.
+pub fn tail_holds_call(tail: &[u8], tool_use_id: &str, expected_sid: &str, is_root: bool) -> bool {
+    let needle = tool_use_id.as_bytes();
+    if !contains_bytes(tail, needle) {
+        return false;
+    }
+    tail.split(|byte| *byte == b'\n')
+        .filter(|line| contains_bytes(line, needle))
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .any(|line| line_holds_call(&line, tool_use_id, expected_sid, is_root))
+}
+
+/// True when `changed` is within `window` of `now` (or newer than `now`).
+pub fn is_recent(changed: SystemTime, now: SystemTime, window: Duration) -> bool {
+    now.duration_since(changed)
+        .map_or(true, |age| age <= window)
+}
+
+/// Visit up to `MAX_DIR_ENTRIES` entries in `entries`, returning `false` on truncation or error.
+pub fn scan_directory(
+    mut entries: fs::ReadDir,
+    mut visit: impl FnMut(fs::DirEntry) -> io::Result<()>,
+) -> bool {
+    let mut complete = true;
+    for _ in 0..MAX_DIR_ENTRIES {
+        let Some(entry) = entries.next() else {
+            return complete;
+        };
+        complete &= entry.and_then(&mut visit).is_ok();
+    }
+    false
+}
+
+/// Open `path` via `open`, verify regular file, optional `(dev, ino)` identity, and recency.
+pub fn open_recent_file(
+    open: &impl Fn(&Path) -> Option<File>,
+    path: &Path,
+    now: SystemTime,
+    window: Duration,
+    expected: Option<(u64, u64)>,
+) -> io::Result<Option<(File, SystemTime)>> {
+    let Some(file) = open(path) else {
+        return Ok(None);
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || expected.is_some_and(|id| (metadata.dev(), metadata.ino()) != id) {
+        return Ok(None);
+    }
+    let changed = metadata.modified()?;
+    Ok(is_recent(changed, now, window).then_some((file, changed)))
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn line_holds_call(
+    line: &serde_json::Value,
+    tool_use_id: &str,
+    expected_sid: &str,
+    is_root: bool,
+) -> bool {
+    let Some(content) = line["message"]["content"].as_array() else {
+        return false;
+    };
+    let unforked = line
+        .get("forkedFrom")
+        .is_none_or(serde_json::Value::is_null);
+    let sid_ok = match line.get("sessionId") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(sid)) => sid == expected_sid,
+        _ => false,
+    };
+    let sidechain_ok = !is_root || line.get("isSidechain") != Some(&serde_json::Value::Bool(true));
+    line["type"] == "assistant"
+        && unforked
+        && sid_ok
+        && sidechain_ok
+        && content.iter().any(|block| {
+            block["type"] == "tool_use"
+                && block["id"] == tool_use_id
+                && block["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with(TOOL_PREFIX))
+        })
+}
+
+/// Extract a non-nil conversation UUID from a regular `<uuid>.jsonl` directory entry.
+pub fn file_id(metadata: &fs::Metadata, name: &OsString) -> Option<Uuid> {
+    metadata
+        .is_file()
+        .then(|| transcript_stem(name).and_then(parse_uuid))?
+}
+
+/// Extract a non-nil conversation UUID from a `<uuid>/` subagent parent directory entry.
+pub fn directory_id(metadata: &fs::Metadata, name: &OsString) -> Option<Uuid> {
+    metadata
+        .is_dir()
+        .then(|| name.to_str().and_then(parse_uuid))?
+}
+
+/// Strip the `.jsonl` suffix from a UTF-8 transcript filename.
+pub fn transcript_stem(name: &OsString) -> Option<&str> {
+    name.to_str()?.strip_suffix(".jsonl")
+}
+
+/// Parse a canonical 36-byte non-nil UUID string.
+pub fn parse_uuid(stem: &str) -> Option<Uuid> {
+    (stem.len() == 36)
+        .then(|| Uuid::parse_str(stem).ok())?
+        .filter(|id| !id.is_nil())
+}

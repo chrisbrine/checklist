@@ -1,6 +1,8 @@
 //! Claim and stale-claim MCP error recovery actions with explicit callable
 //! `next_read`, `action_template`, `missing_inputs`, and `judgment_needed` (CL-722).
 
+#[path = "stale_claim.rs"]
+mod stale_claim;
 #[cfg(test)]
 #[path = "templates_tests.rs"]
 mod templates_tests;
@@ -8,8 +10,7 @@ mod templates_tests;
 use super::super::{
     CallHint,
     builders::{
-        action, scoped_list, scoped_project_list_or_tasks, scoped_task_args, task_context_action,
-        task_selector,
+        action, scoped_project_list_or_tasks, scoped_task_args, task_context_action, task_selector,
     },
     targets::{current_revision, safe_id},
 };
@@ -102,7 +103,7 @@ pub(super) fn attach_template_metadata(
 
 pub(super) fn claim_next_action(hint: &CallHint<'_>, code: &str, details: &Value) -> Option<Value> {
     if code == "STALE_CLAIM" {
-        return stale_claim_next_action(hint, details);
+        return stale_claim::stale_claim_next_action(hint, details);
     }
     let project = safe_id(&hint.args["project_id"]);
     let task = task_selector(hint.args, details, None);
@@ -229,45 +230,4 @@ fn recover_action(project: &str, task: &str) -> Value {
         false,
     );
     out
-}
-
-fn stale_claim_next_action(hint: &CallHint<'_>, details: &Value) -> Option<Value> {
-    let Some(project) = safe_id(&hint.args["project_id"]) else {
-        return Some(scoped_project_list_or_tasks(hint.args));
-    };
-    let task = task_selector(hint.args, details, None);
-    let attempt = safe_id(&hint.args["attempt_id"]);
-    let mut read = match task {
-        Some(tid) => work_resume_read(project, tid, attempt),
-        None => scoped_list(
-            "task_list",
-            project,
-            "List tickets in this project to locate the active attempt and refresh claim state via work_resume.",
-        ),
-    };
-    let (tpl, miss) = match task {
-        Some(tid) => {
-            let take = takeover_action(project, tid, current_revision("STALE_CLAIM", details));
-            (
-                Some(take["action_template"].clone()),
-                take["missing_inputs"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default(),
-            )
-        }
-        None => (None, Vec::new()),
-    };
-    let next_read = read.clone();
-    attach_template_metadata(
-        &mut read,
-        next_read,
-        tpl,
-        miss,
-        agent_judgment(
-            "Claim credentials were missing, stale, or rotated; inspect work_resume before deciding whether to retry with local claim_token or recover via work_takeover.",
-        ),
-        true,
-    );
-    Some(read)
 }

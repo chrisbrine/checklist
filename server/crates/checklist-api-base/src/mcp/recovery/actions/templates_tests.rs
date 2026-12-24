@@ -102,3 +102,129 @@ fn claim_recovery_and_stale_claim_distinguish_read_from_incomplete_takeover() {
     assert_eq!(stale["action_template"]["tool"], "work_takeover");
     assert!(!stale.to_string().contains("secret-tok"));
 }
+
+fn stale_hint(args: &Value) -> CallHint<'_> {
+    CallHint {
+        tool: "work_checkpoint",
+        read_only: false,
+        args,
+    }
+}
+
+fn stale_args() -> Value {
+    json!({
+        "project_id": "proj-1",
+        "attempt_id": "att-9",
+        "claim_token": "secret-tok-never-echo"
+    })
+}
+
+#[test]
+fn stale_claim_another_holder_guides_context_first() {
+    let args = stale_args();
+    let other = dispatch(
+        &stale_hint(&args),
+        "STALE_CLAIM",
+        &json!({
+            "stale_reason": "another_holder",
+            "task_id": "CL-9",
+            "current_revision": 4,
+            "holder_session_id": "sess-other"
+        }),
+        &Value::Null,
+    )
+    .unwrap();
+    assert_eq!(other["tool"], "task_context");
+    assert_eq!(other["callable"], true);
+    assert_eq!(other["arguments"]["task_id"], "CL-9");
+    assert!(other["action_template"].is_null());
+    assert!(!other.to_string().contains("secret-tok-never-echo"));
+}
+
+#[test]
+fn stale_claim_same_conversation_guides_takeover() {
+    let args = stale_args();
+    let same_conv = dispatch(
+        &stale_hint(&args),
+        "STALE_CLAIM",
+        &json!({
+            "stale_reason": "same_conversation_new_session",
+            "task_id": "CL-9",
+            "current_revision": 4,
+            "same_conversation": true
+        }),
+        &Value::Null,
+    )
+    .unwrap();
+    assert_eq!(same_conv["tool"], "work_resume");
+    assert_eq!(same_conv["callable"], true);
+    assert_eq!(same_conv["arguments"]["task_id"], "CL-9");
+    assert_eq!(same_conv["action_template"]["tool"], "work_takeover");
+    assert_eq!(
+        same_conv["action_template"]["arguments"]["expected_revision"],
+        4
+    );
+    assert_eq!(same_conv["missing_inputs"][0]["field"], "reason");
+    assert!(!same_conv.to_string().contains("secret-tok-never-echo"));
+}
+
+#[test]
+fn stale_claim_ended_attempt_branches_by_ticket_state() {
+    let args = stale_args();
+    let hint = stale_hint(&args);
+    let ended_open = dispatch(
+        &hint,
+        "STALE_CLAIM",
+        &json!({
+            "stale_reason": "ended_attempt",
+            "task_id": "CL-9",
+            "attempt_state": "released",
+            "current_attempt_id": null,
+            "current_revision": 5,
+            "ticket_status_category": "queued"
+        }),
+        &Value::Null,
+    )
+    .unwrap();
+    assert_eq!(ended_open["tool"], "work_resume");
+    assert_eq!(ended_open["callable"], true);
+    assert_eq!(ended_open["action_template"]["tool"], "work_claim");
+    assert_eq!(
+        ended_open["action_template"]["arguments"]["expected_revision"],
+        5
+    );
+    assert!(!ended_open.to_string().contains("secret-tok-never-echo"));
+
+    let ended_done = dispatch(
+        &hint,
+        "STALE_CLAIM",
+        &json!({
+            "stale_reason": "ended_attempt",
+            "task_id": "CL-9",
+            "attempt_state": "submitted",
+            "current_attempt_id": null,
+            "current_revision": 6,
+            "ticket_status_category": "done"
+        }),
+        &Value::Null,
+    )
+    .unwrap();
+    assert_eq!(ended_done["tool"], "work_resume");
+    assert!(ended_done["action_template"].is_null());
+
+    let ended_prior = dispatch(
+        &hint,
+        "STALE_CLAIM",
+        &json!({
+            "stale_reason": "ended_attempt",
+            "task_id": "CL-9",
+            "attempt_state": "active",
+            "same_store": false,
+            "current_revision": 6
+        }),
+        &Value::Null,
+    )
+    .unwrap();
+    assert_eq!(ended_prior["tool"], "work_resume");
+    assert_eq!(ended_prior["action_template"]["tool"], "work_recover");
+}

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-cli-claude-lineage = { path = "../checklist-cli-claude-lineage" }
 checklist-client = { path = "../checklist-client" }
 serde.workspace = true
 serde_json.workspace = true
