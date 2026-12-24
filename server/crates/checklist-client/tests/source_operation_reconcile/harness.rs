@@ -310,7 +310,7 @@ async fn serve_one(reply: MockReply, mut stream: BufReader<tokio::net::TcpStream
     }
 }
 
-async fn read_http(stream: &mut BufReader<tokio::net::TcpStream>) -> HttpReq {
+pub(crate) async fn read_http(stream: &mut BufReader<tokio::net::TcpStream>) -> HttpReq {
     let mut head = String::new();
     loop {
         let n = head.len();
@@ -330,7 +330,7 @@ async fn read_http(stream: &mut BufReader<tokio::net::TcpStream>) -> HttpReq {
     HttpReq { path, headers }
 }
 
-async fn write_http(sock: &mut tokio::net::TcpStream, status: &str, body: &Value) {
+pub(crate) async fn write_http(sock: &mut tokio::net::TcpStream, status: &str, body: &Value) {
     let wire = body.to_string();
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{wire}",

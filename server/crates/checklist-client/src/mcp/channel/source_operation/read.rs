@@ -106,7 +106,6 @@ pub(super) fn is_receipt_unavailable(cmd: Uuid, value: &Value) -> bool {
 
 pub(super) fn terminal_refusal(cmd: Uuid, value: &Value) -> bool {
     matches!(known_outcome(value, cmd), Some("failed" | "rejected"))
-        || value["error"]["code"] == "COMMAND_RESULT_EXPIRED"
 }
 
 // Honor any live-authorized applied server receipt without leaking unverified
@@ -141,6 +140,9 @@ fn verified_reply(
         return (reply["error"]["details"]["retryable"] == true)
             .then_some(None)
             .ok_or_else(|| receipt_failure(&reply, "RECEIPT_UNAVAILABLE"));
+    }
+    if reply["error"]["code"] == "COMMAND_RESULT_EXPIRED" {
+        return Err(receipt_failure(&reply, "COMMAND_RESULT_EXPIRED"));
     }
     if terminal_refusal(cmd, &reply) {
         return Err(receipt_failure(&reply, "SOURCE_REGISTRATION_REFUSED"));

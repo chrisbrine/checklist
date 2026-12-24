@@ -59,7 +59,7 @@ fn unknown_policy(code: &str, d: &Value) -> (bool, IntentPolicy) {
         "RECEIPT_UNAVAILABLE" if d["reason"] == "authority_changed" => (false, DoNotRetry),
         "RECEIPT_UNAVAILABLE" => (d["retryable"] != false, ReconcileOriginalIntent),
         "OPERATION_INTERRUPTED" => (d["recoverable"] == true, ReconcileOriginalIntent),
-        _ => (!has(RECONCILE_NO_RETRY, code), ReconcileOriginalIntent),
+        _ => (!has(NO_REC_RETRY, code), ReconcileOriginalIntent),
     }
 }
 fn rejected_policy(code: &str, id: bool) -> (bool, IntentPolicy) {
@@ -90,8 +90,8 @@ pub fn decorate_client_reply(mut reply: Value, command: Option<&str>) -> Value {
     }
     if !t.is_empty() {
         let a = (t == "command_status").then(|| json!({"command_id": cmd}));
-        rec["next_action"] =
-            json!({"tool":t,"kind":"read","arguments":a.unwrap_or(json!({})),"description":desc});
+        let args = a.unwrap_or(json!({}));
+        rec["next_action"] = json!({"tool":t,"kind":"read","arguments":args,"description":desc});
     }
     (data["write_outcome"], data["recovery"]) = (json!(out), rec);
     reply
@@ -101,6 +101,7 @@ fn client_rule(c: &str, msg: &str, ctx: (WriteOutcome, IntentPolicy, bool)) -> [
     let (u0, ut, ud) = if cmd { (cs, cs, D_CMD) } else { ("", s, D_SVC) };
     match c {
         "COMMAND_OUTCOME_UNKNOWN" | "OBJECT_TRANSFER_IN_FLIGHT" => [f, "command", u0, A_UNK, D_CMD],
+        "OPERATION_NOT_FOUND" => ["operation_id", "operation", ut, A_OP_NF, ud],
         "COMMAND_ADMISSION_REQUIRED" if out == Unknown => [f, "command", ut, A_ADM, ud],
         "COMMAND_ADMISSION_REQUIRED" => [f, "command", s, A_ADM_PRE, D_SVC],
         "INVALID_INPUT" if msg.contains("original tool") => [f, "command", s, A_CHG, D_SVC],
@@ -108,6 +109,7 @@ fn client_rule(c: &str, msg: &str, ctx: (WriteOutcome, IntentPolicy, bool)) -> [
     }
 }
 fn fall<'a>(c: &str, o: WriteOutcome, auth: bool, u: (&'a str, &'a str)) -> [&'a str; 5] {
+    let adv = [A_DEF, A_AGAIN][usize::from(c == "CHECKLIST_UNAVAILABLE")];
     match c {
         "FILE_ACCESS_REQUIRED" => ["file_scopes", "workspace", "project_resolve", A_FILE, D_PRJ],
         "PAYLOAD_TOO_LARGE" => ["", "request", "", A_DEF, ""],
@@ -115,7 +117,7 @@ fn fall<'a>(c: &str, o: WriteOutcome, auth: bool, u: (&'a str, &'a str)) -> [&'a
         c if has(NO_RETRY, c) => ["", "workspace", "project_resolve", A_FILE, D_PRJ],
         c if auth || has(AUTH, c) => ["", "authorization", "service_info", A_AUTH, D_SVC],
         _ if o == Unknown => ["", "command", u.0, A_UNK, u.1],
-        _ => ["", "request", "service_info", advice(c), D_SVC],
+        _ => ["", "request", "service_info", adv, D_SVC],
     }
 }
 /// The host refused the call before it sent it, because of its conversation or its channel.
@@ -125,15 +127,13 @@ fn unproven(code: &str) -> bool {
 fn place(code: &str) -> &'static str {
     ["conversation", "channel"][usize::from(has(CHANNEL, code))]
 }
-fn advice(code: &str) -> &'static str {
-    [A_DEF, A_AGAIN][usize::from(code == "CHECKLIST_UNAVAILABLE")]
-}
 fn has(list: &str, code: &str) -> bool {
     list.split(' ').any(|item| item == code)
 }
 const D_CMD: &str = "Read the durable receipt for this command_id without duplicating the write.";
 const D_PRJ: &str = "Resolve the bound workspace project before retrying as a new intent.";
 const D_SVC: &str = "Inspect active session scope, status, and grants.";
+const A_OP_NF: &str = "Operation handle was not found; the underlying command may already have applied. Check command_status with the original command_id before retrying instead of resubmitting a duplicate write.";
 const A_UNK: &str = "Write outcome is unknown; it may have applied. Call command_status first, reuse command_id only with identical arguments, or omit command_id for a new intent only after confirming non-application.";
 const A_ADM: &str = "Outcome is unknown because no valid command admission matched this command_id. Call command_status first; reuse command_id only with identical arguments and admission, or omit command_id for a new intent.";
 const A_ADM_PRE: &str = "Rejected before execution; no write occurred. Omit client-supplied command_id on a fresh write so the broker obtains a server-issued admission.";
@@ -147,11 +147,44 @@ const PROOF: &str = "NO_SESSION_ID AMBIGUOUS_SESSION CODEX_THREAD_REQUIRED CODEX
 /// The refusals of a container channel. Their message names the next step.
 const CHANNEL: &str = "HOST_UNAVAILABLE UNKNOWN_CONTAINER WRONG_CONTAINER WRONG_USER UNKNOWN_SHIM UNKNOWN_PROCESS EXTRA_HOLDER NO_WORKSPACE FOLDER_ROUTE_CHANGED CODEX_SHARED_MODE_DISABLED READ_ONLY_CLI_CHANNEL";
 const STALE: &str = "REVISION_CONFLICT CURSOR_RESET CLAIM_CONFLICT STALE_CLAIM CLAIM_RECOVERY_REQUIRED EVIDENCE_STALE REVIEW_TARGET_MISMATCH POLICY_CHANGED POLICY_ACK_REQUIRED CHECKPOINT_REQUIRED RECIPIENT_CHANGED TARGET_CHANGED MEDIA_BASIS_CHANGED MEMBERSHIP_CONFLICT BULK_CONFLICT DEPENDENCY_UNSATISFIED IMPORT_ROLLBACK_CHANGED RECOVERY_REQUIRED";
-const UNKNOWN: &str = "RECEIPT_UNAVAILABLE COMMAND_OUTCOME_UNKNOWN EFFECT_REQUIRES_RECONCILIATION OBJECT_TRANSFER_IN_FLIGHT COMMAND_RESULT_EXPIRED";
-const RECONCILE_NO_RETRY: &str = "COMMAND_RESULT_EXPIRED COMMAND_ADMISSION_REQUIRED";
+const UNKNOWN: &str = "RECEIPT_UNAVAILABLE COMMAND_OUTCOME_UNKNOWN EFFECT_REQUIRES_RECONCILIATION OBJECT_TRANSFER_IN_FLIGHT COMMAND_RESULT_EXPIRED OPERATION_NOT_FOUND";
+const NO_REC_RETRY: &str = "COMMAND_RESULT_EXPIRED COMMAND_ADMISSION_REQUIRED OPERATION_NOT_FOUND";
 const TRANSIENT: &str = "BATCH_REVIEW_RETRY OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY STORE_UNAVAILABLE CHECKLIST_UNAVAILABLE";
 const AUTH: &str = "FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE SESSION_REFRESH_FAILED PROJECT_SETUP_REFUSED";
 const NO_RETRY: &str = "PAYLOAD_TOO_LARGE SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE";
-const PRE: &str = "INVALID_INPUT REVISION_REQUIRED FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE FILE_ACCESS_REQUIRED BROKER_REQUIRED SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE SOURCE_CAPTURE_IN_PROGRESS SOURCE_CAPTURE_REPLAY_REQUIRED SESSION_REFRESH_FAILED PAYLOAD_TOO_LARGE OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY CHECKLIST_UNAVAILABLE STORE_UNAVAILABLE STORE_FENCED STORE_CONTINUITY_UNPROVED BATCH_REVIEW_RETRY COMMAND_ADMISSION_REQUIRED PROJECT_SETUP_REQUIRED WORKSPACE_MISMATCH PROJECT_SETUP_REFUSED OPERATION_NOT_FOUND";
+const PRE: &str = "INVALID_INPUT REVISION_REQUIRED FORBIDDEN CAPABILITY_FORBIDDEN NOT_AUTHORIZED UNAUTHENTICATED OWNER_PROOF_REFUSED HUMAN_CHANNEL_REQUIRED TOOL_UNAVAILABLE METHOD_UNAVAILABLE FILE_ACCESS_REQUIRED BROKER_REQUIRED SOURCE_ATTESTATION_REFUSED SOURCE_PATH_OUTSIDE_SCOPE SOURCE_CAPTURE_IN_PROGRESS SOURCE_CAPTURE_REPLAY_REQUIRED SESSION_REFRESH_FAILED PAYLOAD_TOO_LARGE OPERATION_WAIT_BUSY PROJECTION_BUSY MCP_SESSIONS_BUSY CHECKLIST_UNAVAILABLE STORE_UNAVAILABLE STORE_FENCED STORE_CONTINUITY_UNPROVED BATCH_REVIEW_RETRY COMMAND_ADMISSION_REQUIRED PROJECT_SETUP_REQUIRED WORKSPACE_MISMATCH PROJECT_SETUP_REFUSED";
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[test]
+fn operation_not_found_classifies_unknown_and_guides_to_command_status() {
+    assert_eq!(
+        write_outcome(Some("OPERATION_NOT_FOUND"), None, &json!({}), true),
+        Unknown
+    );
+    assert_eq!(
+        intent_policy("OPERATION_NOT_FOUND", Unknown, &json!({}), true),
+        (false, ReconcileOriginalIntent)
+    );
+    let cmd = "33333333-3333-4333-8333-333333333333";
+    let reply = decorate_client_reply(
+        json!({"jsonrpc":"2.0","id":9,"result":{"isError":true,"structuredContent":{"error":{"code":"OPERATION_NOT_FOUND","message":"missing","details":{}}}}}),
+        Some(cmd),
+    );
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(data["write_outcome"], "unknown");
+    assert_eq!(
+        data["recovery"]["affected"],
+        json!({"field": "operation_id", "resource": "operation"})
+    );
+    assert_eq!(data["recovery"]["retry"]["retryable"], false);
+    assert_eq!(
+        data["recovery"]["retry"]["intent_policy"],
+        "reconcile_original_intent"
+    );
+    assert_eq!(data["recovery"]["next_action"]["tool"], "command_status");
+    assert_eq!(
+        data["recovery"]["next_action"]["arguments"],
+        json!({"command_id": cmd})
+    );
+}

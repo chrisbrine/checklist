@@ -26,10 +26,8 @@ pub(super) fn parse_operation_call(params: &Value) -> Option<(bool, Uuid)> {
         "operation_wait" => true,
         _ => return None,
     };
-    Some((
-        wait,
-        canonical_id(params["arguments"]["operation_id"].as_str()?).ok()?,
-    ))
+    let id = canonical_id(params["arguments"]["operation_id"].as_str()?).ok()?;
+    Some((wait, id))
 }
 
 pub(in crate::commands::mcp::channel) fn parse_operation_read(
@@ -41,8 +39,9 @@ pub(in crate::commands::mcp::channel) fn parse_operation_read(
         .as_str()
         .filter(|s| identifier_valid(s))
         .map(str::to_owned);
+    let id = req["id"].clone();
     Some(OperationRead {
-        id: req["id"].clone(),
+        id,
         wait,
         cmd,
         proj,
@@ -90,17 +89,21 @@ fn finish_reconciliation(
 }
 
 fn reconcile_ok(op: OperationRead, op_nf: bool, reply: Value, body: Value) -> Value {
-    if is_source_capture_receipt(&body)
-        && let Some(res) = reconciled_source_reply(&op.id, op.cmd, op.wait, &body)
-    {
-        return res;
-    }
-    if read::is_receipt_unavailable(op.cmd, &body) {
-        return receipt_unavailable_reply(op, &body);
+    let method = body["reconciliation"]["method"].as_str();
+    if method.is_some_and(|m| m != "source_capture_register") {
+        return fallback(op, op_nf, reply);
     }
     if body["error"]["code"] == "COMMAND_RESULT_EXPIRED" {
         let fail = receipt_failure(&body, "COMMAND_RESULT_EXPIRED");
         return guidance::source_failure_reply(op.id, fail);
+    }
+    if read::is_receipt_unavailable(op.cmd, &body) {
+        return receipt_unavailable_reply(op, &body);
+    }
+    let is_src =
+        method == Some("source_capture_register") || body["data"]["capture_id"].is_string();
+    if is_src && let Some(res) = reconciled_source_reply(&op.id, op.cmd, op.wait, &body) {
+        return res;
     }
     fallback(op, op_nf, reply)
 }
@@ -132,11 +135,4 @@ fn fallback(op: OperationRead, op_nf: bool, reply: Value) -> Value {
     }
     let fail = guidance::operation_not_found_failure(Some(op.cmd), op.proj.as_deref());
     guidance::source_failure_reply(op.id, fail)
-}
-
-fn is_source_capture_receipt(receipt: &Value) -> bool {
-    receipt["reconciliation"]["method"].as_str().map_or_else(
-        || receipt["data"]["capture_id"].is_string(),
-        |m| m == "source_capture_register",
-    )
 }

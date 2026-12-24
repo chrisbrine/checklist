@@ -1,6 +1,7 @@
 //! Integration regressions for `work_source_capture`, `operation_wait`/`operation_get`
 //! reconciliation via `/v1/commands/{id}`, recovery guidance, and mid-capture token refresh.
 
+mod edge_cases;
 mod harness;
 
 use checklist_client::commands::mcp::channel::{SharedEnrollment, SourceCapture};
