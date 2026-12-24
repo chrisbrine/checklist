@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fixture and CLI tests for observation-level shared-memory retrieval (CL-732)."""
 from __future__ import annotations
-import contextlib, io, json, os, sys, tempfile, unittest
+import base64, contextlib, io, json, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,7 +23,8 @@ def _seed_evidence_files(ev_root: Path) -> None:
     (cl_dir / '2026-12-20-cl-732-ruled-out.md').write_text('# Hypothesis\n- **Status**: ruled out\nSuperseded path.\n', encoding='utf-8')
     (cl_dir / '2026-12-21-cl-732-empty.md').write_text('', encoding='utf-8')
     (ng_dir / '2026-12-23-checklist-deploy.md').write_text('# Deploy\n- **Status**: confirmed\n', encoding='utf-8')
-    (other_dir / '2026-12-22-private.md').write_text('Secret unrelated project evidence\n', encoding='utf-8')
+    (other_dir / '2026-12-22-private.md').write_text('# Private\n- **Status**: ruled out\nSecret unrelated project evidence\n', encoding='utf-8')
+    (cl_dir / 'cross-project-link.md').symlink_to(other_dir / '2026-12-22-private.md')
     (cl_dir / 'cl-732-undated-note.md').write_text('# Undated\n- **Status**: confirmed\n', encoding='utf-8')
     outside = ev_root.parent / 'outside-secret.txt'
     outside.write_text('must never be read\n', encoding='utf-8')
@@ -168,11 +169,15 @@ class EvidenceMemoryLookupTests(unittest.TestCase):
         self.assertIn('[REDACTED_OUT_OF_SCOPE_EVIDENCE]', deep['excerpt'])
         # Querying for a redacted secret or out-of-scope evidence path yields zero oracle hits.
         self.assertEqual(eml.query_observations(self.graph, query='supersecretvalue123456', project='Checklist', check_evidence=False)['items'], [])
-        # Explicit opt-in allows /evidence/nalgrove/ without widening to unrelated projects.
+        # Explicit opt-in unions /evidence/nalgrove/ with /evidence/checklist/ without widening to unrelated projects (f-1).
         with_ng = eml.query_observations(self.graph, ticket='CL-732', project='Checklist',
-                                         allowed_evidence_topics=['checklist', 'nalgrove'], evidence_root=self.ev_root)
+                                         allowed_evidence_topics=['nalgrove'], evidence_root=self.ev_root)
         repeat = next(i for i in with_ng['items'] if i['timestamp'] == '2026-12-23')
-        self.assertIn('/evidence/nalgrove/2026-12-23-checklist-deploy.md', [l['path'] for l in repeat['evidence_links']])
+        self.assertEqual([l['path'] for l in repeat['evidence_links']], [
+            '/evidence/checklist/2026-12-24-cl-732-valid.md',
+            '/evidence/nalgrove/2026-12-23-checklist-deploy.md',
+        ])
+        self.assertEqual(repeat['out_of_scope_evidence_count'], 0)
         self.assertNotIn('Murder Express', json.dumps(with_ng))
 
     def test_stale_missing_empty_superseded_and_escaping_evidence_links(self):
@@ -249,6 +254,72 @@ class EvidenceMemoryLookupTests(unittest.TestCase):
             rc_err = eml.main(['--input', str(jsonl_path), '--cursor', 'bad-cursor'])
         self.assertEqual(rc_err, 2)
         self.assertIn('invalid pagination cursor', err.getvalue())
+
+    def test_review_regressions_cross_project_symlink_multiline_excerpt_and_hardening(self):
+        # f-2: symlink inside /evidence/checklist/ pointing to /evidence/murder-express/ must be rejected before stat/read.
+        sym_graph = {'entities': [{'name': 'Checklist', 'entityType': 'project', 'observations': [
+            '2026-12-24 CL-732 cross-topic symlink /evidence/checklist/cross-project-link.md',
+        ]}]}
+        sym_res = eml.query_observations(sym_graph, ticket='CL-732', project='Checklist', evidence_root=self.ev_root)
+        link = sym_res['items'][0]['evidence_links'][0]
+        self.assertEqual((link['status'], link['stale'], link['reason']), ('invalid', True, 'outside_evidence_scope'))
+        self.assertNotIn('size_bytes', link)
+        self.assertNotIn('mtime', link)
+
+        # f-3: multi-line / repeated-whitespace observations must center bounded excerpts on the actual match.
+        raw_ml = ('prefix   \n\n\n   ' * 40) + 'CL-732 TARGET MATCH HERE ' + ('tail ' * 60)
+        ml_graph = {'entities': [{'name': 'Checklist', 'entityType': 'project', 'observations': [raw_ml]}]}
+        ml_res = eml.query_observations(ml_graph, ticket='CL-732', project='Checklist', max_excerpt_chars=120, check_evidence=False)
+        ml_ex = ml_res['items'][0]['excerpt']
+        self.assertLessEqual(len(ml_ex), 120)
+        self.assertIn('CL-732 TARGET MATCH HERE', ml_ex)
+        direct_ex, direct_trunc = eml.make_bounded_excerpt(raw_ml, (raw_ml.index('CL-732'), raw_ml.index('CL-732') + 6), max_chars=120)
+        self.assertTrue(direct_trunc)
+        self.assertIn('CL-732 TARGET MATCH HERE', direct_ex)
+
+        # a-1: JSON-quoted secret keys are redacted cleanly while preserving JSON quoting.
+        js_graph = {'entities': [{'name': 'Checklist', 'entityType': 'project', 'observations': [
+            '2026-12-24 CL-732 payload {"claim_token": "supersecretvalue123456", "api_key": "mysecretapikey99"}',
+        ]}]}
+        js_res = eml.query_observations(js_graph, ticket='CL-732', project='Checklist', check_evidence=False)
+        self.assertTrue(js_res['items'][0]['redacted'])
+        self.assertNotIn('supersecretvalue123456', js_res['items'][0]['excerpt'])
+        self.assertNotIn('mysecretapikey99', js_res['items'][0]['excerpt'])
+        self.assertIn('"claim_token": "[REDACTED]"', js_res['items'][0]['excerpt'])
+
+    def test_review_regressions_cursor_types_entity_intersection_and_cli_topic_union(self):
+        # a-2: crafted cursor keeping valid q with mistyped k entries raises ValueError (CLI exit 2), never TypeError.
+        p1 = eml.query_observations(self.graph, ticket='CL-732', project='Checklist', limit=2, check_evidence=False)
+        cur = p1['pagination']['next_cursor']
+        decoded = json.loads(base64.urlsafe_b64decode(cur + '=' * (-len(cur) % 4)).decode())
+        for bad_k in (['0', -1, -1, 'Checklist', 'abc'], [True, 0, 0, 'Checklist', 'abc'], [0, 0, 0, 99, 'abc']):
+            bad_cur = base64.urlsafe_b64encode(json.dumps({**decoded, 'k': bad_k}, separators=(',', ':')).encode()).decode().rstrip('=')
+            with self.assertRaises(ValueError):
+                eml.query_observations(self.graph, ticket='CL-732', project='Checklist', cursor=bad_cur, check_evidence=False)
+            err = io.StringIO()
+            with patch.object(sys, 'stdin', io.StringIO(json.dumps(self.graph))), contextlib.redirect_stderr(err):
+                self.assertEqual(eml.main(['--input', '-', '--project', 'Checklist', '--ticket', 'CL-732', '--cursor', bad_cur, '--no-check-evidence']), 2)
+
+        # a-3: --entity intersects with --project and never widens past --project.
+        blocked = eml.query_observations(self.graph, ticket='CL-732', project='Checklist', allowed_entities=['Murder Express'], check_evidence=False)
+        self.assertEqual((blocked['items'], blocked['stats']['entities_in_scope']), ([], 0))
+        blocked_whole = eml.export_whole_entities(self.graph, project='Checklist', allowed_entities=['Murder Express'], raw_mcp=True)
+        self.assertEqual(blocked_whole['entities'], [])
+        narrowed = eml.query_observations(self.graph, ticket='CL-732', project='Checklist', allowed_entities=['Checklist'], check_evidence=False)
+        self.assertEqual({i['entity'] for i in narrowed['items']}, {'Checklist'})
+        self.assertEqual(narrowed['pagination']['total_matches'], 8)
+
+        # f-1 CLI check: --project Checklist --allow-evidence-topic nalgrove keeps both checklist and nalgrove links.
+        out = io.StringIO()
+        with patch.object(sys, 'stdin', io.StringIO(json.dumps(self.graph))), contextlib.redirect_stdout(out):
+            rc = eml.main(['--input', '-', '--project', 'Checklist', '--ticket', 'CL-732',
+                           '--allow-evidence-topic', 'nalgrove', '--evidence-root', str(self.ev_root)])
+        self.assertEqual(rc, 0)
+        cli_rep = next(i for i in json.loads(out.getvalue())['items'] if i['timestamp'] == '2026-12-23')
+        self.assertEqual([l['path'] for l in cli_rep['evidence_links']], [
+            '/evidence/checklist/2026-12-24-cl-732-valid.md',
+            '/evidence/nalgrove/2026-12-23-checklist-deploy.md',
+        ])
 
 
 if __name__ == '__main__':

@@ -18,7 +18,7 @@ SECRET_RES = (
     (re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]+-----)?'), '[REDACTED_KEY]'),
     (re.compile(r'\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}', re.I), r'\1 [REDACTED]'),
     (re.compile(r'\b(?:ghp|gho|ghu|ghs|ghr|gitea|sk|xox[baprs])_[A-Za-z0-9_-]{8,}\b'), '[REDACTED_TOKEN]'),
-    (re.compile(r'\b(claim_token|api_key|access_token|refresh_token|secret|password|passwd|token)\s*([:=])\s*(["\']?)[^\s"\',;}{]{6,}\3', re.I), r'\1\2[REDACTED]'),
+    (re.compile(r'\b(claim_token|api_key|access_token|refresh_token|secret|password|passwd|token)(["\']?\s*[:=]\s*)(["\']?)[^\s"\',;}{]{6,}\3', re.I), r'\1\2\3[REDACTED]\3'),
 )
 MONTHS = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 TZ_OFFSETS = {'UTC': 0, 'Z': 0, 'PST': -8, 'PDT': -7, 'MST': -7, 'MDT': -6, 'EST': -5, 'EDT': -4}
@@ -30,23 +30,20 @@ def _slug(value: str) -> str:
 
 def _entity_in_scope(name: str, project: str | None, allowed: set[str] | None) -> bool:
     low = name.strip().lower()
-    if allowed is not None:
-        return low in allowed
-    if not project:
-        return True
-    proj = project.strip().lower()
-    return low == proj or any(low.startswith(f'{proj}{sep}') for sep in (' ', '-', '_', ':'))
+    if allowed is not None and low not in allowed:
+        return False
+    proj = (project or '').strip().lower()
+    return (not proj) or low == proj or any(low.startswith(f'{proj}{sep}') for sep in (' ', '-', '_', ':'))
 
 
 def _effective_topics(project: str | None, topics: list[str] | tuple[str, ...] | set[str] | None) -> set[str] | None:
-    return {_slug(i) for i in topics if i.strip()} if topics is not None else ({_slug(project)} if project else None)
+    if topics is None and not project:
+        return None
+    return ({_slug(project)} if project and _slug(project) else set()) | ({_slug(i) for i in topics if i.strip()} if topics is not None else set())
 
 
 def _normalize_obs(raw: Any) -> tuple[str, str | None]:
-    if not isinstance(raw, dict):
-        return str(raw), None
-    ts = raw.get('timestamp') or raw.get('created_at')
-    return str(raw.get('text') or raw.get('content') or ''), (str(ts) if ts else None)
+    return (str(raw.get('text') or raw.get('content') or ''), str(ts) if (ts := raw.get('timestamp') or raw.get('created_at')) else None) if isinstance(raw, dict) else (str(raw), None)
 
 
 def _extract_graph(obj: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
@@ -148,9 +145,7 @@ def _scan_dates(text: str) -> list[tuple[int, str]]:
 
 
 def extract_timestamp(text: str, explicit_ts: str | None = None) -> tuple[str | None, int | None]:
-    found = _scan_dates(explicit_ts) if explicit_ts else []
-    if not found:
-        found = _scan_dates(EVIDENCE_PATH_RE.sub(' ', text)) or _scan_dates(text)
+    found = (_scan_dates(explicit_ts) if explicit_ts else []) or _scan_dates(EVIDENCE_PATH_RE.sub(' ', text)) or _scan_dates(text)
     if not found:
         return None, None
     ep, iso = max(found, key=lambda p: (p[0], len(p[1])))
@@ -161,21 +156,28 @@ def _bad_link(path: str, status: str, reason: str, extra: dict[str, Any] | None 
     return {**(extra or {}), 'path': path, 'status': status, 'stale': True, 'reason': reason}
 
 
-def inspect_evidence_link(evidence_path: str, evidence_root: Path | None, *, check_evidence: bool = True,
-                          stale_after_days: int | None = None, now_epoch: float | None = None) -> dict[str, Any]:
-    if not check_evidence or evidence_root is None:
-        return {'path': evidence_path, 'status': 'unchecked', 'stale': False}
+def _resolve_evidence_target(evidence_path: str, root: Path, topics: set[str] | None) -> tuple[Path | None, dict[str, Any] | None]:
     parts = [p for p in evidence_path.removeprefix('/evidence/').split('/') if p] if evidence_path.startswith('/evidence/') else []
     if not parts or any(p in {'.', '..'} for p in parts):
-        return _bad_link(evidence_path, 'invalid', 'invalid_path')
-    root = evidence_root.resolve()
-    cand = root.joinpath(*parts)
+        return None, _bad_link(evidence_path, 'invalid', 'invalid_path')
     try:
-        if not cand.resolve().is_relative_to(root):
-            return _bad_link(evidence_path, 'invalid', 'outside_evidence_root')
+        resolved = root.joinpath(*parts).resolve()
     except OSError:
-        return _bad_link(evidence_path, 'invalid', 'unresolvable_path')
-    return _check_existing(evidence_path, cand, stale_after_days, now_epoch) if cand.exists() else _bad_link(evidence_path, 'missing', 'file_not_found')
+        return None, _bad_link(evidence_path, 'invalid', 'unresolvable_path')
+    if not resolved.is_relative_to(root):
+        return None, _bad_link(evidence_path, 'invalid', 'outside_evidence_root')
+    rel_parts = resolved.relative_to(root).parts
+    if topics is not None and (not rel_parts or _slug(rel_parts[0]) not in topics):
+        return None, _bad_link(evidence_path, 'invalid', 'outside_evidence_scope')
+    return resolved, None
+
+
+def inspect_evidence_link(evidence_path: str, evidence_root: Path | None, *, check_evidence: bool = True, stale_after_days: int | None = None,
+                          now_epoch: float | None = None, allowed_evidence_topics: set[str] | None = None) -> dict[str, Any]:
+    if not check_evidence or evidence_root is None:
+        return {'path': evidence_path, 'status': 'unchecked', 'stale': False}
+    resolved, err = _resolve_evidence_target(evidence_path, evidence_root.resolve(), allowed_evidence_topics)
+    return err if err is not None else (_check_existing(evidence_path, resolved, stale_after_days, now_epoch) if resolved and resolved.exists() else _bad_link(evidence_path, 'missing', 'file_not_found'))
 
 
 def _check_existing(evidence_path: str, cand: Path, stale_after_days: int | None, now_epoch: float | None) -> dict[str, Any]:
@@ -221,7 +223,7 @@ def make_bounded_excerpt(text: str, span: tuple[int, int] | None, max_chars: int
     limit, compact = max(MIN_EXCERPT_CHARS, min(MAX_EXCERPT_CHARS, max_chars)), re.sub(r'\s+', ' ', text).strip()
     if len(compact) <= limit:
         return compact, False
-    anchor, budget = (span[0] if span else 0), limit - 6
+    anchor, budget = (len(re.sub(r'\s+', ' ', text[: span[0]]).lstrip()) if span else 0), limit - 6
     start = max(0, min(anchor - budget // 3, len(compact) - budget))
     end = min(len(compact), start + budget)
     if start > 0 and (ws := compact.find(' ', start, min(end, start + 24))) != -1 and ws < anchor:
@@ -239,11 +241,12 @@ def _cursor_codec(fp: str, *, key: list[Any] | None = None, cursor: str | None =
         data = json.loads(base64.urlsafe_b64decode(f'{cursor}' + '=' * (-len(str(cursor)) % 4)).decode())
     except Exception as exc:
         raise ValueError('invalid pagination cursor') from exc
-    if not isinstance(data, dict) or data.get('v') != CURSOR_VERSION or not isinstance(data.get('k'), list) or len(data['k']) != 5:
+    k = data.get('k') if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get('v') != CURSOR_VERSION or not isinstance(k, list) or len(k) != 5 or any(type(v) is not t for v, t in zip(k, (int, int, int, str, str))):
         raise ValueError('unsupported pagination cursor')
     if data.get('q') != fp:
         raise ValueError('pagination cursor does not match query or project scope')
-    return tuple(data['k'])
+    return tuple(k)
 
 
 def _collect_matches(entities: list[dict[str, Any]], patterns: list[re.Pattern[str]], topics: set[str] | None, order: str, redact_secrets: bool) -> tuple[list[dict[str, Any]], int, int]:
@@ -255,25 +258,26 @@ def _collect_matches(entities: list[dict[str, Any]], patterns: list[re.Pattern[s
             scanned += 1
             raw_text, explicit_ts = _normalize_obs(raw_obs)
             clean, redacted, ev_paths, oos = sanitize_observation(raw_text, allowed_evidence_topics=topics, redact_secrets=redact_secrets)
-            ok, span, hits = _match_observation(clean, patterns)
+            compact = re.sub(r'\s+', ' ', clean).strip()
+            ok, span, hits = _match_observation(compact, patterns)
             if not ok:
                 continue
-            ts_iso, ts_epoch = extract_timestamp(clean, explicit_ts)
+            ts_iso, ts_epoch = extract_timestamp(compact, explicit_ts)
             oid = hashlib.sha256(f'{name}\0{idx}\0{raw_text}'.encode()).hexdigest()[:16]
             skey = (0 if ts_epoch is not None else 1, (ts_epoch or 0) if order == 'oldest' else -(ts_epoch or 0), idx if order == 'oldest' else -idx, name, oid)
-            matched.append({'sort_key': skey, 'entity': name, 'entity_type': etype, 'observation_index': idx, 'observation_id': oid,
-                            'clean_text': clean, 'span': span, 'match_count': hits, 'timestamp': ts_iso, 'evidence_paths': ev_paths, 'oos': oos, 'redacted': redacted})
+            matched.append({'sort_key': skey, 'entity': name, 'entity_type': etype, 'observation_index': idx, 'observation_id': oid, 'clean_chars': len(clean),
+                            'clean_text': compact, 'span': span, 'match_count': hits, 'timestamp': ts_iso, 'evidence_paths': ev_paths, 'oos': oos, 'redacted': redacted})
     return matched, scanned, full_bytes
 
 
-def _finalize_page(rows: list[dict[str, Any]], max_chars: int, evidence_root: Path | None, check_evidence: bool, stale_after_days: int | None, now_epoch: float | None) -> tuple[list[dict[str, Any]], int, int]:
+def _finalize_page(rows: list[dict[str, Any]], max_chars: int, evidence_root: Path | None, check_evidence: bool, stale_after_days: int | None, now_epoch: float | None, topics: set[str] | None) -> tuple[list[dict[str, Any]], int, int]:
     items, cache, stale_total = [], {}, 0
     for r in rows:
         excerpt, truncated = make_bounded_excerpt(r['clean_text'], r['span'], max_chars=max_chars)
-        links = [cache.setdefault(p, inspect_evidence_link(p, evidence_root, check_evidence=check_evidence, stale_after_days=stale_after_days, now_epoch=now_epoch)) for p in r['evidence_paths']]
+        links = [cache.setdefault(p, inspect_evidence_link(p, evidence_root, check_evidence=check_evidence, stale_after_days=stale_after_days, now_epoch=now_epoch, allowed_evidence_topics=topics)) for p in r['evidence_paths']]
         stale_total += sum(int(link['stale']) for link in links)
         items.append({'entity': r['entity'], 'entity_type': r['entity_type'], 'observation_index': r['observation_index'], 'observation_id': r['observation_id'],
-                      'timestamp': r['timestamp'], 'match_count': r['match_count'], 'excerpt': excerpt, 'observation_chars': len(r['clean_text']),
+                      'timestamp': r['timestamp'], 'match_count': r['match_count'], 'excerpt': excerpt, 'observation_chars': r['clean_chars'],
                       'truncated': truncated, 'redacted': r['redacted'], 'evidence_links': links, 'has_stale_evidence': any(l['stale'] for l in links), 'out_of_scope_evidence_count': r['oos']})
     return items, (len(cache) if check_evidence and evidence_root is not None else 0), stale_total
 
@@ -298,7 +302,7 @@ def query_observations(source: Path | str | dict[str, Any] | list[dict[str, Any]
     rem = [r for r in matched if ckey is None or r['sort_key'] > ckey]
     page, has_more = rem[:limit], len(rem) > limit
     next_cursor = _cursor_codec(fp, key=list(page[-1]['sort_key'])) if has_more and page else None
-    items, checked, stale = _finalize_page(page, max_excerpt_chars, evidence_root, check_evidence, stale_after_days, now_epoch)
+    items, checked, stale = _finalize_page(page, max_excerpt_chars, evidence_root, check_evidence, stale_after_days, now_epoch, topics)
     res: dict[str, Any] = {'mode': 'excerpts', 'query': {'query': query, 'ticket': ticket, 'topic': topic, 'project': project, 'order': order}, 'items': items,
                            'pagination': {'limit': limit, 'returned': len(items), 'total_matches': len(matched), 'has_more': has_more, 'next_cursor': next_cursor},
                            'stats': {'entities_scanned': graph['meta']['entities_scanned'], 'entities_in_scope': len(graph['entities']), 'entities_excluded': graph['meta']['entities_excluded'],
