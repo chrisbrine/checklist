@@ -123,5 +123,38 @@ fn malformed_versions_are_refused() {
             matches!(refused, Err(Fault::Rule("INVALID_INPUT", _))),
             "{bad}"
         );
+        assert!(matches!(
+            validate_known(Some(&bad)),
+            Err(Fault::Rule("INVALID_INPUT", _))
+        ));
     }
+    assert!(validate_known(None).is_ok());
+    assert!(validate_known(Some(&json!({}))).is_ok());
+}
+
+#[test]
+fn canonical_tag_order_reuses_versions_across_reads() {
+    let binding = json!(["store", "caller", 1]);
+    let tags_ab = [json!("tag-a"), json!("tag-b")];
+    let tags_ba = [json!("tag-b"), json!("tag-a")];
+    let mut first = context();
+    apply(
+        &scope(&binding, NOW),
+        &ticket("work", &tags_ab),
+        &mut first,
+        None,
+    )
+    .unwrap();
+    let mut second = context();
+    apply(
+        &scope(&binding, NOW),
+        &ticket("work", &tags_ba),
+        &mut second,
+        Some(&first["context_versions"]),
+    )
+    .unwrap();
+    assert_eq!(
+        second["unchanged"],
+        json!(["brief", "pinned_decisions", "policy"])
+    );
 }

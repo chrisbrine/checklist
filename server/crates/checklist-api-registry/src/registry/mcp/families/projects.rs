@@ -14,254 +14,121 @@ pub(super) fn extend(tools: &mut Vec<Tool>) {
     triage_coordination(tools);
 }
 
+fn cols(spec: &str) -> Vec<&str> {
+    spec.split_whitespace().collect()
+}
+
 fn project_settings(tools: &mut Vec<Tool>) {
+    let save = cols(
+        "expected_revision name key_prefix icon accent brief pinned_decisions default_view \
+         alert_override capture_defaults policy mode reason policy_proposal_id policy_digest \
+         work_health_settings ticket_cleanup",
+    );
     tools.extend([
         Tool::workflow(
             "project_icon_import",
-            &["expected_revision", "path", "staged_upload"],
+            &cols("expected_revision path staged_upload"),
         ),
-        Tool::workflow(
-            "project_settings_save",
-            &[
-                "expected_revision",
-                "name",
-                "key_prefix",
-                "icon",
-                "accent",
-                "brief",
-                "pinned_decisions",
-                "default_view",
-                "alert_override",
-                "capture_defaults",
-                "policy",
-                "mode",
-                "reason",
-                "policy_proposal_id",
-                "policy_digest",
-                "work_health_settings",
-                "ticket_cleanup",
-            ],
-        ),
+        Tool::workflow("project_settings_save", &save),
     ]);
 }
 
 fn project_reads(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::read("project_list", &["include_archived"], &[]),
-        Tool::read("project_resolve", &[], &[]),
+    let rows = "\
+project_list|include_archived|
+project_resolve|project_id detail_level context_versions|
+taxonomy_get|project_id revision|project_id
+task_list|project_id cursor limit archived|project_id
+task_get|project_id task_id key|project_id
+task_context|project_id task_id inspection_manifest_id|project_id task_id
+epic_list|project_id epic_id key cursor limit|project_id
+triage_list|project_id triage_id key fields include_archived|project_id
+relation_list|project_id revision|project_id";
+    for row in rows.lines() {
+        let mut p = row.split('|');
+        tools.push(Tool::read(
+            p.next().unwrap(),
+            &cols(p.next().unwrap()),
+            &cols(p.next().unwrap()),
+        ));
+    }
+    tools.push(
         Tool::read(
             "project_settings_get",
-            &["project_id", "revision"],
+            &cols("project_id revision"),
             &["project_id"],
         )
         .with_actions([AgentAction {
             capability: "settings_read",
             ..worker_read("project_settings_get")
         }]),
-        Tool::read("taxonomy_get", &["project_id", "revision"], &["project_id"]),
-        Tool::read(
-            "task_list",
-            &["project_id", "cursor", "limit", "archived"],
-            &["project_id"],
-        ),
-        Tool::read(
-            "task_get",
-            &["project_id", "task_id", "key"],
-            &["project_id"],
-        ),
-        Tool::read(
-            "task_context",
-            &["project_id", "task_id", "inspection_manifest_id"],
-            &["project_id", "task_id"],
-        ),
-        Tool::read(
-            "epic_list",
-            &["project_id", "epic_id", "key", "cursor", "limit"],
-            &["project_id"],
-        ),
-        Tool::read(
-            "triage_list",
-            &[
-                "project_id",
-                "triage_id",
-                "key",
-                "fields",
-                "include_archived",
-            ],
-            &["project_id"],
-        ),
-        Tool::read(
-            "relation_list",
-            &["project_id", "revision"],
-            &["project_id"],
-        ),
-    ]);
+    );
 }
 
 fn project_writes(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::write("project_create", &[], &["command_id", "name"]),
-        Tool::command("project_icon_clear", &["expected_revision"], &[]),
-        Tool::command(
-            "project_edit",
-            &["expected_revision"],
-            &["name", "description", "rules", "policy"],
-        ),
-        Tool::command(
-            "project_archive",
-            &["expected_revision"],
-            &["action", "reason"],
-        ),
-        Tool::command("epic_create", &["name"], &["description", "purpose"]),
-        Tool::command(
-            "epic_edit",
-            &["epic_id", "expected_revision"],
-            &["name", "purpose", "archived"],
-        ),
-        Tool::command(
-            "epic_delete",
-            &["epic_id", "expected_revision"],
-            &["reason"],
-        ),
-        Tool::command(
-            "status_create",
-            &["name"],
-            &["category", "color", "sort_order"],
-        ),
-        Tool::command(
-            "status_edit",
-            &["status_id", "expected_revision"],
-            &["name", "color", "sort_order"],
-        ),
-        Tool::command(
-            "status_retire",
-            &["status_id", "expected_revision"],
-            &["remap_target_status_id", "expected_task_revisions"],
-        ),
-        Tool::command("tag_create", &["name"], &["color", "sort_order"]),
-        Tool::command(
-            "tag_edit",
-            &["tag_id", "expected_revision"],
-            &["name", "color", "sort_order"],
-        ),
-        Tool::command("tag_retire", &["tag_id", "expected_revision"], &[]),
-    ]);
+    tools.push(Tool::write("project_create", &[], &["command_id", "name"]));
+    let rows = "\
+project_icon_clear|expected_revision|
+project_edit|expected_revision|name description rules policy
+project_archive|expected_revision|action reason
+epic_create|name|description purpose
+epic_edit|epic_id expected_revision|name purpose archived
+epic_delete|epic_id expected_revision|reason
+status_create|name|category color sort_order
+status_edit|status_id expected_revision|name color sort_order
+status_retire|status_id expected_revision|remap_target_status_id expected_task_revisions
+tag_create|name|color sort_order
+tag_edit|tag_id expected_revision|name color sort_order
+tag_retire|tag_id expected_revision|
+task_edit|task_id expected_revision|title brief status_id epic_id kind readiness priority tag_ids
+task_transition|task_id expected_revision status_id|reason
+task_archive|task_id expected_revision|action cleanup cleanup_preview_id reason
+task_link|expected_revision|task_id key action relation target_task_id relation_id reason
+relation_import|expected_revision|relations aliases
+task_bulk_undo|tasks original_command_id|preview";
+    for row in rows.lines() {
+        let mut p = row.split('|');
+        tools.push(Tool::command(
+            p.next().unwrap(),
+            &cols(p.next().unwrap()),
+            &cols(p.next().unwrap()),
+        ));
+    }
 }
 
 fn tasks(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::workflow(
-            "task_create",
-            &[
-                "title",
-                "brief",
-                "status_id",
-                "epic_id",
-                "kind",
-                "readiness",
-                "tag_ids",
-            ],
-        )
-        .roles(&["worker", "reviewer"]),
-        Tool::command(
-            "task_edit",
-            &["task_id", "expected_revision"],
-            &[
-                "title",
-                "brief",
-                "status_id",
-                "epic_id",
-                "kind",
-                "readiness",
-                "priority",
-                "tag_ids",
-            ],
-        ),
-        Tool::command(
-            "task_transition",
-            &["task_id", "expected_revision", "status_id"],
-            &["reason"],
-        ),
-        Tool::command(
-            "task_archive",
-            &["task_id", "expected_revision"],
-            &["action", "cleanup", "cleanup_preview_id", "reason"],
-        ),
-    ]);
+    let f = "title brief status_id epic_id kind readiness tag_ids";
+    tools.push(Tool::workflow("task_create", &cols(f)).roles(&["worker", "reviewer"]));
 }
 
 fn links_and_bulk_edits(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::command(
-            "task_link",
-            &["expected_revision"],
-            &[
-                "task_id",
-                "key",
-                "action",
-                "relation",
-                "target_task_id",
-                "relation_id",
-                "reason",
-            ],
-        ),
-        Tool::command(
-            "relation_import",
-            &["expected_revision"],
-            &["relations", "aliases"],
-        ),
-        Tool::command("task_bulk_edit", &["tasks", "changes"], &["preview"])
+    tools.push(
+        Tool::command("task_bulk_edit", &cols("tasks changes"), &["preview"])
             .property("changes", json!({"type":"object"})),
-        Tool::command(
-            "task_bulk_undo",
-            &["tasks", "original_command_id"],
-            &["preview"],
-        ),
-    ]);
+    );
 }
 
 fn triages(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::workflow("triage_create", &["name", "purpose"]),
-        Tool::workflow(
-            "triage_edit",
-            &["triage_id", "name", "purpose", "expected_revision"],
-        ),
-        Tool::workflow(
-            "triage_transition",
-            &[
-                "triage_id",
-                "status_id",
-                "expected_revision",
-                "expected_member_revisions",
-            ],
-        ),
-    ]);
+    for row in [
+        "triage_create|name purpose",
+        "triage_edit|triage_id name purpose expected_revision",
+        "triage_transition|triage_id status_id expected_revision expected_member_revisions",
+    ] {
+        let (n, f) = row.split_once('|').unwrap();
+        tools.push(Tool::workflow(n, &cols(f)));
+    }
 }
 
 fn triage_coordination(tools: &mut Vec<Tool>) {
     tools.extend([
         Tool::workflow(
             "triage_orchestrate",
-            &[
-                "triage_id",
-                "action",
-                "name",
-                "progress",
-                "reason",
-                "expected_revision",
-            ],
+            &cols("triage_id action name progress reason expected_revision"),
         )
         .roles(&["orchestrator"]),
         Tool::workflow(
             "group_membership",
-            &[
-                "group_id",
-                "task_id",
-                "action",
-                "expected_revision",
-                "expected_task_revision",
-            ],
+            &cols("group_id task_id action expected_revision expected_task_revision"),
         ),
     ]);
 }
@@ -317,7 +184,10 @@ mod capability_tests {
         let tool = super::super::find_tool("task_context").expect("task_context");
         let definition = tool.definition();
         let fields = &definition["inputSchema"]["properties"];
-        assert_eq!(fields["detail_level"]["enum"], serde_json::json!(["summary","full"]));
+        assert_eq!(
+            fields["detail_level"]["enum"],
+            serde_json::json!(["summary", "full"])
+        );
         assert!(fields["context_revision_id"].is_object());
         assert!(fields["history_cursor"].is_object());
         assert!(fields.get("inspection_manifest_id").is_none());
@@ -325,16 +195,24 @@ mod capability_tests {
 
     #[test]
     fn council_fields_are_discoverable_without_new_tools() {
-        let fields = |name| super::super::find_tool(name).unwrap().definition()["inputSchema"]["properties"].clone();
+        let fields = |name| {
+            super::super::find_tool(name).unwrap().definition()["inputSchema"]["properties"].clone()
+        };
         let profiles = serde_json::json!(["full", "mini", "small"]);
         let acceptance = &fields("task_create")["acceptance"]["items"]["oneOf"][1]["properties"];
         assert_eq!(acceptance["required_council"]["enum"], profiles);
         let checkpoint = fields("work_checkpoint");
-        assert_eq!(checkpoint["council"]["properties"]["profile"]["enum"], profiles);
+        assert_eq!(
+            checkpoint["council"]["properties"]["profile"]["enum"],
+            profiles
+        );
         assert_eq!(checkpoint["supersedes_council"]["type"], "string");
         let submit = fields("work_submit");
         let council = &submit["evidence_manifest"]["properties"]["council"];
-        assert_eq!(council["required"], serde_json::json!(["round_id", "results"]));
+        assert_eq!(
+            council["required"],
+            serde_json::json!(["round_id", "results"])
+        );
     }
 
     #[test]

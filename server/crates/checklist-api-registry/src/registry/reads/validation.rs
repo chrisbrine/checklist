@@ -59,7 +59,10 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
             ));
         }
     }
-    let check_id = matches!(method, "review_context" | "review_prepare" | "work_submit_prepare" | "review_prepare_assessment");
+    let check_id = matches!(
+        method,
+        "review_context" | "review_prepare" | "work_submit_prepare" | "review_prepare_assessment"
+    );
     for field in schema["required"]
         .as_array()
         .into_iter()
@@ -73,8 +76,16 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
             return Err(invalid_input(field, "non-empty valid identifier"));
         }
     }
-    if method == "work_validate" && !matches!(fields.get("operation").and_then(Value::as_str), Some("work_submit" | "batch_submit" | "review_record" | "batch_review_record")) {
-        return Err(invalid_input("operation", "one of work_submit, batch_submit, review_record, batch_review_record"));
+    if method == "work_validate"
+        && !matches!(
+            fields.get("operation").and_then(Value::as_str),
+            Some("work_submit" | "batch_submit" | "review_record" | "batch_review_record")
+        )
+    {
+        return Err(invalid_input(
+            "operation",
+            "one of work_submit, batch_submit, review_record, batch_review_record",
+        ));
     }
     Ok(())
 }
@@ -105,6 +116,7 @@ pub(super) fn query_arguments(
 
 /// The arguments of a project read without the scope that its route carries.
 /// project_resolve keeps project_id as its explicit selection (CL-637).
+/// triage_list excludes archived Triages by default unless explicitly requested (CL-719).
 pub(super) fn project_query(method: &str, args: &Value) -> Value {
     let mut query = args.clone();
     let Some(fields) = query.as_object_mut() else {
@@ -112,6 +124,9 @@ pub(super) fn project_query(method: &str, args: &Value) -> Value {
     };
     if method != "project_resolve" {
         fields.remove("project_id");
+    }
+    if method == "triage_list" && fields.get("include_archived").is_none_or(Value::is_null) {
+        fields.insert("include_archived".into(), json!(false));
     }
     if matches!(method, "task_get" | "attachment_list") {
         fields.remove("task_id");

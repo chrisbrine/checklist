@@ -144,10 +144,22 @@ async fn verify_my_work_reads(
     mcp_a: &mut checklist_client::commands::mcp::Mcp,
     mcp_b: &mut checklist_client::commands::mcp::Mcp,
 ) {
-    let min_a = env.ok(mcp_a, "my_work", json!({})).await;
-    let lim_a = env.ok(mcp_a, "my_work", json!({"limit": 10})).await;
+    let min_a = env
+        .ok(mcp_a, "my_work", json!({"include_suggestions": true}))
+        .await;
+    let lim_a = env
+        .ok(
+            mcp_a,
+            "my_work",
+            json!({"limit": 10, "include_suggestions": true}),
+        )
+        .await;
     let proj_a = env
-        .ok(mcp_a, "my_work", json!({"project_id": PROJECT}))
+        .ok(
+            mcp_a,
+            "my_work",
+            json!({"project_id": PROJECT, "include_suggestions": true}),
+        )
         .await;
     for reply in [&min_a, &lim_a, &proj_a] {
         assert_has_normal_priority(&reply["eligible_suggestions"]["items"], NULL_SUGG);

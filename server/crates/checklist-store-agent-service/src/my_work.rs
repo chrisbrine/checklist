@@ -48,7 +48,7 @@ pub struct MyWorkQuery<'a> {
 impl<'a> MyWorkQuery<'a> {
     pub fn from_args(args: &'a Value) -> Result<Self, ReadError> {
         let inc = match args.get("include_suggestions") {
-            None => true,
+            None | Some(Value::Null) => false,
             Some(v) => v.as_bool().ok_or_else(|| {
                 ReadError::Rule("INVALID_INPUT", json!({"field": "include_suggestions"}))
             })?,

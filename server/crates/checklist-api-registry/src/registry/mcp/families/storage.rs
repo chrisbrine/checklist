@@ -3,9 +3,7 @@ use checklist_domain::identity::Permission;
 
 pub(super) fn extend(tools: &mut Vec<Tool>) {
     attachments(tools);
-    missing_storage(tools);
     maintenance(tools);
-    imports(tools);
     media(tools);
 }
 
@@ -27,100 +25,40 @@ fn attachments(tools: &mut Vec<Tool>) {
     ]);
 }
 
-fn missing_storage(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::read(
-            "attachment_missing_list",
-            &["project_id", "limit", "after_attachment_id"],
-            &["project_id"],
-        ),
-        Tool::command(
-            "attachment_missing_settle",
-            &["attachment_id"],
-            &["expected_revision"],
-        ),
-        Tool::read(
-            "storage_missing_list",
-            &["project_id", "limit", "after"],
-            &["project_id"],
-        ),
-        Tool::command(
-            "storage_missing_settle",
-            &["family", "record_id", "relative_path"],
-            &["authority_record_id", "expected_revision"],
-        ),
-    ]);
+fn split(s: &str) -> Vec<&str> {
+    s.split_whitespace().collect()
 }
 
 fn maintenance(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::read("backup_retention_status", &["project_id"], &["project_id"]),
-        Tool::read(
-            "ticket_cleanup_receipts",
-            &["project_id", "receipt_id", "section", "cursor", "limit"],
-            &["project_id"],
-        ),
-        Tool::read(
-            "cleanup_job_list",
-            &["project_id", "task_id"],
-            &["project_id"],
-        ),
-        Tool::read(
-            "cleanup_job_get",
-            &["project_id", "cleanup_job_id"],
-            &["project_id", "cleanup_job_id"],
-        ),
-        Tool::command(
-            "archive_storage_settings",
-            &["archive_storage"],
-            &["expected_revision", "settings_revision"],
-        ),
-        Tool::command(
-            "cleanup_job_cancel",
-            &["cleanup_job_id"],
-            &["expected_revision"],
-        ),
-        Tool::command(
-            "cleanup_job_retry",
-            &["cleanup_job_id"],
-            &["expected_revision"],
-        ),
-        Tool::command("backup_create", &[], &["reason", "qualification_name"]),
-        Tool::command("backup_incomplete_preview", &[], &[]),
-        Tool::command("backup_incomplete_retire", &["preview_sha256"], &[]),
-        Tool::command(
-            "backup_retention_apply_answer",
-            &["request_id", "response_id"],
-            &[],
-        ),
-    ]);
-}
-
-fn imports(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::read(
-            "import_receipt_get",
-            &["project_id", "receipt_id"],
-            &["project_id", "receipt_id"],
-        ),
-        Tool::command(
-            "import_preview",
-            &["staged_upload", "source_format", "source_namespace"],
-            &["epic_id"],
-        ),
-        Tool::command(
-            "import_commit",
-            &[
-                "staged_upload",
-                "source_format",
-                "source_namespace",
-                "expected_revision",
-                "preview_digest",
-            ],
-            &["epic_id"],
-        ),
-        Tool::command("import_rollback", &["receipt_id", "expected_revision"], &[]),
-    ]);
+    let reads = "\
+attachment_missing_list|project_id limit after_attachment_id|project_id
+storage_missing_list|project_id limit after|project_id
+backup_retention_status|project_id|project_id
+ticket_cleanup_receipts|project_id receipt_id section cursor limit|project_id
+cleanup_job_list|project_id task_id|project_id
+cleanup_job_get|project_id cleanup_job_id|project_id cleanup_job_id
+import_receipt_get|project_id receipt_id|project_id receipt_id";
+    for line in reads.lines() {
+        let parts: Vec<&str> = line.split('|').collect();
+        tools.push(Tool::read(parts[0], &split(parts[1]), &split(parts[2])));
+    }
+    let cmds = "\
+attachment_missing_settle|attachment_id|expected_revision
+storage_missing_settle|family record_id relative_path|authority_record_id expected_revision
+archive_storage_settings|archive_storage|expected_revision settings_revision
+cleanup_job_cancel|cleanup_job_id|expected_revision
+cleanup_job_retry|cleanup_job_id|expected_revision
+backup_create||reason qualification_name
+backup_incomplete_preview||
+backup_incomplete_retire|preview_sha256|
+backup_retention_apply_answer|request_id response_id|
+import_preview|staged_upload source_format source_namespace|epic_id
+import_commit|staged_upload source_format source_namespace expected_revision preview_digest|epic_id
+import_rollback|receipt_id expected_revision|";
+    for line in cmds.lines() {
+        let parts: Vec<&str> = line.split('|').collect();
+        tools.push(Tool::command(parts[0], &split(parts[1]), &split(parts[2])));
+    }
 }
 
 fn media(tools: &mut Vec<Tool>) {

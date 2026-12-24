@@ -17,8 +17,14 @@ pub(super) fn input_schema(fields: &[&str], required: &[&str]) -> Value {
             | "revision"
             | "settings_revision"
             | "acceptance_revision" => json!({"type":"integer","minimum":0}),
-            "include_archived" | "include_suggestions" | "cleanup" | "archived" | "blocking" | "include_unrecorded"
-            | "required" | "preview" => json!({"type":"boolean"}),
+            "include_archived"
+            | "include_suggestions"
+            | "cleanup"
+            | "archived"
+            | "blocking"
+            | "include_unrecorded"
+            | "required"
+            | "preview" => json!({"type":"boolean"}),
             "fields" | "tag_ids" | "direction_ids" => {
                 json!({"type":"array","items":{"type":"string"}})
             }
@@ -27,6 +33,7 @@ pub(super) fn input_schema(fields: &[&str], required: &[&str]) -> Value {
                 json!({"type":"array","items":{"type":"object"}})
             }
             "content"
+            | "context_versions"
             | "expected_member_revisions"
             | "expected_task_revisions"
             | "view"

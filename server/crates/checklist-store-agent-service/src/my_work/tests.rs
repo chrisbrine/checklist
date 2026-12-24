@@ -346,3 +346,37 @@ fn assert_filter_and_dedup_reply(reply: &serde_json::Value) {
             .any(|m| m["message_id"] == "msg-owed" && m["acknowledged"] == true)
     );
 }
+
+#[test]
+fn my_work_query_omits_suggestions_by_default_and_honors_explicit_opt_in() {
+    assert!(
+        !super::MyWorkQuery::from_args(&json!({}))
+            .unwrap()
+            .include_suggestions
+    );
+    assert!(
+        !super::MyWorkQuery::from_args(&json!({"project_id": "p1"}))
+            .unwrap()
+            .include_suggestions
+    );
+    assert!(
+        super::MyWorkQuery::from_args(&json!({"include_suggestions": true}))
+            .unwrap()
+            .include_suggestions
+    );
+    assert!(super::MyWorkQuery::from_args(&json!({"include_suggestions": "yes"})).is_err());
+
+    let page = make_page(20, None);
+    let mut input = base_input(
+        &page,
+        20,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    input.signer.include_suggestions = false;
+    let reply = assemble_reply(input).unwrap();
+    assert_eq!(reply["scope"]["include_suggestions"], false);
+    assert_eq!(reply["eligible_suggestions"]["items"], json!([]));
+    assert_eq!(reply["recommended_next_step"]["kind"], "idle");
+    assert_eq!(reply["completeness"]["complete"], true);
+}

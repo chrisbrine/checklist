@@ -4,7 +4,7 @@ mod db;
 
 use super::state::{TriageStateInput, classify_triage};
 use super::ticket_queries::load_requests_for_tasks;
-use super::{ResumeCaller, ResumeQuery};
+use super::{ResumeCaller, ResumeQuery, project_context_view};
 use checklist_store_projects::ReadError;
 use checklist_store_projects::context::pins;
 use db::{
@@ -124,7 +124,7 @@ fn assemble_triage_reply(
     });
     let policy_rev = f.settings["policy_revision"].as_i64().unwrap_or(1);
     let changed_inputs = build_changed_inputs(query, f, active, policy_rev);
-    Ok(json!({
+    let mut reply = json!({
         "mode": "triage", "read_only": true, "project_id": query.project_id,
         "resume_state": class.resume_state, "summary": class.summary,
         "target": {
@@ -145,7 +145,11 @@ fn assemble_triage_reply(
         "changed_inputs": changed_inputs,
         "next_permitted_action": class.next_permitted_action,
         "recovery_actions": class.recovery_actions
-    }))
+    });
+    if !caller.owner {
+        reply["project"] = project_context_view(query.project_id, &f.settings, "work");
+    }
+    Ok(reply)
 }
 
 fn build_changed_inputs(
@@ -154,8 +158,12 @@ fn build_changed_inputs(
     active: Option<&OrchRow>,
     policy_rev: i64,
 ) -> Value {
-    let rev_changed = query.expected_revision.is_some_and(|r| r != f.triage.revision);
-    let pol_changed = query.expected_policy_revision.is_some_and(|r| r != policy_rev);
+    let rev_changed = query
+        .expected_revision
+        .is_some_and(|r| r != f.triage.revision);
+    let pol_changed = query
+        .expected_policy_revision
+        .is_some_and(|r| r != policy_rev);
     let has_changes = rev_changed
         || pol_changed
         || !f.new_directions.is_empty()

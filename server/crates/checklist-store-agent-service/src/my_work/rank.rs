@@ -228,6 +228,7 @@ fn envelope(
     let (na, om) = (&dm.0[2], &dm.0[3]);
     let scope = json!({
         "project_id": i.explicit_project, "explicit_scope": i.explicit_project.is_some(),
+        "include_suggestions": i.signer.include_suggestions,
         "project_count": projs.len(), "total_authorized_projects": i.total_authorized_projects,
         "projects_truncated": i.projects_truncated, "projects": projs
     });

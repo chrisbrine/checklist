@@ -36,7 +36,7 @@ pub(super) async fn check_all(fixture: &Fixture, worker: &str, reviewer: &str, o
         fixture,
         worker,
         "my_work",
-        json!({"project_id": PROJECT, "limit": 50}),
+        json!({"project_id": PROJECT, "limit": 50, "include_suggestions": true}),
     )
     .await;
     assert_order(

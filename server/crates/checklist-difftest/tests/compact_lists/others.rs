@@ -45,7 +45,7 @@ async fn compact_triage_and_project_rows_match_full_rows() {
     triage_parity(&case, &other).await;
     let orchestrated = seed(&case).await;
     let base = json!({"project_id":PROJECT});
-    let compact = triage_parity(&case, &base).await;
+    let compact = triage_parity(&case, &with(&base, json!({"include_archived":true}))).await;
     assert_contract("triage_list", &compact);
     assert_eq!(rows(&compact, "groups").len(), 5, "{compact}");
     let active = rows(&compact, "groups")
@@ -228,7 +228,10 @@ async fn pinned_fixture_compact_lists_are_at_least_eighty_percent_smaller() {
     let mut report = Vec::new();
     for (tool, args) in [
         ("task_list", json!({"project_id":PROJECT,"limit":200})),
-        ("triage_list", json!({"project_id":PROJECT})),
+        (
+            "triage_list",
+            json!({"project_id":PROJECT,"include_archived":true}),
+        ),
         ("project_list", json!({})),
     ] {
         let [compact, full] = measure(&case, tool, &args).await;

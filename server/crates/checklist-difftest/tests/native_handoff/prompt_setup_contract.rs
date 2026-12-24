@@ -100,9 +100,15 @@ async fn assert_fresh_conversation_resolves_bound_folder(live: &LiveServer, proj
         serde_json::from_value(resolved["data"]["binding"].clone()).unwrap();
     let worker = live.fixture.agent(&live.key, &live.machine, &binding).await;
     let seen = live
-        .mcp_call(&worker, "project_resolve", &json!({}), json!({}))
+        .mcp_call(
+            &worker,
+            "project_resolve",
+            &json!({"detail_level": "full"}),
+            json!({}),
+        )
         .await;
     assert_eq!(seen["state"], "registered", "{seen}");
+    assert_eq!(seen["project_id"], project_id, "{seen}");
     assert_eq!(seen["projects"][0]["id"], project_id, "{seen}");
 }
 

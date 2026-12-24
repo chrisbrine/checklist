@@ -7,7 +7,7 @@ use super::ticket_queries::{
     count_open_findings, load_evidence_refs, load_missed_notes, load_requests_for_tasks,
     load_waiting_tickets,
 };
-use super::{ResumeCaller, ResumeQuery};
+use super::{ResumeCaller, ResumeQuery, project_context_view};
 use checklist_store_projects::ReadError;
 use checklist_store_projects::checkpoint::load_open_directions;
 use checklist_store_projects::context::{applicable_decisions, array, pins};
@@ -62,7 +62,14 @@ async fn gather_ticket_facts(
         db,
         caller,
         query.project_id,
-        (settings, ticket, attempts, scope, last_checkpoint, relevant_decisions),
+        (
+            settings,
+            ticket,
+            attempts,
+            scope,
+            last_checkpoint,
+            relevant_decisions,
+        ),
     )
     .await
 }
@@ -173,24 +180,23 @@ fn assemble_ticket_reply(
         query,
         (&f.new_directions, &f.missed_notes, &f.answered_requests),
     );
-    json!({
+    let mut reply = json!({
         "mode": "ticket", "read_only": true, "project_id": query.project_id,
         "resume_state": class.resume_state, "summary": class.summary,
         "target": ticket_target_view(&f.ticket, policy_rev),
-        "holder": {
-            "current": active.map(|a| holder_view(a, caller.session_id)),
-            "previous": previous.map(|a| holder_view(a, caller.session_id))
-        },
+        "holder": {"current": active.map(|a| holder_view(a, caller.session_id)), "previous": previous.map(|a| holder_view(a, caller.session_id))},
         "claim_state": build_claim_state(active, caller, f.open_findings),
         "evidence_workspace": build_evidence_workspace(&f.ticket.id, active.or(requested), caller.session_id),
-        "scope": f.scope, "last_checkpoint": f.last_checkpoint,
-        "relevant_decisions": f.relevant_decisions, "new_directions": f.new_directions,
-        "missed_notes": f.missed_notes, "pending_requests": f.pending_requests,
-        "answered_requests": f.answered_requests, "evidence_refs": f.evidence_refs,
+        "scope": f.scope, "last_checkpoint": f.last_checkpoint, "relevant_decisions": f.relevant_decisions,
+        "new_directions": f.new_directions, "missed_notes": f.missed_notes,
+        "pending_requests": f.pending_requests, "answered_requests": f.answered_requests, "evidence_refs": f.evidence_refs,
         "waiting_tickets": {"dependents": f.dependents, "prerequisites": f.prerequisites},
-        "changed_inputs": changed_inputs, "next_permitted_action": class.next_permitted_action,
-        "recovery_actions": class.recovery_actions
-    })
+        "changed_inputs": changed_inputs, "next_permitted_action": class.next_permitted_action, "recovery_actions": class.recovery_actions
+    });
+    if !caller.owner {
+        reply["project"] = project_context_view(query.project_id, &f.settings, f.ticket.kind());
+    }
+    reply
 }
 
 fn build_evidence_workspace(
@@ -206,7 +212,7 @@ fn build_evidence_workspace(
 
 fn ticket_target_view(t: &TicketRow, policy_rev: i64) -> Value {
     json!({
-        "kind": "ticket", "id": t.id, "key": t.key, "title": t.title,
+        "kind": "ticket", "id": t.id, "key": t.key, "title": t.title, "task_kind": t.kind(), "tag_ids": t.tag_ids,
         "revision": t.revision, "acceptance_revision": t.acceptance_revision,
         "status": t.status_name, "status_category": t.status_category,
         "readiness": t.readiness, "priority": t.priority(),

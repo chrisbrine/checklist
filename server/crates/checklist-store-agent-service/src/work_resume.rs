@@ -56,7 +56,9 @@ pub async fn read_work_resume(
     if let Some(task_id) = query.task_id {
         return ticket::read_ticket_resume(db, caller, query, task_id).await;
     }
-    let triage_id = query.triage_id.ok_or_else(|| invalid("triage_id", "required"))?;
+    let triage_id = query
+        .triage_id
+        .ok_or_else(|| invalid("triage_id", "required"))?;
     triage::read_triage_resume(db, caller, query, triage_id).await
 }
 
@@ -65,7 +67,10 @@ fn validate_resume_query(query: &ResumeQuery<'_>) -> Result<(), ReadError> {
         return Err(invalid("project_id", "valid project identifier"));
     }
     if query.task_id.is_some() == query.triage_id.is_some() {
-        return Err(invalid("task_id", "provide exactly one of task_id or triage_id"));
+        return Err(invalid(
+            "task_id",
+            "provide exactly one of task_id or triage_id",
+        ));
     }
     if query.attempt_id.is_some_and(|id| !identifier_valid(id)) {
         return Err(invalid("attempt_id", "valid attempt identifier"));
@@ -130,6 +135,18 @@ fn inject_cursor(action: &mut Value, cursor: &str) {
     if needs_cursor && let Some(args) = action["arguments"].as_object_mut() {
         args.insert("direction_cursor".into(), Value::String(cursor.to_owned()));
     }
+}
+
+pub(super) fn project_context_view(project_id: &str, settings: &Value, kind: &str) -> Value {
+    json!({
+        "id": project_id,
+        "name": settings["name"],
+        "brief": settings["brief"].as_str().unwrap_or_default(),
+        "brief_revision": settings["brief_revision"].as_i64().unwrap_or(0),
+        "decisions_revision": settings["decisions_revision"].as_i64().unwrap_or(0),
+        "policy": checklist_store_projects::effective_policy(&settings["policy"], kind),
+        "previous_context_revision_id": settings["previous_context_revision_id"],
+    })
 }
 
 pub(super) fn invalid(field: &str, expected: &str) -> ReadError {

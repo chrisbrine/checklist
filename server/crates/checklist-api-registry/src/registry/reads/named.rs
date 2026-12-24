@@ -1,4 +1,5 @@
 mod human_request;
+mod startup_context;
 mod work_activity;
 
 use super::super::Registry;
@@ -6,6 +7,11 @@ use super::validation::{project_query, ticket_read};
 use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
 use serde_json::{Value, json};
+
+const WORKFLOW_READS: &str = "task_find_related work_impact_preview work_wait_list \
+    triage_overview triage_parallel_suggest triage_outcome work_reservations_preview \
+    work_handoff_prepare work_submit_prepare work_validate review_context review_prepare \
+    review_prepare_assessment review_request_get batch_list batch_get review_batch_inputs";
 
 impl Registry {
     pub(in crate::registry) async fn read_named(
@@ -89,16 +95,15 @@ impl Registry {
                 .await
                 .map(Some);
         }
-        if let Some(method) = [
-            "task_context", "task_find_related", "work_impact_preview", "work_resume", "work_wait_list", "triage_overview",
-            "triage_parallel_suggest", "triage_outcome", "work_reservations_preview",
-            "work_handoff_prepare", "work_submit_prepare", "work_validate", "review_context", "review_prepare",
-            "review_prepare_assessment", "review_request_get", "batch_list", "batch_get",
-            "review_batch_inputs",
-        ]
-        .into_iter()
-        .find(|name| *name == method)
+        if let Some(name) = ["task_context", "work_resume"]
+            .into_iter()
+            .find(|n| *n == method)
         {
+            return startup_context::read_versioned_workflow(self, access, project, name, args)
+                .await
+                .map(Some);
+        }
+        if let Some(method) = WORKFLOW_READS.split(' ').find(|name| *name == method) {
             return identity
                 .workflow_read(access, project, method, args)
                 .await
@@ -262,11 +267,13 @@ impl Registry {
         method: &str,
         args: &Value,
     ) -> Result<Value, ReadError> {
+        if method == "project_resolve" {
+            return startup_context::read_project_resolve(self, access, args).await;
+        }
         let project = args["project_id"].as_str();
         let task_id = args["task_id"].as_str();
         let read = match method {
             "project_list" => Read::Projects,
-            "project_resolve" => Read::Resolve,
             "task_list" => Read::Tickets(project),
             "task_get" => ticket_read(project.ok_or(Error::InvalidInput)?, args)?,
             "attachment_list" => Read::Attachments(
