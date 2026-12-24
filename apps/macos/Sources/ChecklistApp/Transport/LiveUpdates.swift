@@ -201,6 +201,7 @@ extension ChecklistClient {
         var consecutiveResets = 0
         while true {
             try await waitForReconciliation(stamp: stamp, status: status)
+            let epoch = reconnectEpoch // A wake during the attempt ends the wait after it.
             do {
                 let active: Coverage
                 if let existing = coverage { active = existing }
@@ -230,7 +231,7 @@ extension ChecklistClient {
             } catch ClientError.trust { throw ClientError.trust }
             catch {
                 coverage?.needsRevalidation = true; storeCoverage(coverage)
-                backoff = try await waitToReconnect(stamp: stamp, backoff: backoff, status: status)
+                backoff = try await waitToReconnect(stamp: stamp, since: epoch, backoff: backoff, status: status)
             }
         }
     }
@@ -251,9 +252,8 @@ extension ChecklistClient {
         return Coverage(cursor: bootstrap.cursor)
     }
 
-    private func waitToReconnect(stamp: UUID, backoff: Double, status: @Sendable (StreamStatus) async -> Void) async throws -> Double {
+    private func waitToReconnect(stamp: UUID, since epoch: UInt64, backoff: Double, status: @Sendable (StreamStatus) async -> Void) async throws -> Double {
         try checkStamp(stamp); live = false; cancelTransfers(); await status(.stale)
-        let epoch = reconnectEpoch
         let retryAt = ContinuousClock.now + .seconds(min(30, backoff * Double.random(in: 1...1.25)))
         try await waitForReconciliation(stamp: stamp, status: status)
         try await sleepOrWake(until: retryAt, since: epoch)

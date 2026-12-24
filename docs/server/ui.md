@@ -654,6 +654,8 @@ commands. [Native handoff contract](api.md#codex-ticket-handoff)
 - While the Mac is locked the app shows "Waiting for this Mac to unlock to
   reconnect." Unlock, wake, app activation and Reconnect start the next attempt
   at once. They also check an untrusted certificate again.
+- When the first connection fails because the server cannot be reached, the app
+  tries again every 10 s until the owner edits the server address.
 - Use an ephemeral `URLSession` with shared HTTP caching disabled. Retain at
   most 8 MiB of reusable in-memory projection data for current views. A 304
   applies only to the same origin, installation, incarnation, issuer, scope,

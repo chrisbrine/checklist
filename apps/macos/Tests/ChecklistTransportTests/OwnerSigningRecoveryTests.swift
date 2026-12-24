@@ -125,6 +125,26 @@ final class OwnerSigningRecoveryTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testWakeDuringAFailingAttemptStartsTheNextOneAtOnce() async throws {
+        try await withWatchingFixture { fixture, client, phases, _ in
+            fixture.holdService(true)
+            try XCTUnwrap(fixture.streams.values.last).drop()
+            try await waitForCondition { fixture.heldService.values.count == 1 }
+            // A refusal, because URLSession itself sends a request again after a dropped connection.
+            fixture.heldService.values[0].json(503, [:])
+            try await waitForCondition { fixture.heldService.values.count == 2 }
+            // Without the wake, the wait after this second failure is at least 4 s.
+            await client.wakeReconnect()
+            fixture.heldService.values[1].json(503, [:])
+            try await waitForCondition(timeout: .seconds(2)) { fixture.heldService.values.count == 3 }
+
+            fixture.holdService(false)
+            fixture.heldService.values.last?.json(503, [:])
+            await client.wakeReconnect()
+            try await waitForCondition { phases.values.last == .current }
+        }
+    }
+
     func testOnlyCertificateFailuresCountAsTrustFailures() {
         for code in [URLError.Code.serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
                      .serverCertificateNotYetValid, .clientCertificateRejected] {
@@ -214,6 +234,8 @@ private final class LockedRecoveryFixture: @unchecked Sendable {
     private var revokedChallenge = false
     private var replacementServerID: String?
     private var garbled = false
+    private var holdsService = false
+    let heldService = Record<LoopbackHTTPS.Reply>()
 
     init() throws {
         server = try LoopbackHTTPS()
@@ -226,6 +248,7 @@ private final class LockedRecoveryFixture: @unchecked Sendable {
     var challengeCount: Int { server.requests.count { $0.path == "/v1/auth/token/challenge" } }
     func failNextEventUnauthorized() { lock.withLock { unauthorizedEvents += 1 } }
     func rejectRefreshChallengeWith401() { lock.withLock { rejectChallenge401 = true } }
+    func holdService(_ on: Bool) { lock.withLock { holdsService = on } }
     func garbleService(_ on: Bool) { lock.withLock { garbled = on } }
     func revokeChallenge() { lock.withLock { revokedChallenge = true } }
     func replaceServerIdentity() { lock.withLock { replacementServerID = UUID().uuidString.lowercased() } }
@@ -238,19 +261,25 @@ private final class LockedRecoveryFixture: @unchecked Sendable {
         return client
     }
 
-    private func handle(_ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply) -> Bool {
-        switch request.path {
-        case "/v1/service" where lock.withLock({ garbled }):
+    private func handleService(_ reply: LoopbackHTTPS.Reply) -> Bool {
+        let (held, unreadable, replacement) = lock.withLock { (holdsService, garbled, replacementServerID) }
+        if held {
+            heldService.add(reply)
+        } else if unreadable {
             reply.send(200, bytes: Data("<html></html>".utf8), headers: ["Content-Type": "text/html"])
-            return true
-        case "/v1/service":
-            guard let replacement = lock.withLock({ replacementServerID }) else { return false }
+        } else if let replacement {
             reply.json(["data": [
                 "server_id": replacement, "incarnation": service.incarnation, "authority_epoch": 1,
                 "version": "mock-5c", "capabilities": ["owner_pairing", "events"],
                 "transfer_origin": server.directOrigin.description,
             ]])
-            return true
+        } else { return false }
+        return true
+    }
+
+    private func handle(_ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply) -> Bool {
+        switch request.path {
+        case "/v1/service": return handleService(reply)
         case "/v1/events":
             let refuse = lock.withLock { () -> Bool in
                 guard unauthorizedEvents > 0 else { return false }
