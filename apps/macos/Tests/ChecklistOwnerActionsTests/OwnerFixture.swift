@@ -107,7 +107,7 @@ private struct PresenceDevice: DeviceSigning {
     let onPresence: @Sendable () -> Void
 
     func publicKey(in installation: OwnerInstallation) throws -> Data { try device.publicKey(in: installation) }
-    func canSign(in installation: OwnerInstallation) -> Bool { device.canSign(in: installation) }
+    func checkSigning(in installation: OwnerInstallation) throws { try device.checkSigning(in: installation) }
 
     func authorizeSigning(in installation: OwnerInstallation, ownerAction: Bool) async throws -> sending DeviceSigner {
         if ownerAction { onPresence() }

@@ -4,7 +4,7 @@ import Security
 
 public enum ClientError: Error, Equatable, Sendable {
     case invalidOrigin, invalidRequest, invalidResponse, responseTooLarge
-    case trust, offline, identityChanged, pairingRequired, invalidProof, signingUnavailable
+    case trust, offline, identityChanged, pairingRequired, invalidProof, signingLocked, signingUnavailable
     case stale, revoked, reset, transferInterrupted, integrity, journalFull
     case fileStore(Int32)
     case credentialMismatch

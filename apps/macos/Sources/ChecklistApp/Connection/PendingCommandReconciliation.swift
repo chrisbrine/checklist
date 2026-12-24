@@ -26,37 +26,58 @@ final class ConnectionWakeObserver: @unchecked Sendable {
 }
 
 extension ConnectionModel {
+    var canStartAutomaticRetry: Bool { !busy && !retryingAutomatically && credentialsEnabled && watchTask == nil }
+    func stopAutomaticRetries() {
+        retryOrigin = nil; retryTask?.cancel(); retryTask = nil
+        automaticRetryTask?.cancel(); automaticRetryTask = nil
+        retryingAutomatically = false; connectGeneration &+= 1
+    }
     func handleWake() {
         guard credentialsEnabled else { return }
         if watchTask != nil, let client { Task { await client.wakeReconnect() } }
-        else if retryOnWake, !busy, !canReplace, streamStatus != .revoked { Task { await connect() } }
+        else if let target = retryOrigin, canStartAutomaticRetry, !canReplace, streamStatus != .revoked {
+            automaticRetryTask = Task { await connectAutomatic(target) }
+        }
     }
     func reconnect() {
         guard credentialsEnabled else { return }
-        if watchTask != nil, let client { Task { await client.wakeReconnect() } } else { Task { await connect() } }
+        if watchTask != nil, let client { Task { await client.wakeReconnect() } }
+        else if let target = retryOrigin { Task { await connect(to: target) } }
+        else { Task { await connect() } }
     }
-
+    func connectAutomatic(_ origin: ServerOrigin) async {
+        guard canStartAutomaticRetry else { return }
+        let generation = connectGeneration
+        retryingAutomatically = true; retryOrigin = nil; retryTask?.cancel(); retryTask = nil
+        defer { finishAutomaticConnect(generation: generation) }
+        do {
+            guard let selected = await selectClient(for: origin), connectGeneration == generation else { return }
+            try await finishProbe(selected, origin: origin, initial: false, generation: generation)
+        } catch is CancellationError {}
+        catch { if connectGeneration == generation { noteConnectFailure(error, origin: origin) } }
+    }
+    private func finishAutomaticConnect(generation: UInt64) {
+        guard connectGeneration == generation else { return }
+        retryingAutomatically = false; automaticRetryTask = nil
+        if watchTask == nil { startupPending = false }
+    }
     func observePendingChanges() -> PendingNotificationToken {
         PendingNotificationToken(MediaDecisionIssue.observePending { [weak self] changedClient, added in
             self?.notePendingChanged(changedClient, added: added)
         })
     }
-
     private func notePendingChanged(_ changedClient: ChecklistClient, added: Bool) {
         guard client === changedClient else { return }
         if added { pendingCount = max(pendingCount, 1) }
         Task { await refreshPendingCount(changedClient) }
     }
-
     func schedulePendingReconcile(for client: ChecklistClient, changes: [ResourceInvalidation]) {
         if pendingCount > 0, !changes.isEmpty { Task { await reconcilePending(client) } }
     }
-
     func refreshPendingCount(_ changedClient: ChecklistClient) async {
         guard client === changedClient else { return }
         pendingCount = (try? await changedClient.pendingCommandIDs(awaitingReceiptOnly: true).count) ?? 0
     }
-
     func reconcilePending(_ client: ChecklistClient) async {
         if reconcilingPending { pendingReconcileAgain = true; return }
         reconcilingPending = true; defer { reconcilingPending = false }

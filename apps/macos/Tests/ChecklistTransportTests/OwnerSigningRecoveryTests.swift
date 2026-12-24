@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import XCTest
@@ -160,8 +161,8 @@ final class OwnerSigningRecoveryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(EnclaveDevice.flags, [.privateKeyUsage])
         XCTAssertTrue(EnclaveDevice.noninteractive().interactionNotAllowed)
 
-        try await assertTerminalAfterUnlock(expected: .revoked, expectedPhase: .revoked) { $0.revokeChallenge() }
-        try await assertTerminalAfterUnlock(expected: .identityChanged, expectedPhase: nil) { $0.replaceServerIdentity() }
+        try await assertTerminalAfterUnlock(expected: .revoked, expectedPhase: .revoked) { $0.revokeChallenge(); $0.device.permit() }
+        try await assertTerminalAfterUnlock(expected: .identityChanged, expectedPhase: nil) { $0.replaceServerIdentity(); $0.device.permit() }
 
         let server = try LoopbackHTTPS()
         let wrongCA = try LoopbackHTTPS()
@@ -176,53 +177,53 @@ final class OwnerSigningRecoveryTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    private func assertTerminalAfterUnlock(
-        expected: ClientError, expectedPhase: StreamStatus?, configure: (LockedRecoveryFixture) -> Void
-    ) async throws {
-        try await withWatchingFixture { fixture, client, phases, watch in
-            await client.setAccessExpiryForLockTest(.now)
-            try XCTUnwrap(fixture.streams.values.last).drop()
-            await client.wakeReconnect()
-            try await waitForCondition { phases.values.last == .waitingForUnlock }
+}
 
-            configure(fixture)
-            fixture.device.permit()
-            await client.wakeReconnect()
-            do {
-                try await watch.value
-                XCTFail("Expected \(expected)")
-            } catch let error as ClientError {
-                XCTAssertEqual(error, expected)
-            }
-            if let expectedPhase { XCTAssertEqual(phases.values.last, expectedPhase) }
+fileprivate func assertTerminalAfterUnlock(
+    expected: ClientError, expectedPhase: StreamStatus?, configure: (LockedRecoveryFixture) -> Void
+) async throws {
+    try await withWatchingFixture { fixture, client, phases, watch in
+        await client.setAccessExpiryForLockTest(.now)
+        try XCTUnwrap(fixture.streams.values.last).drop()
+        await client.wakeReconnect()
+        try await waitForCondition { phases.values.last == .waitingForUnlock }
+
+        configure(fixture)
+        await client.wakeReconnect()
+        do {
+            try await watch.value
+            XCTFail("Expected \(expected)")
+        } catch let error as ClientError {
+            XCTAssertEqual(error, expected)
         }
-    }
-
-    private func withWatchingFixture(
-        _ body: (LockedRecoveryFixture, ChecklistClient, Record<StreamStatus>, Task<Void, Error>) async throws -> Void
-    ) async throws {
-        let fixture = try LockedRecoveryFixture()
-        defer { fixture.server.close() }
-        let client = try await fixture.pairedClient()
-        defer { Task { await client.close() } }
-        let phases = Record<StreamStatus>()
-        let watch = Task { try await client.watchWithReconnect(apply: { _, _, _ in }, status: { phases.add($0) }) }
-        defer { watch.cancel() }
-        try await waitForCondition { phases.values.last == .current }
-        try await body(fixture, client, phases, watch)
-    }
-
-    private func waitForCondition(timeout: Duration = .seconds(5), _ ready: @escaping @Sendable () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if await ready() { return }
-            try await Task.sleep(for: .milliseconds(15))
-        }
-        XCTFail("Timed out waiting for signing recovery condition")
+        if let expectedPhase { XCTAssertEqual(phases.values.last, expectedPhase) }
     }
 }
 
-private final class LockedRecoveryFixture: @unchecked Sendable {
+fileprivate func withWatchingFixture(
+    _ body: (LockedRecoveryFixture, ChecklistClient, Record<StreamStatus>, Task<Void, Error>) async throws -> Void
+) async throws {
+    let fixture = try LockedRecoveryFixture()
+    defer { fixture.server.close() }
+    let client = try await fixture.pairedClient()
+    defer { Task { await client.close() } }
+    let phases = Record<StreamStatus>()
+    let watch = Task { try await client.watchWithReconnect(apply: { _, _, _ in }, status: { phases.add($0) }) }
+    defer { watch.cancel() }
+    try await waitForCondition { phases.values.last == .current }
+    try await body(fixture, client, phases, watch)
+}
+
+fileprivate func waitForCondition(timeout: Duration = .seconds(5), _ ready: @escaping @Sendable () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if await ready() { return }
+        try await Task.sleep(for: .milliseconds(15))
+    }
+    XCTFail("Timed out waiting for signing recovery condition")
+}
+
+fileprivate final class LockedRecoveryFixture: @unchecked Sendable {
     let server: LoopbackHTTPS
     let device = SoftwareDevice()
     let service: ScriptedService
@@ -258,6 +259,7 @@ private final class LockedRecoveryFixture: @unchecked Sendable {
         _ = try await client.probe()
         device.permit()
         try await client.pair(approvalID: service.approval, code: service.code, confirmedServerID: service.serverID)
+        device.setScreenLocked(true)
         return client
     }
 
@@ -305,4 +307,49 @@ private final class LockedRecoveryFixture: @unchecked Sendable {
 private extension ChecklistClient {
     func setAccessExpiryForLockTest(_ instant: ContinuousClock.Instant) { accessExpiry = instant }
     func hasDeferredProactiveRefreshForLockTest() -> Bool { nextProactiveRefresh != nil && proactiveRefreshTask == nil }
+}
+
+final class EnclaveScreenLockTests: XCTestCase, @unchecked Sendable {
+    func testEnclaveDeviceReportsLockedVsUnlockedKeyFailure() async throws {
+        let vault = MemoryVault()
+        let store = OwnerDeviceStore(files: vault)
+        let origin = try ServerOrigin("https://localhost:8443")
+        let uuid = UUID().uuidString.lowercased()
+        let service = try JSONDecoder().decode(ServiceIdentity.self, from: Data("""
+            {"server_id":"\(uuid)","incarnation":"\(uuid)","authority_epoch":"1","version":"v1","capabilities":[]}
+            """.utf8))
+        let installation = OwnerInstallation(origin: origin, service: service)
+        let publicKey = P256.Signing.PrivateKey().publicKey.x963Representation
+        try store.update(installation) { $0.key = .init(publicKey: publicKey, sealedReference: Data("broken-enclave-ref".utf8)) }
+
+        let locked = EnclaveDevice(storage: store, screenLocked: { true })
+        XCTAssertThrowsError(try locked.checkSigning(in: installation)) { XCTAssertEqual($0 as? ClientError, .signingLocked) }
+        let lockedSigner = try await locked.authorizeSigning(in: installation, ownerAction: false)
+        XCTAssertThrowsError(try lockedSigner(Data("probe".utf8))) { XCTAssertEqual($0 as? ClientError, .signingLocked) }
+
+        let unlocked = EnclaveDevice(storage: store, screenLocked: { false })
+        XCTAssertThrowsError(try unlocked.checkSigning(in: installation)) { XCTAssertEqual($0 as? ClientError, .signingUnavailable) }
+        let unlockedSigner = try await unlocked.authorizeSigning(in: installation, ownerAction: false)
+        XCTAssertThrowsError(try unlockedSigner(Data("probe".utf8))) { XCTAssertEqual($0 as? ClientError, .signingUnavailable) }
+        _ = EnclaveDevice.sessionScreenLocked()
+    }
+
+    func testUnlockedSigningFailureEndsRecoveryWhileLockedWaits() async throws {
+        try await assertTerminalAfterUnlock(expected: .signingUnavailable, expectedPhase: nil) { fixture in
+            XCTAssertEqual(fixture.challengeCount, 0)
+            fixture.device.setScreenLocked(false)
+        }
+    }
+
+    func testLiveStreamCertificateSwitchOnSamePortEndsWatchWithTrustError() async throws {
+        try await withWatchingFixture { fixture, client, _, watch in
+            try fixture.server.useSecondIdentity(true)
+            try XCTUnwrap(fixture.streams.values.last).drop()
+            do { try await watch.value; XCTFail("Expected ClientError.trust") }
+            catch let error as ClientError { XCTAssertEqual(error, .trust) }
+
+            try fixture.server.useSecondIdentity(false)
+            let probe = try await client.probe(); XCTAssertTrue(probe.bound)
+        }
+    }
 }

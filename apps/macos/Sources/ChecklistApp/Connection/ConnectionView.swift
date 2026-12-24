@@ -3,28 +3,24 @@ import SwiftUI
 
 struct ConnectionView: View {
     @Bindable var connection: ConnectionModel
+    private var controlsDisabled: Bool { connection.busy || connection.retryingAutomatically }
 
     var body: some View {
         Form {
             Section("Server") {
                 TextField("HTTPS origin", text: $connection.originText)
-                    .textContentType(.URL)
-                    .autocorrectionDisabled()
+                    .textContentType(.URL).autocorrectionDisabled().disabled(connection.busy)
                     .onSubmit { Task { await connection.connect() } }
                 Button(connection.bound && connection.streamStatus != .current ? "Reconnect" : "Connect") {
                     Task { await connection.connect() }
                 }
-                .disabled(!connection.credentialsEnabled)
-                LabeledContent("Status", value: connection.status)
-                    .accessibilityIdentifier("connection-status")
+                .disabled(!connection.credentialsEnabled || connection.busy)
+                LabeledContent("Status", value: connection.status).accessibilityIdentifier("connection-status")
             }
-            if let identity = connection.identity {
-                installation(identity)
-            }
-            authentication
+            if let identity = connection.identity { installation(identity).disabled(controlsDisabled) }
+            authentication.disabled(controlsDisabled)
         }
         .formStyle(.grouped)
-        .disabled(connection.busy)
         .navigationTitle("Connection")
     }
 
@@ -33,18 +29,12 @@ struct ConnectionView: View {
             LabeledContent("Server ID", value: identity.serverID)
             LabeledContent("Incarnation", value: identity.incarnation)
             LabeledContent("Version", value: identity.version)
-            if !identity.capabilities.isEmpty {
-                LabeledContent("Capabilities", value: identity.capabilities.joined(separator: ", "))
-            }
+            if !identity.capabilities.isEmpty { LabeledContent("Capabilities", value: identity.capabilities.joined(separator: ", ")) }
             if connection.streamStatus == .current || connection.orchestrator != nil {
                 LabeledContent("Orchestrator", value: connection.orchestrator?.title ?? "No designation")
             }
-            if connection.streamStatus == .current {
-                Button("Refresh") { Task { await connection.refreshDesignation() } }
-            }
-            if connection.pendingCount > 0 {
-                LabeledContent("Pending command receipts", value: String(connection.pendingCount))
-            }
+            if connection.streamStatus == .current { Button("Refresh") { Task { await connection.refreshDesignation() } } }
+            if connection.pendingCount > 0 { LabeledContent("Pending command receipts", value: String(connection.pendingCount)) }
         }
         .textSelection(.enabled)
     }
@@ -53,15 +43,10 @@ struct ConnectionView: View {
 
     @ViewBuilder
     private var authentication: some View {
-        if connection.canReplace {
-            replacement
-        } else if canPair, connection.fingerprint == nil {
-            Section("Pair this Mac") {
-                Button("Show device fingerprint") { Task { await connection.preparePairing() } }
-            }
-        } else if canPair {
-            pairing
-        }
+        if connection.canReplace { replacement }
+        else if canPair, connection.fingerprint == nil {
+            Section("Pair this Mac") { Button("Show device fingerprint") { Task { await connection.preparePairing() } } }
+        } else if canPair { pairing }
     }
 
     private var replacement: some View {
@@ -69,8 +54,7 @@ struct ConnectionView: View {
             Button("Show replacement identity") { Task { await connection.loadReplacementIdentity() } }
             if connection.identity != nil {
                 Toggle("I verified the replacement with my operator", isOn: $connection.verifiedServer)
-                Button("Pair with replacement") { Task { await connection.acceptReplacement() } }
-                    .disabled(!connection.verifiedServer)
+                Button("Pair with replacement") { Task { await connection.acceptReplacement() } }.disabled(!connection.verifiedServer)
             }
         }
     }
@@ -78,13 +62,10 @@ struct ConnectionView: View {
     private var pairing: some View {
         Section("Pair this Mac") {
             if let fingerprint = connection.fingerprint {
-                LabeledContent("Device key SHA-256") {
-                    Text(fingerprint).monospaced().textSelection(.enabled)
-                }
+                LabeledContent("Device key SHA-256") { Text(fingerprint).monospaced().textSelection(.enabled) }
                 Toggle("I verified the server ID with my operator", isOn: $connection.verifiedServer)
                 TextField("Approval ID", text: $connection.approval).autocorrectionDisabled()
-                SecureField("One-time pairing code", text: $connection.pairingCode)
-                    .onSubmit { Task { await connection.pair() } }
+                SecureField("One-time pairing code", text: $connection.pairingCode).onSubmit { Task { await connection.pair() } }
                 Button("Pair") { Task { await connection.pair() } }
                     .disabled(!connection.verifiedServer || connection.approval.isEmpty || connection.pairingCode.isEmpty)
             }

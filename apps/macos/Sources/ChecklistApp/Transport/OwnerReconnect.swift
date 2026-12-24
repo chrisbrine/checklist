@@ -38,15 +38,16 @@ extension ChecklistClient {
         }
         try await reauthenticate()
     }
-    private var isLockedForSigning: Bool { service.map { binding != nil && !device.canSign(in: installation($0)) } ?? false }
+    private func checkSigningForRecovery() throws {
+        if let service, binding != nil { try device.checkSigning(in: installation(service)) }
+    }
     private func waitForEarliestRecovery(_ earliest: ContinuousClock.Instant?, status: @Sendable (StreamStatus) async -> Void) async throws {
         guard let earliest, earliest > .now else { return }
-        if isLockedForSigning { await status(.waitingForUnlock) }
+        do { try checkSigningForRecovery() } catch ClientError.signingLocked { await status(.waitingForUnlock) }
         try await sleepOrWake(until: earliest, since: reconnectEpoch)
     }
     private func attemptOwnerRecovery() async throws {
-        if isLockedForSigning { throw ClientError.signingUnavailable }
-        _ = try await probe(); try await restoreOwnerAccess()
+        try checkSigningForRecovery(); _ = try await probe(); try await restoreOwnerAccess()
     }
     private func recoverOwnerAccess(earliest: ContinuousClock.Instant?, status: @escaping @Sendable (StreamStatus) async -> Void) async throws {
         try await waitForEarliestRecovery(earliest, status: status)
@@ -54,7 +55,7 @@ extension ChecklistClient {
         while true {
             try ensureOpen(); let epoch = reconnectEpoch
             do { try await attemptOwnerRecovery(); return }
-            catch ClientError.signingUnavailable {
+            catch ClientError.signingLocked {
                 await status(.waitingForUnlock); delay = try await waitForRecovery(delay, since: epoch)
             } catch let error where !(error is CancellationError) && (error as? ClientError)?.endsWatch != true {
                 try ensureOpen(); await status(.stale); delay = try await waitForRecovery(delay, since: epoch)
@@ -101,7 +102,7 @@ extension ChecklistClient {
     }
     private func finishProactiveRefresh(_ error: ClientError?) {
         proactiveRefreshTask = nil; let retry = ContinuousClock.now + .seconds(30)
-        nextProactiveRefresh = error.map { $0 == .signingUnavailable ? max(accessExpiry ?? retry, retry) : retry }
+        nextProactiveRefresh = error.map { $0 == .signingLocked || $0 == .signingUnavailable ? max(accessExpiry ?? retry, retry) : retry }
     }
     func restoredCoverage() -> Coverage? {
         guard let saved = savedCoverage, saved.scope == binding?.scope else { savedCoverage = nil; return nil }
@@ -121,8 +122,14 @@ extension ChecklistClient {
 }
 
 extension ClientError {
-    /// Only these need the owner. The reconnect loop tries again after every other failure.
-    var endsWatch: Bool { [.trust, .identityChanged, .credentialMismatch, .revoked, .pairingRequired].contains(self) }
+    /// Only these need the owner. Recovery and first-connection retries try again after every other failure.
+    package var endsWatch: Bool {
+        switch self {
+        case .trust, .identityChanged, .credentialMismatch, .fileStore, .revoked, .refused(403, _),
+             .pairingRequired, .signingUnavailable, .invalidOrigin: true
+        default: false
+        }
+    }
     package var isTransientConnectionFailure: Bool {
         switch self { case .offline, .refused(408, _), .refused(429, _), .refused(500...599, _): true; default: false }
     }

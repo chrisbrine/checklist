@@ -6,8 +6,22 @@ import Security
 
 private struct FixtureFailure: Error { let step: String }
 
+private final class IdentityBox: @unchecked Sendable {
+    private let lock = NSLock()
+    let primary: sec_identity_t
+    private var alternate: sec_identity_t?
+    private var useAlternate = false
+    init(_ primary: sec_identity_t) { self.primary = primary }
+    var current: sec_identity_t { lock.withLock { (useAlternate ? alternate : nil) ?? primary } }
+    func useSecond(_ on: Bool, make: () throws -> sec_identity_t) throws {
+        if on, lock.withLock({ alternate == nil }) { let second = try make(); lock.withLock { alternate = second } }
+        lock.withLock { useAlternate = on }
+    }
+}
+
 final class LoopbackHTTPS: @unchecked Sendable {
     let certificate: Data
+    private let identities: IdentityBox
     private let listener: NWListener
     private let proxy: NWListener
     private let queue = DispatchQueue(label: "ChecklistTransportTests.HTTPS")
@@ -15,8 +29,6 @@ final class LoopbackHTTPS: @unchecked Sendable {
     private var handler: @Sendable (Request, Reply) -> Void = { _, reply in reply.json(404, [:]) }
     private var received: [Request] = []
     private var cutsHandshakes = false
-    private let listenerReady = DispatchSemaphore(value: 0)
-    private let proxyReady = DispatchSemaphore(value: 0)
 
     struct Request: Sendable {
         let method: String
@@ -92,30 +104,20 @@ final class LoopbackHTTPS: @unchecked Sendable {
     init() throws {
         let (identity, certificate) = try Self.makeIdentity()
         self.certificate = certificate
+        let identities = IdentityBox(identity)
+        self.identities = identities
         let tls = NWProtocolTLS.Options()
-        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
-        let local = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
-        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        parameters.requiredLocalEndpoint = local
-        listener = try NWListener(using: parameters)
-        let proxyParameters = NWParameters.tcp
-        proxyParameters.requiredLocalEndpoint = local
-        proxy = try NWListener(using: proxyParameters)
-
-        listener.stateUpdateHandler = { [listenerReady] state in
-            if case .ready = state { listenerReady.signal() }
-        }
-        proxy.stateUpdateHandler = { [proxyReady] state in
-            if case .ready = state { proxyReady.signal() }
-        }
-        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection, isProxy: false) }
-        proxy.newConnectionHandler = { [weak self] connection in self?.accept(connection, isProxy: true) }
-        listener.start(queue: queue)
-        proxy.start(queue: queue)
-        guard listenerReady.wait(timeout: .now() + 5) == .success,
-              proxyReady.wait(timeout: .now() + 5) == .success else {
-            close()
-            throw FixtureFailure(step: "listeners failed to bind")
+        sec_protocol_options_set_tls_tickets_enabled(tls.securityProtocolOptions, false)
+        sec_protocol_options_set_tls_resumption_enabled(tls.securityProtocolOptions, false)
+        sec_protocol_options_set_challenge_block(tls.securityProtocolOptions, { _, complete in
+            complete(identities.current)
+        }, queue)
+        listener = try makeLocalListener(NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+        proxy = try makeLocalListener(.tcp)
+        listener.newConnectionHandler = { [weak self] in self?.accept($0, isProxy: false) }
+        proxy.newConnectionHandler = { [weak self] in self?.accept($0, isProxy: true) }
+        guard waitListenersReady([listener, proxy], queue: queue) else {
+            close(); throw FixtureFailure(step: "listeners failed to bind")
         }
     }
 
@@ -124,6 +126,8 @@ final class LoopbackHTTPS: @unchecked Sendable {
     var requests: [Request] { queue.sync { received } }
     /// While true, a new connection closes before the server answers its TLS handshake.
     func cutHandshakes(_ cut: Bool) { queue.sync { cutsHandshakes = cut } }
+    /// Switches new TLS handshakes on the same port to a second self-signed identity not in `certificate`.
+    func useSecondIdentity(_ on: Bool) throws { try identities.useSecond(on) { try Self.makeIdentity().0 } }
 
     func route(_ handler: @escaping @Sendable (Request, Reply) -> Void) {
         queue.sync { self.handler = handler }
@@ -254,6 +258,21 @@ final class LoopbackHTTPS: @unchecked Sendable {
         }
         throw FixtureFailure(step: "TLS identity")
     }
+}
+
+private func makeLocalListener(_ parameters: NWParameters) throws -> NWListener {
+    parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+    return try NWListener(using: parameters)
+}
+
+private func waitListenersReady(_ listeners: [NWListener], queue: DispatchQueue) -> Bool {
+    let semaphores = listeners.map { listener -> DispatchSemaphore in
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: queue)
+        return ready
+    }
+    return semaphores.allSatisfy { $0.wait(timeout: .now() + 5) == .success }
 }
 
 private func makeLoopbackIdentityOnce() throws -> (sec_identity_t, Data) {

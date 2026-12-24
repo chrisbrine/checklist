@@ -57,28 +57,30 @@ final class SoftwareDevice: DeviceSigning, @unchecked Sendable {
     private var signatures = 0
     private var tamper = false
     private var preflightPasses = 0
+    private var screenLocked = false
 
     var fingerprint: String { key.publicKey.x963Representation.sha256 }
     var signAttempts: Int { lock.withLock { attempts } }
     var signaturesProduced: Int { lock.withLock { signatures } }
 
     func permit(_ count: Int = 1) { lock.withLock { permits += count } }
+    func setScreenLocked(_ locked: Bool) { lock.withLock { screenLocked = locked } }
     func passNextPreflightWhileLocked(_ count: Int = 2) { lock.withLock { preflightPasses = count } }
     func corruptSignature() { lock.withLock { tamper = true } }
     func restoreSignature() { lock.withLock { tamper = false } }
     func publicKey(in installation: OwnerInstallation) throws -> Data { key.publicKey.x963Representation }
 
-    func canSign(in installation: OwnerInstallation) -> Bool {
-        lock.withLock {
-            if permits > 0 { return true }
-            if preflightPasses > 0 { preflightPasses -= 1; return true }
-            return false
+    func checkSigning(in installation: OwnerInstallation) throws {
+        try lock.withLock {
+            if permits > 0 { return }
+            if preflightPasses > 0 { preflightPasses -= 1; return }
+            throw screenLocked ? ClientError.signingLocked : ClientError.signingUnavailable
         }
     }
 
     func authorizeSigning(in installation: OwnerInstallation, ownerAction: Bool) async throws -> sending DeviceSigner {
         try lock.withLock {
-            guard permits > 0 else { throw ClientError.signingUnavailable }
+            guard permits > 0 else { throw screenLocked ? ClientError.signingLocked : ClientError.signingUnavailable }
             permits -= 1
         }
         return { message in

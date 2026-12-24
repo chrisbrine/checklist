@@ -55,7 +55,6 @@ public actor ChecklistClient {
         access = nil; savedCoverage = nil
         resetProjections(); http.close()
     }
-
     public func unpairedServiceIdentity() async throws -> ServiceIdentity {
         try ensureOpen()
         let reply = try await http.exchange(http.request("GET", ["v1", "service"]))
@@ -63,7 +62,6 @@ public actor ChecklistClient {
         try ensureOpen()
         return identity
     }
-
     public func probe() async throws -> ConnectionProbe {
         let identity = try await unpairedServiceIdentity()
         do {
@@ -129,12 +127,10 @@ public actor ChecklistClient {
         let task = Task { defer { refreshTask = nil }; try await renew(useRefresh: true) }
         refreshTask = task; try await task.value
     }
-
     public func reauthenticate() async throws {
         guard refreshTask == nil, !authenticating else { throw ClientError.signingUnavailable }
         try await renew(useRefresh: false)
     }
-
     private func renew(useRefresh: Bool) async throws {
         try ensureOpen()
         guard !authenticating, let service, let binding, binding.scope.matches(service) else { throw ClientError.pairingRequired }
@@ -142,7 +138,7 @@ public actor ChecklistClient {
         let token = useRefresh ? binding.refresh : nil
         if useRefresh && token?.isOwnerToken("refresh") != true { throw ClientError.pairingRequired }
         let selected = installation(service)
-        guard device.canSign(in: selected) else { throw ClientError.signingUnavailable }
+        try device.checkSigning(in: selected)
         let path = useRefresh ? ["v1", "auth", "token"] : ["v1", "auth", "owner", "reauth"]
         let finish = useRefresh ? "refresh" : "finish"
         var fields = useRefresh ? [:] : ["issuer_id": binding.scope.issuer]
@@ -196,18 +192,15 @@ public actor ChecklistClient {
         try checkStamp(stamp)
         return try encodedSignature(for: data, using: signer)
     }
-
     func encodedSignature(for data: Data, using signer: DeviceSigner) throws -> String {
         let signature = try signer(data)
         guard signature.count == 64 else { throw ClientError.invalidProof }
         return signature.base64URL
     }
-
     func authorizeOwnerSigning() async throws -> DeviceSigner {
         guard let service else { throw ClientError.pairingRequired }
         return try await device.authorizeSigning(in: installation(service), ownerAction: true)
     }
-
     func post(_ path: [String], fields: [String: String]? = nil, token: String? = nil) async throws -> HTTPReply {
         var request = try http.request("POST", path, token: token)
         if let fields {
@@ -216,7 +209,6 @@ public actor ChecklistClient {
         }
         return try await http.exchange(request, limit: 24 * 1024)
     }
-
     func verifyCurrentAuthority() async throws {
         _ = try await probe()
         _ = try token()
@@ -258,7 +250,6 @@ public actor ChecklistClient {
         invalidateProjections(project: project)
         cancelTransfers(project: project)
     }
-
     func invalidateProjections(project: String?) {
         cache.purge { $0.query.projectID.opaqueID == project.opaqueID || $0.query.projectID == nil }
         for (key, read) in reads where key.query.projectID.opaqueID == project.opaqueID || key.query.projectID == nil {
@@ -266,13 +257,11 @@ public actor ChecklistClient {
             reads[key] = nil
         }
     }
-
     func fence() {
         access = nil
         accessExpiry = nil
         resetProjections()
     }
-
     func resetProjections() {
         live = false
         cache = ProjectionCache()
