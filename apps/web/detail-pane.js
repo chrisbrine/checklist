@@ -6,7 +6,7 @@ import {announce, showDetail, showList, ui} from "./layout.js";
 import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
 import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
-import {composer, requestArgs} from "./write-view.js";
+import {composer, requestArgs, requestLeftInbox} from "./write-view.js";
 
 const placeholder = "Select a ticket, request or agent to see its details.";
 
@@ -41,11 +41,7 @@ export class DetailPane {
     this.lanes.clear();
     this.open = new Set();
     this.sections = new Map();
-    this.data = null;
-    this.message = null;
-    this.received = null;
-    this.request = null;
-    this.missing = null;
+    this.data = this.message = this.received = this.request = this.missing = null;
   }
 
   /** Paths displayed now; passive refresh re-reads these. */
@@ -105,7 +101,7 @@ export class DetailPane {
     const read = {ticket: s => this.#ticket(s, mode), request: s => this.#request(s), session: s => this.#session(s)}[view.kind];
     try {
       const nodes = await this.app.run(this.lane, read);
-      if (this.view === view) this.#render(nodes, mode);
+      if (this.view === view) this.#renderLoaded(view, nodes, mode);
       return true;
     } catch (error) {
       if (interrupted(error)) throw error;
@@ -117,6 +113,13 @@ export class DetailPane {
       this.#render([note(failureText(error), "warning")], mode);
       return settledFailure(error) ? true : error;
     }
+  }
+
+  #renderLoaded(view, nodes, mode) {
+    if (mode === "passive" && this.request && requestLeftInbox(this.app, view, this.request.summary.status)) {
+      this.close(); this.app.main.render("passive"); return;
+    }
+    this.#render(nodes, mode);
   }
 
   #render(nodes, mode) {
@@ -242,7 +245,9 @@ export class DetailPane {
     const message = writes.form(key).message;
     if (message) this.app.notify(message);
     if (receipt && this.view === view) {
-      const reads = [this.load("passive"), view.kind === "request" ? this.app.main.load("passive") : null];
+      const left = requestLeftInbox(this.app, view, receipt.result?.state, Boolean(receipt.result?.owner_snoozed));
+      if (left) this.close();
+      const reads = [left ? null : this.load("passive"), view.kind === "request" ? this.app.main.load("passive") : null];
       await Promise.allSettled(reads.filter(Boolean));
     }
     return receipt;

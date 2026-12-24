@@ -149,7 +149,7 @@ export class OwnerWrites {
     try {
       const receipt = await this.#send(intent);
       this.#intents.delete(key);
-      Object.assign(state, {draft: {}, busy: false, retry: false, tone: "done", message: receiptText(method, receipt.result, args)});
+      Object.assign(state, {draft: {}, busy: false, retry: false, validation: false, tone: "done", message: receiptText(method, receipt.result, args)});
       return receipt;
     } catch (error) {
       if (error instanceof AccessRequired) return null;
@@ -172,11 +172,15 @@ export function formStatus(state, key) {
 }
 
 /** A labeled textarea whose value lives in the form draft, so re-renders keep it. */
-export function textArea(state, field, label, {key, rows = 3, hint} = {}) {
+export function textArea(state, field, label, {key, rows = 3, hint, onInput, ref} = {}) {
   const id = `${key}-${field}`;
   const input = el("textarea", {className: "field-input", attrs: {id, rows, disabled: state.busy}, data: {key: id},
-    on: {input: event => { state.draft[field] = event.currentTarget.value; }}});
+    on: {input: event => {
+      state.draft[field] = event.currentTarget.value;
+      onInput?.(event.currentTarget.value, event.currentTarget);
+    }}});
   input.value = state.draft[field] ?? "";
+  ref?.(input);
   return el("div", {className: "field"},
     el("label", {text: label, attrs: {for: id}}),
     hint ? el("p", {className: "hint", text: hint, attrs: {id: `${id}-hint`}}) : null,
@@ -271,6 +275,21 @@ function cancelButtons(state, key, ctx) {
       {className: "danger", attrs: {disabled: state.busy}, data: {key: `${key}:cancel-confirm`}}),
     button("Keep request", confirm(false), {attrs: {disabled: state.busy}, data: {key: `${key}:cancel`}}),
   ];
+}
+
+/** True when `status`/`snoozed` no longer matches an Open or Snoozed Needs You filter. */
+function statusLeavesFilter(filter, status, snoozed) {
+  if (filter === "open") return status !== "open" && (status !== "pending" || snoozed);
+  if (filter === "snoozed") return status !== "snoozed" && (status !== "pending" || !snoozed);
+  return false;
+}
+
+/** True when a Needs You request left the active Open/Snoozed queue and has no unconfirmed write. */
+export function requestLeftInbox(app, view, status, snoozed = false) {
+  if (app.state.surface !== "inbox" || view?.kind !== "request" || view.row?.kind === "media") return false;
+  const base = `request:${view.project}:${view.id}`;
+  if (app.writes.unresolved(`${base}:answer`) || app.writes.unresolved(`${base}:manage`)) return false;
+  return statusLeavesFilter(app.state.inbox?.status || "open", status, snoozed);
 }
 
 /** The honest Mac-only notice for requests the browser must not answer. */

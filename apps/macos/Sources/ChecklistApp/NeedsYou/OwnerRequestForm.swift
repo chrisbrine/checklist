@@ -8,6 +8,8 @@ struct OwnerRequestForm<Evidence: View, Attachments: View>: View {
     @Binding var draft: RequestDraft
     let canRespond: Bool
     var client: ChecklistClient? = nil
+    var missingQuestionIDs: Set<OpaqueID> = []
+    var needsExplanation = false
     @ViewBuilder let evidence: () -> Evidence
     @ViewBuilder let attachments: () -> Attachments
 
@@ -68,13 +70,14 @@ struct OwnerRequestForm<Evidence: View, Attachments: View>: View {
     private var answerFields: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             ForEach(request.questions, id: \.id.opaqueID) { question in
-                OwnerQuestionView(question: question, draft: $draft, command: command(for: question))
+                OwnerQuestionView(question: question, draft: $draft, command: command(for: question),
+                                  missingRequired: missingQuestionIDs.contains(question.id.opaqueID))
             }
             attachments()
             OwnerDetailSection(title: "Explanation or evidence notes") {
+                if needsExplanation { OwnerRequiredLabel("Required: explain why this item was marked Not checked.") }
                 TextField("Add an explanation…", text: $draft.explanation, axis: .vertical)
-                    .accessibilityLabel("Explanation or evidence notes")
-                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Explanation or evidence notes").textFieldStyle(.roundedBorder)
                 if draft.selections.values.joined().contains("not_checked".opaqueID) {
                     Text("Give a reason. The required check stays open.")
                         .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
@@ -94,15 +97,13 @@ private struct OwnerQuestionView: View {
     let question: RequestQuestion
     @Binding var draft: RequestDraft
     let command: WatchValue
+    let missingRequired: Bool
 
     var body: some View {
         OwnerDetailSection(title: question.prompt + (question.required ? " *" : "")) {
+            if missingRequired { OwnerRequiredLabel("Required — answer this question to enable Send answer.") }
             OwnerCheckInstructions(command: command)
-            if question.type != "text" {
-                ForEach(question.options, id: \.id.opaqueID) { option in
-                    optionButton(option)
-                }
-            }
+            if question.type != "text" { ForEach(question.options, id: \.id.opaqueID, content: optionButton) }
             if question.type == "text" || question.custom {
                 TextField(question.type == "text" ? "Your answer…" : "Or give a custom answer…",
                           text: Binding(get: { draft.text[id] ?? "" }, set: updateText), axis: .vertical)
@@ -141,92 +142,10 @@ private struct OwnerQuestionView: View {
     }
 
     private func choose(_ option: OpaqueID, selected: Bool) {
-        if question.multiple {
-            if selected { draft.selections[id]?.removeAll { $0 == option } }
-            else { draft.selections[id, default: []].append(option) }
-        } else {
-            draft.selections[id] = selected ? [] : [option]
-            if !selected { draft.text[id] = nil }
-        }
+        draft.chooseOption(option, for: id, multiple: question.multiple, selected: selected)
     }
 
     private func updateText(_ text: String) {
-        draft.text[id] = text
-        if question.custom && !question.multiple && !text.isEmpty { draft.selections[id] = [] }
-    }
-}
-
-private struct OwnerCheckInstructions: View {
-    let command: WatchValue
-
-    var body: some View {
-        if let text = command["text"].string { instructions(text) }
-    }
-
-    private func instructions(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            Text("Run this check").checklistFont(.bodyStrong)
-            if let reason = command["reason"].string { Text(reason) }
-            Text(verbatim: text).checklistFont(.codeCallout).textSelection(.enabled)
-            if let directory = command["working_directory"].string { Text("In \(directory)").textSelection(.enabled) }
-            if let expected = command["expected_result"].string { Text("Expected result · \(expected)") }
-            Button("Copy command", systemImage: "document.on.document") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .checklistCard(padding: Spacing.control)
-    }
-}
-
-struct OwnerRequestFooter: View {
-    let actions: [RequestResponse]
-    let unavailable: Set<RequestResponse>
-    let respond: (RequestResponse) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            if let primary, unavailable.contains(primary) {
-                Text("Complete the required items and inspect any required evidence to send your answer.")
-                    .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack { alternatives; Spacer(); send }
-                VStack(alignment: .leading, spacing: Spacing.small) { alternatives; send }
-            }
-        }
-        .padding(.horizontal, Spacing.page)
-        .padding(.vertical, Spacing.control)
-        .background(.bar)
-    }
-
-    private var primary: RequestResponse? {
-        if actions.contains(.answer) { return .answer }
-        return actions.contains(.partial) ? .partial : nil
-    }
-
-    @ViewBuilder private var send: some View {
-        if let primary {
-            Button(primary.title) { respond(primary) }
-                .buttonStyle(.borderedProminent)
-                .tint(.checklistAccent)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(unavailable.contains(primary))
-        }
-    }
-
-    @ViewBuilder private var alternatives: some View {
-        let otherActions = actions.filter { $0 != primary }
-        if !otherActions.isEmpty {
-            Menu("Other response") {
-                ForEach(otherActions, id: \.self) { alternativeButton($0) }
-            }
-        }
-    }
-
-    private func alternativeButton(_ action: RequestResponse) -> some View {
-        Button(action.title, role: action == .cancel ? .destructive : nil) { respond(action) }
-            .disabled(unavailable.contains(action))
+        draft.updateChoiceText(text, for: id, custom: question.custom, multiple: question.multiple)
     }
 }

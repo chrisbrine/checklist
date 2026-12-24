@@ -29,8 +29,8 @@ const cancelReceipt = id => Response.json({command_id: id, status: "succeeded", 
   result: {project_id: project, request_id: "ask", state: "canceled", revision: "2", owner_snoozed: false}});
 const requestKey = `request:${project}:ask`;
 
-/** A real App with an open browser session showing request `ask`; `answer(path, posts)` scripts the gateway. */
-async function requestPane(t, answer) {
+/** A real App with an open browser session; opens request `ask` by default, or Needs You when `inbox` is true. */
+async function requestPane(t, answer, {inbox = false} = {}) {
   const posts = [];
   t.mock.method(globalThis, "fetch", async (path, init) => {
     if (path === "/v1/web/session") return Response.json({data: {csrf_token: `${"D".repeat(42)}A`}});
@@ -44,6 +44,10 @@ async function requestPane(t, answer) {
   await app.session.bootstrap(new AbortController().signal, core.decodeBootstrap);
   app.state.projects = [{id: project, selector: projectSelector(project), name: "Project", tickets_readable: true,
     writable_actions: ownerActions}];
+  if (inbox) {
+    await app.go({surface: "inbox"});
+    return {app, posts};
+  }
   app.main.load = async () => true;
   app.detail.view = {kind: "request", project, id: "ask", title: "Question", row: {kind: "request"}};
   assert.equal(await app.detail.load("enter"), true);
@@ -116,8 +120,9 @@ test("unconfirmed answer and snooze keep Retry when a refresh revokes grants, bi
 
 const takeRow = {...summary, id: "take", task_id: null, kind: "media", target_id: "target", round_id: "round",
   title: "Fishing idle", blocking: false};
-const inboxBody = rows => wrap({schema_version: 1, project_id: null, parent_id: null, has_more: false, next_cursor: null,
-  rows, open_count: String(rows.length), snoozed_count: "0", answered_count: "0"});
+const inboxBody = (rows, counts = {}) => wrap({schema_version: 1, project_id: null, parent_id: null, has_more: false, next_cursor: null,
+  rows, open_count: String(counts.open ?? rows.length), snoozed_count: String(counts.snoozed ?? 0),
+  answered_count: String(counts.answered ?? 0)});
 
 test("a pending take lists in Media review and opens there", {skip}, async t => {
   const reads = [];
@@ -139,4 +144,70 @@ test("a pending take lists in Media review and opens there", {skip}, async t => 
   await app.select(takeRow, {dataset: {key: "take"}});
   assert.match(ui.detailBody.textContent, /Decide in the Checklist Mac app/);
   assert.equal(reads.length, 2, "the media detail needs no request read");
+});
+
+const customChoice = {id: "route", label: "Choose route", kind: "choice", required: true, multiple: false, allow_custom: true,
+  options: [{id: "opt_a", label: "Option A"}, {id: "opt_b", label: "Option B"}]};
+const approvalField = {id: "approve", label: "Approve change", kind: "approval", required: true, multiple: false, allow_custom: false, options: []};
+
+test("answering a single-select custom request clears Open Needs You selection and refreshes the queue", {skip}, async t => {
+  let answered = false;
+  const {app, posts} = await requestPane(t, (path, sent) => {
+    if (path === "/v1/commands/human_request_answer") {
+      answered = true;
+      return Response.json({command_id: sent.at(-1).body.command_id, status: "succeeded", proof_kind: "browser_authelia_session",
+        result: {project_id: project, request_id: "ask", state: "answered", revision: "2", owner_snoozed: false}});
+    }
+    if (path.startsWith("/v1/workspace")) return jsonReply(inboxBody(answered ? [] : [summary], {answered: answered ? 1 : 0}));
+    return jsonReply(requestBody({fields: [customChoice, approvalField]}));
+  }, {inbox: true});
+  await app.select(summary, {dataset: {key: `request:["${project}","ask"]`}});
+  shown(`${requestKey}:answer-route-opt_a`).listeners.get("change")[0]({currentTarget: {checked: true}});
+  shown(`${requestKey}:answer-route:custom`).listeners.get("input")[0]({currentTarget: {value: "Pick the cleanest option"}});
+  assert.equal(shown(`${requestKey}:answer-route-opt_a`).checked, false);
+  shown(`${requestKey}:answer-approve-approved`).listeners.get("change")[0]({currentTarget: {checked: true}});
+  await ui.detailBody.querySelector("form").listeners.get("submit")[0]({preventDefault() {}});
+  assert.deepEqual(posts[0].body.args.answers, [
+    {question_id: "route", option_ids: [], custom_text: "Pick the cleanest option"},
+    {question_id: "approve", result: "approved"},
+  ]);
+  assert.equal(app.detail.view, null);
+  assert.equal(app.state.selected, null);
+  assert.equal(ui.shell.dataset.view, "list");
+  assert.match(ui.list.textContent, /Nothing needs you/);
+  assert.match(ui.detailBody.textContent, /Select a ticket, request or agent/);
+});
+
+test("snoozing or passive resolution clears Open selection while pending Not checked stays open", {skip}, async t => {
+  let status = "open";
+  const {app} = await requestPane(t, (path, sent) => {
+    if (path === "/v1/commands/human_request_answer") {
+      return Response.json({command_id: sent.at(-1).body.command_id, status: "succeeded", proof_kind: "browser_authelia_session",
+        result: {project_id: project, request_id: "ask", state: "pending", revision: "2", owner_snoozed: false}});
+    }
+    if (path === "/v1/commands/human_request_snooze") {
+      status = "snoozed";
+      return Response.json({command_id: sent.at(-1).body.command_id, status: "succeeded", proof_kind: "browser_authelia_session",
+        result: {project_id: project, request_id: "ask", state: "pending", revision: "3", owner_snoozed: true}});
+    }
+    if (path.startsWith("/v1/workspace")) return jsonReply(inboxBody(status === "open" ? [summary] : [], {snoozed: status === "snoozed" ? 1 : 0}));
+    return jsonReply(requestBody({summary: {...summary, status}, fields: [approvalField]}));
+  }, {inbox: true});
+  await app.select(summary, {dataset: {key: `request:["${project}","ask"]`}});
+  shown(`${requestKey}:answer-approve-not_checked`).listeners.get("change")[0]({currentTarget: {checked: true}});
+  shown(`${requestKey}:answer-explanation`).listeners.get("input")[0]({currentTarget: {value: "Will check tomorrow"}});
+  await ui.detailBody.querySelector("form").listeners.get("submit")[0]({preventDefault() {}});
+  assert.equal(app.detail.view?.id, "ask", "pending Not checked keeps the request open");
+  assert.deepEqual(app.writes.form(`${requestKey}:answer`).draft, {});
+  await press(`${requestKey}:snooze`);
+  assert.equal(app.detail.view, null, "snoozing clears the Open selection");
+  assert.equal(app.state.selected, null);
+
+  status = "open";
+  await app.go({surface: "inbox"});
+  await app.select(summary, {dataset: {key: `request:["${project}","ask"]`}});
+  status = "answered";
+  assert.equal(await app.detail.load("passive"), true);
+  assert.equal(app.detail.view, null, "passive refresh clears selection once another client resolves it");
+  assert.equal(app.state.selected, null);
 });

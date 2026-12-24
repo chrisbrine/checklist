@@ -55,6 +55,8 @@ public struct OwnerInboxView: View {
         .onAppear { model.setOpen(true) }
         .onChange(of: model.revokedProjects, discardInvisibleSelection)
         .onChange(of: model.scopeRefused, discardInvisibleSelection)
+        .onChange(of: model.entries, discardInvisibleSelection)
+        .onChange(of: model.loading, discardInvisibleSelection)
         .onChange(of: visibleProjects, discardInvisibleSelection)
         .onChange(of: showTickets) { _, show in if show { selected = nil } }
         .task(id: link) { await followLink() }
@@ -75,13 +77,16 @@ public struct OwnerInboxView: View {
             let entry = try await OwnerInboxPage.exact(client, id: link.target.id, status: .open, namespace: model.namespace)
             try Task.checkCancellation()
             guard allows(entry) else { throw WatchIssue.denied }
+            if !model.entries.contains(where: { $0.id == entry.id }) { model.invalidate() }
             selected = entry
         } catch {
             if !Task.isCancelled { linkIssue = "This Needs You item is unavailable." }
         }
     }
 
-    private var selection: InboxEntry? { selected.flatMap { allows($0) ? $0 : nil } }
+    private var selection: InboxEntry? {
+        selected.flatMap { allows($0) && model.keepsSelection($0) ? $0 : nil }
+    }
 
     private var inboxList: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
@@ -140,7 +145,7 @@ public struct OwnerInboxView: View {
         } content: {
             switch entry.id.kind {
             case .request, .review:
-                OwnerRequestView(entry: entry, client: client, didSend: model.invalidate)
+                OwnerRequestView(entry: entry, client: client) { handleRequestSend(entry: entry, leftQueue: $0) }
             case .approval:
                 OwnerApprovalView(entry: entry, client: client, didSend: model.invalidate)
             case .media:
@@ -180,6 +185,11 @@ public struct OwnerInboxView: View {
         guard model.status != status else { return }
         selected = nil
         model.select(status)
+    }
+
+    private func handleRequestSend(entry: InboxEntry, leftQueue: Bool) {
+        if leftQueue, selected?.id == entry.id { selected = nil }
+        model.invalidate()
     }
 
     private func discardInvisibleSelection() {

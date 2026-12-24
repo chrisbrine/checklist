@@ -41,6 +41,13 @@ public final class OwnerInboxModel {
         entry.id.project.opaqueID.map { !revokedProjects.contains($0) } ?? true
     }
 
+    func keepsSelection(_ entry: InboxEntry) -> Bool {
+        guard !scopeRefused, allows(entry) else { return false }
+        guard entry.id.kind == .request || entry.id.kind == .review else { return true }
+        guard status == .open || status == .snoozed, !loading, issue == nil else { return true }
+        return entries.contains(where: { $0.id == entry.id }) || next != nil
+    }
+
     public func beginReconciliation(bootstrap: Bool, changes: [ResourceInvalidation],
                              generation: ReconciliationGeneration) throws -> Bool {
         guard bootstrap || !changes.isEmpty else { return false }

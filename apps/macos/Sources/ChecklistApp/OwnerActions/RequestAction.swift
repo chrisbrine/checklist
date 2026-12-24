@@ -53,7 +53,8 @@ struct RequestQuestion: Equatable, Sendable {
 
     func answer(_ draft: RequestDraft) throws -> WatchValue? {
         let text = (draft.text[id.opaqueID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let selected = draft.selections[id.opaqueID] ?? []
+        let raw = draft.selections[id.opaqueID] ?? []
+        let selected = resolvedSelections(raw, text: text)
         guard text.utf8.count <= 16_000, Set(selected).count == selected.count,
               Set(selected).isSubset(of: Set(options.map(\.id.opaqueID))) else { throw ClientError.invalidRequest }
         var fields: [String: WatchValue] = ["question_id": .string(id)]
@@ -77,6 +78,10 @@ struct RequestQuestion: Equatable, Sendable {
             fields["result"] = .string(result.rawValue)
         }
         return .object(fields)
+    }
+
+    private func resolvedSelections(_ raw: [OpaqueID], text: String) -> [OpaqueID] {
+        type == "choice" && !multiple && custom && !text.isEmpty ? [] : raw
     }
 }
 
@@ -114,22 +119,6 @@ struct RequestFileQuestion: Equatable, Sendable {
             fields["explanation"] = .string(text)
         }
         return .object(fields)
-    }
-}
-
-enum RequestResponse: String, CaseIterable, Sendable {
-    case answer, partial, clarification, cannotDo = "cannot_do", snooze, unsnooze, cancel
-
-    var title: String {
-        switch self {
-        case .answer: "Send answer"
-        case .partial: "Send partial answer"
-        case .clarification: "Ask for clarification"
-        case .cannotDo: "Cannot do"
-        case .snooze: "Snooze"
-        case .unsnooze: "Unsnooze"
-        case .cancel: "Cancel request"
-        }
     }
 }
 

@@ -8,6 +8,25 @@ struct RequestDraft: Codable, Equatable, Sendable {
     var fileNotes: [OpaqueID: String] = [:]
     var pendingFiles: [AnswerFileUpload.Pending] = []
     var explanation = ""
+
+    var isEmpty: Bool {
+        text.values.allSatisfy(\.isEmpty) && selections.values.allSatisfy(\.isEmpty) &&
+            files.isEmpty && fileNotes.isEmpty && pendingFiles.isEmpty && explanation.isEmpty
+    }
+    mutating func chooseOption(_ option: OpaqueID, for id: OpaqueID, multiple: Bool, selected: Bool) {
+        if multiple {
+            if selected { selections[id]?.removeAll { $0 == option } } else { selections[id, default: []].append(option) }
+        } else {
+            selections[id] = selected ? [] : [option]
+            if !selected { text[id] = nil }
+        }
+    }
+    mutating func updateChoiceText(_ value: String, for id: OpaqueID, custom: Bool, multiple: Bool) {
+        text[id] = value
+        if custom && !multiple && !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { selections[id] = [] }
+    }
+    func clearingCommitted() -> Self { Self(pendingFiles: pendingFiles) }
+
     func reconciled(from old: OwnerRequest, to current: OwnerRequest) -> Self {
         let unchangedText = current.questions.filter { question in
             question.type == "text" && old.questions.contains(question)

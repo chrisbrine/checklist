@@ -359,6 +359,40 @@ test("an unconfirmed answer replaces the answer form until its exact retry confi
   assert.match(text(requestDetail(revised(2, "answered"), ctx)), /Answer sent\./);
 });
 
+test("single-select allow_custom clears radio on custom text, clears custom on radio, and updates validation live", () => {
+  const calls = [];
+  const ctx = context(allActions, calls);
+  const detail = request([field("c", "choice", {allow_custom: true, options}), field("ap", "approval")]);
+  const key = "request:project-a:ask:answer";
+  const form = requestDetail(detail, ctx).find(node => node?.tag === "form");
+  const radioA = byKey([form], `${key}-c-a`);
+  const radioB = byKey([form], `${key}-c-b`);
+  const custom = byKey([form], `${key}-c:custom`);
+  radioA.handlers.change({currentTarget: {checked: true}});
+  assert.deepEqual(ctx.writes.form(key).draft.c, ["a"]);
+  custom.handlers.input({currentTarget: {value: "Do what you think is best"}});
+  assert.deepEqual(ctx.writes.form(key).draft.c, []);
+  assert.equal(radioA.checked, false);
+  assert.equal(radioA.attrs.checked, undefined);
+  form.handlers.submit({preventDefault() {}});
+  assert.match(ctx.writes.form(key).message, /Answer the required questions first: Q ap\./);
+  const rerendered = requestDetail(detail, ctx).find(node => node?.tag === "form");
+  assert.equal(byKey([rerendered], `${key}-c-a`).attrs.checked, undefined);
+  assert.equal(byKey([rerendered], `${key}-c:custom`).value, "Do what you think is best");
+  byKey([rerendered], `${key}-ap-approved`).handlers.change({currentTarget: {checked: true}});
+  assert.equal(ctx.writes.form(key).message, null);
+  rerendered.handlers.submit({preventDefault() {}});
+  assert.deepEqual(calls.at(-1), ["answer", {request_id: "ask", expected_revision: 7, form_revision: 3,
+    answers: [{question_id: "c", option_ids: [], custom_text: "Do what you think is best"}, {question_id: "ap", result: "approved"}]}]);
+  byKey([rerendered], `${key}-c-b`).handlers.change({currentTarget: {checked: true}});
+  assert.deepEqual(ctx.writes.form(key).draft.c, ["b"]);
+  assert.equal(ctx.writes.form(key).draft["c:custom"], "");
+  assert.equal(byKey([rerendered], `${key}-c:custom`).value, "");
+  assert.deepEqual(answerArgs(detail, {c: ["a"], "c:custom": "Override", ap: "approved"}).args.answers[0],
+    {question_id: "c", option_ids: [], custom_text: "Override"});
+  assert.equal(radioB.attrs.type, "radio");
+});
+
 test("the Home Screen manifest is fetched with the session cookie", () => {
   const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
   const links = html.match(/<link\b[^>]*\brel="manifest"[^>]*>/g);

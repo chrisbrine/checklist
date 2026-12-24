@@ -125,16 +125,17 @@ export function browserAnswerable(detail) {
   return Boolean(detail.summary.task_id) && !detail.target && detail.fields.every(field => answerKinds.has(field.kind));
 }
 
-function fieldAnswer(field, draft) {
-  if (field.kind === "text") {
-    const text = draft[field.id] ?? "";
-    return text.trim() ? {question_id: field.id, text} : null;
-  }
-  if (field.kind !== "choice") return draft[field.id] ? {question_id: field.id, result: draft[field.id]} : null;
-  const optionIds = draft[field.id] ?? [];
+function choiceAnswer(field, draft) {
   const custom = field.allow_custom ? (draft[`${field.id}:custom`] ?? "").trim() : "";
+  const optionIds = !field.multiple && custom ? [] : (draft[field.id] ?? []);
   if (!optionIds.length && !custom) return null;
   return {question_id: field.id, option_ids: optionIds, ...(custom ? {custom_text: custom} : {})};
+}
+
+function fieldAnswer(field, draft) {
+  if (field.kind === "text") return (draft[field.id] ?? "").trim() ? {question_id: field.id, text: draft[field.id]} : null;
+  if (field.kind === "choice") return choiceAnswer(field, draft);
+  return draft[field.id] ? {question_id: field.id, result: draft[field.id]} : null;
 }
 
 /** Native `human_request_answer` arguments from the draft, or the labels still missing. */
@@ -162,33 +163,62 @@ function selection(field, draft) {
   return field.kind === "choice" ? (draft[field.id] ?? []) : [draft[field.id]].filter(Boolean);
 }
 
-function choiceInput(state, field, key, [value, text]) {
+function choiceInput(state, field, key, [value, text], onSelect) {
   const id = `${key}-${field.id}-${value}`;
   const multiple = field.kind === "choice" && field.multiple;
+  const checked = selection(field, state.draft).includes(value);
   const change = event => {
     const kept = multiple ? selection(field, state.draft).filter(item => item !== value) : [];
     const next = event.currentTarget.checked ? [...kept, value] : kept;
     state.draft[field.id] = field.kind === "choice" ? next : (next[0] ?? null);
+    onSelect(Boolean(event.currentTarget.checked));
   };
-  return el("div", {className: "choice"},
-    el("input", {attrs: {type: multiple ? "checkbox" : "radio", id, name: `${key}-${field.id}`, value,
-      checked: selection(field, state.draft).includes(value), disabled: state.busy}, data: {key: id}, on: {change}}),
-    el("label", {text, attrs: {for: id}}));
+  const input = el("input", {attrs: {type: multiple ? "checkbox" : "radio", id, name: `${key}-${field.id}`, value,
+    checked, disabled: state.busy}, data: {key: id}, on: {change}});
+  input.checked = checked;
+  return {input, row: el("div", {className: "choice"}, input, el("label", {text, attrs: {for: id}}))};
 }
 
-function optionField(state, field, key) {
+function uncheckRadios(radios) {
+  for (const radio of radios) {
+    radio.checked = false;
+    radio.removeAttribute?.("checked");
+    if (radio.attrs) delete radio.attrs.checked;
+  }
+}
+
+function optionField(state, field, key, onChange) {
   const choices = field.kind === "choice" ? field.options.map(option => [option.id, option.label]) : resultChoices[field.kind];
-  const custom = field.kind === "choice" && field.allow_custom
-    ? textArea(state, `${field.id}:custom`, "Other answer (optional)", {key, rows: 1}) : null;
-  return el("fieldset", {className: "field"},
-    el("legend", {text: label(field)}),
-    ...choices.map(choice => choiceInput(state, field, key, choice)),
-    custom);
+  const singleCustom = field.kind === "choice" && !field.multiple && field.allow_custom;
+  const radios = [];
+  let customInput = null;
+  const rows = choices.map(choice => {
+    const item = choiceInput(state, field, key, choice, checked => {
+      if (singleCustom && checked) {
+        state.draft[`${field.id}:custom`] = "";
+        if (customInput) customInput.value = "";
+      }
+      onChange();
+    });
+    radios.push(item.input);
+    return item.row;
+  });
+  const custom = field.kind === "choice" && field.allow_custom ? textArea(state, `${field.id}:custom`, "Other answer (optional)", {
+    key, rows: 1, ref: node => { customInput = node; },
+    onInput: value => {
+      if (singleCustom && value.trim()) {
+        state.draft[field.id] = [];
+        uncheckRadios(radios);
+      }
+      onChange();
+    },
+  }) : null;
+  return el("fieldset", {className: "field"}, el("legend", {text: label(field)}), ...rows, custom);
 }
 
-function fieldInput(state, field, key) {
-  if (field.kind === "text") return textArea(state, field.id, label(field), {key});
-  return optionField(state, field, key);
+function fieldInput(state, field, key, onChange) {
+  if (field.kind === "text") return textArea(state, field.id, label(field), {key, onInput: onChange});
+  return optionField(state, field, key, onChange);
 }
 
 /** The browser answer form: one accessible input per question, an explanation and a guarded submit. */
@@ -197,21 +227,33 @@ export function answerForm(detail, ctx) {
   const unresolved = unresolvedNotice(key, ctx);
   if (unresolved) return unresolved;
   const state = ctx.writes.form(key);
+  const status = formStatus(state, key);
+  const syncValidation = () => {
+    if (!state.validation) return;
+    const {missing} = answerArgs(detail, state.draft);
+    if (!missing?.length) {
+      Object.assign(state, {validation: false, tone: null, message: null});
+      if (status) { status.textContent = ""; status.hidden = true; }
+      return;
+    }
+    state.message = `Answer the required questions first: ${missing.join("; ")}.`;
+    if (status) status.textContent = state.message;
+  };
   const submit = event => {
     event.preventDefault();
     const {args, missing} = answerArgs(detail, state.draft);
-    if (args) return ctx.answer(args);
-    Object.assign(state, {tone: "warning", message: `Answer the required questions first: ${missing.join("; ")}.`});
+    if (args) { state.validation = false; return ctx.answer(args); }
+    Object.assign(state, {validation: true, tone: "warning", message: `Answer the required questions first: ${missing.join("; ")}.`});
     return ctx.render();
   };
   return el("form", {className: "owner-form", attrs: {"aria-label": "Answer this request", novalidate: true}, on: {submit}},
     el("h3", {text: "Your answer"}),
-    ...detail.fields.map(field => fieldInput(state, field, key)),
-    textArea(state, "explanation", "Explanation (optional; required for Not checked)", {key}),
+    ...detail.fields.map(field => fieldInput(state, field, key, syncValidation)),
+    textArea(state, "explanation", "Explanation (optional; required for Not checked)", {key, onInput: syncValidation}),
     el("div", {className: "form-actions"},
       el("button", {className: "primary", text: state.busy ? "Sending…" : "Send answer",
         attrs: {type: "submit", disabled: state.busy}, data: {key: `${key}:submit`}})),
-    formStatus(state, key));
+    status);
 }
 
 /**
