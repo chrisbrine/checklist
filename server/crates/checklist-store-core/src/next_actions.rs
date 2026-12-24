@@ -4,6 +4,7 @@
 mod attempts;
 mod capabilities;
 mod claimable;
+mod cleanup;
 mod delivery;
 mod model;
 mod recommend;

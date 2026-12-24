@@ -11,6 +11,7 @@ const PRESERVED_FIELDS: &[&str] = &[
     "triage_id",
     "request_id",
     "attempt_id",
+    "cleanup_job_id",
 ];
 
 /// Format the top `recommended_next_step` from the winning prioritized item,

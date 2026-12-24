@@ -6,7 +6,10 @@ mod preview_payloads;
 mod receipt_scan;
 pub mod record_proofs;
 
-pub use archive::{cancel_archive_job, cancel_for_unarchive};
+pub use archive::{
+    cancel_archive_job, cancel_for_unarchive, cleanup_job_ids, cleanup_job_json, lock_cleanup_job,
+    retry_cleanup_job,
+};
 pub use fences::{advance_removal, lock_corpus, lock_project_removal, lock_removal};
 pub use lifecycle::{
     DueTicket, closed_policy, due_ticket, due_ticket_page, save_closed_policy,

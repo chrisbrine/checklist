@@ -20,10 +20,12 @@ const TOOL_SPECS: &[(&str, Permission, &[&str])] = &[
     ("message_delivery_list", Permission::Read, WORK_REV),
     ("work_wait_list", Permission::Read, PICKUP),
     ("human_request_get", Permission::Read, PICKUP),
+    ("cleanup_job_get", Permission::Read, &["worker"]),
     ("my_work", Permission::Read, PICKUP),
     ("message_send", Permission::Write, WORK_REV),
     ("message_ack", Permission::Write, PICKUP),
     ("policy_acknowledge", Permission::Write, WORK_REV),
+    ("cleanup_job_retry", Permission::Write, &["worker"]),
     ("review_record", Permission::Write, &["reviewer"]),
     ("triage_orchestrate", Permission::Write, &["orchestrator"]),
 ];

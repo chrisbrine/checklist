@@ -4,8 +4,11 @@ use super::{Ticket, bytes, digest, failure, preview_refs, revision, safe_ticket,
 use checklist_domain::retention_records::ArchivePolicy;
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
-use checklist_store_retention_effects::cancel_archive_job as cancel;
 pub use checklist_store_retention_effects::cancel_for_unarchive;
+use checklist_store_retention_effects::{
+    cancel_archive_job as cancel, cleanup_job_ids, cleanup_job_json, lock_cleanup_job,
+    retry_cleanup_job,
+};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -232,41 +235,20 @@ pub(super) async fn save_settings(
 }
 
 pub async fn job(db: &mut PgConnection, project: &str, id: &str) -> Result<Value, Error> {
-    sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',j.id,'project_id',j.project_id,'task_id',j.task_id,'revision',j.revision,
-            'state',j.state,'created_at',j.created_at,'updated_at',j.updated_at,
-            'not_before',j.details->'not_before','cleanup_preview_id',j.details->'cleanup_preview_id',
-            'can_cancel_remaining',j.state NOT IN ('canceled','completed'),
-            'selected_logical_original_bytes',j.selected_bytes,'removed_logical_original_bytes',j.cleared_bytes,
-            'physical_reclamation','unmeasured','backup_retained_physical_bytes',NULL,
-            'backup_retention_observation','unavailable','items',COALESCE(i.items,'[]'::jsonb))
-         FROM checklist.storage_jobs j
-         CROSS JOIN LATERAL (
-            SELECT jsonb_agg(descriptor||jsonb_build_object('state',state,'reason',reason) ORDER BY ordinal) AS items
-            FROM checklist.storage_job_items WHERE job_id=j.id AND section='originals'
-         ) i
-         WHERE j.project_id=$1 AND j.id=$2 AND j.kind='archive_cleanup'",
-    ).bind(project).bind(id).fetch_optional(db).await?.ok_or(Error::NotFound)
+    let raw = cleanup_job_json(db, project, id).await?;
+    serde_json::from_str(&raw).map_err(|_| Error::Conflict)
 }
 
 pub async fn list(db: &mut PgConnection, project: &str, task: &str) -> Result<Value, Fault> {
     let task =
         checklist_store_projects::keys::resolve_live_task(db, project, "task_id", task).await?;
-    let ids: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT id::text,count(*) OVER() FROM checklist.storage_jobs
-         WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup'
-         ORDER BY storage_order DESC LIMIT 20",
-    )
-    .bind(project)
-    .bind(&task)
-    .fetch_all(&mut *db)
-    .await?;
+    let ids = cleanup_job_ids(db, project, &task).await?;
     let count = ids.first().map_or(0, |entry| entry.1);
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(ids.len());
     for (id, _) in ids {
         rows.push(job(db, project, &id).await?);
     }
-    Ok(json!({"cleanup_jobs":rows,"total_count":count,"complete":count<=20}))
+    Ok(json!({"cleanup_jobs": rows, "total_count": count, "complete": count <= 20}))
 }
 
 pub(super) async fn change_job(
@@ -276,32 +258,12 @@ pub(super) async fn change_job(
     retry: bool,
 ) -> Result<Value, Fault> {
     let id = super::inputs::cleanup_job(args)?;
-    let (rev, state): (i64, String) = sqlx::query_as(
-        "SELECT revision::bigint,state FROM checklist.storage_jobs
-         WHERE project_id=$1 AND id=$2 AND kind='archive_cleanup' FOR UPDATE",
-    )
-    .bind(project)
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(Error::NotFound)?;
+    let (rev, state) = lock_cleanup_job(db, project, id).await?;
     revision(args, rev)?;
     if retry {
-        if state != "suspended" {
-            return Err(failure("CLEANUP_RETRY_REFUSED"));
-        }
-        let not_before: String = sqlx::query_scalar(
-            "UPDATE checklist.storage_jobs SET revision=revision+1,state='queued',updated_at=clock_timestamp(),
-                 details=jsonb_set(details::jsonb,'{not_before}',to_jsonb(clock_timestamp()+interval '30 seconds'))
-             WHERE id=$1 RETURNING details->>'not_before'",
-        ).bind(id).fetch_one(&mut *db).await?;
-        sqlx::query(
-            "UPDATE checklist.storage_job_items SET state='pending',reason=NULL
-             WHERE job_id=$1 AND state IN ('suspended','held')",
-        )
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
+        let not_before = retry_cleanup_job(db, project, id, &state)
+            .await?
+            .ok_or_else(|| failure("CLEANUP_RETRY_REFUSED"))?;
         bytes::enqueue_worker(db, project, id, &not_before).await?;
     } else {
         cancel(db, project, id).await?;

@@ -145,6 +145,18 @@ pub(super) async fn load_orchestrated_triages(
     Ok(PagedValues::from_values(items, TRIAGE_LIMIT, off))
 }
 
+const ANS_SQL: &str = include_str!("sql/answered_requests.sql");
+const BLK_SQL: &str = include_str!("sql/blocked_coworkers.sql");
+const PLN_SQL: &str = include_str!("sql/planned_assignments.sql");
+const QUEUE_SQL: [(&str, &str); 6] = [
+    ("answered_requests", ANS_SQL),
+    ("blocked_coworkers", BLK_SQL),
+    ("returned_reviews", include_str!("sql/returned_reviews.sql")),
+    ("failed_cleanups", include_str!("sql/failed_cleanups.sql")),
+    ("planned_assignments", PLN_SQL),
+    ("eligible_reviews", include_str!("sql/eligible_reviews.sql")),
+];
+
 pub(super) async fn load_queue_sections(
     db: &mut PgConnection,
     s: QueueScope<'_>,
@@ -152,32 +164,10 @@ pub(super) async fn load_queue_sections(
     inc_sugg: bool,
     out: &mut BTreeMap<&'static str, PagedValues>,
 ) -> Result<(), ReadError> {
-    let o = |k| cur.section_offset(k);
-    let q = qs(include_str!("sql/answered_requests.sql"));
-    out.insert(
-        "answered_requests",
-        run_scoped(db, s, o("answered_requests"), q).await?,
-    );
-    let q = qs(include_str!("sql/blocked_coworkers.sql"));
-    out.insert(
-        "blocked_coworkers",
-        run_scoped(db, s, o("blocked_coworkers"), q).await?,
-    );
-    let q = qs(include_str!("sql/returned_reviews.sql"));
-    out.insert(
-        "returned_reviews",
-        run_scoped(db, s, o("returned_reviews"), q).await?,
-    );
-    let q = qs(include_str!("sql/planned_assignments.sql"));
-    out.insert(
-        "planned_assignments",
-        run_scoped(db, s, o("planned_assignments"), q).await?,
-    );
-    let q = qs(include_str!("sql/eligible_reviews.sql"));
-    out.insert(
-        "eligible_reviews",
-        run_scoped(db, s, o("eligible_reviews"), q).await?,
-    );
+    for (name, sql) in QUEUE_SQL {
+        let rows = run_scoped(db, s, cur.section_offset(name), qs(sql)).await?;
+        out.insert(name, rows);
+    }
     let q = qs(include_str!("sql/eligible_suggestions.sql"));
     let sug = if inc_sugg {
         run_scoped(db, s, cur.suggestions_offset(), q).await?
@@ -188,15 +178,12 @@ pub(super) async fn load_queue_sections(
     if !s.project_ids.is_empty() {
         let access =
             checklist_store_projects::resolution::load_with_actions(db, s.session_id, None).await?;
-        let encoded = CallerCapabilities::encode_live(&access.actions);
-        if !encoded.is_empty() {
+        let items = CallerCapabilities::encode_live(&access.actions);
+        if !items.is_empty() {
+            let cap = items.len() as i64;
             out.insert(
                 "_caller_capabilities",
-                PagedValues {
-                    items: encoded,
-                    has_more: false,
-                    next_offset: 0,
-                },
+                PagedValues::from_values(items, cap, 0),
             );
         }
     }

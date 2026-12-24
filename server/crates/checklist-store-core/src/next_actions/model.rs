@@ -250,6 +250,19 @@ pub(super) fn try_human_request_get(
     ))
 }
 
+pub(super) fn try_cleanup_job_get(
+    project: Option<&str>,
+    cleanup_job_id: Option<&str>,
+    description: &str,
+) -> Option<Value> {
+    let (project, cleanup_job_id) = (project?, cleanup_job_id?);
+    Some(read_call(
+        "cleanup_job_get",
+        json!({"project_id": project, "cleanup_job_id": cleanup_job_id}),
+        description,
+    ))
+}
+
 pub(super) fn pick_human_request_read(
     item: &Value,
     project: Option<&str>,

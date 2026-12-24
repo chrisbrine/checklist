@@ -89,6 +89,32 @@ fn my_work_policy_claim_and_resource_wait_replace_incomplete_checkpoint() {
     assert_eq!(wait["action_template"]["tool"], "work_checkpoint");
 }
 
+fn readonly_worker_caps(tools: &[&str]) -> super::super::queries::PagedValues {
+    let caps = json!(tools);
+    let live = LiveAgentActions::from_row(
+        "p1".into(),
+        1,
+        "read".into(),
+        json!(["worker"]),
+        [caps.clone(), caps.clone(), caps.clone(), caps],
+        None,
+    );
+    pv(CallerCapabilities::encode_live(&[live]))
+}
+
+fn failed_cleanup_row(allowed: bool) -> Value {
+    json!({
+        "kind": "failed_cleanup", "priority_rank": 6, "project_id": "p1",
+        "cleanup_job_id": "job-stuck-1", "task_id": "t9", "key": "CL-9",
+        "title": "Done ticket", "cause": "done_evidence", "revision": 1,
+        "state": "failed", "last_error_code": "OBJECT_EFFECT_UNPROVED",
+        "attempt_count": 4, "pending_count": 1, "pending_bytes": 512,
+        "agent_rule_changes_allowed": allowed,
+        "responsible_role": if allowed { "worker" } else { "owner" },
+        "reason": "Cleanup job job-stuck-1 stopped: OBJECT_EFFECT_UNPROVED."
+    })
+}
+
 #[test]
 fn my_work_respects_encoded_live_caller_capabilities_and_never_emits_internal_key() {
     let page = make_page(20, None);
@@ -98,18 +124,9 @@ fn my_work_respects_encoded_live_caller_capabilities_and_never_emits_internal_ke
         ScannedDeliveries::default(),
         ScannedDeliveries::default(),
     );
-    let caps = json!(["my_work", "triage_list"]);
-    let live = LiveAgentActions::from_row(
-        "p1".into(),
-        1,
-        "read".into(),
-        json!(["worker"]),
-        [caps.clone(), caps.clone(), caps.clone(), caps],
-        None,
-    );
     input.paged.insert(
         "_caller_capabilities",
-        pv(CallerCapabilities::encode_live(&[live])),
+        readonly_worker_caps(&["my_work", "triage_list"]),
     );
     input.paged.insert(
         "coordination",
@@ -132,6 +149,72 @@ fn my_work_respects_encoded_live_caller_capabilities_and_never_emits_internal_ke
     );
     assert!(reply["recommended_next_step"]["action_template"].is_null());
     assert_no_claim_token_value(&reply);
+}
+
+#[test]
+fn my_work_surfaces_failed_cleanup_with_retry_template() {
+    let page = make_page(20, None);
+    let mut input = base_input(
+        &page,
+        20,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    input
+        .paged
+        .insert("failed_cleanups", pv(vec![failed_cleanup_row(true)]));
+    let reply = assemble_reply(input).unwrap();
+    assert_eq!(reply["counts"]["failed_cleanups"], 1);
+    assert_eq!(reply["counts"]["urgent_attention"], 1);
+    let rec = &reply["recommended_next_step"];
+    assert_eq!(rec["kind"], "failed_cleanup");
+    assert_eq!(rec["cleanup_job_id"], "job-stuck-1");
+    assert_eq!(rec["next_read"]["tool"], "cleanup_job_get");
+    assert_eq!(rec["next_action"]["tool"], "cleanup_job_get");
+    assert_eq!(rec["action_template"]["tool"], "cleanup_job_retry");
+    assert_eq!(rec["action_template"]["callable"], true);
+    assert_eq!(rec["action_template"]["requires_prior_read"], true);
+    assert_eq!(
+        rec["action_template"]["arguments"],
+        json!({"project_id": "p1", "cleanup_job_id": "job-stuck-1", "expected_revision": 1})
+    );
+    assert_eq!(rec["judgment_needed"]["owner_or_agent"], "agent");
+}
+
+#[test]
+fn my_work_failed_cleanup_respects_owner_only_and_readonly_grants() {
+    let page = make_page(20, None);
+    let mut owner_in = base_input(
+        &page,
+        20,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    owner_in
+        .paged
+        .insert("failed_cleanups", pv(vec![failed_cleanup_row(false)]));
+    let orec = &assemble_reply(owner_in).unwrap()["recommended_next_step"];
+    assert_eq!(orec["kind"], "failed_cleanup");
+    assert_eq!(orec["next_read"]["tool"], "task_context");
+    assert!(orec["action_template"].is_null());
+    assert_eq!(orec["judgment_needed"]["owner_or_agent"], "owner");
+
+    let mut ro_in = base_input(
+        &page,
+        20,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    ro_in.paged.insert(
+        "_caller_capabilities",
+        readonly_worker_caps(&["my_work", "cleanup_job_get"]),
+    );
+    ro_in
+        .paged
+        .insert("failed_cleanups", pv(vec![failed_cleanup_row(true)]));
+    let ro_rec = &assemble_reply(ro_in).unwrap()["recommended_next_step"];
+    assert_eq!(ro_rec["next_read"]["tool"], "cleanup_job_get");
+    assert!(ro_rec["action_template"].is_null());
 }
 
 fn assert_no_claim_token_value(val: &Value) {

@@ -81,6 +81,13 @@ fn sl(v: &[DeduplicatedDelivery], off: i64, cap: usize) -> &[DeduplicatedDeliver
     &v[start..(start + cap).min(v.len())]
 }
 
+const ATTN_PAGED: &[&str] = &[
+    "answered_requests",
+    "returned_reviews",
+    "blocked_coworkers",
+    "failed_cleanups",
+];
+
 fn build_attention(
     owners: &[DeduplicatedDelivery],
     replies: &[DeduplicatedDelivery],
@@ -88,7 +95,7 @@ fn build_attention(
     caps: &CallerCapabilities,
 ) -> Vec<Value> {
     let mut out: Vec<Value> = owners.iter().map(|d| attn_item(d, true, caps)).collect();
-    for k in ["answered_requests", "returned_reviews", "blocked_coworkers"] {
+    for k in ATTN_PAGED {
         out.extend(i.sec(k).iter().cloned());
     }
     out.extend(replies.iter().map(|d| attn_item(d, false, caps)));
@@ -103,6 +110,7 @@ const PAGED_NAMES: &[&str] = &[
     "answered_requests",
     "returned_reviews",
     "blocked_coworkers",
+    "failed_cleanups",
     "outstanding_replies",
     "active_claims",
     "active_reviews",
@@ -124,7 +132,8 @@ fn build_meta(
     for &name in PAGED_NAMES {
         pm.push((name, paged_section(sg, c, name, i.pv(name), pc)?));
     }
-    let am = combine_attn(attn_ret, [&s[0], &pm[0].1, &pm[1].1, &pm[2].1, &s[1]], fb);
+    let attn_parts = [&s[0], &pm[0].1, &pm[1].1, &pm[2].1, &s[1], &pm[3].1];
+    let am = combine_attn(attn_ret, &attn_parts, fb);
     let q_lb = i.deliveries.queued_scan_truncated || i.projects_truncated;
     let lbs = collect_lbs(&am, dm, &pm, q_lb);
     let mut list: Vec<(&str, &SectionMeta)> = vec![
@@ -143,13 +152,18 @@ fn build_meta(
         lbs,
         u_cont.clone(),
     );
-    let (s_more, s_cur) = (pm[10].1.has_more, pm[10].1.cursor().map(str::to_owned));
-    Ok(MetaOut(co, u_cont, s_more, s_cur))
+    let sugg = &pm[PAGED_NAMES.len() - 1].1;
+    Ok(MetaOut(
+        co,
+        u_cont,
+        sugg.has_more,
+        sugg.cursor().map(str::to_owned),
+    ))
 }
 
 fn combine_attn(
     returned: usize,
-    list: [&SectionMeta; 5],
+    list: &[&SectionMeta],
     fb: Option<&(String, Value)>,
 ) -> SectionMeta {
     let next = list
@@ -197,12 +211,12 @@ fn build_counts(i: &AssembleInput<'_>) -> Value {
         i.deliveries.expected_replies.len(),
     );
     let n = |k| i.sec(k).len();
-    let urgent =
-        od + n("answered_requests") + n("returned_reviews") + n("blocked_coworkers") + owed;
+    let urgent = od + owed + ATTN_PAGED.iter().copied().map(n).sum::<usize>();
     let cw = |k| i.coordination_waits[k].as_array().map_or(0, Vec::len);
     json!({
         "urgent_attention": urgent, "owner_directions": od, "answered_requests": n("answered_requests"),
         "returned_reviews": n("returned_reviews"), "blocked_coworkers": n("blocked_coworkers"),
+        "failed_cleanups": n("failed_cleanups"),
         "pending_replies_owed": owed, "outstanding_replies": n("outstanding_replies"),
         "active_claims": n("active_claims"), "active_reviews": n("active_reviews"),
         "eligible_reviews": n("eligible_reviews"), "coordination_triages": n("coordination"),

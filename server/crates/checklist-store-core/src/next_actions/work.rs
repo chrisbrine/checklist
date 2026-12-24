@@ -19,7 +19,7 @@ pub fn enrich_section(section: &str, items: &mut [Value], caps: &CallerCapabilit
     for item in items {
         match section {
             "active_claims" | "active_reviews" => enrich_active_attempt(item, caps),
-            "answered_requests" | "returned_reviews" | "blocked_coworkers" => {
+            "answered_requests" | "returned_reviews" | "blocked_coworkers" | "failed_cleanups" => {
                 enrich_attention_item(item, caps);
             }
             "coordination" => enrich_coordination(item, caps),
@@ -42,6 +42,9 @@ fn enrich_attention_item(item: &mut Value, caps: &CallerCapabilities) {
     let advice = match item["kind"].as_str() {
         Some("answered_request") => attention_answered_request(item, project, task_id, caps),
         Some("returned_review") => attention_returned_review(item, project, task_id, caps),
+        Some("failed_cleanup") => {
+            super::cleanup::attention_failed_cleanup(item, project, task_id, caps)
+        }
         _ => attention_blocked_coworker(project, task_id, caps),
     };
     advice.apply(item);
