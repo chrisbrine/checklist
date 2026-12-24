@@ -15,6 +15,7 @@ struct MediaRoundWorkspace: View {
 
     @State private var header: WatchValue?
     @State private var issue: String?
+    @State private var pendingNotice: String?
     @State private var unavailable = false
     @State private var refresh = UUID()
     @State private var materialRefresh = UUID()
@@ -50,8 +51,10 @@ struct MediaRoundWorkspace: View {
 
     @ViewBuilder private var waiting: some View {
         if let issue { MediaError(message: issue) }
-        else if unavailable { ContentUnavailableView("Round unavailable", systemImage: "photo.on.rectangle") }
-        else { ProgressView("Opening round…") }
+        else if unavailable {
+            if let pendingNotice { OwnerIssueBanner(pendingNotice) }
+            ContentUnavailableView("Round unavailable", systemImage: "photo.on.rectangle")
+        } else { ProgressView("Opening round…") }
     }
 
     /// The card page scrolls everything above the cards away, so that a take and its decision fit on the screen.
@@ -235,17 +238,12 @@ struct MediaRoundWorkspace: View {
         }
     }
 
-    private func finishSheet(state: MediaRoundState? = nil) {
-        sheet = nil
-        reload()
-        changed(state)
-    }
+    private func finishSheet(state: MediaRoundState? = nil) { sheet = nil; reload(); changed(state) }
+    private func reload() { refresh = UUID() }
+}
 
-    private func reload() {
-        refresh = UUID()
-    }
-
-    private func loadRound() async {
+private extension MediaRoundWorkspace {
+    func loadRound() async {
         do {
             let exact = try await api.roundHeader(roundID)?.value
             try Task.checkCancellation()
@@ -253,14 +251,15 @@ struct MediaRoundWorkspace: View {
             header = exact
             materialRefresh = UUID()
             desk = MediaRoundDesk.of(api.client, .init(api.project, roundID)).follow()
-            (unavailable, issue) = (exact == nil, nil)
+            let notice = exact == nil ? await OwnerResult.reconcileMissingRound(project: api.project, roundID: roundID, using: api.client) : nil
+            (unavailable, issue, pendingNotice) = (exact == nil, nil, notice)
         } catch is CancellationError {} catch {
-            if !Task.isCancelled { header = nil; issue = ownerIssue(error) }
+            if !Task.isCancelled { (header, issue, pendingNotice) = (nil, ownerIssue(error), nil) }
         }
     }
 
     /// The header can go and come back during a visit. The saved options must not replace the visit's own then.
-    private func restoreOptions(_ header: WatchValue) {
+    func restoreOptions(_ header: WatchValue) {
         guard optionsKey == nil, let type = header["type_id"].string else { return }
         let key = "media-list:\(api.project):\(type)"
         optionsKey = key
@@ -270,7 +269,7 @@ struct MediaRoundWorkspace: View {
         }
     }
 
-    private func loadItems(more: Bool = false) async {
+    func loadItems(more: Bool = false) async {
         let schema = header?["type_revision"]["schema"] ?? .null
         let options = MediaRoundPresentation(schema: schema) == .cards
             ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
@@ -285,10 +284,7 @@ struct MediaRoundWorkspace: View {
         selected = page.rows.first { $0.id.opaqueID == shown.opaqueID } ?? selected
     }
 
-    private func setFilterAside() {
-        setAside = listing
-        listing = listing.filtered(like: .init())
-    }
+    func setFilterAside() { setAside = listing; listing = listing.filtered(like: .init()) }
 }
 
 private struct MediaRoundItemsRead: Equatable {

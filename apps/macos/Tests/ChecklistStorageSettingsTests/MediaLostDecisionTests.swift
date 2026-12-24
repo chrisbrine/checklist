@@ -7,6 +7,8 @@ import XCTest
 /// A decision that the server recorded is never sent again and never cleared as missing.
 final class MediaLostDecisionTests: MediaPageCase {
     private let gone = "Your last decision never reached the server, and the round has changed since. Look again before you decide."
+    private let deleted = "The round was deleted. The server does not have your last decision."
+    private let expired = "The server received your last decision, but its receipt has expired."
     private let waiting = "It is not certain yet whether the server has this decision. Until it is, no other one can be sent."
     private let path = "/v1/commands/media_decide", sign = "Sign decision for Item 0"
 
@@ -28,13 +30,18 @@ final class MediaLostDecisionTests: MediaPageCase {
         }
     }
 
-    /// What the app makes of the decision now: "pending", "recorded", "gone", or "unknown" when it could not ask.
+    /// What the app makes of the decision now: "pending", "recorded", "gone", "deleted", "expired", or "unknown".
     private func outcome(_ port: MediaClientPort) async throws -> String {
         let entry = try MediaDeskWorld.entry("item-0"), found = try await port.sent(entry), sent = try XCTUnwrap(found)
         do { return try await port.receipt(sent, entry).isPending ? "pending" : "recorded" } catch {
             let left = try await port.sent(entry)
             XCTAssertEqual(left == nil, error is MediaDecisionIssue, "Only the proof takes it from this Mac: \(error)")
-            return error is MediaDecisionIssue ? "gone" : "unknown"
+            switch error as? MediaDecisionIssue {
+            case .neverArrived: return "gone"
+            case .roundDeleted: return "deleted"
+            case .receiptExpired: return "expired"
+            case nil: return "unknown"
+            }
         }
     }
 
@@ -201,6 +208,130 @@ final class MediaLostDecisionTests: MediaPageCase {
             try await view.wait("the decision") { view.shows("Accept ✓, " + MediaPageNetwork.name(0)) && !view.shows("Decision pending") }
             XCTAssertFalse(view.shows(gone))
             XCTAssertEqual(fixture.requests(path).count, 1)
+        }
+    }
+}
+
+extension MediaLostDecisionTests {
+    // MARK: CL-856 deleted round, expired receipt and retry on a changed round
+
+    /// Deleted round and 410 expired receipt end only on Checklist's own proof, including a late arrival before deletion.
+    func testDeletedRoundAndExpiredReceiptProofs() async throws {
+        for keeps in [false, true] {
+            try await send(.request, keeps: keeps) { port, network in
+                network.isDeleted.add(true); network.foreignHeader.add(true)
+                let foreignRound = try await outcome(port)
+                XCTAssertEqual(foreignRound, "unknown", "Foreign 404 on round header proves nothing")
+                network.foreignHeader.add(false); network.foreign.add(true)
+                let foreignCmd = try await outcome(port)
+                XCTAssertEqual(foreignCmd, "unknown", "Foreign 404 on command proves nothing")
+                network.foreign.add(false)
+                let own = try await outcome(port)
+                XCTAssertEqual(own, "deleted")
+            }
+            try await send(.reply, keeps: keeps) { port, network in
+                network.isExpired.add(true); network.foreign.add(true)
+                let foreign410 = try await outcome(port)
+                XCTAssertEqual(foreign410, "unknown", "Foreign 410 proves nothing")
+                network.foreign.add(false)
+                let own = try await outcome(port)
+                XCTAssertEqual(own, "expired")
+            }
+        }
+        try await send(.late) { port, network in
+            network.isDeleted.add(true); network.isExpired.add(true)
+            let race = try await outcome(port)
+            XCTAssertEqual(race, "expired", "Recorded before deletion must report expired receipt, never absent")
+        }
+    }
+
+    /// Card, Closer look and Needs You form all end cleanly with a true sentence for deleted rounds and expired receipts.
+    func testDeletedRoundAndExpiredReceiptEndInCardCloserLookAndForm() async throws {
+        for surface in ["card", "sheet", "form"] {
+            try await assertEnded(surface: surface, loss: .request, delete: true, expire: false, expected: deleted)
+            try await assertEnded(surface: surface, loss: .reply, delete: false, expire: true, expected: expired)
+            try await assertEnded(surface: surface, loss: .reply, delete: true, expire: true, expected: expired)
+        }
+    }
+
+    private func assertEnded(surface: String, loss: MediaPageNetwork.Loss, delete: Bool, expire: Bool, expected: String) async throws {
+        let network = try await MediaPageNetwork([alone, alone])
+        network.loss.add(loss)
+        try await network.open(windows: surface == "form" ? 0 : 1) { views, fixture in
+            fixture.device.permit(6)
+            let view = try await openSurface(surface, views: views, fixture: fixture)
+            defer { if surface != "card" { view.close() } }
+            try await submitPending(surface, in: view)
+            network.loss.add(nil); network.isDeleted.add(delete); network.isExpired.add(expire)
+            try await view.press("Check receipt")
+            try await verifyEnded(view, surface: surface, outcome: (delete, expire, expected), fixture: fixture)
+        }
+    }
+
+    private func openSurface(_ surface: String, views: [HostedView], fixture: OwnerFixture) async throws -> HostedView {
+        surface == "card" ? views[0] : surface == "sheet" ? try await sheet(of: views[0]) : try form(fixture)
+    }
+
+    private func submitPending(_ surface: String, in view: HostedView) async throws {
+        if surface == "card" { try await view.wait("loop") { view.isEnabled(self.accept(0)) }; try await view.press(accept(0)) }
+        else { try await decide(in: view) }
+        try await view.wait("pending") { view.shows("Decision pending") && view.shows(waiting) }
+    }
+
+    private func verifyEnded(
+        _ view: HostedView, surface: String, outcome: (delete: Bool, expire: Bool, expected: String), fixture: OwnerFixture
+    ) async throws {
+        try await view.wait("ended \(surface)") { view.shows(outcome.expected) && !view.shows("Decision pending") }
+        XCTAssertFalse(view.shows(waiting) || view.shows("Request refused · NOT_FOUND"))
+        if !outcome.delete, outcome.expire, surface == "card" { try await view.wait("recorded") { view.shows("Accept ✓, " + MediaPageNetwork.name(0)) } }
+        if outcome.delete { XCTAssertFalse(view.shows(sign) || view.shows(accept(0))) }
+        let left = try await fixture.client.pendingCommandIDs(), rows = try await MediaDecisionHistory.entries(using: fixture.client)
+        XCTAssertTrue(left.isEmpty && rows.isEmpty && fixture.requests(path).count == 1)
+    }
+
+    /// Pressing Retry original decision on a changed round checks the receipt by itself, and stays fail-closed on foreign 404.
+    func testRetryOnChangedRoundChecksReceiptByItself() async throws {
+        let network = try await MediaPageNetwork([alone, alone])
+        network.loss.add(.request)
+        try await network.open { views, fixture in
+            let view = views[0]
+            fixture.device.permit(8)
+            try await view.wait("loop") { view.isEnabled(self.accept(0)) }
+            type("Fine.", into: notes(view)[0])
+            try await view.press(accept(0))
+            try await view.wait("pending") { view.shows("Decision pending") && view.isEnabled("Retry original decision") }
+            network.loss.add(nil); network.contexts.add("context-2"); network.foreign.add(true)
+            try await view.press("Retry original decision")
+            try await view.wait("fail-closed") {
+                view.shows("The target changed. Refresh and inspect the current version.") &&
+                    view.shows("Decision pending") && view.isEnabled("Retry original decision")
+            }
+            network.foreign.add(false)
+            try await view.press("Retry original decision")
+            try await view.wait("auto-freed") {
+                view.shows(gone) && !view.shows("Decision pending") && self.context(fixture) == "context-2" && view.isEnabled(self.accept(0))
+            }
+            XCTAssertEqual(notes(view)[0].stringValue, "Fine.")
+            XCTAssertEqual(fixture.requests(path).count, 1)
+        }
+    }
+
+    /// Retrying when the receipt has already expired (410) ends with the expired sentence without sending a second POST.
+    func testRetryOnExpiredReceiptEndsWithoutResending() async throws {
+        let network = try await MediaPageNetwork([alone, alone])
+        network.loss.add(.reply)
+        try await network.open(windows: 0) { _, fixture in
+            fixture.device.permit(6)
+            let view = try form(fixture)
+            defer { view.close() }
+            try await decide(in: view)
+            try await view.wait("pending") { view.shows("Decision pending") && view.isEnabled("Retry original decision") }
+            network.loss.add(nil); network.isExpired.add(true)
+            try await view.press("Retry original decision")
+            try await view.wait("expired") { view.shows(expired) && !view.shows("Decision pending") }
+            XCTAssertFalse(view.shows(waiting))
+            let left = try await fixture.client.pendingCommandIDs()
+            XCTAssertTrue(left.isEmpty && fixture.requests(path).count == 1)
         }
     }
 }

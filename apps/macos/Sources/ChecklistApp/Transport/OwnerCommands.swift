@@ -2,11 +2,9 @@ import Foundation
 
 private extension HTTPReply {
     var ownerProofRefusal: ClientError? {
-        guard response.statusCode == 403, response.mimeType == "application/json", noStore,
-              (try? CanonicalJSON.validate(body)) != nil,
+        guard response.statusCode == 403, response.mimeType == "application/json", noStore, (try? CanonicalJSON.validate(body)) != nil,
               let envelope = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
-              envelope["command_id"] == nil, envelope["command_outcome"] == nil,
-              let error = envelope["error"] as? [String: Any],
+              envelope["command_id"] == nil, envelope["command_outcome"] == nil, let error = envelope["error"] as? [String: Any],
               error["code"] as? String == "OWNER_PROOF_REFUSED" else { return nil }
         let details = error["details"] as? [String: Any]
         let reason = (details?["reason"] as? String) ?? (error["reason"] as? String) ?? (error["message"] as? String)
@@ -23,6 +21,13 @@ extension ChecklistClient {
         try checkJournalTarget(target)
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
         return try journal(scope).commands.first { $0.feature?.scope == target }.map { ($0.admission.command_id, $0.feature?.content, $0.intent.arguments) }
+    }
+    package func pendingFeature(for id: String) throws -> (method: String, scope: DraftScope, arguments: Data)? {
+        try ensureOpen()
+        guard let scope = binding?.scope, let cmd = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
+              let feature = cmd.feature, feature.content != nil else { return nil }
+        try checkJournalTarget(feature.scope)
+        return (cmd.intent.method, feature.scope, cmd.intent.arguments)
     }
     func exactFeatureCommand(_ intent: OwnerIntent, scope: InstallationScope) throws -> String {
         try checkJournalTarget(intent.target)
@@ -41,33 +46,34 @@ extension ChecklistClient {
         try retireFeature(target, commandID: commandID, removeDraft: removeDraft) { $0.hasTerminalReceipt }
     }
 
-    private func retireFeature(_ target: DraftScope, commandID: String, removeDraft: Bool,
-                               when canRetire: (Journal.Command) throws -> Bool) throws {
+    private func retireFeature(_ target: DraftScope, commandID: String, removeDraft: Bool, when canRetire: (Journal.Command) throws -> Bool) throws {
         try checkJournalTarget(target)
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
         var value = try journal(scope)
         guard let index = value.commands.firstIndex(where: { $0.feature?.scope == target }),
-              value.commands[index].admission.command_id.opaqueID == commandID.opaqueID,
-              try canRetire(value.commands[index]) else { throw ClientError.stale }
+              value.commands[index].admission.command_id.opaqueID == commandID.opaqueID, try canRetire(value.commands[index]) else { throw ClientError.stale }
         value.commands.remove(at: index)
         if removeDraft { value.drafts.removeAll { $0.target == target } }
         try save(value, scope: scope)
     }
+    private static let mediaDecisions = ["media_decide", "media_adopt_suggestion"]
     /// A media decision leaves only with the server's own word that it holds no such command.
     private func retireSuperseded(_ target: DraftScope, commandID id: String, absence reply: HTTPReply) throws {
-        let methods = ["media_context_approve", "media_context_reconcile"] + (reply.isAuthoritativeCommandAbsence ? ["media_decide", "media_adopt_suggestion"] : [])
+        let methods = ["media_context_approve", "media_context_reconcile"] + (reply.isAuthoritativeCommandAbsence ? Self.mediaDecisions : [])
         try retireFeature(target, commandID: id, removeDraft: false) { !commandFlights.contains(id.opaqueID) && !$0.hasTerminalReceipt && $0.feature?.content != nil && methods.contains($0.intent.method) }
     }
-    func checkJournalTarget(_ target: DraftScope) throws {
-        try ensureOpen()
-        guard target.projectID.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.revoked }
+    /// An authoritative 410 proves the server held this media decision and expired its receipt.
+    private func retireExpired(_ command: Journal.Command, reply: HTTPReply) {
+        guard reply.isAuthoritative(410, "COMMAND_RESULT_EXPIRED"), let feature = command.feature, feature.content != nil,
+              Self.mediaDecisions.contains(command.intent.method) else { return }
+        try? retireFeature(feature.scope, commandID: command.admission.command_id, removeDraft: false) { !commandFlights.contains($0.admission.command_id.opaqueID) }
     }
-
+    func checkJournalTarget(_ target: DraftScope) throws {
+        try ensureOpen(); guard target.projectID.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.revoked }
+    }
     private func checkConflict(_ intent: OwnerIntent, feature: CommandFeature?, in journal: Journal) throws {
         guard let existing = journal.commands.first(where: { $0.intent.target == intent.target || (feature != nil && $0.feature?.scope == feature?.scope) }) else { return }
-        if existing.feature != nil || feature != nil {
-            guard try existing.intent.matches(intent), existing.feature == feature else { throw ClientError.stale }
-        }
+        if existing.feature != nil || feature != nil { guard try existing.intent.matches(intent), existing.feature == feature else { throw ClientError.stale } }
         throw ClientError.outcomeUnknown(existing.admission.command_id)
     }
     public func sendOwnerCommand(_ intent: OwnerIntent, feature: CommandFeature? = nil, verifyTarget: @Sendable () async throws -> Void) async throws -> CommandReceipt {
@@ -93,21 +99,17 @@ extension ChecklistClient {
     package func sendReservedMediaChunk(project: String, operation: String, chunk: String, commandID: String, verifyTarget: @Sendable () async throws -> Void) async throws -> CommandReceipt {
         guard !project.isEmpty, operation.isWireUUID, chunk.isWireUUID, commandID.isWireUUID else { throw ClientError.invalidRequest }
         guard live, let scope = binding?.scope else { throw ClientError.stale }
-        let fields = ["project_id": project, "operation_id": operation, "chunk_id": chunk]
         let intent = OwnerIntent(method: "media_bulk_apply", target: .init(projectID: project, form: "media-bulk:\(operation):\(chunk)"),
-                                 arguments: try JSONEncoder().encode(fields), bodyFields: .init(commandID: true, projectID: true))
+                                 arguments: try JSONEncoder().encode(["project_id": project, "operation_id": operation, "chunk_id": chunk]),
+                                 bodyFields: .init(commandID: true, projectID: true))
         try await verifyCurrentAuthority()
         guard live, binding?.scope == scope else { throw ClientError.stale }
         let saved = try journal(scope)
-        if saved.commands.contains(where: { $0.admission.command_id.opaqueID == commandID.opaqueID }) {
-            return try await retryOwnerCommand(commandID, matching: intent, verifyTarget: verifyTarget)
-        }
+        if saved.commands.contains(where: { $0.admission.command_id.opaqueID == commandID.opaqueID }) { return try await retryOwnerCommand(commandID, matching: intent, verifyTarget: verifyTarget) }
         try checkConflict(intent, feature: nil, in: saved)
         return try await submit(.init(admission: Admission(command_id: commandID, command_admission: nil), intent: intent), scope: scope, firstSend: true, verifyTarget: verifyTarget)
     }
-    public func recoverCommand(_ id: String, retiringSuperseded target: DraftScope? = nil) async throws -> CommandReceipt? {
-        try await recoverCommand(id, retiringSuperseded: target, rejectedCutoverOperation: nil)
-    }
+    public func recoverCommand(_ id: String, retiringSuperseded target: DraftScope? = nil) async throws -> CommandReceipt? { try await recoverCommand(id, retiringSuperseded: target, rejectedCutoverOperation: nil) }
     func recoverRejectedCutoverCommand(_ id: String, operation: String) async throws -> CommandReceipt? {
         guard operation.isWireUUID else { throw ClientError.invalidRequest }
         return try await recoverCommand(id, retiringSuperseded: nil, rejectedCutoverOperation: operation)
@@ -126,14 +128,14 @@ extension ChecklistClient {
             if let target { try retireSuperseded(target, commandID: id, absence: reply) }
             return nil
         }
+        retireExpired(command, reply: reply)
         if [401, 404, 410].contains(status) { try reply.validate() }
         let receipt: CommandReceipt
         do { receipt = try CommandReceipt(reply: reply, id: id, enrollment: command.intent.isEnrollment) }
         catch where status == 403 { throw ClientError.outcomeUnknown(id) }
         if let rejectedCutoverOperation {
-            guard receipt.terminal, receipt.outcome == "rejected", receipt.operationID.opaqueID == rejectedCutoverOperation.opaqueID,
-                  status == 409, reply.response.mimeType == "application/json", reply.noStore,
-                  reply.refusalCode == "OBJECT_EFFECT_UNPROVED" else { throw ClientError.stale }
+            guard receipt.terminal, receipt.outcome == "rejected", receipt.operationID.opaqueID == rejectedCutoverOperation.opaqueID, status == 409,
+                  reply.response.mimeType == "application/json", reply.noStore, reply.refusalCode == "OBJECT_EFFECT_UNPROVED" else { throw ClientError.stale }
         }
         if receipt.terminal { try finish(receipt, scope: scope) }
         return receipt
@@ -213,9 +215,8 @@ extension ChecklistClient {
     private func commandDigest(intent: OwnerIntent, normalized: Data) throws -> String {
         let projectJSON = try intent.target.projectID.map { try JSONEncoder().encode($0) } ?? Data("null".utf8)
         var logical = Data("{\"method\":".utf8)
-        logical.append(try JSONEncoder().encode(intent.method))
-        logical.append(Data(",\"project_id\":".utf8)); logical.append(projectJSON)
-        logical.append(Data(",\"args\":".utf8)); logical.append(normalized); logical.append(125)
+        logical.append(try JSONEncoder().encode(intent.method)); logical.append(Data(",\"project_id\":".utf8))
+        logical.append(projectJSON); logical.append(Data(",\"args\":".utf8)); logical.append(normalized); logical.append(125)
         return try CanonicalJSON.encode(logical).sha256
     }
 
@@ -225,9 +226,8 @@ extension ChecklistClient {
               !value.commands[index].hasTerminalReceipt else { return }
         let intent = value.commands[index].intent
         if value.commands[index].feature == nil { value.commands.remove(at: index) }
-        else if value.commands[index].isLinkedMediaDecision, let outcome = Journal.MediaDecisionReceipt(rawValue: receipt.outcome) {
-            value.commands[index].decisionReceipt = outcome
-        } else { value.commands[index].decisionReceipt = nil; value.commands[index].settled = true }
+        else if value.commands[index].isLinkedMediaDecision, let outcome = Journal.MediaDecisionReceipt(rawValue: receipt.outcome) { value.commands[index].decisionReceipt = outcome }
+        else { value.commands[index].decisionReceipt = nil; value.commands[index].settled = true }
         try save(value, scope: scope)
         if receipt.outcome != "rejected" { invalidateProjections(forCommitted: intent) }
     }
@@ -235,8 +235,7 @@ extension ChecklistClient {
 
 extension ChecklistClient {
     private func prepareSubmission(_ record: Journal.Command, scope: InstallationScope, service: ServiceIdentity, stamp: UUID, verifyTarget: @Sendable () async throws -> Void) async throws -> URLRequest {
-        let intent = record.intent; let id = record.admission.command_id; let project = intent.target.projectID
-        let fields = try intent.parts()
+        let intent = record.intent, id = record.admission.command_id, project = intent.target.projectID, fields = try intent.parts()
         let digest = try commandDigest(intent: intent, normalized: fields.normalized)
         var challengeFields = ["method": intent.method, "command_id": id, "payload_sha256": digest]
         challengeFields["project_id"] = project
@@ -248,14 +247,12 @@ extension ChecklistClient {
         let signer = try await authorizeOwnerSigning()
         try checkStamp(stamp); try await verifyTarget(); try checkStamp(stamp)
         guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
-        let accessToken = try token(); let signature = try encodedSignature(for: proof.data, using: signer)
+        let accessToken = try token(), signature = try encodedSignature(for: proof.data, using: signer)
         var request = try http.request("POST", intent.route ?? ["v1", "commands", intent.method], token: accessToken)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type"); request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
         request.setValue(record.admission.command_admission, forHTTPHeaderField: "Checklist-Command-Admission")
         request.setValue(scope.issuer, forHTTPHeaderField: "Checklist-Device-Id")
-        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id")
-        request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
+        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id"); request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
         if intent.idInBody {
             guard var body = try JSONSerialization.jsonObject(with: fields.wire) as? [String: Any] else { throw ClientError.invalidRequest }
             body["command_id"] = id; request.httpBody = try JSONSerialization.data(withJSONObject: body)

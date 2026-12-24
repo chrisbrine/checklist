@@ -95,27 +95,44 @@ final class MediaDeskModelTests: XCTestCase {
         XCTAssertTrue(world.signed.isEmpty)
     }
 
-    /// CL-833: the decision never reached the server. The item waits until the round moves on. Then it says so, keeps the owner's note and takes a decision again.
-    func testALostDecisionFreesTheItemWhenTheRoundMovesOn() async throws {
+    /// Opens an item in a world where the first decision is lost and keeps the owner's note.
+    private func openLostItem() async throws -> (MediaDeskWorld, MediaRoundDesk, MediaCardState, MediaReview) {
         let world = MediaDeskWorld(), desk = MediaRoundDesk(world), state = desk.state(try MediaDeskWorld.entry("a"))
         (world.isOpen, world.fate) = (true, .lost)
         desk.open(state, isCard: false)
         try await desk.refresh(state)
         desk.typeOwn("Look.", in: state)
-        for signed in [0, 1] {
-            let review = try XCTUnwrap(state.review)
-            await desk.decide(.init(disposition: "needs_look", note: "Look.", winner: nil), on: review, Set(review.evidence), in: state)
-            XCTAssertEqual(world.signed.count, signed)
-            guard signed == 0 else { break }
-            try await desk.refresh(state)
-            XCTAssertTrue(state.decision.isUnknown)
-            (world.fate, _) = (.recorded, world.changeContext())
-            try await desk.refresh(state)
-            XCTAssertEqual(state.decision, .none)
-            XCTAssertEqual(state.problems, [ownerIssue(MediaDecisionIssue.neverArrived)])
-            XCTAssertEqual([state.note.own, String(state.changes)], ["Look.", "1"])
-        }
+        let review = try XCTUnwrap(state.review)
+        await desk.decide(.init(disposition: "needs_look", note: "Look.", winner: nil), on: review, Set(review.evidence), in: state)
+        return (world, desk, state, review)
+    }
+
+    /// CL-833: the decision never reached the server. The item waits until the round moves on. Then it says so, keeps the owner's note and takes a decision again.
+    func testALostDecisionFreesTheItemWhenTheRoundMovesOn() async throws {
+        let (world, desk, state, _) = try await openLostItem()
+        XCTAssertEqual(world.signed.count, 0)
+        try await desk.refresh(state)
+        XCTAssertTrue(state.decision.isUnknown)
+        (world.fate, _) = (.recorded, world.changeContext())
+        try await desk.refresh(state)
+        XCTAssertEqual(state.decision, .none)
+        XCTAssertEqual(state.problems, [ownerIssue(MediaDecisionIssue.neverArrived)])
+        XCTAssertEqual([state.note.own, String(state.changes)], ["Look.", "1"])
+        let next = try XCTUnwrap(state.review)
+        await desk.decide(.init(disposition: "needs_look", note: "Look.", winner: nil), on: next, Set(next.evidence), in: state)
+        XCTAssertEqual(world.signed.count, 1)
         XCTAssertTrue(state.decision.isReceipt)
+    }
+
+    /// CL-856: retrying a lost decision after the round moved on checks the receipt by itself and frees the item.
+    func testRetryAfterChangeChecksReceiptByItself() async throws {
+        let (world, desk, state, review) = try await openLostItem()
+        XCTAssertTrue(state.decision.isUnknown)
+        world.changeContext()
+        await desk.retry(on: review, Set(review.evidence), in: state)
+        XCTAssertEqual(state.decision, .none)
+        XCTAssertEqual(state.problems, [ownerIssue(MediaDecisionIssue.neverArrived)])
+        XCTAssertEqual([state.note.own, String(state.changes)], ["Look.", "1"])
     }
 }
 

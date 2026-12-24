@@ -141,6 +141,9 @@ enum MediaDecisionState: Equatable {
         (issue, outdated, unsaved) = (nil, nil, nil)
     }
 
+    /// A deleted round has no current review to decide.
+    func clearDeleted() { (review, outdated) = (nil, nil) }
+
     /// The sent text and pick now stand in the decision. Anything else that the owner typed since stays.
     /// Returns whether something left.
     func sent(_ choice: MediaDecisionConfirmation?) -> Bool {

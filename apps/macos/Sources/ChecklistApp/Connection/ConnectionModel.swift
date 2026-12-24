@@ -20,12 +20,13 @@ final class ConnectionModel {
     var streamStatus: StreamStatus?
     var orchestrator: Orchestrator?
     var pendingCount = 0
+    var pendingNotice: String?
     let credentialsEnabled: Bool
     private(set) var startupPending: Bool
     var settingsClient: ChecklistClient? { streamStatus == .current ? client : nil }
 
     @ObservationIgnored private let preferences: UserDefaults
-    @ObservationIgnored private var client: ChecklistClient?
+    @ObservationIgnored var client: ChecklistClient?
     @ObservationIgnored weak var watcher: WatchModel?
     @ObservationIgnored weak var inbox: OwnerInboxModel?
     @ObservationIgnored weak var agents: AgentsModel?
@@ -33,6 +34,8 @@ final class ConnectionModel {
     @ObservationIgnored private var started = false
     @ObservationIgnored var desktopAlerts: DesktopAlertDelivery?
     @ObservationIgnored var alertRefresh: Task<Void, Never>?
+    @ObservationIgnored var reconcilingPending = false
+    @ObservationIgnored private var pendingObserver: PendingNotificationToken?
 
     struct Orchestrator: Decodable {
         let label: String?
@@ -57,6 +60,7 @@ final class ConnectionModel {
         self.client = client
         originText = windowSmoke ? ServerOrigin.prefilled : preferences.string(forKey: "serverOrigin") ?? ServerOrigin.prefilled
         if windowSmoke { status = "Window smoke. Pairing is disabled in this bundle." }
+        pendingObserver = observePendingChanges()
     }
 
     func resume() async {
@@ -99,8 +103,7 @@ final class ConnectionModel {
 
     func preparePairing() async {
         guard let client, !busy else { return }
-        busy = true
-        defer { busy = false }
+        busy = true; defer { busy = false }
         do {
             fingerprint = try await client.pairingFingerprint()
             status = "Confirm the server ID and full fingerprint with your operator."
@@ -109,32 +112,23 @@ final class ConnectionModel {
 
     func pair() async {
         guard let client, let identity, verifiedServer, !busy else { return }
-        busy = true
-        defer {
-            pairingCode = ""
-            busy = false
-        }
+        busy = true; defer { pairingCode = ""; busy = false }
         do {
             try await client.pair(
                 approvalID: approval.trimmingCharacters(in: .whitespacesAndNewlines),
                 code: pairingCode.trimmingCharacters(in: .whitespacesAndNewlines),
                 confirmedServerID: identity.serverID
             )
-            approval = ""
-            fingerprint = nil
-            verifiedServer = false
-            bound = true
+            (approval, fingerprint, verifiedServer, bound) = ("", nil, false, true)
             startWatching(client)
         } catch { describe(error) }
     }
 
     func loadReplacementIdentity() async {
         guard let client, !busy else { return }
-        busy = true
-        defer { busy = false }
+        busy = true; defer { busy = false }
         do {
-            let replacement = try await client.unpairedServiceIdentity()
-            identity = replacement
+            identity = try await client.unpairedServiceIdentity()
             verifiedServer = false
             status = "Verify the replacement installation with your operator before pairing again."
         } catch { describe(error) }
@@ -143,40 +137,26 @@ final class ConnectionModel {
     func acceptReplacement() async {
         guard let client, let identity, verifiedServer, !busy else { return }
         do {
-            busy = true
-            defer { busy = false }
+            busy = true; defer { busy = false }
             show(try await client.acceptReplacement(confirmed: identity))
-            canReplace = false
-            verifiedServer = false
+            (canReplace, verifiedServer) = (false, false)
         } catch { describe(error) }
     }
 
     func refreshDesignation() async {
         guard let client, !busy, streamStatus == .current else { return }
-        do { try await loadDesignation(client) }
-        catch { describe(error) }
+        do { try await loadDesignation(client) } catch { describe(error) }
     }
 
     private func show(_ probe: ConnectionProbe) {
-        identity = probe.service
-        bound = probe.bound
-        status = bound ? "Connecting…" : "Pairing required."
+        (identity, bound, status) = (probe.service, probe.bound, probe.bound ? "Connecting…" : "Pairing required.")
     }
 
     private func clearConnection() {
-        watcher?.detach()
-        inbox?.clear(resetScope: true)
-        agents?.hide()
-        identity = nil
-        fingerprint = nil
-        approval = ""
-        pairingCode = ""
-        verifiedServer = false
-        bound = false
-        canReplace = false
-        streamStatus = nil
-        orchestrator = nil
-        pendingCount = 0
+        watcher?.detach(); inbox?.clear(resetScope: true); agents?.hide()
+        (identity, fingerprint, approval, pairingCode) = (nil, nil, "", "")
+        (verifiedServer, bound, canReplace, streamStatus, orchestrator) = (false, false, false, nil, nil)
+        (pendingCount, pendingNotice) = (0, nil)
     }
 
     private func startWatching(_ client: ChecklistClient) {
@@ -227,6 +207,7 @@ final class ConnectionModel {
             guard self.client === client else { throw CancellationError() }
             try generation.publish { refreshDesktopAlerts(using: client, changes: changes, scope: scope) }
         }
+        schedulePendingReconcile(for: client, changes: changes)
     }
 
     private func loadDesignation(_ client: ChecklistClient, generation: ReconciliationGeneration? = nil) async throws {
@@ -238,17 +219,6 @@ final class ConnectionModel {
             try generation.publish { orchestrator = designation }
         } else {
             orchestrator = designation
-        }
-    }
-
-    func reconcilePending(_ client: ChecklistClient) async {
-        for id in (try? await client.pendingCommandIDs(awaitingReceiptOnly: true)) ?? [] {
-            do { _ = try await client.recoverCommand(id) }
-            catch ClientError.refused(410, _) { continue }
-            catch { break }
-        }
-        if self.client === client {
-            pendingCount = (try? await client.pendingCommandIDs(awaitingReceiptOnly: true).count) ?? 0
         }
     }
 
@@ -279,7 +249,6 @@ final class ConnectionModel {
     }
 
     private func forwardStatusToWatcher(_ phase: StreamStatus) { if watcher?.status != phase { watcher?.connectionStatus(phase) } }
-
 }
 
 private extension ConnectionModel {
@@ -288,15 +257,8 @@ private extension ConnectionModel {
         case ClientError.invalidOrigin: status = "Enter an HTTPS origin without a path, login, query or fragment."
         case ClientError.trust: status = "The certificate or server name could not be verified by macOS."
         case ClientError.identityChanged:
-            clearDesktopAlerts()
-            watcher?.detach()
-            agents?.hide()
-            streamStatus = nil
-            identity = nil
-            orchestrator = nil
-            bound = false
-            fingerprint = nil
-            canReplace = true
+            clearDesktopAlerts(); watcher?.detach(); agents?.hide()
+            (streamStatus, identity, orchestrator, bound, fingerprint, canReplace) = (nil, nil, nil, false, nil, true)
             status = "The server’s installation identity changed. Verify it with your operator."
         case ClientError.offline: status = "The server is offline or unreachable."
         case ClientError.pairingRequired: status = bound ? "Checklist could not renew this device’s access." : "Pairing required."
