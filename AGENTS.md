@@ -21,6 +21,7 @@ Each short rule below points to its authoritative full text, which keeps every o
 - Combined rounds follow [combined build rounds](skills/checklist/references/coordinate-rounds.md) and the [fast round rules](skills/checklist/references/coordinate-fast-rounds.md) (owner direction, 24 October 2026); other Triage work follows [implementation and qualification](skills/checklist/references/coordinate-qualification.md).
 - Active shows only tickets whose own status category is In progress (owner decision, 22 October 2026).
 - An Epic is a stable subproject (one primary Epic per ticket); a Triage crosses Epics. Tabs are Tickets and Epics, plus the read-only Agents section (owner directions, 18 November and 1 December 2026; grants no authority); live browser readers mirror the Mac app up to 2,048 projects (owner direction, 13 December 2026; CL-591/CL-592).
+- Write every "For You" item (Human Request titles, explanations, questions, options, follow-ups, summaries) in short plain English (owner, 24 December 2026; CL-838 `a0c720e2`): lead with the decision, recommendation and impact; drop hashes, IDs, paths, flags and jargon; skip redundant stacked approvals.
 
 ### Installation, cleanup and test data ([full rules](docs/agents/project-rules-cleanup.md))
 

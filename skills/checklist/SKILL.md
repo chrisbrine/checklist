@@ -5,7 +5,7 @@ description: Route Checklist MCP tickets, Triages, handoffs and reviews.
 
 # Checklist
 
-Cite `KEY "Title"`; discovered tools only; omit `command_id` on new writes; `project_resolve`; claim after `task_context`; non-contributor review; silence never frees claims.
+Cite `KEY "Title"`; discovered tools only; omit `command_id` on new writes; `project_resolve`; claim after `task_context`; non-contributor review; silence never frees claims; plain-English For You.
 
 ## Route ([all 11](references/routing.md))
 

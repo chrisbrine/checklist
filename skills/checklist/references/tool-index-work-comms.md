@@ -13,9 +13,9 @@ Confirm live presence and schema via current discovery; omit `command_id` on new
 | `command_status` | `project_id`, `command_id` | Read your durable command receipt by its original command_id | [driven-helpers](driven-helpers.md) |
 | `history_list` | `project_id` | Read ordered events, notes and provenance | [messages](messages.md) |
 | `human_request_cancel` | `project_id`, `expected_revision`, `request_id` | Withdraw a pending owner request with an optional reason | [requests](requests.md) |
-| `human_request_create` | `project_id`, `task_id` | Ask the owner on a ticket with flat fields | [requests](requests.md) |
+| `human_request_create` | `project_id`, `task_id` | Ask the owner on a ticket in short plain English | [requests](requests.md) |
 | `human_request_get` | `project_id`, `request_id` | Read one Human Request of this project | [requests](requests.md) |
-| `human_request_revise` | `project_id`, `expected_revision`, `patch`, `request_id` | Revise your pending owner request | [requests](requests.md) |
+| `human_request_revise` | `project_id`, `expected_revision`, `patch`, `request_id` | Revise your pending owner request in short plain English | [requests](requests.md) |
 | `human_request_snooze` | `project_id`, `expected_revision`, `request_id` | Set or clear the snoozed state of a pending owner request | [requests](requests.md) |
 | `message_ack` | `project_id`, `delivery_id` | Acknowledge one delivery addressed to you, optionally | [messages-workflow](messages-workflow.md) |
 | `message_delivery_list` | `project_id`, `message_id` | Read the delivery metadata and readable timeline of one note | [messages-workflow](messages-workflow.md) |
