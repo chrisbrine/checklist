@@ -1,19 +1,17 @@
 //! Explicit anchor metadata, unavailable-anchor refusals, and safe refresh guidance (CL-720).
 
-use crate::changes::{ChangesAnchor, ChangesScopeTarget, RETENTION_MODE, ResolvedAnchorInfo};
+use crate::changes::{ChangesAnchor, ChangesScopeTarget, ResolvedAnchorInfo};
 use serde_json::{Value, json};
 
 const CLIENT_RETENTION_GUIDANCE: &str = "Checklist keeps change-feed positions client-retained and side-effect-free so reading or losing a reply never acknowledges deliveries or advances another reader. Retain next_cursor or changes_continuation.cursor only after receiving and processing a reply, then pass it back with cursor (optionally with start_from=\"last_resume\").";
 
-/// Build the `anchor` metadata object included in every successful `changes_list` reply.
+/// Build the compact `anchor` metadata object included in every successful `changes_list` reply.
 pub(crate) fn anchor_metadata(info: &ResolvedAnchorInfo) -> Value {
     let mut out = json!({
         "requested": info.requested.map(ChangesAnchor::as_str),
         "resolved": info.resolved,
         "default_applied": info.default_applied,
-        "snapshot_at": info.snapshot_at,
-        "available_anchors": ChangesAnchor::ALL,
-        "retention": RETENTION_MODE
+        "snapshot_at": info.snapshot_at
     });
     if let Some(origin) = info.cursor_origin {
         out["cursor_origin"] = json!(origin.as_str());
@@ -33,15 +31,12 @@ pub(crate) fn anchor_metadata(info: &ResolvedAnchorInfo) -> Value {
     out
 }
 
-/// Build the `refresh_hint` block on `changes_list` replies with explicit safe-refresh anchors.
+/// Build the compact `refresh_hint` block on successful `changes_list` replies.
 pub(crate) fn refresh_hint_block(target: ChangesScopeTarget<'_>) -> Value {
     let snapshot_args = anchored_args(target, ChangesAnchor::CurrentSnapshot);
-    let historical_args = anchored_args(target, ChangesAnchor::BeginningOfHistory);
     json!({
         "tool": "changes_list",
-        "arguments": snapshot_args,
-        "historical_arguments": historical_args,
-        "snapshot_read": snapshot_read_hint(target)
+        "arguments": snapshot_args
     })
 }
 

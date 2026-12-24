@@ -6,6 +6,7 @@ use crate::changes_cursor::{
 use crate::changes_guidance::{
     anchor_metadata, cursor_reset_details, refresh_hint_block, unavailable_anchor_details,
 };
+use crate::changes_query::build_changes_reply;
 use crate::{Cursor, CursorKey};
 use checklist_store_core::Error;
 
@@ -151,6 +152,7 @@ fn builds_continuation_blocks_without_seq() {
     assert_eq!(cont["origin"], "work_resume");
     assert_eq!(cont["arguments"]["cursor"], "opaque-tok");
     assert_eq!(cont["resume_arguments"]["start_from"], "last_resume");
+    assert_eq!(cont["retention"], RETENTION_MODE);
     assert!(!cont.to_string().contains("\"seq\""));
 
     let unavail = unavailable_continuation(
@@ -160,6 +162,7 @@ fn builds_continuation_blocks_without_seq() {
     );
     assert_eq!(unavail["available"], false);
     assert!(unavail["cursor"].is_null());
+    assert_eq!(unavail["retention"], RETENTION_MODE);
 }
 
 #[test]
@@ -176,6 +179,10 @@ fn builds_anchor_metadata_and_safe_refresh_guidance() {
     );
     assert_eq!(missing_cp["anchor"], "latest_checkpoint");
     assert_eq!(
+        missing_cp["available_anchors"],
+        json!(["current_snapshot", "beginning_of_history"])
+    );
+    assert_eq!(
         missing_cp["safe_refresh"]["snapshot_read"]["tool"],
         "task_context"
     );
@@ -191,6 +198,10 @@ fn builds_anchor_metadata_and_safe_refresh_guidance() {
         TASK_TARGET,
         &[ChangesAnchor::CurrentSnapshot],
     );
+    assert_eq!(
+        missing_resume["available_anchors"],
+        json!(["current_snapshot"])
+    );
     assert!(missing_resume["client_retention"].as_str().is_some());
 
     let reset = cursor_reset_details(
@@ -199,6 +210,23 @@ fn builds_anchor_metadata_and_safe_refresh_guidance() {
         "cursor_expired_or_invalid",
     );
     assert_eq!(reset["anchor"], "last_resume");
+    assert_eq!(
+        reset["available_anchors"],
+        json!([
+            "current_snapshot",
+            "latest_checkpoint",
+            "beginning_of_history"
+        ])
+    );
+    assert_eq!(
+        reset["safe_refresh"]["snapshot_read"]["tool"],
+        "task_context"
+    );
+    assert!(reset["client_retention"].as_str().is_some());
+}
+
+#[test]
+fn builds_compact_anchor_metadata_and_refresh_hint() {
     let meta = anchor_metadata(&ResolvedAnchorInfo {
         requested: Some(ChangesAnchor::BeginningOfHistory),
         resolved: "beginning_of_history",
@@ -210,9 +238,76 @@ fn builds_anchor_metadata_and_safe_refresh_guidance() {
         attempt_id: None,
         pre_creation_project_history_excluded: true,
     });
+    assert_eq!(meta["requested"], "beginning_of_history");
+    assert_eq!(meta["resolved"], "beginning_of_history");
     assert_eq!(meta["pre_creation_project_history_excluded"], true);
+    assert!(meta.get("available_anchors").is_none());
+    assert!(meta.get("retention").is_none());
+
+    let hint = refresh_hint_block(TASK_TARGET);
     assert_eq!(
-        refresh_hint_block(TASK_TARGET)["snapshot_read"]["tool"],
-        "task_context"
+        hint,
+        json!({
+            "tool": "changes_list",
+            "arguments": {
+                "project_id": "proj-1",
+                "task_id": "task-dec-1",
+                "start_from": "current_snapshot"
+            }
+        })
+    );
+}
+
+#[test]
+fn steady_state_empty_changes_reply_fits_cl717_byte_budget() {
+    let target = ChangesScopeTarget::MyWork {
+        project_id: Some("project-identity"),
+        session_id: "sess-a",
+    };
+    let cursor = mint_changes_cursor(
+        &test_key(),
+        &authority("sess-a", 1),
+        target,
+        SNAP_WINDOW,
+        ChangesCursorOrigin::ChangesList,
+    )
+    .expect("mint");
+    let info = ResolvedAnchorInfo {
+        requested: None,
+        resolved: "cursor",
+        default_applied: false,
+        snapshot_at: "2026-12-24T18:37:00Z".into(),
+        cursor_origin: Some(ChangesCursorOrigin::ChangesList),
+        checkpoint_id: None,
+        checkpoint_at: None,
+        attempt_id: None,
+        pre_creation_project_history_excluded: false,
+    };
+    let reply = build_changes_reply(
+        &json!({"mode": "my_work", "project_id": "project-identity", "project_count": 1}),
+        target,
+        &info,
+        Vec::new(),
+        (false, cursor),
+    );
+    let encoded_len = serde_json::to_vec(&reply).expect("serialize").len();
+    assert!(
+        encoded_len <= 638,
+        "steady-state empty reply {encoded_len} B exceeds CL-717 638 B budget: {reply}"
+    );
+    assert_eq!(reply["anchor"]["resolved"], "cursor");
+    assert_eq!(reply["anchor"]["cursor_origin"], "changes_list");
+    assert!(reply["anchor"].get("available_anchors").is_none());
+    assert!(reply["anchor"].get("retention").is_none());
+    assert_eq!(
+        reply["refresh_hint"],
+        json!({
+            "tool": "changes_list",
+            "arguments": {
+                "scope": "my_work",
+                "project_id": "project-identity",
+                "start_from": "current_snapshot"
+            }
+        })
     );
 }
