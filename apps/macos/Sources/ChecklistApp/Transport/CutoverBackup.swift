@@ -35,10 +35,10 @@ private struct CutoverBackupRetention: Decodable {
 }
 
 extension HTTPReply {
-    var isAuthoritativeCommandAbsence: Bool {
-        noStore && response.mimeType == "application/json" && refusalCode == "NOT_FOUND" &&
-            (try? CanonicalJSON.validate(body)) != nil
+    func isAuthoritative(_ status: Int, _ code: String) -> Bool {
+        response.statusCode == status && noStore && response.mimeType == "application/json" && refusalCode == code && (try? CanonicalJSON.validate(body)) != nil
     }
+    var isAuthoritativeCommandAbsence: Bool { isAuthoritative(404, "NOT_FOUND") }
 }
 
 extension ChecklistClient {

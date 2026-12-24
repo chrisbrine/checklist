@@ -77,16 +77,16 @@ struct MediaSentDecision: Equatable {
     }
 
     func receipt(_ sent: MediaSentDecision, _ entry: InboxEntry) async throws -> OwnerResult {
-        try await OwnerResult.recoverDecision(sent.id, feature: MediaFeature.decision.scope(for: entry), using: client) {
-            (try await header(), (try? await item(entry.id.id)) ?? .null)
-        }
+        try await OwnerResult.recoverDecision(sent.id, feature: MediaFeature.decision.scope(for: entry), using: client)
     }
 
     func send(_ choice: MediaDecisionConfirmation, _ review: MediaReview, inspected: MediaInspection?, retry: String?) async throws -> OwnerResult {
         try await named {
             guard let retry else { return try await Self.turns.take { try await choice.send(review: review, inspected: inspected, using: client) } }
-            return try await choice.action(review: review, inspected: inspected, client: client)
-                .retry(retry, using: client, scope: client.currentScope(), feature: MediaFeature.decision.scope(for: review.entry))
+            let scope = MediaFeature.decision.scope(for: review.entry)
+            return try await OwnerResult.retryDecision(retry, feature: scope, using: client) {
+                try await choice.action(review: review, inspected: inspected, client: client).retry(retry, using: client, scope: client.currentScope(), feature: scope)
+            }
         }
     }
 

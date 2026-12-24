@@ -107,8 +107,9 @@ final class MediaPageNetwork: @unchecked Sendable {
     let outcome = Record<String?>()
     /// An item whose read is refused, whether decisions are refused, and the longest random time in seconds that an item read or a decision takes.
     let refused = Record<Int?>(), denied = Record<Bool>(), jitter = Record<Double>(), sending = Record<Double>()
-    /// How the next decisions go wrong, whether a 404 is not the server's own, and the suggestions that the owner cleared.
-    let loss = Record<Loss?>(), foreign = Record<Bool>(), dismissed = Record<Int>()
+    /// How the next decisions go wrong, whether a 404/410 is not the server's own, and whether the round is deleted or receipts expired.
+    let loss = Record<Loss?>(), foreign = Record<Bool>(), foreignHeader = Record<Bool>(), dismissed = Record<Int>()
+    let isDeleted = Record<Bool>(), isExpired = Record<Bool>()
     private let sent = Record<(id: String, item: Int)>(), late = Record<(id: String, arrive: @Sendable () -> Void)>()
     private let decided = Record<(item: Int, disposition: String)>(), leases = Record<String>()
     private let clips: [Data], sheet: Data
@@ -168,7 +169,7 @@ final class MediaPageNetwork: @unchecked Sendable {
         case "/v1/workspace": OwnerFixture.respond(reply, data: ["owner_inbox": inbox(request.query?.contains("owner_inbox_status=answered") == true)])
         case "/v1/queries/media_navigation":
             OwnerFixture.respond(reply, data: ["types": [["id": "video", "title": "Animation takes", "project_id": "p", "enabled": true]]])
-        case "/v1/queries/media_round_header": OwnerFixture.respond(reply, data: round)
+        case "/v1/queries/media_round_header": roundHeader(reply)
         case "/v1/queries/media_round_page": OwnerFixture.respond(reply, data: ["rows": [round], "offset": 0, "has_more": false])
         case "/v1/queries/media_item_page":
             OwnerFixture.respond(reply, data: ["round_id": "round", "has_more": false, "next_cursor": NSNull(), "counts": [:],
@@ -182,6 +183,12 @@ final class MediaPageNetwork: @unchecked Sendable {
         return true
     }
 
+    private func roundHeader(_ reply: LoopbackHTTPS.Reply) {
+        if isDeleted.values.last == true {
+            reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: foreignHeader.values.last == true ? [:] : ["Cache-Control": "no-store"])
+        } else { OwnerFixture.respond(reply, data: round) }
+    }
+
     private func inbox(_ isAnswered: Bool) -> [String: Any] {
         let rows = takes.indices.filter { disposition($0) == "pending" }.map { index in
             ["id": item(index), "kind": "media", "project_id": "p", "project_name": "Fixture project", "title": "Waiting take \(index)", "status": "open",
@@ -192,6 +199,7 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     private func item(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) {
+        if isDeleted.values.last == true { return reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"]) }
         if Self.names(refused.values.last ?? nil, request) { return reply.json(503, ["error": ["code": "STORE_UNAVAILABLE"]]) }
         takes.indices.first { Self.names($0, request) }.map { OwnerFixture.respond(reply, data: detail($0)) }
     }
@@ -340,11 +348,13 @@ final class MediaPageNetwork: @unchecked Sendable {
     }
 
     private func receipt(_ id: String, _ reply: LoopbackHTTPS.Reply) {
+        let headers = foreign.values.last == true ? [:] : ["Cache-Control": "no-store"]
         guard let item = sent.values.last(where: { $0.id == id })?.item else {
             // A late decision arrives just after the server has looked, so this answer does not know it yet.
             late.values.last { $0.id == id }?.arrive()
-            return reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: foreign.values.last == true ? [:] : ["Cache-Control": "no-store"])
+            return reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: headers)
         }
+        if isExpired.values.last == true { return reply.json(410, ["error": ["code": "COMMAND_RESULT_EXPIRED"]], headers: headers) }
         let data = ["target_id": target(item), "disposition": disposition(item)]
         if outcome.values.last ?? nil == nil { reply.json(OwnerFixture.receipt(id, data: data), headers: ["Cache-Control": "no-store"]) }
         else { reply.json(202, ["command_id": id, "command_outcome": "accepted", "operation_id": UUID().uuidString.lowercased()], headers: ["Cache-Control": "no-store"]) }

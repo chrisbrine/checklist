@@ -1,15 +1,10 @@
 import Foundation
 
 public struct ProjectionQuery: Sendable {
-    public let path: [String]
-    public let arguments: [URLQueryItem]
-    public let projectID: String?
-    public let scopeGeneration: String?
-    public let reusable: Bool
-
+    public let path: [String]; public let arguments: [URLQueryItem]
+    public let projectID: String?; public let scopeGeneration: String?; public let reusable: Bool
     public init(_ path: [String], arguments: [URLQueryItem] = [], projectID: String? = nil, scopeGeneration: String? = nil, reusable: Bool = true) {
-        self.path = path; self.arguments = arguments; self.projectID = projectID
-        self.scopeGeneration = scopeGeneration; self.reusable = reusable
+        self.path = path; self.arguments = arguments; self.projectID = projectID; self.scopeGeneration = scopeGeneration; self.reusable = reusable
     }
 }
 
@@ -67,22 +62,15 @@ struct ProjectionCache {
         remove(key)
         let cost = charge(value, key)
         guard cost <= Self.byteLimit else { return }
-        while let oldest = usage.first, bytes + cost > Self.byteLimit || usage.count >= Self.entryLimit {
-            remove(oldest); evictions += 1
-        }
+        while let oldest = usage.first, bytes + cost > Self.byteLimit || usage.count >= Self.entryLimit { remove(oldest); evictions += 1 }
         entries[key] = value; usage.append(key); bytes += cost
     }
-
     mutating func purge(where predicate: (ProjectionKey) -> Bool) { for key in usage where predicate(key) { remove(key) } }
-
     mutating func remove(_ key: ProjectionKey) {
         guard let value = entries.removeValue(forKey: key) else { return }
         usage.removeAll { $0 == key }; bytes -= charge(value, key)
     }
-
-    private func charge(_ value: Projection, _ key: ProjectionKey) -> Int {
-        value.body.count * 2 + key.query.url.absoluteString.utf8.count * 2 + 1024
-    }
+    private func charge(_ value: Projection, _ key: ProjectionKey) -> Int { value.body.count * 2 + key.query.url.absoluteString.utf8.count * 2 + 1024 }
 }
 
 extension String {
@@ -97,28 +85,42 @@ extension ChecklistClient {
     public func cacheMetrics() -> ProjectionCacheMetrics { cache.metrics }
 
     public func read(_ query: ProjectionQuery) async throws -> Projection {
+        guard let result = try await read(query, allowingAbsent: false) else { throw ClientError.invalidResponse }
+        return result
+    }
+    package func readOrAbsent(_ query: ProjectionQuery) async throws -> Projection? { try await read(query, allowingAbsent: true) }
+
+    private func read(_ query: ProjectionQuery, allowingAbsent: Bool) async throws -> Projection? {
         var (request, key) = try projectionRequest(query)
         let canReuse = query.reusable && (query.projectID == nil || query.scopeGeneration != nil)
         let cached = canReuse ? cache.value(for: key) : nil
         if let etag = cached?.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
-
         return try await exchangeProjection(request, key: key) { reply in
-            if reply.response.statusCode == 304 {
-                guard let cached, !reply.noStore, let etag = reply.response.value(forHTTPHeaderField: "ETag"),
-                      etag == cached.etag else { cache.remove(key); throw ClientError.invalidResponse }
-                cache.recordRevalidated(savedBytes: cached.body.count)
-                return cached
-            }
-            try reply.validate()
-            guard reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }
-            try CanonicalJSON.validate(reply.body)
-            let serverTag = reply.response.value(forHTTPHeaderField: "ETag")
-            let tag = reply.noStore ? nil : serverTag.flatMap { $0.isStrongChecklistETag ? $0 : nil }
-            let result = Projection(body: reply.body, etag: tag)
-            cache.recordFullRead(receivedBytes: reply.body.count)
-            if canReuse && tag != nil { cache.insert(result, for: key) } else { cache.remove(key) }
-            return result
+            if allowingAbsent, reply.isAuthoritativeCommandAbsence { cache.remove(key); return nil }
+            return try decodeProjection(reply, key: key, cached: cached, canReuse: canReuse)
         }
+    }
+
+    private func decodeProjection(_ reply: HTTPReply, key: ProjectionKey, cached: Projection?, canReuse: Bool) throws -> Projection {
+        if reply.response.statusCode == 304 {
+            guard let cached, !reply.noStore, reply.response.value(forHTTPHeaderField: "ETag") == cached.etag else {
+                cache.remove(key); throw ClientError.invalidResponse
+            }
+            cache.recordRevalidated(savedBytes: cached.body.count)
+            return cached
+        }
+        try reply.validate()
+        guard reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }
+        try CanonicalJSON.validate(reply.body)
+        let tag = strongETag(reply), result = Projection(body: reply.body, etag: tag)
+        cache.recordFullRead(receivedBytes: reply.body.count)
+        if canReuse && tag != nil { cache.insert(result, for: key) } else { cache.remove(key) }
+        return result
+    }
+
+    private func strongETag(_ reply: HTTPReply) -> String? {
+        guard !reply.noStore, let tag = reply.response.value(forHTTPHeaderField: "ETag"), tag.isStrongChecklistETag else { return nil }
+        return tag
     }
 
     public func readPlainText(_ query: ProjectionQuery) async throws -> String {

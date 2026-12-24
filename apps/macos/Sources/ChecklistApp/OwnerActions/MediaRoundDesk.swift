@@ -6,27 +6,18 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
 /// The one owner of what a round's views share: the unsent notes, the reads after a change and the decisions.
 /// Cards, Closer look, the group decisions and other windows use the same desk. It lives while one of them does.
 @MainActor package final class MediaRoundDesk {
-    private struct Key: Hashable {
-        let client: ObjectIdentifier
-        let round: WatchID
-    }
-
+    private struct Key: Hashable { let client: ObjectIdentifier; let round: WatchID }
     private struct Place { weak var desk: MediaRoundDesk? }
-
     private static var places: [Key: Place] = [:]
     /// Desks with a note that could not be saved. They stay, also when the owner leaves the page.
     private static var unsaved: [ObjectIdentifier: MediaRoundDesk] = [:]
 
     private let port: any MediaDeskPort
-    private var states: [OpaqueID: MediaCardState] = [:]
-    private var installation: InstallationScope?
+    private var states: [OpaqueID: MediaCardState] = [:], installation: InstallationScope?
     /// What this Mac keeps for the owner, by item. Every write also goes here at once.
-    private var saved: [OpaqueID: WatchValue]?
-    private var loading: Task<[OpaqueID: WatchValue], any Error>?
-    private var writing: Task<Void, Never>?
+    private var saved: [OpaqueID: WatchValue]?, loading: Task<[OpaqueID: WatchValue], any Error>?, writing: Task<Void, Never>?
     /// Counts the changes. Cards that read after the same change share one read of the round.
-    private var change = 0
-    private var header: (change: Int, read: Task<WatchValue, any Error>)?
+    private var change = 0, header: (change: Int, read: Task<WatchValue, any Error>)?
 
     init(_ port: any MediaDeskPort) { self.port = port }
 
@@ -40,10 +31,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     }
 
     func state(_ entry: InboxEntry) -> MediaCardState {
-        if let state = states[entry.id.id.opaqueID] {
-            state.entry = entry
-            return state
-        }
+        if let state = states[entry.id.id.opaqueID] { state.entry = entry; return state }
         let state = MediaCardState(entry)
         states[state.id] = state
         return state
@@ -52,8 +40,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     // MARK: Views
 
     func open(_ state: MediaCardState, isCard: Bool) {
-        state.viewers += 1
-        if isCard { state.cards += 1 }
+        state.viewers += 1; if isCard { state.cards += 1 }
         if case .settled = state.decision { state.decision = .none }
         // A form reads by itself, because it checks the entry that the owner opened.
         if isCard { need(state) }
@@ -61,8 +48,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
 
     /// A decision that is being sent goes on without its view. `didSend` still tells the lists around it.
     func close(_ state: MediaCardState, isCard: Bool, didSend: @escaping () -> Void = {}) {
-        state.viewers -= 1
-        if isCard { state.cards -= 1 }
+        state.viewers -= 1; if isCard { state.cards -= 1 }
         if state.isSending { state.left.append(didSend) }
     }
 
@@ -80,10 +66,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         return self
     }
 
-    func need(_ state: MediaCardState) {
-        state.isBehind = true
-        read(state)
-    }
+    func need(_ state: MediaCardState) { state.isBehind = true; read(state) }
 
     /// One read of an item at a time. A change during a read makes it read once more.
     private func read(_ state: MediaCardState) {
@@ -101,12 +84,12 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
     /// A form of a round in preparation has its own steps, so only its own buttons read it again.
     private func follows(_ state: MediaCardState) -> Bool { state.cards > 0 || state.viewers > 0 && state.review?.state == "open" }
 
-    /// The notes, and a decision that this Mac sent earlier. Returns whether there is a receipt that waits for the owner.
+    /// The notes, and a decision that this Mac sent earlier. Returns whether the caller should skip loading the item.
     func recover(_ state: MediaCardState) async throws -> Bool {
         try await loadNotes()
         state.restore(saved?[state.id])
         await reconcile(state)
-        return state.decision.isReceipt && state.cards == 0
+        return state.decision.isReceipt && state.cards == 0 || state.review == nil && state.issue == ownerIssue(MediaDecisionIssue.roundDeleted)
     }
 
     func refresh(_ state: MediaCardState) async throws { if try await !recover(state) { try await load(state) } }
@@ -117,7 +100,8 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         let entry = state.entry, read = state.reads.begun
         async let round = roundHeader()
         async let item = port.item(entry.id.id)
-        try await show(.of(entry, round: round, item: item, checkListedTarget: listed), in: state, read: read)
+        do { try await show(.of(entry, round: round, item: item, checkListedTarget: listed), in: state, read: read) }
+        catch ClientError.refused(404, "NOT_FOUND") where state.issue == ownerIssue(MediaDecisionIssue.receiptExpired) { state.clearDeleted() }
     }
 
     /// The notes come first, so that no box is open before the owner's saved text stands in it.
@@ -142,14 +126,10 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
 
     private func loadNotes() async throws {
         let current = try await port.scope()
-        if current != installation {
-            (installation, saved, loading) = (current, nil, nil)
-            states.values.forEach { $0.forget() }
-        }
+        if current != installation { (installation, saved, loading) = (current, nil, nil); states.values.forEach { $0.forget() } }
         guard saved == nil else { return }
         let load = loading ?? Task { try await port.notes() }
-        loading = load
-        defer { loading = nil }
+        loading = load; defer { loading = nil }
         let rows = try await load.value
         guard installation == current else { throw ClientError.stale }
         if saved == nil { saved = rows }
@@ -157,10 +137,7 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
 
     /// The owner's unsent notes and picks, by item.
     package static func notes(_ client: ChecklistClient, _ round: WatchID) async throws -> [OpaqueID: WatchValue] {
-        let desk = of(client, round)
-        try await desk.loadNotes()
-        await desk.writing?.value
-        return desk.saved ?? [:]
+        let desk = of(client, round); try await desk.loadNotes(); await desk.writing?.value; return desk.saved ?? [:]
     }
 
     /// The items whose last decision is being sent, has no final reply or has a receipt that nobody settled.
@@ -206,99 +183,113 @@ package typealias MediaDecisionDraftRead = @MainActor @Sendable (ChecklistClient
         await send(choice, review, inspected, retry: sent, in: state)
     }
 
-    private func send(_ choice: MediaDecisionConfirmation, _ review: MediaReview, _ inspected: Set<MediaOriginal>, retry: MediaSentDecision?,
-                      in state: MediaCardState) async {
-        (state.isSending, state.issue) = (true, nil)
-        defer {
-            state.isSending = false
-            state.left.forEach { $0() }
-            state.left = []
-        }
-        let shown = review.inspection.flatMap { Set($0.evidence).isSubset(of: inspected) ? $0 : nil }
-        do {
-            try await state.steps.take {
-                if retry == nil, try await isHeldUp(state) { return }
-                await arrived(try await port.send(choice, review, inspected: shown, retry: retry?.id), choice, in: state)
-            }
-        } catch {
-            state.issue = error is CancellationError ? "The round changed at that moment, so nothing was sent. Press again." : ownerIssue(error)
-            if retry != nil, await isGone(state) { (state.decision, state.changes) = (.none, state.changes + 1) }
-        }
-    }
-
-    /// An earlier decision without a final reply holds up the next one. One that is recorded does not: its receipt goes.
-    private func isHeldUp(_ state: MediaCardState) async throws -> Bool {
-        guard let earlier = try await port.sent(state.entry) else { return false }
-        let result = await outcome(of: earlier, state)
-        if result?.isPending == true { state.decision = .unknown(earlier) }
-        else if let result { try await take(result, state) }
-        state.issue = nil
-        return result?.isPending == true
-    }
-
-    /// The reply of a sent decision. Without one it stays pending. A refusal leaves the journal, and then there is none.
-    private func outcome(of sent: MediaSentDecision, _ state: MediaCardState) async -> OwnerResult? {
-        do { return try await port.receipt(sent, state.entry) } catch {
-            guard await isGone(state) else { return .pending(sent.id) }
-            (state.issue, state.changes) = (ownerIssue(error), state.changes + 1)
-            return nil
-        }
-    }
-
-    private func isGone(_ state: MediaCardState) async -> Bool { do { return try await port.sent(state.entry) == nil } catch { return false } }
-
-    /// Looks for a decision that this Mac sent and has not settled, also one of an earlier visit.
-    private func reconcile(_ state: MediaCardState) async {
-        guard !state.isSending else { return }
-        try? await state.steps.take {
-            if case .receipt = state.decision { return await state.cards > 0 ? settle(state) : () }
-            guard let sent = try await port.sent(state.entry) else {
-                if case .unknown = state.decision { (state.decision, state.changes) = (.none, state.changes + 1) }
-                return
-            }
-            guard let result = await outcome(of: sent, state) else { return state.decision = .none }
-            await arrived(result, sent.choice, in: state)
-        }
-    }
-
-    private func arrived(_ result: OwnerResult, _ choice: MediaDecisionConfirmation?, in state: MediaCardState) async {
-        guard case .committed = result else { return state.decision = .unknown(.init(id: result.id, choice: choice)) }
-        // The lists know the receipt of an earlier visit already.
-        let isNew = state.isSending || state.decision.isUnknown
-        if state.sent(choice) { save(state) }
-        state.decision = .receipt(result)
-        change += 1
-        if state.cards > 0 { await settle(state) }
-        if isNew, state.decision.isReceipt { state.changes += 1 }
-        need(state)
-    }
-
     /// The owner has seen the receipt. One that is already gone counts as settled.
     func settle(_ state: MediaCardState) async {
         guard case .receipt(let result) = state.decision else { return }
-        do {
-            try await take(result, state)
-            state.decision = .settled(result)
-        } catch { state.issue = ownerIssue(error) }
-    }
-
-    /// Takes a receipt out of the journal. The list of answers shows the journal, so it reads again.
-    private func take(_ result: OwnerResult, _ state: MediaCardState) async throws {
-        try await port.settle(result, state.entry)
-        state.changes += 1
+        do { try await take(result, state); state.decision = .settled(result) }
+        catch { state.issue = ownerIssue(error) }
     }
 
     func clear(_ flag: MediaSuggestion, in state: MediaCardState) {
         guard !state.isBusy, let review = state.review else { return }
         (state.isClearing, state.issue) = (true, nil)
         Task {
-            do {
-                try await port.clear(flag, review)
-                state.changes += 1
-                change += 1
-            } catch { state.issue = ownerIssue(error) }
+            do { try await port.clear(flag, review); state.changes += 1; change += 1 }
+            catch { state.issue = ownerIssue(error) }
             state.isClearing = false
             need(state)
         }
     }
+}
+
+private extension MediaRoundDesk {
+    func send(_ choice: MediaDecisionConfirmation, _ review: MediaReview, _ inspected: Set<MediaOriginal>, retry: MediaSentDecision?, in state: MediaCardState) async {
+        (state.isSending, state.issue) = (true, nil)
+        defer { state.isSending = false; state.left.forEach { $0() }; state.left = [] }
+        let shown = review.inspection.flatMap { Set($0.evidence).isSubset(of: inspected) ? $0 : nil }
+        do {
+            try await state.steps.take {
+                if retry == nil, try await isHeldUp(state) { return }
+                await arrived(try await port.send(choice, review, inspected: shown, retry: retry?.id), choice, in: state)
+            }
+        } catch { await retryFailed(error, retry: retry, in: state) }
+    }
+
+    func retryFailed(_ error: any Error, retry: MediaSentDecision?, in state: MediaCardState) async {
+        if let sent = retry {
+            if await isGone(state) { state.issue = ownerIssue(error); return endLost(error, changed: true, in: state) }
+            if MediaDecisionIssue.shouldCheckReceipt(after: error) {
+                try? await state.steps.take { await finishRetry(sent, fallback: error, in: state) }
+                return
+            }
+        }
+        state.issue = error is CancellationError ? "The round changed at that moment, so nothing was sent. Press again." : ownerIssue(error)
+    }
+
+    func finishRetry(_ sent: MediaSentDecision, fallback: any Error, in state: MediaCardState) async {
+        guard let result = await outcome(of: sent, state) else { return endLost(nil, changed: false, in: state) }
+        if !result.isPending { state.issue = nil; return await arrived(result, sent.choice, in: state) }
+        state.issue = ownerIssue(fallback)
+    }
+
+    func endLost(_ error: (any Error)?, changed: Bool, in state: MediaCardState) {
+        if let issue = error as? MediaDecisionIssue, issue != .neverArrived { state.clearDeleted() }
+        (state.decision, state.changes) = (.none, state.changes + (changed ? 1 : 0))
+        if state.issue != ownerIssue(MediaDecisionIssue.roundDeleted) { need(state) }
+    }
+
+    /// An earlier decision without a final reply holds up the next one. One that is recorded does not: its receipt goes.
+    func isHeldUp(_ state: MediaCardState) async throws -> Bool {
+        guard let earlier = try await port.sent(state.entry) else { return false }
+        let result = await outcome(of: earlier, state)
+        if result?.isPending == true { state.decision = .unknown(earlier) }
+        else if let result { try await take(result, state) }
+        else if state.issue == ownerIssue(MediaDecisionIssue.roundDeleted) || state.issue == ownerIssue(MediaDecisionIssue.receiptExpired) { return true }
+        state.issue = nil
+        return result?.isPending == true
+    }
+
+    /// The reply of a sent decision. Without one it stays pending. A refusal or proof leaves the journal, and then there is none.
+    func outcome(of sent: MediaSentDecision, _ state: MediaCardState) async -> OwnerResult? {
+        do { return try await port.receipt(sent, state.entry) } catch {
+            guard await isGone(state) else { return .pending(sent.id) }
+            if let issue = error as? MediaDecisionIssue, issue != .neverArrived { state.clearDeleted() }
+            (state.issue, state.changes) = (ownerIssue(error), state.changes + 1)
+            return nil
+        }
+    }
+
+    func isGone(_ state: MediaCardState) async -> Bool { do { return try await port.sent(state.entry) == nil } catch { return false } }
+
+    /// Looks for a decision that this Mac sent and has not settled, also one of an earlier visit.
+    func reconcile(_ state: MediaCardState) async {
+        guard !state.isSending else { return }
+        try? await state.steps.take {
+            if case .receipt = state.decision { return await state.cards > 0 ? settle(state) : () }
+            guard let sent = try await port.sent(state.entry) else { return finishMissing(state) }
+            guard let result = await outcome(of: sent, state) else { return state.decision = .none }
+            await arrived(result, sent.choice, in: state)
+        }
+    }
+
+    func finishMissing(_ state: MediaCardState) {
+        guard case .unknown(let sent) = state.decision else { return }
+        if let issue = MediaDecisionIssue.ended(for: sent.id) {
+            state.issue = ownerIssue(issue); if issue != .neverArrived { state.clearDeleted() }
+        }
+        (state.decision, state.changes) = (.none, state.changes + 1)
+    }
+
+    func arrived(_ result: OwnerResult, _ choice: MediaDecisionConfirmation?, in state: MediaCardState) async {
+        guard case .committed = result else { return state.decision = .unknown(.init(id: result.id, choice: choice)) }
+        let isNew = state.isSending || state.decision.isUnknown
+        if state.sent(choice) { save(state) }
+        state.decision = .receipt(result); change += 1
+        if state.cards > 0 { await settle(state) }
+        if isNew, state.decision.isReceipt { state.changes += 1 }
+        need(state)
+    }
+
+    /// Takes a receipt out of the journal. The list of answers shows the journal, so it reads again.
+    func take(_ result: OwnerResult, _ state: MediaCardState) async throws { try await port.settle(result, state.entry); state.changes += 1 }
 }

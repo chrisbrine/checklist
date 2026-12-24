@@ -138,6 +138,7 @@ final class ChecklistRuntime {
 
     func checkPendingChanges() {
         guard let client = connection.settingsClient else { return }
+        connection.pendingNotice = nil
         Task { await connection.reconcilePending(client) }
     }
 }
