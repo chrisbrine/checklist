@@ -70,7 +70,7 @@ impl Transfers<'_> {
         assert_eq!(exact.object_version, 1);
         assert_eq!(exact.sha256, current.sha256);
         assert_eq!(row["sha256"], exact.sha256);
-        let (handle, _) = self
+        let (handle, _, _) = self
             .objects
             .read_handle(&mut db, PROJECT, &issuer, &exact)
             .await

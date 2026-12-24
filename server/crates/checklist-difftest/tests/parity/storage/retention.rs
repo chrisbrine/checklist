@@ -29,16 +29,14 @@ pub(super) async fn signed_keep_count_prunes_the_old_verified_generation_only() 
     let (mut worker, root) = private_worker(&server).await;
     let generations = capture_generations(&server, &mut worker, &root).await;
     verify_isolated_dump(&server, &root, &generations[1], &ticket, &managed).await;
+    let keep = json!({"backup_keep_count":1});
     let changed = server
-        .owner_command(
-            "backup_retention_set",
-            None,
-            &json!({"backup_keep_count":1}),
-        )
+        .owner_command("backup_retention_set", None, &keep)
         .await;
     operation_result(&server, changed, None).await;
     wait_for_retired_generation(&server, &mut worker, &generations[0]).await;
-    check_pruned_generation(&server, &root, &generations).await;
+    let managed_id = uuid::Uuid::parse_str(managed["object_id"].as_str().unwrap()).unwrap();
+    check_pruned_generation(&server, &root, &generations, managed_id).await;
 }
 
 async fn capture_generations(
@@ -78,7 +76,12 @@ async fn wait_for_retired_generation(server: &Assembly, worker: &mut PrivateWork
     .expect("automatic count retirement finished");
 }
 
-async fn check_pruned_generation(server: &Assembly, root: &Path, generations: &[String]) {
+async fn check_pruned_generation(
+    server: &Assembly,
+    root: &Path,
+    generations: &[String],
+    managed_id: uuid::Uuid,
+) {
     let newest: String =
         sqlx::query_scalar("SELECT state FROM checklist.backup_generations WHERE id=$1")
             .bind(&generations[1])
@@ -88,15 +91,9 @@ async fn check_pruned_generation(server: &Assembly, root: &Path, generations: &[
     assert_eq!(newest, "complete");
     assert!(!root.join("system/backups").join(&generations[0]).exists());
     assert!(root.join("system/backups").join(&generations[1]).is_dir());
-    let retired = server
-        .owner_command(
-            "restore_preview",
-            None,
-            &json!({
-                "backup_id":generations[0],
-            }),
-        )
-        .await;
+    assert!(root.join(sealed_key(managed_id)).is_file());
+    let args = json!({"backup_id":generations[0]});
+    let retired = server.owner_command("restore_preview", None, &args).await;
     let (status, refused) = server.terminal(&server.db.owner, None, retired).await;
     assert!(!status.is_success());
     assert_eq!(refused["error"]["code"], "BACKUP_INCOMPLETE");
@@ -112,7 +109,7 @@ async fn verify_isolated_dump(
     let generation = uuid::Uuid::parse_str(backup).expect("published backup UUID");
     let (recovery, dump) = download_verified_dump(server, root, backup, generation).await;
     let managed_id = uuid::Uuid::parse_str(managed["object_id"].as_str().unwrap()).unwrap();
-    verify_managed_ciphertext(&recovery, root, generation, managed_id).await;
+    verify_managed_ciphertext(server, &recovery, root, managed_id).await;
     let isolated = restore_isolated_dump(server, root, &dump).await;
     let restored: (String, Vec<u8>) = sqlx::query_as(
         "SELECT t.title,o.sha256::bytea FROM checklist.tickets t
@@ -187,13 +184,26 @@ async fn download_verified_dump(
     (recovery, dump)
 }
 
+fn sealed_key(managed_id: uuid::Uuid) -> String {
+    format!(
+        "system/objects/{managed_id}/{}",
+        Digest::hash(b"backup bytes")
+    )
+}
+
 async fn verify_managed_ciphertext(
+    server: &Assembly,
     recovery: &ExactStorage,
     root: &Path,
-    generation: uuid::Uuid,
     managed_id: uuid::Uuid,
 ) {
-    let managed_key = format!("system/backups/{generation}/managed/{managed_id}");
+    let q = "SELECT locator FROM checklist.backup_sealed_objects WHERE object_id=$1";
+    let managed_key: String = sqlx::query_scalar(q)
+        .bind(managed_id)
+        .fetch_one(&server.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(managed_key, sealed_key(managed_id));
     let ciphertext = fs::read(root.join(&managed_key)).unwrap();
     assert!(ciphertext.starts_with(b"age-encryption.org/v1\n"));
     assert!(

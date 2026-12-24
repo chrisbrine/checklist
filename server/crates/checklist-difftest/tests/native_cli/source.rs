@@ -60,6 +60,7 @@ async fn pinned_codex_broker_submits_its_source_capture_for_review() {
         "work_claim",
         "work_submit",
         "attachment_add",
+        "task_get",
         "review_context",
     ]
     .map(str::to_owned)

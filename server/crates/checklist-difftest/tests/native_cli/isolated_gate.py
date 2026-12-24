@@ -236,7 +236,8 @@ def capture_source(wire, session, config, claim):
         refused = codex_tool_reply(wire, request_id, session, "work_source_capture",
                                    dict(args, additional_paths=[path]))
         assert refused["result"]["isError"] is True, "broker accepted an unscoped selection"
-        assert refused["result"]["structuredContent"]["error"]["code"] == "SOURCE_PATH_OUTSIDE_SCOPE"
+        assert (refused["result"]["structuredContent"]["error"]["code"],
+                refused["result"]["structuredContent"]["error"]["details"]["field"]) == ("INVALID_INPUT", "additional_paths")
     submission = submit_arguments(config, claim)
     submission["evidence_manifest"] = {"kind": "source", "source_capture": {
         "capture_id": receipt["capture_id"], "sha256": receipt["sha256"],
@@ -250,7 +251,6 @@ def codex_diagnostics(wire, request_id, conversation, config):
     refused = codex_tool_reply(wire, request_id + 1, conversation, "work_claim", claim_arguments(config))
     assert refused["result"]["isError"] is True
     assert refused["result"]["structuredContent"]["error"]["code"] == "BROKER_REQUIRED"
-
 
 def forged_registry_id(provider, profile, workspace, uid):
     conversation = str(uuid4())

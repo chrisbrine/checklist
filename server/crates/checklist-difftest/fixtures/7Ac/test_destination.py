@@ -102,13 +102,21 @@ class Destination(unittest.TestCase):
             schema = verify_definitions(db, VIEW_READS, grants)
             expected = verifier.database_graph(db, schema)
             row = db.one("SELECT json_build_array(id,title) FROM checklist.tickets ORDER BY id LIMIT 1")
+            target_seq = db.one("SELECT json_build_array(last_value,is_called) FROM checklist.epic_ref_targets_id_seq")
         ident, title = map(literal, row)
         try:
             self.mutate(f"UPDATE checklist.tickets SET title='7Ac graph fixture' WHERE id={ident}")
             with self.assertRaisesRegex(Refusal, "graph changed"):
                 verifier.require_current_graph({"schema_acl_sha256": grants}, expected)
         finally:
-            self.mutate(f"UPDATE checklist.tickets SET title={title} WHERE id={ident}")
+            called = "true" if target_seq[1] else "false"
+            self.mutate(
+                f"UPDATE checklist.tickets SET title={title} WHERE id={ident}; "
+                "DELETE FROM checklist.epic_ref_targets WHERE target='7Ac graph fixture' "
+                "AND NOT EXISTS (SELECT FROM checklist.epic_ref_edges WHERE target=epic_ref_targets.id) "
+                "AND NOT EXISTS (SELECT FROM checklist.epic_ref_shape_keys WHERE target=epic_ref_targets.id); "
+                f"SELECT setval('checklist.epic_ref_targets_id_seq',{int(target_seq[0])},{called})"
+            )
         verifier.require_current_graph({"schema_acl_sha256": grants}, expected)
 
         for target, permission, initially_public in (

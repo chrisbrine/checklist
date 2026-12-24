@@ -11,7 +11,8 @@ path = "../../crates/checklist-difftest/tests/media_intake/selected.rs"
 
 [dependencies]
 checklist-api = { path = "../../crates/checklist-api-http" }
-checklist-object-operations = { path = "../../crates/checklist-object-operations" }
+checklist-api-registry = { path = "../../crates/checklist-api-registry" }
+checklist-object-operations = { path = "../../crates/checklist-object-operations", features = ["difftest-fixture"] }
 checklist-transfer-edge = { path = "../../crates/checklist-transfer-edge" }
 checklist-domain = { path = "../../crates/checklist-domain" }
 checklist-store-admission = { path = "../../crates/checklist-store-admission" }

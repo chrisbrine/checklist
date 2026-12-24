@@ -321,7 +321,8 @@ async fn verify_retained_bytes(
 ) {
     let retained_live: String = sqlx::query_scalar(
         "SELECT o.object_key FROM checklist.objects o JOIN checklist.storage_job_items i ON i.object_id=o.id
-         JOIN checklist.object_references r ON r.object_id=o.id AND r.ref_kind='object_series' AND r.active
+         JOIN checklist.object_references r ON r.object_id=o.id AND r.ref_kind='media_candidate'
+           AND r.ref_id='external-shared-candidate' AND r.active
          WHERE o.id=$1 AND o.state='available' AND i.job_id=$2 AND i.section='files'
            AND i.state='retained' AND i.reason='shared_reference'
            AND NOT EXISTS(SELECT FROM checklist.object_removal_intents WHERE object_id=o.id)",
@@ -377,14 +378,12 @@ async fn owner_data(server: &Assembly, project: Option<&str>, method: &str, args
 
 async fn seed_round_references(pool: &PgPool, round: &str, moved: Uuid, retained: Uuid) {
     let mut db = pool.begin().await.unwrap();
-    // Model an imported candidate that owns the original on its own. The
-    // other candidate has a separate, still-live uploaded-object reference.
-    assert_eq!(sqlx::query(
-        "UPDATE checklist.object_references SET active=false WHERE object_id=$1 AND ref_kind='object_series' AND active",
-    ).bind(moved).execute(&mut *db).await.unwrap().rows_affected(), 1);
-    for (object, candidate) in [
-        (moved, "owned-trash-candidate"),
-        (retained, "shared-trash-candidate"),
+    // Model one candidate that owns its original on its own, and another whose
+    // original also has an active external reference outside the deleted round.
+    for (object, candidate, owner_round) in [
+        (moved, "owned-trash-candidate", Some(round)),
+        (retained, "shared-trash-candidate", Some(round)),
+        (retained, "external-shared-candidate", None),
     ] {
         sqlx::query(
             "INSERT INTO checklist.media_records(id,project_id,revision,family,round_id,details)
@@ -392,7 +391,7 @@ async fn seed_round_references(pool: &PgPool, round: &str, moved: Uuid, retained
         )
         .bind(candidate)
         .bind(PROJECT)
-        .bind(round)
+        .bind(owner_round)
         .execute(&mut *db)
         .await
         .unwrap();

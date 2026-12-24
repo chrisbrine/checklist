@@ -16,7 +16,7 @@ pub mod identity_fixture;
 use checklist_domain::media_authoring::sha256;
 use checklist_object_operations::{
     backend::{BucketNames, Locator, Maintenance, MaintenanceEndpoint, ObjectProof, Signer},
-    reads::{Read, Representation},
+    reads::Read,
     uploads::{CommitOutcome, Reserve},
     versions::{Issuer, Kind, Objects},
 };

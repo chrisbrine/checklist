@@ -97,14 +97,33 @@ async fn assert_inbox(
         &[("surface", "requests"), ("owner_inbox_status", "open")],
     )
     .await;
-    let inbox = &inbox["owner_inbox"];
-    let visible = rows(inbox, "rows");
+    let visible = rows(&inbox["owner_inbox"], "rows");
     assert!(visible.iter().any(|row| row["id"] == request["id"]));
-    assert!(visible.iter().any(|row| row["id"] == ready["id"]
+    assert!(visible.iter().all(|row| row["kind"] != "media"
+        && row["id"] != ready["id"]
+        && row["id"] != parked["id"]));
+    let media = query(
+        server,
+        &server.db.owner,
+        "/v1/workspace",
+        &[
+            ("surface", "requests"),
+            ("owner_inbox_status", "open"),
+            ("owner_inbox_kind", "media"),
+        ],
+    )
+    .await;
+    let media_rows = rows(&media["owner_inbox"], "rows");
+    assert!(media_rows.iter().any(|row| row["kind"] == "media"
+        && row["id"] == ready["id"]
         && row["round_id"] == round["id"]
         && row["round_state"] == "draft"
         && row["publication_ready"] == true));
-    assert!(visible.iter().all(|row| row["id"] != parked["id"]));
+    assert!(
+        media_rows
+            .iter()
+            .all(|row| row["id"] != parked["id"] && row["id"] != request["id"])
+    );
 }
 
 async fn answer_request(server: &Assembly, request: &Value) -> Value {

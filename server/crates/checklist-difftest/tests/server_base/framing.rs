@@ -90,7 +90,7 @@ pub(super) async fn checks_total_frame_bytes_and_json_depth() {
             .err(),
         Some(FrameError::TooLarge)
     );
-    let dense = Body::from("[".to_owned() + &"0,".repeat(200_000) + "0]");
+    let dense = Body::from("[".to_owned() + &"0,".repeat(TRANSIENT_BYTES / 256 + 1) + "0]");
     assert_eq!(
         budget
             .receive(&headers, dense, FrameKind::Ordinary)
@@ -141,54 +141,37 @@ pub(super) async fn shared_decoded_bytes_exhaust_before_document_slots() {
         header::CONTENT_LENGTH,
         HeaderValue::from(DOCUMENT_FRAME_BYTES),
     )]);
-    let frame = Arc::new(
-        budget
-            .receive(
-                &document,
-                string_frame(DOCUMENT_FRAME_BYTES),
-                FrameKind::Document,
-            )
-            .await
-            .unwrap(),
-    );
-    let retained = frame.clone().decode::<String>().unwrap();
-    assert_eq!(retained.len(), DOCUMENT_FRAME_BYTES - 2);
-    assert!(matches!(
-        frame.clone().decode::<String>(),
-        Err(FrameError::Busy)
-    ));
-    drop(frame);
-    assert!(matches!(
-        budget
-            .receive(
-                &document,
-                string_frame(DOCUMENT_FRAME_BYTES),
-                FrameKind::Document
-            )
-            .await,
-        Err(FrameError::Busy)
-    ));
+    let doc = || {
+        budget.receive(
+            &document,
+            string_frame(DOCUMENT_FRAME_BYTES),
+            FrameKind::Document,
+        )
+    };
+    let mut retained = Vec::new();
+    for index in 0..(TRANSIENT_BYTES / (DOCUMENT_FRAME_BYTES * 5)) {
+        let frame = Arc::new(doc().await.unwrap());
+        let decoded = frame.clone().decode::<String>().unwrap();
+        assert_eq!(decoded.len(), DOCUMENT_FRAME_BYTES - 2);
+        if index == 0 {
+            assert!(matches!(
+                frame.clone().decode::<String>(),
+                Err(FrameError::Busy)
+            ));
+        }
+        retained.push(decoded);
+    }
+    assert!(matches!(doc().await, Err(FrameError::Busy)));
     let small = HeaderMap::from_iter([(header::CONTENT_LENGTH, HeaderValue::from_static("4"))]);
-    let tiny = budget
-        .receive(&small, Body::from("null"), FrameKind::Document)
-        .await
-        .unwrap();
-    let other = budget
-        .receive(&small, Body::from("null"), FrameKind::Document)
-        .await
-        .unwrap();
-    assert_eq!(tiny.as_bytes(), other.as_bytes());
-    drop(retained);
-    assert!(
-        budget
-            .receive(
-                &document,
-                string_frame(DOCUMENT_FRAME_BYTES),
-                FrameKind::Document
-            )
+    for _ in 0..2 {
+        let tiny = budget
+            .receive(&small, Body::from("null"), FrameKind::Document)
             .await
-            .is_ok()
-    );
+            .unwrap();
+        assert_eq!(tiny.as_bytes(), b"null");
+    }
+    drop(retained);
+    assert!(doc().await.is_ok());
 }
 
 pub(super) fn stored_parts_enforce_count_order_length_digest_and_decode_budget() {
@@ -237,9 +220,16 @@ fn check_stored_dimensions(budget: &FrameBudget, sha: [u8; 32]) {
 }
 
 fn check_stored_decode_budget(budget: FrameBudget) {
-    static BLOCK: [u8; PART_BYTES] = [b'x'; PART_BYTES];
-    static OVERLONG: [u8; PART_BYTES + 1] = [b'x'; PART_BYTES + 1];
-    let hash = parse_hash("a06c26cbac8b80704f420222dae5658b88ff2da96702d12ef7a4223e9361f7c1");
+    let mut dense = vec![b','; PART_BYTES];
+    for slot in dense.iter_mut().step_by(2) {
+        *slot = b'0';
+    }
+    let overlong = vec![b'x'; PART_BYTES + 1];
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    for _ in 0..STORED_ENVELOPE_PARTS {
+        digest.update(&dense);
+    }
+    let hash: [u8; 32] = digest.finish().as_ref().try_into().unwrap();
     let full = || {
         StoredParts::begin(
             budget.clone(),
@@ -250,12 +240,12 @@ fn check_stored_decode_budget(budget: FrameBudget) {
         .unwrap()
     };
     assert!(matches!(
-        full().push(0, &OVERLONG),
+        full().push(0, &overlong),
         Err(FrameError::TooLarge)
     ));
     let mut assembler = full();
     for ordinal in 0..STORED_ENVELOPE_PARTS {
-        assembler = assembler.push(ordinal, &BLOCK).unwrap();
+        assembler = assembler.push(ordinal, &dense).unwrap();
     }
     let assembled = assembler.finish().unwrap();
     assert_eq!(assembled.as_bytes().len(), STORED_ENVELOPE_BYTES);

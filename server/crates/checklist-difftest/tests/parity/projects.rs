@@ -160,10 +160,11 @@ async fn epic_selector_returns_the_exact_epic_within_the_project() {
             owner,
             &[("epic_id", "epic")],
         ),
-        StatusCode::OK,
+        StatusCode::NOT_FOUND,
     )
     .await;
-    assert_eq!(foreign["data"]["groups"], json!([]));
+    assert_eq!(foreign["error"]["code"], "NOT_FOUND");
+    assert_eq!(foreign["error"]["details"]["field"], "epic_id");
     let ambiguous =
         send(server.get_query(&path, owner, &[("epic_id", "epic"), ("key", "ID-E1")])).await;
     assert_eq!(ambiguous.status(), StatusCode::BAD_REQUEST);

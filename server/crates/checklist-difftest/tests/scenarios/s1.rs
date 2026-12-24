@@ -315,12 +315,12 @@ impl Broker {
             "work_claim",
             "work_submit",
             "attachment_add",
+            "task_get",
             "session_inbox",
             "message_ack",
         ]
-        .into_iter()
         .map(str::to_owned)
-        .collect();
+        .into();
         assert_eq!(binding.binding_scope, "codex_cli");
         let (mut machine, capture) =
             fixture_machine(server, &binding, artifact["capture"].clone()).await;
@@ -388,7 +388,6 @@ impl Broker {
         assert_eq!(frame["id"], request["id"]);
         frame
     }
-
     async fn call(&mut self, method: &str, mut args: Value) -> Value {
         args["project_id"] = json!(PROJECT);
         let reply = self

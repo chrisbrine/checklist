@@ -252,7 +252,8 @@ async fn fenced_claim_cannot_checkpoint_or_recover_without_current_evidence() {
     seed_project(&server).await;
     let caps = [CAPS, &["work_recover"]].concat();
     let (key, machine) = server.machine(&caps).await;
-    let identity = binding("worker", "recover-exact-generation", &caps);
+    let mut identity = binding("worker", "recover-exact-generation", &caps);
+    identity.roles.insert("reviewer".into());
     let actor = server.enroll(&machine, &key, &identity).await;
     let ticket = queued_ticket(&server, "Generation-fenced claim").await;
     let attempt = data(
@@ -260,14 +261,24 @@ async fn fenced_claim_cannot_checkpoint_or_recover_without_current_evidence() {
         "active work before re-enrollment",
     )
     .await;
-    let renewed = server.enroll(&machine, &key, &identity).await;
-    let baseline: Value = crate::assembly::reference::fixture("3C", AUTHORITY);
-    assert_eq!(renewed.issuer_id, actor.issuer_id);
-    assert_ne!(renewed.issuer_generation, actor.issuer_generation);
+    let carried = server.enroll(&machine, &key, &identity).await;
+    assert_eq!(carried.issuer_id, actor.issuer_id);
+    assert_ne!(carried.issuer_generation, actor.issuer_generation);
     let mut checkpoint = claim_authority(&attempt);
-    checkpoint["progress"] = json!("Stale generation must not checkpoint");
+    checkpoint["progress"] = json!("Same-binding re-enrollment keeps active claim");
+    let carried_cp = data(
+        worker_intent(&server, &carried, "work_checkpoint", &checkpoint).await,
+        "same-binding re-enrollment carries active claim",
+    )
+    .await;
+    assert!(identity.roles.remove("reviewer"));
+    let fenced = server.enroll(&machine, &key, &identity).await;
+    let baseline: Value = crate::assembly::reference::fixture("3C", AUTHORITY);
+    assert_eq!(fenced.issuer_id, actor.issuer_id);
+    assert_ne!(fenced.issuer_generation, carried.issuer_generation);
+    checkpoint["progress"] = json!("Role-changed generation must not checkpoint");
     let (_, refused) =
-        wire(worker_intent(&server, &renewed, "work_checkpoint", &checkpoint).await).await;
+        wire(worker_intent(&server, &fenced, "work_checkpoint", &checkpoint).await).await;
     assert_eq!(
         refused["error"]["code"],
         baseline["recovery"]["stale_generation"]
@@ -276,7 +287,7 @@ async fn fenced_claim_cannot_checkpoint_or_recover_without_current_evidence() {
     let revision = ticket_revision(&server, &ticket).await;
     let response = server.owner_command("work_recover", Some(PROJECT), &json!({
         "task_id":ticket,"attempt_id":attempt["id"],"expected_revision":revision,
-        "expected_attempt_revision":attempt["revision"],
+        "expected_attempt_revision":carried_cp["revision"],
         "reason":"Recovery needs exact protected evidence","action":"confirm_stopped_revoke",
     })).await;
     let (_, refused) = wire(response).await;
