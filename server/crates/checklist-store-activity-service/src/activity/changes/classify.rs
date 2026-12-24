@@ -1,48 +1,14 @@
 //! Meaningful change classification, low-value edit grouping, and source refs (CL-642).
 
-mod kinds;
 #[cfg(test)]
 mod tests;
 
-pub(super) use kinds::{classify_kind, summarize_delta};
 use super::queries::{HydratedContext, MessageMeta, RawEvent, RecordKey};
-use kinds::is_meaningful_project_event;
+pub(super) use checklist_store_activity::{
+    ChangeCategory, classify_kind, is_meaningful_project_event, summarize_delta,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
-/// Semantic change category exposed by `changes_list`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChangeCategory {
-    Ownership,
-    Direction,
-    Answer,
-    Blocker,
-    Outcome,
-    Evidence,
-    Membership,
-    Note,
-    LowValueEdit,
-}
-
-impl ChangeCategory {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::Ownership => "ownership",
-            Self::Direction => "direction",
-            Self::Answer => "answer",
-            Self::Blocker => "blocker",
-            Self::Outcome => "outcome",
-            Self::Evidence => "evidence",
-            Self::Membership => "membership",
-            Self::Note => "note",
-            Self::LowValueEdit => "low_value_edit",
-        }
-    }
-
-    pub(super) fn actionable(self) -> bool {
-        !matches!(self, Self::LowValueEdit | Self::Note)
-    }
-}
 
 struct PendingGroup {
     subject_key: String,
@@ -107,7 +73,13 @@ fn step_page_row(
         subject["id"].as_str().unwrap_or(&row.entity_id)
     );
     if category == ChangeCategory::LowValueEdit {
-        return push_low_value(pending, out, last_emitted, limit, (row, subject, subject_key));
+        return push_low_value(
+            pending,
+            out,
+            last_emitted,
+            limit,
+            (row, subject, subject_key),
+        );
     }
     if !flush_group(pending, out, last_emitted, limit) || out.len() >= limit {
         return false;
@@ -254,8 +226,15 @@ fn source_ref(row: &RawEvent, msg: Option<&MessageMeta>) -> Value {
         reference["message_id"] = json!(m.id);
     }
     let keys = [
-        "attempt_id", "request_id", "review_id", "review_request_id",
-        "attachment_id", "relation_id", "manifest_id", "task_id", "triage_id",
+        "attempt_id",
+        "request_id",
+        "review_id",
+        "review_request_id",
+        "attachment_id",
+        "relation_id",
+        "manifest_id",
+        "task_id",
+        "triage_id",
     ];
     for key in keys {
         if let Some(val) = row.payload[key].as_str() {

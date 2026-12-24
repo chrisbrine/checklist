@@ -107,11 +107,9 @@ async fn workflow(
             }
             fields[field] = json!(value);
         }
-        registry
-            .0
-            .config
-            .identity
-            .workflow_read(bearer(&parts.headers)?, Some(&project), method, &fields)
+        let (tok, cur) = (bearer(&parts.headers)?, Some(&registry.0.cursor));
+        let id = &registry.0.config.identity;
+        id.workflow_read_with_cursor(tok, Some(&project), method, &fields, cur)
             .await
     }
     .await;

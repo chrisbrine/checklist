@@ -4,13 +4,48 @@ pub mod assembly;
 
 /// Snapshot and cursor types for credential-bound resource projections.
 pub mod activity {
+    use checklist_domain::identity::Audience;
+    use checklist_store_activity_service::activity::mint_changes_continuation;
     pub use checklist_store_activity_service::activity::{
-        ActivityRequest, ActivitySubject, AuthorizeActivity, Coverage, Cursor, CursorKey,
-        prepare_covered_bootstrap,
+        ActivityRequest, ActivitySubject, AuthorizeActivity, ChangesCursorOrigin,
+        ChangesScopeTarget, Coverage, Cursor, CursorKey, prepare_covered_bootstrap,
     };
     use checklist_store_core::Error;
+    use checklist_store_projects::ReadError;
     use serde_json::{Value, json};
     use sqlx::PgConnection;
+
+    pub async fn mint_scoped_changes_continuation(
+        ctx: &crate::assembly::ReadContext<'_>,
+        db: &mut PgConnection,
+        (access, aud): (&str, Audience),
+        key: &CursorKey,
+        (target, origin): (ChangesScopeTarget<'_>, ChangesCursorOrigin),
+    ) -> Result<Value, ReadError> {
+        let project = match target {
+            ChangesScopeTarget::Task { project_id, .. }
+            | ChangesScopeTarget::Triage { project_id, .. } => Some(project_id),
+            ChangesScopeTarget::MyWork { project_id, .. } => project_id,
+        };
+        let req = ActivityRequest {
+            method: "changes_list",
+            project,
+        };
+        let cov = match ctx.authorize_activity(db, access, aud, req).await {
+            Ok(c) => Some(c),
+            Err(Error::Unauthorized) => None,
+            Err(e) => return Err(e.into()),
+        };
+        mint_changes_continuation(
+            db,
+            cov.as_ref(),
+            ctx.primary.identity(),
+            key,
+            target,
+            origin,
+        )
+        .await
+    }
 
     pub async fn workspace_projects(
         db: &mut PgConnection,

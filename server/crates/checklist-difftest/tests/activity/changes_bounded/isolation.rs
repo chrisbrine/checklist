@@ -5,7 +5,7 @@ use super::isolation_seed::{
     PROJ_A, PROJ_B, SHARED_CONV_MSG, SHARED_MSG, SHARED_TASK, SHARED_TRIAGE,
     seed_two_projects_with_repeated_ids,
 };
-use checklist_store_activity_service::activity::ChangesQuery;
+use checklist_store_activity_service::activity::ChangesReadQuery;
 use checklist_store_core::Identity;
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::Store;
@@ -37,24 +37,26 @@ pub(super) fn my_work<'a>(
     project: Option<&'a str>,
     cursor: Option<&'a str>,
     limit: i64,
-) -> ChangesQuery<'a> {
-    ChangesQuery {
+) -> ChangesReadQuery<'a> {
+    ChangesReadQuery {
         project,
         task: None,
         triage: None,
         scope: Some("my_work"),
         cursor,
+        start_from: cursor.is_none().then_some("beginning_of_history"),
         limit: Some(limit),
     }
 }
 
-fn task_query(cursor: Option<&str>, limit: i64) -> ChangesQuery<'_> {
-    ChangesQuery {
+fn task_query(cursor: Option<&str>, limit: i64) -> ChangesReadQuery<'_> {
+    ChangesReadQuery {
         project: Some(PROJ_A),
         task: Some(SHARED_TASK),
         triage: None,
         scope: Some("task"),
         cursor,
+        start_from: cursor.is_none().then_some("beginning_of_history"),
         limit: Some(limit),
     }
 }
@@ -243,7 +245,7 @@ async fn assert_incarnation_change_resets_cursor(env: &BoundedEnv, old_owner_cur
     let stale_auth = ActivityAuthority::new(next_svc.clone(), &env.worker_a.access_token).unwrap();
     assert_read_code(
         next_store
-            .activity_changes(&stale_auth, &env.key, my_work(None, None, 10))
+            .activity_changes_anchored(&stale_auth, &env.key, my_work(None, None, 10))
             .await,
         "FORBIDDEN",
     );
@@ -263,7 +265,7 @@ async fn assert_incarnation_change_resets_cursor(env: &BoundedEnv, old_owner_cur
     let task_query = task_query(Some(old_owner_cursor), 10);
     assert_read_code(
         next_store
-            .activity_changes(&owner_auth, &env.key, task_query)
+            .activity_changes_anchored(&owner_auth, &env.key, task_query)
             .await,
         "CURSOR_RESET",
     );

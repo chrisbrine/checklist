@@ -69,6 +69,14 @@ impl Store {
     ) -> Result<Value, ReadError> {
         service::activity_changes(&self.primary, &Authority(auth), key, query).await
     }
+    pub async fn activity_changes_anchored(
+        &self,
+        auth: &impl AuthorizeActivity,
+        key: &CursorKey,
+        query: service::ChangesReadQuery<'_>,
+    ) -> Result<Value, ReadError> {
+        service::activity_changes_anchored(&self.primary, &Authority(auth), key, query).await
+    }
     /// One check that sends its notes.
     pub async fn observe_activity_health(
         &self,

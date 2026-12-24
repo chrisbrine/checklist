@@ -101,13 +101,57 @@ impl IdentityService {
         Ok(result)
     }
 
-    pub async fn my_work(&self, access: &str, args: &Value, key: &[u8; 32]) -> Result<Value, ReadError> {
+    pub async fn my_work(
+        &self,
+        access: &str,
+        args: &Value,
+        key: &[u8; 32],
+    ) -> Result<Value, ReadError> {
+        self.my_work_with_cursor(access, args, key, None).await
+    }
+
+    pub async fn my_work_with_cursor(
+        &self,
+        access: &str,
+        args: &Value,
+        key: &[u8; 32],
+        cursor: Option<&CursorKey>,
+    ) -> Result<Value, ReadError> {
         use checklist_store_agent_service::my_work::{MyWorkCaller, MyWorkQuery, read_my_work};
+        use checklist_store_identity_service::activity::{
+            ChangesCursorOrigin, ChangesScopeTarget, mint_scoped_changes_continuation,
+        };
         let query = MyWorkQuery::from_args(args)?;
-        let (mut tx, s) = self.scoped_snapshot(access, audience(access)?).await?;
-        let projects = live_actions::authorize_my_work(&mut tx, &super::owner::credential_identity(&s), query.project_id).await?;
-        let caller = MyWorkCaller { session_id: s.issuer_id(), generation: s.generation(), authority_epoch: s.authority_epoch(), identity: self.primary.identity(), projects: &projects };
-        let result = read_my_work(&mut tx, caller, query, key).await?;
+        let aud = audience(access)?;
+        let (mut tx, s) = self.scoped_snapshot(access, aud).await?;
+        let projects = live_actions::authorize_my_work(
+            &mut tx,
+            &super::owner::credential_identity(&s),
+            query.project_id,
+        )
+        .await?;
+        let caller = MyWorkCaller {
+            session_id: s.issuer_id(),
+            generation: s.generation(),
+            authority_epoch: s.authority_epoch(),
+            identity: self.primary.identity(),
+            projects: &projects,
+        };
+        let mut result = read_my_work(&mut tx, caller, query, key).await?;
+        if let Some(ck) = cursor {
+            let target = ChangesScopeTarget::MyWork {
+                project_id: query.project_id,
+                session_id: s.issuer_id(),
+            };
+            result["changes_continuation"] = mint_scoped_changes_continuation(
+                &self.read_context(),
+                &mut tx,
+                (access, aud),
+                ck,
+                (target, ChangesCursorOrigin::MyWork),
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(result)
     }

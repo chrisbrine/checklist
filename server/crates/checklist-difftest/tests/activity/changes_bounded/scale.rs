@@ -2,7 +2,7 @@
 
 use super::harness::{BoundedEnv, bulk_seed_interleaved_events, revoke_default_projects};
 use super::harness_metrics::{CallMetrics, log_metric};
-use checklist_store_activity_service::activity::ChangesQuery;
+use checklist_store_activity_service::activity::ChangesReadQuery;
 use serde_json::Value;
 
 const PAYLOAD_BYTES: i32 = 2048;
@@ -13,7 +13,9 @@ pub(super) async fn scale_curve_1_to_64_projects() {
         revoke_default_projects(&env.fixture.pool, &env.worker_a.issuer_id).await;
         let projects = env.seed_projects_and_claims(count, true).await;
         bulk_seed_interleaved_events(&env.fixture.pool, &projects, 400, PAYLOAD_BYTES, false).await;
-        let (reply, metrics) = env.measure_call(&env.worker_a, my_work_query(100)).await;
+        let (reply, metrics) = env
+            .measure_call(&env.worker_a, my_work_query(None, 100))
+            .await;
         assert_eq!(reply["scope"]["project_count"], count);
         assert_eq!(reply["count"], 100);
         assert_eq!(reply["has_more"], true);
@@ -26,20 +28,27 @@ pub(super) async fn scale_curve_1_to_64_projects() {
     }
 }
 
-pub(super) async fn scale_64_projects_full_scope() {
+async fn measure_64_projects(reverse: bool) -> (Value, CallMetrics) {
     let env = BoundedEnv::new().await;
     revoke_default_projects(&env.fixture.pool, &env.worker_a.issuer_id).await;
     let projects = env.seed_projects_and_claims(64, true).await;
-    bulk_seed_interleaved_events(&env.fixture.pool, &projects, 400, PAYLOAD_BYTES, false).await;
-    let (reply, metrics) = env.measure_call(&env.worker_a, my_work_query(100)).await;
+    bulk_seed_interleaved_events(&env.fixture.pool, &projects, 400, PAYLOAD_BYTES, reverse).await;
+    let (reply, metrics) = env
+        .measure_call(&env.worker_a, my_work_query(None, 100))
+        .await;
     assert_eq!(reply["scope"]["project_count"], 64);
     assert_eq!(reply["count"], 100);
     assert_eq!(reply["has_more"], true);
     assert!(
         metrics.rows.events <= 2_500,
-        "expected bounded events rows, got {}",
+        "events rows must stay bounded (reverse={reverse}, rows={})",
         metrics.rows.events
     );
+    (reply, metrics)
+}
+
+pub(super) async fn scale_64_projects_full_scope() {
+    let (reply, metrics) = measure_64_projects(false).await;
     assert!(
         metrics.call_peak_live_bytes > 0 && metrics.call_peak_live_bytes < 25 * 1024 * 1024,
         "per-call peak live heap must stay bounded (<25 MiB vs ~90 MiB before), got {} bytes",
@@ -49,20 +58,8 @@ pub(super) async fn scale_64_projects_full_scope() {
 }
 
 pub(super) async fn scale_64_projects_reverse_order() {
-    let env = BoundedEnv::new().await;
-    revoke_default_projects(&env.fixture.pool, &env.worker_a.issuer_id).await;
-    let projects = env.seed_projects_and_claims(64, true).await;
-    bulk_seed_interleaved_events(&env.fixture.pool, &projects, 400, PAYLOAD_BYTES, true).await;
-    let (reply, metrics) = env.measure_call(&env.worker_a, my_work_query(100)).await;
-    assert_eq!(reply["scope"]["project_count"], 64);
-    assert_eq!(reply["count"], 100);
-    assert_eq!(reply["has_more"], true);
+    let (reply, metrics) = measure_64_projects(true).await;
     assert_eq!(reply["changes"][0]["project_id"], "cl716-p-63");
-    assert!(
-        metrics.rows.events <= 2_500,
-        "reverse-order events rows must stay bounded, got {}",
-        metrics.rows.events
-    );
     assert!(
         metrics.rows.tickets <= 64,
         "only the 1 retained project's ticket should hydrate (rows={})",
@@ -77,18 +74,13 @@ pub(super) async fn scale_single_busy_project_in_64_scope() {
     let projects = env.seed_projects_and_claims(64, true).await;
     let busy = vec![projects[37].clone()];
     bulk_seed_interleaved_events(&env.fixture.pool, &busy, 1200, PAYLOAD_BYTES, false).await;
-    let (reply, metrics) = env.measure_call(&env.worker_a, my_work_query(100)).await;
+    let (reply, metrics) = env
+        .measure_call(&env.worker_a, my_work_query(None, 100))
+        .await;
     assert_single_busy_64_reply(&reply, &metrics, &projects[37]);
     log_metric("single_busy_in_64", 64, &reply, metrics);
 
-    let explicit = ChangesQuery {
-        project: Some(&projects[37]),
-        task: None,
-        triage: None,
-        scope: Some("my_work"),
-        cursor: None,
-        limit: Some(100),
-    };
+    let explicit = my_work_query(Some(&projects[37]), 100);
     let (single_reply, single_metrics) = env.measure_call(&env.worker_a, explicit).await;
     assert_eq!(single_reply["count"], 100);
     assert_eq!(single_reply["has_more"], true);
@@ -123,7 +115,9 @@ pub(super) async fn scale_sparse_64_projects() {
         .map(|i| projects[i].clone())
         .collect();
     bulk_seed_interleaved_events(&env.fixture.pool, &active, 3, PAYLOAD_BYTES, false).await;
-    let (reply, metrics) = env.measure_call(&env.worker_a, my_work_query(50)).await;
+    let (reply, metrics) = env
+        .measure_call(&env.worker_a, my_work_query(None, 50))
+        .await;
     assert_eq!(reply["scope"]["project_count"], 64);
     assert_eq!(reply["count"], 21);
     assert_eq!(reply["has_more"], false);
@@ -140,13 +134,14 @@ pub(super) async fn scale_sparse_64_projects() {
     log_metric("sparse_64", 64, &reply, metrics);
 }
 
-fn my_work_query(limit: i64) -> ChangesQuery<'static> {
-    ChangesQuery {
-        project: None,
+fn my_work_query(project: Option<&str>, limit: i64) -> ChangesReadQuery<'_> {
+    ChangesReadQuery {
+        project,
         task: None,
         triage: None,
         scope: Some("my_work"),
         cursor: None,
+        start_from: Some("beginning_of_history"),
         limit: Some(limit),
     }
 }

@@ -1,7 +1,7 @@
 //! Ordered-oracle paging parity under concurrent writes, filtered noise, and grouped edits (CL-716 item 2).
 
 use super::harness::{BoundedEnv, SeedEvent, append_seed_events, revoke_default_projects};
-use checklist_store_activity_service::activity::ChangesQuery;
+use checklist_store_activity_service::activity::ChangesReadQuery;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -103,13 +103,14 @@ async fn run_writer_rounds(
     }
 }
 
-fn my_work(cursor: Option<&str>, limit: i64) -> ChangesQuery<'_> {
-    ChangesQuery {
+fn my_work(cursor: Option<&str>, limit: i64) -> ChangesReadQuery<'_> {
+    ChangesReadQuery {
         project: None,
         task: None,
         triage: None,
         scope: Some("my_work"),
         cursor,
+        start_from: None,
         limit: Some(limit),
     }
 }

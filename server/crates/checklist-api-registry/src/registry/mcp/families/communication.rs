@@ -27,7 +27,7 @@ fn messages(tools: &mut Vec<Tool>) {
         Tool::write("wait_notice_send", &["command_id", "project_id", "notice_plan_id", "destination_keys", "body_overrides"], &["command_id", "project_id", "notice_plan_id"]).roles(&PICKUP_ROLES),
         Tool::read("message_delivery_list", &["project_id", "message_id", "task_id", "triage_id"], &["project_id", "message_id"]).roles(&["worker", "reviewer"]),
         Tool::read("history_list", &["project_id", "task_id", "triage_id", "epic_id", "conversation_id", "entity", "cursor", "limit"], &["project_id"]).roles(&["worker", "reviewer"]),
-        Tool::read("changes_list", &["project_id", "task_id", "triage_id", "scope", "cursor", "limit"], &[]).with_actions(read_roles(worker_read("changes_list"), PICKUP_ROLES)),
+        Tool::read("changes_list", &["project_id", "task_id", "triage_id", "scope", "cursor", "start_from", "limit"], &[]).with_actions(read_roles(worker_read("changes_list"), PICKUP_ROLES)),
     ]);
 }
 
@@ -47,87 +47,61 @@ fn sessions(tools: &mut Vec<Tool>) {
     ]);
 }
 
+fn parts(s: &str) -> Vec<&str> {
+    s.split_whitespace().collect()
+}
+
 fn policy(tools: &mut Vec<Tool>) {
+    let wr = &["worker", "reviewer"];
     tools.extend([
-        Tool::read("policy_get", &["project_id", "revision"], &["project_id"])
-            .roles(&["worker", "reviewer"]),
+        Tool::read("policy_get", &parts("project_id revision"), &["project_id"]).roles(wr),
         Tool::read(
             "policy_preview",
-            &["project_id", "policy", "mode"],
-            &["project_id", "policy"],
+            &parts("project_id policy mode"),
+            &parts("project_id policy"),
         )
         .described("Validate project rules and preview their effect without writing."),
         Tool::command("policy_propose", &["policy"], &["mode"])
             .described("Save a project policy proposal with its preview digest."),
         Tool::command(
             "policy_apply",
-            &["expected_revision", "reason"],
-            &["policy", "mode", "proposal_id", "digest"],
+            &parts("expected_revision reason"),
+            &parts("policy mode proposal_id digest"),
         )
         .described(
             "Apply revised project rules or an unchanged proposal at the current project revision.",
         ),
         Tool::command(
             "policy_acknowledge",
-            &["attempt_id", "claim_token", "reason"],
-            &["task_id", "expected_revision"],
+            &parts("attempt_id claim_token reason"),
+            &parts("task_id expected_revision"),
         )
-        .roles(&["worker", "reviewer"])
+        .roles(wr)
         .described("Acknowledge the pending rules for your claim after a fresh checkpoint."),
     ]);
 }
 
 fn requests(tools: &mut Vec<Tool>) {
+    let wr = &["worker", "reviewer"];
+    let req_rev = parts("request_id expected_revision");
+    let shared = "blocking questions file_requests target_attachment_id target_manifest_id review_request_id target_digest";
+    let create_src = format!("task_id triage_id owner_request_ref {shared}");
+    let revise_src = format!("title {shared}");
     tools.extend([
         Tool::read(
             "human_request_get",
-            &["project_id", "request_id"],
-            &["project_id", "request_id"],
+            &parts("project_id request_id"),
+            &parts("project_id request_id"),
         )
         .with_actions(read_roles(worker_read("human_request_get"), PICKUP_ROLES)),
-        Tool::command(
-            "human_request_create",
-            &["title"],
-            &[
-                "task_id",
-                "triage_id",
-                "owner_request_ref",
-                "blocking",
-                "questions",
-                "file_requests",
-                "target_attachment_id",
-                "target_manifest_id",
-                "review_request_id",
-                "target_digest",
-            ],
-        )
-        .roles(&["worker", "reviewer"]),
-        Tool::command(
-            "human_request_revise",
-            &["request_id", "expected_revision"],
-            &[
-                "title",
-                "blocking",
-                "questions",
-                "file_requests",
-                "target_attachment_id",
-                "target_manifest_id",
-                "review_request_id",
-                "target_digest",
-            ],
-        )
-        .roles(&["worker", "reviewer"]),
+        Tool::command("human_request_create", &["title"], &parts(&create_src)).roles(wr),
+        Tool::command("human_request_revise", &req_rev, &parts(&revise_src)).roles(wr),
         Tool::command(
             "human_request_snooze",
-            &["request_id", "expected_revision"],
-            &["snooze_until", "reason"],
+            &req_rev,
+            &parts("snooze_until reason"),
         ),
-        Tool::command(
-            "human_request_cancel",
-            &["request_id", "expected_revision"],
-            &["reason"],
-        )
-        .roles(&["worker", "reviewer"]),
+        Tool::command("human_request_cancel", &req_rev, &["reason"]).roles(wr),
     ]);
 }
 
@@ -135,41 +109,45 @@ fn directions(tools: &mut Vec<Tool>) {
     tools.extend([
         Tool::command(
             "direction_waive",
-            &["message_id", "reason"],
-            &["task_id", "review_id", "attempt_id", "manifest_id"],
+            &parts("message_id reason"),
+            &parts("task_id review_id attempt_id manifest_id"),
         ),
         Tool::command(
             "orchestrator_designation_apply_answer",
-            &["request_id", "response_id"],
+            &parts("request_id response_id"),
             &[],
         ),
     ]);
 }
 
 fn receipts(tools: &mut Vec<Tool>) {
-    tools.extend([
-        Tool::read(
+    let op_desc = "Read the exact durable operation and its original result.";
+    for (n, a, r, d) in [
+        (
             "command_status",
-            &["command_id", "project_id"],
-            &["command_id"],
-        )
-        .described("Read the durable receipt for the original command UUID.")
-        .with_actions(read_roles(worker_read("project_list"), PICKUP_ROLES)),
-        Tool::read(
+            "command_id project_id",
+            "command_id",
+            "Read the durable receipt for the original command UUID.",
+        ),
+        (
             "operation_get",
-            &["operation_id", "project_id"],
-            &["operation_id"],
-        )
-        .described("Read the exact durable operation and its original result.")
-        .with_actions(read_roles(worker_read("project_list"), PICKUP_ROLES)),
-        Tool::read(
+            "operation_id project_id",
+            "operation_id",
+            op_desc,
+        ),
+        (
             "operation_wait",
-            &["operation_id", "project_id", "timeout_seconds"],
-            &["operation_id"],
-        )
-        .described("Read the exact durable operation and its original result.")
-        .with_actions(read_roles(worker_read("project_list"), PICKUP_ROLES)),
-    ]);
+            "operation_id project_id timeout_seconds",
+            "operation_id",
+            op_desc,
+        ),
+    ] {
+        tools.push(
+            Tool::read(n, &parts(a), &parts(r))
+                .described(d)
+                .with_actions(read_roles(worker_read("project_list"), PICKUP_ROLES)),
+        );
+    }
 }
 
 fn mention_selections() -> Value {
@@ -282,11 +260,23 @@ mod capability_tests {
             [false, false, false],
         ),
         ("message_send", "message_send", [true, true, false]),
-        ("message_mentions_prepare", "message_mentions_prepare", [true, true, false]),
+        (
+            "message_mentions_prepare",
+            "message_mentions_prepare",
+            [true, true, false],
+        ),
         ("message_ack", "message_ack", [true, true, true]),
-        ("wait_notice_prepare", "wait_notice_prepare", [true, true, true]),
+        (
+            "wait_notice_prepare",
+            "wait_notice_prepare",
+            [true, true, true],
+        ),
         ("wait_notice_send", "wait_notice_send", [true, true, true]),
-        ("message_delivery_list", "message_delivery_list", [true, true, false]),
+        (
+            "message_delivery_list",
+            "message_delivery_list",
+            [true, true, false],
+        ),
         ("history_list", "history_list", [true, true, false]),
         ("changes_list", "changes_list", [true, true, true]),
         ("session_inbox", "session_inbox", [true, true, true]),

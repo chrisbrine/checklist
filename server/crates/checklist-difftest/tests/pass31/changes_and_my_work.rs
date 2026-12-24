@@ -105,7 +105,7 @@ async fn verify_changes_isolation(
     .unwrap();
     assert!(acked.is_none(), "changes_list must never acknowledge deliveries");
     let b_view = env
-        .ok(mcp_b, "changes_list", json!({"project_id": PROJECT, "task_id": SEED_TASK_A}))
+        .ok(mcp_b, "changes_list", json!({"project_id": PROJECT, "task_id": SEED_TASK_A, "start_from": "beginning_of_history"}))
         .await;
     assert!(b_view["count"].as_u64().unwrap_or(0) > 0);
 
@@ -118,7 +118,9 @@ async fn verify_changes_isolation(
     assert!(wrong_scope["recovery"]["next_action"]["arguments"].get("cursor").is_none());
 
     // 5) my_work scope works without project_id and returns caller's claimed ticket changes.
-    let my_changes = env.ok(mcp_a, "changes_list", json!({"scope": "my_work"})).await;
+    let my_changes = env
+        .ok(mcp_a, "changes_list", json!({"scope": "my_work", "start_from": "beginning_of_history"}))
+        .await;
     assert_eq!(my_changes["scope"]["mode"], "my_work", "{my_changes}");
     assert!(my_changes["count"].as_u64().unwrap_or(0) >= 1, "{my_changes}");
 }

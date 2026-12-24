@@ -188,3 +188,6 @@ pub fn open_page(token: &str, binding: &str, now: i64, key: &[u8]) -> Result<i64
     }
     Ok(offset)
 }
+
+#[cfg(test)]
+mod tests;

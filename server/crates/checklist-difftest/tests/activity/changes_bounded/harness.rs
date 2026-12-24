@@ -9,7 +9,7 @@ use crate::identity_fixture::{
 };
 use checklist_domain::identity::{KeyPurpose, Permission};
 use checklist_store_activity::CursorKey;
-use checklist_store_activity_service::activity::ChangesQuery;
+use checklist_store_activity_service::activity::ChangesReadQuery;
 use checklist_store_identity::Credentials;
 use checklist_store_projects::ReadError;
 use checklist_store_runtime::Store;
@@ -64,12 +64,12 @@ impl BoundedEnv {
     pub(super) async fn call_changes(
         &self,
         creds: &Credentials,
-        query: ChangesQuery<'_>,
+        query: ChangesReadQuery<'_>,
     ) -> Result<Value, ReadError> {
         let auth = self.authority(creds);
         self.fixture
             .store
-            .activity_changes(&auth, &self.key, query)
+            .activity_changes_anchored(&auth, &self.key, query)
             .await
     }
 
@@ -120,7 +120,7 @@ impl BoundedEnv {
     pub(super) async fn measure_call(
         &self,
         creds: &Credentials,
-        query: ChangesQuery<'_>,
+        query: ChangesReadQuery<'_>,
     ) -> (Value, CallMetrics) {
         let one_pool = single_conn_pool(&self.fixture.pool).await;
         let id = self.fixture.store.identity();
@@ -139,7 +139,7 @@ impl BoundedEnv {
         let alloc_guard = ThreadAllocGuard::begin();
         let started = Instant::now();
         let value = one_store
-            .activity_changes(&auth, &self.key, query)
+            .activity_changes_anchored(&auth, &self.key, query)
             .await
             .unwrap();
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;

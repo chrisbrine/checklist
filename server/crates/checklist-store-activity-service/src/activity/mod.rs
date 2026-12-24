@@ -7,11 +7,13 @@ mod history;
 mod stream;
 
 pub use changes::{
-    ChangesQuery, activity_changes, attach_checkpoint_changes, summarize_resume_changes,
+    ChangesQuery, activity_changes, activity_changes_anchored, attach_checkpoint_changes,
+    mint_changes_continuation, summarize_resume_changes,
 };
 
 pub use checklist_store_activity::{
-    Cursor, CursorKey, EventPage, HistoryQuery, HistorySubject, Start,
+    ChangesCursorOrigin, ChangesReadQuery, ChangesScopeTarget, Cursor, CursorKey, EventPage,
+    HistoryQuery, HistorySubject, SnapshotWindow, Start,
 };
 pub use health::{
     HealthAnswer, HealthFacts, HealthLookup, HealthNotes, HealthTarget, Progress, health_get,
@@ -149,6 +151,15 @@ impl Window {
         )
         .fetch_one(db)
         .await?)
+    }
+
+    fn snapshot(&self) -> SnapshotWindow {
+        SnapshotWindow {
+            floor: self.floor,
+            head: self.head,
+            epoch: self.epoch,
+            now: self.now,
+        }
     }
 }
 

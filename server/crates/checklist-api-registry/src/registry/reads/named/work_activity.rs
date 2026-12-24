@@ -52,7 +52,12 @@ impl Registry {
                 self.0
                     .config
                     .identity
-                    .my_work(access, args, &self.0.config.cursor_key)
+                    .my_work_with_cursor(
+                        access,
+                        args,
+                        &self.0.config.cursor_key,
+                        Some(&self.0.cursor),
+                    )
                     .await?,
             ));
         }
@@ -60,19 +65,20 @@ impl Registry {
             return Ok(None);
         }
         let auth = ActivityAuthority::new(self.0.config.identity.clone(), access)?;
-        let query = checklist_store_activity_service::activity::ChangesQuery {
+        let query = checklist_store_activity_service::activity::ChangesReadQuery {
             project: args["project_id"].as_str(),
             task: args["task_id"].as_str(),
             triage: args["triage_id"].as_str(),
             scope: args["scope"].as_str(),
             cursor: args["cursor"].as_str(),
+            start_from: args["start_from"].as_str(),
             limit: args["limit"].as_i64(),
         };
         Ok(Some(
             self.0
                 .config
                 .store
-                .activity_changes(&auth, &self.0.cursor, query)
+                .activity_changes_anchored(&auth, &self.0.cursor, query)
                 .await?,
         ))
     }

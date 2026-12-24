@@ -1,8 +1,26 @@
 //! Activity request and result types and cursor encoding.
 
+mod changes;
+mod changes_anchors;
+mod changes_classify;
+mod changes_cursor;
+mod changes_guidance;
+mod changes_query;
 mod history;
 mod stream;
 
+pub use changes::{
+    ChangesAnchor, ChangesAnchorError, ChangesCursorOrigin, ChangesCursorState, ChangesReadQuery,
+    ChangesScopeTarget, ParsedChangesQuery, ResolvedAnchorInfo, SnapshotWindow,
+};
+pub use changes_anchors::{AnchorResolution, AnchorScopeInput, resolve_anchor};
+pub use changes_classify::{
+    ChangeCategory, classify_kind, is_meaningful_project_event, summarize_delta,
+};
+pub use changes_cursor::{
+    decode_changes_cursor, encode_changes_cursor, mint_changes_cursor, mint_snapshot_continuation,
+};
+pub use changes_query::{build_changes_reply, next_cursor_seq, parse_changes_query};
 pub use history::{HistoryQuery, HistorySubject};
 pub use stream::{EventPage, Start};
 
@@ -71,6 +89,10 @@ impl<'a> Cursor<'a> {
 
     pub fn open(&self, token: &str) -> Result<i64, Error> {
         checklist_store_cursors::open_page(token, &self.binding, self.now, &self.key.bytes)
+    }
+
+    pub fn seal_payload(&self, payload: &[u8]) -> Result<String, Error> {
+        checklist_store_cursors::seal_payload(payload, &self.binding, self.now, &self.key.bytes)
     }
 
     pub fn seal_stable_payload(&self, payload: &[u8]) -> Result<String, Error> {

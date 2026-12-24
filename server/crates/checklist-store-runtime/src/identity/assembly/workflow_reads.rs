@@ -2,6 +2,9 @@ mod pass34;
 
 use super::*;
 use crate::identity::owner::credential_identity;
+use checklist_store_identity_service::activity::{
+    ChangesCursorOrigin, ChangesScopeTarget, mint_scoped_changes_continuation,
+};
 use checklist_store_identity_service::assembly::{
     keys::authorize_and_resolve_workflow_read, live_actions::workflow_grant,
     source_archives::SourceArchiveInput,
@@ -16,6 +19,10 @@ use checklist_store_review_mutations::review::{
 
 impl IdentityService {
     pub async fn workflow_read(&self, access: &str, project: Option<&str>, method: &'static str, args: &Value) -> Result<Value, ReadError> {
+        self.workflow_read_with_cursor(access, project, method, args, None).await
+    }
+
+    pub async fn workflow_read_with_cursor(&self, access: &str, project: Option<&str>, method: &'static str, args: &Value, cursor: Option<&CursorKey>) -> Result<Value, ReadError> {
         let archives = if let Some(project) = project && crate::review::source_workflow(method) {
             let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
             let (_, action) = workflow_grant(&mut tx, &credential_identity(&subject), project, method).await?;
@@ -25,13 +32,13 @@ impl IdentityService {
         } else {
             crate::identity::source_archives::SourceArchives::default()
         };
-        let result = self.workflow_read_with_archives(access, project, method, args, &archives.verified).await;
+        let result = self.workflow_read_with_archives(access, project, method, args, (&archives.verified, cursor)).await;
         self.release_source_archives(archives).await;
         result
     }
 
     async fn workflow_read_with_archives(
-        &self, access: &str, project: Option<&str>, method: &'static str, args: &Value, archives: &crate::review::Archives,
+        &self, access: &str, project: Option<&str>, method: &'static str, args: &Value, (archives, cursor): (&crate::review::Archives, Option<&CursorKey>),
     ) -> Result<Value, ReadError> {
         let audience = audience(access)?;
         let owner = audience == Audience::Owner;
@@ -47,7 +54,7 @@ impl IdentityService {
             None => return Err(Error::InvalidInput.into()),
         };
         let (grant, resolved_args) = authorize_and_resolve_workflow_read(&mut tx, &credential, project, method, args).await?;
-        let input = WorkflowRead { owner, subject: &subject, project, grant, method, args: &resolved_args, archives };
+        let input = WorkflowRead { access, owner, subject: &subject, project, grant, method, args: &resolved_args, archives, cursor };
         let data = self.workflow_projection(&mut tx, &input).await?;
         tx.commit().await?;
         Ok(data)
@@ -108,14 +115,25 @@ impl IdentityService {
         if i.owner { crate::review::owner_direction_cursor(&self.store, db, i.project, task, i.subject.principal()).await }
         else { crate::review::mint_direction_cursor(&self.store, db, i.project, task, &i.agent()).await }
     }
+    async fn attach_changes_continuation(&self, db: &mut PgConnection, i: &WorkflowRead<'_>, target: ChangesScopeTarget<'_>, origin: ChangesCursorOrigin, out: &mut Value) -> Result<(), ReadError> {
+        let Some(key) = i.cursor else { return Ok(()); };
+        let ctx = checklist_store_identity_service::assembly::ReadContext { primary: &self.store.primary, credentials: self.credentials() };
+        out["changes_continuation"] = mint_scoped_changes_continuation(&ctx, db, (i.access, i.subject.audience()), key, (target, origin)).await?;
+        Ok(())
+    }
     async fn work_resume_projection(&self, db: &mut PgConnection, i: &WorkflowRead<'_>) -> Result<Value, ReadError> {
         use checklist_store_agent_service::work_resume::{ResumeCaller, ResumeQuery, attach_ticket_extras, read_work_resume};
         let c = ResumeCaller { session_id: i.subject.issuer_id(), generation: i.subject.generation(), authority_epoch: i.subject.authority_epoch(), identity: self.store.identity, owner: i.owner };
         let mut out = read_work_resume(db, c, ResumeQuery::from_args(i.project, i.args)).await?;
-        if out["mode"] == "ticket" && let Some(tid) = out["target"]["id"].as_str().map(str::to_owned) {
-            let cur = self.direction_cursor(db, i, &tid).await?;
-            let delta = checklist_store_activity_service::activity::summarize_resume_changes(db, i.project, &tid, &out, (c.session_id, c.generation)).await?;
+        let target_id = out["target"]["id"].as_str().map(str::to_owned);
+        if out["mode"] == "ticket" && let Some(tid) = target_id.as_deref() {
+            let cur = self.direction_cursor(db, i, tid).await?;
+            let delta = checklist_store_activity_service::activity::summarize_resume_changes(db, i.project, tid, &out, (c.session_id, c.generation)).await?;
             attach_ticket_extras(&mut out, Some(cur), Some(delta));
+        }
+        if let Some(tid) = target_id.as_deref() {
+            let target = resume_changes_target(i.project, &out["mode"], tid);
+            self.attach_changes_continuation(db, i, target, ChangesCursorOrigin::WorkResume, &mut out).await?;
         }
         Ok(out)
     }
@@ -135,6 +153,8 @@ impl IdentityService {
         }
         self.ticket_context_details(db, input, (&id, settings), &mut result)
             .await?;
+        let target = ChangesScopeTarget::Task { project_id: project, task_id: &id };
+        self.attach_changes_continuation(db, input, target, ChangesCursorOrigin::TaskContext, &mut result).await?;
         Ok(result)
     }
     /// The direction cursor and, for a worker, the project row that its mint read (CL-739).
@@ -226,7 +246,13 @@ impl IdentityService {
     }
 }
 
+fn resume_changes_target<'a>(project: &'a str, mode: &Value, id: &'a str) -> ChangesScopeTarget<'a> {
+    if mode == "triage" { ChangesScopeTarget::Triage { project_id: project, triage_id: id } }
+    else { ChangesScopeTarget::Task { project_id: project, task_id: id } }
+}
+
 struct WorkflowRead<'a> {
+    access: &'a str,
     owner: bool,
     subject: &'a Subject,
     project: &'a str,
@@ -234,6 +260,7 @@ struct WorkflowRead<'a> {
     method: &'static str,
     args: &'a Value,
     archives: &'a crate::review::Archives,
+    cursor: Option<&'a CursorKey>,
 }
 
 impl WorkflowRead<'_> {
