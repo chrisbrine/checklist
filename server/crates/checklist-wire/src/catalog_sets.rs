@@ -86,6 +86,7 @@ const WORK: &[&str] = &[
     "task_context",
     "task_create",
     "task_edit",
+    "task_find_related",
     "task_get",
     "task_list",
     "work_checkpoint",

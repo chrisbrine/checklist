@@ -122,6 +122,7 @@ pub fn workflow_action(live: &LiveAgentActions, method: &'static str) -> Option<
 pub fn workflow_actions(method: &'static str) -> Vec<AgentAction> {
     let roles: &[&str] = match method {
         "work_resume"
+        | "task_find_related"
         | "work_wait_list"
         | "triage_overview"
         | "triage_parallel_suggest"

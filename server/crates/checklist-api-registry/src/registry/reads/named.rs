@@ -90,7 +90,7 @@ impl Registry {
                 .map(Some);
         }
         if let Some(method) = [
-            "task_context", "work_resume", "work_wait_list", "triage_overview",
+            "task_context", "task_find_related", "work_resume", "work_wait_list", "triage_overview",
             "triage_parallel_suggest", "triage_outcome", "work_reservations_preview",
             "work_handoff_prepare", "work_submit_prepare", "work_validate", "review_context", "review_prepare",
             "review_prepare_assessment", "review_request_get", "batch_list", "batch_get",

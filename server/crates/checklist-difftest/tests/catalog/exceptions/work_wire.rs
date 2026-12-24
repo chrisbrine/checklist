@@ -43,7 +43,7 @@ pub(super) fn catalog_membership(
     match (swift, rust) {
         (None, Some(_)) if tool == "human_request_get" => Some("docs/mcp-contract.md#human-request-answers-and-reads-cl-709"),
         (None, Some(_)) if matches!(tool, "work_handoff" | "changes_list" | "my_work" | "work_resume" | "triage_overview" | "triage_parallel_suggest" | "triage_outcome" | "wait_notice_prepare" | "wait_notice_send" | "work_handoff_prepare" | "work_reservations_preview" | "work_wait_list" | "work_wait_record") => Some("docs/mcp-contract.md#coordinate-parallel-work-cl-t159"),
-        (None, Some(_)) if matches!(tool, "work_submit_prepare" | "review_prepare_assessment" | "work_validate") => Some("docs/mcp-contract.md#task-and-work-tools"),
+        (None, Some(_)) if matches!(tool, "work_submit_prepare" | "review_prepare_assessment" | "work_validate" | "task_find_related") => Some("docs/mcp-contract.md#task-and-work-tools"),
         (Some(_), None) => ALWAYS_OMITTED.iter().find_map(|(n, c)| (*n == tool).then_some(*c))
             .or_else(|| (scope == "enrolled" && REVIEWER_WRITES.contains(&tool)).then_some("docs/mcp-contract.md:169–175, 346–351, 435–436"))
             .or_else(|| (scope == "reviewer").then(|| reviewer_omission(tool)).flatten()),

@@ -257,6 +257,7 @@ const CLIENT_GET_PATHS: &[&str] = &[
     "/v1/queries/work_submit_prepare",
     "/v1/queries/review_prepare_assessment",
     "/v1/queries/work_validate",
+    "/v1/queries/task_find_related",
 ];
 
 const POST_PATHS: &[&str] = &[

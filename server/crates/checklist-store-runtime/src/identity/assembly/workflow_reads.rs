@@ -64,23 +64,42 @@ impl IdentityService {
             | "triage_parallel_suggest" | "triage_outcome" => {
                 self.coordination_projection(db, input).await
             }
+            "task_find_related" | "work_submit_prepare" | "work_validate"
+            | "review_prepare_assessment" => self.extended_workflow_projection(db, input).await,
             "work_handoff_prepare" => checklist_store_agent_service::handoff_prepare::read_handoff_prepare(db, (input.owner, input.subject.issuer_id()), input.project, input.args).await,
-            "work_submit_prepare" => self.submit_prepare_projection(db, input).await,
-            "work_validate" => self.work_validate_projection(db, input).await,
-            "review_prepare_assessment" => self.prepare_assessment_projection(db, input).await,
             "review_context" | "review_prepare" => self.review_context_projection(db, input).await,
             "review_request_get" => crate::review::request_view(db, input.project, required_field(input.args, "review_request_id")?).await,
             "batch_list" | "batch_get" | "review_batch_inputs" => self.batch_projection(db, input).await,
             _ => Err(Error::NotFound.into()),
         }
     }
+    async fn extended_workflow_projection(&self, db: &mut PgConnection, input: &WorkflowRead<'_>) -> Result<Value, ReadError> {
+        match input.method {
+            "task_find_related" => self.related_projection(db, input).await,
+            "work_submit_prepare" => self.submit_prepare_projection(db, input).await,
+            "work_validate" => self.work_validate_projection(db, input).await,
+            "review_prepare_assessment" => self.prepare_assessment_projection(db, input).await,
+            _ => Err(Error::NotFound.into()),
+        }
+    }
     async fn coordination_projection(&self, db: &mut PgConnection, i: &WorkflowRead<'_>) -> Result<Value, ReadError> {
         let s = self.store.admission_key.mint_observation(self.store.identity, "checklist:coord-cursor:v1");
-        let c = checklist_store_projects::triage_deltas::TriageReadCaller { session_id: i.subject.issuer_id(), generation: i.subject.generation(), grant_generation: i.grant, authority_epoch: i.subject.authority_epoch(), server_id: self.store.identity.server_id, incarnation: self.store.identity.incarnation, owner: i.owner };
+        let c = self.read_caller(i);
         if i.method == "triage_outcome" {
             return checklist_store_activity_service::triage_outcome::read_triage_outcome(db, c, i.project, i.args, s.proof().as_bytes()).await;
         }
         checklist_store_triage::read_coordination(db, i.method, c, i.project, i.args, s.proof().as_bytes()).await
+    }
+    async fn related_projection(&self, db: &mut PgConnection, i: &WorkflowRead<'_>) -> Result<Value, ReadError> {
+        let s = self.store.admission_key.mint_observation(self.store.identity, "checklist:related-cursor:v1");
+        let key: [u8; 32] = checklist_domain::identity::Digest::hash(s.proof().as_bytes())
+            .as_bytes()
+            .try_into()
+            .expect("SHA-256 key");
+        checklist_store_project_access::related::find_related(db, self.read_caller(i), i.project, i.args, &key).await
+    }
+    fn read_caller<'a>(&self, i: &'a WorkflowRead<'a>) -> checklist_store_projects::triage_deltas::TriageReadCaller<'a> {
+        checklist_store_projects::triage_deltas::TriageReadCaller { session_id: i.subject.issuer_id(), generation: i.subject.generation(), grant_generation: i.grant, authority_epoch: i.subject.authority_epoch(), server_id: self.store.identity.server_id, incarnation: self.store.identity.incarnation, owner: i.owner }
     }
     async fn direction_cursor(&self, db: &mut PgConnection, i: &WorkflowRead<'_>, task: &str) -> Result<String, ReadError> {
         if i.owner { crate::review::owner_direction_cursor(&self.store, db, i.project, task, i.subject.principal()).await }

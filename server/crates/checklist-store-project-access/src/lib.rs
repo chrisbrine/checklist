@@ -4,6 +4,7 @@ pub mod bound_icon;
 pub mod browser;
 mod operations;
 mod reads;
+pub mod related;
 pub mod transfer;
 mod writes;
 

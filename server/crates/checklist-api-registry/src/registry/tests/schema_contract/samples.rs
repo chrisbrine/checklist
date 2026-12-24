@@ -48,6 +48,7 @@ const ALTERNATIVES: &[(&[&str], FieldSamples)] = &[
         &[("triage_id", TRIAGE)],
     ),
     (&["work_handoff_prepare", "work_resume"], &[("task_id", TICKET)]),
+    (&["task_find_related"], &[("title", "Schema fixture ticket")]),
     (&["work_reservations_preview"], &[("triage_id", TRIAGE)]),
     (&["wait_notice_prepare"], &[("source_task_id", TICKET)]),
     (
@@ -282,6 +283,7 @@ const SAMPLE_JSON: &str = r#"{
         "responsible_party.session":{"kind":"session","session_id":"core-a-reviewer"}
     },
     "work_recover":{"action":"mark_uncertain"},
+    "task_find_related":{"body":"Fixture brief","acceptance":["Fixture item"],"keywords":["fixture"],"paths":["src/lib.rs"],"keys":["CORE-0"],"epic_id":"schema-epic","task_id":"schema-ticket"},
     "work_validate":{"operation":"work_submit","payload":{"task_id":"schema-ticket"}},
     "policy_propose":{"mode":"future_attempts"},
     "policy_preview":{"mode":"future_attempts"}

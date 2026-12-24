@@ -102,6 +102,9 @@ fn workflow_input_rule(name: &str) -> Option<&'static str> {
         "changes_list" => Some(
             "Give task_id or triage_id with project_id, or use scope=my_work (project_id optional).",
         ),
+        "task_find_related" => Some(
+            "Give at least one of title, body, acceptance, keywords, paths, keys, or task_id.",
+        ),
         "wait_notice_prepare" => Some("Give exactly one of source_task_id or source_triage_id."),
         "work_handoff_prepare" => Some("Give exactly one of task_id or triage_id."),
         "work_reservations_preview" => Some("Give proposals or triage_id."),
