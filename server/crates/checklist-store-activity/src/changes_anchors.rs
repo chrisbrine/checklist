@@ -3,6 +3,7 @@
 mod checkpoints;
 #[cfg(test)]
 mod tests;
+mod triage_checkpoints;
 
 use crate::Cursor;
 use crate::changes::{

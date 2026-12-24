@@ -32,8 +32,8 @@ pub mod activity {
             project,
         };
         let cov = match ctx.authorize_activity(db, access, aud, req).await {
-            Ok(c) => Some(c),
-            Err(Error::Unauthorized) => None,
+            Ok(c) if aud == Audience::Owner || !c.project_ids().is_empty() => Some(c),
+            Ok(_) | Err(Error::Unauthorized) => None,
             Err(e) => return Err(e.into()),
         };
         mint_changes_continuation(

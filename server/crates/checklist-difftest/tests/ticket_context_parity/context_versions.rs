@@ -94,8 +94,35 @@ fn restored(warm: &Value, cache: &Value) -> Value {
     comparable(&value)
 }
 
+fn normalize_changes_continuation(reply: &mut Value) {
+    let cont = reply
+        .get_mut("changes_continuation")
+        .and_then(Value::as_object_mut)
+        .expect("task_context must include changes_continuation");
+    assert_eq!(cont.get("available"), Some(&json!(true)), "{cont:?}");
+    assert_eq!(cont.get("origin"), Some(&json!("task_context")), "{cont:?}");
+    let cursor = cont
+        .remove("cursor")
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .expect("changes_continuation.cursor");
+    assert!(!cursor.is_empty());
+    assert!(
+        cont.remove("snapshot_at")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .is_some_and(|s| !s.is_empty())
+    );
+    for key in ["arguments", "resume_arguments"] {
+        let args = cont
+            .get_mut(key)
+            .and_then(Value::as_object_mut)
+            .expect("continuation arguments");
+        assert_eq!(args.remove("cursor"), Some(json!(cursor)), "{key}");
+    }
+}
+
 fn comparable(context: &Value) -> Value {
     let mut value = context.clone();
+    normalize_changes_continuation(&mut value);
     let object = value.as_object_mut().unwrap();
     object.remove("direction_cursor");
     let project = object["project"].as_object_mut().unwrap();
@@ -294,6 +321,7 @@ async fn owner_reads_take_no_context_versions_and_keep_their_reply() {
     let task = h.create_ticket("queued", "ready", "Owner view").await;
     let owner = &h.fixture.owner;
     let without_cursor = |mut reply: Value| {
+        normalize_changes_continuation(&mut reply);
         reply.as_object_mut().unwrap().remove("direction_cursor");
         reply
     };

@@ -1,4 +1,5 @@
 use super::checkpoints::{CheckpointHit, pick_latest_hit, validate_checkpoint_hit};
+use super::triage_checkpoints::{TriageOrchCandidate, triage_may_have_retired_checkpoint};
 use super::{resolve_cursor_anchor, snapshot_resolution};
 use crate::changes::{
     ChangesAnchor, ChangesAnchorError, ChangesCursorOrigin, ChangesCursorState, ChangesReadQuery,
@@ -169,4 +170,24 @@ fn checkpoint_validation_handles_absent_retired_and_latest_selection() {
     assert_eq!(resolved.after_seq, 72);
     assert_eq!(resolved.info.checkpoint_id.as_deref(), Some("cp-b"));
     assert!(snapshot_resolution(None, w).info.default_applied);
+}
+
+#[test]
+fn triage_retired_checkpoint_heuristic_distinguishes_fresh_and_ended_orchestrations() {
+    let mk = |revision, ended| TriageOrchCandidate {
+        project: "proj-1".into(),
+        triage_id: "tr-1".into(),
+        orch_id: "orch-1".into(),
+        revision,
+        ended,
+        started_at: "2026-12-19T10:00:00Z".into(),
+        window_end: "2026-12-19T10:10:00Z".into(),
+    };
+    let unpruned = window(0, 100);
+    let pruned = window(20, 100);
+    assert!(!triage_may_have_retired_checkpoint(&mk(1, false), pruned));
+    assert!(!triage_may_have_retired_checkpoint(&mk(2, true), pruned));
+    assert!(!triage_may_have_retired_checkpoint(&mk(3, true), unpruned));
+    assert!(triage_may_have_retired_checkpoint(&mk(2, false), pruned));
+    assert!(triage_may_have_retired_checkpoint(&mk(3, true), pruned));
 }

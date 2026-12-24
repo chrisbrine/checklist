@@ -7374,18 +7374,6 @@
       ]
     },
     {
-      "id": "460be5744641",
-      "sql": "SELECT id::text, to_char((details->>'last_checkpoint')::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.triage_orchestrations WHERE project_id = $1 AND triage_id = $2 AND details->>'last_checkpoint' IS NOT NULL ORDER BY (ended_at IS NULL) DESC, (details->>'last_checkpoint')::timestamptz DESC, id DESC LIMIT 5",
-      "sites": [
-        {
-          "crate": "checklist-store-activity",
-          "file": "server/crates/checklist-store-activity/src/changes_anchors/checkpoints.rs",
-          "function": "find_triage_checkpoint",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "4623a86c53ac",
       "sql": "INSERT INTO checklist.workflow_records (id,project_id,family,revision,state,actor,created_at,details) VALUES ($1,$2,'policy_proposal',1,'proposed',$3,statement_timestamp(),$4) RETURNING details || jsonb_build_object('created_at',created_at)",
       "sites": [
@@ -7593,6 +7581,18 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/purge.rs",
           "function": "require_settled_work",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "487d68bc94cb",
+      "sql": "SELECT e.seq, to_char(e.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), COALESCE(e.payload->>'orchestration_id', $3) FROM checklist.events e WHERE e.project_id = $1 AND e.entity_id = $2 AND e.kind = 'triage_orchestration_checkpoint' AND (e.payload->>'orchestration_id' IS NULL OR e.payload->>'orchestration_id' = $3) AND e.occurred_at >= $4::timestamptz - interval '5 seconds' AND e.occurred_at <= $5::timestamptz + interval '5 seconds' ORDER BY e.seq DESC LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-activity",
+          "file": "server/crates/checklist-store-activity/src/changes_anchors/triage_checkpoints.rs",
+          "function": "query_triage_cp_event",
+          "kind": "query_as"
         }
       ]
     },
@@ -14844,18 +14844,6 @@
       ]
     },
     {
-      "id": "91a7fcd8bffa",
-      "sql": "SELECT project_id::text, triage_id::text, id::text, to_char((details->>'last_checkpoint')::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.triage_orchestrations WHERE project_id = ANY($1::text[]) AND session_id = $2 AND ended_at IS NULL AND details->>'last_checkpoint' IS NOT NULL ORDER BY (details->>'last_checkpoint')::timestamptz DESC, id DESC LIMIT 5",
-      "sites": [
-        {
-          "crate": "checklist-store-activity",
-          "file": "server/crates/checklist-store-activity/src/changes_anchors/checkpoints.rs",
-          "function": "find_session_triage_cp",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "91ab2a444b37",
       "sql": "WITH ended AS ( UPDATE checklist.attempts SET state=$4, revision=revision+1, ended_at=clock_timestamp(), token_verifier=NULL, token_epoch=token_epoch+1, details=details || $5::jsonb WHERE project_id=$1 AND id=$2 AND revision=$3 AND state='active' RETURNING ended_at ), released AS ( UPDATE checklist.reservations SET released_at=ended.ended_at FROM ended WHERE project_id=$1 AND attempt_id=$2 AND released_at IS NULL ) SELECT 1 FROM ended",
       "sites": [
@@ -22093,6 +22081,18 @@
       ]
     },
     {
+      "id": "d9f44fc753b8",
+      "sql": "SELECT project_id::text, triage_id::text, id::text, revision::bigint, ended_at IS NOT NULL, to_char(COALESCE(started_at, (details->>'last_checkpoint')::timestamptz, statement_timestamp()) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char(GREATEST(COALESCE(ended_at, statement_timestamp()), COALESCE(started_at, statement_timestamp())) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.triage_orchestrations WHERE project_id = ANY($1::text[]) AND session_id = $2 ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 10",
+      "sites": [
+        {
+          "crate": "checklist-store-activity",
+          "file": "server/crates/checklist-store-activity/src/changes_anchors/triage_checkpoints.rs",
+          "function": "find_session_triage_cp",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "da5ae49c69f9",
       "sql": "SELECT a.id::text,a.task_id::text AS task,a.principal::text,a.session_id::text AS session, a.revision::bigint,a.authorization_generation::bigint AS generation,a.token_epoch AS epoch, a.manifest_id::text AS manifest,a.review_request_id::text AS request,a.gate,a.phase,a.state, a.policy_revision::bigint,a.return_triage_id::text AS return_triage,a.details, a.token_verifier::bytea AS verifier,a.parent_attempt_id::text AS parent, COALESCE(a.authority_incarnation=i.incarnation AND a.authority_epoch=i.authority_epoch,false) AS same_store FROM checklist.attempts a CROSS JOIN checklist.installation i WHERE a.project_id=$1 AND a.id=$2 AND i.singleton",
       "sites": [
@@ -22538,6 +22538,18 @@
           "crate": "checklist-store-project-service",
           "file": "server/crates/checklist-store-project-service/src/projects/records.rs",
           "function": "require_no_active_work",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "df3e26631d32",
+      "sql": "SELECT id::text, revision::bigint, ended_at IS NOT NULL, to_char(COALESCE(started_at, (details->>'last_checkpoint')::timestamptz, statement_timestamp()) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char(GREATEST(COALESCE(ended_at, statement_timestamp()), COALESCE(started_at, statement_timestamp())) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.triage_orchestrations WHERE project_id = $1 AND triage_id = $2 ORDER BY started_at DESC NULLS LAST, id DESC LIMIT 10",
+      "sites": [
+        {
+          "crate": "checklist-store-activity",
+          "file": "server/crates/checklist-store-activity/src/changes_anchors/triage_checkpoints.rs",
+          "function": "find_triage_checkpoint",
           "kind": "query_as"
         }
       ]
@@ -25836,18 +25848,6 @@
           "file": "server/crates/checklist-store-admission/src/operations.rs",
           "function": "resolve",
           "kind": "query_as!"
-        }
-      ]
-    },
-    {
-      "id": "ff62a7dc97a3",
-      "sql": "SELECT e.seq FROM checklist.events e WHERE e.project_id = $1 AND e.entity_id = $2 AND e.kind = 'triage_orchestration_checkpoint' AND e.occurred_at >= $3::timestamptz - interval '5 seconds' AND e.occurred_at <= $3::timestamptz + interval '300 seconds' ORDER BY e.seq DESC LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-store-activity",
-          "file": "server/crates/checklist-store-activity/src/changes_anchors/checkpoints.rs",
-          "function": "first_matching_triage_cp",
-          "kind": "query_scalar"
         }
       ]
     },

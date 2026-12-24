@@ -1,5 +1,6 @@
 //! Latest-checkpoint anchor lookups across task, triage, and `my_work` scopes (CL-720).
 
+use super::triage_checkpoints::{find_session_triage_cp, find_triage_checkpoint};
 use super::{AnchorResolution, AnchorScopeInput};
 use crate::changes::{
     ChangesAnchor, ChangesAnchorError, ChangesScopeTarget, ResolvedAnchorInfo, SnapshotWindow,
@@ -28,9 +29,9 @@ pub(super) async fn resolve_checkpoint_anchor(
         ChangesScopeTarget::Triage {
             project_id,
             triage_id,
-        } => find_triage_checkpoint(db, project_id, triage_id).await?,
+        } => find_triage_checkpoint(db, project_id, triage_id, window).await?,
         ChangesScopeTarget::MyWork { session_id, .. } => {
-            find_my_work_checkpoint(db, scope.my_work_projects, session_id).await?
+            find_my_work_checkpoint(db, scope.my_work_projects, session_id, window).await?
         }
     };
     validate_checkpoint_hit(hit, scope.target, window)
@@ -58,33 +59,17 @@ async fn find_task_checkpoint(
     }))
 }
 
-async fn find_triage_checkpoint(
-    db: &mut PgConnection,
-    project: &str,
-    triage: &str,
-) -> Result<Option<CheckpointHit>, ChangesAnchorError> {
-    let rows: Vec<(String, String)> = sqlx::query_as(TRIAGE_CHECKPOINTS_SQL)
-        .bind(project)
-        .bind(triage)
-        .fetch_all(&mut *db)
-        .await?;
-    let candidates = rows
-        .into_iter()
-        .map(|(orch_id, cp_at)| (project.to_owned(), triage.to_owned(), orch_id, cp_at))
-        .collect();
-    first_matching_triage_cp(db, candidates).await
-}
-
 async fn find_my_work_checkpoint(
     db: &mut PgConnection,
     projects: &[String],
     session: &str,
+    window: SnapshotWindow,
 ) -> Result<Option<CheckpointHit>, ChangesAnchorError> {
     if projects.is_empty() {
         return Ok(None);
     }
     let ticket_hit = find_session_ticket_cp(db, projects, session).await?;
-    let triage_hit = find_session_triage_cp(db, projects, session).await?;
+    let triage_hit = find_session_triage_cp(db, projects, session, window).await?;
     Ok(pick_latest_hit(ticket_hit, triage_hit))
 }
 
@@ -120,19 +105,6 @@ async fn find_session_ticket_cp(
     }))
 }
 
-async fn find_session_triage_cp(
-    db: &mut PgConnection,
-    projects: &[String],
-    session: &str,
-) -> Result<Option<CheckpointHit>, ChangesAnchorError> {
-    let candidates: Vec<(String, String, String, String)> = sqlx::query_as(SESSION_TRIAGE_CPS_SQL)
-        .bind(projects)
-        .bind(session)
-        .fetch_all(&mut *db)
-        .await?;
-    first_matching_triage_cp(db, candidates).await
-}
-
 async fn lookup_task_cp_seq(
     db: &mut PgConnection,
     project: &str,
@@ -147,34 +119,6 @@ async fn lookup_task_cp_seq(
         .bind(cp_at)
         .fetch_optional(&mut *db)
         .await?)
-}
-
-async fn first_matching_triage_cp(
-    db: &mut PgConnection,
-    candidates: Vec<(String, String, String, String)>,
-) -> Result<Option<CheckpointHit>, ChangesAnchorError> {
-    let mut fallback: Option<CheckpointHit> = None;
-    for (proj, triage_id, orch_id, cp_at) in candidates {
-        let seq: Option<i64> = sqlx::query_scalar(TRIAGE_CHECKPOINT_SEQ_SQL)
-            .bind(&proj)
-            .bind(&triage_id)
-            .bind(&cp_at)
-            .fetch_optional(&mut *db)
-            .await?;
-        let hit = CheckpointHit {
-            seq,
-            checkpoint_id: orch_id,
-            checkpoint_at: cp_at,
-            attempt_id: None,
-        };
-        if seq.is_some() {
-            return Ok(Some(hit));
-        }
-        if fallback.is_none() {
-            fallback = Some(hit);
-        }
-    }
-    Ok(fallback)
 }
 
 pub(super) fn pick_latest_hit(
@@ -254,9 +198,5 @@ fn cp_unavailable(
 
 const TASK_LATEST_CP_SQL: &str = include_str!("../changes_sql/anchor_task_latest_cp.sql");
 const TASK_CHECKPOINT_SEQ_SQL: &str = include_str!("../changes_sql/anchor_task_checkpoint_seq.sql");
-const TRIAGE_CHECKPOINTS_SQL: &str = include_str!("../changes_sql/anchor_triage_checkpoints.sql");
-const TRIAGE_CHECKPOINT_SEQ_SQL: &str =
-    include_str!("../changes_sql/anchor_triage_checkpoint_seq.sql");
 const SESSION_ATTEMPTS_SQL: &str = include_str!("../changes_sql/anchor_session_attempts.sql");
 const SESSION_LATEST_CP_SQL: &str = include_str!("../changes_sql/anchor_session_latest_cp.sql");
-const SESSION_TRIAGE_CPS_SQL: &str = include_str!("../changes_sql/anchor_session_triage_cps.sql");

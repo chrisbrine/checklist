@@ -1,5 +1,8 @@
 //! Latest-checkpoint anchor, interrupted work, absent checkpoint, and triage tests (CL-720).
 
+#[path = "triage_checkpoints.rs"]
+mod triage_checkpoints;
+
 use super::harness::{
     Cl720Env, SeedCheckpoint, TimedEvent, append_timed_event, expect_rule_err, seed_attempt,
     seed_checkpoint, seed_ticket,
@@ -7,7 +10,6 @@ use super::harness::{
 use crate::identity_fixture::PROJECT;
 use checklist_store_activity_service::activity::ChangesReadQuery;
 use serde_json::json;
-use sqlx::PgPool;
 
 pub(super) async fn checkpoints_interrupted_work_and_absent_checkpoints() {
     let env = Cl720Env::new().await;
@@ -25,7 +27,7 @@ pub(super) async fn checkpoints_interrupted_work_and_absent_checkpoints() {
     verify_absent_checkpoints(&env).await;
     let cp2_seq = seed_active_checkpoints_and_verify(&env).await;
     verify_interrupted_work_checkpoint(&env).await;
-    verify_triage_checkpoint(&env).await;
+    triage_checkpoints::verify_real_triage_orchestration_checkpoints(&env).await;
     verify_retired_checkpoint_window(&env, cp2_seq).await;
 }
 
@@ -182,67 +184,6 @@ async fn verify_interrupted_work_checkpoint(env: &Cl720Env) {
     assert_eq!(kinds, vec!["review_requested", "work_recovered"]);
 }
 
-async fn verify_triage_checkpoint(env: &Cl720Env) {
-    seed_triage_with_orchestration(&env.fixture.pool, &env.worker_a.issuer_id).await;
-    let triage_q = ChangesReadQuery {
-        project: Some(PROJECT),
-        triage: Some("triage-cp"),
-        start_from: Some("latest_checkpoint"),
-        ..ChangesReadQuery::default()
-    };
-    let uncp = expect_rule_err(
-        env.call(&env.worker_a, triage_q).await,
-        "ANCHOR_UNAVAILABLE",
-    );
-    assert_eq!(uncp["reason"], "no_checkpoint_found");
-
-    sqlx::query(
-        "UPDATE checklist.triage_orchestrations
-         SET details = jsonb_build_object('last_checkpoint','2026-12-19T11:00:00Z')
-         WHERE project_id=$1 AND id='orch-1'",
-    )
-    .bind(PROJECT)
-    .execute(&env.fixture.pool)
-    .await
-    .unwrap();
-    let aged = expect_rule_err(
-        env.call(&env.worker_a, triage_q).await,
-        "ANCHOR_UNAVAILABLE",
-    );
-    assert_eq!(aged["reason"], "checkpoint_outside_retained_window");
-
-    append_timed_event(
-        &env.fixture.pool,
-        &TimedEvent {
-            project: PROJECT,
-            entity_id: "triage-cp",
-            entity_kind: "group",
-            actor: &env.worker_a.issuer_id,
-            kind: "triage_orchestration_checkpoint",
-            occurred_at: "2026-12-19T11:00:00Z",
-            payload: json!({"orchestration_id": "orch-1"}),
-        },
-    )
-    .await;
-    append_timed_event(
-        &env.fixture.pool,
-        &TimedEvent {
-            project: PROJECT,
-            entity_id: "triage-cp",
-            entity_kind: "group",
-            actor: &env.worker_a.issuer_id,
-            kind: "triage_member_added",
-            occurred_at: "2026-12-19T11:05:00Z",
-            payload: json!({"triage_id": "triage-cp"}),
-        },
-    )
-    .await;
-    let tr_cp = env.call(&env.worker_a, triage_q).await.unwrap();
-    assert_eq!(tr_cp["anchor"]["resolved"], "latest_checkpoint");
-    assert_eq!(tr_cp["count"], 1, "{tr_cp}");
-    assert_eq!(tr_cp["changes"][0]["kind"], "triage_member_added");
-}
-
 async fn verify_retired_checkpoint_window(env: &Cl720Env, cp2_seq: i64) {
     sqlx::query("UPDATE checklist.installation SET event_floor = $1")
         .bind(cp2_seq + 1)
@@ -263,26 +204,4 @@ fn task_cp_query(task: &str) -> ChangesReadQuery<'_> {
         start_from: Some("latest_checkpoint"),
         ..ChangesReadQuery::default()
     }
-}
-
-async fn seed_triage_with_orchestration(pool: &PgPool, session: &str) {
-    sqlx::query(
-        "INSERT INTO checklist.triages(project_id,id,key,revision,name,created_at,updated_at)
-         VALUES($1,'triage-cp','CL-T90',1,'Checkpoint Triage',
-                '2026-12-19T10:50:00Z'::timestamptz,'2026-12-19T10:50:00Z'::timestamptz)",
-    )
-    .bind(PROJECT)
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO checklist.triage_orchestrations
-            (project_id,id,revision,triage_id,session_id,authorization_generation,state,started_at,details)
-         VALUES($1,'orch-1',1,'triage-cp',$2,1,'active','2026-12-19T10:55:00Z'::timestamptz,'{}'::jsonb)",
-    )
-    .bind(PROJECT)
-    .bind(session)
-    .execute(pool)
-    .await
-    .unwrap();
 }

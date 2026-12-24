@@ -25,6 +25,7 @@ pub(super) async fn mcp_and_http_anchored_changes_and_continuations() {
 
     seed_post_snapshot_events(&env, "task-mcp", "triage-mcp").await;
     redeem_mcp_continuations(&mut mcp, &snaps).await;
+    verify_unscoped_my_work_without_changes_list(&env, &origin, &roots).await;
     handle.abort();
 }
 
@@ -226,4 +227,22 @@ async fn seed_mcp_fixtures(env: &Cl720Env) {
         ("att-mcp", "triage-mcp", "CL-T95"),
     )
     .await;
+}
+
+async fn verify_unscoped_my_work_without_changes_list(env: &Cl720Env, origin: &str, roots: &str) {
+    let limited = env
+        .enroll_worker_without_changes_list("cl720-no-changes")
+        .await;
+    let mut mcp = open_mcp(origin, roots, &limited.access_token);
+    for args in [json!({}), json!({"project_id": PROJECT})] {
+        let reply = mcp_call(&mut mcp, "my_work", args.clone(), false).await;
+        let cont = &reply["changes_continuation"];
+        assert_eq!(cont["available"], false, "args={args}: {reply}");
+        assert_eq!(cont["reason"], "changes_list_unavailable", "{cont}");
+        assert!(cont["cursor"].is_null(), "{cont}");
+        assert_eq!(cont["origin"], "my_work", "{cont}");
+        assert_eq!(cont["retention"], "client_retained_last_received", "{cont}");
+    }
+    let denied = mcp_call(&mut mcp, "changes_list", json!({"scope": "my_work"}), true).await;
+    assert_eq!(denied["error"]["code"], "FORBIDDEN", "{denied}");
 }

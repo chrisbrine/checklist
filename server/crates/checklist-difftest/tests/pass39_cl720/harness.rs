@@ -28,6 +28,8 @@ const AGENT_CAPS: &[&str] = &[
     "task_context",
     "task_create",
     "task_edit",
+    "triage_create",
+    "triage_orchestrate",
     "work_checkpoint",
     "work_claim",
     "work_resume",
@@ -38,6 +40,8 @@ pub(super) struct Cl720Env {
     pub(super) key: CursorKey,
     pub(super) worker_a: Credentials,
     pub(super) worker_b: Credentials,
+    machine_key: Key,
+    machine: Credentials,
 }
 
 pub(super) struct TimedEvent<'a> {
@@ -55,14 +59,47 @@ impl Cl720Env {
         let fixture = Fixture::new().await;
         fixture.store.prepare_event_window().await.unwrap();
         prepare_month(&fixture.pool, "2026-10-01").await;
-        let (worker_a, worker_b) = enroll_workers(&fixture).await;
+        let (machine_key, machine, worker_a, worker_b) = enroll_workers(&fixture).await;
         seed_base_project_rows(&fixture.pool).await;
         Self {
             fixture,
             key: CursorKey::new(1, CURSOR_SECRET),
             worker_a,
             worker_b,
+            machine_key,
+            machine,
         }
+    }
+
+    pub(super) async fn reenroll_worker(&self, conversation: &str) -> Credentials {
+        let caps: std::collections::BTreeSet<String> =
+            AGENT_CAPS.iter().map(|s| (*s).to_owned()).collect();
+        enroll_agent(
+            &self.fixture,
+            (&self.machine_key, &self.machine),
+            &caps,
+            conversation,
+        )
+        .await
+    }
+
+    pub(super) async fn enroll_worker_without_changes_list(
+        &self,
+        conversation: &str,
+    ) -> Credentials {
+        let caps = std::collections::BTreeSet::from([
+            "my_work".into(),
+            "project_list".into(),
+            "task_context".into(),
+            "work_resume".into(),
+        ]);
+        enroll_agent(
+            &self.fixture,
+            (&self.machine_key, &self.machine),
+            &caps,
+            conversation,
+        )
+        .await
     }
 
     pub(super) fn auth(&self, creds: &Credentials) -> ActivityAuthority {
@@ -293,7 +330,7 @@ pub(super) fn expect_rule_err(res: Result<Value, ReadError>, expected_code: &str
     }
 }
 
-async fn enroll_workers(fixture: &Fixture) -> (Credentials, Credentials) {
+async fn enroll_workers(fixture: &Fixture) -> (Key, Credentials, Credentials, Credentials) {
     let key = Key::new();
     let caps: std::collections::BTreeSet<String> =
         AGENT_CAPS.iter().map(|s| (*s).to_owned()).collect();
@@ -305,7 +342,7 @@ async fn enroll_workers(fixture: &Fixture) -> (Credentials, Credentials) {
     let machine = fixture.enroll_machine_target(&key, target, approval).await;
     let a = enroll_agent(fixture, (&key, &machine), &caps, "cl720-worker-a").await;
     let b = enroll_agent(fixture, (&key, &machine), &caps, "cl720-worker-b").await;
-    (a, b)
+    (key, machine, a, b)
 }
 
 async fn enroll_agent(
