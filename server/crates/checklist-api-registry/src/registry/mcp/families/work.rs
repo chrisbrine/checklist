@@ -25,14 +25,8 @@ fn authority(tools: &mut Vec<Tool>) {
             .with_actions(read_roles(worker_read("triage_parallel_suggest"), pickup)),
         Tool::read("triage_outcome", &["project_id", "triage_id"], &["project_id", "triage_id"])
             .with_actions(read_roles(worker_read("triage_outcome"), pickup)),
-        Tool::read("work_wait_list", &["project_id"], &["project_id"])
-            .with_actions(read_roles(worker_read("work_wait_list"), pickup)),
-        Tool::read("work_reservations_preview", &["project_id"], &["project_id"])
-            .with_actions(read_roles(worker_read("work_reservations_preview"), pickup)),
-        Tool::read("work_handoff_prepare", &["project_id"], &["project_id"])
-            .with_actions(read_roles(worker_read("work_handoff_prepare"), pickup)),
-        Tool::read("task_find_related", &["project_id"], &["project_id"])
-            .with_actions(read_roles(worker_read("task_find_related"), pickup)),
+        Tool::read("work_impact_preview", &["project_id"], &["project_id", "paths"])
+            .with_actions(read_roles(worker_read("work_impact_preview"), pickup)),
         Tool::workflow("work_wait_record", &[]),
         Tool::read("source_execution_get", &["project_id", "execution_id"], &["project_id", "execution_id"]).roles(&["worker", "reviewer"]),
         Tool::read("work_health_get", &["project_id", "task_id"], &["project_id", "task_id"]).roles(&["worker", "reviewer"]),
@@ -42,6 +36,9 @@ fn authority(tools: &mut Vec<Tool>) {
         Tool::workflow("work_checkpoint", &[]).roles(&["worker", "reviewer"]),
         Tool::workflow("work_release", &[]).roles(&["worker", "reviewer"]),
     ]);
+    for name in ["work_wait_list", "work_reservations_preview", "work_handoff_prepare", "task_find_related"] {
+        tools.push(Tool::read(name, &["project_id"], &["project_id"]).with_actions(read_roles(worker_read(name), pickup)));
+    }
 }
 
 fn recovery(tools: &mut Vec<Tool>) {

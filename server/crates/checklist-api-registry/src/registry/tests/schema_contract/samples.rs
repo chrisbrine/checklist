@@ -284,6 +284,7 @@ const SAMPLE_JSON: &str = r#"{
     },
     "work_recover":{"action":"mark_uncertain"},
     "task_find_related":{"body":"Fixture brief","acceptance":["Fixture item"],"keywords":["fixture"],"paths":["src/lib.rs"],"keys":["CORE-0"],"epic_id":"schema-epic","task_id":"schema-ticket"},
+    "work_impact_preview":{"paths":["server/crates/checklist-store-native-service/src/lib.rs"],"task_id":"schema-ticket","triage_id":"schema-triage","keywords":["fixture"],"expected_task_revisions":{"schema-ticket":1},"include_completed":true,"limit":10},
     "work_validate":{"operation":"work_submit","payload":{"task_id":"schema-ticket"}},
     "policy_propose":{"mode":"future_attempts"},
     "policy_preview":{"mode":"future_attempts"}

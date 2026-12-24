@@ -92,6 +92,7 @@ const WORK: &[&str] = &[
     "work_checkpoint",
     "work_claim",
     "work_health_respond",
+    "work_impact_preview",
     "work_release",
     "work_resume",
     "work_scope_adjust",

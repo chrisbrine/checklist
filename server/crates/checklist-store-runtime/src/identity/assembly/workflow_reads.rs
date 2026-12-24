@@ -64,7 +64,7 @@ impl IdentityService {
             | "triage_parallel_suggest" | "triage_outcome" => {
                 self.coordination_projection(db, input).await
             }
-            "task_find_related" | "work_submit_prepare" | "work_validate"
+            "task_find_related" | "work_impact_preview" | "work_submit_prepare" | "work_validate"
             | "review_prepare_assessment" => self.extended_workflow_projection(db, input).await,
             "work_handoff_prepare" => checklist_store_agent_service::handoff_prepare::read_handoff_prepare(db, (input.owner, input.subject.issuer_id()), input.project, input.args).await,
             "review_context" | "review_prepare" => self.review_context_projection(db, input).await,
@@ -76,6 +76,9 @@ impl IdentityService {
     async fn extended_workflow_projection(&self, db: &mut PgConnection, input: &WorkflowRead<'_>) -> Result<Value, ReadError> {
         match input.method {
             "task_find_related" => self.related_projection(db, input).await,
+            "work_impact_preview" => {
+                crate::native_handoff::preview_impact(db, input.project, input.args).await
+            }
             "work_submit_prepare" => self.submit_prepare_projection(db, input).await,
             "work_validate" => self.work_validate_projection(db, input).await,
             "review_prepare_assessment" => self.prepare_assessment_projection(db, input).await,

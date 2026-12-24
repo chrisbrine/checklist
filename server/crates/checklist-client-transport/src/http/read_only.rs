@@ -11,6 +11,7 @@ const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "task_get",
     "task_context",
     "task_find_related",
+    "work_impact_preview",
     "triage_list",
     "epic_list",
     "relation_list",

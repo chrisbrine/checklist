@@ -257,6 +257,7 @@ const REQUIRED_FIELDS: &[(&[&str], &[&str])] = &[
     (&["wait_notice_prepare"], &["event_kind"]),
     (&["wait_notice_send"], &["notice_plan_id"]),
     (&["work_wait_record"], &["action"]),
+    (&["work_impact_preview"], &["paths"]),
     (&["work_claim"], &["task_id", "expected_revision"]),
     (
         &["work_health_respond"],

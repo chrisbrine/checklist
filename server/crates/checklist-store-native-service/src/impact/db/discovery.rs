@@ -1,0 +1,227 @@
+//! Scope discovery, cross-project overlap checks, and revision loaders (`work_impact_preview`).
+
+use super::{
+    ActiveAttemptRow, BatchMemberRow, CrossProjectOverlapRow, ExpectedRevisionRow,
+    HistoricalScopeRow, OpenReviewRequestRow, ProjectFileScopeRow, SeedTaskRow,
+};
+use crate::impact::input::ImpactQuery;
+use crate::impact::paths::{
+    ProposedPath, ancestor_digests, batch_scope_paths, match_stored_path, path_digest,
+};
+use checklist_store_projects::ReadError;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use std::collections::BTreeSet;
+
+pub(super) struct ScopeTables {
+    pub(super) active_attempts: Vec<ActiveAttemptRow>,
+    pub(super) project_file_scopes: Vec<ProjectFileScopeRow>,
+    pub(super) historical_scopes: Vec<HistoricalScopeRow>,
+    pub(super) active_batches: Vec<BatchMemberRow>,
+    pub(super) open_reviews: Vec<OpenReviewRequestRow>,
+}
+
+pub(super) async fn load_scope_tables(
+    db: &mut PgConnection,
+    project: &str,
+) -> Result<ScopeTables, ReadError> {
+    let active_attempts = sqlx::query_as(include_str!("../sql/active_project_attempts.sql"))
+        .bind(project)
+        .fetch_all(&mut *db)
+        .await?;
+    let project_file_scopes = sqlx::query_as(include_str!("../sql/project_file_scopes.sql"))
+        .bind(project)
+        .fetch_all(&mut *db)
+        .await?;
+    let historical_scopes = sqlx::query_as(include_str!("../sql/historical_file_scopes.sql"))
+        .bind(project)
+        .fetch_all(&mut *db)
+        .await?;
+    let active_batches = sqlx::query_as(include_str!("../sql/active_batches.sql"))
+        .bind(project)
+        .fetch_all(&mut *db)
+        .await?;
+    let open_reviews = sqlx::query_as(include_str!("../sql/open_review_requests.sql"))
+        .bind(project)
+        .fetch_all(&mut *db)
+        .await?;
+    Ok(ScopeTables {
+        active_attempts,
+        project_file_scopes,
+        historical_scopes,
+        active_batches,
+        open_reviews,
+    })
+}
+
+pub(super) async fn load_seed_task(
+    db: &mut PgConnection,
+    project: &str,
+    task_id: Option<&str>,
+) -> Result<Option<SeedTaskRow>, ReadError> {
+    let Some(tid) = task_id else {
+        return Ok(None);
+    };
+    let row = sqlx::query_as(include_str!("../sql/seed_task.sql"))
+        .bind(project)
+        .bind(tid)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| ReadError::Rule("NOT_FOUND", json!({"field": "task_id"})))?;
+    Ok(Some(row))
+}
+
+pub(super) async fn load_expected_revisions(
+    db: &mut PgConnection,
+    project: &str,
+    query: &ImpactQuery,
+) -> Result<Vec<ExpectedRevisionRow>, ReadError> {
+    if query.expected_task_revisions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = query.expected_task_revisions.keys().cloned().collect();
+    let rows = sqlx::query_as(include_str!("../sql/expected_revisions.sql"))
+        .bind(project)
+        .bind(&ids)
+        .fetch_all(db)
+        .await?;
+    Ok(rows)
+}
+
+pub(super) async fn load_triage_members(
+    db: &mut PgConnection,
+    project: &str,
+    triage_id: Option<&str>,
+) -> Result<BTreeSet<String>, ReadError> {
+    let Some(tid) = triage_id else {
+        return Ok(BTreeSet::new());
+    };
+    let rows: Vec<String> = sqlx::query_scalar(include_str!("../sql/triage_members.sql"))
+        .bind(project)
+        .bind(tid)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub(super) async fn load_cross_project_overlaps(
+    db: &mut PgConnection,
+    project: &str,
+    paths: &[ProposedPath],
+) -> Result<Vec<CrossProjectOverlapRow>, ReadError> {
+    let mut storages: Vec<String> = sqlx::query_scalar(include_str!("../sql/project_storages.sql"))
+        .bind(project)
+        .fetch_all(&mut *db)
+        .await?;
+    if storages.is_empty() {
+        storages = sqlx::query_scalar(include_str!("../sql/all_storages.sql"))
+            .fetch_all(&mut *db)
+            .await?;
+    }
+    if storages.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (exact, anc) = collect_path_digests(paths);
+    let mut out = Vec::new();
+    for storage in storages {
+        let mut rows = sqlx::query_as(include_str!("../sql/cross_project_write_overlaps.sql"))
+            .bind(&storage)
+            .bind(&anc)
+            .bind(&exact)
+            .bind(project)
+            .fetch_all(&mut *db)
+            .await?;
+        out.append(&mut rows);
+    }
+    Ok(out)
+}
+
+fn collect_path_digests(paths: &[ProposedPath]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let (mut exact, mut anc) = (BTreeSet::new(), BTreeSet::new());
+    for p in paths {
+        exact.insert(path_digest(&p.canonical));
+        anc.extend(ancestor_digests(&p.canonical));
+    }
+    (exact.into_iter().collect(), anc.into_iter().collect())
+}
+
+pub(super) fn collect_forced_ids(
+    query: &ImpactQuery,
+    triage_members: &BTreeSet<String>,
+    active_attempts: &[ActiveAttemptRow],
+    file_scopes: &[ProjectFileScopeRow],
+    historical: &[HistoricalScopeRow],
+    (batches, reviews): (&[BatchMemberRow], &[OpenReviewRequestRow]),
+) -> BTreeSet<String> {
+    let p = &query.paths;
+    let mut ids = triage_members.clone();
+    ids.extend(query.task_id.iter().cloned());
+    ids.extend(active_attempts.iter().map(|r| r.task_id.clone()));
+    ids.extend(reviews.iter().map(|r| r.task_id.clone()));
+    for r in file_scopes {
+        if any_path_overlaps(p, &r.canonical_path, &r.declared_path) {
+            ids.insert(r.task_id.clone());
+        }
+    }
+    for r in historical {
+        if any_path_overlaps(p, &r.canonical_path, &r.declared_path) {
+            ids.insert(r.task_id.clone());
+        }
+    }
+    for r in batches {
+        if batch_scopes_overlap(p, &r.file_scopes) {
+            ids.insert(r.task_id.clone());
+        }
+    }
+    ids
+}
+
+pub(super) async fn extend_workflow_path_ids(
+    db: &mut PgConnection,
+    project: &str,
+    paths: &[ProposedPath],
+    forced: &mut BTreeSet<String>,
+) -> Result<(), ReadError> {
+    let ckpts: Vec<(String, Value)> =
+        sqlx::query_as(include_str!("../sql/recent_checkpoint_paths.sql"))
+            .bind(project)
+            .fetch_all(&mut *db)
+            .await?;
+    forced.extend(
+        ckpts
+            .into_iter()
+            .filter(|(_, v)| value_paths_overlap(paths, v, None))
+            .map(|(id, _)| id),
+    );
+    let caps: Vec<(String, Value)> =
+        sqlx::query_as(include_str!("../sql/recent_source_captures.sql"))
+            .bind(project)
+            .fetch_all(&mut *db)
+            .await?;
+    forced.extend(
+        caps.into_iter()
+            .filter(|(_, v)| value_paths_overlap(paths, v, Some("path")))
+            .map(|(id, _)| id),
+    );
+    Ok(())
+}
+
+fn value_paths_overlap(paths: &[ProposedPath], arr: &Value, field: Option<&str>) -> bool {
+    arr.as_array().into_iter().flatten().any(|v| {
+        let raw = field.map_or_else(|| v.as_str(), |k| v.get(k).and_then(Value::as_str));
+        raw.is_some_and(|p| any_path_overlaps(paths, p, p))
+    })
+}
+
+fn any_path_overlaps(paths: &[ProposedPath], canonical: &str, declared: &str) -> bool {
+    paths
+        .iter()
+        .any(|p| match_stored_path(p, canonical, declared).is_some())
+}
+
+fn batch_scopes_overlap(paths: &[ProposedPath], scopes: &Value) -> bool {
+    scopes.as_array().into_iter().flatten().any(|entry| {
+        let (canon, decl) = batch_scope_paths(entry);
+        any_path_overlaps(paths, canon, decl)
+    })
+}

@@ -13,7 +13,7 @@ pub use checklist_store_native::handoff::{project_checkpoint, project_ticket};
 use serde::Deserialize;
 use serde_json::Value;
 
-pub use checklist_store_native_service::native_handoff::{ATTACH, PREPARE, START, WORKER_COMMANDS};
+pub use checklist_store_native_service::{impact::preview_impact, native_handoff::{ATTACH, PREPARE, START, WORKER_COMMANDS}};
 pub fn agent_action(method: &str) -> Option<AgentAction> {
     let method = WORKER_COMMANDS
         .iter()
