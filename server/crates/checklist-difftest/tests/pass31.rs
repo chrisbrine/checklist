@@ -8,8 +8,12 @@ mod changes_and_my_work;
 mod checkpoints_and_resume;
 #[path = "pass31/harness.rs"]
 mod harness;
-#[path = "pass31/server.rs"]
-mod server;
+#[path = "identity/fixtures.rs"]
+pub mod identity_fixture;
+#[path = "pass31/my_work_flood.rs"]
+mod my_work_flood;
+#[path = "pass31/my_work_flood_seed.rs"]
+mod my_work_flood_seed;
 #[path = "pass31/null_ticket_fields.rs"]
 mod null_ticket_fields;
 #[path = "pass31/orchestration_recovery.rs"]
@@ -18,7 +22,7 @@ mod orchestration_recovery;
 mod orchestration_recovery_bulk;
 #[path = "pass31/orchestration_remove_generations.rs"]
 mod orchestration_remove_generations;
-#[path = "identity/fixtures.rs"]
-pub mod identity_fixture;
+#[path = "pass31/server.rs"]
+mod server;
 #[path = "pass31/shim_and_worktree.rs"]
 mod shim_and_worktree;

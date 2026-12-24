@@ -1,361 +1,290 @@
-//! Prioritization, message splitting, and next-step recommendation for `my_work` (CL-643).
+//! Prioritization, message formatting, counts, and next-step recommendation for `my_work` (CL-643, CL-721).
 
-use super::queries::{ProjectMeta, UnreadMessage};
-use checklist_domain::communication::message_semantics::MessagePurpose;
+mod format;
+
+use super::completeness::{
+    DeliverySliceMeta, SectionMeta, build_completeness, build_delivery_meta, paged_section,
+};
+use super::cursor::{ContinuationSigner, MyWorkCursor};
+use super::delivery::{DeduplicatedDelivery, PreparedDeliveries};
+use super::queries::{PagedValues, ProjectMeta};
+use checklist_store_projects::ReadError;
+use format::{attn_item, msg_row};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub(super) struct AssembleInput<'a> {
     pub(super) explicit_project: Option<&'a str>,
+    pub(super) limit: usize,
+    pub(super) total_authorized_projects: usize,
+    pub(super) projects_truncated: bool,
     pub(super) projects: BTreeMap<String, ProjectMeta>,
-    pub(super) active_claims: Vec<Value>,
-    pub(super) active_reviews: Vec<Value>,
-    pub(super) eligible_reviews: Vec<Value>,
-    pub(super) coordination: Vec<Value>,
-    pub(super) messages: Vec<UnreadMessage>,
-    pub(super) outstanding_replies: Vec<Value>,
-    pub(super) pending_replies_owed: Vec<Value>,
-    pub(super) answered_requests: Vec<Value>,
-    pub(super) blocked_coworkers: Vec<Value>,
-    pub(super) returned_reviews: Vec<Value>,
-    pub(super) waits: Vec<Value>,
+    pub(super) paged: BTreeMap<&'static str, PagedValues>,
+    pub(super) deliveries: PreparedDeliveries,
     pub(super) coordination_waits: Value,
-    pub(super) planned_assignments: Vec<Value>,
-    pub(super) suggestions: Vec<Value>,
-    pub(super) has_more: bool,
-    pub(super) next_cursor: Option<String>,
+    pub(super) base_cursor: MyWorkCursor,
+    pub(super) signer: ContinuationSigner<'a>,
 }
 
-pub(super) fn assemble_reply(mut input: AssembleInput<'_>) -> Value {
-    let (needs_attention, ordinary, owner_directions, unread_replies) =
-        split_messages(&input.messages);
-    let mut owed = unread_replies;
-    owed.extend(std::mem::take(&mut input.pending_replies_owed));
-    let counts = build_counts(
-        &input,
-        &owner_directions,
-        &needs_attention,
-        &ordinary,
-        owed.len(),
-    );
-    let mut attention = Vec::new();
-    attention.extend(owner_directions);
-    attention.extend(std::mem::take(&mut input.answered_requests));
-    attention.extend(std::mem::take(&mut input.returned_reviews));
-    attention.extend(std::mem::take(&mut input.blocked_coworkers));
-    attention.extend(owed);
-    attention.sort_by_key(|item| item["priority_rank"].as_i64().unwrap_or(99));
+impl AssembleInput<'_> {
+    fn sec(&self, key: &str) -> &[Value] {
+        self.paged.get(key).map_or(&[], |v| v.items.as_slice())
+    }
 
-    let recommended = pick_recommended(&attention, &input);
-    let scope_projects: Vec<Value> = input
+    fn pv(&self, key: &str) -> &PagedValues {
+        static EMPTY: PagedValues = PagedValues {
+            items: Vec::new(),
+            has_more: false,
+            next_offset: 0,
+        };
+        self.paged.get(key).unwrap_or(&EMPTY)
+    }
+}
+
+pub(super) fn assemble_reply(i: AssembleInput<'_>) -> Result<Value, ReadError> {
+    let (cap, d, c) = (i.limit.max(1), &i.deliveries, &i.base_cursor);
+    let o = sl(
+        &d.owner_directions,
+        c.section_offset("owner_directions"),
+        cap,
+    );
+    let r = sl(
+        &d.expected_replies,
+        c.section_offset("pending_replies_owed"),
+        cap,
+    );
+    let a = sl(&d.needs_attention, c.section_offset("needs_attention"), cap);
+    let ord = &d.ordinary[..cap.min(d.ordinary.len())];
+    let last_wm = ord.last().map(|x| &x.watermark);
+    let ret = ([o.len(), r.len(), a.len(), ord.len()], last_wm);
+    let dm = build_delivery_meta(&i.signer, c, d, i.projects_truncated, ret)?;
+    let attention = build_attention(o, r, &i);
+    let msgs = (
+        a.iter().map(|x| msg_row(x, true)).collect(),
+        ord.iter().map(|x| msg_row(x, false)).collect(),
+    );
+    let meta = build_meta(&i, &dm, attention.len())?;
+    let counts = build_counts(&i);
+    let rec = pick_recommended(&attention, &i, meta.2, meta.3.as_ref());
+    Ok(envelope(&i, (&dm, meta), (counts, rec, attention), msgs))
+}
+
+fn sl(v: &[DeduplicatedDelivery], off: i64, cap: usize) -> &[DeduplicatedDelivery] {
+    let start = (off as usize).min(v.len());
+    &v[start..(start + cap).min(v.len())]
+}
+
+fn build_attention(
+    owners: &[DeduplicatedDelivery],
+    replies: &[DeduplicatedDelivery],
+    i: &AssembleInput<'_>,
+) -> Vec<Value> {
+    let mut out: Vec<Value> = owners.iter().map(|d| attn_item(d, true)).collect();
+    for k in ["answered_requests", "returned_reviews", "blocked_coworkers"] {
+        out.extend(i.sec(k).iter().cloned());
+    }
+    out.extend(replies.iter().map(|d| attn_item(d, false)));
+    out.sort_by_key(|v| v["priority_rank"].as_i64().unwrap_or(99));
+    out
+}
+
+struct MetaOut(Value, Value, bool, Option<Value>, bool, Option<String>);
+
+const PAGED_NAMES: &[&str] = &[
+    "answered_requests",
+    "returned_reviews",
+    "blocked_coworkers",
+    "outstanding_replies",
+    "active_claims",
+    "active_reviews",
+    "eligible_reviews",
+    "coordination",
+    "waits",
+    "planned_assignments",
+    "eligible_suggestions",
+];
+
+fn build_meta(
+    i: &AssembleInput<'_>,
+    dm: &DeliverySliceMeta,
+    attn_ret: usize,
+) -> Result<MetaOut, ReadError> {
+    let (sg, c, pc, s) = (
+        &i.signer,
+        &i.base_cursor,
+        dm.proj_cont.as_ref(),
+        &dm.sections,
+    );
+    let mut pm = Vec::with_capacity(PAGED_NAMES.len());
+    for &name in PAGED_NAMES {
+        pm.push((name, paged_section(sg, c, name, i.pv(name), pc)?));
+    }
+    let attn_parts = [&s[0], &pm[0].1, &pm[1].1, &pm[2].1, &s[1]];
+    let am = combine_attn(attn_ret, attn_parts, dm.urgent_cont.clone());
+    let q_lb = i.deliveries.queued_scan_truncated || i.projects_truncated;
+    let lbs = collect_lbs(&am, dm, &pm, q_lb);
+    let mut list: Vec<(&str, &SectionMeta)> = vec![
+        ("attention", &am),
+        ("owner_directions", &s[0]),
+        ("pending_replies_owed", &s[1]),
+        ("needs_attention", &s[2]),
+        ("ordinary_messages", &s[3]),
+    ];
+    list.extend(pm.iter().map(|(n, m)| (*n, m)));
+    let cont = dm.urgent_cont.clone().or_else(|| am.continuation.clone());
+    let d = &i.deliveries;
+    let (completeness, sections, unchecked) =
+        build_completeness(d, i.projects_truncated, &list, lbs, cont.clone());
+    let (sugg_more, sugg_cur) = (pm[10].1.has_more, pm[10].1.next_cursor.clone());
+    Ok(MetaOut(
+        completeness,
+        sections,
+        unchecked,
+        cont,
+        sugg_more,
+        sugg_cur,
+    ))
+}
+
+fn combine_attn(returned: usize, list: [&SectionMeta; 5], cont: Option<Value>) -> SectionMeta {
+    SectionMeta {
+        returned,
+        count: list.iter().map(|m| m.count).sum(),
+        is_lower_bound: list.iter().any(|m| m.is_lower_bound),
+        has_more: list.iter().any(|m| m.has_more),
+        next_cursor: list.iter().find_map(|m| m.next_cursor.clone()),
+        continuation: cont.or_else(|| list.iter().find_map(|m| m.continuation.clone())),
+    }
+}
+
+fn collect_lbs(
+    attn: &SectionMeta,
+    dm: &DeliverySliceMeta,
+    pm: &[(&'static str, SectionMeta)],
+    q_bound: bool,
+) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let pairs = [
+        (attn.is_lower_bound, "urgent_attention"),
+        (dm.sections[0].is_lower_bound, "owner_directions"),
+        (dm.sections[1].is_lower_bound, "pending_replies_owed"),
+    ];
+    out.extend(pairs.into_iter().filter_map(|(f, k)| f.then_some(k)));
+    out.extend(pm.iter().filter(|(_, m)| m.is_lower_bound).map(|(n, _)| {
+        if *n == "coordination" {
+            "coordination_triages"
+        } else {
+            *n
+        }
+    }));
+    if q_bound {
+        out.extend(["unread_messages_attention", "unread_messages_ordinary"]);
+    }
+    out
+}
+
+fn build_counts(i: &AssembleInput<'_>) -> Value {
+    let (od, owed) = (
+        i.deliveries.owner_directions.len(),
+        i.deliveries.expected_replies.len(),
+    );
+    let n = |k| i.sec(k).len();
+    let urgent =
+        od + n("answered_requests") + n("returned_reviews") + n("blocked_coworkers") + owed;
+    let cw = |k| i.coordination_waits[k].as_array().map_or(0, Vec::len);
+    json!({
+        "urgent_attention": urgent, "owner_directions": od, "answered_requests": n("answered_requests"),
+        "returned_reviews": n("returned_reviews"), "blocked_coworkers": n("blocked_coworkers"),
+        "pending_replies_owed": owed, "outstanding_replies": n("outstanding_replies"),
+        "active_claims": n("active_claims"), "active_reviews": n("active_reviews"),
+        "eligible_reviews": n("eligible_reviews"), "coordination_triages": n("coordination"),
+        "waits": n("waits"), "coordination_waits_outgoing": cw("outgoing"),
+        "coordination_waits_incoming": cw("incoming"), "planned_assignments": n("planned_assignments"),
+        "eligible_suggestions": n("eligible_suggestions"),
+        "unread_messages_attention": i.deliveries.unread_attention_count,
+        "unread_messages_ordinary": i.deliveries.ordinary.len()
+    })
+}
+
+fn envelope(
+    i: &AssembleInput<'_>,
+    (dm, meta): (&DeliverySliceMeta, MetaOut),
+    (counts, rec, attn): (Value, Value, Vec<Value>),
+    (needs_attn, ord): (Vec<Value>, Vec<Value>),
+) -> Value {
+    let projs: Vec<_> = i
         .projects
         .values()
         .map(|p| json!({"id": p.id, "key_prefix": p.key_prefix, "name": p.name}))
         .collect();
+    let (na, om) = (&dm.sections[2], &dm.sections[3]);
+    let scope = json!({
+        "project_id": i.explicit_project, "explicit_scope": i.explicit_project.is_some(),
+        "project_count": projs.len(), "total_authorized_projects": i.total_authorized_projects,
+        "projects_truncated": i.projects_truncated, "projects": projs
+    });
     json!({
-        "scope": {
-            "project_id": input.explicit_project,
-            "explicit_scope": input.explicit_project.is_some(),
-            "project_count": scope_projects.len(),
-            "projects": scope_projects
-        },
-        "counts": counts,
-        "recommended_next_step": recommended,
-        "attention": attention,
-        "active_claims": input.active_claims,
-        "active_reviews": input.active_reviews,
-        "eligible_reviews": input.eligible_reviews,
-        "coordination": input.coordination,
-        "waits": input.waits,
-        "coordination_waits": input.coordination_waits,
-        "outstanding_replies": input.outstanding_replies,
+        "scope": scope, "counts": counts, "completeness": meta.0, "sections": meta.1,
+        "recommended_next_step": rec, "attention": attn,
+        "active_claims": i.sec("active_claims"), "active_reviews": i.sec("active_reviews"),
+        "eligible_reviews": i.sec("eligible_reviews"), "coordination": i.sec("coordination"),
+        "waits": i.sec("waits"), "coordination_waits": i.coordination_waits,
+        "outstanding_replies": i.sec("outstanding_replies"),
         "messages": {
-            "needs_attention": needs_attention,
-            "ordinary": ordinary,
-            "attention_count": counts["unread_messages_attention"],
-            "ordinary_count": counts["unread_messages_ordinary"]
+            "needs_attention": needs_attn, "ordinary": ord, "attention_count": i.deliveries.needs_attention.len(),
+            "attention_is_lower_bound": na.is_lower_bound, "attention_has_more": na.has_more,
+            "attention_next_cursor": na.next_cursor, "ordinary_count": i.deliveries.ordinary.len(),
+            "ordinary_is_lower_bound": om.is_lower_bound, "ordinary_has_more": om.has_more,
+            "ordinary_next_cursor": om.next_cursor
         },
-        "planned_assignments": input.planned_assignments,
-        "eligible_suggestions": {
-            "items": input.suggestions,
-            "has_more": input.has_more,
-            "next_cursor": input.next_cursor
-        }
+        "planned_assignments": i.sec("planned_assignments"),
+        "eligible_suggestions": {"items": i.sec("eligible_suggestions"), "has_more": meta.4, "next_cursor": meta.5}
     })
 }
 
-fn build_counts(
-    input: &AssembleInput<'_>,
-    owner_directions: &[Value],
-    needs_attention: &[Value],
-    ordinary: &[Value],
-    owed_replies: usize,
+fn pick_recommended(
+    attn: &[Value],
+    i: &AssembleInput<'_>,
+    unchecked: bool,
+    cont: Option<&Value>,
 ) -> Value {
-    let urgent = owner_directions.len()
-        + input.answered_requests.len()
-        + input.returned_reviews.len()
-        + input.blocked_coworkers.len()
-        + owed_replies;
-    json!({
-        "urgent_attention": urgent,
-        "owner_directions": owner_directions.len(),
-        "answered_requests": input.answered_requests.len(),
-        "returned_reviews": input.returned_reviews.len(),
-        "blocked_coworkers": input.blocked_coworkers.len(),
-        "pending_replies_owed": owed_replies,
-        "outstanding_replies": input.outstanding_replies.len(),
-        "active_claims": input.active_claims.len(),
-        "active_reviews": input.active_reviews.len(),
-        "eligible_reviews": input.eligible_reviews.len(),
-        "coordination_triages": input.coordination.len(),
-        "waits": input.waits.len(),
-        "coordination_waits_outgoing": input.coordination_waits["outgoing"].as_array().map_or(0, Vec::len),
-        "coordination_waits_incoming": input.coordination_waits["incoming"].as_array().map_or(0, Vec::len),
-        "planned_assignments": input.planned_assignments.len(),
-        "eligible_suggestions": input.suggestions.len(),
-        "unread_messages_attention": needs_attention.len(),
-        "unread_messages_ordinary": ordinary.len()
-    })
-}
-
-fn split_messages(messages: &[UnreadMessage]) -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>) {
-    let (mut attention_msgs, mut ordinary_msgs, mut owner_dirs, mut owed_replies) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for msg in messages {
-        let is_owner_dir = msg.origin == "human_ui" || msg.kind == "direction";
-        let purpose_attn = msg
-            .purpose
-            .as_deref()
-            .and_then(MessagePurpose::from_wire)
-            .is_some_and(MessagePurpose::is_attention);
-        let needs_attn = is_owner_dir || msg.requires_action || msg.expects_reply || purpose_attn;
-        let read_route = json!({"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}});
-        let row = json!({
-            "delivery_id": msg.delivery_id,
-            "message_id": msg.message_id,
-            "project_id": msg.project_id,
-            "task_id": msg.task_id,
-            "key": msg.task_key,
-            "title": msg.task_title,
-            "triage_id": msg.triage_id,
-            "origin": msg.origin,
-            "kind": msg.kind,
-            "purpose": msg.purpose,
-            "action_requested": msg.action_requested,
-            "expects_reply": msg.expects_reply,
-            "requires_action": msg.requires_action,
-            "recipient_role": msg.recipient_role,
-            "created_at": msg.created_at,
-            "excerpt": msg.excerpt,
-            "attention_level": if needs_attn { "needs_attention" } else { "ordinary" },
-            "read_route": read_route,
-            "next_action": {"tool": "message_ack", "kind": "command", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}}
+    if let Some(item) = attn.first() {
+        return fmt_rec(item, unchecked);
+    }
+    if unchecked {
+        return json!({
+            "kind": "incomplete_scan", "complete": false, "urgent_candidates_unchecked": true,
+            "project_id": i.explicit_project, "task_id": null, "key": null, "title": null,
+            "responsible_role": "recipient",
+            "reason": "Bounded scan stopped before checking all candidates; follow next_action to inspect remaining urgent work.",
+            "next_action": cont
         });
-        if is_owner_dir {
-            owner_dirs.push(owner_direction_item(msg));
-        } else if msg.expects_reply {
-            owed_replies.push(expected_reply_item(msg));
-        }
-        if needs_attn {
-            attention_msgs.push(row);
-        } else {
-            ordinary_msgs.push(row);
-        }
     }
-    (attention_msgs, ordinary_msgs, owner_dirs, owed_replies)
-}
-
-fn owner_direction_item(msg: &UnreadMessage) -> Value {
-    let next = msg.task_id.as_deref().map_or_else(
-        || json!({"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}}),
-        |tid| json!({"tool": "task_context", "kind": "read", "arguments": {"project_id": msg.project_id, "task_id": tid}}),
-    );
-    json!({
-        "kind": "owner_direction",
-        "priority_rank": 1,
-        "project_id": msg.project_id,
-        "task_id": msg.task_id,
-        "key": msg.task_key,
-        "title": msg.task_title.clone().unwrap_or_else(|| "Owner direction".into()),
-        "delivery_id": msg.delivery_id,
-        "message_id": msg.message_id,
-        "excerpt": msg.excerpt,
-        "responsible_role": msg.recipient_role.as_deref().unwrap_or("implementer"),
-        "reason": "Unread owner direction requires review and acknowledgment.",
-        "read_route": {"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}},
-        "next_action": next
-    })
-}
-
-fn expected_reply_item(msg: &UnreadMessage) -> Value {
-    let mut reply_args = json!({"project_id": msg.project_id, "reply_to": msg.message_id});
-    if let Some(ref tid) = msg.task_id {
-        reply_args["task_id"] = json!(tid);
-    } else if let Some(ref tr) = msg.triage_id {
-        reply_args["triage_id"] = json!(tr);
-    }
-    json!({
-        "kind": "expected_reply",
-        "priority_rank": 5,
-        "project_id": msg.project_id,
-        "delivery_id": msg.delivery_id,
-        "message_id": msg.message_id,
-        "task_id": msg.task_id,
-        "key": msg.task_key,
-        "title": msg.task_title.clone().unwrap_or_else(|| "Expected reply".into()),
-        "triage_id": msg.triage_id,
-        "purpose": msg.purpose,
-        "action_requested": msg.action_requested,
-        "excerpt": msg.excerpt,
-        "responsible_role": msg.recipient_role.as_deref().unwrap_or("recipient"),
-        "reason": "Unread message expects a linked reply.",
-        "read_route": {"tool": "session_inbox", "kind": "read", "arguments": {"project_id": msg.project_id, "delivery_id": msg.delivery_id}},
-        "next_action": {"tool": "message_send", "kind": "command", "arguments": reply_args}
-    })
-}
-
-fn pick_recommended(attention: &[Value], input: &AssembleInput<'_>) -> Value {
-    let resume_triage = input
-        .coordination
+    let chosen = i
+        .sec("coordination")
         .iter()
-        .find(|t| t["recovery_required"] == true);
-    let planned_ready = input
-        .planned_assignments
-        .iter()
-        .find(|p| p["pickup_eligible"] == true);
-    let chosen = attention
-        .first()
-        .or(resume_triage)
-        .or_else(|| input.active_claims.first())
-        .or_else(|| input.active_reviews.first())
-        .or_else(|| input.eligible_reviews.first())
-        .or(planned_ready)
-        .or_else(|| input.suggestions.first());
-    match chosen {
-        Some(item) => json!({
-            "kind": item["kind"].as_str().or(item["claim_state"].as_str()).unwrap_or("work"),
-            "project_id": item["project_id"],
-            "task_id": item["task_id"],
-            "key": item["key"],
-            "title": item["title"].as_str().or(item["name"].as_str()),
-            "responsible_role": item["responsible_role"],
-            "reason": item["reason"],
-            "next_action": item["next_action"]
-        }),
-        None => json!({
-            "kind": "idle",
-            "responsible_role": "none",
-            "reason": "No active claims, urgent attention items, or eligible tickets in scope.",
-            "next_action": null
-        }),
-    }
+        .find(|t| t["recovery_required"] == true)
+        .or_else(|| i.sec("active_claims").first())
+        .or_else(|| i.sec("active_reviews").first())
+        .or_else(|| i.sec("eligible_reviews").first())
+        .or_else(|| {
+            i.sec("planned_assignments")
+                .iter()
+                .find(|p| p["pickup_eligible"] == true)
+        })
+        .or_else(|| i.sec("eligible_suggestions").first());
+    chosen.map_or_else(
+        || json!({"kind": "idle", "complete": true, "urgent_candidates_unchecked": false, "responsible_role": "none", "reason": "No active claims, urgent attention items, or eligible tickets in scope.", "next_action": null}),
+        |item| fmt_rec(item, false),
+    )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn msg(id: &str, origin: &str, kind: &str, requires_action: bool) -> UnreadMessage {
-        UnreadMessage {
-            delivery_id: format!("del-{id}"),
-            message_id: format!("msg-{id}"),
-            project_id: "p1".into(),
-            task_id: Some("t1".into()),
-            task_key: Some("CL-1".into()),
-            task_title: Some("Ticket 1".into()),
-            triage_id: None,
-            origin: origin.into(),
-            kind: kind.into(),
-            requires_action,
-            recipient_role: Some("implementer".into()),
-            purpose: None,
-            action_requested: None,
-            expects_reply: false,
-            created_at: "2026-12-17T00:00:00Z".into(),
-            excerpt: "body".into(),
-        }
-    }
-
-    #[test]
-    fn prioritizes_owner_directions_above_claims_and_separates_planned_and_suggestions() {
-        let reply = assemble_reply(AssembleInput {
-            explicit_project: Some("p1"),
-            projects: BTreeMap::from([(
-                "p1".into(),
-                ProjectMeta {
-                    id: "p1".into(),
-                    key_prefix: "CL".into(),
-                    name: "Checklist".into(),
-                    policy_revision: 9,
-                },
-            )]),
-            active_claims: vec![
-                json!({"claim_state": "active_claim", "project_id": "p1", "task_id": "t2", "key": "CL-2", "title": "Claimed", "responsible_role": "implementer", "reason": "held", "next_action": {"tool": "task_context"}}),
-            ],
-            active_reviews: vec![],
-            eligible_reviews: vec![],
-            coordination: vec![],
-            messages: vec![
-                msg("1", "agent", "note", false),
-                msg("2", "human_ui", "direction", true),
-            ],
-            outstanding_replies: vec![],
-            pending_replies_owed: vec![],
-            answered_requests: vec![
-                json!({"kind": "answered_request", "priority_rank": 2, "project_id": "p1", "task_id": "t3", "key": "CL-3", "title": "Answered", "responsible_role": "implementer", "reason": "answered", "next_action": {"tool": "task_context"}}),
-            ],
-            blocked_coworkers: vec![
-                json!({"kind": "blocked_coworker", "priority_rank": 4, "project_id": "p1", "task_id": "t4", "key": "CL-4", "title": "Blocked", "responsible_role": "coordinator", "reason": "waiting", "next_action": {"tool": "task_context"}}),
-            ],
-            returned_reviews: vec![
-                json!({"kind": "returned_review", "priority_rank": 3, "project_id": "p1", "task_id": "t5", "key": "CL-5", "title": "Returned", "responsible_role": "implementer", "reason": "returned", "next_action": {"tool": "task_context"}}),
-            ],
-            waits: vec![],
-            coordination_waits: json!({"outgoing": [], "incoming": []}),
-            planned_assignments: vec![
-                json!({"claim_state": "planned_unclaimed", "project_id": "p1", "task_id": "t6", "key": "CL-6", "title": "Planned", "pickup_eligible": true, "responsible_role": "implementer", "reason": "planned", "next_action": {"tool": "work_claim"}}),
-            ],
-            suggestions: vec![
-                json!({"claim_state": "unclaimed_suggestion", "project_id": "p1", "task_id": "t7", "key": "CL-7", "title": "Suggested", "responsible_role": "implementer", "reason": "ready", "next_action": {"tool": "work_claim"}}),
-            ],
-            has_more: false,
-            next_cursor: None,
-        });
-        assert_eq!(reply["recommended_next_step"]["kind"], "owner_direction");
-        assert_eq!(reply["attention"][0]["kind"], "owner_direction");
-        assert_eq!(reply["attention"][1]["kind"], "answered_request");
-        assert_eq!(reply["attention"][2]["kind"], "returned_review");
-        assert_eq!(reply["attention"][3]["kind"], "blocked_coworker");
-        assert_eq!(reply["messages"]["attention_count"], 1);
-        assert_eq!(reply["messages"]["ordinary_count"], 1);
-        assert_eq!(reply["active_claims"][0]["claim_state"], "active_claim");
-        assert_eq!(reply["planned_assignments"][0]["claim_state"], "planned_unclaimed");
-        assert_eq!(reply["eligible_suggestions"]["items"][0]["claim_state"], "unclaimed_suggestion");
-    }
-
-    #[test]
-    fn empty_queue_returns_idle_next_step() {
-        let reply = assemble_reply(AssembleInput {
-            explicit_project: None,
-            projects: BTreeMap::new(),
-            active_claims: vec![],
-            active_reviews: vec![],
-            eligible_reviews: vec![],
-            coordination: vec![],
-            messages: vec![],
-            outstanding_replies: vec![],
-            pending_replies_owed: vec![],
-            answered_requests: vec![],
-            blocked_coworkers: vec![],
-            returned_reviews: vec![],
-            waits: vec![],
-            coordination_waits: json!({"outgoing": [], "incoming": []}),
-            planned_assignments: vec![],
-            suggestions: vec![],
-            has_more: false,
-            next_cursor: None,
-        });
-        assert_eq!(reply["recommended_next_step"]["kind"], "idle");
-        assert!(reply["recommended_next_step"]["next_action"].is_null());
-    }
+fn fmt_rec(item: &Value, unchecked: bool) -> Value {
+    json!({
+        "kind": item["kind"].as_str().or(item["claim_state"].as_str()).unwrap_or("work"),
+        "complete": !unchecked, "urgent_candidates_unchecked": unchecked,
+        "project_id": item["project_id"], "task_id": item["task_id"], "key": item["key"],
+        "title": item["title"].as_str().or(item["name"].as_str()),
+        "responsible_role": item["responsible_role"], "reason": item["reason"], "next_action": item["next_action"]
+    })
 }

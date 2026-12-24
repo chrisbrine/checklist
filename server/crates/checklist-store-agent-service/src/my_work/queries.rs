@@ -1,85 +1,92 @@
-//! Indexed read-only queries for caller active claims, orchestration, messages, and answered requests (`my_work`, CL-643).
+//! Indexed read-only queries for `my_work` (CL-643, CL-649, CL-721).
 
+use super::cursor::{DeliveryWatermark, MyWorkCursor};
+use super::delivery::{DeliveryRow, ScannedDeliveries};
 use checklist_store_projects::ReadError;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
+
+pub(super) const DELIVERY_SCAN_LIMIT: i64 = 200;
+const ATTEMPT_LIMIT: i64 = 50;
+const TRIAGE_LIMIT: i64 = 50;
+const PENDING_WAIT_LIMIT: i64 = 25;
+
+#[derive(Clone, Copy)]
+pub(super) struct QueueScope<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) project_ids: &'a [String],
+    pub(super) limit: i64,
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct ProjectMeta {
     pub(super) id: String,
     pub(super) key_prefix: String,
     pub(super) name: String,
-    pub(super) policy_revision: i64,
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct UnreadMessage {
-    pub(super) delivery_id: String,
-    pub(super) message_id: String,
-    pub(super) project_id: String,
-    pub(super) task_id: Option<String>,
-    pub(super) task_key: Option<String>,
-    pub(super) task_title: Option<String>,
-    pub(super) triage_id: Option<String>,
-    pub(super) origin: String,
-    pub(super) kind: String,
-    pub(super) requires_action: bool,
-    pub(super) recipient_role: Option<String>,
-    pub(super) purpose: Option<String>,
-    pub(super) action_requested: Option<String>,
-    pub(super) expects_reply: bool,
-    pub(super) created_at: String,
-    pub(super) excerpt: String,
+#[derive(Clone, Debug, Default)]
+pub(super) struct PagedValues {
+    pub(super) items: Vec<Value>,
+    pub(super) has_more: bool,
+    pub(super) next_offset: i64,
 }
 
-#[derive(sqlx::FromRow)]
-struct ActiveAttemptRow {
-    project_id: String,
-    attempt_id: String,
-    attempt_rev: i64,
-    phase: String,
-    task_id: String,
-    key: String,
-    task_rev: i64,
-    title: String,
-    progress: Option<String>,
-    waiting: Option<String>,
-    pending_policy: Option<i64>,
-    req_id: Option<String>,
-    manifest_id: Option<String>,
-    gate: Option<String>,
-    priority: Option<String>,
-    auth_gen: Option<i64>,
-    returned_from_review: bool,
+impl PagedValues {
+    pub(super) fn from_values(mut items: Vec<Value>, limit: i64, offset: i64) -> Self {
+        let has_more = items.len() as i64 > limit;
+        items.truncate(limit as usize);
+        let next_offset = offset + items.len() as i64;
+        Self {
+            items,
+            has_more,
+            next_offset,
+        }
+    }
+}
+
+type ScalarQ<'a> = sqlx::query::QueryScalar<'a, sqlx::Postgres, Value, sqlx::postgres::PgArguments>;
+
+async fn run_scoped(
+    db: &mut PgConnection,
+    s: QueueScope<'_>,
+    off: i64,
+    q: ScalarQ<'_>,
+) -> Result<PagedValues, ReadError> {
+    if s.project_ids.is_empty() {
+        return Ok(PagedValues::default());
+    }
+    let items = q
+        .bind(s.project_ids)
+        .bind(s.session_id)
+        .bind(s.limit + 1)
+        .bind(off)
+        .fetch_all(db)
+        .await?;
+    Ok(PagedValues::from_values(items, s.limit, off))
 }
 
 pub(super) async fn load_projects(
     db: &mut PgConnection,
-    project_ids: &[String],
+    pids: &[String],
 ) -> Result<BTreeMap<String, ProjectMeta>, ReadError> {
-    if project_ids.is_empty() {
+    if pids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT id::text, key_prefix, name, policy_revision::bigint
-         FROM checklist.projects
-         WHERE id=ANY($1::text[]) AND NOT archived
-         ORDER BY name, id",
-    )
-    .bind(project_ids)
-    .fetch_all(db)
-    .await?;
+    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(include_str!("sql/projects.sql"))
+        .bind(pids)
+        .fetch_all(db)
+        .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, key_prefix, name, policy_revision)| {
+        .map(|(id, key_prefix, name, _)| {
             (
                 id.clone(),
                 ProjectMeta {
                     id,
                     key_prefix,
                     name,
-                    policy_revision,
                 },
             )
         })
@@ -88,175 +95,204 @@ pub(super) async fn load_projects(
 
 pub(super) async fn load_active_attempts(
     db: &mut PgConnection,
-    session_id: &str,
-    caller_generation: i64,
-    project_ids: &[String],
-) -> Result<(Vec<Value>, Vec<Value>), ReadError> {
-    if project_ids.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+    sid: &str,
+    generation: i64,
+    pids: &[String],
+    off: i64,
+) -> Result<(PagedValues, PagedValues), ReadError> {
+    if pids.is_empty() {
+        return Ok((PagedValues::default(), PagedValues::default()));
     }
-    let rows: Vec<ActiveAttemptRow> = sqlx::query_as(
-        "SELECT a.project_id::text AS project_id, a.id::text AS attempt_id,
-                a.revision::bigint AS attempt_rev, a.phase, t.id::text AS task_id,
-                t.key, t.revision::bigint AS task_rev, t.title,
-                a.details->>'progress' AS progress,
-                a.details->>'waiting_for_resource' AS waiting,
-                (a.details->>'pending_policy_revision')::bigint AS pending_policy,
-                a.review_request_id::text AS req_id, a.manifest_id::text AS manifest_id,
-                a.gate, t.priority, a.authorization_generation::bigint AS auth_gen,
-                (a.details->>'returned_from_review_id' IS NOT NULL) AS returned_from_review
-         FROM checklist.attempts a
-         JOIN checklist.tickets t ON t.project_id=a.project_id AND t.id=a.task_id
-         WHERE a.session_id=$1 AND a.state='active'
-           AND a.project_id=ANY($2::text[]) AND NOT t.purged
-         ORDER BY CASE COALESCE(t.priority,'normal') WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
-                  WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, a.started_at ASC
-         LIMIT 50",
-    )
-    .bind(session_id)
-    .bind(project_ids)
-    .fetch_all(db)
-    .await?;
-    let (mut impls, mut reviews) = (Vec::new(), Vec::new());
-    for row in rows {
-        let is_review = row.phase == "review";
-        let entry = format_active_attempt(row, caller_generation, is_review);
-        if is_review {
-            reviews.push(entry);
-        } else {
-            impls.push(entry);
-        }
-    }
-    Ok((impls, reviews))
+    let mut rows: Vec<(bool, Value)> = sqlx::query_as(include_str!("sql/active_attempts.sql"))
+        .bind(sid)
+        .bind(pids)
+        .bind(off)
+        .bind(ATTEMPT_LIMIT + 1)
+        .bind(generation)
+        .fetch_all(db)
+        .await?;
+    let has_more = rows.len() as i64 > ATTEMPT_LIMIT;
+    rows.truncate(ATTEMPT_LIMIT as usize);
+    let next_offset = off + rows.len() as i64;
+    let (revs, impls): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(r, _)| *r);
+    let mk = |v: Vec<(bool, Value)>| PagedValues {
+        items: v.into_iter().map(|(_, x)| x).collect(),
+        has_more,
+        next_offset,
+    };
+    Ok((mk(impls), mk(revs)))
 }
-
-fn format_active_attempt(row: ActiveAttemptRow, caller_generation: i64, is_review: bool) -> Value {
-    let role = if is_review { "reviewer" } else { "implementer" };
-    let (claim_state, reason, next_action) =
-        classify_attempt_action(&row, caller_generation, is_review);
-    let priority = row.priority.as_deref().unwrap_or("normal");
-    json!({
-        "claim_state": claim_state, "project_id": row.project_id, "task_id": row.task_id,
-        "key": row.key, "title": row.title, "task_revision": row.task_rev, "priority": priority,
-        "attempt_id": row.attempt_id, "attempt_revision": row.attempt_rev, "phase": row.phase,
-        "progress": row.progress.unwrap_or_default(), "waiting_for_resource": row.waiting,
-        "pending_policy_revision": row.pending_policy, "review_request_id": row.req_id,
-        "target_manifest_id": row.manifest_id, "gate": row.gate,
-        "responsible_role": role, "reason": reason, "next_action": next_action
-    })
-}
-
-fn classify_attempt_action(
-    row: &ActiveAttemptRow,
-    caller_generation: i64,
-    is_review: bool,
-) -> (&'static str, String, Value) {
-    let resume = json!({"tool": "work_resume", "kind": "read", "arguments": {"project_id": row.project_id, "task_id": row.task_id, "attempt_id": row.attempt_id}});
-    if row.auth_gen != Some(caller_generation) {
-        return (
-            "changed_generation",
-            "Session authorization generation changed; inspect work_resume before mutating.".into(),
-            resume,
-        );
-    }
-    if !is_review && row.returned_from_review {
-        return ("returned_claim", "Implementation attempt returned from review; inspect work_resume and re-claim to continue.".into(), resume);
-    }
-    if let Some(pol) = row.pending_policy {
-        let state = if is_review {
-            "active_review"
-        } else {
-            "active_claim"
-        };
-        let act = json!({"tool": "work_checkpoint", "kind": "command", "arguments": {"project_id": row.project_id, "attempt_id": row.attempt_id, "expected_revision": row.attempt_rev}});
-        return (
-            state,
-            format!(
-                "Pending project policy revision {pol} requires checkpoint and policy_acknowledge."
-            ),
-            act,
-        );
-    }
-    if is_review {
-        let act = json!({"tool": "review_context", "kind": "read", "arguments": {"project_id": row.project_id, "task_id": row.task_id, "review_request_id": row.req_id, "target_manifest_id": row.manifest_id, "gate": row.gate}});
-        return (
-            "active_review",
-            "Active review claim awaiting verdict.".into(),
-            act,
-        );
-    }
-    let act = json!({"tool": "task_context", "kind": "read", "arguments": {"project_id": row.project_id, "task_id": row.task_id}});
-    (
-        "active_claim",
-        "Active implementation claim held by your session.".into(),
-        act,
-    )
-}
-
-type TriageRow = (
-    String,
-    String,
-    String,
-    String,
-    i64,
-    i64,
-    i64,
-    String,
-    String,
-    i64,
-);
 
 pub(super) async fn load_orchestrated_triages(
     db: &mut PgConnection,
-    session_id: &str,
+    sid: &str,
     generation: i64,
-    project_ids: &[String],
-) -> Result<Vec<Value>, ReadError> {
-    if project_ids.is_empty() {
-        return Ok(Vec::new());
+    pids: &[String],
+    off: i64,
+) -> Result<PagedValues, ReadError> {
+    if pids.is_empty() {
+        return Ok(PagedValues::default());
     }
-    let rows: Vec<TriageRow> = sqlx::query_as(
-        "SELECT o.project_id::text, g.id::text, g.key, g.name, g.revision::bigint,
-                o.authorization_generation::bigint,
-                COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint),
-                o.state, COALESCE(o.details->>'progress',''),
-                (SELECT count(*) FROM checklist.triage_memberships m
-                 WHERE m.project_id=g.project_id AND m.triage_id=g.id AND m.exited_at IS NULL)
-         FROM checklist.triage_orchestrations o
-         JOIN checklist.triages g ON g.project_id=o.project_id AND g.id=o.triage_id
-         WHERE o.project_id=ANY($1::text[]) AND o.session_id=$2 AND o.ended_at IS NULL
-           AND NOT g.archived
-         ORDER BY g.name, g.id
-         LIMIT 50",
-    )
-    .bind(project_ids)
-    .bind(session_id)
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| format_triage_row(row, generation))
-        .collect())
+    let items: Vec<Value> = sqlx::query_scalar(include_str!("sql/orchestrated_triages.sql"))
+        .bind(pids)
+        .bind(sid)
+        .bind(off)
+        .bind(TRIAGE_LIMIT + 1)
+        .bind(generation)
+        .fetch_all(db)
+        .await?;
+    Ok(PagedValues::from_values(items, TRIAGE_LIMIT, off))
 }
 
-fn format_triage_row(row: TriageRow, generation: i64) -> Value {
-    let (project_id, triage_id, key, name, revision, auth_gen, binding_gen, state, progress, members) = row;
-    let recovery_required = auth_gen != generation || binding_gen != generation || state != "active";
-    let (reason, next_action) = if recovery_required {
+pub(super) async fn load_queue_sections(
+    db: &mut PgConnection,
+    s: QueueScope<'_>,
+    cur: &MyWorkCursor,
+    inc_sugg: bool,
+    out: &mut BTreeMap<&'static str, PagedValues>,
+) -> Result<(), ReadError> {
+    let qs = [
         (
-            "Orchestration authorization generation changed; explicit resume required.",
-            json!({"tool": "triage_orchestrate", "kind": "command", "arguments": {"project_id": project_id, "triage_id": triage_id, "action": "resume", "expected_revision": revision, "reason": "Resume orchestration after session authorization generation changed"}}),
-        )
+            "answered_requests",
+            sqlx::query_scalar(include_str!("sql/answered_requests.sql")),
+        ),
+        (
+            "blocked_coworkers",
+            sqlx::query_scalar(include_str!("sql/blocked_coworkers.sql")),
+        ),
+        (
+            "returned_reviews",
+            sqlx::query_scalar(include_str!("sql/returned_reviews.sql")),
+        ),
+        (
+            "planned_assignments",
+            sqlx::query_scalar(include_str!("sql/planned_assignments.sql")),
+        ),
+        (
+            "eligible_reviews",
+            sqlx::query_scalar(include_str!("sql/eligible_reviews.sql")),
+        ),
+    ];
+    for (k, q) in qs {
+        out.insert(k, run_scoped(db, s, cur.section_offset(k), q).await?);
+    }
+    let q = sqlx::query_scalar(include_str!("sql/eligible_suggestions.sql"));
+    let sug = if inc_sugg {
+        run_scoped(db, s, cur.suggestions_offset(), q).await?
     } else {
-        (
-            "Active Triage orchestrated by your session.",
-            json!({"tool": "triage_list", "kind": "read", "arguments": {"project_id": project_id, "triage_id": triage_id, "detail_level": "full"}}),
-        )
+        PagedValues::default()
     };
-    json!({
-        "project_id": project_id, "triage_id": triage_id, "key": key, "name": name,
-        "revision": revision, "member_count": members, "progress": progress,
-        "recovery_required": recovery_required, "responsible_role": "coordinator",
-        "reason": reason, "next_action": next_action
+    out.insert("eligible_suggestions", sug);
+    Ok(())
+}
+
+pub(super) async fn load_waits(
+    db: &mut PgConnection,
+    sid: &str,
+    pids: &[String],
+    (claims, outgoing): (&[Value], &[Value]),
+    off: i64,
+) -> Result<PagedValues, ReadError> {
+    let mut waits = Vec::new();
+    if off == 0 {
+        push_claim_waits(&mut waits, claims);
+        push_coordination_waits(&mut waits, outgoing);
+    }
+    let s = QueueScope {
+        session_id: sid,
+        project_ids: pids,
+        limit: PENDING_WAIT_LIMIT,
+    };
+    let q = sqlx::query_scalar(include_str!("sql/pending_waits.sql"));
+    let mut paged = run_scoped(db, s, off, q).await?;
+    waits.append(&mut paged.items);
+    paged.items = waits;
+    Ok(paged)
+}
+
+fn push_claim_waits(waits: &mut Vec<Value>, claims: &[Value]) {
+    for c in claims {
+        let Some(res) = c["waiting_for_resource"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        waits.push(json!({
+            "kind": "resource_wait", "project_id": c["project_id"], "task_id": c["task_id"],
+            "key": c["key"], "title": c["title"], "label": res, "responsible_role": "implementer",
+            "reason": format!("Active claim is waiting on resource: {res}"),
+            "next_action": {"tool": "work_checkpoint", "kind": "command", "arguments": {"project_id": c["project_id"], "attempt_id": c["attempt_id"]}}
+        }));
+    }
+}
+
+fn push_coordination_waits(waits: &mut Vec<Value>, outgoing: &[Value]) {
+    for cw in outgoing {
+        waits.push(json!({
+            "kind": "coordination_wait", "wait_id": cw["id"], "project_id": cw["project_id"],
+            "task_id": cw["waiter"]["task_id"], "key": cw["waiter"]["key"], "title": cw["waiter"]["title"],
+            "target": cw["target"], "release_event": cw["release_event"], "release_condition_met": cw["release_condition_met"],
+            "responsible_role": cw["responsible_party"]["role"].as_str().unwrap_or("coordinator"),
+            "responsible_party": cw["responsible_party"], "reason": cw["reason"],
+            "next_action": {"tool": "work_wait_list", "kind": "read", "arguments": {"project_id": cw["project_id"]}}
+        }));
+    }
+}
+
+pub(super) async fn load_deliveries_scan(
+    db: &mut PgConnection,
+    sid: &str,
+    generation: i64,
+    pids: &[String],
+    state: &str,
+    before: Option<&DeliveryWatermark>,
+) -> Result<ScannedDeliveries, ReadError> {
+    if pids.is_empty() {
+        return Ok(ScannedDeliveries::default());
+    }
+    let ts = before.map(DeliveryWatermark::timestamp).transpose()?;
+    let (id, pid) = (
+        before.map(|w| w.id.as_str()),
+        before.map(|w| w.project_id.as_str()),
+    );
+    let mut rows: Vec<DeliveryRow> = sqlx::query_as(include_str!("sql/deliveries_scan.sql"))
+        .bind(sid)
+        .bind(generation)
+        .bind(pids)
+        .bind(state)
+        .bind(ts)
+        .bind(id)
+        .bind(pid)
+        .bind(DELIVERY_SCAN_LIMIT + 1)
+        .fetch_all(db)
+        .await?;
+    let scan_truncated = rows.len() as i64 > DELIVERY_SCAN_LIMIT;
+    rows.truncate(DELIVERY_SCAN_LIMIT as usize);
+    let scanned_count = rows.len();
+    let last_watermark = rows.last().map(DeliveryRow::watermark);
+    Ok(ScannedDeliveries {
+        rows,
+        scanned_count,
+        scan_truncated,
+        last_watermark,
     })
+}
+
+pub(super) async fn load_outstanding_replies(
+    db: &mut PgConnection,
+    sid: &str,
+    pids: &[String],
+    limit: i64,
+    off: i64,
+) -> Result<PagedValues, ReadError> {
+    if pids.is_empty() {
+        return Ok(PagedValues::default());
+    }
+    let cap = limit.clamp(1, 50);
+    let items: Vec<Value> = sqlx::query_scalar(include_str!("sql/outstanding_replies.sql"))
+        .bind(sid)
+        .bind(pids)
+        .bind(cap + 1)
+        .bind(off)
+        .fetch_all(db)
+        .await?;
+    Ok(PagedValues::from_values(items, cap, off))
 }

@@ -198,6 +198,21 @@ impl Page {
         }
         Ok(token)
     }
+
+    pub(crate) fn open_my_work(&self) -> Option<&str> {
+        let cursor = self.cursor.as_ref()?;
+        (cursor.digest == "my_work_v2").then_some(cursor.after.task.as_str())
+    }
+
+    pub(crate) fn seal_my_work(&self, payload: &str) -> Result<String, Error> {
+        let boundary = Boundary {
+            project: "my_work_v2".into(),
+            task: payload.into(),
+            time: 0,
+            id: String::new(),
+        };
+        self.seal(&boundary, "my_work_v2")
+    }
 }
 
 fn now() -> i64 {
