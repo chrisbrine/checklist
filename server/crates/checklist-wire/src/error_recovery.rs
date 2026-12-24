@@ -105,27 +105,25 @@ fn client_rule(c: &str, msg: &str, ctx: (WriteOutcome, IntentPolicy, bool)) -> [
         "COMMAND_ADMISSION_REQUIRED" if out == Unknown => [f, "command", ut, A_ADM, ud],
         "COMMAND_ADMISSION_REQUIRED" => [f, "command", s, A_ADM_PRE, D_SVC],
         "INVALID_INPUT" if msg.contains("original tool") => [f, "command", s, A_CHG, D_SVC],
+        _ if out == Applied => [f, "command", "", A_APP_REC, ""],
         _ => fall(c, out, out == Unknown && pol == DoNotRetry, (ut, ud)),
     }
 }
 fn fall<'a>(c: &str, o: WriteOutcome, auth: bool, u: (&'a str, &'a str)) -> [&'a str; 5] {
     let adv = [A_DEF, A_AGAIN][usize::from(c == "CHECKLIST_UNAVAILABLE")];
+    let loc = ["conversation", "channel"][usize::from(has(CHANNEL, c))];
     match c {
         "FILE_ACCESS_REQUIRED" => ["file_scopes", "workspace", "project_resolve", A_FILE, D_PRJ],
         "PAYLOAD_TOO_LARGE" => ["", "request", "", A_DEF, ""],
-        c if unproven(c) => ["", place(c), "", A_PROOF, ""],
+        c if unproven(c) => ["", loc, "", A_PROOF, ""],
         c if has(NO_RETRY, c) => ["", "workspace", "project_resolve", A_FILE, D_PRJ],
         c if auth || has(AUTH, c) => ["", "authorization", "service_info", A_AUTH, D_SVC],
         _ if o == Unknown => ["", "command", u.0, A_UNK, u.1],
         _ => ["", "request", "service_info", adv, D_SVC],
     }
 }
-/// The host refused the call before it sent it, because of its conversation or its channel.
 fn unproven(code: &str) -> bool {
     has(PROOF, code) || has(CHANNEL, code)
-}
-fn place(code: &str) -> &'static str {
-    ["conversation", "channel"][usize::from(has(CHANNEL, code))]
 }
 fn has(list: &str, code: &str) -> bool {
     list.split(' ').any(|item| item == code)
@@ -140,6 +138,7 @@ const A_ADM_PRE: &str = "Rejected before execution; no write occurred. Omit clie
 const A_FILE: &str = "Rejected before execution; no write occurred. Check your bound workspace and file or path scope with project_resolve, then submit a new intent (omit command_id).";
 const A_CHG: &str = "Rejected before execution; no write occurred. Reusing a pending command_id requires identical tool and arguments; omit command_id to start a new intent.";
 const A_AUTH: &str = "Do not retry with current credentials; retries cannot broaden authority. Inspect active access with service_info.";
+const A_APP_REC: &str = "The write applied, but its receipt exceeded one reply. Do not resend command_id; inspect the changed resource directly, and omit command_id for any future change.";
 const A_DEF: &str = "No write applied. Fix inputs, scope, or request size (check service_info if needed), then submit a new intent (omit command_id).";
 const A_AGAIN: &str = "Rejected before execution; no write occurred. Send the identical call again. Check service_info if it is refused again.";
 const A_PROOF: &str = "Rejected before execution; no write occurred. Follow the next step in the message, then send the identical call again.";
@@ -186,5 +185,29 @@ fn operation_not_found_classifies_unknown_and_guides_to_command_status() {
     assert_eq!(
         data["recovery"]["next_action"]["arguments"],
         json!({"command_id": cmd})
+    );
+}
+#[cfg(test)]
+#[test]
+fn applied_receipt_unavailable_emits_applied_advice_without_service_info() {
+    let cmd = "44444444-4444-4444-8444-444444444444";
+    let reply = decorate_client_reply(
+        json!({"jsonrpc":"2.0","id":10,"result":{"isError":true,"structuredContent":{"command_id":cmd,"command_outcome":"succeeded","error":{"code":"RECEIPT_UNAVAILABLE","message":"too large","details":{"reason":"result_too_large","retryable":false}}}}}),
+        Some(cmd),
+    );
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(data["write_outcome"], "applied");
+    assert_eq!(
+        data["recovery"],
+        json!({
+            "code": "RECEIPT_UNAVAILABLE",
+            "write_outcome": "applied",
+            "affected": {"field": "command_id", "resource": "command"},
+            "retry": {
+                "retryable": false,
+                "intent_policy": "do_not_retry",
+                "advice": A_APP_REC,
+            }
+        })
     );
 }

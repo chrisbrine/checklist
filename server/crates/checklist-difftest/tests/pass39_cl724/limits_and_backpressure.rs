@@ -176,7 +176,16 @@ async fn client_boundary_safely_refuses_oversized_compact_expansion_and_frame_bo
     assert_eq!(sc["error"]["code"], "RECEIPT_UNAVAILABLE");
     assert_eq!(sc["command_id"], cmd);
     assert_eq!(sc["write_outcome"], "applied");
+    assert_eq!(
+        sc["recovery"]["affected"],
+        json!({"field": "command_id", "resource": "command"})
+    );
+    assert_eq!(sc["recovery"]["retry"]["retryable"], false);
     assert_eq!(sc["recovery"]["retry"]["intent_policy"], "do_not_retry");
+    let advice = sc["recovery"]["retry"]["advice"].as_str().unwrap();
+    assert!(advice.contains("Do not resend command_id"), "{advice}");
+    assert!(!advice.contains("No write applied"), "{advice}");
+    assert!(sc["recovery"].get("next_action").is_none());
     assert!(!receipt_refusal.to_string().contains(secret));
 
     // Local Unix-socket framing enforces decoded depth limit and bounded write limit.

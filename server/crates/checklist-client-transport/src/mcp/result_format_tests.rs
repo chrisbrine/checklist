@@ -172,13 +172,12 @@ fn scanner_rejects_duplicate_keys_and_escaped_len_matches_serde_json() {
 }
 
 #[test]
-fn decoded_limits_and_oversized_expansion_refuse_safely_without_leaking_payload() {
+fn decoded_limits_and_oversized_read_expansion_refuse_safely() {
     let deep = format!("{}0{}", "[".repeat(65), "]".repeat(65));
     assert_eq!(
         check_decoded_json_limits(deep.as_bytes(), MAX_MCP_DECODED_BYTES),
         Err("MCP response exceeds decoded JSON limits")
     );
-
     let secret = "SENSITIVE_INTERNAL_TOKEN_NEVER_LEAK";
     let huge = format!("{secret}{}", "x".repeat(PUBLIC_MCP_REPLY_BYTES / 2 + 1024));
     let compact_read = format!(
@@ -198,7 +197,12 @@ fn decoded_limits_and_oversized_expansion_refuse_safely_without_leaking_payload(
         "RESULT_TOO_LARGE"
     );
     assert!(!refused.to_string().contains(secret));
+}
 
+#[test]
+fn oversized_applied_receipt_expansion_emits_applied_recovery_without_leaking() {
+    let secret = "SENSITIVE_RECEIPT_TOKEN_NEVER_LEAK";
+    let huge = format!("{secret}{}", "x".repeat(PUBLIC_MCP_REPLY_BYTES / 2 + 1024));
     let cmd = Uuid::new_v4();
     let compact_cmd = format!(
         r#"{{"jsonrpc":"2.0","id":6,"result":{{"isError":false,"structuredContent":{{"command_id":"{cmd}","command_outcome":"succeeded","data":"{huge}"}}}}}}"#
@@ -215,8 +219,43 @@ fn decoded_limits_and_oversized_expansion_refuse_safely_without_leaking_payload(
     assert_eq!(sc["error"]["code"], "RECEIPT_UNAVAILABLE");
     assert_eq!(sc["command_id"], json!(cmd));
     assert_eq!(sc["write_outcome"], "applied");
-    assert_eq!(sc["recovery"]["retry"]["intent_policy"], "do_not_retry");
+    assert_eq!(
+        sc["recovery"]["affected"],
+        json!({"field": "command_id", "resource": "command"})
+    );
+    let retry = &sc["recovery"]["retry"];
+    assert_eq!(retry["retryable"], false);
+    assert_eq!(retry["intent_policy"], "do_not_retry");
+    let advice = retry["advice"].as_str().unwrap();
+    assert!(advice.starts_with("The write applied") && !advice.contains("No write applied"));
+    assert!(sc["recovery"].get("next_action").is_none());
     assert!(!receipt.to_string().contains(secret));
+}
+
+#[test]
+fn oversized_error_receipt_is_never_labeled_applied_and_frame_writes_are_bounded() {
+    let secret = "ERROR_RECEIPT_CANARY_999";
+    let huge = format!("{secret}{}", "x".repeat(PUBLIC_MCP_REPLY_BYTES / 2 + 1024));
+    let cmd = Uuid::new_v4();
+    let compact_err_cmd = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"result":{{"isError":true,"structuredContent":{{"command_id":"{cmd}","command_outcome":"succeeded","data":"{huge}"}}}}}}"#
+    );
+    let err_receipt = decode_mcp_response(
+        &json!(7),
+        compact_err_cmd.as_bytes(),
+        WireFormat::StructuredV1,
+        0,
+    )
+    .unwrap();
+    let esc = &err_receipt["result"]["structuredContent"];
+    assert_eq!(esc["error"]["code"], "RECEIPT_UNAVAILABLE");
+    assert_eq!(esc["command_outcome"], "unknown");
+    assert_eq!(esc["write_outcome"], "unknown");
+    assert_eq!(
+        esc["recovery"]["retry"]["intent_policy"],
+        "reconcile_original_intent"
+    );
+    assert!(!err_receipt.to_string().contains(secret));
 
     assert!(write_bounded_json(&json!({"blob": "a".repeat(256)}), 64).is_err());
     let ok = json!({"ok": true});

@@ -179,7 +179,11 @@ fn encode_rpc_envelope(
     } else {
         (JSON_OPEN, "}")
     };
-    let mut w = LimitedWriter::new(max_bytes);
+    let mut w = LimitedWriter {
+        buf: Vec::new(),
+        max: max_bytes,
+        overflow: false,
+    };
     w.bytes(pre.as_bytes())?;
     w.json(id)?;
     w.bytes(RPC_RESULT_KEY.as_bytes())?;
@@ -203,6 +207,9 @@ fn encode_raw_tool_rpc(
     } else {
         0
     };
+    if raw_data.len().saturating_add(extra) > max_bytes {
+        return Err(WireTooLarge);
+    }
     encode_rpc_envelope(id, sse, max_bytes, |w| {
         if format == McpResultFormat::StructuredV1 {
             w.bytes(RAW_COMPACT_PRE.as_bytes())?;
@@ -280,13 +287,6 @@ struct LimitedWriter {
 }
 
 impl LimitedWriter {
-    fn new(max: usize) -> Self {
-        Self {
-            buf: Vec::new(),
-            max,
-            overflow: false,
-        }
-    }
     fn bytes(&mut self, bytes: &[u8]) -> Result<(), WireTooLarge> {
         self.write_all(bytes).map_err(|_| WireTooLarge)
     }

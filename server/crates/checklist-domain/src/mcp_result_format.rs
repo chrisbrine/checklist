@@ -51,15 +51,15 @@ fn reconstruct_compact(id: &Value, len: usize, raw: &str, mut res: Value, sse: u
     let Some(obj) = res.get_mut("result").and_then(Value::as_object_mut) else { return Err("invalid compact MCP result"); };
     if !(obj.get("isError").is_some_and(Value::is_boolean) && obj.contains_key("structuredContent") && obj.get("content").is_none_or(Value::is_array)) { return Err("invalid compact MCP result"); }
     let sc = match extract_structured_content_raw(raw)? { Some(s) => std::borrow::Cow::Borrowed(s), None => std::borrow::Cow::Owned(obj["structuredContent"].to_string()) };
-    if expanded_public_wire_len(len, sc.as_ref(), obj.get("content").and_then(Value::as_array).map(Vec::len), sse) > PUBLIC_MCP_REPLY_BYTES { return Ok(oversized_expansion_refusal(id, &obj["structuredContent"])); }
+    if expanded_public_wire_len(len, sc.as_ref(), obj.get("content").and_then(Value::as_array).map(Vec::len), sse) > PUBLIC_MCP_REPLY_BYTES { return Ok(oversized_expansion_refusal(id, obj["isError"] == true, &obj["structuredContent"])); }
     let block = json!({"type": "text", "text": sc.into_owned()});
     match obj.get_mut("content").and_then(Value::as_array_mut) { Some(items) => items.insert(0, block), None => { obj.insert("content".into(), Value::Array(vec![block])); } }
     Ok(res)
 }
-fn oversized_expansion_refusal(id: &Value, sc: &Value) -> Value {
+fn oversized_expansion_refusal(id: &Value, is_err: bool, sc: &Value) -> Value {
     let cmd = sc["command_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| matches!(b, b' '..=b'~')));
     let data = match cmd {
-        Some(c) => json!({"command_id": c, "command_outcome": if sc["command_outcome"] == "succeeded" { "succeeded" } else { "unknown" }, "error": {"code": "RECEIPT_UNAVAILABLE", "message": "Expanded MCP command receipt exceeds the public reply limit.", "details": {"reason": "result_too_large", "retryable": false, "limit_bytes": PUBLIC_MCP_REPLY_BYTES, "next_step": "Inspect the changed resource directly instead of repeating the command."}}}),
+        Some(c) => json!({"command_id": c, "command_outcome": if !is_err && sc["command_outcome"] == "succeeded" { "succeeded" } else { "unknown" }, "error": {"code": "RECEIPT_UNAVAILABLE", "message": "Expanded MCP command receipt exceeds the public reply limit.", "details": {"reason": "result_too_large", "retryable": false, "limit_bytes": PUBLIC_MCP_REPLY_BYTES, "next_step": "Inspect the changed resource directly instead of repeating the command."}}}),
         None => json!({"error": {"code": "RESULT_TOO_LARGE", "message": "Expanded MCP tool result exceeds the public reply limit.", "details": {"reason": "expanded_reply_too_large", "limit_bytes": PUBLIC_MCP_REPLY_BYTES}}}),
     };
     let mut dec = crate::error_recovery::decorate_client_reply(json!({"jsonrpc": "2.0", "id": id, "result": {"isError": true, "content": [], "structuredContent": data}}), cmd);
