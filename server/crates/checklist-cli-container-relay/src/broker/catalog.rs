@@ -1,10 +1,10 @@
 //! Tool discovery, list change marks and read-only filtering for a broker channel.
 
 use super::{ConversationTarget, Enrolled, Host, Tools};
-use checklist_client::commands::{
-    FRAME_BYTES,
-    mcp::{
-        channel::{BrokerReply, CONVERSATION_PROOF_TOOL},
+use checklist_client::{
+    broker_catalog,
+    commands::mcp::{
+        channel::BrokerReply,
         listing::{self, Listing},
     },
 };
@@ -24,8 +24,6 @@ use tokio::{
 use uuid::Uuid;
 
 const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
-const LIST_FRAME_INITIAL_CAP_LIMIT: usize = 512 * 1024;
-const SERVICE_INFO_JSON: &[u8] = br#"{"annotations":{"openWorldHint":false,"readOnlyHint":true},"description":"Read Checklist status for this container conversation.","inputSchema":{"additionalProperties":false,"properties":{},"type":"object"},"name":"service_info"}"#;
 
 type Enrollments<S> = BTreeMap<ConversationTarget, Enrolled<S>>;
 
@@ -61,7 +59,7 @@ impl Announced {
             .filter(|only| conversations.all(|other| other == *only));
         self.0.listed(id, &[None, only], &listing::listing(&tools));
         host.remember_declared(self.0.declared_snapshot());
-        encode_list_frame(id, &tools)
+        broker_catalog::encode_list_frame(id, &tools)
     }
 
     /// The shim dropped the reply to `id`, a list or a marked call among them, so the
@@ -115,8 +113,8 @@ impl Announced {
         reply
     }
 
-    /// Add `tool_catalog` guidance to a `service_info` result of `conversation` when the
-    /// tools that it listed differ from the tools that the channel offers now.
+    /// Add `tool_catalog` drift guidance and a compact live `tool_index` to a
+    /// `service_info` result of `conversation`.
     pub(super) fn guide<H: Host>(
         &self,
         host: &H,
@@ -124,10 +122,14 @@ impl Announced {
         reply: Option<&mut BrokerReply>,
         conversation: Option<Uuid>,
     ) {
-        if let (Some((reply, _)), Some(conversation)) = (reply, conversation) {
-            self.0
-                .guide(reply, conversation, |_| current(host, enrolled));
-        }
+        let (Some((reply, _)), Some(conversation)) = (reply, conversation) else {
+            return;
+        };
+        let stored = stored(host, enrolled);
+        let current_tools = listed(host, enrolled, &stored);
+        self.0
+            .guide(reply, conversation, |_| listing::listing(&current_tools));
+        broker_catalog::attach_tool_index_map(reply, &current_tools);
     }
 }
 
@@ -159,15 +161,11 @@ fn listed<'a, H: Host>(
     let catalogs = newest_first(enrolled)
         .into_iter()
         .chain([stored.shared.as_ref(), stored.host.as_slice()]);
-    let (git, read_only) = (host.git_capture_available(), host.read_only());
-    listing::current(catalogs)
-        .into_iter()
-        .filter(|(name, tool)| {
-            !matches!(*name, "service_info" | CONVERSATION_PROOF_TOOL)
-                && (git || *name != "work_source_capture")
-                && (!read_only || is_read_only_tool(tool))
-        })
-        .collect()
+    broker_catalog::filter_listed_tools(
+        listing::current(catalogs),
+        host.git_capture_available(),
+        host.read_only(),
+    )
 }
 
 /// Each shared catalog once, however many enrolled conversations hold it, and the
@@ -188,11 +186,6 @@ fn newest_first<S>(enrolled: &Enrollments<S>) -> Vec<&[Value]> {
     catalogs
 }
 
-fn is_read_only_tool(tool: &Value) -> bool {
-    tool["annotations"]["readOnlyHint"].as_bool() == Some(true)
-        && tool["name"].as_str() != Some("work_source_capture")
-}
-
 pub(super) fn is_allowed_read_only_call(request: &Value, tools: &Tools) -> bool {
     let Some(name) = request["params"]["name"].as_str() else {
         return false;
@@ -200,7 +193,7 @@ pub(super) fn is_allowed_read_only_call(request: &Value, tools: &Tools) -> bool 
     name == "service_info"
         || tools
             .iter()
-            .any(|t| t["name"].as_str() == Some(name) && is_read_only_tool(t))
+            .any(|t| t["name"].as_str() == Some(name) && broker_catalog::is_read_only_tool(t))
 }
 
 /// Write a pre-encoded JSON-line `tools/list` frame within the broker write budget.
@@ -238,30 +231,4 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for SharedWriter<'_, W> {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         Pin::new(&mut **guard).poll_shutdown(cx)
     }
-}
-
-fn encode_list_frame(id: &Value, tools: &BTreeMap<&str, &Value>) -> io::Result<Vec<u8>> {
-    let capacity = 256usize
-        .saturating_add(tools.len().saturating_mul(1600))
-        .min(LIST_FRAME_INITIAL_CAP_LIMIT)
-        .min(FRAME_BYTES);
-    let mut frame = Vec::with_capacity(capacity);
-    frame.extend_from_slice(br#"{"id":"#);
-    write_json(&mut frame, id)?;
-    frame.extend_from_slice(br#","jsonrpc":"2.0","result":{"tools":["#);
-    frame.extend_from_slice(SERVICE_INFO_JSON);
-    for tool in tools.values() {
-        frame.push(b',');
-        write_json(&mut frame, tool)?;
-    }
-    frame.extend_from_slice(b"]}}");
-    if frame.len() > FRAME_BYTES {
-        return Err(io::Error::other("Checklist JSON frame exceeds the limit"));
-    }
-    frame.push(b'\n');
-    Ok(frame)
-}
-
-fn write_json(frame: &mut Vec<u8>, value: &Value) -> io::Result<()> {
-    serde_json::to_writer(frame, value).map_err(|_| io::Error::other("invalid Checklist JSON"))
 }

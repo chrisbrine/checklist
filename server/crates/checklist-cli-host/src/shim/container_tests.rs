@@ -208,8 +208,10 @@ async fn shared_container_rejects_duplicate_thread_metadata_before_the_broker() 
     served.unwrap();
 }
 
-/// CL-638: an ordinary container channel gets no conversation-proof steps; a channel
-/// that still needs a proof (Mac pending or a shared Codex channel) does.
+/// CL-638 / CL-723: container channels (including shared Codex app-server channels) and
+/// Mac Local channels verify via OS/rollout proof and suppress obsolete challenge-proof
+/// steps; only channels that use `checklist_conversation_proof` (Mac pending before
+/// binding or Mac shared Codex desktop challenge channels) include them.
 #[tokio::test]
 async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
     let instructions = |channel: Option<&Channel>| {
@@ -218,14 +220,33 @@ async fn initialize_shows_proof_steps_only_on_a_channel_that_needs_them() {
         reply["result"]["instructions"].as_str().unwrap().to_owned()
     };
     let (socket, _peer) = tokio::net::UnixStream::pair().unwrap();
-    let mut channel = Channel::from_container_stream(socket, ORIGIN, false);
-    assert!(!instructions(Some(&channel)).contains("checklist_conversation_proof"));
+    let container = Channel::from_container_stream(socket, ORIGIN, false);
+    let container_text = instructions(Some(&container));
+    assert!(!container_text.contains("checklist_conversation_proof"));
+    assert_eq!(container_text.len(), 1226);
     assert!(!instructions(None).contains("checklist_conversation_proof"));
-    channel.shared_proof = true;
-    assert!(instructions(Some(&channel)).contains("checklist_conversation_proof"));
-    channel.shared_proof = false;
-    channel.pending_proof = true;
-    assert!(instructions(Some(&channel)).contains("checklist_conversation_proof"));
+
+    let (shared_sock, _shared_peer) = tokio::net::UnixStream::pair().unwrap();
+    let mut shared_codex = Channel::from_container_stream(shared_sock, ORIGIN, true);
+    assert!(
+        shared_codex.shared_proof,
+        "shared Codex keeps duplicate threadId check"
+    );
+    assert!(!shared_codex.challenge_proof);
+    let shared_codex_text = instructions(Some(&shared_codex));
+    assert!(!shared_codex_text.contains("checklist_conversation_proof"));
+    assert_eq!(shared_codex_text.len(), 1226);
+
+    shared_codex.challenge_proof = true;
+    let challenge_text = instructions(Some(&shared_codex));
+    assert!(challenge_text.contains("checklist_conversation_proof"));
+    assert_eq!(challenge_text.len(), 1533);
+
+    shared_codex.challenge_proof = false;
+    shared_codex.pending_proof = true;
+    assert!(instructions(Some(&shared_codex)).contains("checklist_conversation_proof"));
+    shared_codex.pending_proof = false;
+    assert!(!instructions(Some(&shared_codex)).contains("checklist_conversation_proof"));
 }
 
 pub(super) async fn next(lines: &mut Lines<BufReader<DuplexStream>>) -> Value {

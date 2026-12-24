@@ -176,6 +176,7 @@ impl crate::shim::Channel {
         let mut channel = Self::from_verified_stream(socket, origin);
         channel.pending_proof = matches!(mode, super::Mode::Pending);
         channel.shared_proof = matches!(mode, super::Mode::Shared);
+        channel.challenge_proof = matches!(mode, super::Mode::Shared);
         channel.resources = !matches!(mode, super::Mode::Direct);
         channel
     }

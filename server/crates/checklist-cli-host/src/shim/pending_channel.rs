@@ -51,7 +51,7 @@ impl Channel {
         request: &Value,
         reply: &io::Result<Option<Value>>,
     ) {
-        if self.shared_proof
+        if self.challenge_proof
             && is_proof(request)
             && matches!(reply, Ok(Some(reply)) if accepted(reply))
         {
@@ -119,7 +119,7 @@ pub(super) fn invalid_request(channel: &mut Option<Channel>) -> Value {
     {
         *channel = None;
     }
-    rpc_error(Value::Null, -32700, "Parse error")
+    checklist_client::commands::mcp::rpc_error(Value::Null, -32700, "Parse error")
 }
 
 // Keep pipelined requests in order, with their original arrival deadlines.

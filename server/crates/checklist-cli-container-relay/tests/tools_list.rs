@@ -68,7 +68,7 @@ fn legacy_list_frame(
     let _ = announced.declared_snapshot();
     let mut list = vec![json!({
         "name": "service_info",
-        "description": "Read Checklist status for this container conversation.",
+        "description": "Work: Read Checklist status, session resolution, skill diagnostics and live tool-set index for this container conversation.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
         "annotations": {"readOnlyHint": true, "openWorldHint": false}
     })];

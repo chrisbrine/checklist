@@ -2,8 +2,10 @@
 //! explicit command admission, query projections and scoped event streams (CL-686 split
 //! from `checklist-client`).
 
+pub mod broker_catalog;
 pub mod events;
 mod projection;
+pub mod shim_protocol;
 
 pub use projection::Projection;
 

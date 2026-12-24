@@ -1,6 +1,7 @@
 use super::{MacStore, Workload};
 use crate::shim::supervised::{LOCAL_PROVIDER, write_mode};
 use checklist_cli_native_proof::macos::conversation::Conversation;
+use checklist_client::broker_catalog;
 use checklist_client::commands::mcp::channel::SourceCapture;
 use checklist_client::commands::{
     BrokerBinding, Machine,
@@ -8,7 +9,9 @@ use checklist_client::commands::{
         channel::{
             BrokerIo, Disposition, SharedEnrollment, broker_deadline, cancel_request, read_value,
         },
-        host_thread, rpc_error, tool_error,
+        host_thread,
+        listing::Announced,
+        rpc_error,
     },
 };
 
@@ -34,6 +37,7 @@ struct Active<'a> {
     pin: Conversation,
     machine: Machine,
     session: SharedEnrollment,
+    tools: Vec<Value>,
 }
 
 pub async fn serve_provider(
@@ -51,9 +55,7 @@ pub async fn serve_provider(
     let (input, mut output) = stream.split();
     let mut input = BufReader::new(input);
     let hello = timeout(Duration::from_secs(30), read_value(&mut input)).await??;
-    if hello != json!({"origin":store.origin()}) {
-        return Err(io::Error::other("Mac provider origin changed"));
-    }
+    broker_catalog::check_origin_hello(&hello, store.origin())?;
     let mut rpc = BrokerIo::new(&mut input, &mut output);
     rpc.reply(&json!({"ready":true})).await?;
     channel.run(&mut rpc).await
@@ -65,16 +67,24 @@ type Rpc<'a, 'b> =
 impl<'a> Channel<'a> {
     async fn run(&self, rpc: &mut Rpc<'_, '_>) -> io::Result<()> {
         let mut sessions = BTreeMap::new();
+        let mut announced = Announced::default();
         while let Some(request) = rpc.next_request().await? {
             if request == cancel_request(&request["cancel_request_id"]) {
+                announced.reply_dropped(&request["cancel_request_id"]);
                 continue;
             }
             self.peer.check()?;
             let id = request["id"].clone();
             let reply = match request["method"].as_str() {
-                Some("tools/list") => self.catalog(id)?,
+                Some("tools/list") => {
+                    self.catalog(&mut sessions, &mut announced, &request, id)
+                        .await?
+                }
                 Some("tools/call") => {
-                    let Some(reply) = self.call(rpc, &mut sessions, request).await? else {
+                    let Some(reply) = self
+                        .call(rpc, &mut sessions, &mut announced, request)
+                        .await?
+                    else {
                         break;
                     };
                     reply
@@ -86,48 +96,87 @@ impl<'a> Channel<'a> {
         Ok(())
     }
 
-    fn catalog(&self, id: Value) -> io::Result<Value> {
-        let catalog = self.store.catalogs.lock().map_err(|_| unavailable())?;
-        let tools = catalog.get(&self.initial.workspace_id).cloned().unwrap_or_else(|| vec![json!({
-            "name":"service_info",
-            "description":"Connect this active Mac conversation to Checklist, then refresh the MCP tools.",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-            "annotations":{"readOnlyHint":true,"openWorldHint":false}
-        })]);
-        Ok(json!({"jsonrpc":"2.0","id":id,"result":{"tools":tools}}))
+    async fn catalog(
+        &self,
+        sessions: &mut BTreeMap<Uuid, Active<'a>>,
+        announced: &mut Announced,
+        request: &Value,
+        id: Value,
+    ) -> io::Result<Value> {
+        let thread = host_thread(&serde_json::to_vec(request)?)?;
+        let pin = self
+            .peer
+            .conversation(thread)
+            .filter(|p| sessions.contains_key(&p.id));
+        let tools = match pin {
+            Some(pin) => self.refresh_catalog(sessions, thread, pin).await?,
+            None => {
+                let stored = self.store.catalogs.lock().map_err(|_| unavailable())?;
+                broker_catalog::stored_or_fallback(stored.get(&self.initial.workspace_id))
+            }
+        };
+        Ok(broker_catalog::record_listed(
+            announced,
+            &id,
+            pin.map(|p| p.id),
+            &tools,
+        ))
+    }
+
+    async fn refresh_catalog(
+        &self,
+        sessions: &mut BTreeMap<Uuid, Active<'a>>,
+        thread: Option<Uuid>,
+        pin: Conversation,
+    ) -> io::Result<Vec<Value>> {
+        let active = sessions.get_mut(&pin.id).ok_or_else(unavailable)?;
+        let mut verify = async |renew| self.verify(thread, pin, renew).await;
+        let discovered = active.session.discover(&mut verify).await;
+        let tools = broker_catalog::sanitize_tools(discovered.map_err(io::Error::other)?);
+        active.tools = tools.clone();
+        self.store
+            .catalogs
+            .lock()
+            .map_err(|_| unavailable())?
+            .insert(self.initial.workspace_id.clone(), tools.clone());
+        Ok(tools)
     }
 
     async fn call(
         &self,
         rpc: &mut Rpc<'_, '_>,
         sessions: &mut BTreeMap<Uuid, Active<'a>>,
+        announced: &mut Announced,
         request: Value,
     ) -> io::Result<Option<Value>> {
         let id = request["id"].clone();
         let deadline = broker_deadline(&request).ok_or_else(unavailable)?;
         let thread = host_thread(&serde_json::to_vec(&request)?)?;
         let Some(pin) = self.peer.conversation(thread) else {
-            return Ok(Some(tool_error(
-                id,
-                "NO_SESSION_ID",
-                "Checklist could not verify this Mac conversation. Use an active turn in the approved workspace. Codex needs host thread metadata and an open rollout. Gemini needs one open conversation database.",
-                None,
-            )));
+            return Ok(Some(broker_catalog::no_mac_session_error(id)));
         };
+        let enrolling = !sessions.contains_key(&pin.id);
+        let service_info = request["params"]["name"] == "service_info";
         let mut verify = async |renew| self.verify(thread, pin, renew).await;
         let active = self.select(sessions, thread, pin).await?;
+        if enrolling {
+            announced.enrolled(pin.id);
+        }
         let result = active
             .session
             .exchange(&mut active.machine, rpc, &mut verify, request, deadline)
             .await?;
-        let Some((reply, disposition)) = result else {
+        let Some(outcome) = result else {
             return Ok(None);
         };
-        if disposition != Disposition::Continue {
-            rpc.reply(&reply).await?;
-            return Ok(None);
-        }
-        Ok(Some(reply))
+        finish_call(
+            rpc,
+            (sessions, announced),
+            pin.id,
+            (enrolling, service_info),
+            outcome,
+        )
+        .await
     }
 
     async fn select<'s>(
@@ -180,23 +229,46 @@ impl<'a> Channel<'a> {
         let mut session = SharedEnrollment::enroll(&machine, &binding, &mut verify, source)
             .await
             .map_err(io::Error::other)?;
-        let tools = session
-            .discover(&mut verify)
-            .await
-            .map_err(io::Error::other)?;
+        let tools = broker_catalog::sanitize_tools(
+            session
+                .discover(&mut verify)
+                .await
+                .map_err(io::Error::other)?,
+        );
         self.peer.check()?;
         self.store
             .catalogs
             .lock()
             .map_err(|_| unavailable())?
-            .insert(binding.workspace_id, tools);
+            .insert(binding.workspace_id, tools.clone());
         Ok(Active {
             _lease: lease,
             pin,
             machine,
             session,
+            tools,
         })
     }
+}
+
+async fn finish_call(
+    rpc: &mut Rpc<'_, '_>,
+    (sessions, announced): (&mut BTreeMap<Uuid, Active<'_>>, &mut Announced),
+    pin_id: Uuid,
+    flags: (bool, bool),
+    (mut reply, disposition): (Value, Disposition),
+) -> io::Result<Option<Value>> {
+    if disposition != Disposition::Continue {
+        sessions.remove(&pin_id);
+        let remaining = sessions.values().map(|entry| entry.tools.as_slice());
+        broker_catalog::mark_revoked_reply(announced, &mut reply, pin_id, remaining);
+        rpc.reply(&reply).await?;
+        return Ok(None);
+    }
+    if let Some(current) = sessions.get(&pin_id) {
+        broker_catalog::decorate_local_reply(announced, &mut reply, pin_id, flags, &current.tools);
+    }
+    Ok(Some(reply))
 }
 
 fn unavailable() -> io::Error {

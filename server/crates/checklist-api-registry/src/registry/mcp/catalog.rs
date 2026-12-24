@@ -164,3 +164,5 @@ mod cached_catalog_tests;
 mod discovery_tests;
 #[cfg(test)]
 mod rule_gate_tests;
+#[cfg(test)]
+mod visibility_tests;

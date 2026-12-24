@@ -7,18 +7,22 @@ mod reconnect;
 #[cfg(target_os = "macos")]
 pub mod supervised;
 mod unsent;
+#[cfg(test)]
+mod visibility_tests;
 
 use checklist_client::commands::{
     FRAME_BYTES,
     mcp::{
-        MAX_MCP_REQUEST_BYTES, PROTOCOL,
+        MAX_MCP_REQUEST_BYTES,
         channel::{
             cancel_request, decode_frame, dispatch_acknowledgment, dispatched_command,
             read_frame_into, requested_write_id, stamp_deadline, write_frame,
         },
-        instructions::session_instructions,
-        rpc_error, unknown_outcome, write_replies,
+        write_replies,
     },
+};
+use checklist_client::shim_protocol::{
+    Preflight, ShimInitConfig, exchange_outcome, preflight_request, validate_broker_response,
 };
 use pending_channel::listen;
 pub use proof_wait::CallRefused;
@@ -41,6 +45,35 @@ const MAX_QUEUED: usize = 16;
 const DISCONNECTED: &str =
     "Checklist needs a verified conversation channel from its trusted machine host.";
 
+fn init_config(channel: Option<&Channel>, reconnects: bool) -> ShimInitConfig {
+    ShimInitConfig {
+        disconnected_notice: DISCONNECTED,
+        server_version: env!("CARGO_PKG_VERSION"),
+        connected: channel.is_some(),
+        needs_proof: channel.is_some_and(|c| c.pending_proof || c.challenge_proof),
+        list_changed: channel.map_or(reconnects, |c| {
+            c.pending_proof || c.challenge_proof || c.shared_proof || c.refresh_on_call
+        }),
+        resources: channel.is_none_or(|c| c.resources),
+    }
+}
+
+#[cfg(test)]
+fn initialize(
+    request: &Value,
+    id: Value,
+    initialized: &mut bool,
+    channel: Option<&Channel>,
+    reconnects: bool,
+) -> Option<Value> {
+    checklist_client::shim_protocol::initialize_reply(
+        request,
+        id,
+        initialized,
+        init_config(channel, reconnects),
+    )
+}
+
 pub struct Channel {
     input: BufReader<OwnedReadHalf>,
     output: OwnedWriteHalf,
@@ -50,6 +83,7 @@ pub struct Channel {
     ready: bool,
     pending_proof: bool,
     shared_proof: bool,
+    challenge_proof: bool,
     resources: bool,
     refresh_catalog: bool,
     refresh_on_call: bool,
@@ -94,6 +128,7 @@ impl Channel {
             ready: false,
             pending_proof: false,
             shared_proof: false,
+            challenge_proof: false,
             resources: true,
             refresh_catalog: false,
             refresh_on_call: false,
@@ -154,12 +189,7 @@ impl Channel {
             if notice.is_some() {
                 response = self.read_dispatched(&mut stdio).await?;
             }
-            if response["jsonrpc"] != "2.0"
-                || response["id"] != *id
-                || response.get("result").is_some() == response["error"].is_object()
-            {
-                return Err(io::Error::other("invalid Checklist broker response"));
-            }
+            validate_broker_response(&response, id)?;
             Ok((!cancelled).then_some(response))
         };
         let reply = timeout_at(deadline - STDOUT_MARGIN, reply)
@@ -167,7 +197,8 @@ impl Channel {
             .map_err(|_| io::Error::other("Checklist broker did not reply"))
             .and_then(|reply| reply);
         self.observe_shared_proof(request, &reply);
-        exchange_outcome(request, reply, cancelled, dispatched)
+        let command = dispatched.or_else(|| requested_write_id(request));
+        exchange_outcome(request["id"].clone(), reply, cancelled, command)
     }
 
     async fn read_dispatched(&mut self, stdio: &mut Option<&mut StdioInput>) -> io::Result<Value> {
@@ -231,27 +262,6 @@ impl Channel {
                 io::Error::new(io::ErrorKind::UnexpectedEof, "Checklist channel closed")
             })?;
         decode_frame(&frame)
-    }
-}
-
-fn exchange_outcome(
-    request: &Value,
-    reply: io::Result<Option<Value>>,
-    cancelled: bool,
-    dispatched: Option<Uuid>,
-) -> io::Result<(Option<Value>, bool)> {
-    match reply {
-        Ok(value) => Ok((value, false)),
-        Err(error) if cancelled => {
-            eprintln!("Checklist cancelled call lost its broker connection: {error}");
-            Ok((None, true))
-        }
-        Err(error) => {
-            let command = dispatched
-                .or_else(|| requested_write_id(request))
-                .ok_or(error)?;
-            Ok((Some(unknown_outcome(request["id"].clone(), command)), true))
-        }
     }
 }
 
@@ -367,77 +377,13 @@ async fn handle(
     input: &mut StdioInput,
     reconnect: &mut Reconnect,
 ) -> Option<Value> {
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let method = request["method"].as_str().unwrap_or("");
-    if request["jsonrpc"] != "2.0"
-        || method.is_empty()
-        || (request.get("id").is_some() && !(id.is_string() || id.is_i64() || id.is_u64()))
-    {
-        return Some(rpc_error(Value::Null, -32600, "Invalid Request"));
+    let preflight = preflight_request(request, initialized, || {
+        init_config(channel.as_ref(), reconnect.enabled())
+    });
+    match preflight {
+        Preflight::Reply(reply) => reply,
+        Preflight::Route => {
+            reconnect::route(channel, reconnect, request, deadline, Some(input)).await
+        }
     }
-    request.get("id")?;
-    if method == "initialize" {
-        return initialize(
-            request,
-            id,
-            initialized,
-            channel.as_ref(),
-            reconnect.enabled(),
-        );
-    }
-    if !*initialized
-        && request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] != PROTOCOL
-    {
-        return Some(rpc_error(id, -32002, "MCP connection has not initialized"));
-    }
-    if method == "ping" {
-        return Some(json!({"jsonrpc":"2.0","id":id,"result":{}}));
-    }
-    if !matches!(
-        method,
-        "tools/list" | "tools/call" | "resources/list" | "resources/read"
-    ) {
-        return Some(rpc_error(id, -32601, "Method not found"));
-    }
-    reconnect::route(channel, reconnect, request, deadline, Some(input)).await
-}
-
-fn initialize(
-    request: &Value,
-    id: Value,
-    initialized: &mut bool,
-    channel: Option<&Channel>,
-    reconnects: bool,
-) -> Option<Value> {
-    let Some(requested) = request["params"]["protocolVersion"].as_str() else {
-        return Some(rpc_error(id, -32602, "Missing protocolVersion"));
-    };
-    let version = match requested {
-        "2025-03-26" | "2025-11-25" | PROTOCOL => requested,
-        _ => PROTOCOL,
-    };
-    *initialized = true;
-    // Only a channel that still needs a conversation proof shows its steps (CL-638).
-    let instructions = channel.map_or_else(
-        || format!("{} {DISCONNECTED}", session_instructions(false)),
-        |channel| session_instructions(channel.pending_proof || channel.shared_proof),
-    );
-    // A shim that may connect later tells the client to list its tools again then.
-    let tools = if channel.map_or(reconnects, |channel| {
-        channel.pending_proof || channel.shared_proof || channel.refresh_on_call
-    }) {
-        json!({"listChanged":true})
-    } else {
-        json!({})
-    };
-    let mut capabilities = json!({"tools":tools});
-    if channel.is_none_or(|channel| channel.resources) {
-        capabilities["resources"] = json!({});
-    }
-    Some(json!({"jsonrpc":"2.0","id":id,"result":{
-        "protocolVersion":version,
-        "serverInfo":{"name":"Checklist","version":env!("CARGO_PKG_VERSION")},
-        "capabilities":capabilities,
-        "instructions":instructions
-    }}))
 }
