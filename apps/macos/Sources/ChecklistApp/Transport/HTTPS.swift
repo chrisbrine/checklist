@@ -24,11 +24,11 @@ public enum ClientError: Error, Equatable, Sendable {
         guard let error = error as? URLError else { return error }
         switch error.code {
         case .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
-             .serverCertificateNotYetValid, .secureConnectionFailed, .clientCertificateRejected:
+             .serverCertificateNotYetValid, .clientCertificateRejected:
             return ClientError.trust
         case .cancelled:
             return CancellationError()
-        default:
+        default: // A TLS handshake that was cut off (.secureConnectionFailed) is an outage, not a bad certificate.
             return ClientError.offline
         }
     }

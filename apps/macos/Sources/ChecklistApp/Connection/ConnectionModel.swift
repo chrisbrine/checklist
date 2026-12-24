@@ -30,76 +30,85 @@ final class ConnectionModel {
     @ObservationIgnored weak var watcher: WatchModel?
     @ObservationIgnored weak var inbox: OwnerInboxModel?
     @ObservationIgnored weak var agents: AgentsModel?
-    @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored var watchTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    @ObservationIgnored var retryOnWake = false
     @ObservationIgnored var desktopAlerts: DesktopAlertDelivery?
     @ObservationIgnored var alertRefresh: Task<Void, Never>?
     @ObservationIgnored var reconcilingPending = false
     @ObservationIgnored var pendingReconcileAgain = false
     @ObservationIgnored private var pendingObserver: PendingNotificationToken?
+    @ObservationIgnored private var wakeObserver: ConnectionWakeObserver?
 
     struct Orchestrator: Decodable {
-        let label: String?
-        let active: Bool
-        let sessionID: String
-
-        private enum CodingKeys: String, CodingKey {
-            case label, active, sessionID = "session_id"
-        }
-
+        let label: String?; let active: Bool; let sessionID: String
+        private enum CodingKeys: String, CodingKey { case label, active, sessionID = "session_id" }
         var title: String { active ? label ?? sessionID : "\(label ?? sessionID) (inactive)" }
     }
+    private struct Designation: Decodable { let designation: Orchestrator? }
 
-    private struct Designation: Decodable {
-        let designation: Orchestrator?
-    }
-
-    init(windowSmoke: Bool, preferences: UserDefaults = .standard, client: ChecklistClient? = nil) {
-        credentialsEnabled = !windowSmoke
-        startupPending = !windowSmoke
-        self.preferences = preferences
-        self.client = client
+    init(
+        windowSmoke: Bool, preferences: UserDefaults = .standard, client: ChecklistClient? = nil,
+        wakeNotifications: [(NotificationCenter, Notification.Name)]? = nil
+    ) {
+        credentialsEnabled = !windowSmoke; startupPending = !windowSmoke
+        self.preferences = preferences; self.client = client
         originText = windowSmoke ? ServerOrigin.prefilled : preferences.string(forKey: "serverOrigin") ?? ServerOrigin.prefilled
         if windowSmoke { status = "Window smoke. Pairing is disabled in this bundle." }
         pendingObserver = observePendingChanges()
+        if credentialsEnabled {
+            wakeObserver = ConnectionWakeObserver(centers: wakeNotifications ?? ConnectionWakeObserver.defaultNotifications) {
+                [weak self] in self?.handleWake()
+            }
+        }
     }
 
     func resume() async {
         guard !started, credentialsEnabled else { return }
-        started = true
-        startupPending = true
-        await connect(initial: true)
+        started = true; startupPending = true; await connect(initial: true)
     }
 
     func connect() async { await connect(initial: false) }
+    func retryAfterWake() async { await connect(initial: true) }
 
     private func connect(initial: Bool) async {
         guard !busy, credentialsEnabled else { return }
-        busy = true
-        defer {
-            busy = false
-            if watchTask == nil { startupPending = false }
-        }
+        busy = true; retryOnWake = false
+        defer { busy = false; if watchTask == nil { startupPending = false } }
         do {
             let origin = try ServerOrigin(originText.trimmingCharacters(in: .whitespacesAndNewlines))
-            if client?.origin != origin {
-                if let client { await reconcilePending(client) }
-                await stopWatching()
-                await client?.close()
-                client = ChecklistClient(origin: origin)
-            }
-            guard let selected = client else { return }
+            guard let selected = await selectClient(for: origin) else { return }
             originText = origin.description
-            if watchTask != nil { watcher?.refresh(); return }
+            if watchTask != nil { await refreshOrWake(selected); return }
             clearConnection()
             let probe = try await initial ? selected.probeAtLaunch() : selected.probe()
             try Task.checkCancellation()
             preferences.set(origin.description, forKey: "serverOrigin")
             show(probe)
             if probe.bound { startWatching(selected) }
-        } catch is CancellationError {
-            if initial { started = false }
-        } catch { describe(error) }
+        } catch is CancellationError { if initial { started = false } }
+        catch { noteConnectFailure(error, initial: initial) }
+    }
+
+    private func selectClient(for origin: ServerOrigin) async -> ChecklistClient? {
+        if client?.origin != origin {
+            if let client { await reconcilePending(client) }
+            await stopWatching(); await client?.close()
+            client = ChecklistClient(origin: origin)
+        }
+        return client
+    }
+
+    private func refreshOrWake(_ selected: ChecklistClient) async {
+        if streamStatus == .current { watcher?.refresh() } else { await selected.wakeReconnect() }
+    }
+
+    private func noteConnectFailure(_ error: Error, initial: Bool) {
+        if initial, let clientError = error as? ClientError,
+           clientError.isTransientConnectionFailure || clientError == .signingUnavailable || clientError == .trust {
+            retryOnWake = true
+        }
+        describe(error)
     }
 
     func preparePairing() async {
@@ -110,7 +119,6 @@ final class ConnectionModel {
             status = "Confirm the server ID and full fingerprint with your operator."
         } catch { describe(error) }
     }
-
     func pair() async {
         guard let client, let identity, verifiedServer, !busy else { return }
         busy = true; defer { pairingCode = ""; busy = false }
@@ -120,39 +128,30 @@ final class ConnectionModel {
                 code: pairingCode.trimmingCharacters(in: .whitespacesAndNewlines),
                 confirmedServerID: identity.serverID
             )
-            (approval, fingerprint, verifiedServer, bound) = ("", nil, false, true)
-            startWatching(client)
+            (approval, fingerprint, verifiedServer, bound) = ("", nil, false, true); startWatching(client)
         } catch { describe(error) }
     }
-
     func loadReplacementIdentity() async {
         guard let client, !busy else { return }
         busy = true; defer { busy = false }
         do {
-            identity = try await client.unpairedServiceIdentity()
-            verifiedServer = false
+            identity = try await client.unpairedServiceIdentity(); verifiedServer = false
             status = "Verify the replacement installation with your operator before pairing again."
         } catch { describe(error) }
     }
-
     func acceptReplacement() async {
         guard let client, let identity, verifiedServer, !busy else { return }
-        do {
-            busy = true; defer { busy = false }
-            show(try await client.acceptReplacement(confirmed: identity))
-            (canReplace, verifiedServer) = (false, false)
-        } catch { describe(error) }
+        busy = true; defer { busy = false }
+        do { show(try await client.acceptReplacement(confirmed: identity)); (canReplace, verifiedServer) = (false, false) }
+        catch { describe(error) }
     }
-
     func refreshDesignation() async {
         guard let client, !busy, streamStatus == .current else { return }
         do { try await loadDesignation(client) } catch { describe(error) }
     }
-
     private func show(_ probe: ConnectionProbe) {
         (identity, bound, status) = (probe.service, probe.bound, probe.bound ? "Connecting…" : "Pairing required.")
     }
-
     private func clearConnection() {
         watcher?.detach(); inbox?.clear(resetScope: true); agents?.hide()
         (identity, fingerprint, approval, pairingCode) = (nil, nil, "", "")
@@ -177,16 +176,13 @@ final class ConnectionModel {
             } catch {
                 guard self?.client === client else { return }
                 self?.startupPending = false
+                self?.retryOnWake = (error as? ClientError) == .trust
                 self?.describe(error)
             }
         }
     }
 
-    private func stopWatching() async {
-        watchTask?.cancel()
-        await watchTask?.value
-        watchTask = nil
-    }
+    private func stopWatching() async { watchTask?.cancel(); await watchTask?.value; watchTask = nil }
 
     func apply(
         _ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
@@ -212,40 +208,32 @@ final class ConnectionModel {
     }
 
     private func loadDesignation(_ client: ChecklistClient, generation: ReconciliationGeneration? = nil) async throws {
-        let response = try await client.read(.init(["v1", "orchestrator"]))
-        let designation = try response.decode(Designation.self).designation
+        let designation = try await client.read(.init(["v1", "orchestrator"])).decode(Designation.self).designation
         try Task.checkCancellation()
         guard self.client === client else { return }
-        if let generation {
-            try generation.publish { orchestrator = designation }
-        } else {
-            orchestrator = designation
-        }
+        if let generation { try generation.publish { orchestrator = designation } } else { orchestrator = designation }
     }
 
     private func update(_ phase: StreamStatus, from client: ChecklistClient) {
         guard self.client === client else { return }
-        streamStatus = phase
-        forwardStatusToWatcher(phase)
-        if phase == .current || phase == .revoked || phase == .authenticationRequired { startupPending = false }
+        streamStatus = phase; forwardStatusToWatcher(phase)
+        if phase != .stale && phase != .resynchronizing && phase != .waitingForReconciliation { startupPending = false }
         if phase != .current { clearDesktopAlerts() }
+        if phase == .current { Task { await reconcilePending(client) } }
+        if phase == .revoked || phase == .authenticationRequired { orchestrator = nil; agents?.hide() }
+        status = Self.statusText(for: phase)
+    }
+
+    private static func statusText(for phase: StreamStatus) -> String {
         switch phase {
-        case .resynchronizing:
-            status = "Resynchronizing…"
-        case .current:
-            status = "Connected"
-            Task { await reconcilePending(client) }
-        case .stale: status = "Offline. Displayed information may be out of date."
+        case .resynchronizing: "Resynchronizing…"
+        case .current: "Connected"
+        case .stale: "Offline. Displayed information may be out of date."
         case .waitingForReconciliation:
-            status = "Waiting for the previous update to finish before reconnecting. Displayed information may be out of date."
-        case .revoked:
-            orchestrator = nil
-            agents?.hide()
-            status = "This device’s access was revoked."
-        case .authenticationRequired:
-            orchestrator = nil
-            agents?.hide()
-            status = "Checklist is reconnecting."
+            "Waiting for the previous update to finish before reconnecting. Displayed information may be out of date."
+        case .waitingForUnlock: "Waiting for this Mac to unlock to reconnect."
+        case .revoked: "This device’s access was revoked."
+        case .authenticationRequired: "Checklist is reconnecting."
         }
     }
 

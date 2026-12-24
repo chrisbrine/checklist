@@ -14,6 +14,7 @@ final class LoopbackHTTPS: @unchecked Sendable {
     private var connections: [UUID: NWConnection] = [:]
     private var handler: @Sendable (Request, Reply) -> Void = { _, reply in reply.json(404, [:]) }
     private var received: [Request] = []
+    private var cutsHandshakes = false
     private let listenerReady = DispatchSemaphore(value: 0)
     private let proxyReady = DispatchSemaphore(value: 0)
 
@@ -121,6 +122,8 @@ final class LoopbackHTTPS: @unchecked Sendable {
     var directOrigin: ServerOrigin { try! ServerOrigin("https://localhost:\(listener.port!.rawValue)") }
     var wrongName: ServerOrigin { try! ServerOrigin("https://127.0.0.1:\(listener.port!.rawValue)") }
     var requests: [Request] { queue.sync { received } }
+    /// While true, a new connection closes before the server answers its TLS handshake.
+    func cutHandshakes(_ cut: Bool) { queue.sync { cutsHandshakes = cut } }
 
     func route(_ handler: @escaping @Sendable (Request, Reply) -> Void) {
         queue.sync { self.handler = handler }
@@ -151,6 +154,7 @@ final class LoopbackHTTPS: @unchecked Sendable {
     }
 
     private func accept(_ connection: NWConnection, isProxy: Bool) {
+        if cutsHandshakes { connection.cancel(); return }
         let id = UUID()
         connections[id] = connection
         connection.stateUpdateHandler = { [weak self] state in

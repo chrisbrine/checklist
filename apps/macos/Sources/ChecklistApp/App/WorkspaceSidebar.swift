@@ -115,8 +115,9 @@ struct WorkspaceSidebar: View {
                     .frame(width: 7, height: 7).accessibilityHidden(true)
                 Text(connectionLabel).checklistFont(.caption).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Button("Refresh service", systemImage: "arrow.clockwise", action: watcher.refresh)
-                    .disabled(!watcher.canRefresh)
+                Button(watcher.status == .current ? "Refresh service" : "Reconnect", systemImage: "arrow.clockwise",
+                       action: refreshOrReconnect)
+                    .disabled(watcher.status == .current && !watcher.canRefresh)
                 Button("Checklist Settings", systemImage: "gearshape", action: openSettings)
             }
             .labelStyle(.iconOnly)
@@ -127,5 +128,6 @@ struct WorkspaceSidebar: View {
         .accessibilityIdentifier("sidebarServiceFooter")
     }
 
+    private func refreshOrReconnect() { if watcher.status == .current { watcher.refresh() } else { routes.reconnect() } }
     private func openSettings() { routes.open(.settings) }
 }

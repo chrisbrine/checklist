@@ -31,6 +31,8 @@ public actor ChecklistClient {
 
     var authenticating = false
     var refreshTask: Task<Void, Error>?
+    var reconnectEpoch: UInt64 = 0
+    var reconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     public init(origin: ServerOrigin) {
         let bundleID = Bundle.main.bundleIdentifier ?? "org.checklist.app.remote-dev"
@@ -39,19 +41,17 @@ public actor ChecklistClient {
     }
 
     init(http: HTTPS, storage: any PrivateStorage, device: any DeviceSigning) {
-        origin = http.origin
-        self.http = http
-        self.storage = storage
-        self.device = device
+        origin = http.origin; self.http = http; self.storage = storage; self.device = device
         owner = OwnerDeviceStore(files: storage)
     }
 
-    private func installation(_ service: ServiceIdentity) -> OwnerInstallation { .init(origin: origin, service: service) }
+    func installation(_ service: ServiceIdentity) -> OwnerInstallation { .init(origin: origin, service: service) }
 
     public func close() {
         closed = true
         refreshTask?.cancel()
         proactiveRefreshTask?.cancel(); proactiveRefreshTask = nil; nextProactiveRefresh = nil
+        resumeReconnectWaiters()
         access = nil; savedCoverage = nil
         resetProjections(); http.close()
     }
@@ -126,48 +126,49 @@ public actor ChecklistClient {
     public func refresh() async throws {
         if let refreshTask { return try await refreshTask.value }
         guard !authenticating else { throw ClientError.signingUnavailable }
-        let task = Task { try await renew(useRefresh: true) }
-        refreshTask = task
-        defer { refreshTask = nil }
-        try await task.value
+        let task = Task { defer { refreshTask = nil }; try await renew(useRefresh: true) }
+        refreshTask = task; try await task.value
     }
 
     public func reauthenticate() async throws {
-        guard refreshTask == nil else { throw ClientError.signingUnavailable }
+        guard refreshTask == nil, !authenticating else { throw ClientError.signingUnavailable }
         try await renew(useRefresh: false)
     }
 
     private func renew(useRefresh: Bool) async throws {
         try ensureOpen()
-        guard !authenticating, let service, let binding, binding.scope.matches(service) else {
-            throw ClientError.pairingRequired
-        }
-        authenticating = true
-        defer { authenticating = false }
+        guard !authenticating, let service, let binding, binding.scope.matches(service) else { throw ClientError.pairingRequired }
+        authenticating = true; defer { authenticating = false }
         let token = useRefresh ? binding.refresh : nil
         if useRefresh && token?.isOwnerToken("refresh") != true { throw ClientError.pairingRequired }
+        let selected = installation(service)
+        guard device.canSign(in: selected) else { throw ClientError.signingUnavailable }
         let path = useRefresh ? ["v1", "auth", "token"] : ["v1", "auth", "owner", "reauth"]
         let finish = useRefresh ? "refresh" : "finish"
         var fields = useRefresh ? [:] : ["issuer_id": binding.scope.issuer]
-        let challenge: SigningChallenge
-        do {
-            challenge = try await post(path + ["challenge"], fields: fields.isEmpty ? nil : fields, token: token)
-                .privateData(SigningChallenge.self)
-        } catch ClientError.refused(401, _) {
-            if useRefresh { self.binding = try owner.forgetRefresh(binding, installation: installation(service)) }
-            throw ClientError.pairingRequired
-        } catch ClientError.refused(403, _) { savedCoverage = nil; fence(); throw ClientError.revoked }
+        let challenge = try await fetchRenewChallenge(path: path, fields: fields, token: token, useRefresh: useRefresh)
         let proof = try challenge.message(
             at: origin, service: service, purpose: useRefresh ? "token_refresh" : "owner_reauth",
             method: "POST /" + (path + [finish]).joined(separator: "/"),
             binding: .init(issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration)
         )
-        fields["command_id"] = proof.command
-        fields["challenge_id"] = challenge.challenge_id
-        fields["signature"] = try await sign(proof.data, installation: installation(service))
-        if useRefresh { self.binding = try owner.forgetRefresh(binding, installation: installation(service)) }
+        fields["command_id"] = proof.command; fields["challenge_id"] = challenge.challenge_id
+        fields["signature"] = try await sign(proof.data, installation: selected)
+        if useRefresh { self.binding = try owner.forgetRefresh(binding, installation: selected) }
         let result = try await finishRenew(path: path + [finish], fields: fields, token: token, useRefresh: useRefresh)
         try install(result, issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration, service: service, resetCache: !useRefresh)
+    }
+
+    private func fetchRenewChallenge(
+        path: [String], fields: [String: String], token: String?, useRefresh: Bool
+    ) async throws -> SigningChallenge {
+        do {
+            return try await post(path + ["challenge"], fields: fields.isEmpty ? nil : fields, token: token)
+                .privateData(SigningChallenge.self)
+        } catch ClientError.refused(401, _) {
+            if useRefresh, let service, let binding { self.binding = try owner.forgetRefresh(binding, installation: installation(service)) }
+            throw ClientError.pairingRequired
+        } catch ClientError.refused(403, _) { savedCoverage = nil; fence(); throw ClientError.revoked }
     }
 
     private func install(_ credentials: OwnerCredentials, issuer: String, generation: String, service: ServiceIdentity, resetCache: Bool = false) throws {
@@ -220,18 +221,15 @@ public actor ChecklistClient {
         _ = try await probe()
         _ = try token()
     }
-
     public func currentScope() throws -> InstallationScope {
         _ = try token()
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
         return scope
     }
-
     package func currentProjectScope(_ project: String) throws -> InstallationScope {
         guard !deniedProjects.contains(project.opaqueID) else { throw ClientError.revoked }
         return try currentScope()
     }
-
     func token() throws -> String {
         try ensureOpen()
         guard let access, let accessExpiry, accessExpiry > .now else {
@@ -241,24 +239,20 @@ public actor ChecklistClient {
         scheduleProactiveRefreshIfNeeded()
         return access
     }
-
     func ensureOpen() throws {
         try Task.checkCancellation()
         guard !closed else { throw ClientError.stale }
     }
-
     func checkStamp(_ stamp: UUID) throws {
         try ensureOpen()
         guard stamp == authorityStamp else { throw ClientError.stale }
     }
-
     func noteRefusal(_ status: Int, project: String?) {
         if status == 401 || (status == 403 && project == nil) {
             if status == 403 { savedCoverage = nil }
             fence()
         } else if status == 403, let project { deny(project) }
     }
-
     func deny(_ project: String) {
         deniedProjects.insert(project.opaqueID)
         invalidateProjections(project: project)

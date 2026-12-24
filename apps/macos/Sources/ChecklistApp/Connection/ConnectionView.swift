@@ -11,8 +11,10 @@ struct ConnectionView: View {
                     .textContentType(.URL)
                     .autocorrectionDisabled()
                     .onSubmit { Task { await connection.connect() } }
-                Button("Connect") { Task { await connection.connect() } }
-                    .disabled(!connection.credentialsEnabled)
+                Button(connection.bound && connection.streamStatus != .current ? "Reconnect" : "Connect") {
+                    Task { await connection.connect() }
+                }
+                .disabled(!connection.credentialsEnabled)
                 LabeledContent("Status", value: connection.status)
                     .accessibilityIdentifier("connection-status")
             }

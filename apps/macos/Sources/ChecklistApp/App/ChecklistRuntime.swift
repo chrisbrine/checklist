@@ -30,11 +30,11 @@ final class ChecklistRuntime {
         connection.agents = primary.agents
         connection.desktopAlerts = DesktopAlertDelivery(preferences: alertPreferences) { [weak self] in self?.open($0) }
         configureCapture()
-        followConnection()
-        updateBadge()
+        followConnection(); updateBadge()
         Task { await connection.resume() }
     }
 
+    func reconnect() { connection.reconnect() }
 
     private func configureCapture() {
         quick.configure(openMain: { [weak self] in self?.openPrimary?() }) { [weak self] in
@@ -99,9 +99,7 @@ final class ChecklistRuntime {
         }
     }
 
-    func refreshAlerts() {
-        connection.refreshDesktopAlerts()
-    }
+    func refreshAlerts() { connection.refreshDesktopAlerts() }
 
     func open(_ link: StorageLink) {
         let state = windows.primary

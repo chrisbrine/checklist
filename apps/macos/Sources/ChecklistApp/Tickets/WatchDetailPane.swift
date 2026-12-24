@@ -10,7 +10,7 @@ struct WatchDetailPane: View {
         VStack(alignment: .leading, spacing: Spacing.none) {
             header
             Divider()
-            if model.status == .stale || model.status == .waitingForReconciliation {
+            if model.status == .stale || model.status == .waitingForReconciliation || model.status == .waitingForUnlock {
                 Text(WatchIssue.stale.title).foregroundStyle(Color.checklistSecondaryText).padding(Spacing.control)
             }
             load(model.detail) { detail in
