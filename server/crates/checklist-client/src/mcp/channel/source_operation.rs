@@ -3,7 +3,7 @@ use super::{
     source::{PendingCapture, REPLAY_WINDOW, SourceSelection, execution::run_source},
 };
 use crate::commands::{
-    Admission, BrokerBinding, Session, canonical_id,
+    Admission, BrokerBinding, Session,
     mcp::{Mcp, rpc_error, tool_error},
 };
 use checklist_client_transport::mcp::setup_result;
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 use tokio::{
     runtime::Handle,
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::JoinHandle,
     time::{Instant, timeout_at},
 };
@@ -19,9 +19,14 @@ use uuid::Uuid;
 
 use super::SourceCapture;
 
+mod guidance;
 mod read;
+mod reconcile;
+pub(super) use guidance::{operation_not_found_failure, source_failure_reply};
 pub(super) use read::authorize_result;
 use read::{read_deadline, read_result};
+use reconcile::parse_operation_call;
+pub(super) use reconcile::{is_wait, parse_operation_read, reconcile_missing};
 
 impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> super::Renewal<'_, V> {
     pub(super) async fn before_source(
@@ -156,7 +161,7 @@ pub(super) struct Operation {
 
 impl Operation {
     pub(super) fn start(
-        session: &Session,
+        sessions: watch::Receiver<Session>,
         binding: &BrokerBinding,
         source: &Arc<dyn SourceCapture>,
         selection: SourceSelection,
@@ -165,16 +170,11 @@ impl Operation {
         let deadline = Instant::now() + CAPTURE_BUDGET;
         let runtime = Handle::current();
         let (stop, stopped) = oneshot::channel();
-        let (session, binding, host, args) = (
-            session.clone(),
-            binding.clone(),
-            Arc::clone(source),
-            selection.clone(),
-        );
+        let (binding, host, args) = (binding.clone(), Arc::clone(source), selection.clone());
         // The existing broker exchange futures can hold thread-local supervisor borrows.
         // Drive this owned operation on the blocking lane with the broker's I/O driver.
         let work = tokio::task::spawn_blocking(move || {
-            let capture = run_source(session, binding, host, args, registration, deadline);
+            let capture = run_source(sessions, binding, host, args, registration, deadline);
             runtime.block_on(while_attached(stopped, capture))
         });
         Self {
@@ -242,13 +242,8 @@ pub(super) async fn read(
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Option<Value> {
     let params = &request["params"];
-    let wait = match params["name"].as_str()? {
-        "operation_get" => false,
-        "operation_wait" => true,
-        _ => return None,
-    };
+    let (wait, command) = parse_operation_call(params)?;
     let args = &params["arguments"];
-    let command = canonical_id(args["operation_id"].as_str()?).ok()?;
     mcp.source_operations.prune(&mut mcp.source_stages);
     let selection = mcp.source_operations.get(command)?.selection.clone();
     let id = &request["id"];
@@ -263,11 +258,9 @@ pub(super) async fn read(
             .get("project_id")
             .is_some_and(|requested| requested != &selection.project_id)
     {
-        return Some(tool_error(
+        return Some(source_failure_reply(
             id.clone(),
-            "OPERATION_NOT_FOUND",
-            "Operation not found.",
-            None,
+            operation_not_found_failure(None, None),
         ));
     }
     let result = mcp
@@ -276,7 +269,7 @@ pub(super) async fn read(
         .await;
     let result = match authorize_result(&mcp.session, command, &selection, result, check).await {
         Ok(result) => result,
-        Err(error) => return Some(super::source::failure_reply(id.clone(), error)),
+        Err(error) => return Some(source_failure_reply(id.clone(), error)),
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":read_result(command, result, wait)}))
 }

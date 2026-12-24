@@ -66,12 +66,17 @@ pub(super) async fn broker_exchange(
             return reply;
         }
     }
+    let op_read = source_operation::parse_operation_read(&request);
     let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
     let tool_name = (request["method"] == "tools/call").then(|| params["name"].as_str().map(str::to_owned)).flatten();
     #[cfg(unix)]
     let download = super::attachment::call(binding, check, &mut request);
     let mut reply = mcp.exchange_with_dispatch(request, Some(deadline), dispatch, check).await;
     check.lost |= remote_denial(&reply);
+    if let Some(op_read) = op_read {
+        reply = source_operation::reconcile_missing(&mcp.session, op_read, reply, check).await;
+        check.lost |= remote_denial(&reply);
+    }
     #[cfg(unix)]
     if is_external_ref_read(&reply) {
         return inspect_external_reference(binding, check, reply, deadline).await;
@@ -119,7 +124,7 @@ async fn source_exchange(
     };
     match result {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
-        Err(failure) => failure_reply(id, failure),
+        Err(failure) => source_operation::source_failure_reply(id, failure),
     }
 }
 
@@ -148,7 +153,7 @@ async fn replay_source(
     mcp.source_operations.prune(&mut mcp.source_stages);
     if let Some(operation) = mcp.source_operations.get(command) {
         if !operation.selection.matches_request(selection) {
-            return Err(refusal("OPERATION_NOT_FOUND"));
+            return Err(source_operation::operation_not_found_failure(None, None));
         }
         let selection = operation.selection.clone();
         dispatch(Some(command)).await?;
@@ -172,7 +177,8 @@ async fn resume_source(
 ) -> Result<Value, CaptureFailure> {
     let source = check.source.expect("source replay host");
     let pending = mcp.source_stages.get_mut(&command).expect("pending source capture");
-    let result = register_source(&mcp.session, binding, source.as_ref(), pending, deadline, check).await;
+    let mut sessions = execution::LiveSession::Fixed(&mcp.session);
+    let result = register_source(&mut sessions, binding, source.as_ref(), pending, deadline, check).await;
     let result = settled_result(result, command);
     if !retryable(&result) {
         mcp.source_stages.remove(&command);
@@ -230,31 +236,47 @@ async fn begin_source(
     let registration = check.send(mcp.session.admit()).await?;
     let command = registration.command_id;
     dispatch(Some(command)).await?;
-    let operation = Operation::start(&mcp.session, binding, source, selection.clone(), registration);
+    let operation = Operation::start(mcp.live_session.subscribe(), binding, source, selection.clone(), registration);
     mcp.source_operations.insert(command, operation);
     let result = mcp.source_operations.wait(command, deadline, &mut mcp.source_stages).await;
     source_operation::authorize_result(&mcp.session, command, &selection, result, check).await
 }
 
 async fn register_source(
-    session: &Session, binding: &BrokerBinding, source: &dyn SourceCapture,
+    sessions: &mut execution::LiveSession<'_>, binding: &BrokerBinding, source: &dyn SourceCapture,
     pending: &mut PendingCapture, deadline: Instant,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, CaptureFailure> {
     if pending.signed.is_none() {
         // Commit checks the edge admission and stored object before publication.
         // A replay keeps the original reservation and cannot send another PUT.
-        let object = pending.upload.publish(session, &pending.selection.project_id, deadline, check).await?;
+        let object = publish_with_refresh(sessions, pending, deadline, check).await?;
         check.verify().await?;
         // The server uses the signed body to identify the original intent.
         pending.signed = Some(sign_registration(binding, source, pending, object)?);
     }
-    let request = pending.signed.as_ref().expect("signed source registration");
-    let mut reply = check
-        .send(session.send_command("source_capture_register", request, &pending.registration))
-        .await?;
+    let (request, reg) = (pending.signed.as_ref().expect("signed source registration"), &pending.registration);
+    let mut reply = execution::send_with_refresh(sessions, check, |s| async move {
+        s.send_command("source_capture_register", request, reg).await
+    }).await?;
     attach_source_warnings(&mut reply, &pending.upload.details);
     Ok(reply)
+}
+
+async fn publish_with_refresh(
+    sessions: &mut execution::LiveSession<'_>, pending: &PendingCapture, deadline: Instant,
+    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Result<SourceObject, CaptureFailure> {
+    let session = sessions.current();
+    let project = &pending.selection.project_id;
+    match pending.upload.publish(&session, project, deadline, check).await {
+        Err(CaptureFailure::Upstream(Error::Http(StatusCode::UNAUTHORIZED))) => {
+            let fresh = sessions.rotated().ok_or(Error::Http(StatusCode::UNAUTHORIZED))?;
+            check.clear_rotated_auth();
+            pending.upload.publish(&fresh, project, deadline, check).await
+        }
+        outcome => outcome,
+    }
 }
 
 fn sign_registration(

@@ -63,6 +63,7 @@ const STATIC_CODE_TARGETS: &[(&str, &str, &str)] = &[
     ("OPERATION_INTERRUPTED", "operation_id", "operation"),
     ("OPERATION_RESTORED", "operation_id", "operation"),
     ("OPERATION_WAIT_BUSY", "operation_id", "operation"),
+    ("OPERATION_NOT_FOUND", "operation_id", "operation"),
     ("COMMAND_OUTCOME_UNKNOWN", "command_id", "command"),
     ("COMMAND_ADMISSION_REQUIRED", "command_id", "command"),
     ("EFFECT_REQUIRES_RECONCILIATION", "command_id", "command"),

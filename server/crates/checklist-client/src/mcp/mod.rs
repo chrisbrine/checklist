@@ -34,7 +34,7 @@ pub use request_limits::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{collections::HashMap, io};
-use tokio::time::Instant;
+use tokio::{sync::watch, time::Instant};
 use uuid::Uuid;
 
 const MAX_PENDING: usize = 32;
@@ -77,6 +77,7 @@ struct Pending {
 /// admission on the authorized channel that originated it.
 pub struct Mcp {
     session: Session,
+    live_session: watch::Sender<Session>,
     catalog: HashMap<String, Tool>,
     bound_project: Option<String>,
     pending: HashMap<Uuid, Pending>,
@@ -87,8 +88,10 @@ pub struct Mcp {
 
 impl Mcp {
     pub fn new(session: Session) -> Self {
+        let (live_session, _) = watch::channel(session.clone());
         Self {
             session,
+            live_session,
             catalog: HashMap::new(),
             bound_project: None,
             pending: HashMap::new(),

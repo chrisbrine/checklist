@@ -91,6 +91,23 @@ impl SharedEnrollment {
         Ok(tools)
     }
 
+    fn refresh_needed(&self, binding: &BrokerBinding, request: &Value, deadline: Instant) -> bool {
+        if Instant::now() >= self.refresh_at {
+            return true;
+        }
+        if (attachment_byte_call(request) || source_operation::is_wait(request))
+            && deadline >= Instant::from_std(self.enrolled.expires_at)
+        {
+            return true;
+        }
+        !self.mcp.source_operations.busy()
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|s| source::source_enabled(binding, s.as_ref()))
+            && source::source_refresh_needed(request, self.refresh_at)
+    }
+
     pub async fn exchange(
         &mut self,
         machine: &mut Machine,
@@ -100,15 +117,7 @@ impl SharedEnrollment {
         deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         let binding = self.enrolled.binding.clone();
-        let due = Instant::now() >= self.refresh_at
-            || (attachment_byte_call(&request)
-                && deadline >= Instant::from_std(self.enrolled.expires_at))
-            || (!self.mcp.source_operations.busy()
-                && self
-                    .source
-                    .as_ref()
-                    .is_some_and(|s| source::source_enabled(&binding, s.as_ref()))
-                && source::source_refresh_needed(&request, self.refresh_at));
+        let due = self.refresh_needed(&binding, &request, deadline);
         let outcome = if due {
             let mut check = LiveBinding::new(self.source.as_ref(), &mut verify);
             let renewal = renew(machine, &mut self.enrolled, &binding, &mut check);

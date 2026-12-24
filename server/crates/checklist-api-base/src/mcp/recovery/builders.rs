@@ -1,6 +1,6 @@
 //! Reusable scoped action builders for MCP error recovery (CL-636).
 
-use super::targets::safe_id;
+use super::targets::{safe_id, safe_uuid};
 use serde_json::{Map, Value, json};
 
 pub(in crate::mcp) fn command_status_action(command_id: &str, project: Option<&str>) -> Value {
@@ -86,6 +86,36 @@ pub(in crate::mcp) fn action(
     json!({"tool": tool, "kind": kind, "arguments": arguments, "description": description})
 }
 
+pub(super) fn operation_not_found_action(
+    args: &Value,
+    data: &Value,
+    project: Option<&str>,
+) -> Value {
+    let id = safe_uuid(&data["command_id"])
+        .or_else(|| safe_uuid(&data["error"]["details"]["command_id"]))
+        .or_else(|| safe_uuid(&args["command_id"]))
+        .or_else(|| safe_uuid(&args["operation_id"]));
+    let project = project.or_else(|| safe_id(&data["error"]["details"]["project_id"]));
+    if let Some(cmd) = id {
+        return command_status_action(cmd, project);
+    }
+    action(
+        "service_info",
+        "read",
+        Map::new(),
+        "Verify active session scope, then call command_status with the original command_id before retrying so you do not duplicate an applied write or capture.",
+    )
+}
+
+pub(super) fn receipt_not_found_action(tool: &str) -> Value {
+    let description = if tool == "command_status" {
+        "Verify active session scope before checking a receipt identifier."
+    } else {
+        "Verify active session scope, or check command_status with the original command_id before retrying so you do not duplicate an applied write or source capture."
+    };
+    action("service_info", "read", Map::new(), description)
+}
+
 pub(super) fn task_selector<'a>(
     args: &'a Value,
     details: &'a Value,
@@ -100,4 +130,68 @@ pub(super) fn task_selector<'a>(
                 .flatten()
         })
         .or_else(|| safe_id(&details["task_id"]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CallHint, OutcomeSpec, decorate_tool_reply};
+    use serde_json::{Value, json};
+
+    fn decorate_op_wait(args: &Value, code: &str, policy: &str) -> Value {
+        let sc = json!({"error": {"code": code, "details": {}}});
+        let mut reply = json!({"isError": true, "content": [{"type": "text", "text": ""}], "structuredContent": sc});
+        let hint = CallHint {
+            tool: "operation_wait",
+            read_only: true,
+            args,
+        };
+        let spec = OutcomeSpec {
+            code: code.into(),
+            write_outcome: json!("rejected_before_execution"),
+            retryable: false,
+            intent_policy: json!(policy),
+        };
+        decorate_tool_reply(&mut reply, &hint, spec);
+        reply["structuredContent"]["recovery"].take()
+    }
+
+    #[test]
+    fn operation_not_found_guides_to_command_status() {
+        let op = "33333333-3333-4333-8333-333333333333";
+        let args = json!({"project_id": "proj-1", "operation_id": op});
+        let rec = decorate_op_wait(&args, "OPERATION_NOT_FOUND", "reconcile_original_intent");
+        assert_eq!(
+            rec["affected"],
+            json!({"field": "operation_id", "resource": "operation"})
+        );
+        assert_eq!(rec["next_action"]["tool"], "command_status");
+        assert_eq!(
+            rec["next_action"]["arguments"],
+            json!({"command_id": op, "project_id": "proj-1"})
+        );
+        assert!(
+            rec["retry"]["advice"]
+                .as_str()
+                .unwrap()
+                .contains("command_status")
+        );
+    }
+
+    #[test]
+    fn operation_read_not_found_guides_to_command_status_without_leaks() {
+        let op = "33333333-3333-4333-8333-333333333333";
+        let foreign = json!({"project_id": "foreign-proj", "operation_id": op});
+        let rec = decorate_op_wait(&foreign, "NOT_FOUND", "do_not_retry");
+        let nf = &rec["next_action"];
+        assert_eq!(nf["tool"], "service_info");
+        assert_eq!(nf["arguments"], json!({}));
+        assert!(
+            nf["description"]
+                .as_str()
+                .unwrap()
+                .contains("command_status")
+        );
+        assert!(!nf.to_string().contains("foreign-proj"));
+        assert!(!nf.to_string().contains(op));
+    }
 }

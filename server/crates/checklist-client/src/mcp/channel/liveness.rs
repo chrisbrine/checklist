@@ -7,6 +7,7 @@ use tokio::time::timeout;
 
 pub(super) fn update_session(mcp: &mut Mcp, enrolled: &Enrollment) {
     mcp.session = enrolled.session.clone();
+    let _ = mcp.live_session.send(enrolled.session.clone());
     mcp.catalog.clear();
     mcp.bound_project = None;
 }
@@ -61,6 +62,13 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
             error,
             Error::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
         );
+    }
+
+    /// Clear a stale-token auth fence only when local native proof never failed.
+    pub(super) fn clear_rotated_auth(&mut self) {
+        if self.local_failure.is_none() {
+            self.lost = false;
+        }
     }
 
     pub(crate) async fn send<T>(

@@ -250,3 +250,32 @@ fn splice_raw_receipt_attaches_reconciliation_within_budget() {
     assert_eq!(splice_raw_receipt(spliced.clone(), &ctx, 4096), spliced);
     assert_eq!(splice_raw_receipt(raw.clone(), &ctx, raw.len() + 4), raw);
 }
+
+#[test]
+fn operation_not_found_reconciliation_routes_to_command_status() {
+    let ctx = ReconciliationContext {
+        method: None,
+        project_id: Some("proj-1"),
+        command_id: None,
+        operation_id: Some(OP),
+        audience: Some("agent"),
+    };
+    let mut body = json!({"error": {"code": "OPERATION_NOT_FOUND", "details": {}}});
+    attach_http_error(&mut body, "OPERATION_NOT_FOUND", &ctx);
+    let rec = &body["reconciliation"];
+    assert_eq!(rec["outcome"], "uncertain");
+    assert_eq!(rec["definitive"], false);
+    assert_eq!(rec["stop_condition"]["stop"], false);
+    assert_eq!(rec["stop_condition"]["reason"], "reconcile_before_retry");
+    assert!(
+        rec["stop_condition"]["action"]
+            .as_str()
+            .unwrap()
+            .contains("command_status")
+    );
+    assert_eq!(rec["next_read"]["tool"], "command_status");
+    assert_eq!(
+        rec["next_read"]["arguments"],
+        json!({"command_id": OP, "project_id": "proj-1"})
+    );
+}

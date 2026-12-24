@@ -2,6 +2,45 @@ use super::super::LiveBinding;
 use super::super::source_upload::{StagedCapture, prepare_source_upload, send_put};
 use super::*;
 use checklist_client_transport::source::selection;
+use tokio::sync::watch;
+
+pub(super) enum LiveSession<'a> {
+    Fixed(&'a Session),
+    Watched(&'a mut watch::Receiver<Session>),
+}
+
+impl LiveSession<'_> {
+    pub(super) fn current(&mut self) -> Session {
+        match self {
+            Self::Fixed(session) => (*session).clone(),
+            Self::Watched(rx) => rx.borrow_and_update().clone(),
+        }
+    }
+
+    pub(super) fn rotated(&mut self) -> Option<Session> {
+        let Self::Watched(rx) = self else { return None };
+        rx.has_changed()
+            .ok()
+            .filter(|&changed| changed)
+            .map(|_| rx.borrow_and_update().clone())
+    }
+}
+
+pub(super) async fn send_with_refresh<T, Fut: Future<Output = Result<T, Error>>>(
+    sessions: &mut LiveSession<'_>,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    mut effect: impl FnMut(Session) -> Fut,
+) -> Result<T, Error> {
+    check.verify().await?;
+    let first = effect(sessions.current()).await;
+    if matches!(first, Err(Error::Http(StatusCode::UNAUTHORIZED)))
+        && let Some(fresh) = sessions.rotated()
+    {
+        check.verify().await?;
+        return check.observe_issuer(effect(fresh).await);
+    }
+    check.observe_issuer(first)
+}
 
 pub(in crate::commands::mcp::channel) async fn read_ticket(
     selection: &SourceSelection,
@@ -29,7 +68,7 @@ pub(in crate::commands::mcp::channel) async fn read_ticket(
 }
 
 pub(in crate::commands::mcp::channel) async fn run_source(
-    session: Session,
+    mut sessions: watch::Receiver<Session>,
     binding: BrokerBinding,
     source: Arc<dyn SourceCapture>,
     selection: SourceSelection,
@@ -39,7 +78,7 @@ pub(in crate::commands::mcp::channel) async fn run_source(
     let command = registration.command_id;
     let mut pending = None;
     let work = upload_and_register(
-        &session,
+        &mut sessions,
         &binding,
         &source,
         (selection, registration),
@@ -60,7 +99,7 @@ pub(in crate::commands::mcp::channel) async fn run_source(
 }
 
 async fn upload_and_register(
-    session: &Session,
+    sessions: &mut watch::Receiver<Session>,
     binding: &BrokerBinding,
     source: &Arc<dyn SourceCapture>,
     args: (SourceSelection, Admission),
@@ -70,10 +109,11 @@ async fn upload_and_register(
     let command = args.1.command_id;
     let mut verify = |_| std::future::ready(source.verify_capture().map(|()| None));
     let mut check = LiveBinding::new(None, &mut verify);
-    stage_and_upload(session, source, args, deadline, pending, &mut check).await?;
+    let mut live = LiveSession::Watched(sessions);
+    stage_and_upload(&mut live, source, args, deadline, pending, &mut check).await?;
     let pending = pending.as_mut().expect("uploaded source");
     let result = register_source(
-        session,
+        &mut live,
         binding,
         source.as_ref(),
         pending,
@@ -85,7 +125,7 @@ async fn upload_and_register(
 }
 
 async fn stage_and_upload(
-    session: &Session,
+    sessions: &mut LiveSession<'_>,
     source: &Arc<dyn SourceCapture>,
     (selection, registration): (SourceSelection, Admission),
     deadline: Instant,
@@ -112,8 +152,9 @@ async fn stage_and_upload(
         .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
 
     let command = registration.command_id;
+    let session = sessions.current();
     let (upload, put) = prepare_source_upload(
-        session,
+        &session,
         &selection.project_id,
         selection.ticket_id(),
         staged,

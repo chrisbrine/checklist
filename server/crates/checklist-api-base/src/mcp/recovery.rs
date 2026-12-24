@@ -252,6 +252,9 @@ fn stale_advice(code: &str, details: &Value) -> String {
 
 fn rejected_advice(code: &str, has_id: bool) -> &'static str {
     match code {
+        "OPERATION_NOT_FOUND" => {
+            "Operation handle was not found; the underlying command may already have applied. Check command_status with the original command_id and project_id first instead of resubmitting a duplicate capture or write."
+        }
         "OPERATION_INTERRUPTED" => {
             "The queued operation was interrupted before execution and did not apply. Reuse the original command_id with identical tool and arguments to readmit the same operation without duplicating the write; changing any argument requires omitting command_id for a new intent."
         }

@@ -187,6 +187,7 @@ fn classify_receipt_unavailable(details: &Value) -> Classification {
 
 fn classify_command_state(is_error: bool, code: Option<&str>, cmd_out: Option<&str>, details: &Value, state: Option<&str>) -> Classification {
     if code == Some("OPERATION_WAIT_BUSY") { return cls("accepted", false, false, "await_terminal", ACT_AWAIT); }
+    if code == Some("OPERATION_NOT_FOUND") { return cls("uncertain", false, false, "reconcile_before_retry", ACT_OP_NOT_FOUND); }
     if code == Some("OPERATION_INTERRUPTED") { return classify_interrupted(cmd_out, details); }
     if is_uncertain_state(code, cmd_out) { return cls("uncertain", false, false, "reconcile_before_retry", ACT_UNCERTAIN); }
     if cmd_out == Some("accepted") && !is_error {
@@ -255,6 +256,9 @@ fn pending_or_uncertain_read(cls: &Classification, code: Option<&str>, (project,
         if code == Some("OPERATION_WAIT_BUSY") && let Some(id) = op { return Some(operation_get_action(id, project)); }
         return op.map(|id| operation_wait_action(id, project)).or_else(|| cmd.map(|id| command_status_action(id, project)));
     }
+    if code == Some("OPERATION_NOT_FOUND") {
+        return Some(cmd.or(op).map(|id| command_status_action(id, project)).unwrap_or_else(service_info_action));
+    }
     (cls.outcome == "uncertain" || (cls.outcome == "failed" && !cls.definitive))
         .then(|| cmd.map(|id| command_status_action(id, project)).or_else(|| op.map(|id| operation_get_action(id, project))))
         .flatten()
@@ -304,6 +308,7 @@ const ACT_EXPIRED: &str = "The receipt body expired and cannot confirm the prior
 const ACT_UNAVAIL: &str = "The receipt cannot be projected on retry. Stop retrying this command_id and inspect the target resource directly; do not schedule background polling.";
 const ACT_AUTH: &str = "Current credentials do not authorize this scope or receipt. Stop retrying with this session and inspect active access with service_info or project_list.";
 const ACT_NOT_FOUND: &str = "No matching receipt exists in the active scope. Stop checking this identifier and inspect accessible scope with service_info.";
+const ACT_OP_NOT_FOUND: &str = "Operation handle was not found; the underlying command may already have applied. Check command_status with the original command_id before retrying, and do not resubmit a duplicate capture or write without confirming non-application.";
 const ACT_SVC_UNAVAIL: &str = "Service is temporarily fenced or unverified. Do not start a duplicate write; check service_info and command_status before retrying.";
 
 #[cfg(test)]

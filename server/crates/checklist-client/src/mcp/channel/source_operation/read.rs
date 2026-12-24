@@ -1,9 +1,10 @@
 //! Authorization, timing and response formatting for channel-local source-capture reads.
 
-use super::super::source::{CaptureFailure, execution::read_ticket, receipt_failure, refusal};
-use super::{LiveBinding, REPLY_MARGIN, Session, SourceSelection, setup_result};
+use super::super::source::{CaptureFailure, execution::read_ticket, receipt_failure};
+use super::{LiveBinding, REPLY_MARGIN, Session, SourceSelection, guidance, setup_result};
 use crate::commands::{Error, known_outcome};
 use checklist_client_transport::http::read_command_reply;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{io, time::Duration};
 use tokio::time::Instant;
@@ -26,84 +27,139 @@ pub(super) fn read_result(command: Uuid, mut result: Value, wait: bool) -> Value
     data["command_id"] = json!(command);
     data["operation_id"] = json!(command);
     if finished {
-        set_finished_state(data, error);
+        data["state"] = json!(finished_state(data, error));
     }
     if wait {
-        data["wait"] = json!({"finished":finished});
+        data["wait"] = json!({"finished": finished});
     }
     result["content"][0]["text"] = json!(data.to_string());
     result
 }
 
-fn set_finished_state(data: &mut Value, error: bool) {
-    let state = match data["command_outcome"].as_str() {
+fn finished_state(data: &Value, error: bool) -> &'static str {
+    match data["command_outcome"].as_str() {
         Some("unknown") => "unknown",
+        Some("historical") => match data["data"]["state"].as_str() {
+            Some("succeeded") => "succeeded",
+            Some("failed" | "rejected") => "failed",
+            _ => "unknown",
+        },
         _ if error => "failed",
         _ => "succeeded",
-    };
-    data["state"] = json!(state);
+    }
+}
+
+pub(super) async fn fetch_command_receipt(
+    session: &Session,
+    cmd: Uuid,
+    proj: Option<&str>,
+    as_read: bool,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Result<Value, Error> {
+    let query: Vec<_> = proj
+        .iter()
+        .map(|p| ("project_id".into(), (*p).into()))
+        .collect();
+    let segs = ["v1", "commands", &cmd.to_string()];
+    let fut = read_command_reply(session.request_with_query(reqwest::Method::GET, &segs, &query));
+    if as_read {
+        check.send_read(fut).await
+    } else {
+        check.send(fut).await
+    }
 }
 
 pub(in crate::commands::mcp::channel) async fn authorize_result(
     session: &Session,
     command: Uuid,
     selection: &SourceSelection,
-    result: Value,
+    mut result: Value,
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, CaptureFailure> {
+    let proj = &selection.project_id;
     if !applied(command, &result["structuredContent"]) {
         read_ticket(selection, session, check).await?;
+        guidance::decorate_uncertain_wait(&mut result, command, Some(proj));
         return Ok(result);
     }
-    let query = [("project_id".into(), selection.project_id.clone())];
-    let request = session.request_with_query(
-        reqwest::Method::GET,
-        &["v1", "commands", &command.to_string()],
-        &query,
-    );
-    let receipt = check.send(read_command_reply(request)).await;
-    if verified(command, &result["structuredContent"]["data"], receipt)? {
-        return Ok(result);
+    let receipt = fetch_command_receipt(session, command, Some(proj), false, check).await;
+    if let Some(ok) = verified(command, proj, &result["structuredContent"]["data"], receipt)? {
+        return Ok(ok);
     }
     // A receipt read can time out behind the removal fence. Keep the completed
     // result private and recheck ticket access before exposing even the handle.
     read_ticket(selection, session, check).await?;
-    Ok(setup_result(json!({
-        "command_id":command,"operation_id":command,"command_outcome":"accepted",
-        "state":"running","waiting_reason":"receipt_unavailable",
-    })))
+    Ok(guidance::deferred_unavailable_result(command, Some(proj)))
 }
 
-fn applied(command: Uuid, value: &Value) -> bool {
-    matches!(
-        known_outcome(value, command),
-        Some("succeeded" | "committed")
-    )
+pub(super) fn applied(cmd: Uuid, value: &Value) -> bool {
+    matches!(known_outcome(value, cmd), Some("succeeded" | "committed"))
 }
 
-// Only a transient lookup failure can defer verification. Never expose
-// stored evidence on a denial, a missing command or a changed receipt.
+pub(super) fn historical_receipt(cmd: Uuid, value: &Value) -> bool {
+    value["command_id"] == cmd.to_string() && value["command_outcome"] == "historical"
+}
+
+pub(super) fn is_receipt_unavailable(cmd: Uuid, value: &Value) -> bool {
+    value["error"]["code"] == "RECEIPT_UNAVAILABLE" && value["command_id"] == cmd.to_string()
+}
+
+pub(super) fn terminal_refusal(cmd: Uuid, value: &Value) -> bool {
+    matches!(known_outcome(value, cmd), Some("failed" | "rejected"))
+        || value["error"]["code"] == "COMMAND_RESULT_EXPIRED"
+}
+
+// Honor any live-authorized applied server receipt without leaking unverified
+// local cache data on a denial, a missing command, or a data mismatch.
 fn verified(
-    command: Uuid,
+    cmd: Uuid,
+    proj: &str,
     data: &Value,
-    receipt: Result<Value, Error>,
-) -> Result<bool, CaptureFailure> {
-    match receipt {
-        Ok(reply) if applied(command, &reply) && &reply["data"] == data => Ok(true),
-        Ok(reply)
-            if reply["error"]["code"] == "RECEIPT_UNAVAILABLE"
-                && reply["command_id"] == command.to_string() =>
-        {
-            if reply["error"]["details"]["retryable"] == true {
-                Ok(false)
-            } else {
-                Err(receipt_failure(&reply, "RECEIPT_UNAVAILABLE"))
-            }
+    rec: Result<Value, Error>,
+) -> Result<Option<Value>, CaptureFailure> {
+    match rec {
+        Ok(reply) => verified_reply(cmd, proj, data, reply),
+        Err(e) if e.uncertain() => Ok(None),
+        Err(e @ Error::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)) => Err(e.into()),
+        Err(_) => Err(guidance::operation_not_found_failure(Some(cmd), Some(proj))),
+    }
+}
+
+fn verified_reply(
+    cmd: Uuid,
+    proj: &str,
+    data: &Value,
+    mut reply: Value,
+) -> Result<Option<Value>, CaptureFailure> {
+    if applied(cmd, &reply) || historical_receipt(cmd, &reply) {
+        if applied(cmd, &reply) {
+            preserve_matching_warnings(&mut reply["data"], data);
         }
-        Err(error) if error.uncertain() => Ok(false),
-        Err(
-            error @ Error::Http(reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN),
-        ) => Err(error.into()),
-        _ => Err(refusal("OPERATION_NOT_FOUND")),
+        return Ok(Some(setup_result(reply)));
+    }
+    if is_receipt_unavailable(cmd, &reply) {
+        return (reply["error"]["details"]["retryable"] == true)
+            .then_some(None)
+            .ok_or_else(|| receipt_failure(&reply, "RECEIPT_UNAVAILABLE"));
+    }
+    if terminal_refusal(cmd, &reply) {
+        return Err(receipt_failure(&reply, "SOURCE_REGISTRATION_REFUSED"));
+    }
+    Err(guidance::operation_not_found_failure(Some(cmd), Some(proj)))
+}
+
+fn preserve_matching_warnings(server_data: &mut Value, cached_data: &Value) {
+    let has_items = |w: &&Value| w.as_array().is_some_and(|i| !i.is_empty());
+    let Some(warnings) = cached_data.get("warnings").filter(has_items) else {
+        return;
+    };
+    let (Some(srv), Some(cached)) = (server_data.as_object_mut(), cached_data.as_object()) else {
+        return;
+    };
+    if !srv.contains_key("warnings")
+        && srv.len() + 1 == cached.len()
+        && srv.iter().all(|(k, v)| cached.get(k) == Some(v))
+    {
+        srv.insert("warnings".into(), warnings.clone());
     }
 }

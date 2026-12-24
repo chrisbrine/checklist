@@ -62,9 +62,10 @@ pub(super) fn next_action(
             policy_ack_next_action(hint, code, details)
         }
         "RECEIPT_UNAVAILABLE" => receipt_next_action(hint, details, data),
-        "OPERATION_INTERRUPTED" | "OPERATION_RESTORED" | "OPERATION_WAIT_BUSY" => {
-            operation_next_action(hint, code, details, data)
-        }
+        "OPERATION_INTERRUPTED"
+        | "OPERATION_RESTORED"
+        | "OPERATION_WAIT_BUSY"
+        | "OPERATION_NOT_FOUND" => operation_next_action(hint, code, details, data),
         "COMMAND_OUTCOME_UNKNOWN"
         | "COMMAND_ADMISSION_REQUIRED"
         | "EFFECT_REQUIRES_RECONCILIATION"
@@ -232,6 +233,11 @@ fn operation_next_action(
     data: &Value,
 ) -> Option<Value> {
     let project = safe_id(&hint.args["project_id"]);
+    if code == "OPERATION_NOT_FOUND" {
+        return Some(super::builders::operation_not_found_action(
+            hint.args, data, project,
+        ));
+    }
     if code == "OPERATION_WAIT_BUSY"
         && let Some(op) =
             safe_uuid(&hint.args["operation_id"]).or_else(|| safe_uuid(&data["operation_id"]))
@@ -284,12 +290,7 @@ fn not_found_next_action(hint: &CallHint<'_>, details: &Value) -> Value {
         hint.tool,
         "command_status" | "operation_get" | "operation_wait"
     ) {
-        return action(
-            "service_info",
-            "read",
-            Map::new(),
-            "Verify active session scope before checking a receipt identifier.",
-        );
+        return super::builders::receipt_not_found_action(hint.tool);
     }
     let list_tool = match field {
         Some("epic_id" | "from_epic_id") => "epic_list",
