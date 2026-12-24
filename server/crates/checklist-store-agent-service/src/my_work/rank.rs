@@ -9,7 +9,7 @@ use super::cursor::{ContinuationSigner, MyWorkCursor};
 use super::delivery::{DeduplicatedDelivery, PreparedDeliveries};
 use super::queries::{PagedValues, ProjectMeta};
 use checklist_store_projects::ReadError;
-use format::{attn_item, msg_row};
+use format::{attn_item, fmt_rec, incomplete_rec, msg_row};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -43,17 +43,10 @@ impl AssembleInput<'_> {
 
 pub(super) fn assemble_reply(i: AssembleInput<'_>) -> Result<Value, ReadError> {
     let (cap, d, c) = (i.limit.max(1), &i.deliveries, &i.base_cursor);
-    let o = sl(
-        &d.owner_directions,
-        c.section_offset("owner_directions"),
-        cap,
-    );
-    let r = sl(
-        &d.expected_replies,
-        c.section_offset("pending_replies_owed"),
-        cap,
-    );
-    let a = sl(&d.needs_attention, c.section_offset("needs_attention"), cap);
+    let off = |k| c.section_offset(k);
+    let o = sl(&d.owner_directions, off("owner_directions"), cap);
+    let r = sl(&d.expected_replies, off("pending_replies_owed"), cap);
+    let a = sl(&d.needs_attention, off("needs_attention"), cap);
     let ord = &d.ordinary[..cap.min(d.ordinary.len())];
     let last_wm = ord.last().map(|x| &x.watermark);
     let ret = ([o.len(), r.len(), a.len(), ord.len()], last_wm);
@@ -64,9 +57,13 @@ pub(super) fn assemble_reply(i: AssembleInput<'_>) -> Result<Value, ReadError> {
         ord.iter().map(|x| msg_row(x, false)).collect(),
     );
     let meta = build_meta(&i, &dm, attention.len())?;
-    let counts = build_counts(&i);
-    let rec = pick_recommended(&attention, &i, meta.2, meta.3.as_ref());
-    Ok(envelope(&i, (&dm, meta), (counts, rec, attention), msgs))
+    let rec = pick_recommended(&attention, &i, &meta);
+    Ok(envelope(
+        &i,
+        (&dm, meta),
+        (build_counts(&i), rec, attention),
+        msgs,
+    ))
 }
 
 fn sl(v: &[DeduplicatedDelivery], off: i64, cap: usize) -> &[DeduplicatedDelivery] {
@@ -88,7 +85,8 @@ fn build_attention(
     out
 }
 
-struct MetaOut(Value, Value, bool, Option<Value>, bool, Option<String>);
+type CompOut = (Value, Value, (bool, bool), Option<Value>);
+struct MetaOut(CompOut, Option<Value>, bool, Option<String>);
 
 const PAGED_NAMES: &[&str] = &[
     "answered_requests",
@@ -109,18 +107,13 @@ fn build_meta(
     dm: &DeliverySliceMeta,
     attn_ret: usize,
 ) -> Result<MetaOut, ReadError> {
-    let (sg, c, pc, s) = (
-        &i.signer,
-        &i.base_cursor,
-        dm.proj_cont.as_ref(),
-        &dm.sections,
-    );
+    let (sg, c) = (&i.signer, &i.base_cursor);
+    let (s, fb, pc) = (&dm.0, dm.1.as_ref(), dm.2.as_ref());
     let mut pm = Vec::with_capacity(PAGED_NAMES.len());
     for &name in PAGED_NAMES {
         pm.push((name, paged_section(sg, c, name, i.pv(name), pc)?));
     }
-    let attn_parts = [&s[0], &pm[0].1, &pm[1].1, &pm[2].1, &s[1]];
-    let am = combine_attn(attn_ret, attn_parts, dm.urgent_cont.clone());
+    let am = combine_attn(attn_ret, [&s[0], &pm[0].1, &pm[1].1, &pm[2].1, &s[1]], fb);
     let q_lb = i.deliveries.queued_scan_truncated || i.projects_truncated;
     let lbs = collect_lbs(&am, dm, &pm, q_lb);
     let mut list: Vec<(&str, &SectionMeta)> = vec![
@@ -131,30 +124,34 @@ fn build_meta(
         ("ordinary_messages", &s[3]),
     ];
     list.extend(pm.iter().map(|(n, m)| (*n, m)));
-    let cont = dm.urgent_cont.clone().or_else(|| am.continuation.clone());
-    let d = &i.deliveries;
-    let (completeness, sections, unchecked) =
-        build_completeness(d, i.projects_truncated, &list, lbs, cont.clone());
-    let (sugg_more, sugg_cur) = (pm[10].1.has_more, pm[10].1.next_cursor.clone());
-    Ok(MetaOut(
-        completeness,
-        sections,
-        unchecked,
-        cont,
-        sugg_more,
-        sugg_cur,
-    ))
+    let u_cont = am.action().cloned().or_else(|| fb.map(|(_, a)| a.clone()));
+    let co = build_completeness(
+        &i.deliveries,
+        i.projects_truncated,
+        &list,
+        lbs,
+        u_cont.clone(),
+    );
+    let (s_more, s_cur) = (pm[10].1.has_more, pm[10].1.cursor().map(str::to_owned));
+    Ok(MetaOut(co, u_cont, s_more, s_cur))
 }
 
-fn combine_attn(returned: usize, list: [&SectionMeta; 5], cont: Option<Value>) -> SectionMeta {
-    SectionMeta {
-        returned,
-        count: list.iter().map(|m| m.count).sum(),
-        is_lower_bound: list.iter().any(|m| m.is_lower_bound),
-        has_more: list.iter().any(|m| m.has_more),
-        next_cursor: list.iter().find_map(|m| m.next_cursor.clone()),
-        continuation: cont.or_else(|| list.iter().find_map(|m| m.continuation.clone())),
-    }
+fn combine_attn(
+    returned: usize,
+    list: [&SectionMeta; 5],
+    fb: Option<&(String, Value)>,
+) -> SectionMeta {
+    let next = list
+        .iter()
+        .find(|m| m.local_more)
+        .or_else(|| list.iter().find(|m| m.next.is_some()))
+        .and_then(|m| m.next.clone())
+        .or_else(|| fb.cloned());
+    let count = list.iter().map(|m| m.count).sum();
+    let lb = list.iter().any(|m| m.is_lower_bound);
+    let more = list.iter().any(|m| m.has_more);
+    let loc = list.iter().any(|m| m.local_more);
+    SectionMeta::new((returned, count), (lb, more, loc), next)
 }
 
 fn collect_lbs(
@@ -166,8 +163,8 @@ fn collect_lbs(
     let mut out = Vec::new();
     let pairs = [
         (attn.is_lower_bound, "urgent_attention"),
-        (dm.sections[0].is_lower_bound, "owner_directions"),
-        (dm.sections[1].is_lower_bound, "pending_replies_owed"),
+        (dm.0[0].is_lower_bound, "owner_directions"),
+        (dm.0[1].is_lower_bound, "pending_replies_owed"),
     ];
     out.extend(pairs.into_iter().filter_map(|(f, k)| f.then_some(k)));
     out.extend(pm.iter().filter(|(_, m)| m.is_lower_bound).map(|(n, _)| {
@@ -217,14 +214,14 @@ fn envelope(
         .values()
         .map(|p| json!({"id": p.id, "key_prefix": p.key_prefix, "name": p.name}))
         .collect();
-    let (na, om) = (&dm.sections[2], &dm.sections[3]);
+    let (na, om) = (&dm.0[2], &dm.0[3]);
     let scope = json!({
         "project_id": i.explicit_project, "explicit_scope": i.explicit_project.is_some(),
         "project_count": projs.len(), "total_authorized_projects": i.total_authorized_projects,
         "projects_truncated": i.projects_truncated, "projects": projs
     });
     json!({
-        "scope": scope, "counts": counts, "completeness": meta.0, "sections": meta.1,
+        "scope": scope, "counts": counts, "completeness": meta.0.0, "sections": meta.0.1,
         "recommended_next_step": rec, "attention": attn,
         "active_claims": i.sec("active_claims"), "active_reviews": i.sec("active_reviews"),
         "eligible_reviews": i.sec("eligible_reviews"), "coordination": i.sec("coordination"),
@@ -233,32 +230,23 @@ fn envelope(
         "messages": {
             "needs_attention": needs_attn, "ordinary": ord, "attention_count": i.deliveries.needs_attention.len(),
             "attention_is_lower_bound": na.is_lower_bound, "attention_has_more": na.has_more,
-            "attention_next_cursor": na.next_cursor, "ordinary_count": i.deliveries.ordinary.len(),
+            "attention_next_cursor": na.cursor(), "ordinary_count": i.deliveries.ordinary.len(),
             "ordinary_is_lower_bound": om.is_lower_bound, "ordinary_has_more": om.has_more,
-            "ordinary_next_cursor": om.next_cursor
+            "ordinary_next_cursor": om.cursor()
         },
         "planned_assignments": i.sec("planned_assignments"),
-        "eligible_suggestions": {"items": i.sec("eligible_suggestions"), "has_more": meta.4, "next_cursor": meta.5}
+        "eligible_suggestions": {"items": i.sec("eligible_suggestions"), "has_more": meta.2, "next_cursor": meta.3}
     })
 }
 
-fn pick_recommended(
-    attn: &[Value],
-    i: &AssembleInput<'_>,
-    unchecked: bool,
-    cont: Option<&Value>,
-) -> Value {
+fn pick_recommended(attn: &[Value], i: &AssembleInput<'_>, meta: &MetaOut) -> Value {
+    let (unchecked, queue_complete) = meta.0.2;
     if let Some(item) = attn.first() {
         return fmt_rec(item, unchecked);
     }
     if unchecked {
-        return json!({
-            "kind": "incomplete_scan", "complete": false, "urgent_candidates_unchecked": true,
-            "project_id": i.explicit_project, "task_id": null, "key": null, "title": null,
-            "responsible_role": "recipient",
-            "reason": "Bounded scan stopped before checking all candidates; follow next_action to inspect remaining urgent work.",
-            "next_action": cont
-        });
+        let msg = "Bounded scan stopped before checking all candidates; follow next_action to inspect remaining urgent work.";
+        return incomplete_rec(i.explicit_project, true, msg, meta.1.as_ref());
     }
     let chosen = i
         .sec("coordination")
@@ -273,18 +261,12 @@ fn pick_recommended(
                 .find(|p| p["pickup_eligible"] == true)
         })
         .or_else(|| i.sec("eligible_suggestions").first());
-    chosen.map_or_else(
-        || json!({"kind": "idle", "complete": true, "urgent_candidates_unchecked": false, "responsible_role": "none", "reason": "No active claims, urgent attention items, or eligible tickets in scope.", "next_action": null}),
-        |item| fmt_rec(item, false),
-    )
-}
-
-fn fmt_rec(item: &Value, unchecked: bool) -> Value {
-    json!({
-        "kind": item["kind"].as_str().or(item["claim_state"].as_str()).unwrap_or("work"),
-        "complete": !unchecked, "urgent_candidates_unchecked": unchecked,
-        "project_id": item["project_id"], "task_id": item["task_id"], "key": item["key"],
-        "title": item["title"].as_str().or(item["name"].as_str()),
-        "responsible_role": item["responsible_role"], "reason": item["reason"], "next_action": item["next_action"]
-    })
+    if let Some(item) = chosen {
+        return fmt_rec(item, false);
+    }
+    if !queue_complete {
+        let msg = "Bounded work section stopped before checking all candidates; follow next_action to inspect remaining work.";
+        return incomplete_rec(i.explicit_project, false, msg, meta.0.3.as_ref());
+    }
+    json!({"kind": "idle", "complete": true, "urgent_candidates_unchecked": false, "responsible_role": "none", "reason": "No active claims, urgent attention items, or eligible tickets in scope.", "next_action": null})
 }

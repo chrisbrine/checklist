@@ -167,7 +167,7 @@ fn assert_filtering_and_dedup(
     (ask_id, dup_msg, dup_q_del, dual_msg): (&str, &str, &str, &str),
 ) {
     let raw = view.to_string();
-    for forbidden in ["For worker B", "Stale gen", "Stale grant"] {
+    for forbidden in ["For worker B", "Stale gen", "Stale grant", "Null grant"] {
         assert!(!raw.contains(forbidden), "leaked {forbidden}: {view}");
     }
     let attn = view["attention"].as_array().unwrap();

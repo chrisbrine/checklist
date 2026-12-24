@@ -5,6 +5,7 @@ use checklist_store_core::Error;
 use checklist_store_projects::ReadError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -38,22 +39,21 @@ pub(super) struct MyWorkCursor {
     pub(super) queued_exhausted: bool,
     pub(super) acked_before: Option<DeliveryWatermark>,
     pub(super) acked_exhausted: bool,
-    pub(super) section: Option<String>,
-    pub(super) section_offset: Option<i64>,
+    pub(super) section_offsets: BTreeMap<String, i64>,
 }
 
 impl MyWorkCursor {
     pub(super) fn open(page: &Page) -> Result<Self, ReadError> {
         let Some(raw) = page.open_my_work() else {
             let off = page.offset()?;
-            let suggestions_offset = (off > 0).then_some(off);
             return Ok(Self {
-                suggestions_offset,
+                suggestions_offset: (off > 0).then_some(off),
                 ..Self::default()
             });
         };
         let c: Self = serde_json::from_str(raw).map_err(|_| Error::CursorReset)?;
-        if c.suggestions_offset.is_some_and(|n| n < 0) || c.section_offset.is_some_and(|n| n < 0) {
+        if c.suggestions_offset.is_some_and(|n| n < 0) || c.section_offsets.values().any(|&n| n < 0)
+        {
             return Err(Error::CursorReset.into());
         }
         Ok(c)
@@ -66,11 +66,7 @@ impl MyWorkCursor {
         self.projects_offset.unwrap_or(0)
     }
     pub(super) fn section_offset(&self, name: &str) -> i64 {
-        if self.section.as_deref() == Some(name) {
-            self.section_offset.unwrap_or(0).max(0)
-        } else {
-            0
-        }
+        self.section_offsets.get(name).copied().unwrap_or(0).max(0)
     }
 }
 
@@ -89,9 +85,20 @@ impl<'a> ContinuationSigner<'a> {
         Ok((tok.clone(), self.action(&tok)))
     }
 
-    pub(super) fn seal_suggestions(&self, off: i64) -> Result<(String, Value), ReadError> {
-        let tok = self.page.seal_offset(off)?;
-        Ok((tok.clone(), self.action(&tok)))
+    pub(super) fn seal_suggestions(
+        &self,
+        base: &MyWorkCursor,
+        off: i64,
+    ) -> Result<(String, Value), ReadError> {
+        let Some(po) = base.projects_offset else {
+            let tok = self.page.seal_offset(off)?;
+            return Ok((tok.clone(), self.action(&tok)));
+        };
+        self.seal(&MyWorkCursor {
+            suggestions_offset: Some(off),
+            projects_offset: Some(po),
+            ..MyWorkCursor::default()
+        })
     }
 
     pub(super) fn seal_section(
@@ -102,8 +109,7 @@ impl<'a> ContinuationSigner<'a> {
     ) -> Result<(String, Value), ReadError> {
         let mut next = base.clone();
         next.suggestions_offset = None;
-        next.section = Some(sec.to_owned());
-        next.section_offset = Some(off);
+        next.section_offsets.insert(sec.to_owned(), off);
         self.seal(&next)
     }
 

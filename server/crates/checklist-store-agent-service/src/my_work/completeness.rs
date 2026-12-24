@@ -13,43 +13,48 @@ pub(super) struct SectionMeta {
     pub(super) count: usize,
     pub(super) is_lower_bound: bool,
     pub(super) has_more: bool,
-    pub(super) next_cursor: Option<String>,
-    pub(super) continuation: Option<Value>,
+    pub(super) local_more: bool,
+    pub(super) next: Option<(String, Value)>,
 }
 
 impl SectionMeta {
-    fn new(
-        returned: usize,
-        count: usize,
-        lb: bool,
-        more: bool,
-        pair: Option<(String, Value)>,
+    pub(super) fn new(
+        (returned, count): (usize, usize),
+        (is_lower_bound, has_more, local_more): (bool, bool, bool),
+        next: Option<(String, Value)>,
     ) -> Self {
-        let (next_cursor, continuation) = pair.map_or((None, None), |(t, a)| (Some(t), Some(a)));
         Self {
             returned,
             count,
-            is_lower_bound: lb,
-            has_more: more,
-            next_cursor,
-            continuation,
+            is_lower_bound,
+            has_more,
+            local_more,
+            next,
         }
+    }
+
+    pub(super) fn cursor(&self) -> Option<&str> {
+        self.next.as_ref().map(|(t, _)| t.as_str())
+    }
+
+    pub(super) fn action(&self) -> Option<&Value> {
+        self.next.as_ref().map(|(_, a)| a)
     }
 
     pub(super) fn to_json(&self) -> Value {
         json!({
             "returned": self.returned, "count": self.count, "exact": !self.is_lower_bound,
             "is_lower_bound": self.is_lower_bound, "has_more": self.has_more,
-            "next_cursor": self.next_cursor, "continuation": self.continuation,
+            "next_cursor": self.cursor(), "continuation": self.action(),
         })
     }
 }
 
-pub(super) struct DeliverySliceMeta {
-    pub(super) sections: [SectionMeta; 4], // owner_dirs, expected_replies, needs_attention, ordinary
-    pub(super) urgent_cont: Option<Value>,
-    pub(super) proj_cont: Option<(String, Value)>,
-}
+pub(super) type DeliverySliceMeta = (
+    [SectionMeta; 4], // owner_dirs, expected_replies, needs_attention, ordinary
+    Option<(String, Value)>,
+    Option<(String, Value)>,
+);
 
 pub(super) fn build_delivery_meta(
     signer: &ContinuationSigner<'_>,
@@ -63,8 +68,7 @@ pub(super) fn build_delivery_meta(
         ..MyWorkCursor::default()
     };
     let proj_cont = proj_trunc.then(|| signer.seal(&pc)).transpose()?;
-    let scan_cont = seal_urgent_scan(signer, base, p)?;
-    let fb = scan_cont.as_ref().or(proj_cont.as_ref());
+    let fb = seal_urgent_scan(signer, base, p)?.or_else(|| proj_cont.clone());
     let bound = p.queued_scan_truncated || p.acked_scan_truncated || proj_trunc;
     let specs = [
         ("owner_directions", ret[0], p.owner_directions.len()),
@@ -75,14 +79,16 @@ pub(super) fn build_delivery_meta(
     for (name, r, total) in specs {
         let off = base.section_offset(name) as usize;
         let more = total > off + r;
-        let pair = if more {
+        let next = if more {
             Some(signer.seal_section(base, name, (off + r) as i64)?)
-        } else if bound {
-            fb.cloned()
         } else {
-            None
+            bound.then(|| fb.clone()).flatten()
         };
-        s.push(SectionMeta::new(r, total, bound, more || bound, pair));
+        s.push(SectionMeta::new(
+            (r, total),
+            (bound, more || bound, more),
+            next,
+        ));
     }
     s.push(ordinary_sec(
         signer,
@@ -91,13 +97,7 @@ pub(super) fn build_delivery_meta(
         (ret[3], ord_wm),
         proj_cont.as_ref(),
     )?);
-    let sections: [SectionMeta; 4] = s.try_into().unwrap_or_default();
-    let urgent_cont = fb.map(|(_, act)| act.clone());
-    Ok(DeliverySliceMeta {
-        sections,
-        urgent_cont,
-        proj_cont,
-    })
+    Ok((s.try_into().unwrap_or_default(), fb, proj_cont))
 }
 
 fn seal_urgent_scan(
@@ -115,7 +115,6 @@ fn seal_urgent_scan(
         queued_exhausted: !p.queued_scan_truncated,
         acked_before: wm(p.acked_scan_truncated, &p.acked_last_watermark),
         acked_exhausted: !p.acked_scan_truncated,
-        section: Some("urgent_messages".into()),
         ..MyWorkCursor::default()
     };
     signer.seal(&c).map(Some)
@@ -131,21 +130,24 @@ fn ordinary_sec(
     let total = p.ordinary.len();
     let lb = p.queued_scan_truncated || proj_cont.is_some();
     let wm = last_wm.or(p.queued_last_watermark.as_ref());
-    let pair = if (total > ret || p.queued_scan_truncated)
+    let next = if (total > ret || p.queued_scan_truncated)
         && let Some(w) = wm
     {
         let c = MyWorkCursor {
             projects_offset: base.projects_offset,
             queued_before: Some(w.clone()),
             acked_exhausted: true,
-            section: Some("ordinary_messages".into()),
             ..MyWorkCursor::default()
         };
         Some(signer.seal(&c)?)
     } else {
         proj_cont.cloned()
     };
-    Ok(SectionMeta::new(ret, total, lb, total > ret || lb, pair))
+    Ok(SectionMeta::new(
+        (ret, total),
+        (lb, total > ret || lb, total > ret),
+        next,
+    ))
 }
 
 pub(super) fn paged_section(
@@ -159,16 +161,23 @@ pub(super) fn paged_section(
         return Ok(SectionMeta::default());
     }
     let lb = pv.has_more || proj_cont.is_some();
-    let pair = if pv.has_more && name == "eligible_suggestions" {
-        Some(signer.seal_suggestions(pv.next_offset)?)
+    let next = if pv.has_more && name == "eligible_suggestions" {
+        Some(signer.seal_suggestions(base, pv.next_offset)?)
     } else if pv.has_more {
         Some(signer.seal_section(base, name, pv.next_offset)?)
     } else {
         proj_cont.cloned()
     };
     let n = pv.items.len();
-    Ok(SectionMeta::new(n, n, lb, lb, pair))
+    Ok(SectionMeta::new((n, n), (lb, lb, pv.has_more), next))
 }
+
+const NON_WORK: &[&str] = &[
+    "ordinary_messages",
+    "needs_attention",
+    "outstanding_replies",
+    "waits",
+];
 
 pub(super) fn build_completeness(
     p: &PreparedDeliveries,
@@ -176,32 +185,31 @@ pub(super) fn build_completeness(
     sections: &[(&'static str, &SectionMeta)],
     lower_bounds: Vec<&'static str>,
     cont: Option<Value>,
-) -> (Value, Value, bool) {
+) -> (Value, Value, (bool, bool), Option<Value>) {
     let unchecked = p.queued_scan_truncated || p.acked_scan_truncated || proj_trunc;
-    let mut map = Map::new();
-    let mut inc = Vec::new();
+    let (mut map, mut inc) = (Map::new(), Vec::new());
     for &(name, meta) in sections {
         map.insert(name.to_owned(), meta.to_json());
         if meta.has_more || meta.is_lower_bound {
             inc.push(name);
         }
     }
-    const NON_WORK: &[&str] = &[
-        "ordinary_messages",
-        "needs_attention",
-        "outstanding_replies",
-        "waits",
-    ];
-    let work_inc = sections
+    let first = sections
         .iter()
-        .any(|&(n, m)| m.has_more && !NON_WORK.contains(&n));
-    let comp = json!({
-        "complete": inc.is_empty() && !unchecked, "queue_complete": !unchecked && !work_inc,
-        "urgent_candidates_unchecked": unchecked, "delivery_scan_limit": DELIVERY_SCAN_LIMIT,
-        "queued_deliveries_scanned": p.queued_scanned, "queued_scan_truncated": p.queued_scan_truncated,
-        "acknowledged_deliveries_scanned": p.acked_scanned, "acknowledged_scan_truncated": p.acked_scan_truncated,
-        "projects_truncated": proj_trunc, "incomplete_sections": inc,
-        "lower_bound_counts": lower_bounds, "continuation": cont,
-    });
-    (comp, Value::Object(map), unchecked)
+        .find(|&&(n, m)| m.has_more && !NON_WORK.contains(&n));
+    let work_cont = first.and_then(|&(_, m)| m.action().cloned());
+    let queue_complete = !unchecked && first.is_none();
+    (
+        json!({
+            "complete": inc.is_empty() && !unchecked, "queue_complete": queue_complete,
+            "urgent_candidates_unchecked": unchecked, "delivery_scan_limit": DELIVERY_SCAN_LIMIT,
+            "queued_deliveries_scanned": p.queued_scanned, "queued_scan_truncated": p.queued_scan_truncated,
+            "acknowledged_deliveries_scanned": p.acked_scanned, "acknowledged_scan_truncated": p.acked_scan_truncated,
+            "projects_truncated": proj_trunc, "incomplete_sections": inc,
+            "lower_bound_counts": lower_bounds, "continuation": cont.or_else(|| work_cont.clone()),
+        }),
+        Value::Object(map),
+        (unchecked, queue_complete),
+        work_cont,
+    )
 }

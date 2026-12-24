@@ -29,6 +29,7 @@ SELECT d.id::text AS delivery_id,
        m.details->>'purpose' AS purpose,
        m.details->'expected_response' AS expected_response,
        d.created_at AS raw_created_at,
+       (d.details ? 'recipient_grant') AS has_recipient_grant,
        (d.details->'recipient_grant'->>'project_grant_generation') AS recipient_grant_gen,
        (
            NOT COALESCE(t.purged, false)
@@ -36,6 +37,10 @@ SELECT d.id::text AS delivery_id,
            AND COALESCE(m.details->'canonical_record_invalid', 'false'::jsonb) IS DISTINCT FROM 'true'::jsonb
            AND NOT (d.details ?| array['native_closure_ref','owner_disconnect_ref','restore_incarnation','quarantined'])
            AND NOT (d.details ? 'recipient_designation_id')
+           AND (
+               NOT (d.details ? 'recipient_grant')
+               OR d.details->'recipient_grant'->>'project_grant_generation' IS NOT NULL
+           )
            AND (
                m.conversation_id IS NULL
                OR EXISTS (

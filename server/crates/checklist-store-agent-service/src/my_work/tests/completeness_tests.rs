@@ -175,3 +175,178 @@ fn truncated_attention_sections_report_lower_bounds_and_continuations() {
     assert_eq!(ans_cur.section_offset("answered_requests"), 1);
     assert!(Page::new(&KEY, &json!({"kind": "other"}), 2, Some(ans_tok)).is_err());
 }
+
+#[test]
+fn limit_plus_scan_truncation_drains_window_urgent_items_before_advancing_watermark() {
+    let make_window = || {
+        let rows: Vec<DeliveryRow> = (1..=5)
+            .rev()
+            .map(|i| row(&format!("od{i}"), 100 + i, "human_ui", "direction", true))
+            .collect();
+        ScannedDeliveries {
+            scanned_count: 200,
+            scan_truncated: true,
+            last_watermark: Some(DeliveryWatermark::new(
+                ts(1),
+                "del-tail".into(),
+                "p1".into(),
+            )),
+            rows,
+        }
+    };
+
+    let p1 = make_page(2, None);
+    let r1 = assemble_reply(base_input(
+        &p1,
+        2,
+        make_window(),
+        ScannedDeliveries::default(),
+    ))
+    .unwrap();
+    let tok1 = assert_attn_cursor_match(&r1);
+    let c1 = MyWorkCursor::open(&make_page(2, Some(&tok1))).unwrap();
+    assert!(c1.queued_before.is_none());
+    assert_eq!(c1.section_offset("owner_directions"), 2);
+
+    let p2 = make_page(2, Some(&tok1));
+    let r2 = assemble_reply(base_input(
+        &p2,
+        2,
+        make_window(),
+        ScannedDeliveries::default(),
+    ))
+    .unwrap();
+    assert_eq!(r2["attention"][0]["message_id"], "msg-od3");
+    assert_eq!(r2["attention"][1]["message_id"], "msg-od2");
+    let tok2 = assert_attn_cursor_match(&r2);
+    let c2 = MyWorkCursor::open(&make_page(2, Some(&tok2))).unwrap();
+    assert!(c2.queued_before.is_none());
+    assert_eq!(c2.section_offset("owner_directions"), 4);
+
+    let p3 = make_page(2, Some(&tok2));
+    let r3 = assemble_reply(base_input(
+        &p3,
+        2,
+        make_window(),
+        ScannedDeliveries::default(),
+    ))
+    .unwrap();
+    assert_eq!(r3["attention"].as_array().unwrap().len(), 1);
+    assert_eq!(r3["attention"][0]["message_id"], "msg-od1");
+    let tok3 = assert_attn_cursor_match(&r3);
+    let c3 = MyWorkCursor::open(&make_page(2, Some(&tok3))).unwrap();
+    assert_eq!(c3.queued_before.as_ref().unwrap().id, "del-tail");
+    assert_eq!(c3.section_offset("owner_directions"), 0);
+}
+
+fn assert_attn_cursor_match(reply: &serde_json::Value) -> String {
+    let next = reply["sections"]["attention"]["next_cursor"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        reply["sections"]["attention"]["continuation"]["arguments"]["cursor"],
+        next
+    );
+    assert_eq!(
+        reply["completeness"]["continuation"]["arguments"]["cursor"],
+        next
+    );
+    next.to_owned()
+}
+
+#[test]
+fn eligible_suggestions_continuation_preserves_nonzero_projects_offset() {
+    let seed_page = make_page(2, None);
+    let start_cur = MyWorkCursor {
+        projects_offset: Some(64),
+        ..MyWorkCursor::default()
+    };
+    let tok0 = seed_page
+        .seal_my_work(&serde_json::to_string(&start_cur).unwrap())
+        .unwrap();
+    let page = make_page(2, Some(&tok0));
+    let mut input = base_input(
+        &page,
+        2,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    input.paged.insert(
+        "eligible_suggestions",
+        PagedValues {
+            items: vec![json!({"claim_state": "unclaimed_suggestion", "project_id": "p1", "task_id": "t1", "key": "CL-1", "title": "Sugg", "responsible_role": "implementer", "reason": "ready", "next_action": {"tool": "work_claim"}})],
+            has_more: true,
+            next_offset: 2,
+        },
+    );
+    let reply = assemble_reply(input).unwrap();
+    let next = reply["eligible_suggestions"]["next_cursor"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        reply["sections"]["eligible_suggestions"]["continuation"]["arguments"]["cursor"],
+        next
+    );
+    let reopened = MyWorkCursor::open(&make_page(2, Some(next))).unwrap();
+    assert_eq!(reopened.projects_offset(), 64);
+    assert_eq!(reopened.suggestions_offset(), 2);
+}
+
+#[test]
+fn incomplete_coordination_or_planned_assignments_never_reports_idle() {
+    let page = make_page(2, None);
+    let mut coord_input = base_input(
+        &page,
+        2,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    coord_input.paged.insert(
+        "coordination",
+        PagedValues {
+            items: vec![json!({"project_id": "p1", "triage_id": "tr1", "key": "CL-T1", "name": "T1", "recovery_required": false})],
+            has_more: true,
+            next_offset: 1,
+        },
+    );
+    let cr = assemble_reply(coord_input).unwrap();
+    assert_eq!(cr["recommended_next_step"]["kind"], "incomplete_scan");
+    assert_eq!(cr["recommended_next_step"]["complete"], false);
+    assert_eq!(cr["completeness"]["queue_complete"], false);
+    assert_eq!(
+        cr["recommended_next_step"]["next_action"],
+        cr["sections"]["coordination"]["continuation"]
+    );
+    let ctok = cr["recommended_next_step"]["next_action"]["arguments"]["cursor"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        MyWorkCursor::open(&make_page(2, Some(ctok)))
+            .unwrap()
+            .section_offset("coordination"),
+        1
+    );
+
+    let mut plan_input = base_input(
+        &page,
+        2,
+        ScannedDeliveries::default(),
+        ScannedDeliveries::default(),
+    );
+    plan_input.paged.insert(
+        "planned_assignments",
+        PagedValues {
+            items: vec![json!({"claim_state": "planned_unclaimed", "project_id": "p1", "task_id": "t2", "key": "CL-2", "title": "Blocked plan", "pickup_eligible": false})],
+            has_more: true,
+            next_offset: 1,
+        },
+    );
+    let pr = assemble_reply(plan_input).unwrap();
+    assert_eq!(pr["recommended_next_step"]["kind"], "incomplete_scan");
+    assert_eq!(pr["recommended_next_step"]["complete"], false);
+    assert_eq!(pr["completeness"]["queue_complete"], false);
+    assert_eq!(
+        pr["recommended_next_step"]["next_action"],
+        pr["sections"]["planned_assignments"]["continuation"]
+    );
+}

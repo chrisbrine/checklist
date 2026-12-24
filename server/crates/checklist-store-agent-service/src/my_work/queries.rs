@@ -4,7 +4,7 @@ use super::cursor::{DeliveryWatermark, MyWorkCursor};
 use super::delivery::{DeliveryRow, ScannedDeliveries};
 use checklist_store_projects::ReadError;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, query_as, query_scalar as qs};
 use std::collections::BTreeMap;
 
 pub(super) const DELIVERY_SCAN_LIMIT: i64 = 200;
@@ -74,23 +74,21 @@ pub(super) async fn load_projects(
     if pids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(include_str!("sql/projects.sql"))
+    let rows: Vec<(String, String, String, i64)> = query_as(include_str!("sql/projects.sql"))
         .bind(pids)
         .fetch_all(db)
         .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, key_prefix, name, _)| {
-            (
-                id.clone(),
-                ProjectMeta {
-                    id,
-                    key_prefix,
-                    name,
-                },
-            )
-        })
-        .collect())
+    let mk = |(id, key_prefix, name, _): (String, String, String, i64)| {
+        (
+            id.clone(),
+            ProjectMeta {
+                id,
+                key_prefix,
+                name,
+            },
+        )
+    };
+    Ok(rows.into_iter().map(mk).collect())
 }
 
 pub(super) async fn load_active_attempts(
@@ -103,7 +101,7 @@ pub(super) async fn load_active_attempts(
     if pids.is_empty() {
         return Ok((PagedValues::default(), PagedValues::default()));
     }
-    let mut rows: Vec<(bool, Value)> = sqlx::query_as(include_str!("sql/active_attempts.sql"))
+    let mut rows: Vec<(bool, Value)> = query_as(include_str!("sql/active_attempts.sql"))
         .bind(sid)
         .bind(pids)
         .bind(off)
@@ -115,12 +113,12 @@ pub(super) async fn load_active_attempts(
     rows.truncate(ATTEMPT_LIMIT as usize);
     let next_offset = off + rows.len() as i64;
     let (revs, impls): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(r, _)| *r);
-    let mk = |v: Vec<(bool, Value)>| PagedValues {
+    let pv = |v: Vec<(bool, Value)>| PagedValues {
         items: v.into_iter().map(|(_, x)| x).collect(),
         has_more,
         next_offset,
     };
-    Ok((mk(impls), mk(revs)))
+    Ok((pv(impls), pv(revs)))
 }
 
 pub(super) async fn load_orchestrated_triages(
@@ -133,7 +131,7 @@ pub(super) async fn load_orchestrated_triages(
     if pids.is_empty() {
         return Ok(PagedValues::default());
     }
-    let items: Vec<Value> = sqlx::query_scalar(include_str!("sql/orchestrated_triages.sql"))
+    let items: Vec<Value> = qs(include_str!("sql/orchestrated_triages.sql"))
         .bind(pids)
         .bind(sid)
         .bind(off)
@@ -151,32 +149,33 @@ pub(super) async fn load_queue_sections(
     inc_sugg: bool,
     out: &mut BTreeMap<&'static str, PagedValues>,
 ) -> Result<(), ReadError> {
-    let qs = [
-        (
-            "answered_requests",
-            sqlx::query_scalar(include_str!("sql/answered_requests.sql")),
-        ),
-        (
-            "blocked_coworkers",
-            sqlx::query_scalar(include_str!("sql/blocked_coworkers.sql")),
-        ),
-        (
-            "returned_reviews",
-            sqlx::query_scalar(include_str!("sql/returned_reviews.sql")),
-        ),
-        (
-            "planned_assignments",
-            sqlx::query_scalar(include_str!("sql/planned_assignments.sql")),
-        ),
-        (
-            "eligible_reviews",
-            sqlx::query_scalar(include_str!("sql/eligible_reviews.sql")),
-        ),
-    ];
-    for (k, q) in qs {
-        out.insert(k, run_scoped(db, s, cur.section_offset(k), q).await?);
-    }
-    let q = sqlx::query_scalar(include_str!("sql/eligible_suggestions.sql"));
+    let o = |k| cur.section_offset(k);
+    let q = qs(include_str!("sql/answered_requests.sql"));
+    out.insert(
+        "answered_requests",
+        run_scoped(db, s, o("answered_requests"), q).await?,
+    );
+    let q = qs(include_str!("sql/blocked_coworkers.sql"));
+    out.insert(
+        "blocked_coworkers",
+        run_scoped(db, s, o("blocked_coworkers"), q).await?,
+    );
+    let q = qs(include_str!("sql/returned_reviews.sql"));
+    out.insert(
+        "returned_reviews",
+        run_scoped(db, s, o("returned_reviews"), q).await?,
+    );
+    let q = qs(include_str!("sql/planned_assignments.sql"));
+    out.insert(
+        "planned_assignments",
+        run_scoped(db, s, o("planned_assignments"), q).await?,
+    );
+    let q = qs(include_str!("sql/eligible_reviews.sql"));
+    out.insert(
+        "eligible_reviews",
+        run_scoped(db, s, o("eligible_reviews"), q).await?,
+    );
+    let q = qs(include_str!("sql/eligible_suggestions.sql"));
     let sug = if inc_sugg {
         run_scoped(db, s, cur.suggestions_offset(), q).await?
     } else {
@@ -203,8 +202,7 @@ pub(super) async fn load_waits(
         project_ids: pids,
         limit: PENDING_WAIT_LIMIT,
     };
-    let q = sqlx::query_scalar(include_str!("sql/pending_waits.sql"));
-    let mut paged = run_scoped(db, s, off, q).await?;
+    let mut paged = run_scoped(db, s, off, qs(include_str!("sql/pending_waits.sql"))).await?;
     waits.append(&mut paged.items);
     paged.items = waits;
     Ok(paged)
@@ -253,7 +251,7 @@ pub(super) async fn load_deliveries_scan(
         before.map(|w| w.id.as_str()),
         before.map(|w| w.project_id.as_str()),
     );
-    let mut rows: Vec<DeliveryRow> = sqlx::query_as(include_str!("sql/deliveries_scan.sql"))
+    let mut rows: Vec<DeliveryRow> = query_as(include_str!("sql/deliveries_scan.sql"))
         .bind(sid)
         .bind(generation)
         .bind(pids)
@@ -287,7 +285,7 @@ pub(super) async fn load_outstanding_replies(
         return Ok(PagedValues::default());
     }
     let cap = limit.clamp(1, 50);
-    let items: Vec<Value> = sqlx::query_scalar(include_str!("sql/outstanding_replies.sql"))
+    let items: Vec<Value> = qs(include_str!("sql/outstanding_replies.sql"))
         .bind(sid)
         .bind(pids)
         .bind(cap + 1)

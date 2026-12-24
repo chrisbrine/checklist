@@ -24,6 +24,7 @@ pub(super) struct DeliveryRow {
     pub(super) purpose: Option<String>,
     pub(super) expected_response: Option<Value>,
     pub(super) raw_created_at: OffsetDateTime,
+    pub(super) has_recipient_grant: bool,
     pub(super) recipient_grant_gen: Option<String>,
     pub(super) visible: bool,
     pub(super) fields: Value,
@@ -128,18 +129,16 @@ fn merge_by_role(
             merge_dup(e, r, unread);
             continue;
         }
-        let wm = r.watermark();
-        let delivery_ids = vec![r.delivery_id.clone()];
         map.insert(
             key,
             DeduplicatedDelivery {
+                watermark: r.watermark(),
+                delivery_ids: vec![r.delivery_id.clone()],
                 primary: r,
-                delivery_ids,
                 delivery_count: 1,
                 has_unread: unread,
                 expects_reply: false,
                 active_owner_dir: false,
-                watermark: wm,
             },
         );
     }
@@ -147,15 +146,12 @@ fn merge_by_role(
 }
 
 fn row_visible(r: &DeliveryRow, grants: &BTreeMap<String, i64>) -> bool {
-    if !r.visible {
-        return false;
-    }
-    let Some(raw) = r.recipient_grant_gen.as_deref() else {
-        return true;
-    };
-    raw.parse::<i64>()
-        .ok()
-        .is_some_and(|g| grants.get(&r.project_id) == Some(&g))
+    r.visible
+        && (!r.has_recipient_grant
+            || r.recipient_grant_gen
+                .as_deref()
+                .and_then(|raw| raw.parse::<i64>().ok())
+                .is_some_and(|g| grants.get(&r.project_id) == Some(&g)))
 }
 
 fn merge_dup(e: &mut DeduplicatedDelivery, r: DeliveryRow, unread: bool) {
@@ -175,14 +171,15 @@ fn exact_role_matches(groups: &[DeduplicatedDelivery], sid: &str) -> BTreeSet<(S
         .iter()
         .filter(|g| {
             let role = g.primary.recipient_role.as_deref();
-            g.primary
+            let list = g
+                .primary
                 .expected_response
                 .as_ref()
-                .and_then(|e| e["recipients"].as_array())
-                .is_some_and(|l| {
-                    l.iter()
-                        .any(|e| e["session_id"] == sid && role_match(e, role))
-                })
+                .and_then(|e| e["recipients"].as_array());
+            list.is_some_and(|l| {
+                l.iter()
+                    .any(|e| e["session_id"] == sid && role_match(e, role))
+            })
         })
         .map(|g| (g.primary.project_id.clone(), g.primary.message_id.clone()))
         .collect()
@@ -210,19 +207,16 @@ fn owes_reply(exp: &Value, sid: &str, role: Option<&str>, has_exact: bool) -> bo
     let Some(list) = exp["recipients"].as_array() else {
         return session_owes_reply(exp, sid, &roles);
     };
-    let mine: Vec<&Value> = list.iter().filter(|e| e["session_id"] == sid).collect();
-    if mine.is_empty() {
+    let mine = |e: &Value| e["session_id"] == sid;
+    if !list.iter().any(mine) {
         return session_owes_reply(exp, sid, &roles);
     }
-    let matched: Vec<&Value> = mine
-        .iter()
-        .copied()
-        .filter(|e| role_match(e, role))
-        .collect();
-    if !matched.is_empty() {
-        return matched.iter().any(|e| e["state"] == "pending");
+    let hit = |e: &Value| mine(e) && role_match(e, role);
+    if list.iter().any(hit) {
+        return list.iter().any(|e| hit(e) && e["state"] == "pending");
     }
-    exp["responsible_role"].is_null() && !has_exact && mine.iter().any(|e| e["state"] == "pending")
+    let any_pend = list.iter().any(|e| mine(e) && e["state"] == "pending");
+    exp["responsible_role"].is_null() && !has_exact && any_pend
 }
 
 fn is_owner_direction(m: &DeliveryRow, unread: bool) -> bool {
@@ -272,12 +266,10 @@ fn classify_group(
 }
 
 fn attn_rank(d: &DeduplicatedDelivery) -> u8 {
-    if d.active_owner_dir {
-        0
-    } else if d.expects_reply {
-        1
-    } else {
-        2
+    match (d.active_owner_dir, d.expects_reply) {
+        (true, _) => 0,
+        (_, true) => 1,
+        _ => 2,
     }
 }
 

@@ -143,6 +143,17 @@ pub(super) async fn seed_ineligible_deliveries(env: &Pass31Env) {
         .await;
     sqlx::query("UPDATE checklist.deliveries SET details=jsonb_build_object('recipient_grant',jsonb_build_object('project_grant_generation',999)) WHERE project_id=$1 AND id=$2")
         .bind(PROJECT).bind(&stale_del).execute(&env.fixture.pool).await.unwrap();
+    let (_, null_del) = env
+        .insert_owner_direction(
+            PROJECT,
+            SEED_TASK_A,
+            &env.worker_a.issuer_id,
+            1,
+            "Null grant",
+        )
+        .await;
+    sqlx::query("UPDATE checklist.deliveries SET details=jsonb_build_object('recipient_grant',jsonb_build_object('project_grant_generation',null)) WHERE project_id=$1 AND id=$2")
+        .bind(PROJECT).bind(&null_del).execute(&env.fixture.pool).await.unwrap();
     insert_non_owed_acked(env, &env.worker_a.issuer_id, 25).await;
 }
 

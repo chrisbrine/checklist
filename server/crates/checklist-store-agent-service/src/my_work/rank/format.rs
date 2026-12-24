@@ -5,14 +5,13 @@ use serde_json::{Value, json};
 
 fn base_delivery(d: &DeduplicatedDelivery) -> Value {
     let mut v = d.primary.fields.clone();
-    let state = if d.has_unread {
+    v["delivery_ids"] = json!(d.delivery_ids);
+    v["delivery_count"] = json!(d.delivery_count);
+    v["delivery_state"] = json!(if d.has_unread {
         "queued"
     } else {
         &d.primary.delivery_state
-    };
-    v["delivery_ids"] = json!(d.delivery_ids);
-    v["delivery_count"] = json!(d.delivery_count);
-    v["delivery_state"] = json!(state);
+    });
     v["acknowledged"] = json!(!d.has_unread);
     v
 }
@@ -74,4 +73,22 @@ pub(super) fn attn_item(d: &DeduplicatedDelivery, is_dir: bool) -> Value {
         reply_action(&v)
     };
     v
+}
+
+pub(super) fn incomplete_rec(p: Option<&str>, u: bool, r: &str, c: Option<&Value>) -> Value {
+    json!({
+        "kind": "incomplete_scan", "complete": false, "urgent_candidates_unchecked": u,
+        "project_id": p, "task_id": null, "key": null, "title": null,
+        "responsible_role": "recipient", "reason": r, "next_action": c
+    })
+}
+
+pub(super) fn fmt_rec(item: &Value, unchecked: bool) -> Value {
+    json!({
+        "kind": item["kind"].as_str().or(item["claim_state"].as_str()).unwrap_or("work"),
+        "complete": !unchecked, "urgent_candidates_unchecked": unchecked,
+        "project_id": item["project_id"], "task_id": item["task_id"], "key": item["key"],
+        "title": item["title"].as_str().or(item["name"].as_str()),
+        "responsible_role": item["responsible_role"], "reason": item["reason"], "next_action": item["next_action"]
+    })
 }

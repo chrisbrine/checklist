@@ -44,6 +44,7 @@ fn row(id: &str, secs: i64, origin: &str, kind: &str, requires_action: bool) -> 
         purpose: None,
         expected_response: None,
         raw_created_at: ts(secs),
+        has_recipient_grant: true,
         recipient_grant_gen: Some("1".into()),
         visible: true,
         fields,
@@ -242,6 +243,9 @@ fn with_ids(mut r: DeliveryRow, delivery_id: &str, message_id: &str, role: &str)
 fn build_filter_and_dedup_fixture() -> (ScannedDeliveries, ScannedDeliveries) {
     let mut stale_grant = row("stale", 90, "human_ui", "direction", true);
     stale_grant.recipient_grant_gen = Some("999".into());
+    let mut null_grant = row("null-grant", 85, "human_ui", "direction", true);
+    null_grant.has_recipient_grant = true;
+    null_grant.recipient_grant_gen = None;
     let dup_q = with_ids(
         row("dup", 80, "human_ui", "direction", true),
         "del-dup-q",
@@ -271,8 +275,8 @@ fn build_filter_and_dedup_fixture() -> (ScannedDeliveries, ScannedDeliveries) {
 
     let acked_rows = build_acked_reply_fixture(dup_a);
     let queued = ScannedDeliveries {
-        rows: vec![stale_grant, dup_q, dual_h, dual_o],
-        scanned_count: 4,
+        rows: vec![stale_grant, null_grant, dup_q, dual_h, dual_o],
+        scanned_count: 5,
         scan_truncated: false,
         last_watermark: None,
     };
@@ -313,6 +317,7 @@ fn build_acked_reply_fixture(dup_a: DeliveryRow) -> Vec<DeliveryRow> {
 }
 
 fn assert_filter_and_dedup_reply(reply: &serde_json::Value) {
+    assert!(!reply.to_string().contains("msg-null-grant"), "{reply}");
     assert_eq!(reply["counts"]["owner_directions"], 3, "{reply}");
     assert_eq!(reply["counts"]["pending_replies_owed"], 2, "{reply}");
     let attn = reply["attention"].as_array().unwrap();
