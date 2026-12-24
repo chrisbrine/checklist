@@ -264,7 +264,7 @@ extension MediaLostDecisionTests {
             try await submitPending(surface, in: view)
             network.loss.add(nil); network.isDeleted.add(delete); network.isExpired.add(expire)
             try await view.press("Check receipt")
-            try await verifyEnded(view, surface: surface, outcome: (delete, expire, expected), fixture: fixture)
+            try await verifyEnded(view, host: views.first, surface: surface, outcome: (delete, expire, expected), fixture: fixture)
         }
     }
 
@@ -279,14 +279,28 @@ extension MediaLostDecisionTests {
     }
 
     private func verifyEnded(
-        _ view: HostedView, surface: String, outcome: (delete: Bool, expire: Bool, expected: String), fixture: OwnerFixture
+        _ view: HostedView, host: HostedView?, surface: String, outcome: (delete: Bool, expire: Bool, expected: String), fixture: OwnerFixture
     ) async throws {
         try await view.wait("ended \(surface)") { view.shows(outcome.expected) && !view.shows("Decision pending") }
-        XCTAssertFalse(view.shows(waiting) || view.shows("Request refused · NOT_FOUND"))
-        if !outcome.delete, outcome.expire, surface == "card" { try await view.wait("recorded") { view.shows("Accept ✓, " + MediaPageNetwork.name(0)) } }
-        if outcome.delete { XCTAssertFalse(view.shows(sign) || view.shows(accept(0))) }
+        try await verifySurfaceState(view, host: host, surface: surface, outcome: outcome)
         let left = try await fixture.client.pendingCommandIDs(), rows = try await MediaDecisionHistory.entries(using: fixture.client)
         XCTAssertTrue(left.isEmpty && rows.isEmpty && fixture.requests(path).count == 1)
+    }
+
+    private func verifySurfaceState(
+        _ view: HostedView, host: HostedView?, surface: String, outcome: (delete: Bool, expire: Bool, expected: String)
+    ) async throws {
+        XCTAssertFalse(view.shows(waiting) || view.shows("Request refused · NOT_FOUND"))
+        if outcome.delete {
+            if let host {
+                try await host.wait("round unavailable \(surface)") { host.shows("Round unavailable") && host.shows(outcome.expected) }
+                XCTAssertFalse(host.shows("Request refused · NOT_FOUND") || host.shows(waiting))
+            }
+            try await view.wait("cleared \(surface)") { !view.shows(sign) && !view.shows(accept(0)) && view.shows(outcome.expected) }
+        } else if outcome.expire {
+            let marker = surface == "card" ? "Accept ✓, " + MediaPageNetwork.name(0) : "Previous decision"
+            try await view.wait("open review kept") { view.shows(marker) && view.shows(outcome.expected) }
+        }
     }
 
     /// Pressing Retry original decision on a changed round checks the receipt by itself, and stays fail-closed on foreign 404.
@@ -328,7 +342,9 @@ extension MediaLostDecisionTests {
             try await view.wait("pending") { view.shows("Decision pending") && view.isEnabled("Retry original decision") }
             network.loss.add(nil); network.isExpired.add(true)
             try await view.press("Retry original decision")
-            try await view.wait("expired") { view.shows(expired) && !view.shows("Decision pending") }
+            try await view.wait("expired open review") {
+                view.shows(expired) && !view.shows("Decision pending") && view.shows("Previous decision")
+            }
             XCTAssertFalse(view.shows(waiting))
             let left = try await fixture.client.pendingCommandIDs()
             XCTAssertTrue(left.isEmpty && fixture.requests(path).count == 1)

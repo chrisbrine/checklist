@@ -13,8 +13,8 @@ struct MediaGroupReview: View {
     /// The open item of the round. Its card is marked.
     var selected: Binding<MediaRow?> = .constant(nil)
     /// What scrolls with the cards of a round, above and below them.
-    var above = AnyView(EmptyView())
-    var below = AnyView(EmptyView())
+    var above = AnyView(EmptyView()), below = AnyView(EmptyView())
+    var inspect: ((MediaGroupAction) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -140,7 +140,8 @@ struct MediaGroupReview: View {
     private func inspect(_ row: MediaRow?, _ disposition: String) {
         guard let row else { return }
         pick(row)
-        request = .init(row: row, disposition: disposition)
+        let action = MediaGroupAction(row: row, disposition: disposition, header: header)
+        if let inspect { inspect(action) } else { request = action }
     }
 
 }

@@ -24,6 +24,7 @@ struct MediaRoundWorkspace: View {
     /// The item that the owner chose last.
     @State private var chosen: String?
     @State private var sheet: MediaRoundSheet?
+    @State private var inspection: MediaGroupAction?
     @State private var listing = MediaListOptions()
     /// Where the list options are saved. Known once this visit has restored them, which happens only once.
     @State private var optionsKey: String?
@@ -34,18 +35,17 @@ struct MediaRoundWorkspace: View {
     @State private var checkedFilter = false
 
     var body: some View {
-        Group {
-            if let header { round(header) }
-            else {
-                VStack(alignment: .leading, spacing: Spacing.control) {
-                    controls
-                    waiting
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Spacing.control) {
+                if let header { round(header) } else { controls; waiting }
             }
+            .task(id: [access.refresh, refresh]) { await loadRound() }
+            .sheet(item: $sheet) { option in if let header, access.allows(option) { present(option, header: header) } }
         }
-        .task(id: [access.refresh, refresh]) { await loadRound() }
-        .sheet(item: $sheet) { option in
-            if let header, access.allows(option) { present(option, header: header) }
+        .sheet(item: $inspection, onDismiss: { desk?.follow() }) { action in
+            if let sheetHeader = action.header ?? header {
+                MediaGroupInspection(api: api, header: sheetHeader, action: action, changed: reload, access: materialAccess)
+            }
         }
     }
 
@@ -79,9 +79,7 @@ struct MediaRoundWorkspace: View {
         }
     }
 
-    private func presentation(_ header: WatchValue) -> MediaRoundPresentation {
-        .init(schema: header["type_revision"]["schema"])
-    }
+    private func presentation(_ header: WatchValue) -> MediaRoundPresentation { .init(schema: header["type_revision"]["schema"]) }
 
     private func itemComparison(_ header: WatchValue) -> some View {
         HSplitView {
@@ -99,8 +97,8 @@ struct MediaRoundWorkspace: View {
             dispositionPicker
             if let issue = page.issue { MediaError(message: issue) }
         }
-        return MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload,
-                                presentation: .cards(listing), access: materialAccess, selected: selection, above: AnyView(above), below: AnyView(more))
+        return MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload, presentation: .cards(listing),
+                                access: materialAccess, selected: selection, above: AnyView(above), below: AnyView(more), inspect: { inspection = $0 })
             .accessibilityIdentifier("media-simple-review")
     }
 
@@ -116,19 +114,11 @@ struct MediaRoundWorkspace: View {
     }
 
     private func loadMore() { Task { await loadItems(more: true) } }
-
     /// The open item, the same one in every layout.
-    private var selection: Binding<MediaRow?> {
-        Binding { selected } set: { selected = $0; chosen = $0?.id ?? chosen }
-    }
-
+    private var selection: Binding<MediaRow?> { Binding { selected } set: { selected = $0; chosen = $0?.id ?? chosen } }
     private var materialAccess: MediaRoundAccess { .init(refresh: materialRefresh, historyOnly: access.historyOnly) }
-
     private func toolbar(_ header: WatchValue) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            roundHeading(header)
-            roundStatus(header)
-        }
+        VStack(alignment: .leading, spacing: Spacing.small) { roundHeading(header); roundStatus(header) }
     }
 
     private func roundHeading(_ header: WatchValue) -> some View {
@@ -247,15 +237,18 @@ private extension MediaRoundWorkspace {
         do {
             let exact = try await api.roundHeader(roundID)?.value
             try Task.checkCancellation()
-            if let exact { restoreOptions(exact) }
-            header = exact
-            materialRefresh = UUID()
-            desk = MediaRoundDesk.of(api.client, .init(api.project, roundID)).follow()
-            let notice = exact == nil ? await OwnerResult.reconcileMissingRound(project: api.project, roundID: roundID, using: api.client) : nil
-            (unavailable, issue, pendingNotice) = (exact == nil, nil, notice)
-        } catch is CancellationError {} catch {
-            if !Task.isCancelled { (header, issue, pendingNotice) = (nil, ownerIssue(error), nil) }
-        }
+            if let exact {
+                restoreOptions(exact)
+                MediaDecisionIssue.clearExpiredRoundNotice(project: api.project, roundID: roundID, client: api.client)
+                (header, materialRefresh) = (exact, UUID())
+                desk = MediaRoundDesk.of(api.client, .init(api.project, roundID)).follow()
+                (unavailable, issue, pendingNotice) = (false, nil, nil)
+            } else {
+                let notice = await OwnerResult.reconcileMissingRound(project: api.project, roundID: roundID, using: api.client)
+                try Task.checkCancellation()
+                (header, unavailable, issue, pendingNotice) = (nil, true, nil, notice ?? pendingNotice)
+            }
+        } catch is CancellationError {} catch { if !Task.isCancelled { (header, issue, pendingNotice) = (nil, ownerIssue(error), nil) } }
     }
 
     /// The header can go and come back during a visit. The saved options must not replace the visit's own then.

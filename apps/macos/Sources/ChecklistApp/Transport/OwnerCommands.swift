@@ -62,11 +62,13 @@ extension ChecklistClient {
         let methods = ["media_context_approve", "media_context_reconcile"] + (reply.isAuthoritativeCommandAbsence ? Self.mediaDecisions : [])
         try retireFeature(target, commandID: id, removeDraft: false) { !commandFlights.contains(id.opaqueID) && !$0.hasTerminalReceipt && $0.feature?.content != nil && methods.contains($0.intent.method) }
     }
+    package func retiredExpiredCommand(_ id: String) -> Bool { retiredExpired.contains(id.opaqueID) }
     /// An authoritative 410 proves the server held this media decision and expired its receipt.
     private func retireExpired(_ command: Journal.Command, reply: HTTPReply) {
-        guard reply.isAuthoritative(410, "COMMAND_RESULT_EXPIRED"), let feature = command.feature, feature.content != nil,
-              Self.mediaDecisions.contains(command.intent.method) else { return }
-        try? retireFeature(feature.scope, commandID: command.admission.command_id, removeDraft: false) { !commandFlights.contains($0.admission.command_id.opaqueID) }
+        let id = command.admission.command_id
+        guard reply.isAuthoritative(410, "COMMAND_RESULT_EXPIRED"), let feature = command.feature, feature.content != nil, Self.mediaDecisions.contains(command.intent.method),
+              (try? retireFeature(feature.scope, commandID: id, removeDraft: false) { !commandFlights.contains($0.admission.command_id.opaqueID) }) != nil else { return }
+        if retiredExpired.count >= 64 { retiredExpired.removeAll() }; retiredExpired.insert(id.opaqueID)
     }
     func checkJournalTarget(_ target: DraftScope) throws {
         try ensureOpen(); guard target.projectID.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.revoked }
@@ -144,14 +146,12 @@ extension ChecklistClient {
     public func retryOwnerCommand(_ id: String, matching intent: OwnerIntent? = nil, verifyTarget: @Sendable () async throws -> Void) async throws -> CommandReceipt {
         if let intent { try requireOriginalIntent(id, matches: intent) }
         if let receipt = try await recoverCommand(id), receipt.outcome != "unknown" || intent == CutoverBackup.intent { return receipt }
-        guard live, let scope = binding?.scope,
-              let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
+        guard live, let scope = binding?.scope, let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
               !command.hasTerminalReceipt, intent != nil || command.feature == nil else { throw ClientError.stale }
         return try await submit(command, scope: scope, firstSend: false, verifyTarget: verifyTarget)
     }
     func requireOriginalIntent(_ id: String, matches intent: OwnerIntent) throws {
-        guard let scope = binding?.scope,
-              let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
+        guard let scope = binding?.scope, let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
               try command.intent.matches(intent) else { throw ClientError.stale }
     }
 

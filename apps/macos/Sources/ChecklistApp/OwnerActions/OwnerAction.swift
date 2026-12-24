@@ -30,8 +30,11 @@ public struct OwnerAction: Sendable {
     public func send(using client: ChecklistClient, scope: InstallationScope, feature: CommandFeature? = nil) async throws -> OwnerResult {
         do {
             let receipt = try await submit(using: client, scope: scope, feature: feature)
-            return try await OwnerResult.observe(receipt, feature: feature?.scope, using: client)
+            let result = try await OwnerResult.observe(receipt, feature: feature?.scope, using: client)
+            if result.isPending { await MainActor.run { MediaDecisionIssue.notifyPendingChanged(client, added: true) } }
+            return result
         } catch ClientError.outcomeUnknown(let id) {
+            await MainActor.run { MediaDecisionIssue.notifyPendingChanged(client, added: true) }
             return .pending(id)
         }
     }

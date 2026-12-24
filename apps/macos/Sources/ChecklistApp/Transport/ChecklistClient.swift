@@ -292,5 +292,5 @@ public actor ChecklistClient {
 
     // These records exist only for active transfers and are removed as each call exits.
     var transfers: [UUID: ActiveTransfer] = [:]
-    var commandFlights: Set<OpaqueID> = []
+    var commandFlights: Set<OpaqueID> = [], retiredExpired: Set<OpaqueID> = []
 }
