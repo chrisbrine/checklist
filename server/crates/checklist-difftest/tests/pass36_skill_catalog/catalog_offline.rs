@@ -119,14 +119,22 @@ task_bulk_undo,batch_prepare,batch_claim,batch_discard,batch_release,batch_submi
 
 const OFFLINE_CORE_TOOLS: &[(&str, bool, &str)] = &[
     ("service_info", true, ""),
-    ("project_resolve", true, "project_id"),
+    (
+        "project_resolve",
+        true,
+        "project_id,detail_level,context_versions",
+    ),
     ("project_list", true, "cursor,include_archived,limit"),
     (
         "project_create",
         false,
         "command_id,name,key_prefix,icon,accent",
     ),
-    ("my_work", true, "project_id"),
+    (
+        "my_work",
+        true,
+        "project_id,include_suggestions,limit,cursor",
+    ),
     ("task_list", true, "project_id,cursor,limit"),
     (
         "task_context",

@@ -40,8 +40,8 @@ pub(crate) struct Cl719Env {
     pub(crate) fallback_worker: Credentials,
     pub(crate) ambiguous_worker: Credentials,
     pub(crate) worker_b: Credentials,
-    origin: String,
-    roots: String,
+    pub(crate) origin: String,
+    pub(crate) roots: String,
     handle: JoinHandle<()>,
 }
 

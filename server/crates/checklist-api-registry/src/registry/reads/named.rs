@@ -99,7 +99,8 @@ impl Registry {
             .into_iter()
             .find(|n| *n == method)
         {
-            return startup_context::read_versioned_workflow(self, access, project, name, args)
+            return identity
+                .workflow_read_with_cursor(access, project, name, args, Some(&self.0.cursor))
                 .await
                 .map(Some);
         }

@@ -125,6 +125,10 @@ impl IdentityService {
         use checklist_store_agent_service::work_resume::{ResumeCaller, ResumeQuery, attach_ticket_extras, read_work_resume};
         let c = ResumeCaller { session_id: i.subject.issuer_id(), generation: i.subject.generation(), authority_epoch: i.subject.authority_epoch(), identity: self.store.identity, owner: i.owner };
         let mut out = read_work_resume(db, c, ResumeQuery::from_args(i.project, i.args)).await?;
+        if !i.owner {
+            let binding = TicketHistory::binding(self.store.identity, &credential_identity(i.subject), i.grant);
+            checklist_store_production_service::resume_versions::apply(&binding, &self.context_version_key(), i.project, &mut out, i.args.get("context_versions"))?;
+        }
         let target_id = out["target"]["id"].as_str().map(str::to_owned);
         if out["mode"] == "ticket" && let Some(tid) = target_id.as_deref() {
             let cur = self.direction_cursor(db, i, tid).await?;

@@ -7,6 +7,9 @@ const READ_ONLY_MCP_TOOLS: &[&str] = &[
     "service_info",
     "project_list",
     "project_resolve",
+    "my_work",
+    "work_resume",
+    "changes_list",
     "task_list",
     "task_get",
     "task_context",
@@ -95,6 +98,9 @@ mod tests {
             "tools/call",
             Some("operation_wait")
         ));
+        for tool in ["my_work", "work_resume", "changes_list"] {
+            assert!(is_read_only_mcp_method("tools/call", Some(tool)), "{tool}");
+        }
         assert!(!is_read_only_mcp_method("tools/call", Some("task_create")));
         assert!(!is_read_only_mcp_method(
             "tools/call",

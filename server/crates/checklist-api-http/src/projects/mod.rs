@@ -55,26 +55,26 @@ const PROJECT_WRITES: &[&str] = &[
 ];
 
 fn register(service: Arc<IdentityService>, project: ProjectResponse, composed: bool) -> Router {
-    let mut routes = Router::new()
-        .route(
-            "/v1/projects",
-            get(|State(s): State<Routes>, request| async {
-                read(s, Read::Projects, request).await
-            }),
-        )
-        .route(
-            "/v1/queries/project_resolve",
-            get(|State(s): State<Routes>, request| async { read(s, Read::Resolve, request).await }),
-        );
+    let mut routes = Router::new().route(
+        "/v1/projects",
+        get(|State(s): State<Routes>, request| async { read(s, Read::Projects, request).await }),
+    );
     if !composed {
-        routes = routes.route(
-            "/v1/operations/{operation_id}",
-            get(
-                |State(s): State<Routes>, Path(id): Path<Uuid>, request| async move {
-                    operation(s, id, request).await
-                },
-            ),
-        );
+        routes = routes
+            .route(
+                "/v1/queries/project_resolve",
+                get(|State(s): State<Routes>, request| async {
+                    read(s, Read::Resolve, request).await
+                }),
+            )
+            .route(
+                "/v1/operations/{operation_id}",
+                get(
+                    |State(s): State<Routes>, Path(id): Path<Uuid>, request| async move {
+                        operation(s, id, request).await
+                    },
+                ),
+            );
     }
     for (path, method) in [
         ("/v1/projects/{project_id}/taxonomy", "taxonomy_get"),

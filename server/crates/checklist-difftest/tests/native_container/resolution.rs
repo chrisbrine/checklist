@@ -21,6 +21,8 @@ fn check(v: &Value, expected: Value) {
 async fn agreed(c: &Case, a: &Credentials) -> Value {
     let mut r = resolve(c, a, json!({})).await;
     let info = c.http.mcp(a, "service_info", &json!({}), json!({})).await;
+    let (s, hs) = c.http.get(a, "/v1/queries/project_resolve").await;
+    assert_eq!((s, &hs["data"]), (StatusCode::OK, &r), "{hs}");
     let detail = r.as_object_mut().unwrap().remove("detail_level");
     assert_eq!(detail, Some(json!("scope")));
     assert!(r.get("projects").is_none(), "{r}");

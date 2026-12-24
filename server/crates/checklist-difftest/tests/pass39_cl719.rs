@@ -6,7 +6,7 @@
 
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
-#[path = "pass32/server.rs"]
+#[path = "pass39_cl719/server.rs"]
 mod server;
 
 #[path = "pass39_cl719/context_reuse.rs"]

@@ -88,6 +88,14 @@ impl IdentityService {
         self.access.clone()
     }
 
+    /// Store key for shared sealed `context_versions` (CL-640, CL-719).
+    pub fn context_version_key(&self) -> [u8; 32] {
+        checklist_store_owner_service::owner_inbox::WorkerRead::context_key(
+            &self.store.admission_key,
+            self.store.identity,
+        )
+    }
+
     pub async fn finish_project_setup(
         &self,
         access: &str,

@@ -1,10 +1,10 @@
 //! Binding-only `project_resolve` and shared `context_versions` reuse (CL-719).
 
 use super::super::super::Registry;
-use checklist_domain::identity::{Audience, Digest, Permission, identifier_valid};
-use checklist_store_core::agent_actions::{AgentAction, LiveAgentActions, workflow_actions};
-use checklist_store_core::{AuthError, Error, Identity};
-use checklist_store_projects::context::{applicable_decisions, array, pins};
+use checklist_domain::identity::{Audience, Permission, identifier_valid};
+use checklist_store_core::agent_actions::{AgentAction, LiveAgentActions};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::context::{applicable_decisions, pins};
 use checklist_store_projects::context_versions::{self, TicketScope, VersionScope};
 use checklist_store_projects::{ReadError, effective_policy, resolution};
 use checklist_store_runtime::identity::Subject;
@@ -69,82 +69,6 @@ async fn finish_full_resolve(
     Ok(out)
 }
 
-pub(super) async fn read_versioned_workflow(
-    reg: &Registry,
-    access: &str,
-    project: Option<&str>,
-    method: &'static str,
-    args: &Value,
-) -> Result<Value, ReadError> {
-    let mut cold = args.clone();
-    if let Some(fields) = cold.as_object_mut() {
-        fields.remove("context_versions");
-    }
-    let id_svc = &reg.0.config.identity;
-    let mut res = id_svc
-        .workflow_read_with_cursor(access, project, method, &cold, Some(&reg.0.cursor))
-        .await?;
-    if res.get("project").is_none() {
-        return Ok(res);
-    }
-    let pid = res["project_id"]
-        .as_str()
-        .ok_or(Error::Conflict)?
-        .to_owned();
-    let actions = workflow_actions(method);
-    let (sub, _, grant) = id_svc
-        .access_handle()
-        .authorize_project_actions(access, &pid, &actions)
-        .await?;
-    let known = args.get("context_versions");
-    if method == "task_context" {
-        let kind = res["task"]["kind"].as_str().unwrap_or("work").to_owned();
-        let tags = array(&res["task"], "tag_ids")?.to_vec();
-        apply_versions(
-            reg,
-            &pid,
-            (&kind, &tags),
-            (&sub, grant),
-            &mut res["project"],
-            known,
-        )?;
-    } else {
-        apply_resume_versions(reg, &pid, (&sub, grant), &mut res, known)?;
-    }
-    Ok(res)
-}
-
-fn apply_resume_versions(
-    reg: &Registry,
-    pid: &str,
-    caller: (&Subject, i64),
-    res: &mut Value,
-    known: Option<&Value>,
-) -> Result<(), ReadError> {
-    let (kind, tags) = if res["mode"] == "ticket" {
-        let k = res["target"]["task_kind"]
-            .as_str()
-            .unwrap_or("work")
-            .to_owned();
-        (k, array(&res["target"], "tag_ids")?.to_vec())
-    } else {
-        ("triage".to_owned(), Vec::new())
-    };
-    let pins = res
-        .as_object_mut()
-        .and_then(|o| o.remove("relevant_decisions"))
-        .unwrap_or_else(|| json!([]));
-    res["project"]["pinned_decisions"] = pins;
-    apply_versions(reg, pid, (&kind, &tags), caller, &mut res["project"], known)?;
-    if let Some(p) = res["project"]
-        .as_object_mut()
-        .and_then(|o| o.remove("pinned_decisions"))
-    {
-        res["relevant_decisions"] = p;
-    }
-    Ok(())
-}
-
 fn version_resolved_project(
     reg: &Registry,
     row: &mut Value,
@@ -157,7 +81,29 @@ fn version_resolved_project(
         "pinned_decisions": applicable_decisions(pins(row)?, "work", &[])?,
         "policy": effective_policy(&row["policy"], "work"),
     });
-    apply_versions(reg, pid, ("work", &[]), caller, &mut ctx, known)?;
+    let (sub, grant) = caller;
+    let binding = json!([
+        reg.0.config.store.identity().incarnation,
+        sub.issuer_id(),
+        sub.principal(),
+        sub.generation(),
+        sub.authority_epoch(),
+        grant
+    ]);
+    let key = reg.0.config.identity.context_version_key();
+    let scope = VersionScope {
+        binding: &binding,
+        key: &key,
+        now: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |e| e.as_secs() as i64),
+    };
+    let ticket = TicketScope {
+        project: pid,
+        kind: "work",
+        tags: &[],
+    };
+    context_versions::apply(&scope, &ticket, &mut ctx, known)?;
     let obj = row.as_object_mut().ok_or(Error::Conflict)?;
     for (_, field) in context_versions::BLOCKS {
         match ctx.get(field) {
@@ -174,40 +120,6 @@ fn version_resolved_project(
         obj.insert("unchanged".into(), u.clone());
     }
     Ok(ctx)
-}
-
-fn apply_versions(
-    reg: &Registry,
-    pid: &str,
-    (kind, tags): (&str, &[Value]),
-    (sub, grant): (&Subject, i64),
-    ctx: &mut Value,
-    known: Option<&Value>,
-) -> Result<(), ReadError> {
-    let id = reg.0.config.store.identity();
-    let key = version_key(&reg.0.config.cursor_key, id);
-    let binding = json!([
-        id.incarnation,
-        sub.issuer_id(),
-        sub.principal(),
-        sub.generation(),
-        sub.authority_epoch(),
-        grant
-    ]);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |e| e.as_secs() as i64);
-    let scope = VersionScope {
-        binding: &binding,
-        key: &key,
-        now,
-    };
-    let ticket = TicketScope {
-        project: pid,
-        kind,
-        tags,
-    };
-    Ok(context_versions::apply(&scope, &ticket, ctx, known)?)
 }
 
 fn parse_resolve_args(args: &Value) -> Result<(Option<&str>, bool, Option<&Value>), ReadError> {
@@ -244,16 +156,4 @@ fn can_read_resolve(actions: &[LiveAgentActions], pid: &str) -> bool {
                 })
             })
     })
-}
-
-fn version_key(cursor_key: &[u8; 32], id: Identity) -> [u8; 32] {
-    let mut input = Vec::with_capacity(96);
-    input.extend_from_slice(b"checklist:shared-context-version-key:v1\0");
-    input.extend_from_slice(id.server_id.as_bytes());
-    input.extend_from_slice(id.incarnation.as_bytes());
-    input.extend_from_slice(cursor_key);
-    Digest::hash(&input)
-        .as_bytes()
-        .try_into()
-        .expect("SHA-256 key length")
 }

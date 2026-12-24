@@ -83,8 +83,14 @@ async fn assert_primary(case: &Case, agent: &Credentials, project: &str) {
     let (status, result) = case.http.get(agent, "/v1/queries/project_resolve").await;
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["data"]["state"], "registered", "{result}");
-    assert_project_ids(&result, &[project]);
+    assert_eq!(result["data"]["detail_level"], "scope", "{result}");
+    assert_eq!(result["data"]["project_id"], project, "{result}");
+    assert!(result["data"].get("projects").is_none(), "{result}");
     assert_same_info(case, agent, &result["data"]).await;
+    let url = "/v1/queries/project_resolve?detail_level=full";
+    let (full_status, full) = case.http.get(agent, url).await;
+    assert_eq!(full_status, StatusCode::OK, "{full}");
+    assert_project_ids(&full, &[project]);
 }
 
 /// CL-637: service_info reports the resolution that project_resolve gave.

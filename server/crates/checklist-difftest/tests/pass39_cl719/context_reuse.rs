@@ -6,6 +6,10 @@
 use super::env::{Cl719Env, TASK_BUG, TASK_TAGGED, TASK_WORK, TRIAGE_ACTIVE};
 use crate::identity_fixture::PROJECT;
 use checklist_client::commands::mcp::Mcp;
+use checklist_domain::identity::encode_secret;
+use checklist_domain::media_authoring::canonical_query_filter;
+use checklist_store_identity::Credentials;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 pub(super) async fn run() {
@@ -23,6 +27,7 @@ pub(super) async fn run() {
     env.ok(&mut mcp_a, "work_checkpoint", json!({"project_id": PROJECT, "attempt_id": att, "claim_token": tok, "progress": "Ready for resume"})).await;
 
     let v_work = verify_cross_tool_reuse(&env, &mut mcp_a).await;
+    verify_http_cross_route_reuse(&env, &mut mcp_a, &v_work).await;
     verify_kind_and_tag_applicability(&env, &mut mcp_a, &v_work).await;
     verify_live_changes_and_directions(&env, &mut mcp_a, &v_work).await;
     verify_isolation_and_cold_resume(&env, &mut mcp_a, &mut mcp_b, &v_work).await;
@@ -68,6 +73,94 @@ async fn verify_cross_tool_reuse(env: &Cl719Env, mcp_a: &mut Mcp) -> Value {
     assert!(res_warm["project"].get("policy").is_none());
     assert_eq!(res_warm["last_checkpoint"]["progress"], "Ready for resume");
     v_work
+}
+
+async fn http_get(env: &Cl719Env, caller: &Credentials, path: &str) -> Value {
+    let cert = reqwest::Certificate::from_pem(env.roots.as_bytes()).unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .add_root_certificate(cert)
+        .build()
+        .unwrap();
+    let resp = client
+        .get(format!("{}{path}", env.origin))
+        .bearer_auth(&caller.access_token)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let text = resp.text().await.unwrap();
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    body["data"].clone()
+}
+
+fn filter_param(versions: &Value) -> String {
+    let raw = canonical_query_filter(&json!({"context_versions": versions})).unwrap();
+    encode_secret(&raw)
+}
+
+async fn verify_http_cross_route_reuse(env: &Cl719Env, mcp_a: &mut Mcp, v_work: &Value) {
+    let scope_http = http_get(env, &env.folder_worker, "/v1/queries/project_resolve").await;
+    assert_eq!(scope_http["detail_level"], "scope", "{scope_http}");
+    assert!(scope_http.get("projects").is_none(), "{scope_http}");
+
+    let ctx_path = format!("/v1/projects/{PROJECT}/tickets/{TASK_WORK}/context");
+    let http_ctx_cold = http_get(env, &env.folder_worker, &ctx_path).await;
+    let v_http = http_ctx_cold["project"]["context_versions"].clone();
+    assert_eq!(v_http, *v_work, "unified key across HTTP and MCP");
+    verify_http_warm_reuse(env, mcp_a, &ctx_path, v_work, &v_http).await;
+}
+
+async fn verify_http_warm_reuse(
+    env: &Cl719Env,
+    mcp_a: &mut Mcp,
+    ctx_path: &str,
+    v_work: &Value,
+    v_http: &Value,
+) {
+    let all = json!(["brief", "pinned_decisions", "policy"]);
+    let (f_http, f_work) = (filter_param(v_http), filter_param(v_work));
+    let resolve_http = http_get(
+        env,
+        &env.folder_worker,
+        &format!("/v1/queries/project_resolve?detail_level=full&filter={f_http}"),
+    )
+    .await;
+    assert_eq!(resolve_http["unchanged"], all, "{resolve_http}");
+    assert!(resolve_http["projects"][0].get("brief").is_none());
+
+    let resume_http = http_get(
+        env,
+        &env.folder_worker,
+        &format!(
+            "/v1/queries/work_resume?project_id={PROJECT}&task_id={TASK_WORK}&filter={f_http}"
+        ),
+    )
+    .await;
+    assert_eq!(resume_http["project"]["unchanged"], all, "{resume_http}");
+    assert!(resume_http.get("relevant_decisions").is_none());
+
+    let http_ctx_warm = http_get(
+        env,
+        &env.folder_worker,
+        &format!("{ctx_path}?filter={f_work}"),
+    )
+    .await;
+    assert_eq!(
+        http_ctx_warm["project"]["unchanged"], all,
+        "{http_ctx_warm}"
+    );
+    assert!(http_ctx_warm["project"].get("policy").is_none());
+
+    let mcp_res = env
+        .ok(
+            mcp_a,
+            "work_resume",
+            json!({"project_id": PROJECT, "task_id": TASK_WORK, "context_versions": v_http}),
+        )
+        .await;
+    assert_eq!(mcp_res["project"]["unchanged"], all, "{mcp_res}");
 }
 
 async fn verify_kind_and_tag_applicability(env: &Cl719Env, mcp_a: &mut Mcp, v_work: &Value) {
