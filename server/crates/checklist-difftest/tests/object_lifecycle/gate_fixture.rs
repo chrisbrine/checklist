@@ -177,21 +177,7 @@ impl Fixture {
     }
 
     pub(super) async fn wait_finished(&self) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let active: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM checklist.transfer_admissions WHERE finished_at IS NULL
-                 AND deadline>clock_timestamp())",
-            )
-            .fetch_one(&self.pool)
-            .await
-            .unwrap();
-            if !active {
-                break;
-            }
-            assert!(Instant::now() < deadline, "both transfer hops did not end");
-            sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_transfers(&self.pool).await;
     }
 
     pub(super) async fn lease(
@@ -244,19 +230,17 @@ impl Fixture {
 
     pub(super) async fn gateway(&self, upstream: SocketAddr, deadline: Duration) -> Gateway {
         let cert = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
-        let der = cert.cert.der().clone();
-        let tls =
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .unwrap()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![der.clone()],
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-                        cert.signing_key.serialize_der(),
-                    )),
-                )
-                .unwrap();
+        let pem = cert.cert.pem();
+        let mut tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+            pem.as_bytes().to_vec(),
+            cert.signing_key.serialize_pem().into_bytes(),
+        )
+        .await
+        .unwrap()
+        .get_inner()
+        .as_ref()
+        .clone();
+        tls.alpn_protocols.clear();
         let mut authority =
             EdgeAuthority::connect(&self.database, self.server, self.incarnation, None)
                 .await
@@ -265,16 +249,12 @@ impl Fixture {
         let edge = Arc::new(Edge::new(authority, upstream, ORIGIN, buckets(), tls).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let runner = tokio::spawn(async move {
-            while let Ok((socket, _)) = listener.accept().await {
-                edge.accept(socket);
-            }
-        });
+        let runner = tokio::spawn(serve_edge(listener, edge));
         let client = reqwest::Client::builder()
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
-            .add_root_certificate(reqwest::Certificate::from_der(&der).unwrap())
+            .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
             .resolve(HOST, address)
             .timeout(Duration::from_secs(10))
             .build()
@@ -298,6 +278,30 @@ pub(super) fn issuer(id: &str) -> Issuer<'_> {
 
 fn buckets() -> BucketNames {
     BucketNames::new(fixture_constant("MANAGED"), fixture_constant("EXPORTS")).unwrap()
+}
+
+async fn wait_for_transfers(pool: &PgPool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while transfer_admission_active(pool).await {
+        assert!(Instant::now() < deadline, "both transfer hops did not end");
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn transfer_admission_active(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.transfer_admissions WHERE finished_at IS NULL
+         AND deadline>clock_timestamp())",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn serve_edge(listener: TcpListener, edge: Arc<Edge>) {
+    while let Ok((socket, _)) = listener.accept().await {
+        edge.accept(socket);
+    }
 }
 
 pub(super) struct Gateway {

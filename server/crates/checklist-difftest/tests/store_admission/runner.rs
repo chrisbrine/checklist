@@ -1,5 +1,6 @@
 use std::{
     env,
+    ffi::OsString,
     io::{self, Write},
     path::Path,
     process::Command,
@@ -13,20 +14,43 @@ pub(super) fn verify() {
         );
         return;
     };
+    let case = env::var_os("CHECKLIST_STORE_ADMISSION_CASE");
+    let mut command = match env::var_os("CHECKLIST_STORE_ADMISSION_BIN") {
+        Some(binary) => prebuilt_command(binary, case.as_ref()),
+        None => cargo_command(case.as_ref()),
+    };
+    let status = command
+        .env("CHECKLIST_STORE_TEST_DATABASE_URL", url)
+        .status()
+        .expect("start store integration tests");
+    assert!(status.success(), "PostgreSQL store admission gate failed");
+}
+
+fn prebuilt_command(binary: OsString, case: Option<&OsString>) -> Command {
+    let mut command = Command::new(binary);
+    if let Some(case) = case {
+        command
+            .args(["--include-ignored", "--nocapture", "--exact"])
+            .arg(case);
+    } else {
+        command.args(["base::tests::", "--include-ignored", "--nocapture"]);
+    }
+    command
+}
+
+fn cargo_command(case: Option<&OsString>) -> Command {
     // Run the PostgreSQL tests with the runtime package that owns them.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(env!("CARGO"));
     command
         .current_dir(workspace)
-        .env("CHECKLIST_STORE_TEST_DATABASE_URL", url)
         .args(["test", "--locked", "-p", "checklist-store-runtime", "--lib"]);
-    if let Some(case) = env::var_os("CHECKLIST_STORE_ADMISSION_CASE") {
+    if let Some(case) = case {
         command
             .args(["--", "--include-ignored", "--nocapture", "--exact"])
             .arg(case);
     } else {
         command.args(["base::tests::", "--", "--include-ignored", "--nocapture"]);
     }
-    let status = command.status().expect("start store integration tests");
-    assert!(status.success(), "PostgreSQL store admission gate failed");
+    command
 }

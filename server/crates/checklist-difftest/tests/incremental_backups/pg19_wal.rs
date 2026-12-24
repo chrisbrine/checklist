@@ -40,6 +40,7 @@ pub(crate) async fn b3_wal_snapshot_exact_under_concurrent_writes() {
     let connect = PgConnectOptions::from_str(&env::var("CHECKLIST_TEST_DATABASE_URL").unwrap()).unwrap();
     let pitr_root = g.scratch.join(format!("b3-pitr-{}", Uuid::new_v4().simple()));
     take_basebackup(&tools, connect.get_port(), &pitr_root).await;
+    let min_wal = read_basebackup_start_wal(&pitr_root.join("data")).await;
 
     let op = capture_during_concurrent_writes(&g).await;
     let (cp, expected_count, expected_digest) = load_captured_checkpoint(&g, op).await;
@@ -48,7 +49,7 @@ pub(crate) async fn b3_wal_snapshot_exact_under_concurrent_writes() {
     let db_name: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(&g.f.pool).await.unwrap();
     sqlx::query("SELECT pg_switch_wal()").execute(&g.f.pool).await.unwrap();
-    copy_live_wal(&g.f.pool, &pitr_root.join("wal")).await;
+    copy_live_wal(&g.f.pool, &pitr_root.join("wal"), &min_wal).await;
     let restored = restore_pitr_and_query(&tools, &pitr_root, &cp.end_lsn, connect.database(&db_name)).await;
     assert_pitr_matches(&restored, &cp, expected_count, &expected_digest);
 }
@@ -172,24 +173,52 @@ async fn load_captured_checkpoint(g: &Gear, op: Uuid) -> (WalCheckpoint, i64, Ve
     (serde_json::from_slice(&plain).unwrap(), count, digest)
 }
 
-async fn copy_live_wal(pool: &PgPool, dst_wal: &Path) {
+fn is_wal_segment_name(name: &str) -> bool {
+    name.len() == 24 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn should_copy_wal_segment(name: &str, min_wal: &str) -> bool {
+    is_wal_segment_name(name) && name >= min_wal
+}
+
+async fn read_basebackup_start_wal(data_dir: &Path) -> String {
+    let label = tokio::fs::read_to_string(data_dir.join("backup_label"))
+        .await
+        .expect("read backup_label after pg_basebackup");
+    let start_line = label
+        .lines()
+        .find_map(|line| line.strip_prefix("START WAL LOCATION:"))
+        .expect("backup_label must contain START WAL LOCATION");
+    let file = start_line
+        .trim()
+        .split_once("(file ")
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .expect("START WAL LOCATION must contain (file <24-hex>)");
+    assert!(
+        is_wal_segment_name(file),
+        "invalid START WAL segment in backup_label: {file}"
+    );
+    file.to_owned()
+}
+
+async fn copy_live_wal(pool: &PgPool, dst_wal: &Path, min_wal: &str) {
     let data_dir: String = sqlx::query_scalar("SHOW data_directory")
         .fetch_one(pool)
         .await
         .unwrap();
     if let Ok(entries) = tokio::fs::read_dir(Path::new(&data_dir).join("pg_wal")).await {
-        copy_wal_entries(entries, dst_wal).await;
+        copy_wal_entries(entries, dst_wal, min_wal).await;
         return;
     }
     // PGDATA is often in another container; copy segments over SQL instead.
-    copy_wal_via_sql(pool, dst_wal).await;
+    copy_wal_via_sql(pool, dst_wal, min_wal).await;
 }
 
-async fn copy_wal_entries(mut entries: tokio::fs::ReadDir, dst_wal: &Path) {
+async fn copy_wal_entries(mut entries: tokio::fs::ReadDir, dst_wal: &Path, min_wal: &str) {
     while let Some(entry) = entries.next_entry().await.unwrap() {
         let name = entry.file_name();
         let text = name.to_string_lossy();
-        if text.len() == 24 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if should_copy_wal_segment(&text, min_wal) {
             tokio::fs::copy(entry.path(), dst_wal.join(&name))
                 .await
                 .unwrap();
@@ -197,14 +226,14 @@ async fn copy_wal_entries(mut entries: tokio::fs::ReadDir, dst_wal: &Path) {
     }
 }
 
-async fn copy_wal_via_sql(pool: &PgPool, dst_wal: &Path) {
+async fn copy_wal_via_sql(pool: &PgPool, dst_wal: &Path, min_wal: &str) {
     let rows: Vec<(String, i64)> =
         sqlx::query_as("SELECT name, size::bigint FROM pg_ls_waldir() WHERE length(name) = 24")
             .fetch_all(pool)
             .await
             .unwrap();
     for (name, size) in rows {
-        if !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !should_copy_wal_segment(&name, min_wal) {
             continue;
         }
         copy_wal_segment_sql(pool, dst_wal, &name, size).await;

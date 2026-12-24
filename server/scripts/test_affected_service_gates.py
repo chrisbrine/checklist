@@ -22,6 +22,11 @@ PROVIDES = {
     "CHECKLIST_TEST_DATABASE_URL": "has_db",
     "CHECKLIST_TEST_S3_ADDR": "has_s3",
     "CHECKLIST_3I_SERVER": "has_assembly",
+    "CHECKLIST_3I_SCRATCH": "has_assembly",
+    "CHECKLIST_3I_S3_ACCESS_FILE": "has_assembly",
+    "CHECKLIST_3I_S3_SECRET_FILE": "has_assembly",
+    "CHECKLIST_3I_GARAGE_IMAGE_ID": "has_assembly",
+    "CHECKLIST_3I_GARAGE_CONFIG": "has_assembly",
     "CHECKLIST_4B_PG_TOOLS": "has_pg_tools",
     "CHECKLIST_5B_SHIM": "has_client",
     "CHECKLIST_6A_SCRATCH": "has_native_cli",
@@ -49,6 +54,18 @@ def write_script(path, body):
     path.chmod(0o755)
 
 
+def validate_gate_inputs(service_gates, provided, provides=PROVIDES):
+    """Return every gate input unknown to PROVIDES or unprovided by configure_gates."""
+    errors = []
+    for gate, inputs in sorted(service_gates.items()):
+        for name in inputs:
+            if name not in provides:
+                errors.append(f"{gate}: input {name} is not listed in PROVIDES")
+            elif f"{provides[name]}=true" not in provided.get(gate, ""):
+                errors.append(f"{gate}: runner does not set {provides[name]} for {name}")
+    return errors
+
+
 class RegisteredGateTests(unittest.TestCase):
     def test_runner_and_affected_list_the_same_gates(self):
         accepted = accepted_gates()
@@ -66,10 +83,16 @@ class RegisteredGateTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         provided = {line.split()[0]: line for line in result.stdout.splitlines()}
-        for gate, inputs in SERVICE_GATES.items():
-            for name in set(inputs) & PROVIDES.keys():
-                with self.subTest(gate=gate, input=name):
-                    self.assertIn(f"{PROVIDES[name]}=true", provided[gate])
+        self.assertEqual(validate_gate_inputs(SERVICE_GATES, provided), [])
+
+    def test_unlisted_gate_input_fails_provides_validation(self):
+        provided = {"activity": "activity has_db=true"}
+        synthetic = {"activity": ("CHECKLIST_TEST_DATABASE_URL", "CHECKLIST_UNKNOWN_GATE_INPUT")}
+        errors = validate_gate_inputs(synthetic, provided)
+        self.assertEqual(
+            errors,
+            ["activity: input CHECKLIST_UNKNOWN_GATE_INPUT is not listed in PROVIDES"],
+        )
 
 
 class UnknownGateTests(unittest.TestCase):

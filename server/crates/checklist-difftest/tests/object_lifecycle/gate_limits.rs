@@ -10,6 +10,9 @@ const GENERAL_LIMIT: u64 = 500 * MIB;
 
 #[tokio::test]
 async fn source_capture_size_limit() {
+    if !crate::has_4a_services() {
+        return;
+    }
     timeout(Duration::from_secs(90), limits())
         .await
         .expect("bounded source capture size limit gate");

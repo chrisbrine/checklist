@@ -9,10 +9,6 @@ use checklist_object_operations::{
 use checklist_store_admission::{OperationState, ReceiptBody, ReceiptOutcome};
 use checklist_transfer_edge::transfer_edge::{Authority as EdgeAuthority, Edge};
 use reqwest::{Method, StatusCode, Url};
-use rustls::{
-    ServerConfig,
-    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
-};
 use serde_json::Value;
 use sqlx::{
     ConnectOptions, PgPool, Postgres, Transaction,
@@ -45,6 +41,9 @@ use fixture::{Fixture, Gateway, issuer};
 
 #[tokio::test]
 async fn lifecycle() {
+    if !crate::has_4a_services() {
+        return;
+    }
     timeout(Duration::from_secs(90), run())
         .await
         .expect("bounded object lifecycle gate");

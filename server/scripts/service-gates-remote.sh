@@ -25,6 +25,7 @@ has_native_cli=false
 has_native_desktop=false
 has_native_capture=false
 has_native_component=false
+has_store_admission=false
 test_flags=()
 root_gates=()
 for gate; do
@@ -42,7 +43,8 @@ for gate; do
         parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
         s3_backend) has_s3=true; has_db=true; has_edge=true ;;
         object_lifecycle|object_retention|backup_capture|media_intake|incremental_backups|upload_reconcile) has_s3=true; has_db=true ;;
-        activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages|workflow_effort_compare|job_wakeups|reference_layout|workload_budgets) has_db=true ;;
+        activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|triages|workflow_effort_compare|job_wakeups|reference_layout|workload_budgets) has_db=true ;;
+        store_admission) has_db=true; has_store_admission=true ;;
         native_cli)
             has_assembly=true; has_s3=true; has_db=true; has_client=true; has_native_cli=true ;;
         native_capture) has_s3=true; has_db=true; has_client=true; has_native_capture=true; has_native_component=true ;;
@@ -111,6 +113,7 @@ build_selected_gates() {
     if $has_edge; then helpers+=(checklist-transfer-edge); fi
     if $has_assembly; then helpers+=(checklist-server); fi
     if $has_native_capture; then helpers+=(native-capture); fi
+    if $has_store_admission; then helpers+=(store-admission); fi
     if $has_assembly || $has_native_component; then features=(--features assembled-3i); fi
 
     create_container 6g --role build --name "$builder" --network "$network" --cgroupns private \
@@ -136,6 +139,9 @@ build_selected_gates() {
                     checklist-server) time cargo build --locked -p checklist-server --bin checklist-server ;;
                     native-capture)
                         time cargo test --locked -p checklist-cli-capture --lib --no-run --message-format=json \
+                            >> /build-run/cargo-messages.json ;;
+                    store-admission)
+                        time cargo test --locked -p checklist-store-runtime --lib --no-run --message-format=json \
                             >> /build-run/cargo-messages.json ;;
                 esac
                 shift
@@ -172,11 +178,25 @@ workspace=/scratch/server
 target=$workspace/target
 cd "$workspace/crates/checklist-difftest"
 export LD_LIBRARY_PATH="$target/debug/deps:$target/debug:$(rustc --print target-libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+append_run_file() {
+    local file=$1 line=$2
+    if [[ -n ${CHECKLIST_GATE_USER:-} ]]; then
+        printf '%s\n' "$line" | setpriv --reuid "${CHECKLIST_GATE_USER%:*}" \
+            --regid "${CHECKLIST_GATE_USER#*:}" --clear-groups -- tee -a "$file" >/dev/null
+    else
+        printf '%s\n' "$line" >> "$file"
+    fi
+}
 run_gate_binary() {
     local gate=$1
     shift
     if [[ $gate == harness ]]; then
         local -x CHECKLIST_TEST_DATABASE_URL="$CHECKLIST_GATE_DIFFERENTIAL_URL"
+    fi
+    if [[ $gate == store_admission && -f /gate-tests/store-admission ]]; then
+        local store_bin
+        read -r store_bin < /gate-tests/store-admission
+        local -x CHECKLIST_STORE_ADMISSION_BIN="$target/$store_bin"
     fi
     if [[ $gate == scenarios && -n ${CHECKLIST_GATE_S5_SCRATCH:-} ]]; then
         local -x CHECKLIST_3I_SCRATCH="$CHECKLIST_GATE_S5_SCRATCH"
@@ -240,11 +260,22 @@ failed=()
 for gate in "${gates[@]}"; do
     IFS=$'\t' read -r binary source < "/gate-tests/$gate"
     printf '     Running %s (target/%s)\n' "$source" "$binary" >&2
-    run_gate_binary "$gate" "$target/$binary" "$@" || failed+=("$gate")
+    gate_started=$SECONDS
+    gate_status=ok
+    run_gate_binary "$gate" "$target/$binary" "$@" || {
+        gate_status=failed
+        failed+=("$gate")
+    }
+    gate_elapsed=$((SECONDS - gate_started))
+    printf 'Service gate timing: %s %s %ss\n' "$gate" "$gate_status" "$gate_elapsed" >&2
     # Each gate binary is a batch: the host drops the fixture databases it left idle.
     if [[ -n ${CHECKLIST_GATE_RUN_DIR:-} ]]; then
-        printf '%s\n' "$gate" >> "$CHECKLIST_GATE_RUN_DIR/batches-done" || {
+        append_run_file "$CHECKLIST_GATE_RUN_DIR/batches-done" "$gate" || {
             echo "Could not notify fixture cleanup after $gate." >&2
+            exit 1
+        }
+        append_run_file "$CHECKLIST_GATE_RUN_DIR/gate-timings" "$gate	$gate_status	$gate_elapsed" || {
+            echo "Could not record gate timing after $gate." >&2
             exit 1
         }
     fi
@@ -277,7 +308,10 @@ package = Path("/scratch/server/crates/checklist-difftest")
 tests = {}
 capture_required = "native-capture" in helpers
 capture = None
-binaries = {Path("debug") / name for name in helpers if name not in ("native-capture", "checklist-stdio-fixture")}
+store_admission_required = "store-admission" in helpers
+store_admission = None
+special_helpers = ("native-capture", "store-admission", "checklist-stdio-fixture")
+binaries = {Path("debug") / name for name in helpers if name not in special_helpers}
 if "checklist-stdio-fixture" in helpers:
     binaries.add(Path("debug/examples/checklist-stdio-fixture"))
 with messages.open() as stream:
@@ -294,6 +328,12 @@ with messages.open() as stream:
                 sys.exit("Duplicate native capture fixture executable")
             capture = Path(message["executable"]).relative_to(container_target)
             binaries.add(capture)
+        if (store_admission_required and artifact["kind"] == ["lib"]
+                and artifact["name"] == "checklist_store_runtime" and message.get("profile", {}).get("test")):
+            if store_admission is not None:
+                sys.exit("Duplicate store admission fixture executable")
+            store_admission = Path(message["executable"]).relative_to(container_target)
+            binaries.add(store_admission)
         if artifact["kind"] == ["test"] and artifact["name"] in selected:
             binary = Path(message["executable"]).relative_to(container_target)
             source = Path(artifact["src_path"]).relative_to(package)
@@ -309,6 +349,8 @@ if tests.keys() != selected:
     sys.exit(f"Missing service gate executables: {', '.join(sorted(selected - tests.keys()))}")
 if capture_required and capture is None:
     sys.exit("Missing native capture fixture executable")
+if store_admission_required and store_admission is None:
+    sys.exit("Missing store admission fixture executable")
 for binary in binaries:
     destination = artifacts / "target" / binary
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -318,6 +360,8 @@ for name, (binary, source) in tests.items():
     (artifacts / "tests" / name).write_text(f"{binary}\t{source}\n")
 if capture is not None:
     (artifacts / "tests" / "native-capture").write_text(f"{capture}\n")
+if store_admission is not None:
+    (artifacts / "tests" / "store-admission").write_text(f"{store_admission}\n")
 PY
 }
 
@@ -344,6 +388,10 @@ lease_wait=${CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS:-10}
 slot=0
 
 started=$SECONDS
+test_started=
+test_elapsed=
+pg_storage=none
+pg_durability=none
 creating=
 pg_tools=
 s5_helper=
@@ -546,34 +594,90 @@ retire_pgdata() {
 # After each prebuilt gate binary (a batch), drop the fixture databases it left
 # idle on the disposable PostgreSQL, never with FORCE (CL-775).
 watch_fixture_batches() {
-    local seen=0 count stop=false pending_failure=0
+    local stop=false seen=0 count rc pending_failure=0
     # Bash defers traps until the foreground helper finishes. Request a
     # stop without skipping the command's status or dropping an earlier error.
     trap 'stop=true' USR1
     trap 'exit 1' HUP INT TERM
     while ! "$stop"; do
-        sleep 5 || return 1
+        if ! sleep 5; then
+            rc=$?
+            echo "Fixture cleanup watcher sleep failed (exit $rc)." >&2
+            return 1
+        fi
         "$stop" && break
         [[ -f $work/batches-done ]] || continue
-        count=$(wc -l < "$work/batches-done") || return 1
+        if ! count=$(wc -l < "$work/batches-done"); then
+            rc=$?
+            echo "Fixture cleanup watcher could not read $work/batches-done (exit $rc)." >&2
+            return 1
+        fi
         (( count > seen )) || continue
         if python3 -B "$lane/server/scripts/fixture_db_cleanup.py" --min-idle-seconds 120 --quiet-seconds 10 \
             -- timeout -k 2 60 docker exec -i "$pg" psql -h 127.0.0.1 -p "$pg_port" -U postgres -d postgres; then
             seen=$count
             pending_failure=0
         else
+            rc=$?
             pending_failure=1
-            echo 'Fixture database cleanup failed; retrying while the run continues.' >&2
+            echo "Fixture database cleanup failed; retrying while the run continues (exit $rc)." >&2
         fi
     done
+    if (( pending_failure != 0 )); then
+        echo 'Fixture cleanup watcher exiting with unresolved cleanup failure.' >&2
+    fi
     return "$pending_failure"
+}
+record_group_report() {
+    local group_status=$1 report_elapsed test_time
+    [[ -n ${shared:-} && -d ${shared:-} && ${role:-single} != audit && -n ${run:-} ]] || return 0
+    report_elapsed=$((SECONDS - started))
+    if [[ -n ${test_elapsed:-} ]]; then
+        test_time=$test_elapsed
+    elif [[ -n ${test_started:-} ]]; then
+        test_time=$((SECONDS - test_started))
+    else
+        test_time=0
+    fi
+    mkdir -p "$shared/group-reports" 2>/dev/null || return 0
+    python3 -B - "$shared/group-reports/$run.json" "${work:-}/gate-timings" "$run" "${role:-single}" \
+        "$slot" "$group_status" "$report_elapsed" "$test_time" "${pgdata:-}" "${pg_storage:-none}" \
+        "${pg_durability:-none}" "${gates[@]+"${gates[@]}"}" <<'PY' 2>/dev/null || true
+import json
+from pathlib import Path
+import sys
+
+dest, timings_path, run, role, slot, status, elapsed_s, test_s, pg_data, pg_storage, pg_durability, *gates = sys.argv[1:]
+timings = []
+timings_file = Path(timings_path)
+if timings_path and timings_file.is_file():
+    for line in timings_file.read_text().splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3:
+            timings.append({"gate": parts[0], "status": parts[1], "elapsed_s": int(parts[2])})
+payload = {
+    "run": run,
+    "role": role,
+    "slot": int(slot) if slot.isdigit() else slot,
+    "status": int(status) if status.lstrip("-").isdigit() else status,
+    "elapsed_s": int(elapsed_s),
+    "test_elapsed_s": int(test_s),
+    "limit_s": 1050,
+    "pg_data": pg_data or "none",
+    "pg_storage": pg_storage,
+    "pg_durability": pg_durability,
+    "gates": gates,
+    "gate_timings": timings,
+}
+Path(dest).write_text(json.dumps(payload, sort_keys=True) + "\n")
+PY
 }
 retire_batch_files() {
     # Builders can leave partial Cargo output even before publishing ready.
     # This runs only once the current run's containers are confirmed gone.
     [[ -n ${work:-} && -d $work ]] || return 0
     local file dest=$root/.Trash/$run
-    for file in cargo-messages.json batches-done; do
+    for file in cargo-messages.json batches-done gate-timings; do
         [[ -e $work/$file || -L $work/$file ]] || continue
         [[ ! -L $work && -f $work/$file && ! -L $work/$file &&
            -d $dest && ! -L $dest && ! -L $root/.Trash ]] || return 1
@@ -583,7 +687,7 @@ retire_batch_files() {
     return 0
 }
 cleanup() {
-    local status=$? pending launch_verified=true
+    local status=$? pending launch_verified=true watch_status=0
     trap - EXIT
     trap '' HUP INT TERM
     if [[ -n $creating ]]; then
@@ -598,9 +702,13 @@ cleanup() {
         fi
     fi
     if [[ -n $fixture_watch ]]; then
-        kill -USR1 "$fixture_watch" 2>/dev/null || status=1
-        if ! wait "$fixture_watch"; then
-            echo "Fixture cleanup watcher failed for $name." >&2
+        if ! kill -USR1 "$fixture_watch" 2>/dev/null; then
+            echo "Fixture cleanup watcher for $name was not running at shutdown." >&2
+            status=1
+        fi
+        wait "$fixture_watch" || watch_status=$?
+        if (( watch_status != 0 )); then
+            echo "Fixture cleanup watcher failed for $name (exit $watch_status)." >&2
             status=1
         fi
     fi
@@ -611,6 +719,7 @@ cleanup() {
         if kill -0 "$s5_helper" 2>/dev/null; then : > "$work/s5-garage.stop" || status=1; fi
         wait "$s5_helper" || true
     fi
+    record_group_report "$status"
     if until_ready 10 containers_removed && $launch_verified; then
         if ! retire_batch_files; then
             echo "Could not retire gate batch files for $name." >&2
@@ -910,7 +1019,7 @@ retire_slot_containers() {
 retire_stopped_containers() {
     local inventory id container run_label slot_label state extra idle_lane
     local candidate_slot lease parent_name=checklist-gates-${shared##*/}
-    local run_pattern='^checklist-gates-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-(s5|[1-4])(-retry)?)?$'
+    local run_pattern='^checklist-gates-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-(s5|[1-9][0-9]*)(-retry)?)?$'
     local row='{{.ID}}|{{.Names}}|{{.Label "checklist.service-gates.run"}}'
     local -a by_slot=() ids=()
     row+='|{{.Label "checklist.service-gates.slot"}}|{{.State}}'
@@ -1370,23 +1479,30 @@ if $has_db; then
     # Bulk PostgreSQL data goes to the HDD scratch volume when this user can
     # write it (CL-775); durability stays on for has_durable_pg gates.
     pg_settings=()
+    pg_initdb_env=()
     if pgdata_bulk=$(python3 -B "$lane/server/scripts/disposable_caps.py" bulk-dir gates); then
         mkdir -p -m 0700 "$pgdata_bulk/runs/$run"
         pgdata=$pgdata_bulk/runs/$run/pgdata
+        pg_storage=hdd-bulk
     else
         echo 'PostgreSQL data stays on the SSD scratch (no writable HDD bulk root).' >&2
         pgdata_bulk=
         pgdata=$work/pgdata
+        pg_storage=ssd-scratch
     fi
     mkdir -m 0755 "$pgdata"
     if ! $has_durable_pg; then
         pg_text=$(python3 -B "$lane/server/scripts/disposable_caps.py" pg-args)
         mapfile -t pg_settings <<< "$pg_text"
+        pg_initdb_env=(-e POSTGRES_INITDB_ARGS=--no-sync)
+        pg_durability=off
+    else
+        pg_durability=default
     fi
-    echo "PostgreSQL data: $pgdata; durability settings: ${pg_settings[*]:-default}."
+    echo "PostgreSQL data: $pgdata ($pg_storage); durability settings: ${pg_settings[*]:-default}."
     create_container 4096m --role pg --name "$pg" --network "$network" \
         --tmpfs /var/lib/postgresql -v "$pgdata:/fixture-pg" -e PGDATA=/fixture-pg/data \
-        -e POSTGRES_HOST_AUTH_METHOD=trust \
+        -e POSTGRES_HOST_AUTH_METHOD=trust "${pg_initdb_env[@]}" \
         -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port" \
         "${pg_settings[@]}"
     timeout -k 2 30 docker start "$pg" >/dev/null
@@ -1400,7 +1516,7 @@ if $has_db; then
 
     # Check the final PostgreSQL listener from inside its own container, after the
     # entrypoint's socket-only initialization server has stopped.
-    until_ready 30 timeout 3 docker exec "$pg" pg_isready -q -h 127.0.0.1 -p "$pg_port" -U postgres -d checklist_2b ||
+    until_ready 120 timeout 3 docker exec "$pg" pg_isready -q -h 127.0.0.1 -p "$pg_port" -U postgres -d checklist_2b ||
         { echo 'PostgreSQL readiness timed out.' >&2; exit 1; }
     version=$(timeout 10 docker exec "$pg" psql -h 127.0.0.1 -p "$pg_port" \
         -U postgres -d checklist_2b -XAtc 'SHOW server_version_num')
@@ -1710,7 +1826,9 @@ if [[ $role != single ]]; then
     runner=(bash -o pipefail -c '"$@" 2>&1 | awk "{ print; fflush() }"' -- "${runner[@]}")
 fi
 cargo_started=true
+test_started=$SECONDS
 if $has_db && [[ $role != single ]]; then
+    : > "$work/batches-done"
     watch_fixture_batches </dev/null &
     fixture_watch=$!
 fi
@@ -1724,4 +1842,7 @@ else
 fi
 # A foreground Docker client can defer Bash's signal trap until Cargo exits.
 # Waiting on the child lets the trap stop the containers immediately instead.
-wait "$!"
+test_status=0
+wait "$!" || test_status=$?
+test_elapsed=$((SECONDS - test_started))
+exit "$test_status"

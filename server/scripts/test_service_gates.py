@@ -334,10 +334,10 @@ run "$@"
         )
 
     def test_one_compiling_slot_and_two_portable_groups(self):
-        result = self.run_selection("success", "activity", "object_lifecycle", "projects")
+        result = self.run_selection("success", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
-            "compile: activity object_lifecycle projects", "build: object_lifecycle", "test: activity", "test: projects",
+            "compile: activity s3_backend projects", "build: s3_backend", "test: activity", "test: projects",
         ])
 
     def test_existing_single_slot_path(self):
@@ -346,7 +346,7 @@ run "$@"
         self.assertEqual(result.stdout, "single: activity\n")
 
     def test_single_target_with_root_setup_uses_the_prebuilt_dispatcher(self):
-        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage", "move_verify"):
+        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage", "move_verify", "store_admission"):
             with self.subTest(gate=gate):
                 result = self.run_selection("success", gate)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -354,33 +354,33 @@ run "$@"
                 self.assertEqual(result.stdout, f"compile: {gate}\nbuild: {gate}\n{isolated}")
 
     def test_capture_gates_can_use_read_only_test_workers(self):
-        result = self.run_selection("success", "object_lifecycle", "native_capture", "scenarios")
+        result = self.run_selection("success", "s3_backend", "native_capture", "scenarios")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
-            "compile: object_lifecycle native_capture scenarios", "build: object_lifecycle",
+            "compile: s3_backend native_capture scenarios", "build: s3_backend",
             "test: native_capture", "test: scenarios", "isolated: scenarios",
         ])
 
     def test_build_failure_starts_no_consumers(self):
-        result = self.run_selection("build-fails", "activity", "object_lifecycle", "projects")
+        result = self.run_selection("build-fails", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 42, result.stderr)
-        self.assertEqual(result.stdout, "compile: activity object_lifecycle projects\nbuild: object_lifecycle\n")
+        self.assertEqual(result.stdout, "compile: activity s3_backend projects\nbuild: s3_backend\n")
 
     def test_failed_group_does_not_cancel_other_groups(self):
-        result = self.run_selection("test-fails", "activity", "object_lifecycle", "projects")
+        result = self.run_selection("test-fails", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 101, result.stderr)
         self.assertIn("test: projects\n", result.stdout)
 
     def test_busy_slots_fall_back_to_the_published_build(self):
-        result = self.run_selection("slot-busy", "activity", "object_lifecycle", "projects")
+        result = self.run_selection("slot-busy", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
-            "compile: activity object_lifecycle projects", "build: object_lifecycle",
+            "compile: activity s3_backend projects", "build: s3_backend",
             "busy: activity", "busy: projects", "test: activity", "test: projects",
         ])
 
     def test_dispatcher_cancellation_reaches_the_compiling_worker(self):
-        result = self.run_selection("cancel", "activity", "object_lifecycle", "projects")
+        result = self.run_selection("cancel", "activity", "s3_backend", "projects")
         self.assertEqual(result.returncode, 143, result.stderr)
         self.assertIn("worker-cancelled\n", result.stdout)
         self.assertNotIn("test:", result.stdout)

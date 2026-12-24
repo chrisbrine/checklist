@@ -192,24 +192,25 @@ elif archive:
 # These functions run together in the remote SSH shell. The worker script is
 # passed as an argument so every group runs the same runner on the same upload.
 gate_groups() {
-    local limit=$1 gate group=0
+    local limit=$1
     shift
-    local -a groups=() portable=()
-    for gate; do
-        case $gate in
-            # These gates invoke Cargo from inside the test. Keep those
-            # commands on the same warm build lane.
-            s3_backend|object_lifecycle|media_intake|store_admission)
-                groups[0]="${groups[0]:-} $gate" ;;
-            *) portable+=("$gate") ;;
-        esac
+    run_gate_planner pack --slots "$limit" -- "$@"
+}
+
+run_gate_planner() {
+    if [[ -n ${CHECKLIST_GATE_PLANNER:-} ]]; then
+        python3 -B -c "$CHECKLIST_GATE_PLANNER" "$@"
+        return
+    fi
+    local candidate
+    for candidate in service_gates_plan.py scripts/service_gates_plan.py server/scripts/service_gates_plan.py; do
+        if [[ -f $candidate ]]; then
+            python3 -B "$candidate" "$@"
+            return
+        fi
     done
-    if [[ -n ${groups[0]:-} ]]; then group=1; fi
-    for gate in ${portable[@]+"${portable[@]}"}; do
-        groups[group]="${groups[group]:-} $gate"
-        group=$(((group + 1) % limit))
-    done
-    printf '%s\n' "${groups[@]}"
+    echo 'Missing service_gates_plan.py helper.' >&2
+    return 1
 }
 
 start_gate_group() {
@@ -220,7 +221,8 @@ start_gate_group() {
     mkdir -p "$root/runs/$worker_run"
     launching_worker=true
     bash -c "$worker_source" -- "$root" "$worker_run" "$shared" "$role" "${selected[@]}" -- "$@" </dev/null &
-    active_workers[$!]=1
+    last_worker=$!
+    active_workers[$last_worker]=1
     launching_worker=false
     if (( stop_requested != 0 )); then exit "$stop_requested"; fi
 }
@@ -241,25 +243,43 @@ wait_for_gate_build() {
     done
 }
 
+reap_one_worker() {
+    local pid result=0
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+        wait -n -p pid "${!running_workers[@]}" || result=$?
+    else
+        for pid in "${!running_workers[@]}"; do break; done
+        wait "$pid" || result=$?
+    fi
+    reaped_group=${running_workers[$pid]}
+    unset "running_workers[$pid]" "active_workers[$pid]"
+    reaped_status=$result
+}
+
 wait_for_gate_groups() {
-    local group worker status=0 result
+    local status=0 result active_slots=$limit next_group=1 group worker
     local -a retry=()
-    for group in "${!workers[@]}"; do
-        worker=${workers[group]}
-        result=0
-        wait "$worker" || result=$?
-        unset "active_workers[$worker]"
-        if (( group > 0 && result == 75 )); then
-            retry+=("$group")
-        elif (( status == 0 )); then
-            status=$result
+    while (( next_group < ${#groups[@]} || ${#running_workers[@]} > 0 )); do
+        while (( ${#running_workers[@]} < active_slots && next_group < ${#groups[@]} )); do
+            start_gate_group "$parent_run-$((next_group + 1))" test "${groups[next_group]}"
+            running_workers[$last_worker]=$next_group
+            next_group=$((next_group + 1))
+        done
+        (( ${#running_workers[@]} > 0 )) || break
+        reap_one_worker
+        if (( reaped_group > 0 && reaped_status == 75 )); then
+            retry+=("$reaped_group")
+            active_slots=${#running_workers[@]}
+            if (( active_slots < 1 )); then active_slots=1; fi
+        elif (( reaped_status != 0 && status == 0 )); then
+            status=$reaped_status
         fi
     done
     # If fewer slots were free, reuse a released slot for the groups that
     # could not acquire a lease. Each retry still uses the published build.
     for group in ${retry[@]+"${retry[@]}"}; do
         start_gate_group "$parent_run-$((group + 1))-retry" test "${groups[group]}"
-        worker=$!
+        worker=$last_worker
         result=0
         wait "$worker" || result=$?
         unset "active_workers[$worker]"
@@ -270,6 +290,11 @@ wait_for_gate_groups() {
         if (( status == 0 )); then status=$result; fi
     done
     return "$status"
+}
+
+print_group_summary() {
+    [[ -d $shared/group-reports ]] || return 0
+    run_gate_planner summarize "$shared/group-reports"
 }
 
 stop_gate_run() {
@@ -285,6 +310,9 @@ retire_gate_run() {
     mkdir -p "$root/.Trash/$run"
     if [[ -d $shared/artifacts ]]; then
         mv "$shared/artifacts" "$root/.Trash/$run/artifacts"
+    fi
+    if [[ -d $shared/group-reports ]]; then
+        mv "$shared/group-reports" "$root/.Trash/$run/group-reports"
     fi
     for archive in source quality; do
         if [[ -f $shared/$archive.tar ]]; then
@@ -316,7 +344,7 @@ run_isolated_s5() {
     local suffix=$1 worker status=0
     CHECKLIST_3I_CASES=$s5_case CHECKLIST_GATE_SKIP_S5=0 \
         start_gate_group "$parent_run-s5$suffix" test scenarios
-    worker=$!
+    worker=$last_worker
     wait "$worker" || status=$?
     unset "active_workers[$worker]"
     return "$status"
@@ -327,8 +355,9 @@ run_gate_groups() {
     shift 3
     local limit=${CHECKLIST_SERVICE_GATE_SLOTS:-3}
     local lease_wait=${CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS:-10}
-    local group
-    local -a groups=() workers=()
+    local group last_worker= reaped_group=0 reaped_status=0
+    local -a groups=()
+    local -A running_workers=()
     local exact_parity=false split_s5=false status=0 s5_status=0 s5_case=s5::s5_move_and_catalog
     if [[ ${1:-} == --linux-audit ]]; then
         exec bash -c "$worker_source" -- "$root" "$parent_run" "$shared" audit --
@@ -339,15 +368,23 @@ run_gate_groups() {
     if [[ -n ${CHECKLIST_3I_CASES:-} && $1 == parity_* ]]; then
         exact_parity=true
         groups=("$*")
-    elif (( limit > 1 && $# > 1 )); then
-        while IFS= read -r group; do groups+=("$group"); done < <(gate_groups "$limit" "$@")
+    elif (( $# > 1 )); then
+        local planned
+        planned=$(gate_groups "$limit" "$@") || return "$?"
+        while IFS= read -r group; do
+            [[ -n $group ]] && groups+=("$group")
+        done <<< "$planned"
+        if (( ${#groups[@]} == 0 )); then
+            echo 'Service gate planner returned no groups.' >&2
+            return 1
+        fi
     fi
     if ! $exact_parity && [[ -z ${groups[1]:-} ]]; then
         local target
         groups=()
         for target; do
             case $target in
-                catalog|catalog_scoped|harness|scenarios|parity_*|native_cli|native_desktop|move_verify)
+                catalog|catalog_scoped|harness|scenarios|parity_*|native_cli|native_desktop|move_verify|store_admission)
                     groups=("$*")
                     break ;;
             esac
@@ -365,12 +402,8 @@ run_gate_groups() {
     trap 'stop_gate_run 143' TERM
     trap 'stop_gate_run 129' HUP
     start_gate_group "$parent_run-1" build "${groups[0]}" "$@"
-    workers+=("$!")
-    wait_for_gate_build "${workers[0]}" "$shared/ready" "$((lease_wait + 1710))"
-    for ((group=1; group<${#groups[@]}; group++)); do
-        start_gate_group "$parent_run-$((group + 1))" test "${groups[group]}"
-        workers+=("$!")
-    done
+    running_workers[$last_worker]=0
+    wait_for_gate_build "$last_worker" "$shared/ready" "$((lease_wait + 1710))"
     wait_for_gate_groups || status=$?
     if $split_s5; then
         run_isolated_s5 '' || s5_status=$?
@@ -379,6 +412,7 @@ run_gate_groups() {
             run_isolated_s5 -retry || s5_status=$?
         fi
     fi
+    print_group_summary || { if (( status == 0 )); then status=1; fi; }
     if (( status != 0 )); then return "$status"; fi
     return "$s5_status"
 }
@@ -514,14 +548,19 @@ source_snapshot pack "$reference_dir" "$candidate" |
 
 # A remote terminal sends Ctrl-C to the remote process group and hangs it up
 # if the SSH connection drops. The remote EXIT trap owns container cleanup.
-dispatcher=$(declare -f gate_groups start_gate_group wait_for_gate_build wait_for_gate_groups stop_gate_run retire_gate_run split_s5_cases run_isolated_s5 run_gate_groups)
+dispatcher=$(declare -f gate_groups run_gate_planner start_gate_group wait_for_gate_build reap_one_worker wait_for_gate_groups print_group_summary stop_gate_run retire_gate_run split_s5_cases run_isolated_s5 run_gate_groups)
 dispatcher+=$'\nset -euo pipefail\numask 077\nrun_gate_groups "$@"'
-printf -v remote_command 'CHECKLIST_3I_PARITY_SCOPE=%q CHECKLIST_3I_CASES=%q CHECKLIST_3I_CANDIDATE=%q CHECKLIST_SERVICE_GATE_SLOTS=%q CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS=%q CHECKLIST_GATE_STRICT=%q bash -c %q -- %q %q %q' \
-    "$parity_scope" "$assembly_cases" "$candidate" "$slots" "$lease_wait" "$strict" "$dispatcher" "$root" "$run" "$(cat scripts/service-gates-remote.sh)"
+printf -v remote_command 'CHECKLIST_3I_PARITY_SCOPE=%q CHECKLIST_3I_CASES=%q CHECKLIST_3I_CANDIDATE=%q CHECKLIST_SERVICE_GATE_SLOTS=%q CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS=%q CHECKLIST_GATE_STRICT=%q CHECKLIST_GATE_PLANNER=%q bash -c %q -- %q %q %q' \
+    "$parity_scope" "$assembly_cases" "$candidate" "$slots" "$lease_wait" "$strict" "$(cat scripts/service_gates_plan.py)" "$dispatcher" "$root" "$run" "$(cat scripts/service-gates-remote.sh)"
 for gate in "${gates[@]}"; do printf -v remote_command '%s %q' "$remote_command" "$gate"; done
 status=0
 budget=$((2040 + lease_wait))
-if (( slots > 1 && ${#gates[@]} > 1 )); then budget=$((budget + 1050)); fi
+if [[ $selection != --linux-audit ]] && (( ${#gates[@]} > 1 )); then
+    waves=$(python3 -B scripts/service_gates_plan.py waves --slots "$slots" -- "${gates[@]}")
+    if (( waves > 1 || slots > 1 )); then
+        budget=$((budget + waves * 1050))
+    fi
+fi
 if [[ " ${gates[*]} " == *" scenarios "* && $assembly_cases != s5::s5_move_and_catalog
     && ,${assembly_cases:-s5::s5_move_and_catalog}, == *,s5::s5_move_and_catalog,* ]]; then
     budget=$((budget + 1050 + 2 * lease_wait))
