@@ -820,6 +820,19 @@ and expiry/refresh handling; the endpoint provides no interactive OAuth flow.
 transport if the client supports it, otherwise reload after a scope/generation change.
 `tools/call` goes through the same typed dispatch and authorization as HTTP. Return the
 existing MCP success/error envelope as structured output and the compatible text content.
+Trusted Checklist brokers and clients may negotiate a single internal wire representation
+on modern (`2026-07-28`) `POST /mcp` `tools/call` requests with the opt-in header
+`checklist-mcp-result-format: structured-v1` (CL-724). Duplicate or malformed values return
+HTTP 400; absent headers, legacy `2025-*` sessions, and unrecognized future tokens fall back
+to the full dual representation (`content` plus `structuredContent`). When negotiated, the
+server echoes `checklist-mcp-result-format: structured-v1` on the JSON or SSE response and
+omits the duplicate JSON-serialized `content[0]` text mirror while retaining any trailing
+non-duplicate content blocks (such as the pending-notes pickup line), enforcing authorization,
+decoded and expanded 16 MiB public reply bounds, `FrameBudget` memory charging, and
+backpressure through final serialization. The client transport compatibility boundary
+reconstructs `content[0]` from the exact `structuredContent` bytes before returning the
+public MCP reply and safely refuses oversized expansions (`RESULT_TOO_LARGE` for reads,
+`RECEIPT_UNAVAILABLE` preserving `command_id` and applied state for durable command receipts).
 When a tool accepts `project_id`, a supplied value must be a valid project identifier.
 Tool/domain failures set `isError`; malformed JSON-RPC, unsupported protocol headers and
 unknown RPC methods use protocol errors. Retain `checklist://service/status` and

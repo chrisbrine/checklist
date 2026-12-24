@@ -2,6 +2,7 @@
 
 pub mod reconciliation;
 pub mod recovery;
+pub mod wire_format;
 use axum::{
     http::{HeaderMap, HeaderValue, header},
     response::Response,
@@ -85,7 +86,8 @@ pub fn tool_result(error: bool, data: Value) -> Value {
     json!({"isError":error,"content":[{"type":"text","text":data.to_string()}],"structuredContent":data})
 }
 
-pub fn raw_tool_result(data: &str) -> String {
+#[cfg(test)]
+pub(crate) fn raw_tool_result(data: &str) -> String {
     let text = serde_json::to_string(data).expect("serialization of a string is infallible");
     format!(
         "{{\"isError\":false,\"content\":[{{\"type\":\"text\",\"text\":{text}}}],\"structuredContent\":{data}}}"

@@ -10,6 +10,7 @@ struct Exchange<'a> {
     headers: &'a HeaderMap,
     access: &'a str,
     subject: &'a Subject,
+    format: McpResultFormat,
 }
 
 pub(super) async fn exchange(State(registry): State<Registry>, request: Request) -> Response {
@@ -24,12 +25,16 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         Ok(version) => version,
         Err(response) => return response,
     };
+    let Some(format) = negotiate_result_format(headers, version == Some(MODERN)) else {
+        return invalid_request(&registry, ext);
+    };
     let scope = Exchange {
         registry: &registry,
         ext,
         headers,
         access,
         subject: &verified.subject,
+        format,
     };
     let limit = single(headers, "mcp-name")
         .ok()
@@ -149,10 +154,15 @@ impl Exchange<'_> {
             "resources/read" => self.read_resource(&id, params).await,
             _ => Err(self.rpc_error(Some(id.clone()), -32601, "Method not found", StatusCode::OK)),
         };
+        let format = if method == "tools/call" {
+            self.format
+        } else {
+            McpResultFormat::LegacyDual
+        };
         match result {
             Ok(result) => self
                 .registry
-                .render_result(self.ext, &id, sse, result, output),
+                .render_result(self.ext, &id, (sse, format), result, output),
             Err(response) => response,
         }
     }
@@ -183,8 +193,7 @@ impl Exchange<'_> {
         let Some(name) = params["name"].as_str() else {
             return Err(self.bad_params(Some(id.clone()), "Invalid tool name"));
         };
-        // Empty data accounts for both nested MCP envelopes and the
-        // quoted text copy. The store charges the data as it reads rows.
+        // Empty data accounts for nested MCP envelopes and the quoted text copy.
         let inbox_budget = if name == "session_inbox" {
             let bytes = mcp_inbox_budget(super::super::BOUNDED_RAW_BYTES, id, only_sse);
             InboxBudget {
@@ -195,14 +204,16 @@ impl Exchange<'_> {
             InboxBudget::default()
         };
         let call = ToolCall {
+            access: self.access,
             name,
             params,
             raw,
             inbox_budget,
             transport: self.ext.get(),
+            result_format: self.format,
         };
         let identity = &self.registry.0.config.identity;
-        let result = self.registry.call_tool(self.access, call, output).await;
+        let result = self.registry.call_tool(call, output).await;
         // CL-410 refreshes structured replies on replay. Raw handlers pass null here.
         let wait = name != "service_info";
         Ok(identity

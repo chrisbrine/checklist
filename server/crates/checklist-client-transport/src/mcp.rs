@@ -4,14 +4,14 @@ pub mod instructions;
 pub mod intent;
 pub mod listing;
 pub mod project_asset;
+pub(crate) mod result_format;
+#[cfg(test)]
+mod result_format_tests;
 
-use crate::{
-    Error, FRAME_BYTES,
-    http::{media_type, read_json, send, with_json},
-    sse::Sse,
-};
+use crate::{Error, http::{send, with_json}};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{RequestBuilder, Response, StatusCode};
+use checklist_domain::mcp_result_format::{MCP_RESULT_FORMAT_HEADER, MCP_RESULT_FORMAT_STRUCTURED_V1};
+use reqwest::RequestBuilder;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Map, Value, json};
 use std::{borrow::Cow, time::Duration};
@@ -39,9 +39,11 @@ pub async fn post(
             .ok_or(Error::Invalid("missing MCP name or resource URI"))?;
         request = request.header("mcp-name", header_value(value).as_ref());
     }
+    let compact = method == "tools/call";
+    if compact { request = request.header(MCP_RESULT_FORMAT_HEADER, MCP_RESULT_FORMAT_STRUCTURED_V1); }
     let request = with_json(request, &body)?;
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) { return Err(Error::Network); }
-    read_response(id, send(request).await?).await
+    result_format::read_response(id, send(request).await?, compact).await
 }
 #[derive(Serialize)]
 pub struct RequestBody<'a> { jsonrpc: &'static str, id: &'a Value, method: &'a str, params: BorrowedParams<'a> }
@@ -92,46 +94,6 @@ pub fn request_body<'a>(id: &'a Value, method: &'a str, params: &'a Value) -> Re
         Some(_) => return Err(Error::Invalid("invalid request metadata")),
     };
     Ok(RequestBody { jsonrpc: "2.0", id, method, params: BorrowedParams { fields, meta } })
-}
-
-async fn read_response(id: &Value, response: Response) -> Result<Value, Error> {
-    let status = response.status();
-    if status.is_redirection()
-        || status.is_server_error()
-        || matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-    {
-        return Err(Error::Http(status));
-    }
-    if status.is_success() && media_type(&response, "text/event-stream") {
-        return read_sse(id, response).await;
-    }
-    if !media_type(&response, "application/json") {
-        return Err(Error::Http(status));
-    }
-    validate_response(id, read_json(response).await?)
-}
-
-async fn read_sse(id: &Value, response: Response) -> Result<Value, Error> {
-    let mut stream = Sse::new(response, FRAME_BYTES)?;
-    while let Some(frame) = stream.next().await? {
-        let response: Value =
-            serde_json::from_str(&frame.data).map_err(|_| Error::Protocol("invalid MCP event"))?;
-        if response.get("id").is_some() || response["method"].as_str().is_none() {
-            return validate_response(id, response);
-        }
-    }
-    Err(Error::Network)
-}
-
-fn validate_response(id: &Value, response: Value) -> Result<Value, Error> {
-    let result = response.get("result").is_some();
-    let error = response["error"].is_object();
-    if response["jsonrpc"] != "2.0" || &response["id"] != id || result == error {
-        return Err(Error::Protocol(
-            "invalid MCP response or request ID mismatch",
-        ));
-    }
-    Ok(response)
 }
 
 fn header_value(value: &str) -> Cow<'_, str> {
@@ -186,14 +148,22 @@ pub fn unknown_outcome_for(
         "Command {command} outcome unknown. Check its receipt or reuse this ID with the original arguments."
     );
     let mut reply = tool_error(id, "COMMAND_OUTCOME_UNKNOWN", &text, Some(command));
-    let safe_id = |s: &str| !s.is_empty() && s.len() <= 512 && s.trim() == s && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
+    let safe_id = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 512
+            && s.trim() == s
+            && !s.bytes().any(|b| b < 0x20 || b == 0x7f)
+    };
     let method = method.filter(|m| safe_id(m));
     let project = project_id.filter(|p| safe_id(p));
     let mut read_args = json!({"command_id": command});
     if let Some(p) = project {
         read_args["project_id"] = json!(p);
-        if reply["result"]["structuredContent"]["recovery"]["next_action"]["tool"] == "command_status" {
-            reply["result"]["structuredContent"]["recovery"]["next_action"]["arguments"]["project_id"] = json!(p);
+        if reply["result"]["structuredContent"]["recovery"]["next_action"]["tool"]
+            == "command_status"
+        {
+            reply["result"]["structuredContent"]["recovery"]["next_action"]["arguments"]["project_id"] =
+                json!(p);
         }
     }
     let mut rec = json!({
@@ -285,7 +255,11 @@ mod tests {
     fn request_body_refuses_params_that_are_not_an_object() {
         let id = json!(7);
         for params in [json!([1, 2]), json!("task_get"), json!(3), json!(true)] {
-            assert_eq!(request_body(&id, "tools/call", &params).err(), Some(Error::Invalid("invalid request params")), "{params}");
+            assert_eq!(
+                request_body(&id, "tools/call", &params).err(),
+                Some(Error::Invalid("invalid request params")),
+                "{params}"
+            );
         }
     }
 
@@ -299,7 +273,10 @@ mod tests {
         assert_eq!(rec["method"], "task_edit");
         assert_eq!(rec["project_id"], "proj-1");
         assert_eq!(rec["next_read"]["tool"], "command_status");
-        assert_eq!(rec["next_read"]["arguments"], json!({"command_id": cmd, "project_id": "proj-1"}));
+        assert_eq!(
+            rec["next_read"]["arguments"],
+            json!({"command_id": cmd, "project_id": "proj-1"})
+        );
         let bad = unknown_outcome_for(json!(2), cmd, Some("bad\nsecret"), Some("bad\x00proj"));
         let brec = &bad["result"]["structuredContent"]["reconciliation"];
         assert!(brec.get("method").is_none() && brec.get("project_id").is_none());

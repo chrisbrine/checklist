@@ -166,15 +166,14 @@ async fn refresh_with_queued_frame(
 }
 
 pub fn decode_frame(bytes: &[u8]) -> io::Result<Value> {
+    use checklist_domain::mcp_result_format::{MAX_MCP_DECODED_BYTES, check_decoded_json_limits};
+    check_decoded_json_limits(bytes, MAX_MCP_DECODED_BYTES)
+        .map_err(|_| io::Error::other("Checklist JSON frame exceeds decoded limits"))?;
     serde_json::from_slice(bytes).map_err(|_| io::Error::other("invalid Checklist JSON frame"))
 }
 
 pub async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) -> io::Result<()> {
-    let mut frame =
-        serde_json::to_vec(value).map_err(|_| io::Error::other("invalid Checklist JSON"))?;
-    if frame.len() > FRAME_BYTES {
-        return Err(io::Error::other("Checklist JSON frame exceeds the limit"));
-    }
+    let mut frame = crate::mcp::result_format::write_bounded_json(value, FRAME_BYTES)?;
     frame.push(b'\n');
     output.write_all(&frame).await?;
     output.flush().await

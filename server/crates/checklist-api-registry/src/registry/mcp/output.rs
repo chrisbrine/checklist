@@ -1,58 +1,50 @@
+use super::super::{BOUNDED_RAW_BYTES, BoundedRawOutput};
 use super::*;
-use checklist_api::base::limits::encode_mcp_rpc;
 use checklist_api::base::mcp::reconciliation::{is_lock_contention, lock_contention_details};
 use checklist_api::base::mcp::recovery::{CallHint, decorate_with, format_tool_error};
-use checklist_api::base::mcp::rpc_result;
-pub(super) use checklist_api::base::mcp::{raw_tool_result, tool_result};
+pub(super) use checklist_api::base::mcp::tool_result;
+use checklist_api::base::mcp::wire_format::{self as wf, maybe_compact_tool_result as tool_res};
 use checklist_api::base::receipt::{self, ReceiptFault, ReceiptKind, explained_receipt};
-use checklist_domain::authority::FILE_SCOPE_PROOF_META;
-use checklist_domain::catalog_rules::ignored_revision;
-use checklist_domain::error_recovery::{intent_policy, write_outcome};
+use checklist_domain::{authority, catalog_rules, error_recovery};
 
 impl Registry {
     pub(super) fn render_result(
         &self,
         ext: &Extensions,
         id: &Value,
-        sse: bool,
-        result: Value,
-        output: ToolOutput,
+        (sse, format): (bool, McpResultFormat),
+        mut result: Value,
+        mut output: ToolOutput,
     ) -> Response {
-        let authority = output.authority;
-        let wire = match output.raw {
-            Some(raw) => rpc_result(id, &raw, sse),
-            None => encode_mcp_rpc(id, &result, sse),
+        let (auth, raw) = (output.authority.take(), output.raw.take());
+        let (is_tool, max) = (output.call.is_some(), BOUNDED_RAW_BYTES);
+        let wire = wf::encode_mcp_output(id, (sse, format), is_tool, &mut result, raw, max);
+        let mut res = match wire {
+            Ok(wire) => self.raw(ext, wire),
+            Err(_) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         };
-        let mut response = self.raw(ext, wire);
-        if !response.status().is_success()
-            && let Some(refusal) =
-                projection_refusal(&result, output.receipt_id.as_deref(), response.status())
-        {
-            let refusal = decorate_projection(
-                &result,
-                output.call.as_ref(),
-                output.applied_receipt,
-                refusal,
-            );
-            // The bounded refusal must still be delivered when the normal
-            // output pool is exhausted. Only the caller's RPC ID is echoed.
-            response = Response::new(Body::from(encode_mcp_rpc(id, &refusal, sse)));
-            response
-                .extensions_mut()
-                .insert(super::super::BoundedRawOutput);
-            let content_type = HeaderValue::from_static("application/json");
-            response
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, content_type);
-            no_store(&mut response);
+        let status = res.status();
+        let refusal = (!status.is_success())
+            .then(|| projection_refusal(&result, output.receipt_id.as_deref(), status))
+            .flatten()
+            .or_else(|| {
+                (is_tool && status == StatusCode::PAYLOAD_TOO_LARGE)
+                    .then(|| tool_failure(ReadError::Rule("RESULT_TOO_LARGE", json!({}))))
+            });
+        if let Some(refusal) = refusal {
+            let dec = decorate_projection(&result, &output, refusal);
+            let body = wf::encode_bounded_refusal(id, (sse, format), dec, max);
+            res = Response::new(Body::from(body));
+            res.extensions_mut().insert(BoundedRawOutput);
+            let ct = HeaderValue::from_static("application/json");
+            res.headers_mut().insert(header::CONTENT_TYPE, ct);
+            no_store(&mut res);
         }
-        if sse && response.status().is_success() {
-            sse_headers(&mut response);
+        wf::apply_wire_headers(&mut res, sse, format);
+        if let Some(authority) = auth {
+            protect_response(&mut res, authority);
         }
-        if let Some(authority) = authority {
-            protect_response(&mut response, authority);
-        }
-        response
+        res
     }
 }
 
@@ -93,17 +85,17 @@ pub(super) fn projection_refusal(
     });
     if let Some(id) = receipt_id {
         let fault = ReceiptFault::from_status(status);
-        let kind = ReceiptKind::of_receipt(structured);
-        return Some(tool_result(true, explained_receipt(id, fault, kind)));
+        let body = explained_receipt(id, fault, ReceiptKind::of_receipt(structured));
+        return Some(tool_result(true, body));
     }
     (code == Some("RESULT_TOO_LARGE"))
         .then(|| tool_failure(ReadError::Rule("RESULT_TOO_LARGE", json!({}))))
 }
 
-/// Project a receipt reply: bulk rows go raw and batch members are bounded.
 pub(super) fn settled_reply(
     status: StatusCode,
     mut value: Value,
+    format: McpResultFormat,
     output: &mut ToolOutput,
 ) -> Value {
     if commands::is_bulk_receipt(&value) {
@@ -111,25 +103,28 @@ pub(super) fn settled_reply(
             output.applied_receipt = true;
             value["write_outcome"] = json!("applied");
         }
-        let raw = commands::bulk_wire(value, super::super::BOUNDED_RAW_BYTES / 4);
-        output.raw = Some(raw_tool_result(&raw));
+        output.raw = Some(commands::bulk_wire(value, BOUNDED_RAW_BYTES / 4));
         return Value::Null;
     }
     if !receipt::bound_receipt(&mut value) {
         output.applied_receipt = value["command_outcome"] == "succeeded";
         let id = value["command_id"].as_str().unwrap_or_default();
-        let kind = ReceiptKind::of_receipt(&value);
-        return tool_result(true, explained_receipt(id, ReceiptFault::TooLarge, kind));
+        let err = explained_receipt(id, ReceiptFault::TooLarge, ReceiptKind::of_receipt(&value));
+        return tool_res(true, err, format);
     }
-    tool_result(!status.is_success(), value)
+    tool_res(!status.is_success(), value, format)
 }
 
 pub(super) fn tool_failure(error: ReadError) -> Value {
+    tool_failure_for(error, McpResultFormat::LegacyDual)
+}
+
+pub(super) fn tool_failure_for(error: ReadError, format: McpResultFormat) -> Value {
     let (code, details) = match error {
         ReadError::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, cause })) => {
             let fault = ReceiptFault::from_cause(cause.code(), cause.sqlstate());
-            let refusal = explained_receipt(&command_id, fault, ReceiptKind::Command);
-            return tool_result(true, refusal);
+            let body = explained_receipt(&command_id, fault, ReceiptKind::Command);
+            return tool_res(true, body, format);
         }
         ReadError::Auth(AuthError::Store(e)) if is_lock_contention(e.sqlstate()) => {
             (e.code(), lock_contention_details())
@@ -137,7 +132,8 @@ pub(super) fn tool_failure(error: ReadError) -> Value {
         ReadError::Auth(error) => (error.code(), json!({})),
         ReadError::Rule(code, details) => (code, details),
     };
-    tool_result(true, json!({"error": format_tool_error(code, details)}))
+    let body = json!({"error": format_tool_error(code, details)});
+    tool_res(true, body, format)
 }
 
 pub(super) fn decorate_reply(
@@ -153,37 +149,35 @@ pub(super) fn decorate_reply(
         args,
     };
     decorate_with(&mut result, &hint, applied, |code, out, det, err, id| {
-        let w = write_outcome(code, out, det, err);
-        let (retry, policy) = intent_policy(code.unwrap_or("OPERATION_ACCEPTED"), w, det, id);
-        (json!(w), retry, json!(policy))
+        let w = error_recovery::write_outcome(code, out, det, err);
+        let c = code.unwrap_or("OPERATION_ACCEPTED");
+        let (retry, pol) = error_recovery::intent_policy(c, w, det, id);
+        (json!(w), retry, json!(pol))
     });
     result
 }
 
-fn decorate_projection(
-    original: &Value,
-    call: Option<&(String, Value)>,
-    applied_receipt: bool,
-    refusal: Value,
-) -> Value {
-    let (tool, args) = call.map_or(("", &Value::Null), |(t, a)| (t.as_str(), a));
-    let permanent = refusal["structuredContent"]["error"]["details"]["retryable"] == false;
-    let succeeded = applied_receipt
+fn decorate_projection(original: &Value, output: &ToolOutput, refusal: Value) -> Value {
+    let (t, a) = output
+        .call
+        .as_ref()
+        .map_or(("", &Value::Null), |(t, a)| (t.as_str(), a));
+    let perm = refusal["structuredContent"]["error"]["details"]["retryable"] == false;
+    let ok = output.applied_receipt
         || (original["isError"] == false
             && original["structuredContent"]["command_outcome"] == "succeeded");
-    decorate_reply(tool, false, args, refusal, permanent && succeeded)
+    decorate_reply(t, false, a, refusal, perm && ok)
 }
 
 pub(super) fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
     if name == "command_status" {
-        let raw = args["command_id"].as_str().ok_or(Error::InvalidInput)?;
-        return raw.parse().map(ReceiptLocator::Command);
+        let id = args["command_id"].as_str().ok_or(Error::InvalidInput)?;
+        return id.parse().map(ReceiptLocator::Command);
     }
-    args["operation_id"]
+    let id = args["operation_id"]
         .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .map(ReceiptLocator::Operation)
-        .ok_or(Error::InvalidInput)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    id.map(ReceiptLocator::Operation).ok_or(Error::InvalidInput)
 }
 
 pub(super) fn command_input(
@@ -192,42 +186,38 @@ pub(super) fn command_input(
     call: &ToolCall<'_>,
 ) -> Result<commands::Input, Error> {
     let meta = &call.params["_meta"];
-    let transport_id: Option<CommandId> = match meta.get("checklist/command-id") {
-        Some(id) => Some(id.as_str().ok_or(Error::InvalidInput)?.parse()?),
-        None => None,
-    };
-    let ignore_revision = ignored_revision(tool.name, tool.read_only);
-    let mut input =
-        commands::Input::from_mcp_value(tool.name, args, call.raw, transport_id, ignore_revision)?;
-    input.file_scope_proof = meta.get(FILE_SCOPE_PROOF_META).cloned();
+    let tid = meta
+        .get("checklist/command-id")
+        .map(|id| id.as_str().ok_or(Error::InvalidInput)?.parse::<CommandId>())
+        .transpose()?;
+    let ignore = catalog_rules::ignored_revision(tool.name, tool.read_only);
+    let mut input = commands::Input::from_mcp_value(tool.name, args, call.raw, tid, ignore)?;
+    input.file_scope_proof = meta.get(authority::FILE_SCOPE_PROOF_META).cloned();
     Ok(input)
 }
 
 #[cfg(test)]
 #[test]
 fn raw_reply_keeps_the_source_encoding_in_both_copies() {
-    let source = r#"{"deliveries":[{"message":{"content":{"amount":1.2300e+03}}}]}"#;
-    let result = raw_tool_result(source);
-    let wire: BTreeMap<String, &RawValue> = serde_json::from_str(&result).unwrap();
-    assert_eq!(wire["structuredContent"].get(), source);
+    let src = r#"{"deliveries":[{"message":{"content":{"amount":1.2300e+03}}}]}"#;
+    let (fmt, mut null) = ((false, McpResultFormat::LegacyDual), Value::Null);
+    let raw = Some(src.to_owned());
+    let rpc = wf::encode_mcp_output(&json!(1), fmt, true, &mut null, raw, 4096).unwrap();
+    let env: BTreeMap<String, &RawValue> = serde_json::from_str(&rpc).unwrap();
+    let wire: BTreeMap<String, &RawValue> = serde_json::from_str(env["result"].get()).unwrap();
+    assert_eq!(wire["structuredContent"].get(), src);
     let content: Value = serde_json::from_str(wire["content"].get()).unwrap();
-    assert_eq!(content, json!([{"type":"text","text":source}]));
+    assert_eq!(content, json!([{"type":"text","text":src}]));
 }
 
 #[cfg(test)]
 #[tokio::test]
 async fn composed_egress_checks_every_captured_authority() {
     for (outer, inner) in [(true, true), (true, false), (false, true)] {
-        let mut response = Response::new(Body::from("bounded response"));
-        protect_response(
-            &mut response,
-            StreamAuthority::new(move || async move { inner }),
-        );
-        protect_response(
-            &mut response,
-            StreamAuthority::new(move || async move { outer }),
-        );
-        let proof = response.extensions().get::<StreamAuthority>().unwrap();
+        let mut res = Response::new(Body::from("bounded response"));
+        protect_response(&mut res, StreamAuthority::new(move || async move { inner }));
+        protect_response(&mut res, StreamAuthority::new(move || async move { outer }));
+        let proof = res.extensions().get::<StreamAuthority>().unwrap();
         assert_eq!(proof.check().await, outer && inner);
     }
 }
@@ -235,60 +225,53 @@ async fn composed_egress_checks_every_captured_authority() {
 #[cfg(test)]
 #[test]
 fn raw_committed_receipt_hitting_413_is_classified_as_applied_do_not_retry() {
-    let cmd = Uuid::new_v4().to_string();
-    let bulk_data = json!({"kind": "task_bulk_edit", "rows": []});
-    let mut output = ToolOutput::default();
-    let ok_body = json!({"command_id": cmd, "command_outcome": "succeeded", "data": bulk_data});
-    let reply = settled_reply(StatusCode::OK, ok_body, &mut output);
-    assert!(reply.is_null() && output.raw.is_some() && output.applied_receipt);
-
-    let call = ("task_bulk_edit".to_owned(), json!({"project_id": "proj-1"}));
-    let refusal = projection_refusal(&reply, Some(&cmd), StatusCode::PAYLOAD_TOO_LARGE).unwrap();
-    let decorated = decorate_projection(&reply, Some(&call), output.applied_receipt, refusal);
-    let data = &decorated["structuredContent"];
-    assert_eq!(data["error"]["code"], "RECEIPT_UNAVAILABLE");
-    assert_eq!(data["write_outcome"], "applied");
-    assert_eq!(data["recovery"]["write_outcome"], "applied");
-    assert_eq!(data["recovery"]["retry"]["retryable"], false);
-    assert_eq!(data["recovery"]["retry"]["intent_policy"], "do_not_retry");
-
-    let busy = projection_refusal(&reply, Some(&cmd), StatusCode::SERVICE_UNAVAILABLE).unwrap();
-    let transient = decorate_projection(&reply, Some(&call), output.applied_receipt, busy);
-    assert_eq!(transient["structuredContent"]["write_outcome"], "unknown");
+    let (cmd, fmt) = (Uuid::new_v4().to_string(), McpResultFormat::LegacyDual);
+    let bulk = json!({"kind": "task_bulk_edit", "rows": []});
+    let mut out = ToolOutput::default();
+    let ok = json!({"command_id": cmd, "command_outcome": "succeeded", "data": bulk});
+    let reply = settled_reply(StatusCode::OK, ok, fmt, &mut out);
+    assert!(reply.is_null() && out.raw.is_some() && out.applied_receipt);
+    out.call = Some(("task_bulk_edit".to_owned(), json!({"project_id": "proj-1"})));
+    let dec = |st| {
+        let r = projection_refusal(&reply, Some(&cmd), st).unwrap();
+        decorate_projection(&reply, &out, r)["structuredContent"].take()
+    };
+    let d = dec(StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(d["error"]["code"], "RECEIPT_UNAVAILABLE");
+    assert_eq!(d["write_outcome"], "applied");
+    assert_eq!(d["recovery"]["write_outcome"], "applied");
+    assert_eq!(d["recovery"]["retry"]["retryable"], false);
+    assert_eq!(d["recovery"]["retry"]["intent_policy"], "do_not_retry");
+    let tr = dec(StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(tr["write_outcome"], "unknown");
     assert_eq!(
-        transient["structuredContent"]["recovery"]["retry"]["intent_policy"],
+        tr["recovery"]["retry"]["intent_policy"],
         "reconcile_original_intent"
     );
-
     let mut failed_out = ToolOutput::default();
-    let rej_body = json!({"command_id": cmd, "command_outcome": "rejected", "data": bulk_data});
-    let _ = settled_reply(StatusCode::CONFLICT, rej_body, &mut failed_out);
+    let rej = json!({"command_id": cmd, "command_outcome": "rejected", "data": bulk});
+    let _ = settled_reply(StatusCode::CONFLICT, rej, fmt, &mut failed_out);
     assert!(!failed_out.applied_receipt);
 }
 
 #[cfg(test)]
 #[test]
 fn pending_notes_and_direct_rpc_encoding_preserve_wire_contract() {
+    use checklist_api::base::{limits::encode_mcp_rpc, mcp::rpc_result};
     use checklist_store_communication_service::communication::attach_pending_notes;
     let mut reply = tool_result(false, json!({"task": {"id": "t-1"}}));
-    let notes = json!({
-        "schema_version": 1, "status": "pending_pickup", "items": [],
-        "has_more": false, "skipped_malformed": 0, "count_system": 1
-    });
+    let notes = json!({"schema_version": 1, "status": "pending_pickup", "items": [], "has_more": false, "skipped_malformed": 0, "count_system": 1});
     attach_pending_notes(&mut reply, notes.clone());
-    let id = json!(9);
     for sse in [false, true] {
-        let encoded = encode_mcp_rpc(&id, &reply, sse);
-        assert_eq!(encoded, rpc_result(&id, &reply.to_string(), sse));
-        let json_part = encoded
+        let enc = encode_mcp_rpc(&json!(9), &reply, sse);
+        assert_eq!(enc, rpc_result(&json!(9), &reply.to_string(), sse));
+        let body = enc
             .strip_prefix("event: message\ndata: ")
-            .and_then(|rest| rest.strip_suffix("\n\n"))
-            .unwrap_or(&encoded);
-        let wire: Value = serde_json::from_str(json_part).unwrap();
-        assert_eq!(
-            wire["result"]["structuredContent"]["_checklist"]["pending_notes"],
-            notes
-        );
+            .and_then(|r| r.strip_suffix("\n\n"))
+            .unwrap_or(&enc);
+        let wire: Value = serde_json::from_str(body).unwrap();
+        let sc = &wire["result"]["structuredContent"];
+        assert_eq!(sc["_checklist"]["pending_notes"], notes);
         assert_eq!(wire["result"]["content"].as_array().unwrap().len(), 2);
     }
 }

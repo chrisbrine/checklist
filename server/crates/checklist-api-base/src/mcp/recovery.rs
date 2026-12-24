@@ -94,7 +94,10 @@ pub fn decorate_with(
 /// Decorate an MCP tool result in place with `write_outcome` and `recovery`,
 /// preserving existing `error.code`, `error.details`, `command_id`, and `command_outcome`.
 pub fn decorate_tool_reply(result: &mut Value, hint: &CallHint<'_>, spec: OutcomeSpec) {
-    let is_error = result["isError"] == true;
+    let (is_error, sync) = (
+        result["isError"] == true,
+        result.get("content").and_then(|c| c.get(0)).is_some(),
+    );
     let Some(data) = result
         .get_mut("structuredContent")
         .filter(|v| v.is_object())
@@ -106,8 +109,9 @@ pub fn decorate_tool_reply(result: &mut Value, hint: &CallHint<'_>, spec: Outcom
     } else {
         decorate_error(data, hint, &spec);
     }
-    let text = data.to_string();
-    if let Some(slot) = result["content"].get_mut(0) {
+    if let Some(text) = sync.then(|| data.to_string())
+        && let Some(slot) = result.get_mut("content").and_then(|c| c.get_mut(0))
+    {
         slot["text"] = json!(text);
     }
 }
@@ -182,8 +186,12 @@ fn decorate_error(data: &mut Value, hint: &CallHint<'_>, spec: &OutcomeSpec) {
             "advice": advice,
         }
     });
-    if let Some(rev) = current_rev { recovery["current_revision"] = json!(rev); }
-    if let Some(action) = next { recovery["next_action"] = action; }
+    if let Some(rev) = current_rev {
+        recovery["current_revision"] = json!(rev);
+    }
+    if let Some(action) = next {
+        recovery["next_action"] = action;
+    }
     data["write_outcome"] = spec.write_outcome.clone();
     data["recovery"] = recovery;
     super::reconciliation::attach_for_mcp(data, hint, true, &spec.code);

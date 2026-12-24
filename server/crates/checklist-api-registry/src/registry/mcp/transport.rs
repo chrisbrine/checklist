@@ -1,6 +1,7 @@
 use super::*;
 pub(super) use checklist_api::base::mcp::{
     accepts_only_sse, modern_headers, resource, sse_headers,
+    wire_format::{McpResultFormat, negotiate_result_format},
 };
 
 pub(in crate::registry) fn router(registry: Registry) -> Router {

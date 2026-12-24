@@ -227,7 +227,7 @@ fn has_nested_brace(text: &str, params_raw: Option<&str>) -> bool {
         || rest.as_bytes()[end..].contains(&b'{')
 }
 
-struct ByteCounter(usize);
+pub(crate) struct ByteCounter(pub(crate) usize);
 
 impl std::io::Write for ByteCounter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
