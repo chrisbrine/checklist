@@ -29,7 +29,7 @@ extension ConnectionModel {
     func handleWake() {
         guard credentialsEnabled else { return }
         if watchTask != nil, let client { Task { await client.wakeReconnect() } }
-        else if retryOnWake, !busy, !canReplace, streamStatus != .revoked { Task { await retryAfterWake() } }
+        else if retryOnWake, !busy, !canReplace, streamStatus != .revoked { Task { await connect() } }
     }
     func reconnect() {
         guard credentialsEnabled else { return }

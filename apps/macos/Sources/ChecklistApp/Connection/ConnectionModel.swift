@@ -7,7 +7,7 @@ import ChecklistPreferences
 
 @MainActor @Observable
 final class ConnectionModel {
-    var originText: String
+    var originText: String { didSet { if originText != oldValue { retryOnWake = false } } }
     var status = "Enter a server origin to connect."
     var identity: ServiceIdentity?
     var fingerprint: String?
@@ -33,6 +33,8 @@ final class ConnectionModel {
     @ObservationIgnored var watchTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
     @ObservationIgnored var retryOnWake = false
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored let retryDelay: Duration
     @ObservationIgnored var desktopAlerts: DesktopAlertDelivery?
     @ObservationIgnored var alertRefresh: Task<Void, Never>?
     @ObservationIgnored var reconcilingPending = false
@@ -49,10 +51,10 @@ final class ConnectionModel {
 
     init(
         windowSmoke: Bool, preferences: UserDefaults = .standard, client: ChecklistClient? = nil,
-        wakeNotifications: [(NotificationCenter, Notification.Name)]? = nil
+        wakeNotifications: [(NotificationCenter, Notification.Name)]? = nil, retryDelay: Duration = .seconds(10)
     ) {
         credentialsEnabled = !windowSmoke; startupPending = !windowSmoke
-        self.preferences = preferences; self.client = client
+        self.preferences = preferences; self.client = client; self.retryDelay = retryDelay
         originText = windowSmoke ? ServerOrigin.prefilled : preferences.string(forKey: "serverOrigin") ?? ServerOrigin.prefilled
         if windowSmoke { status = "Window smoke. Pairing is disabled in this bundle." }
         pendingObserver = observePendingChanges()
@@ -69,11 +71,10 @@ final class ConnectionModel {
     }
 
     func connect() async { await connect(initial: false) }
-    func retryAfterWake() async { await connect(initial: true) }
 
     private func connect(initial: Bool) async {
         guard !busy, credentialsEnabled else { return }
-        busy = true; retryOnWake = false
+        busy = true; retryOnWake = false; retryTask?.cancel()
         defer { busy = false; if watchTask == nil { startupPending = false } }
         do {
             let origin = try ServerOrigin(originText.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -87,7 +88,7 @@ final class ConnectionModel {
             show(probe)
             if probe.bound { startWatching(selected) }
         } catch is CancellationError { if initial { started = false } }
-        catch { noteConnectFailure(error, initial: initial) }
+        catch { noteConnectFailure(error) }
     }
 
     private func selectClient(for origin: ServerOrigin) async -> ChecklistClient? {
@@ -103,12 +104,16 @@ final class ConnectionModel {
         if streamStatus == .current { watcher?.refresh() } else { await selected.wakeReconnect() }
     }
 
-    private func noteConnectFailure(_ error: Error, initial: Bool) {
-        if initial, let clientError = error as? ClientError,
-           clientError.isTransientConnectionFailure || clientError == .signingUnavailable || clientError == .trust {
-            retryOnWake = true
-        }
+    private func noteConnectFailure(_ error: Error) {
         describe(error)
+        guard let failure = error as? ClientError else { return }
+        let passes = failure.isTransientConnectionFailure || failure == .signingUnavailable
+        retryOnWake = passes || failure == .trust
+        guard passes else { return }
+        retryTask = Task { [weak self, retryDelay] in
+            do { try await Task.sleep(for: retryDelay) } catch { return }
+            self?.handleWake()
+        }
     }
 
     func preparePairing() async {
@@ -176,6 +181,7 @@ final class ConnectionModel {
             } catch {
                 guard self?.client === client else { return }
                 self?.startupPending = false
+                if self?.streamStatus != .revoked, self?.streamStatus != .authenticationRequired { self?.update(.stale, from: client) }
                 self?.retryOnWake = (error as? ClientError) == .trust
                 self?.describe(error)
             }

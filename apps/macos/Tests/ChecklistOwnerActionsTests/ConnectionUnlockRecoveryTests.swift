@@ -60,6 +60,39 @@ final class ConnectionUnlockRecoveryTests: XCTestCase {
         XCTAssertEqual(harness.server.requests.count, requestsAtRevoke, "Revoked client must not auto-retry on wake")
     }
 
+    func testFailedReconnectIsTriedAgainOnWakeAndByItself() async throws {
+        for (delay, wakes) in [(Duration.seconds(60), true), (.milliseconds(50), false)] {
+            let harness = try ConnectionUnlockHarness()
+            defer { harness.cleanup() }
+            try await harness.pair()
+            let (connection, watcher, wakeCenter) = harness.makeConnection(retryDelay: delay)
+            defer { connection.watchTask?.cancel() }
+            harness.server.cutHandshakes(true)
+            await connection.connect()
+            await connection.connect()
+            XCTAssertNil(connection.watchTask)
+            XCTAssertTrue(connection.retryOnWake, "A failed Reconnect must not turn the retry off")
+
+            harness.server.cutHandshakes(false)
+            harness.device.permit()
+            if wakes { wakeCenter.post(name: NSWorkspace.didWakeNotification, object: nil) }
+            try await waitUntil { connection.streamStatus == .current && watcher.status == .current }
+        }
+    }
+
+    func testAnEditedServerAddressIsNotTriedWithoutTheOwner() async throws {
+        let harness = try ConnectionUnlockHarness()
+        defer { harness.cleanup() }
+        let (connection, _, wakeCenter) = harness.makeConnection(retryDelay: .seconds(60))
+        harness.server.cutHandshakes(true)
+        await connection.connect()
+        connection.originText += "0"
+        XCTAssertFalse(connection.retryOnWake)
+        wakeCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(connection.client === harness.client)
+    }
+
     func testCertificateFailureIsCheckedAgainOnWakeAndStillRefused() async throws {
         let (server, other) = (try LoopbackHTTPS(), try LoopbackHTTPS())
         defer { server.close(); other.close() }
@@ -110,6 +143,7 @@ private final class ConnectionUnlockHarness {
     private let preferences: UserDefaults
     private let streams = Record<LoopbackHTTPS.Reply>()
     private let state = LockedNetworkState()
+    private var models: [WatchModel] = []
 
     init() throws {
         server = try LoopbackHTTPS()
@@ -141,10 +175,13 @@ private final class ConnectionUnlockHarness {
     func revokeNextChallenge() { state.revoke() }
     func dropStream() throws { try XCTUnwrap(streams.values.last).drop() }
 
-    func startConnected() async throws -> (ConnectionModel, WatchModel, NotificationCenter) {
+    func pair() async throws {
         _ = try await client.probe()
         device.permit()
         try await client.pair(approvalID: service.approval, code: service.code, confirmedServerID: service.serverID)
+    }
+
+    func makeConnection(retryDelay: Duration = .seconds(10)) -> (ConnectionModel, WatchModel, NotificationCenter) {
         let wakeCenter = NotificationCenter()
         let watcher = WatchModel()
         let connection = ConnectionModel(
@@ -153,9 +190,16 @@ private final class ConnectionUnlockHarness {
                 (wakeCenter, .init("com.apple.screenIsUnlocked")),
                 (wakeCenter, NSWorkspace.didWakeNotification),
                 (wakeCenter, NSApplication.didBecomeActiveNotification),
-            ]
+            ], retryDelay: retryDelay
         )
         connection.watcher = watcher
+        models.append(watcher)
+        return (connection, watcher, wakeCenter)
+    }
+
+    func startConnected() async throws -> (ConnectionModel, WatchModel, NotificationCenter) {
+        try await pair()
+        let (connection, watcher, wakeCenter) = makeConnection()
         await connection.connect()
         let deadline = ContinuousClock.now + .seconds(5)
         while connection.streamStatus != .current && ContinuousClock.now < deadline {
