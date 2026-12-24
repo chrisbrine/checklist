@@ -8719,18 +8719,6 @@
       ]
     },
     {
-      "id": "560340424e25",
-      "sql": "WITH named AS MATERIALIZED ( SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[]) ), indexed AS ( INSERT INTO checklist.epic_incoming_refs (source_kind,source_id,source_project_id,target) SELECT $1,$2,$3,n.id FROM named n ON CONFLICT DO NOTHING ) SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))",
-      "sites": [
-        {
-          "crate": "checklist-store-records",
-          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
-          "function": "epic_references",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "561816d3368f",
       "sql": "SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal FROM checklist.media_records WHERE family='media_round_manifest_page' AND project_id=$1 AND round_id=$2 AND details->>'manifest_id'=$3 AND (details->>'ordinal')::bigint >= $4 ORDER BY ordinal NULLS FIRST LIMIT 16",
       "sites": [
@@ -11921,6 +11909,18 @@
           "crate": "checklist-store-media-intake",
           "file": "server/crates/checklist-store-media-intake/src/engine/files.rs",
           "function": "insert_link",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "744e5fa5f6eb",
+      "sql": "WITH named AS MATERIALIZED ( SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[]) ) SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))",
+      "sites": [
+        {
+          "crate": "checklist-store-records",
+          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
+          "function": "epic_references",
           "kind": "query"
         }
       ]
