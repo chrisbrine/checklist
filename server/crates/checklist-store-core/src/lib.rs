@@ -8,6 +8,7 @@ pub mod postgres;
 pub use error::{AuthError, Error, SqlState};
 pub use fence::{
     PoolBeginMetrics, begin_exclusive, begin_shared, lock_project_work, lock_record_order,
+    try_lock_project_work,
 };
 pub use installation::{
     Identity, InitialMode, Installation, Lane, check_identity, initialize, migrate,

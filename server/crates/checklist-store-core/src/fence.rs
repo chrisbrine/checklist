@@ -33,7 +33,9 @@ macro_rules! shared_snapshot_sql {
     ($acquire_lock_timeout:literal) => {
         concat!(
             "BEGIN ISOLATION LEVEL READ COMMITTED;\n",
-            "SET LOCAL lock_timeout = '", $acquire_lock_timeout, "';\n",
+            "SET LOCAL lock_timeout = '",
+            $acquire_lock_timeout,
+            "';\n",
             "SET LOCAL statement_timeout = '5s';\n",
             "SELECT pg_advisory_lock_shared(4849322660381414401);\n",
             "COMMIT;\n",
@@ -191,4 +193,47 @@ pub async fn lock_project_work(db: &mut PgConnection, project: &str) -> Result<(
         .await?
         .ok_or(Error::NotFound)?;
     Ok(())
+}
+
+/// Non-blocking form of `lock_project_work`. Returns `Ok(false)` immediately when
+/// another transaction holds the project work fence (SQLSTATE 55P03); on `Ok(false)`
+/// the caller's PostgreSQL transaction is aborted and must be rolled back.
+pub async fn try_lock_project_work(db: &mut PgConnection, project: &str) -> Result<bool, Error> {
+    if let Some(locked) = try_select_project_fence(db, project).await? {
+        return Ok(locked);
+    }
+    sqlx::query(
+        "INSERT INTO checklist.project_work_fences(project_id)
+         SELECT id FROM checklist.projects WHERE id=$1 ON CONFLICT DO NOTHING",
+    )
+    .bind(project)
+    .execute(&mut *db)
+    .await?;
+    try_select_project_fence(db, project)
+        .await?
+        .ok_or(Error::NotFound)
+}
+
+async fn try_select_project_fence(
+    db: &mut PgConnection,
+    project: &str,
+) -> Result<Option<bool>, Error> {
+    match sqlx::query_scalar::<_, String>(
+        "SELECT project_id::text FROM checklist.project_work_fences WHERE project_id=$1 FOR UPDATE NOWAIT",
+    )
+    .bind(project)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(_)) => Ok(Some(true)),
+        Ok(None) => Ok(None),
+        Err(error) => {
+            let error = Error::from(error);
+            if error.sqlstate() == Some("55P03") {
+                Ok(Some(false))
+            } else {
+                Err(error)
+            }
+        }
+    }
 }

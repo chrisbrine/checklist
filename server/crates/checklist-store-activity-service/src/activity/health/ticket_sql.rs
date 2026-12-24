@@ -15,6 +15,7 @@ static TICKET_READ_SQL: &str = "SELECT t.revision::bigint, s.category,
         WHERE t.project_id=$1 AND t.id=$2 AND NOT t.purged AND NOT t.trashed AND NOT t.archived";
 
 static TICKET_WRITE_SQL: OnceLock<String> = OnceLock::new();
+static TICKET_NOWAIT_SQL: OnceLock<String> = OnceLock::new();
 
 /// The plain read is a static literal; the locking form is built on first use.
 pub(super) fn ticket_sql(write: bool) -> &'static str {
@@ -23,6 +24,12 @@ pub(super) fn ticket_sql(write: bool) -> &'static str {
     } else {
         TICKET_READ_SQL
     }
+}
+
+/// Non-blocking write lock form used by the background health loop.
+pub(super) fn ticket_nowait_sql() -> &'static str {
+    TICKET_NOWAIT_SQL
+        .get_or_init(|| format!("{TICKET_READ_SQL} FOR UPDATE OF t NOWAIT FOR SHARE OF p NOWAIT"))
 }
 
 #[cfg(test)]
@@ -39,5 +46,11 @@ mod tests {
         );
         assert!(!locked.contains("{TICKET_READ_SQL}"));
         assert!(std::ptr::eq(ticket_sql(false), TICKET_READ_SQL));
+        let nowait = ticket_nowait_sql();
+        assert!(std::ptr::eq(nowait, ticket_nowait_sql()));
+        assert_eq!(
+            nowait,
+            format!("{TICKET_READ_SQL} FOR UPDATE OF t NOWAIT FOR SHARE OF p NOWAIT")
+        );
     }
 }

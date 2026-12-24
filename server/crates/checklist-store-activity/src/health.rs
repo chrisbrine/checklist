@@ -4,6 +4,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
 
+/// Whether the check sends the notes that are due, or only records that one is due.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HealthNotes {
+    #[default]
+    Withheld,
+    Sent,
+}
+
+/// Result of a non-blocking background work-health observation for one ticket.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HealthObservation {
+    Observed(bool),
+    AdmissionLocked,
+    ProjectLocked,
+    TicketLocked,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthAnswer {
+    pub expected_revision: i64,
+    pub request_id: String,
+    pub progress: Option<String>,
+    pub known_wait: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HealthTarget {
     pub kind: String,

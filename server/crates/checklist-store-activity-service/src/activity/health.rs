@@ -1,18 +1,19 @@
 mod lookup;
+mod nonblocking;
 mod observation;
 mod projection;
 mod reply;
 mod saving;
 mod ticket_sql;
+pub use nonblocking::try_observe_activity_health;
 pub use observation::observe_activity_health;
 use projection::view;
 pub use reply::{health_respond, reconcile_health_reply};
 use saving::{save, save_check, set_due};
 
-use super::ActivitySubject as Subject;
-use super::{ActivityRequest, AuthorizeActivity};
+use super::{ActivityRequest, ActivitySubject as Subject, AuthorizeActivity};
 use checklist_domain::{
-    activity::{Advisory, Check, Settings, assess},
+    activity::{Advisory, assess},
     communication::ProtectedNotice,
     identity::{Audience, identifier_valid},
 };
@@ -28,71 +29,12 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 pub use checklist_store_activity::health::{
-    HealthFacts, HealthLookup, HealthTarget, Progress, validate_settings,
+    HealthAnswer, HealthFacts, HealthLookup, HealthNotes, HealthObservation, HealthTarget,
+    Progress, validate_settings,
 };
-use checklist_store_activity::health_state::{Open, State, Wait};
-
-/// Whether the check sends the notes that are due, or only records that one is due.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum HealthNotes {
-    #[default]
-    Withheld,
-    Sent,
-}
-
-#[derive(sqlx::FromRow)]
-struct Ticket {
-    revision: i64,
-    category: String,
-    acceptance: i64,
-    manifest: Option<String>,
-    created: Option<i64>,
-    health: Option<Value>,
-    settings: Option<Value>,
-    settings_generation: Option<String>,
-    settings_changed_at: Option<i64>,
-}
-
-impl Ticket {
-    fn settings(&self) -> Result<Settings, Error> {
-        self.settings
-            .as_ref()
-            .map(validate_settings)
-            .transpose()
-            .map(|settings| settings.unwrap_or_default())
-            .map_err(|_| Error::Conflict)
-    }
-
-    fn eligible(&self, facts: &HealthFacts) -> bool {
-        facts.active_attention
-            && (!matches!(self.category.as_str(), "queued" | "parked" | "blocked")
-                || facts
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| target.kind == "attempt"))
-    }
-
-    fn inactive_outcome(&self) -> &'static str {
-        match self.category.as_str() {
-            "queued" => "ticket_queued",
-            "parked" => "ticket_parked",
-            "blocked" => "ticket_blocked",
-            _ => "ticket_inactive",
-        }
-    }
-
-    /// The state that this service saved. A record without `baseline` is from the retired Mac
-    /// service. It has other fields and says nothing about these checks, so it counts as none.
-    fn state(&self) -> Result<State, Error> {
-        self.health
-            .clone()
-            .filter(|saved| saved.get("baseline").is_some())
-            .map(serde_json::from_value)
-            .transpose()
-            .map(|state| state.unwrap_or_default())
-            .map_err(|_| Error::Conflict)
-    }
-}
+use checklist_store_activity::health_state::{
+    Open, State, Ticket, Wait, baseline, check, note_is_due,
+};
 
 #[derive(Deserialize, Serialize)]
 struct Request {
@@ -108,15 +50,6 @@ struct Request {
     outcome: Option<String>,
     #[serde(default)]
     response_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HealthAnswer {
-    pub expected_revision: i64,
-    pub request_id: String,
-    pub progress: Option<String>,
-    pub known_wait: Option<String>,
 }
 
 async fn ticket(
@@ -278,37 +211,6 @@ struct Observation<'a> {
     at: i64,
     incarnation: Uuid,
     notes: HealthNotes,
-}
-
-fn baseline(ticket: &Ticket, facts: &HealthFacts, old: Option<i64>, now: i64) -> i64 {
-    old.unwrap_or_else(|| {
-        facts
-            .progress
-            .as_ref()
-            .map(|p| p.at)
-            .or(ticket.created)
-            .unwrap_or(now)
-    })
-    .max(facts.progress.as_ref().map_or(i64::MIN, |p| p.at))
-    .max(ticket.settings_changed_at.unwrap_or(i64::MIN))
-    .min(now)
-}
-
-fn check(state: &State, ticket: &Ticket, facts: &HealthFacts, at: i64) -> Check {
-    if let Some(open) = &state.open {
-        Check::Requested {
-            deadline: open.deadline,
-            silence_recorded: open.silence_id.is_some(),
-        }
-    } else if let Some(wait) = &state.wait {
-        Check::ReportedWait {
-            since: wait.since.max(state.baseline),
-        }
-    } else {
-        Check::Idle {
-            since: baseline(ticket, facts, Some(state.baseline), at),
-        }
-    }
 }
 
 async fn notice(

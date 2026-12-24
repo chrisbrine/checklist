@@ -185,6 +185,7 @@ pub async fn due_health_targets(db: &mut PgConnection) -> Result<Vec<DueHealth>,
             "SELECT t.project_id::text AS project,t.id::text AS task,t.key::text AS key FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
              WHERE NOT p.archived AND NOT t.archived AND NOT t.purged AND NOT t.trashed
                AND t.health_due_at <= statement_timestamp()
-             ORDER BY t.health_due_at,t.project_id,t.id LIMIT 16",
+             ORDER BY t.health_due_at,t.project_id,t.id LIMIT 16
+             FOR SHARE OF t SKIP LOCKED",
         ).fetch_all(db).await?)
 }

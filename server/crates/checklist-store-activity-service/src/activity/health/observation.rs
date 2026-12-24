@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::{Postgres, Transaction};
 
 /// One trusted observation. The 3I worker supplies bounded candidate
 /// selection. This method enqueues pickup records and emits no native job.
@@ -13,7 +14,6 @@ pub async fn observe_activity_health(
     let (mut tx, _) = primary.begin(Lane::Write).await?;
     lock_project_work(&mut tx, project).await?;
     let selected = ticket(&mut tx, project, task, true).await?;
-    let facts = lookup.facts(&mut tx, project, task).await?;
     let observation = Observation {
         project,
         task,
@@ -21,7 +21,19 @@ pub async fn observe_activity_health(
         incarnation: primary.identity().incarnation,
         notes,
     };
-    let events = observe(&mut tx, observation, &selected, &facts).await?;
+    run_observation(tx, lookup, observation, &selected).await
+}
+
+pub(super) async fn run_observation(
+    mut tx: Transaction<'static, Postgres>,
+    lookup: &impl HealthLookup,
+    observation: Observation<'_>,
+    selected: &Ticket,
+) -> Result<bool, ReadError> {
+    let facts = lookup
+        .facts(&mut tx, observation.project, observation.task)
+        .await?;
+    let events = observe(&mut tx, observation, selected, &facts).await?;
     let changed = !events.is_empty();
     finish_transaction(tx, events, false).await?;
     Ok(changed)
@@ -80,15 +92,6 @@ async fn assess_and_note(
     }
     apply_assessment(db, input, ticket, facts, state, events).await?;
     Ok(assessed(state).next_check)
-}
-
-fn note_is_due(state: &State, advisory: Advisory) -> bool {
-    let open = state.open.as_ref();
-    match advisory {
-        Advisory::Request => true,
-        Advisory::NoResponse => open.is_some_and(|open| open.silence_id.is_none()),
-        _ => false,
-    }
 }
 
 async fn reconcile_observation(

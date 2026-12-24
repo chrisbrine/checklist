@@ -87,7 +87,11 @@ pub fn assess(settings: Settings, eligible: bool, check: Check, now: i64) -> Ass
             }
             Check::ReportedWait { since } => {
                 let due = since.saturating_add(interval);
-                (Advisory::ReportedWait, Some(due), now >= due)
+                (
+                    Advisory::ReportedWait,
+                    (now < due).then_some(due),
+                    now >= due,
+                )
             }
         }
     };
@@ -131,6 +135,24 @@ mod tests {
             assess(settings, false, requested, 1200).advisory,
             Advisory::Inactive
         );
+        let wait = Check::ReportedWait { since: 100 };
+        assert_eq!(
+            assess(settings, true, wait, 999),
+            Assessment {
+                advisory: Advisory::ReportedWait,
+                next_check: Some(1000),
+                attention: false,
+            }
+        );
+        assert_eq!(
+            assess(settings, true, wait, 1000),
+            Assessment {
+                advisory: Advisory::ReportedWait,
+                next_check: None,
+                attention: true,
+            }
+        );
+        assert_eq!(assess(settings, true, wait, 5000).next_check, None);
         assert!(settings.is_valid());
     }
 }

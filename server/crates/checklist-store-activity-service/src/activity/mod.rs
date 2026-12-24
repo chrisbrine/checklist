@@ -16,8 +16,9 @@ pub use checklist_store_activity::{
     HistoryQuery, HistorySubject, SnapshotWindow, Start,
 };
 pub use health::{
-    HealthAnswer, HealthFacts, HealthLookup, HealthNotes, HealthTarget, Progress, health_get,
-    health_respond, observe_activity_health, reconcile_health_reply, validate_settings,
+    HealthAnswer, HealthFacts, HealthLookup, HealthNotes, HealthObservation, HealthTarget,
+    Progress, health_get, health_respond, observe_activity_health, reconcile_health_reply,
+    try_observe_activity_health, validate_settings,
 };
 pub use history::activity_history;
 pub use stream::{

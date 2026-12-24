@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_activity::health_state::{next_check, note_withheld, state_name, target_value};
 
 pub(super) async fn view(
     db: &mut PgConnection,
@@ -16,7 +17,7 @@ pub(super) async fn view(
     let pending = saved.open.as_ref().filter(|_| current);
     let wait = saved.wait.as_ref().filter(|_| current);
     let state = state_name(&saved, facts, settings, active, current);
-    let target = target(facts);
+    let target = target_value(facts);
     let mut waits = facts.known_waits.clone();
     if let Some(wait) = wait {
         waits.push(
@@ -49,68 +50,6 @@ pub(super) async fn view(
     Ok(view)
 }
 
-fn note_withheld(saved: &State, active: bool, current: bool) -> bool {
-    active && current && saved.withheld
-}
-
-fn state_name(
-    saved: &State,
-    facts: &HealthFacts,
-    settings: Settings,
-    active: bool,
-    current: bool,
-) -> &'static str {
-    let pending = saved.open.as_ref().filter(|_| current);
-    if !active {
-        "inactive"
-    } else if !settings.enabled {
-        "paused"
-    } else if let Some(pending) = pending {
-        if pending.silence_id.is_some() {
-            "no_response"
-        } else {
-            "awaiting_response"
-        }
-    } else if facts.target.is_none() {
-        "missing_handler"
-    } else if saved.observed.is_none() {
-        "pending_check"
-    } else {
-        "current"
-    }
-}
-fn target(facts: &HealthFacts) -> Value {
-    facts.target.as_ref().map(|target| json!({
-        "kind":target.kind,"id":target.id,"phase":target.phase,"session_id":target.session_id,
-        "generation":target.generation.to_string()
-    })).unwrap_or_else(|| json!({
-        "kind":"missing_handler","id":"missing","phase":"unknown","session_id":"","generation":""
-    }))
-}
-fn next_check(
-    saved: &State,
-    ticket: &Ticket,
-    facts: &HealthFacts,
-    settings: Settings,
-    current: bool,
-    current_time: i64,
-) -> Option<i64> {
-    let pending = saved.open.as_ref().filter(|_| current);
-    let wait = saved.wait.as_ref().filter(|_| current);
-    let active = ticket.eligible(facts);
-    let interval = i64::from(settings.inactivity_minutes) * 60;
-    let waiting = pending.is_none_or(|item| item.silence_id.is_none());
-    if active && settings.enabled && waiting && !(current && saved.withheld) {
-        Some(pending.map(|item| item.deadline).unwrap_or_else(|| {
-            let observed = saved.observed.filter(|_| current).map(|_| saved.baseline);
-            baseline(ticket, facts, observed, current_time)
-                .max(wait.map_or(i64::MIN, |w| w.since))
-                .saturating_add(interval)
-        }))
-    } else {
-        None
-    }
-}
 async fn append_delivery(
     db: &mut PgConnection,
     project: &str,

@@ -33,11 +33,24 @@ mod tests {
     #[test]
     fn work_health_notes_are_off_unless_set() {
         let parse = |toml: &str| {
-            let settings = Figment::new().merge(Toml::string(toml));
-            settings.extract::<Settings>().unwrap().health_notes()
+            Figment::new()
+                .merge(Toml::string(toml))
+                .extract::<Settings>()
+                .map(|settings| settings.health_notes())
+                .map_err(|error| error.to_string())
         };
-        assert_eq!(parse(""), HealthNotes::Withheld);
-        assert_eq!(parse("work_health_notes = true"), HealthNotes::Sent);
+        assert_eq!(parse(""), Ok(HealthNotes::Withheld));
+        assert_eq!(
+            parse("work_health_notes = false"),
+            Ok(HealthNotes::Withheld)
+        );
+        assert_eq!(parse("work_health_notes = true"), Ok(HealthNotes::Sent));
+        assert_eq!(
+            parse("backup_interval_hours = 1\nwork_health_notes = true"),
+            Ok(HealthNotes::Sent)
+        );
+        assert!(parse("work_health_notes = \"true\"").is_err());
+        assert!(parse("work_health_notes = 1").is_err());
     }
 
     #[test]

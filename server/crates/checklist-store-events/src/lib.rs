@@ -132,35 +132,50 @@ pub async fn finish_transaction(
 }
 
 async fn refresh_health_targets(db: &mut PgConnection, events: &[EventDraft]) -> Result<(), Error> {
-    let health_targets: std::collections::BTreeSet<_> = events
-        .iter()
-        .filter_map(|event| {
-            (event.entity_kind.as_deref() == Some("task")
-                && matches!(
-                    event.kind.as_str(),
-                    "work_claimed"
-                        | "work_checkpoint"
-                        | "work_takeover"
-                        | "work_submitted"
-                        | "task_transitioned"
-                        | "review_recorded"
-                        | "task_completed"
-                ))
-            .then(|| Some((event.project_id.as_deref()?, event.entity_id.as_deref()?)))
-            .flatten()
-        })
-        .collect();
-    for (project, task) in health_targets {
+    let mut by_project: std::collections::BTreeMap<&str, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for event in events {
+        if is_health_refresh_event(event)
+            && let (Some(project), Some(task)) =
+                (event.project_id.as_deref(), event.entity_id.as_deref())
+        {
+            by_project.entry(project).or_default().push(task);
+        }
+    }
+    for (project, mut tasks) in by_project {
+        tasks.sort_unstable();
+        tasks.dedup();
         sqlx::query(
-            "UPDATE checklist.tickets SET health_due_at=LEAST(health_due_at,statement_timestamp())
-                 WHERE project_id=$1 AND id=$2 AND NOT archived AND NOT purged AND NOT trashed",
+            "UPDATE checklist.tickets t
+             SET health_due_at=LEAST(t.health_due_at,statement_timestamp())
+             FROM checklist.statuses s
+             WHERE t.project_id=$1 AND t.id=ANY($2::text[])
+               AND s.project_id=t.project_id AND s.id=t.status_id
+               AND (t.health_due_at IS NOT NULL OR t.details ? 'work_health'
+                    OR s.category IN ('active','review') OR t.active_attempt_id IS NOT NULL)
+               AND NOT t.archived AND NOT t.purged AND NOT t.trashed",
         )
         .bind(project)
-        .bind(task)
+        .bind(&tasks)
         .execute(&mut *db)
         .await?;
     }
     Ok(())
+}
+
+fn is_health_refresh_event(event: &EventDraft) -> bool {
+    event.entity_kind.as_deref() == Some("task")
+        && matches!(
+            event.kind.as_str(),
+            "work_claimed"
+                | "work_checkpoint"
+                | "work_takeover"
+                | "work_submitted"
+                | "task_transitioned"
+                | "status_remapped"
+                | "review_recorded"
+                | "task_completed"
+        )
 }
 
 async fn write_events(db: &mut PgConnection, events: Vec<EventDraft>) -> Result<(), Error> {
