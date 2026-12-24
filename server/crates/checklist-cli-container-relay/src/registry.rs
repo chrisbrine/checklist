@@ -117,7 +117,10 @@ impl Registry {
         if !live.still_serves(pickup.session, serving) {
             return Err(Outcome::ProcessChanged);
         }
-        self.limits.reserve(thread, Instant::now(), pickup)
+        self.limits
+            .reserve_if_live(thread, Instant::now(), pickup, |session| {
+                live.sessions.contains_key(&session)
+            })
     }
 
     pub(crate) fn confirm_wake(

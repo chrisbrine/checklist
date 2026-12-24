@@ -219,14 +219,15 @@ fn owes_reply(exp: &Value, sid: &str, role: Option<&str>, has_exact: bool) -> bo
     exp["responsible_role"].is_null() && !has_exact && any_pend
 }
 
-fn is_owner_direction(m: &DeliveryRow, unread: bool) -> bool {
+fn is_owner_dir(m: &DeliveryRow, unread: bool) -> bool {
     if unread {
-        return m.origin == "human_ui" || m.kind == "direction";
+        m.origin == "human_ui" || m.kind == "direction"
+    } else {
+        m.origin == "human_ui" && m.requires_action && !m.addressed
     }
-    m.origin == "human_ui" && m.requires_action && !m.addressed
 }
 
-fn is_unread_attention(m: &DeliveryRow, unread: bool) -> bool {
+fn is_unread_attn(m: &DeliveryRow, unread: bool) -> bool {
     unread
         && (m.requires_action
             || m.purpose
@@ -247,8 +248,7 @@ fn classify_group(
         .expected_response
         .as_ref()
         .is_some_and(|e| owes_reply(e, sid, role, exact));
-    let owner_dir = is_owner_direction(m, g.has_unread);
-    let attn = owner_dir || owes || is_unread_attention(m, g.has_unread);
+    let owner_dir = is_owner_dir(m, g.has_unread);
     g.expects_reply = owes;
     g.active_owner_dir = owner_dir;
     if owner_dir {
@@ -257,19 +257,11 @@ fn classify_group(
     if owes {
         out.expected_replies.push(g.clone());
     }
-    if attn {
+    if owner_dir || owes || is_unread_attn(m, g.has_unread) {
         out.unread_attention_count += usize::from(g.has_unread);
         out.needs_attention.push(g.clone());
     } else if g.has_unread {
         out.ordinary.push(g.clone());
-    }
-}
-
-fn attn_rank(d: &DeduplicatedDelivery) -> u8 {
-    match (d.active_owner_dir, d.expects_reply) {
-        (true, _) => 0,
-        (_, true) => 1,
-        _ => 2,
     }
 }
 
@@ -282,6 +274,9 @@ fn sort_prepared(out: &mut PreparedDeliveries) {
     out.owner_directions.sort_by(cmp_desc);
     out.expected_replies.sort_by(cmp_desc);
     out.ordinary.sort_by(cmp_desc);
-    out.needs_attention
-        .sort_by(|a, b| attn_rank(a).cmp(&attn_rank(b)).then_with(|| cmp_desc(a, b)));
+    out.needs_attention.sort_by(|a, b| {
+        (!a.active_owner_dir, !a.expects_reply)
+            .cmp(&(!b.active_owner_dir, !b.expects_reply))
+            .then_with(|| cmp_desc(a, b))
+    });
 }

@@ -30,6 +30,7 @@ pub(super) struct OrchHeaderRow {
     pub started_at: Option<String>,
     pub progress: Option<String>,
     pub connection_current: bool,
+    pub superseded_by_newer_session: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -149,7 +150,8 @@ impl OverviewDb {
         let open_reviews = load_open_reviews(db, project, &task_ids).await?;
         let latest_verdicts = load_latest_verdicts(db, project, &task_ids).await?;
         let owner_deps = load_owner_deps(db, project, &task_ids).await?;
-        let replies = load_outstanding_replies(db, project, &task_ids, caller_owner, caller_session).await?;
+        let replies =
+            load_outstanding_replies(db, project, &task_ids, caller_owner, caller_session).await?;
         Ok(Self {
             project_id: project.to_owned(),
             triage,
@@ -172,30 +174,11 @@ async fn load_active_orchestrator(
     project: &str,
     triage_id: &str,
 ) -> Result<Option<OrchHeaderRow>, ReadError> {
-    Ok(sqlx::query_as(
-        "SELECT o.id::text, o.session_id::text, s.provider,
-                COALESCE(o.details->>'actor_display', s.details->>'label') AS actor_display,
-                COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) AS binding_generation,
-                o.authorization_generation::bigint,
-                s.authorization_generation::bigint AS session_current_authorization_generation,
-                o.state,
-                to_char(o.started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at,
-                o.details->>'progress' AS progress,
-                COALESCE(o.state='active' AND s.state IN ('active','connected')
-                  AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation
-                  AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation)
-                  AND sp.status='active' AND g.issuer_id IS NOT NULL AND g.revoked_at IS NULL, false) AS connection_current
-         FROM checklist.triage_orchestrations o
-         JOIN checklist.sessions s ON s.id=o.session_id
-         LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id
-         LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id
-         WHERE o.project_id=$1 AND o.triage_id=$2 AND o.ended_at IS NULL
-         LIMIT 1",
-    )
-    .bind(project)
-    .bind(triage_id)
-    .fetch_optional(db)
-    .await?)
+    Ok(sqlx::query_as(include_str!("active_orchestrator.sql"))
+        .bind(project)
+        .bind(triage_id)
+        .fetch_optional(db)
+        .await?)
 }
 
 async fn load_members(

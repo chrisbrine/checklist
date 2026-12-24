@@ -353,4 +353,52 @@ async fn wakes_antigravity_gemini_threads_and_rejects_mismatched_provider() {
     assert_eq!(fake.inputs.borrow().len(), 1);
 }
 
+#[test]
+fn registry_releases_outstanding_wake_when_earlier_session_channel_is_gone() {
+    let case = Scenario::new(Provider::Claude);
+    let old = Pickup {
+        session: case.hint.recipient_session_id,
+        generation: case.serving.generation,
+        delivery: Uuid::new_v4(),
+        message: Uuid::new_v4(),
+    };
+    case.registry
+        .reserve_wake(&case.serving, THREAD, old)
+        .unwrap()
+        .confirm()
+        .unwrap();
+    case.registry.limits.finish(THREAD, true);
+    let new_sid = Uuid::new_v4();
+    let _new_ch = case.registry.register(
+        new_sid,
+        Serving {
+            shim_pid: 92,
+            provider_pid: 91,
+            ..case.serving.clone()
+        },
+    );
+    let next = Pickup {
+        session: new_sid,
+        generation: 1,
+        delivery: Uuid::new_v4(),
+        message: Uuid::new_v4(),
+    };
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(301);
+    let is_live = |sid| !case.registry.serving(sid).is_empty();
+    assert_eq!(
+        case.registry
+            .limits
+            .reserve_if_live(THREAD, later, next, is_live)
+            .err(),
+        Some(Outcome::Outstanding)
+    );
+    drop(case._channel);
+    assert!(
+        case.registry
+            .limits
+            .reserve_if_live(THREAD, later, next, is_live)
+            .is_ok()
+    );
+}
+
 mod pickup;

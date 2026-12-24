@@ -107,17 +107,28 @@ impl Default for Limits {
 }
 
 impl Limits {
+    #[cfg(test)]
     pub(crate) fn reserve<'a>(
         &'a self,
         thread: &'a str,
         now: Instant,
         pickup: Pickup,
     ) -> Result<Preflight<'a>, Outcome> {
+        self.reserve_if_live(thread, now, pickup, |_| true)
+    }
+
+    pub(crate) fn reserve_if_live<'a>(
+        &'a self,
+        thread: &'a str,
+        now: Instant,
+        pickup: Pickup,
+        session_live: impl FnOnce(Uuid) -> bool,
+    ) -> Result<Preflight<'a>, Outcome> {
         let mut attempts = self
             .attempts
             .lock()
             .map_err(|_| Outcome::StateUnavailable)?;
-        eligible(attempts.get(thread), now)?;
+        eligible(attempts.get(thread), now, pickup.session, session_live)?;
         attempts.retain(|_, attempt| {
             !matches!(attempt.state, State::Closed)
                 || now.duration_since(attempt.started) < COOLDOWN
@@ -170,7 +181,12 @@ impl Limits {
     }
 }
 
-fn eligible(attempt: Option<&Attempt>, now: Instant) -> Result<(), Outcome> {
+fn eligible(
+    attempt: Option<&Attempt>,
+    now: Instant,
+    pickup_session: Uuid,
+    session_live: impl FnOnce(Uuid) -> bool,
+) -> Result<(), Outcome> {
     let Some(attempt) = attempt else {
         return Ok(());
     };
@@ -182,6 +198,11 @@ fn eligible(attempt: Option<&Attempt>, now: Instant) -> Result<(), Outcome> {
     }
     match attempt.state {
         State::Closed => Ok(()),
+        State::Outstanding(pending)
+            if pending.session != pickup_session && !session_live(pending.session) =>
+        {
+            Ok(())
+        }
         State::Checking(_) | State::Sending(_) | State::Outstanding(_) => Err(Outcome::Outstanding),
     }
 }

@@ -1,4 +1,4 @@
-//! Delivery item formatting delegated to `checklist_store_core::next_actions` (CL-643, CL-721, CL-722).
+//! Delivery and CL-821 coordination item formatting for `my_work` (CL-643, CL-721, CL-722, CL-821).
 
 use super::super::delivery::DeduplicatedDelivery;
 use checklist_store_core::next_actions::{
@@ -53,4 +53,33 @@ pub(super) fn attn_item(
     });
     format_attention_delivery(&mut v, is_dir, d.has_unread, caps);
     v
+}
+
+pub(super) fn reconcile_coordination(items: &mut [Value]) {
+    for item in items {
+        reconcile_item(item);
+    }
+}
+
+fn reconcile_item(item: &mut Value) {
+    const DESC: &str =
+        "Take over your earlier session's active Triage for this verified conversation.";
+    const EARLIER_REASON: &str = "Confirm this is the same verified conversation continuing its earlier session's Triage before calling triage_orchestrate action=takeover; no authority moves without explicit takeover.";
+    const SUP_REASON: &str = "A newer live session of this verified conversation exists; take over the Triage from that newer session instead of resuming here.";
+    if item["held_by_earlier_session"] == true {
+        if item["action_template"]["tool"] != "triage_orchestrate" {
+            item["takeover_command"] = Value::Null;
+            return;
+        }
+        let args = item["takeover_command"]["arguments"].clone();
+        item["action_template"]["arguments"] = args.clone();
+        item["action_template"]["description"] = json!(DESC);
+        item["next_action"] =
+            json!({"tool": "triage_orchestrate", "kind": "command", "arguments": args});
+        item["judgment_needed"]["reason"] = json!(EARLIER_REASON);
+    } else if item["superseded_by_newer_session"] == true {
+        item["action_template"] = Value::Null;
+        item["next_action"] = item["next_read"].clone();
+        item["judgment_needed"]["reason"] = json!(SUP_REASON);
+    }
 }

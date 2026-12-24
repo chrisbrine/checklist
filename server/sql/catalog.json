@@ -3452,6 +3452,18 @@
       ]
     },
     {
+      "id": "1fb94aec55c9",
+      "sql": "SELECT DISTINCT ON (o.triage_id) o.triage_id::text, (o.details - 'execution_domain_digest'::text) || jsonb_strip_nulls(jsonb_build_object( 'id',o.id,'session_id',o.session_id,'revision',o.revision,'started_at',o.started_at, 'finished_at',o.ended_at,'previous_orchestration_id',o.prior_id,'state',o.state, 'binding_generation',COALESCE((o.details->>'binding_generation')::bigint,o.authorization_generation::bigint), 'authorization_generation',o.authorization_generation::bigint, 'session_current_authorization_generation',s.authorization_generation::bigint, 'session_authorization_generation',COALESCE(o.details->>'binding_generation',o.authorization_generation::text), 'provider',s.provider, 'superseded_by_newer_session',CASE WHEN sup.superseded THEN true END)), COALESCE(o.ended_at IS NULL AND o.state='active' AND NOT sup.superseded AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation AND sp.status='active' AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation) AND g.revoked_at IS NULL AND g.issuer_id IS NOT NULL,false) FROM checklist.triage_orchestrations o JOIN checklist.sessions s ON s.id=o.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id CROSS JOIN LATERAL ( SELECT o.ended_at IS NULL AND o.state='active' AND s.machine_id IS NOT NULL AND EXISTS ( SELECT 1 FROM checklist.sessions sn JOIN checklist.issuer_bindings io ON io.id=s.id JOIN checklist.issuer_bindings inew ON inew.id=sn.id AND inew.revoked_at IS NULL AND inew.created_at>io.created_at JOIN checklist.identity_broker_sessions bo ON bo.session_id=s.id JOIN checklist.identity_broker_sessions bn ON bn.session_id=sn.id JOIN checklist.session_projects spn ON spn.project_id=o.project_id AND spn.session_id=sn.id AND spn.status='active' JOIN checklist.project_grants gn ON gn.project_id=o.project_id AND gn.issuer_id=sn.id AND gn.revoked_at IS NULL WHERE sn.machine_id=s.machine_id AND sn.id<>s.id AND sn.ended_at IS NULL AND sn.state IN ('active','connected') AND s.provider IN ('codex','claude','gemini') AND sn.provider=s.provider AND sn.native_subagent_id IS NOT DISTINCT FROM s.native_subagent_id AND s.reported_uuid_collision IS NULL AND sn.reported_uuid_collision IS NULL AND bo.attestation->>'provider'=s.provider AND bo.attestation->>'native_installation'=s.native_installation AND bo.attestation->>'conversation'=s.native_conversation_id AND bo.attestation->>'subagent' IS NOT DISTINCT FROM s.native_subagent_id AND bn.attestation->>'provider'=sn.provider AND bn.attestation->>'native_installation'=sn.native_installation AND bn.attestation->>'conversation'=sn.native_conversation_id AND bn.attestation->>'subagent' IS NOT DISTINCT FROM sn.native_subagent_id AND NULLIF(bo.attestation->>'binding_scope','') IS NOT NULL AND bn.attestation->>'binding_scope'=bo.attestation->>'binding_scope' AND ((s.native_conversation_id IS NOT NULL AND sn.native_conversation_id=s.native_conversation_id) OR (s.reported_conversation_uuid IS NOT NULL AND sn.reported_conversation_uuid=s.reported_conversation_uuid AND s.native_subagent_id IS NULL AND sn.native_subagent_id IS NULL AND s.parent_session_id IS NULL AND sn.parent_session_id IS NULL)) ) AS superseded OFFSET 0 ) sup WHERE o.project_id=$1 AND o.triage_id=ANY($2::text[]) ORDER BY o.triage_id,(o.ended_at IS NULL) DESC,o.started_at DESC,o.id DESC",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/projection/details.rs",
+          "function": "fetch_orchestrations",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "1fbc65965909",
       "sql": "SELECT EXISTS(SELECT FROM checklist.human_requests WHERE project_id=$1 AND id=$2 AND details->>'review_request_id'=$3)",
       "sites": [
@@ -9350,18 +9362,6 @@
       ]
     },
     {
-      "id": "5b061be0bd71",
-      "sql": "SELECT jsonb_build_object('triage_id',t.id,'key',t.key,'name',t.name,'expected_revision',t.revision) FROM checklist.triage_orchestrations o JOIN checklist.triages t ON (t.project_id,t.id)=(o.project_id,o.triage_id) WHERE o.project_id=$1 AND o.session_id=$2 AND o.ended_at IS NULL AND o.state='active' AND NOT t.archived",
-      "sites": [
-        {
-          "crate": "checklist-store-triage",
-          "file": "server/crates/checklist-store-triage/src/work/orchestration/status.rs",
-          "function": "caller_orchestration",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "5b896c88e5ce",
       "sql": "SELECT id::text,triage_id::text AS triage,details->>'return_triage_id' AS return_triage FROM checklist.triage_memberships WHERE project_id=$1 AND task_id=$2 AND exited_at IS NULL",
       "sites": [
@@ -12496,6 +12496,18 @@
       ]
     },
     {
+      "id": "794d092fa1df",
+      "sql": "SELECT triage_id, key, name, expected_revision, orchestration_id, earlier_session_id, is_earlier FROM ( SELECT t.id::text AS triage_id, t.key, t.name, t.revision::bigint AS expected_revision, o.id::text AS orchestration_id, o.session_id::text AS earlier_session_id, false AS is_earlier, o.started_at, o.id AS orch_id FROM checklist.triage_orchestrations o JOIN checklist.triages t ON (t.project_id, t.id) = (o.project_id, o.triage_id) WHERE o.project_id = $1 AND o.session_id = $2 AND o.ended_at IS NULL AND o.state = 'active' AND NOT t.archived UNION ALL SELECT t.id::text AS triage_id, t.key, t.name, t.revision::bigint AS expected_revision, o.id::text AS orchestration_id, o.session_id::text AS earlier_session_id, true AS is_earlier, o.started_at, o.id AS orch_id FROM checklist.sessions sn JOIN checklist.issuer_bindings inew ON inew.id=sn.id AND inew.revoked_at IS NULL JOIN checklist.identity_broker_sessions bn ON bn.session_id=sn.id JOIN checklist.triage_orchestrations o ON o.project_id=$1 AND o.ended_at IS NULL AND o.state='active' AND o.session_id<>sn.id JOIN checklist.triages t ON (t.project_id,t.id)=(o.project_id,o.triage_id) AND NOT t.archived JOIN checklist.sessions so ON so.id=o.session_id JOIN checklist.issuer_bindings io ON io.id=so.id AND inew.created_at>io.created_at JOIN checklist.identity_broker_sessions bo ON bo.session_id=so.id WHERE $3 AND sn.id=$2 AND sn.machine_id IS NOT NULL AND sn.ended_at IS NULL AND sn.state IN ('active','connected') AND so.machine_id=sn.machine_id AND sn.provider IN ('codex','claude','gemini') AND so.provider=sn.provider AND so.native_subagent_id IS NOT DISTINCT FROM sn.native_subagent_id AND sn.reported_uuid_collision IS NULL AND so.reported_uuid_collision IS NULL AND bn.attestation->>'provider'=sn.provider AND bn.attestation->>'native_installation'=sn.native_installation AND bn.attestation->>'conversation'=sn.native_conversation_id AND bn.attestation->>'subagent' IS NOT DISTINCT FROM sn.native_subagent_id AND bo.attestation->>'provider'=so.provider AND bo.attestation->>'native_installation'=so.native_installation AND bo.attestation->>'conversation'=so.native_conversation_id AND bo.attestation->>'subagent' IS NOT DISTINCT FROM so.native_subagent_id AND NULLIF(bn.attestation->>'binding_scope','') IS NOT NULL AND bo.attestation->>'binding_scope'=bn.attestation->>'binding_scope' AND ((sn.native_conversation_id IS NOT NULL AND so.native_conversation_id=sn.native_conversation_id) OR (sn.reported_conversation_uuid IS NOT NULL AND so.reported_conversation_uuid=sn.reported_conversation_uuid AND sn.native_subagent_id IS NULL AND so.native_subagent_id IS NULL AND sn.parent_session_id IS NULL AND so.parent_session_id IS NULL)) ) matched ORDER BY is_earlier ASC, started_at DESC NULLS LAST, orch_id DESC LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/orchestration/status.rs",
+          "function": "caller_orchestration",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "795df2462dd0",
       "sql": "SELECT details->'form_history' FROM checklist.human_requests WHERE project_id=$1 AND task_id=$2 AND id=$3 AND details ? 'form_history'",
       "sites": [
@@ -13679,18 +13691,6 @@
       ]
     },
     {
-      "id": "85abfc945c6c",
-      "sql": "SELECT jsonb_build_object( 'project_id', q.project_id, 'triage_id', q.triage_id, 'key', q.key, 'name', q.name, 'revision', q.revision, 'member_count', q.members, 'progress', q.progress, 'recovery_required', q.recovery_required, 'responsible_role', 'coordinator', 'reason', CASE WHEN q.recovery_required THEN 'Orchestration authorization generation changed; explicit resume required.' ELSE 'Active Triage orchestrated by your session.' END, 'next_action', CASE WHEN q.recovery_required THEN jsonb_build_object('tool', 'triage_orchestrate', 'kind', 'command', 'arguments', jsonb_build_object('project_id', q.project_id, 'triage_id', q.triage_id, 'action', 'resume', 'expected_revision', q.revision, 'reason', 'Resume orchestration after session authorization generation changed')) ELSE jsonb_build_object('tool', 'triage_list', 'kind', 'read', 'arguments', jsonb_build_object('project_id', q.project_id, 'triage_id', q.triage_id, 'detail_level', 'full')) END ) FROM ( SELECT o.project_id::text AS project_id, g.id::text AS triage_id, g.key, g.name, g.revision::bigint AS revision, COALESCE(o.details->>'progress', '') AS progress, (o.authorization_generation::bigint <> $5 OR COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) <> $5 OR o.state <> 'active') AS recovery_required, (SELECT count(*) FROM checklist.triage_memberships m WHERE m.project_id = g.project_id AND m.triage_id = g.id AND m.exited_at IS NULL) AS members FROM checklist.triage_orchestrations o JOIN checklist.triages g ON g.project_id = o.project_id AND g.id = o.triage_id WHERE o.project_id = ANY($1::text[]) AND o.session_id = $2 AND o.ended_at IS NULL AND NOT g.archived ORDER BY g.name, g.id OFFSET $3 LIMIT $4 ) q",
-      "sites": [
-        {
-          "crate": "checklist-store-agent-service",
-          "file": "server/crates/checklist-store-agent-service/src/my_work/queries.rs",
-          "function": "load_orchestrated_triages",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "85d9d1396fd1",
       "sql": "UPDATE checklist.storage_jobs SET state='deleting' WHERE id=$1",
       "sites": [
@@ -14323,6 +14323,18 @@
           "crate": "checklist-store-triage",
           "file": "server/crates/checklist-store-triage/src/work/orchestration/native_binding.rs",
           "function": "read",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "8c3b4db461a0",
+      "sql": "SELECT o.id::text, o.session_id::text, s.provider, COALESCE(o.details->>'actor_display', s.details->>'label') AS actor_display, COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) AS binding_generation, o.authorization_generation::bigint, s.authorization_generation::bigint AS session_current_authorization_generation, o.state, to_char(o.started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, o.details->>'progress' AS progress, COALESCE(o.state='active' AND NOT sup.superseded AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation) AND sp.status='active' AND g.issuer_id IS NOT NULL AND g.revoked_at IS NULL, false) AS connection_current, sup.superseded AS superseded_by_newer_session FROM checklist.triage_orchestrations o JOIN checklist.sessions s ON s.id=o.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id CROSS JOIN LATERAL ( SELECT o.state='active' AND s.machine_id IS NOT NULL AND EXISTS ( SELECT 1 FROM checklist.sessions sn JOIN checklist.issuer_bindings io ON io.id=s.id JOIN checklist.issuer_bindings inew ON inew.id=sn.id AND inew.revoked_at IS NULL AND inew.created_at>io.created_at JOIN checklist.identity_broker_sessions bo ON bo.session_id=s.id JOIN checklist.identity_broker_sessions bn ON bn.session_id=sn.id JOIN checklist.session_projects spn ON spn.project_id=o.project_id AND spn.session_id=sn.id AND spn.status='active' JOIN checklist.project_grants gn ON gn.project_id=o.project_id AND gn.issuer_id=sn.id AND gn.revoked_at IS NULL WHERE sn.machine_id=s.machine_id AND sn.id<>s.id AND sn.ended_at IS NULL AND sn.state IN ('active','connected') AND s.provider IN ('codex','claude','gemini') AND sn.provider=s.provider AND sn.native_subagent_id IS NOT DISTINCT FROM s.native_subagent_id AND s.reported_uuid_collision IS NULL AND sn.reported_uuid_collision IS NULL AND bo.attestation->>'provider'=s.provider AND bo.attestation->>'native_installation'=s.native_installation AND bo.attestation->>'conversation'=s.native_conversation_id AND bo.attestation->>'subagent' IS NOT DISTINCT FROM s.native_subagent_id AND bn.attestation->>'provider'=sn.provider AND bn.attestation->>'native_installation'=sn.native_installation AND bn.attestation->>'conversation'=sn.native_conversation_id AND bn.attestation->>'subagent' IS NOT DISTINCT FROM sn.native_subagent_id AND NULLIF(bo.attestation->>'binding_scope','') IS NOT NULL AND bn.attestation->>'binding_scope'=bo.attestation->>'binding_scope' AND ((s.native_conversation_id IS NOT NULL AND sn.native_conversation_id=s.native_conversation_id) OR (s.reported_conversation_uuid IS NOT NULL AND sn.reported_conversation_uuid=s.reported_conversation_uuid AND s.native_subagent_id IS NULL AND sn.native_subagent_id IS NULL AND s.parent_session_id IS NULL AND sn.parent_session_id IS NULL)) ) AS superseded OFFSET 0 ) sup WHERE o.project_id=$1 AND o.triage_id=$2 AND o.ended_at IS NULL LIMIT 1",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/overview/db.rs",
+          "function": "load_active_orchestrator",
           "kind": "query_as"
         }
       ]
@@ -16942,18 +16954,6 @@
       ]
     },
     {
-      "id": "a4b721ee536d",
-      "sql": "SELECT o.id::text, o.session_id::text, s.provider, COALESCE(o.details->>'actor_display', s.details->>'label') AS actor_display, COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) AS binding_generation, o.authorization_generation::bigint, s.authorization_generation::bigint AS session_current_authorization_generation, o.state, to_char(o.started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, o.details->>'progress' AS progress, COALESCE(o.state='active' AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation) AND sp.status='active' AND g.issuer_id IS NOT NULL AND g.revoked_at IS NULL, false) AS connection_current FROM checklist.triage_orchestrations o JOIN checklist.sessions s ON s.id=o.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id WHERE o.project_id=$1 AND o.triage_id=$2 AND o.ended_at IS NULL LIMIT 1",
-      "sites": [
-        {
-          "crate": "checklist-store-triage",
-          "file": "server/crates/checklist-store-triage/src/work/overview/db.rs",
-          "function": "load_active_orchestrator",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "a4bde7a3b383",
       "sql": "SELECT o.id FROM checklist.storage_holds h JOIN checklist.operations o ON o.id=CASE WHEN pg_input_is_valid(substr(h.id,9),'uuid') THEN substr(h.id,9)::uuid END AND h.id='restore:' || o.id::text WHERE h.kind='restore_backup' AND h.state='active' AND o.method IN ('restore_preview','restore_create') AND o.state IN ('succeeded','failed') ORDER BY h.id LIMIT 16",
       "sites": [
@@ -19032,6 +19032,18 @@
       ]
     },
     {
+      "id": "bb3f52c474bd",
+      "sql": "SELECT jsonb_strip_nulls(jsonb_build_object( 'project_id', q.project_id, 'triage_id', q.triage_id, 'key', q.key, 'name', q.name, 'revision', q.revision, 'member_count', q.members, 'progress', q.progress, 'kind', CASE WHEN q.held_by_earlier_session THEN 'earlier_session_triage' END, 'recovery_required', q.recovery_required, 'held_by_earlier_session', CASE WHEN q.held_by_earlier_session THEN true END, 'earlier_session_id', CASE WHEN q.held_by_earlier_session THEN q.earlier_session_id END, 'orchestration_id', CASE WHEN q.held_by_earlier_session THEN q.orchestration_id END, 'orchestration_connection', CASE WHEN q.held_by_earlier_session THEN 'earlier_session' WHEN q.superseded_by_newer_session THEN 'recovery_required' END, 'superseded_by_newer_session', CASE WHEN q.superseded_by_newer_session THEN true END, 'responsible_role', 'coordinator', 'reason', CASE WHEN q.held_by_earlier_session THEN 'This verified conversation still holds active Triage ' || q.key || ' under earlier session ' || q.earlier_session_id || '; explicit takeover required.' WHEN q.superseded_by_newer_session THEN 'A newer live session of this verified conversation exists; take over the Triage from that newer session.' WHEN q.recovery_required THEN 'Orchestration authorization generation changed; explicit resume required.' ELSE 'Active Triage orchestrated by your session.' END, 'takeover_command', CASE WHEN q.held_by_earlier_session THEN jsonb_build_object('method', 'triage_orchestrate', 'arguments', jsonb_build_object( 'project_id', q.project_id, 'triage_id', q.triage_id, 'action', 'takeover', 'expected_revision', q.revision, 'reason', 'Same verified native conversation continuing Triage ' || q.key || ' from earlier session ' || q.earlier_session_id)) END, 'next_action', CASE WHEN q.held_by_earlier_session THEN jsonb_build_object('tool', 'triage_orchestrate', 'kind', 'command', 'arguments', jsonb_build_object( 'project_id', q.project_id, 'triage_id', q.triage_id, 'action', 'takeover', 'expected_revision', q.revision, 'reason', 'Same verified native conversation continuing Triage ' || q.key || ' from earlier session ' || q.earlier_session_id)) WHEN q.recovery_required AND NOT q.superseded_by_newer_session THEN jsonb_build_object('tool', 'triage_orchestrate', 'kind', 'command', 'arguments', jsonb_build_object( 'project_id', q.project_id, 'triage_id', q.triage_id, 'action', 'resume', 'expected_revision', q.revision, 'reason', 'Resume orchestration after session authorization generation changed')) ELSE jsonb_build_object('tool', 'triage_list', 'kind', 'read', 'arguments', jsonb_build_object( 'project_id', q.project_id, 'triage_id', q.triage_id, 'detail_level', 'full')) END )) FROM ( SELECT * FROM ( SELECT o.project_id::text AS project_id, g.id::text AS triage_id, g.key, g.name, g.revision::bigint AS revision, COALESCE(o.details->>'progress', '') AS progress, o.id::text AS orchestration_id, o.session_id::text AS earlier_session_id, false AS held_by_earlier_session, sup.superseded AS superseded_by_newer_session, (o.authorization_generation::bigint <> $5 OR COALESCE((o.details->>'binding_generation')::bigint, o.authorization_generation::bigint) <> $5 OR o.state <> 'active' OR sup.superseded) AS recovery_required, (SELECT count(*) FROM checklist.triage_memberships m WHERE m.project_id = g.project_id AND m.triage_id = g.id AND m.exited_at IS NULL) AS members FROM checklist.triage_orchestrations o JOIN checklist.triages g ON g.project_id = o.project_id AND g.id = o.triage_id JOIN checklist.sessions s ON s.id = o.session_id CROSS JOIN LATERAL ( SELECT o.state = 'active' AND s.machine_id IS NOT NULL AND EXISTS ( SELECT 1 FROM checklist.sessions sn JOIN checklist.issuer_bindings io ON io.id = s.id JOIN checklist.issuer_bindings inew ON inew.id = sn.id AND inew.revoked_at IS NULL AND inew.created_at > io.created_at JOIN checklist.identity_broker_sessions bo ON bo.session_id = s.id JOIN checklist.identity_broker_sessions bn ON bn.session_id = sn.id JOIN checklist.session_projects spn ON spn.project_id = o.project_id AND spn.session_id = sn.id AND spn.status = 'active' JOIN checklist.project_grants gn ON gn.project_id = o.project_id AND gn.issuer_id = sn.id AND gn.revoked_at IS NULL WHERE sn.machine_id = s.machine_id AND sn.id <> s.id AND sn.ended_at IS NULL AND sn.state IN ('active', 'connected') AND s.provider IN ('codex', 'claude', 'gemini') AND sn.provider = s.provider AND sn.native_subagent_id IS NOT DISTINCT FROM s.native_subagent_id AND s.reported_uuid_collision IS NULL AND sn.reported_uuid_collision IS NULL AND bo.attestation->>'provider' = s.provider AND bo.attestation->>'native_installation' = s.native_installation AND bo.attestation->>'conversation' = s.native_conversation_id AND bo.attestation->>'subagent' IS NOT DISTINCT FROM s.native_subagent_id AND bn.attestation->>'provider' = sn.provider AND bn.attestation->>'native_installation' = sn.native_installation AND bn.attestation->>'conversation' = sn.native_conversation_id AND bn.attestation->>'subagent' IS NOT DISTINCT FROM sn.native_subagent_id AND NULLIF(bo.attestation->>'binding_scope', '') IS NOT NULL AND bn.attestation->>'binding_scope' = bo.attestation->>'binding_scope' AND ((s.native_conversation_id IS NOT NULL AND sn.native_conversation_id = s.native_conversation_id) OR (s.reported_conversation_uuid IS NOT NULL AND sn.reported_conversation_uuid = s.reported_conversation_uuid AND s.native_subagent_id IS NULL AND sn.native_subagent_id IS NULL AND s.parent_session_id IS NULL AND sn.parent_session_id IS NULL)) ) AS superseded OFFSET 0 ) sup WHERE o.project_id = ANY($1::text[]) AND o.session_id = $2 AND o.ended_at IS NULL AND NOT g.archived UNION ALL SELECT o.project_id::text AS project_id, g.id::text AS triage_id, g.key, g.name, g.revision::bigint AS revision, COALESCE(o.details->>'progress', '') AS progress, o.id::text AS orchestration_id, o.session_id::text AS earlier_session_id, true AS held_by_earlier_session, false AS superseded_by_newer_session, true AS recovery_required, (SELECT count(*) FROM checklist.triage_memberships m WHERE m.project_id = g.project_id AND m.triage_id = g.id AND m.exited_at IS NULL) AS members FROM checklist.sessions sn JOIN checklist.issuer_bindings inew ON inew.id = sn.id AND inew.revoked_at IS NULL JOIN checklist.identity_broker_sessions bn ON bn.session_id = sn.id JOIN checklist.triage_orchestrations o ON o.project_id = ANY($1::text[]) AND o.ended_at IS NULL AND o.state = 'active' AND o.session_id <> sn.id JOIN checklist.triages g ON g.project_id = o.project_id AND g.id = o.triage_id AND NOT g.archived JOIN checklist.sessions so ON so.id = o.session_id JOIN checklist.issuer_bindings io ON io.id = so.id AND inew.created_at > io.created_at JOIN checklist.identity_broker_sessions bo ON bo.session_id = so.id WHERE sn.id = $2 AND sn.machine_id IS NOT NULL AND sn.ended_at IS NULL AND sn.state IN ('active', 'connected') AND so.machine_id = sn.machine_id AND sn.provider IN ('codex', 'claude', 'gemini') AND so.provider = sn.provider AND so.native_subagent_id IS NOT DISTINCT FROM sn.native_subagent_id AND sn.reported_uuid_collision IS NULL AND so.reported_uuid_collision IS NULL AND bn.attestation->>'provider' = sn.provider AND bn.attestation->>'native_installation' = sn.native_installation AND bn.attestation->>'conversation' = sn.native_conversation_id AND bn.attestation->>'subagent' IS NOT DISTINCT FROM sn.native_subagent_id AND bo.attestation->>'provider' = so.provider AND bo.attestation->>'native_installation' = so.native_installation AND bo.attestation->>'conversation' = so.native_conversation_id AND bo.attestation->>'subagent' IS NOT DISTINCT FROM so.native_subagent_id AND NULLIF(bn.attestation->>'binding_scope', '') IS NOT NULL AND bo.attestation->>'binding_scope' = bn.attestation->>'binding_scope' AND ((sn.native_conversation_id IS NOT NULL AND so.native_conversation_id = sn.native_conversation_id) OR (sn.reported_conversation_uuid IS NOT NULL AND so.reported_conversation_uuid = sn.reported_conversation_uuid AND sn.native_subagent_id IS NULL AND so.native_subagent_id IS NULL AND sn.parent_session_id IS NULL AND so.parent_session_id IS NULL)) ) combined ORDER BY combined.held_by_earlier_session DESC, combined.name, combined.triage_id OFFSET $3 LIMIT $4 ) q",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/my_work/queries.rs",
+          "function": "load_orchestrated_triages",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
       "id": "bb4e6828d466",
       "sql": "UPDATE checklist.deliveries SET push_state=CASE WHEN $4::text IS NULL THEN push_state ELSE 'relay_skipped' END, details=details || jsonb_strip_nulls(jsonb_build_object('resumed_from_delivery_id',$3::text, 'resumed_from_generation',$5::bigint,'resumed_native_closure_ref',$6::text, 'relay_skipped_for_delivery_id',$4::text)) WHERE project_id=$1 AND id=$2",
       "sites": [
@@ -19849,6 +19861,18 @@
           "crate": "checklist-store-agent-service",
           "file": "server/crates/checklist-store-agent-service/src/agents/received.rs",
           "function": "received_body",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "c3b1ad15367a",
+      "sql": "SELECT EXISTS ( SELECT 1 FROM checklist.sessions so JOIN checklist.issuer_bindings io ON io.id=so.id JOIN checklist.identity_broker_sessions bo ON bo.session_id=so.id JOIN checklist.sessions sn ON sn.machine_id=so.machine_id AND sn.id<>so.id AND sn.ended_at IS NULL AND sn.state IN ('active','connected') JOIN checklist.issuer_bindings inew ON inew.id=sn.id AND inew.revoked_at IS NULL AND inew.created_at>io.created_at JOIN checklist.identity_broker_sessions bn ON bn.session_id=sn.id JOIN checklist.session_projects spn ON spn.project_id=$1 AND spn.session_id=sn.id AND spn.status='active' JOIN checklist.project_grants gn ON gn.project_id=$1 AND gn.issuer_id=sn.id AND gn.revoked_at IS NULL WHERE so.id=$2 AND so.machine_id IS NOT NULL AND so.provider IN ('codex','claude','gemini') AND sn.provider=so.provider AND sn.native_subagent_id IS NOT DISTINCT FROM so.native_subagent_id AND so.reported_uuid_collision IS NULL AND sn.reported_uuid_collision IS NULL AND bo.attestation->>'provider'=so.provider AND bo.attestation->>'native_installation'=so.native_installation AND bo.attestation->>'conversation'=so.native_conversation_id AND bo.attestation->>'subagent' IS NOT DISTINCT FROM so.native_subagent_id AND bn.attestation->>'provider'=sn.provider AND bn.attestation->>'native_installation'=sn.native_installation AND bn.attestation->>'conversation'=sn.native_conversation_id AND bn.attestation->>'subagent' IS NOT DISTINCT FROM sn.native_subagent_id AND NULLIF(bo.attestation->>'binding_scope','') IS NOT NULL AND bn.attestation->>'binding_scope'=bo.attestation->>'binding_scope' AND ((so.native_conversation_id IS NOT NULL AND sn.native_conversation_id=so.native_conversation_id) OR (so.reported_conversation_uuid IS NOT NULL AND sn.reported_conversation_uuid=so.reported_conversation_uuid AND so.native_subagent_id IS NULL AND sn.native_subagent_id IS NULL AND so.parent_session_id IS NULL AND sn.parent_session_id IS NULL)) )",
+      "sites": [
+        {
+          "crate": "checklist-store-triage",
+          "file": "server/crates/checklist-store-triage/src/work/orchestration/status.rs",
+          "function": "active_connection_status",
           "kind": "query_scalar"
         }
       ]
@@ -22471,18 +22495,6 @@
       ]
     },
     {
-      "id": "ddfddbf7709a",
-      "sql": "SELECT DISTINCT ON (o.triage_id) o.triage_id::text, (o.details - 'execution_domain_digest'::text) || jsonb_strip_nulls(jsonb_build_object( 'id',o.id,'session_id',o.session_id,'revision',o.revision,'started_at',o.started_at, 'finished_at',o.ended_at,'previous_orchestration_id',o.prior_id,'state',o.state, 'binding_generation',COALESCE((o.details->>'binding_generation')::bigint,o.authorization_generation::bigint), 'authorization_generation',o.authorization_generation::bigint, 'session_current_authorization_generation',s.authorization_generation::bigint, 'session_authorization_generation',COALESCE(o.details->>'binding_generation',o.authorization_generation::text), 'provider',s.provider)), COALESCE(o.ended_at IS NULL AND o.state='active' AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation AND sp.status='active' AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation) AND g.revoked_at IS NULL AND g.issuer_id IS NOT NULL,false) FROM checklist.triage_orchestrations o JOIN checklist.sessions s ON s.id=o.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id WHERE o.project_id=$1 AND o.triage_id=ANY($2::text[]) ORDER BY o.triage_id,(o.ended_at IS NULL) DESC,o.started_at DESC,o.id DESC",
-      "sites": [
-        {
-          "crate": "checklist-store-triage",
-          "file": "server/crates/checklist-store-triage/src/work/projection/details.rs",
-          "function": "fetch_orchestrations",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "de1259c2283c",
       "sql": "SELECT id::text,details->>'fingerprint' FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND kind='ticket_cleanup_pass' ORDER BY storage_order DESC LIMIT 1",
       "sites": [
@@ -23157,6 +23169,18 @@
           "file": "server/crates/checklist-store-project-access/src/operations.rs",
           "function": "project_operation",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "e3f053346d0e",
+      "sql": "SELECT COALESCE( h.provider = c.provider AND h.native_subagent_id IS NOT DISTINCT FROM c.native_subagent_id AND ( (h.native_conversation_id IS NOT NULL AND h.native_conversation_id = c.native_conversation_id) OR ( h.reported_conversation_uuid IS NOT NULL AND h.conversation_proof_location IS NOT NULL AND c.conversation_proof_location IS NOT NULL AND h.reported_conversation_uuid = c.reported_conversation_uuid ) ), false ) FROM checklist.sessions h JOIN checklist.sessions c ON c.id = $2 WHERE h.id = $1",
+      "sites": [
+        {
+          "crate": "checklist-store-claim-stale",
+          "file": "server/crates/checklist-store-claim-stale/src/stale.rs",
+          "function": "same_native_conversation",
+          "kind": "query_scalar"
         }
       ]
     },

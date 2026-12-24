@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 
 static QUERY: OnceLock<String> = OnceLock::new();
 
-/// `native_recovery.sql` with its fragments expanded once.
 fn query() -> &'static str {
     QUERY.get_or_init(|| {
         include_str!("native_recovery.sql")
@@ -16,26 +15,32 @@ fn query() -> &'static str {
     })
 }
 
-/// Summarize the caller's latest verified resumption in the selected project.
-/// `triage` is the caller's orchestration as `caller_orchestration` returned it.
+/// Summarize verified resumptions and any earlier-session Triage notice (CL-821).
 pub(in crate::communication) async fn native_recovery(
     db: &mut PgConnection,
-    project: &str,
-    (session, generation): (&str, i64),
+    p: &str,
+    (sid, g): (&str, i64),
     triage: &Value,
 ) -> Result<Vec<Value>, Error> {
-    let orchestration = if triage["orchestration_connection"] == "recovery_required" {
+    let orch = if triage["orchestration_connection"] == "recovery_required" {
         triage.clone()
     } else {
-        json!(null)
+        Value::Null
     };
-    Ok(sqlx::query_scalar(query())
-        .bind(project)
-        .bind(session)
-        .bind(generation)
-        .bind(orchestration)
-        .fetch_all(db)
-        .await?)
+    let q = sqlx::query_scalar(query()).bind(p).bind(sid).bind(g);
+    let mut rows: Vec<Value> = q.bind(orch).fetch_all(db).await?;
+    if triage["held_by_earlier_session"] == true {
+        let e = triage["earlier_session_id"].as_str().unwrap_or("");
+        let t = triage["triage_id"].as_str().unwrap_or("");
+        rows.push(
+            json!({"summary_id": format!("earlier_session:{e}:{t}"), "project_id": p,
+            "session_id": sid, "earlier_session_id": triage["earlier_session_id"],
+            "claims_restored": false, "reading_is_acknowledgment": false, "authority_moved": false,
+            "released_claims": [], "recovery_required_orchestrations": [], "fenced_notices": [],
+            "earlier_session_orchestrations": [triage]}),
+        );
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

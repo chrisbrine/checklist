@@ -46,30 +46,11 @@ async fn fetch_orchestrations(
     p: &str,
     triages: &[&str],
 ) -> Result<HashMap<String, (Value, bool)>, Fault> {
-    let rows: Vec<(String, Value, bool)> = sqlx::query_as(
-        "SELECT DISTINCT ON (o.triage_id) o.triage_id::text,
-            (o.details - 'execution_domain_digest'::text) || jsonb_strip_nulls(jsonb_build_object(
-                'id',o.id,'session_id',o.session_id,'revision',o.revision,'started_at',o.started_at,
-                'finished_at',o.ended_at,'previous_orchestration_id',o.prior_id,'state',o.state,
-                'binding_generation',COALESCE((o.details->>'binding_generation')::bigint,o.authorization_generation::bigint),
-                'authorization_generation',o.authorization_generation::bigint,
-                'session_current_authorization_generation',s.authorization_generation::bigint,
-                'session_authorization_generation',COALESCE(o.details->>'binding_generation',o.authorization_generation::text),
-                'provider',s.provider)),
-            COALESCE(o.ended_at IS NULL AND o.state='active' AND s.state IN ('active','connected') AND s.ended_at IS NULL
-                AND s.authorization_generation=o.authorization_generation AND sp.status='active'
-                AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation)
-                AND g.revoked_at IS NULL AND g.issuer_id IS NOT NULL,false)
-         FROM checklist.triage_orchestrations o JOIN checklist.sessions s ON s.id=o.session_id
-         LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id
-         LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id
-         WHERE o.project_id=$1 AND o.triage_id=ANY($2::text[])
-         ORDER BY o.triage_id,(o.ended_at IS NULL) DESC,o.started_at DESC,o.id DESC",
-    )
-    .bind(p)
-    .bind(triages)
-    .fetch_all(&mut *db)
-    .await?;
+    let rows: Vec<(String, Value, bool)> = sqlx::query_as(include_str!("fetch_orchestrations.sql"))
+        .bind(p)
+        .bind(triages)
+        .fetch_all(&mut *db)
+        .await?;
     Ok(rows
         .into_iter()
         .map(|(triage, orch, current)| (triage, (orch, current)))
@@ -77,27 +58,28 @@ async fn fetch_orchestrations(
 }
 
 fn apply_orchestration(result: &mut Value, orchestration: Option<(Value, bool)>) {
-    let mut active = false;
     result["orchestrator"] = Value::Null;
-    if let Some((orchestration, current)) = orchestration {
-        if orchestration["state"] == "active" {
-            active = true;
-            result["orchestrator"] = json!({
-                "session_id": orchestration["session_id"],
-                "orchestration_id": orchestration["id"],
-                "provider": orchestration["provider"],
-                "actor_display": orchestration["actor_display"],
-                "started_at": orchestration["started_at"],
-            });
-            let connection = if current {
-                "current"
-            } else {
-                "recovery_required"
-            };
-            result["orchestration_connection"] = json!(connection);
-        }
-        result["orchestration"] = orchestration;
+    let Some((orchestration, current)) = orchestration else {
+        result["plan"] = json!(true);
+        return;
+    };
+    let active = orchestration["state"] == "active";
+    if active {
+        result["orchestrator"] = json!({
+            "session_id": orchestration["session_id"],
+            "orchestration_id": orchestration["id"],
+            "provider": orchestration["provider"],
+            "actor_display": orchestration["actor_display"],
+            "started_at": orchestration["started_at"],
+        });
+        let connection = if current {
+            "current"
+        } else {
+            "recovery_required"
+        };
+        result["orchestration_connection"] = json!(connection);
     }
+    result["orchestration"] = orchestration;
     result["plan"] = json!(!active);
 }
 

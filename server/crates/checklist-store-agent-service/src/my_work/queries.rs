@@ -60,13 +60,8 @@ async fn run_scoped(
     if s.project_ids.is_empty() {
         return Ok(PagedValues::default());
     }
-    let items = q
-        .bind(s.project_ids)
-        .bind(s.session_id)
-        .bind(s.limit + 1)
-        .bind(off)
-        .fetch_all(db)
-        .await?;
+    let q = q.bind(s.project_ids).bind(s.session_id).bind(s.limit + 1);
+    let items = q.bind(off).fetch_all(db).await?;
     Ok(PagedValues::from_values(items, s.limit, off))
 }
 
@@ -77,21 +72,20 @@ pub(super) async fn load_projects(
     if pids.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let rows: Vec<(String, String, String, i64)> = query_as(include_str!("sql/projects.sql"))
-        .bind(pids)
-        .fetch_all(db)
-        .await?;
-    let mk = |(id, key_prefix, name, _): (String, String, String, i64)| {
-        (
+    let q = query_as::<_, (String, String, String, i64)>(include_str!("sql/projects.sql"));
+    let rows = q.bind(pids).fetch_all(db).await?;
+    let mut out = BTreeMap::new();
+    for (id, key_prefix, name, _) in rows {
+        out.insert(
             id.clone(),
             ProjectMeta {
                 id,
                 key_prefix,
                 name,
             },
-        )
-    };
-    Ok(rows.into_iter().map(mk).collect())
+        );
+    }
+    Ok(out)
 }
 
 pub(super) async fn load_active_attempts(
@@ -104,24 +98,22 @@ pub(super) async fn load_active_attempts(
     if pids.is_empty() {
         return Ok((PagedValues::default(), PagedValues::default()));
     }
-    let mut rows: Vec<(bool, Value)> = query_as(include_str!("sql/active_attempts.sql"))
-        .bind(sid)
-        .bind(pids)
-        .bind(off)
-        .bind(ATTEMPT_LIMIT + 1)
-        .bind(generation)
-        .fetch_all(db)
-        .await?;
+    let q = query_as::<_, (bool, Value)>(include_str!("sql/active_attempts.sql"));
+    let q = q.bind(sid).bind(pids).bind(off).bind(ATTEMPT_LIMIT + 1);
+    let mut rows = q.bind(generation).fetch_all(db).await?;
     let has_more = rows.len() as i64 > ATTEMPT_LIMIT;
     rows.truncate(ATTEMPT_LIMIT as usize);
     let next_offset = off + rows.len() as i64;
     let (revs, impls): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(r, _)| *r);
-    let pv = |v: Vec<(bool, Value)>| PagedValues {
-        items: v.into_iter().map(|(_, x)| x).collect(),
-        has_more,
-        next_offset,
+    let mk = |v: Vec<(bool, Value)>| {
+        let items = v.into_iter().map(|(_, x)| x).collect();
+        PagedValues {
+            items,
+            has_more,
+            next_offset,
+        }
     };
-    Ok((pv(impls), pv(revs)))
+    Ok((mk(impls), mk(revs)))
 }
 
 pub(super) async fn load_orchestrated_triages(
@@ -134,27 +126,32 @@ pub(super) async fn load_orchestrated_triages(
     if pids.is_empty() {
         return Ok(PagedValues::default());
     }
-    let items: Vec<Value> = qs(include_str!("sql/orchestrated_triages.sql"))
-        .bind(pids)
+    let q = qs(include_str!("sql/orchestrated_triages.sql")).bind(pids);
+    let q = q
         .bind(sid)
         .bind(off)
         .bind(TRIAGE_LIMIT + 1)
-        .bind(generation)
-        .fetch_all(db)
-        .await?;
-    Ok(PagedValues::from_values(items, TRIAGE_LIMIT, off))
+        .bind(generation);
+    Ok(PagedValues::from_values(
+        q.fetch_all(db).await?,
+        TRIAGE_LIMIT,
+        off,
+    ))
 }
 
-const ANS_SQL: &str = include_str!("sql/answered_requests.sql");
-const BLK_SQL: &str = include_str!("sql/blocked_coworkers.sql");
-const PLN_SQL: &str = include_str!("sql/planned_assignments.sql");
+const ANS: &str = include_str!("sql/answered_requests.sql");
+const BLK: &str = include_str!("sql/blocked_coworkers.sql");
+const RET: &str = include_str!("sql/returned_reviews.sql");
+const FLD: &str = include_str!("sql/failed_cleanups.sql");
+const PLN: &str = include_str!("sql/planned_assignments.sql");
+const ELG: &str = include_str!("sql/eligible_reviews.sql");
 const QUEUE_SQL: [(&str, &str); 6] = [
-    ("answered_requests", ANS_SQL),
-    ("blocked_coworkers", BLK_SQL),
-    ("returned_reviews", include_str!("sql/returned_reviews.sql")),
-    ("failed_cleanups", include_str!("sql/failed_cleanups.sql")),
-    ("planned_assignments", PLN_SQL),
-    ("eligible_reviews", include_str!("sql/eligible_reviews.sql")),
+    ("answered_requests", ANS),
+    ("blocked_coworkers", BLK),
+    ("returned_reviews", RET),
+    ("failed_cleanups", FLD),
+    ("planned_assignments", PLN),
+    ("eligible_reviews", ELG),
 ];
 
 pub(super) async fn load_queue_sections(
@@ -229,12 +226,9 @@ pub(super) async fn load_deliveries_scan(
         before.map(|w| w.id.as_str()),
         before.map(|w| w.project_id.as_str()),
     );
-    let mut rows: Vec<DeliveryRow> = query_as(include_str!("sql/deliveries_scan.sql"))
-        .bind(sid)
-        .bind(generation)
-        .bind(pids)
-        .bind(state)
-        .bind(ts)
+    let q = query_as::<_, DeliveryRow>(include_str!("sql/deliveries_scan.sql"));
+    let q = q.bind(sid).bind(generation).bind(pids).bind(state).bind(ts);
+    let mut rows = q
         .bind(id)
         .bind(pid)
         .bind(DELIVERY_SCAN_LIMIT + 1)
@@ -242,8 +236,7 @@ pub(super) async fn load_deliveries_scan(
         .await?;
     let scan_truncated = rows.len() as i64 > DELIVERY_SCAN_LIMIT;
     rows.truncate(DELIVERY_SCAN_LIMIT as usize);
-    let scanned_count = rows.len();
-    let last_watermark = rows.last().map(DeliveryRow::watermark);
+    let (scanned_count, last_watermark) = (rows.len(), rows.last().map(DeliveryRow::watermark));
     Ok(ScannedDeliveries {
         rows,
         scanned_count,
@@ -263,12 +256,9 @@ pub(super) async fn load_outstanding_replies(
         return Ok(PagedValues::default());
     }
     let cap = limit.clamp(1, 50);
-    let items: Vec<Value> = qs(include_str!("sql/outstanding_replies.sql"))
+    let q = qs(include_str!("sql/outstanding_replies.sql"))
         .bind(sid)
-        .bind(pids)
-        .bind(cap + 1)
-        .bind(off)
-        .fetch_all(db)
-        .await?;
+        .bind(pids);
+    let items: Vec<Value> = q.bind(cap + 1).bind(off).fetch_all(db).await?;
     Ok(PagedValues::from_values(items, cap, off))
 }

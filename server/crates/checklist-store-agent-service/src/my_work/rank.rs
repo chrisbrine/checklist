@@ -13,7 +13,7 @@ use checklist_store_core::next_actions::{
     format_recommended_next_step,
 };
 use checklist_store_projects::ReadError;
-use format::{attn_item, msg_row};
+use format::{attn_item, msg_row, reconcile_coordination};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -34,7 +34,6 @@ impl AssembleInput<'_> {
     fn sec(&self, key: &str) -> &[Value] {
         self.paged.get(key).map_or(&[], |v| v.items.as_slice())
     }
-
     fn pv(&self, key: &str) -> &PagedValues {
         static EMPTY: PagedValues = PagedValues {
             items: Vec::new(),
@@ -52,55 +51,51 @@ pub(super) fn assemble_reply(mut i: AssembleInput<'_>) -> Result<Value, ReadErro
             enrich_section(name, &mut pv.items, &caps);
         }
     }
+    if let Some(pv) = i.paged.get_mut("coordination") {
+        reconcile_coordination(&mut pv.items);
+    }
+    fn sl(v: &[DeduplicatedDelivery], off: i64, cap: usize) -> &[DeduplicatedDelivery] {
+        let s = (off as usize).min(v.len());
+        &v[s..(s + cap).min(v.len())]
+    }
     let (cap, d, c) = (i.limit.max(1), &i.deliveries, &i.base_cursor);
-    let off = |k| c.section_offset(k);
-    let o = sl(&d.owner_directions, off("owner_directions"), cap);
-    let r = sl(&d.expected_replies, off("pending_replies_owed"), cap);
-    let a = sl(&d.needs_attention, off("needs_attention"), cap);
+    let (o, r, a) = (
+        sl(
+            &d.owner_directions,
+            c.section_offset("owner_directions"),
+            cap,
+        ),
+        sl(
+            &d.expected_replies,
+            c.section_offset("pending_replies_owed"),
+            cap,
+        ),
+        sl(&d.needs_attention, c.section_offset("needs_attention"), cap),
+    );
     let ord = &d.ordinary[..cap.min(d.ordinary.len())];
-    let last_wm = ord.last().map(|x| &x.watermark);
-    let ret = ([o.len(), r.len(), a.len(), ord.len()], last_wm);
+    let ret = (
+        [o.len(), r.len(), a.len(), ord.len()],
+        ord.last().map(|x| &x.watermark),
+    );
     let dm = build_delivery_meta(&i.signer, c, d, i.projects_truncated, ret)?;
-    let attention = build_attention(o, r, &i, &caps);
+    let mut attn: Vec<Value> = o.iter().map(|x| attn_item(x, true, &caps)).collect();
+    for k in &PAGED_NAMES[..4] {
+        attn.extend(i.sec(k).iter().cloned());
+    }
+    attn.extend(r.iter().map(|x| attn_item(x, false, &caps)));
+    attn.sort_by_key(|v| v["priority_rank"].as_i64().unwrap_or(99));
     let msgs = (
         a.iter().map(|x| msg_row(x, true, &caps)).collect(),
         ord.iter().map(|x| msg_row(x, false, &caps)).collect(),
     );
-    let meta = build_meta(&i, &dm, attention.len())?;
-    let rec = pick_recommended(&attention, &i, &meta);
+    let meta = build_meta(&i, &dm, attn.len())?;
+    let rec = pick_recommended(&attn, &i, &meta);
     Ok(envelope(
         &i,
         (&dm, meta),
-        (build_counts(&i), rec, attention),
+        (build_counts(&i), rec, attn),
         msgs,
     ))
-}
-
-fn sl(v: &[DeduplicatedDelivery], off: i64, cap: usize) -> &[DeduplicatedDelivery] {
-    let start = (off as usize).min(v.len());
-    &v[start..(start + cap).min(v.len())]
-}
-
-const ATTN_PAGED: &[&str] = &[
-    "answered_requests",
-    "returned_reviews",
-    "blocked_coworkers",
-    "failed_cleanups",
-];
-
-fn build_attention(
-    owners: &[DeduplicatedDelivery],
-    replies: &[DeduplicatedDelivery],
-    i: &AssembleInput<'_>,
-    caps: &CallerCapabilities,
-) -> Vec<Value> {
-    let mut out: Vec<Value> = owners.iter().map(|d| attn_item(d, true, caps)).collect();
-    for k in ATTN_PAGED {
-        out.extend(i.sec(k).iter().cloned());
-    }
-    out.extend(replies.iter().map(|d| attn_item(d, false, caps)));
-    out.sort_by_key(|v| v["priority_rank"].as_i64().unwrap_or(99));
-    out
 }
 
 type CompOut = (Value, Value, (bool, bool), Option<Value>);
@@ -132,8 +127,8 @@ fn build_meta(
     for &name in PAGED_NAMES {
         pm.push((name, paged_section(sg, c, name, i.pv(name), pc)?));
     }
-    let attn_parts = [&s[0], &pm[0].1, &pm[1].1, &pm[2].1, &s[1], &pm[3].1];
-    let am = combine_attn(attn_ret, &attn_parts, fb);
+    let parts = [&s[0], &pm[0].1, &pm[1].1, &pm[2].1, &s[1], &pm[3].1];
+    let am = combine_attn(attn_ret, &parts, fb);
     let q_lb = i.deliveries.queued_scan_truncated || i.projects_truncated;
     let lbs = collect_lbs(&am, dm, &pm, q_lb);
     let mut list: Vec<(&str, &SectionMeta)> = vec![
@@ -145,61 +140,54 @@ fn build_meta(
     ];
     list.extend(pm.iter().map(|(n, m)| (*n, m)));
     let u_cont = am.action().cloned().or_else(|| fb.map(|(_, a)| a.clone()));
-    let co = build_completeness(
-        &i.deliveries,
-        i.projects_truncated,
-        &list,
-        lbs,
-        u_cont.clone(),
-    );
+    let (d, pt) = (&i.deliveries, i.projects_truncated);
+    let co = build_completeness(d, pt, &list, lbs, u_cont.clone());
     let sugg = &pm[PAGED_NAMES.len() - 1].1;
-    Ok(MetaOut(
-        co,
-        u_cont,
-        sugg.has_more,
-        sugg.cursor().map(str::to_owned),
-    ))
+    let cur = sugg.cursor().map(str::to_owned);
+    Ok(MetaOut(co, u_cont, sugg.has_more, cur))
 }
 
-fn combine_attn(
-    returned: usize,
-    list: &[&SectionMeta],
-    fb: Option<&(String, Value)>,
-) -> SectionMeta {
-    let next = list
+fn combine_attn(ret: usize, list: &[&SectionMeta], fb: Option<&(String, Value)>) -> SectionMeta {
+    let pick = list
         .iter()
         .find(|m| m.local_more)
-        .or_else(|| list.iter().find(|m| m.next.is_some()))
-        .and_then(|m| m.next.clone())
-        .or_else(|| fb.cloned());
-    let count = list.iter().map(|m| m.count).sum();
-    let lb = list.iter().any(|m| m.is_lower_bound);
-    let more = list.iter().any(|m| m.has_more);
-    let loc = list.iter().any(|m| m.local_more);
-    SectionMeta::new((returned, count), (lb, more, loc), next)
+        .or_else(|| list.iter().find(|m| m.next.is_some()));
+    let next = pick.and_then(|m| m.next.clone()).or_else(|| fb.cloned());
+    let cnt = list.iter().map(|m| m.count).sum();
+    let flags = (
+        list.iter().any(|m| m.is_lower_bound),
+        list.iter().any(|m| m.has_more),
+        list.iter().any(|m| m.local_more),
+    );
+    SectionMeta::new((ret, cnt), flags, next)
 }
 
 fn collect_lbs(
     attn: &SectionMeta,
     dm: &DeliverySliceMeta,
     pm: &[(&'static str, SectionMeta)],
-    q_bound: bool,
+    qb: bool,
 ) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    let pairs = [
+    let head = [
         (attn.is_lower_bound, "urgent_attention"),
         (dm.0[0].is_lower_bound, "owner_directions"),
         (dm.0[1].is_lower_bound, "pending_replies_owed"),
     ];
-    out.extend(pairs.into_iter().filter_map(|(f, k)| f.then_some(k)));
-    out.extend(pm.iter().filter(|(_, m)| m.is_lower_bound).map(|(n, _)| {
-        if *n == "coordination" {
+    let mut out: Vec<_> = head
+        .into_iter()
+        .filter_map(|(f, k)| f.then_some(k))
+        .collect();
+    for (n, m) in pm {
+        if !m.is_lower_bound {
+            continue;
+        }
+        out.push(if *n == "coordination" {
             "coordination_triages"
         } else {
             *n
-        }
-    }));
-    if q_bound {
+        });
+    }
+    if qb {
         out.extend(["unread_messages_attention", "unread_messages_ordinary"]);
     }
     out
@@ -211,7 +199,7 @@ fn build_counts(i: &AssembleInput<'_>) -> Value {
         i.deliveries.expected_replies.len(),
     );
     let n = |k| i.sec(k).len();
-    let urgent = od + owed + ATTN_PAGED.iter().copied().map(n).sum::<usize>();
+    let urgent = od + owed + PAGED_NAMES[..4].iter().copied().map(n).sum::<usize>();
     let cw = |k| i.coordination_waits[k].as_array().map_or(0, Vec::len);
     json!({
         "urgent_attention": urgent, "owner_directions": od, "answered_requests": n("answered_requests"),
@@ -240,14 +228,14 @@ fn envelope(
         .map(|p| json!({"id": p.id, "key_prefix": p.key_prefix, "name": p.name}))
         .collect();
     let (na, om) = (&dm.0[2], &dm.0[3]);
-    let scope = json!({
-        "project_id": i.explicit_project, "explicit_scope": i.explicit_project.is_some(),
-        "include_suggestions": i.signer.include_suggestions,
-        "project_count": projs.len(), "total_authorized_projects": i.total_authorized_projects,
-        "projects_truncated": i.projects_truncated, "projects": projs
-    });
     json!({
-        "scope": scope, "counts": counts, "completeness": meta.0.0, "sections": meta.0.1,
+        "scope": {
+            "project_id": i.explicit_project, "explicit_scope": i.explicit_project.is_some(),
+            "include_suggestions": i.signer.include_suggestions,
+            "project_count": projs.len(), "total_authorized_projects": i.total_authorized_projects,
+            "projects_truncated": i.projects_truncated, "projects": projs
+        },
+        "counts": counts, "completeness": meta.0.0, "sections": meta.0.1,
         "recommended_next_step": rec, "attention": attn,
         "active_claims": i.sec("active_claims"), "active_reviews": i.sec("active_reviews"),
         "eligible_reviews": i.sec("eligible_reviews"), "coordination": i.sec("coordination"),
@@ -266,13 +254,17 @@ fn envelope(
 }
 
 fn pick_recommended(attn: &[Value], i: &AssembleInput<'_>, meta: &MetaOut) -> Value {
-    let (unchecked, queue_complete) = meta.0.2;
+    let (unchecked, qok) = meta.0.2;
     if let Some(item) = attn.first() {
         return format_recommended_next_step(item, unchecked);
     }
     if unchecked {
-        let msg = "Bounded scan stopped before checking all candidates; follow next_action to inspect remaining urgent work.";
-        return format_incomplete_scan(i.explicit_project, true, msg, meta.1.as_ref());
+        return format_incomplete_scan(
+            i.explicit_project,
+            true,
+            "Bounded scan stopped before checking all candidates; follow next_action to inspect remaining urgent work.",
+            meta.1.as_ref(),
+        );
     }
     let chosen = i
         .sec("coordination")
@@ -290,9 +282,13 @@ fn pick_recommended(attn: &[Value], i: &AssembleInput<'_>, meta: &MetaOut) -> Va
     if let Some(item) = chosen {
         return format_recommended_next_step(item, false);
     }
-    if !queue_complete {
-        let msg = "Bounded work section stopped before checking all candidates; follow next_action to inspect remaining work.";
-        return format_incomplete_scan(i.explicit_project, false, msg, meta.0.3.as_ref());
+    if !qok {
+        return format_incomplete_scan(
+            i.explicit_project,
+            false,
+            "Bounded work section stopped before checking all candidates; follow next_action to inspect remaining work.",
+            meta.0.3.as_ref(),
+        );
     }
     format_idle()
 }
