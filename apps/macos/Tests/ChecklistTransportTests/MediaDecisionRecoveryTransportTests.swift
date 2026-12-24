@@ -60,12 +60,16 @@ extension TransportTests {
         for foreign in ["foreign-410", "wrong-410", "duplicate-410", "html-410"] {
             receiptReply.add(foreign)
             await assertRefused(410) { _ = try await client.recoverCommand(id) }
+            let afterForeign = await client.retiredExpiredCommand(id)
             let stillThere = try await client.featureCommand(for: scope)
+            XCTAssertFalse(afterForeign, "\(method) marked expired on \(foreign)")
             XCTAssertEqual(stillThere?.id, id, "\(method) retired on \(foreign)")
         }
         receiptReply.add("own-410")
         await assertRefused(410) { _ = try await client.recoverCommand(id) }
+        let markedExpired = await client.retiredExpiredCommand(id)
         let afterOwn410 = try await client.featureCommand(for: scope)
+        XCTAssertTrue(markedExpired)
         XCTAssertNil(afterOwn410)
     }
 
@@ -83,6 +87,8 @@ extension TransportTests {
             receiptReply.add("own-410")
             await assertRefused(410) { _ = try await client.recoverCommand(id) }
             let duringFlight = try await client.featureCommand(for: scope)
+            let expiredDuringFlight = await client.retiredExpiredCommand(id)
+            XCTAssertFalse(expiredDuringFlight)
             XCTAssertEqual(duringFlight?.id, id, "In-flight command must never be retired by concurrent 404 or 410")
             await gate.release()
             _ = try? await retryTask.value
@@ -90,6 +96,8 @@ extension TransportTests {
             receiptReply.add("own-410")
             await assertRefused(410) { _ = try await client.recoverCommand(id) }
             let afterFlight = try await client.featureCommand(for: scope)
+            let expiredAfterFlight = await client.retiredExpiredCommand(id)
+            XCTAssertTrue(expiredAfterFlight)
             XCTAssertNil(afterFlight)
         }
     }

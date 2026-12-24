@@ -372,12 +372,24 @@ draw its state and report presses.
   again and gives its reason. A receipt that another view has already settled counts as
   settled. A recorded decision removes only the text and the pick that it signed. What
   the owner typed since then stays.
-- A decision that never reached the server has one way out. The server takes a decision
+- A pending media decision ends only on proof from the Checklist server (never on an
+  outage, 5xx, foreign 404/410, or while a send is in flight). The server takes a decision
   only for the round revision, item revision and context token that it was signed for,
-  and none of them comes back. When one of them has changed, and the server's own
-  `NOT_FOUND` for the command comes after that, the item is free again. It keeps the
-  owner's note and says that the decision never arrived. No failure and no other 404
-  proves this. While nothing has changed, Retry original decision sends the same command.
+  and none of them comes back.
+  - Lost decision on a changed round: when one of the signed values has moved on and the
+    server's own `NOT_FOUND` for the command comes after that, the item is free again,
+    keeps the owner's note and says that the decision never arrived.
+  - Lost decision on a deleted round: when the server gives its own `NOT_FOUND` for the
+    round and then again for the command, the pending entry ends by itself across the
+    card, Closer look, Needs You and the main window bar, saying that the round was
+    deleted and the server does not have the last decision.
+  - Expired receipt: when the server answers with its own HTTP 410 `COMMAND_RESULT_EXPIRED`
+    (after 30 days, or at once after a deletion), proving that it held the command, the
+    pending entry ends by itself with a true sentence that the server received the last
+    decision and its receipt has expired.
+  - While nothing has changed, Retry original decision sends the same command. If a retry
+    is refused because the round changed or was deleted, the card automatically checks
+    the receipt instead of staying pending on "The target changed".
 - The lists of Needs You read again when a decision is recorded, also when its form was
   closed meanwhile, and when a receipt is acknowledged. A receipt that waits stands alone
   in its form, also when this Mac published the round.

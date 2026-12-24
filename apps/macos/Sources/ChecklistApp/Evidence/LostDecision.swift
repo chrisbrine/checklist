@@ -1,93 +1,60 @@
 import ChecklistTransport
 import Foundation
 
-package enum MediaDecisionIssue: Error, Equatable {
-    case neverArrived
-    case roundDeleted
-    case receiptExpired
-
-    package var message: String {
-        switch self {
-        case .neverArrived: "Your last decision never reached the server, and the round has changed since. Look again before you decide."
-        case .roundDeleted: "The round was deleted. The server does not have your last decision."
-        case .receiptExpired: "The server received your last decision, but its receipt has expired."
-        }
-    }
-
-    package static let methods: Set<String> = ["media_decide", "media_adopt_suggestion"]
-    package static let pendingChanged = Notification.Name("ChecklistPendingCommandsChanged")
-
-    /// What the owner reads while the outcome of a decision is open.
-    package static let waiting = "It is not certain yet whether the server has this decision. Until it is, no other one can be sent."
-
-    @MainActor private static var endedByID: [OpaqueID: Self] = [:]
-    @MainActor private static var endedOrder: [OpaqueID] = []
-
-    @MainActor package static func ended(for id: String) -> Self? { endedByID[id.opaqueID] }
-
-    @MainActor package static func finish(_ issue: Self, id: String, client: ChecklistClient) -> Self {
-        let key = id.opaqueID
-        if endedByID[key] == nil { endedOrder.append(key) }
-        endedByID[key] = issue
-        while endedOrder.count > 64 { endedByID.removeValue(forKey: endedOrder.removeFirst()) }
-        notifyPendingChanged(client)
-        return issue
-    }
-
-    @MainActor package static func notifyPendingChanged(_ client: ChecklistClient) {
-        NotificationCenter.default.post(name: pendingChanged, object: client)
-    }
-
-    package static func shouldCheckReceipt(after error: any Error) -> Bool {
-        switch error {
-        case WatchIssue.changed, ClientError.stale, ClientError.refused(404, _), ClientError.refused(409, _), ClientError.refused(412, _):
-            return true
-        default:
-            return false
-        }
-    }
-
-    package static func stopsPendingPass(_ error: any Error) -> Bool {
-        switch error {
-        case is CancellationError, ClientError.offline, ClientError.pairingRequired, ClientError.revoked,
-             ClientError.identityChanged, ClientError.trust, ClientError.refused(401, _), ClientError.refused(500...599, _):
-            return true
-        default:
-            return false
-        }
-    }
-}
-
 extension OwnerResult {
+    private struct ActiveRecovery {
+        weak var client: ChecklistClient?
+        let task: Task<OwnerResult, any Error>
+    }
+
+    @MainActor private static var activeRecoveries: [OpaqueID: ActiveRecovery] = [:]
+
     /// What became of a media decision that this Mac sent. Without a receipt it stays pending, because it can still arrive.
     ///
     /// The server takes a decision only for the exact revisions and context that it was signed for, and none of them ever comes back.
     /// Once the round or item has moved on, or the server itself proves the round was deleted, a decision that the server does not hold
     /// can never arrive. An authoritative 410 proves the server held the command and expired its receipt. Only then it leaves this Mac.
     @MainActor package static func recoverDecision(_ id: String, feature: DraftScope, using client: ChecklistClient) async throws -> Self {
+        if let ended = MediaDecisionIssue.ended(for: id) { throw ended }
+        let key = id.opaqueID
+        if let existing = activeRecoveries[key], existing.client === client { return try await existing.task.value }
+        let task = Task { @MainActor in try await runRecoverDecision(id, feature: feature, using: client) }
+        activeRecoveries[key] = .init(client: client, task: task)
+        defer { if activeRecoveries[key]?.client === client { activeRecoveries[key] = nil } }
+        return try await task.value
+    }
+
+    @MainActor private static func runRecoverDecision(_ id: String, feature: DraftScope, using client: ChecklistClient) async throws -> Self {
+        let savedBefore = try? await client.featureCommand(for: feature)
+        let signedBefore = savedBefore.flatMap { $0.id.opaqueID == id.opaqueID ? try? JSONDecoder().decode(WatchValue.self, from: $0.arguments) : nil }
+        let roundBefore = signedBefore.flatMap { roundScope(feature: feature, signed: $0) }
         let result: Self
         do { result = try await recoverFeature(id, target: feature, using: client) }
-        catch { try await handleDecisionError(error, id: id, feature: feature, using: client) }
+        catch { try await handleDecisionError(error, id: id, feature: feature, round: roundBefore, using: client) }
         if !result.isPending {
             MediaDecisionIssue.notifyPendingChanged(client)
             return result
         }
         guard let saved = try await client.featureCommand(for: feature), saved.id.opaqueID == id.opaqueID else { return result }
         let signed = try JSONDecoder().decode(WatchValue.self, from: saved.arguments)
-        guard let project = feature.projectID ?? signed["project_id"].string, let roundID = signed["round_id"].string else { return result }
-        guard let issue = try await decisionTargetState(project: project, roundID: roundID, signed: signed, using: client) else { return result }
+        guard let round = roundScope(feature: feature, signed: signed) else { return result }
+        guard let issue = try await decisionTargetState(round: round, signed: signed, using: client) else { return result }
         // The server is asked again after these reads, because the decision itself can have arrived in the meantime.
-        return try await confirmAbsent(id, feature: feature, issue: issue, using: client)
+        return try await confirmAbsent(id, feature: feature, round: round, issue: issue, using: client)
     }
 
     @MainActor package static func retryDecision(
         _ id: String, feature: DraftScope, using client: ChecklistClient, _ send: () async throws -> Self
     ) async throws -> Self {
+        if let ended = MediaDecisionIssue.ended(for: id) { throw ended }
+        let saved = try? await client.featureCommand(for: feature)
+        let round = saved.flatMap { $0.id.opaqueID == id.opaqueID ? (try? JSONDecoder().decode(WatchValue.self, from: $0.arguments)) : nil }
+            .flatMap { roundScope(feature: feature, signed: $0) }
         do {
             let result = try await send()
             if !result.isPending { MediaDecisionIssue.notifyPendingChanged(client) }
             return result
-        } catch { try await handleDecisionError(error, id: id, feature: feature, using: client) }
+        } catch { try await handleDecisionError(error, id: id, feature: feature, round: round, using: client) }
     }
 
     @MainActor package static func reconcilePending(using client: ChecklistClient) async -> (count: Int, notice: String?, changed: Bool) {
@@ -119,45 +86,47 @@ extension OwnerResult {
     }
 
     @MainActor package static func reconcileMissingRound(project: String, roundID: String, using client: ChecklistClient) async -> String? {
-        var ended: [String] = []
         for id in (try? await client.pendingCommandIDs()) ?? [] {
             guard let feature = try? await client.pendingFeature(for: id), MediaDecisionIssue.methods.contains(feature.method),
                   feature.scope.projectID.opaqueID == project.opaqueID,
                   let signed = try? JSONDecoder().decode(WatchValue.self, from: feature.arguments),
                   signed["round_id"].string.opaqueID == roundID.opaqueID else { continue }
-            do { _ = try await recoverDecision(id, feature: feature.scope, using: client) }
-            catch let issue as MediaDecisionIssue {
-                let text = ownerIssue(issue)
-                if !ended.contains(text) { ended.append(text) }
-            } catch {}
+            _ = try? await recoverDecision(id, feature: feature.scope, using: client)
         }
-        return ended.isEmpty ? nil : ended.joined(separator: " ")
+        return MediaDecisionIssue.roundNotice(project: project, roundID: roundID, client: client)
     }
 
     @MainActor private static func confirmAbsent(
-        _ id: String, feature: DraftScope, issue: MediaDecisionIssue, using client: ChecklistClient
+        _ id: String, feature: DraftScope, round: MediaDecisionRound, issue: MediaDecisionIssue, using client: ChecklistClient
     ) async throws -> Self {
         do {
             guard let receipt = try await client.recoverCommand(id, retiringSuperseded: feature) else {
                 guard await isRetired(id, feature: feature, using: client) else { throw ClientError.stale }
-                throw MediaDecisionIssue.finish(issue, id: id, client: client)
+                throw MediaDecisionIssue.finish(issue, id: id, round: round, client: client)
             }
             let result = try await observe(receipt, feature: feature, using: client)
             if !result.isPending { MediaDecisionIssue.notifyPendingChanged(client) }
             return result
-        } catch { try await handleDecisionError(error, id: id, feature: feature, using: client) }
+        } catch { try await handleDecisionError(error, id: id, feature: feature, round: round, using: client) }
     }
 
     @MainActor private static func handleDecisionError(
-        _ error: any Error, id: String, feature: DraftScope, using client: ChecklistClient
+        _ error: any Error, id: String, feature: DraftScope, round: MediaDecisionRound?, using client: ChecklistClient
     ) async throws -> Never {
+        if let ended = MediaDecisionIssue.ended(for: id) { throw ended }
+        if await client.retiredExpiredCommand(id) {
+            throw MediaDecisionIssue.finish(.receiptExpired, id: id, round: round, client: client)
+        }
         if await isRetired(id, feature: feature, using: client) {
-            if case ClientError.refused(410, "COMMAND_RESULT_EXPIRED") = error {
-                throw MediaDecisionIssue.finish(.receiptExpired, id: id, client: client)
-            }
+            if let ended = MediaDecisionIssue.ended(for: id) { throw ended }
             if !(error is MediaDecisionIssue) { MediaDecisionIssue.notifyPendingChanged(client) }
         }
         throw error
+    }
+
+    private static func roundScope(feature: DraftScope, signed: WatchValue) -> MediaDecisionRound? {
+        guard let project = feature.projectID ?? signed["project_id"].string, let roundID = signed["round_id"].string else { return nil }
+        return .init(project: project, roundID: roundID)
     }
 
     private static func isRetired(_ id: String, feature: DraftScope, using client: ChecklistClient) async -> Bool {
@@ -166,9 +135,10 @@ extension OwnerResult {
     }
 
     private static func decisionTargetState(
-        project: String, roundID: String, signed: WatchValue, using client: ChecklistClient
+        round: MediaDecisionRound, signed: WatchValue, using client: ChecklistClient
     ) async throws -> MediaDecisionIssue? {
-        guard let round = try await mediaReadOrAbsent("media_round_header", project: project, fields: ["round_id": roundID], using: client) else {
+        let project = round.project.rawValue, roundID = round.roundID.rawValue
+        guard let header = try await mediaReadOrAbsent("media_round_header", project: project, fields: ["round_id": roundID], using: client) else {
             return .roundDeleted
         }
         let itemID = signed["items"].array.first?["item_id"].string
@@ -178,7 +148,7 @@ extension OwnerResult {
         } else {
             item = .null
         }
-        return hasMovedOn(round, item, since: signed) ? .neverArrived : nil
+        return hasMovedOn(header, item, since: signed) ? .neverArrived : nil
     }
 
     private static func mediaReadOrAbsent(

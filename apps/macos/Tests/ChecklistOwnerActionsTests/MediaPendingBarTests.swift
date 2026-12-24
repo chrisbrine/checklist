@@ -93,6 +93,47 @@ final class MediaPendingBarTests: XCTestCase {
             XCTAssertEqual(MediaDecisionIssue.ended(for: sent.id), .roundDeleted)
         }
     }
+
+    /// A same-session lost decision arms ConnectionModel.pendingCount without a restart, and an SSE invalidation
+    /// automatically ends both the main window bar and an already-open Needs You form without pressing Check receipt.
+    func testSameSessionLostDecisionAndOpenNeedsYouFormEndAutomaticallyOnSSE() async throws {
+        try await assertOpenNeedsYouEndsOnSSE(loss: .request, expected: deletedSentence) { $0.roundMode.add(.deleted) }
+        try await assertOpenNeedsYouEndsOnSSE(loss: .reply, expected: expiredSentence) {
+            $0.roundMode.add(.deleted); $0.receiptMode.add(.expired)
+        }
+    }
+
+    private func assertOpenNeedsYouEndsOnSSE(
+        loss: BarNetwork.Loss, expected: String, trigger: (BarNetwork) -> Void
+    ) async throws {
+        let network = BarNetwork(), fixture = try OwnerFixture(route: network.route)
+        try await fixture.withSession { _ in
+            let inbox = OwnerInboxModel(), connection = ConnectionModel(windowSmoke: true, client: fixture.client)
+            inbox.setOpen(true); inbox.select(.answered); connection.inbox = inbox; connection.streamStatus = .current
+            XCTAssertEqual(connection.pendingCount, 0)
+
+            let entry = try InboxEntry(wire(mediaEntry(state: "open", target: "published-target")))
+            let form = HostedView(OwnerMediaView(entry: entry, client: fixture.client, didSend: {}))
+            defer { form.close() }
+            try await form.wait("ready") { form.isEnabled("Inspect original") }
+            fixture.device.permit(4); network.loss.add(loss)
+            try await form.press("Inspect original")
+            try await form.pick("Approve", from: "Choose…")
+            try await form.press("Sign decision for Synthetic item")
+            try await form.wait("open pending") { form.shows("Decision pending") && connection.pendingCount == 1 }
+
+            network.loss.add(nil); trigger(network)
+            let event = ResourceInvalidation(id: UUID().uuidString, projectID: "p", entityID: "round", entityKind: "media_round",
+                                             kind: "deleted", revision: 12, occurredAt: nil, delivery: nil)
+            connection.schedulePendingReconcile(for: fixture.client, changes: [event])
+            try await form.wait("ended via SSE") {
+                form.shows(expected) && !form.shows("Decision pending") && connection.pendingCount == 0 && connection.pendingNotice == expected
+            }
+            XCTAssertFalse(form.shows("Complete the selected action and check its requirements.") || form.shows("Request refused · NOT_FOUND"))
+            let left = try await fixture.client.pendingCommandIDs()
+            XCTAssertTrue(left.isEmpty)
+        }
+    }
 }
 
 private final class BarNetwork: @unchecked Sendable {
@@ -110,6 +151,9 @@ private final class BarNetwork: @unchecked Sendable {
         let activeFault = fault.values.last ?? nil
         if activeFault == .offline { reply.json(503, ["error": ["code": "STORE_UNAVAILABLE"]]); return true }
         if request.path == "/v1/queries/media_round_header", replyRoundHeader(activeFault, reply) { return true }
+        if request.path == "/v1/queries/media_item_get", roundMode.values.last == .deleted {
+            reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"]); return true
+        }
         if request.path == "/v1/commands/media_decide", replyDecisionPost(request, reply) { return true }
         if request.path.hasPrefix("/v1/commands/"), request.method == "GET" { return replyCommandReceipt(request, activeFault, reply) }
         return base.route(request, reply, service)

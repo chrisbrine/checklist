@@ -9,10 +9,15 @@ final class PendingNotificationToken: @unchecked Sendable {
 
 extension ConnectionModel {
     func observePendingChanges() -> PendingNotificationToken {
-        PendingNotificationToken(NotificationCenter.default.addObserver(forName: MediaDecisionIssue.pendingChanged, object: nil, queue: .main) { [weak self] note in
-            guard let changedClient = note.object as? ChecklistClient else { return }
-            Task { @MainActor [weak self] in await self?.refreshPendingCount(changedClient) }
+        PendingNotificationToken(MediaDecisionIssue.observePending { [weak self] changedClient, added in
+            self?.notePendingChanged(changedClient, added: added)
         })
+    }
+
+    private func notePendingChanged(_ changedClient: ChecklistClient, added: Bool) {
+        guard client === changedClient else { return }
+        if added { pendingCount = max(pendingCount, 1) }
+        Task { await refreshPendingCount(changedClient) }
     }
 
     func schedulePendingReconcile(for client: ChecklistClient, changes: [ResourceInvalidation]) {
@@ -25,12 +30,15 @@ extension ConnectionModel {
     }
 
     func reconcilePending(_ client: ChecklistClient) async {
-        guard !reconcilingPending else { return }
+        if reconcilingPending { pendingReconcileAgain = true; return }
         reconcilingPending = true; defer { reconcilingPending = false }
-        let result = await OwnerResult.reconcilePending(using: client)
-        guard self.client === client else { return }
-        pendingCount = result.count
-        if let notice = result.notice { pendingNotice = notice }
-        if result.changed { inbox?.invalidate() }
+        repeat {
+            pendingReconcileAgain = false
+            let result = await OwnerResult.reconcilePending(using: client)
+            guard self.client === client else { return }
+            pendingCount = result.count
+            if let notice = result.notice { pendingNotice = notice }
+            if result.changed { inbox?.invalidate() }
+        } while pendingReconcileAgain && pendingCount > 0 && self.client === client
     }
 }

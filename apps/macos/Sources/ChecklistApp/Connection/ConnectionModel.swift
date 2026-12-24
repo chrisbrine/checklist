@@ -35,6 +35,7 @@ final class ConnectionModel {
     @ObservationIgnored var desktopAlerts: DesktopAlertDelivery?
     @ObservationIgnored var alertRefresh: Task<Void, Never>?
     @ObservationIgnored var reconcilingPending = false
+    @ObservationIgnored var pendingReconcileAgain = false
     @ObservationIgnored private var pendingObserver: PendingNotificationToken?
 
     struct Orchestrator: Decodable {

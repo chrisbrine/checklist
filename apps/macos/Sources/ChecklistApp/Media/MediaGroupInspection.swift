@@ -6,6 +6,7 @@ import SwiftUI
 struct MediaGroupAction: Identifiable {
     let row: MediaRow
     let disposition: String
+    var header: WatchValue? = nil
     var id: String { row.id }
 }
 
@@ -47,11 +48,12 @@ struct MediaGroupInspection: View {
 
     private func load() async {
         do {
-            item = try await api.item(action.row, in: header)
-            issue = nil
+            item = try await api.item(action.row, in: header); issue = nil
         } catch where !Task.isCancelled {
             item = nil
-            issue = ownerIssue(error)
+            if case ClientError.refused(404, "NOT_FOUND") = error, let round = header["id"].string,
+               let notice = await OwnerResult.reconcileMissingRound(project: api.project, roundID: round, using: api.client) { issue = notice }
+            else { issue = ownerIssue(error) }
         } catch {}
     }
 }
