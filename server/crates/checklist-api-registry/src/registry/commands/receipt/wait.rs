@@ -14,7 +14,9 @@ use tokio::{
 
 pub(super) const RECEIPT_FALLBACK_INTERVAL: Duration = Duration::from_secs(2);
 pub(super) const RECEIPT_RETRY_INTERVAL: Duration = Duration::from_millis(250);
-pub(super) const RECEIPT_WAKE_MARGIN: Duration = Duration::from_millis(50);
+pub(super) const RECEIPT_WAKE_MARGIN: Duration = Duration::from_millis(600);
+const RECEIPT_MAX_WAKE_MARGIN: Duration = Duration::from_secs(2);
+const RECEIPT_RETRY_MARGIN: Duration = Duration::from_millis(50);
 const RECEIPT_MIN_WAIT: Duration = Duration::from_millis(5);
 
 enum WaitStep {
@@ -32,17 +34,25 @@ pub(super) async fn wait_for_receipt<F: Future<Output = Result<BoundReceipt, Aut
     let Some(duration) = wait.filter(|duration| !duration.is_zero()) else {
         return observe().await.map(|r| observed_reply(r, wait.is_some()));
     };
-    let (deadline, mut wakes) = (Instant::now() + duration, Some(wakes));
+    let (deadline, mut wakes, mut margin) =
+        (Instant::now() + duration, Some(wakes), RECEIPT_WAKE_MARGIN);
     while Instant::now() < deadline {
         if let Some(rx) = wakes.as_mut() {
             rx.borrow_and_update();
         }
+        let started = Instant::now();
         let result = read_before_deadline(observe(), deadline).await;
         let observed_at = Instant::now();
         if observed_at >= deadline {
             break;
         }
-        match next_step(result, observed_at, deadline) {
+        if result.is_ok() {
+            let read_margin = observed_at
+                .saturating_duration_since(started)
+                .saturating_mul(2);
+            margin = margin.max(read_margin).min(RECEIPT_MAX_WAKE_MARGIN);
+        }
+        match next_step(result, observed_at, deadline, margin) {
             WaitStep::Reply(reply) => return reply,
             WaitStep::RetryAt(at) => sleep_until(at).await,
             WaitStep::WaitUntil(at) => wait_until_next_check(&mut wakes, at).await,
@@ -56,19 +66,20 @@ fn next_step(
     result: Result<BoundReceipt, AuthError>,
     observed_at: Instant,
     deadline: Instant,
+    wake_margin: Duration,
 ) -> WaitStep {
     let remaining = deadline.saturating_duration_since(observed_at);
     match result {
         Ok(receipt) => {
             let reply = observed_reply(receipt, true);
-            if reply.2 == Some(true) || remaining <= RECEIPT_WAKE_MARGIN + RECEIPT_MIN_WAIT {
+            if reply.2 == Some(true) || remaining <= wake_margin + RECEIPT_MIN_WAIT {
                 return WaitStep::Reply(Ok(reply));
             }
-            let final_at = observed_at + (remaining - RECEIPT_WAKE_MARGIN);
+            let final_at = observed_at + (remaining - wake_margin);
             WaitStep::WaitUntil((observed_at + RECEIPT_FALLBACK_INTERVAL).min(final_at))
         }
         Err(error) if !retryable_receipt_read(&error) => WaitStep::Reply(Err(error)),
-        Err(_) if remaining <= RECEIPT_RETRY_INTERVAL + RECEIPT_WAKE_MARGIN => WaitStep::Expired,
+        Err(_) if remaining <= RECEIPT_RETRY_INTERVAL + RECEIPT_RETRY_MARGIN => WaitStep::Expired,
         Err(_) => WaitStep::RetryAt(observed_at + RECEIPT_RETRY_INTERVAL),
     }
 }

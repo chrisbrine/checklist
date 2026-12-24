@@ -27,8 +27,8 @@ pub(super) async fn queued_backup_wait_returns_pending_past_socket_idle() {
     let (_, reply) = server
         .wait_operation(&server.db.owner, operation, None, "20")
         .await;
-    // The final authorized read may reply during the last poll interval plus margin.
-    assert!(start.elapsed() >= Duration::from_millis(19_700));
+    // The final read starts up to RECEIPT_MAX_WAKE_MARGIN (2 s) early, still past 15 s socket idle.
+    assert!(start.elapsed() >= Duration::from_millis(17_900));
     assert_eq!(reply["operation_id"], operation);
     assert_eq!(reply["wait"]["finished"], false);
     assert_eq!(reply["data"]["state"], "queued");
