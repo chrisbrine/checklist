@@ -15,6 +15,11 @@ use std::{
 };
 
 const REFERENCE_INDEXES: &[&str] = &[
+    "routing.md",
+    "research.md",
+    "tool-index.md",
+    "context-reuse.md",
+    "recovery.md",
     "work.md",
     "driven-sessions.md",
     "coordinate.md",

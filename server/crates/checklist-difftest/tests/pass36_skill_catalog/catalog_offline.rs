@@ -105,14 +105,19 @@ fn offline_nested_schema(tool: &str) -> Option<Value> {
 }
 
 const WORKER_TOOLS: &str = "project_resolve,project_list,project_create,project_workspace_bind,\
-service_info,my_work,task_list,task_context,work_claim,work_checkpoint,work_scope_adjust,\
-work_source_capture,work_submit,work_submit_prepare,work_validate,work_handoff_prepare,\
-work_handoff_offer,work_handoff_accept,session_list,session_attach_task,session_inbox,\
-message_mentions_prepare,message_send,message_ack,attachment_add,command_status,operation_wait";
+service_info,my_work,task_list,task_get,task_context,triage_list,triage_overview,\
+triage_parallel_suggest,triage_outcome,changes_list,history_list,work_resume,work_claim,\
+work_checkpoint,work_scope_adjust,work_takeover,work_health_get,work_source_capture,\
+work_submit,work_submit_prepare,work_validate,work_handoff_prepare,work_handoff_offer,\
+work_handoff_accept,session_list,session_attach_task,session_inbox,message_mentions_prepare,\
+message_send,message_ack,message_delivery_list,human_request_get,attachment_add,\
+command_status,operation_get,operation_wait";
 
-const REVIEWER_TOOLS: &str = "service_info,task_context,work_claim,review_prepare,review_context,\
-review_evidence_add,review_prepare_assessment,review_draft_save,review_record,\
-review_batch_inputs,batch_prepare,batch_claim,batch_review_record,command_status";
+const REVIEWER_TOOLS: &str = "service_info,task_list,task_get,task_context,triage_list,\
+triage_overview,changes_list,history_list,work_resume,work_claim,work_takeover,work_health_get,\
+review_prepare,review_context,review_evidence_add,review_prepare_assessment,review_draft_save,\
+review_record,review_batch_inputs,batch_prepare,batch_claim,batch_review_record,\
+message_delivery_list,human_request_get,command_status,operation_get,operation_wait";
 
 const COORD_EXTRA_TOOLS: &str = "triage_orchestrate,group_membership,task_bulk_edit,\
 task_bulk_undo,batch_prepare,batch_claim,batch_discard,batch_release,batch_submit";
@@ -135,12 +140,58 @@ const OFFLINE_CORE_TOOLS: &[(&str, bool, &str)] = &[
         true,
         "project_id,include_suggestions,limit,cursor",
     ),
-    ("task_list", true, "project_id,cursor,limit"),
+    (
+        "task_list",
+        true,
+        "project_id,triage_id,epic_id,status_ids,keys,text,archived,fields,detail_level,cursor,limit",
+    ),
+    ("task_get", true, "project_id,task_id,key"),
     (
         "task_context",
         true,
         "project_id,task_id,detail_level,history_cursor,context_revision_id,context_versions",
     ),
+    (
+        "triage_list",
+        true,
+        "project_id,triage_id,key,fields,detail_level,include_archived",
+    ),
+    (
+        "triage_overview",
+        true,
+        "project_id,triage_id,since_cursor,changed_only,cursor,limit",
+    ),
+    (
+        "triage_parallel_suggest",
+        true,
+        "project_id,triage_id,max_parallel,proposed_scopes,candidate_reviewers,expected_policy_revision,expected_triage_revision,expected_task_revisions",
+    ),
+    (
+        "triage_outcome",
+        true,
+        "project_id,triage_id,since_cursor,changed_only",
+    ),
+    (
+        "changes_list",
+        true,
+        "project_id,task_id,triage_id,scope,cursor,start_from,limit",
+    ),
+    (
+        "history_list",
+        true,
+        "project_id,task_id,triage_id,epic_id,conversation_id,entity,cursor,limit",
+    ),
+    (
+        "work_resume",
+        true,
+        "project_id,task_id,triage_id,attempt_id,expected_revision,expected_policy_revision,context_versions",
+    ),
+    (
+        "work_takeover",
+        false,
+        "command_id,project_id,task_id,expected_revision,reason,file_scopes,lane_scopes,policy_revision,direction_cursor",
+    ),
+    ("work_health_get", true, "project_id,task_id"),
     (
         "work_claim",
         false,
@@ -176,7 +227,7 @@ const OFFLINE_CORE_TOOLS: &[(&str, bool, &str)] = &[
     (
         "work_handoff_accept",
         false,
-        "command_id,project_id,offer_id",
+        "command_id,project_id,offer_id,expected_revision",
     ),
     ("session_list", true, "project_id,task_id,cursor,limit"),
     (
@@ -184,7 +235,11 @@ const OFFLINE_CORE_TOOLS: &[(&str, bool, &str)] = &[
         false,
         "command_id,project_id,task_id",
     ),
-    ("session_inbox", true, "project_id,task_id,cursor,limit"),
+    (
+        "session_inbox",
+        true,
+        "project_id,attempt_id,cursor,limit,view,task_id,triage_id,action_types,since_cursor,delivery_id,message_id,notification_ref",
+    ),
     (
         "message_mentions_prepare",
         false,
@@ -200,6 +255,12 @@ const OFFLINE_CORE_TOOLS: &[(&str, bool, &str)] = &[
         false,
         "command_id,project_id,delivery_id,message_id",
     ),
+    (
+        "message_delivery_list",
+        true,
+        "project_id,message_id,task_id,triage_id",
+    ),
+    ("human_request_get", true, "project_id,request_id"),
     (
         "human_request_snooze",
         false,
@@ -303,5 +364,10 @@ const OFFLINE_CORE_TOOLS: &[(&str, bool, &str)] = &[
     ),
     ("backup_create", false, "command_id,project_id"),
     ("command_status", true, "project_id,command_id"),
-    ("operation_wait", true, "project_id,operation_id,timeout_ms"),
+    ("operation_get", true, "project_id,operation_id"),
+    (
+        "operation_wait",
+        true,
+        "project_id,operation_id,timeout_ms,timeout_seconds",
+    ),
 ];

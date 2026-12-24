@@ -12,8 +12,13 @@ from urllib.parse import unquote
 from public_source_privacy import private_identifiers
 
 REFERENCES = 'skills/checklist/references'
-# CL-619, CL-620, CL-467 and CL-635: a reference index that SKILL.md links may link the parts of a split reference.
+# CL-619, CL-620, CL-467, CL-635 and CL-727..CL-731: a reference index that SKILL.md links may link the parts of a split reference.
 REFERENCE_INDEXES = (
+    'routing.md',
+    'research.md',
+    'tool-index.md',
+    'context-reuse.md',
+    'recovery.md',
     'work.md',
     'driven-sessions.md',
     'coordinate.md',

@@ -19,4 +19,4 @@ Discovered MCP schemas only. Omit `command_id` on new writes (`COMMAND_ADMISSION
    - `command_status`: `{"project_id","command_id"}` -> wait on `queued`/`running`; `succeeded` -> `data` (`applied` -> `result`; `retry_original:true` -> replay once with exact `command_id`/input); `failed`/`unknown` -> `task_context`.
    - `work_takeover`: `{"project_id","task_id","expected_revision","reason"}` -> fresh `attempt_id`/`claim_token` (`pending_policy_revision` -> `work_checkpoint`, then `policy_acknowledge`; re-capture before submit).
 
-[Worker](worker-guide.md) | [Coordinator](coordinator-guide.md) | [Reviewer](reviewer-guide.md) | [MCP](mcp-usage.md)
+[Routing](routing.md) | [Handoffs](handoffs.md) | [Worker](worker-guide.md) | [Coordinator](coordinator-guide.md) | [Reviewer](reviewer-guide.md) | [MCP](mcp-usage.md)

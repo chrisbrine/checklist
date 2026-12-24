@@ -1,21 +1,20 @@
 ---
 name: checklist
-description: Coordinate tickets via Checklist MCP for Claude, Codex, and Gemini.
+description: Route Checklist MCP tickets, Triages, handoffs and reviews.
 ---
 
 # Checklist
 
-1. Cite `KEY "Title"`; tools accept UUIDs/keys (`NOT_FOUND` + `details.field`); discovered schemas only; omit `command_id` on new writes.
-2. Workspace: `project_resolve` (no `workspace_path`); container: `project_create` + `project_workspace_bind`.
-3. Claim after `task_context`; non-contributor review; silence never frees claims; `work_takeover` recovers; reports outside repo ([reports](references/reports.md)).
-4. Triages (`docs/triage-orchestrators.md`): orchestrator owns Triage/messages; each thread claims its ticket/messages; add mid-pass tickets.
+Cite `KEY "Title"`; discovered tools only; omit `command_id` on new writes; `project_resolve`; claim after `task_context`; non-contributor review; silence never frees claims.
 
-## Start
+## Route ([all 11](references/routing.md))
 
-- [Quick start](references/quick-start.md) — discover, read, claim, checkpoint, note, submit, recover
-- [Worker](references/worker-guide.md) ([work](references/work.md), [closeout](references/closeout.md)) | [Coordinator](references/coordinator-guide.md) ([coordinate](references/coordinate.md), [orchestrate](references/orchestration.md)) | [Reviewer](references/reviewer-guide.md) ([review](references/review.md))
+| Need | Read | Write | Guide |
+|---|---|---|---|
+| Ticket, assigned | `task_context`, `my_work` | `work_claim` | [Start](references/quick-start.md), [Worker](references/worker-guide.md) |
+| Resume, inbox | `work_resume`, `session_inbox` | `work_takeover`, `message_ack` | [Work](references/work.md) |
+| Plan, overview, outcome | `triage_parallel_suggest`, `triage_overview`, `triage_outcome` | `triage_orchestrate` | [Coord](references/coordinator-guide.md), [Triage](references/coordinate.md) |
+| Handoff, delegate | `work_handoff_prepare` | `work_handoff_offer`, `work_delegate` | [Handoffs](references/handoffs.md) |
+| Submit, review | `work_submit_prepare`, `review_context` | `work_submit`, `work_claim` | [Reviewer](references/reviewer-guide.md), [Review](references/review.md) |
 
-## Reference
-
-- [MCP](references/mcp-usage.md), [tool sets](references/tool-sets.md), [setup](references/setup.md), [admin](references/administration.md), [practices](references/recommended-practices.md)
-- Optional: [deploy](references/deploy.md), [diagnose](references/diagnose.md), [driven & scratch](references/driven-sessions.md)
+[Orch](references/orchestration.md), [Admin](references/administration.md), [Practices](references/recommended-practices.md), [Driven](references/driven-sessions.md), [Research](references/research.md), [Tools](references/tool-index.md), [Context](references/context-reuse.md), [Recovery](references/recovery.md), [Evidence](references/evidence-lookup.md)
