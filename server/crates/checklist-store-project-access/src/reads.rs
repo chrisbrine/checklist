@@ -247,7 +247,7 @@ impl ProjectAccess<'_> {
         }
         // Both role checks and the projection use this transaction's snapshot.
         let (projects, roles) =
-            authorization::verified_agent_role_grants(db, subject.issuer_id(), read.project(), base, roles).await?;
+            verified_project_read_grants(db, subject.issuer_id(), read, base, roles).await?;
         Ok((ReadGrants { projects, roles }, None))
     }
     async fn project_triage_view(
@@ -275,6 +275,27 @@ impl ProjectAccess<'_> {
         }
 
         Ok(view)
+    }
+}
+
+async fn verified_project_read_grants(
+    db: &mut sqlx::PgConnection,
+    issuer: &str,
+    read: Read<'_>,
+    base: AgentAction,
+    roles: &[&'static str],
+) -> Result<authorization::RoleGrants, Error> {
+    match authorization::verified_agent_role_grants(db, issuer, read.project(), base, roles).await {
+        Ok(grants) => Ok(grants),
+        Err(Error::Unauthorized) if matches!(read, Read::Attachments(..)) => {
+            let fallback = AgentAction {
+                capability: "attachment_read",
+                ..base
+            };
+            authorization::verified_agent_role_grants(db, issuer, read.project(), fallback, roles)
+                .await
+        }
+        Err(error) => Err(error),
     }
 }
 

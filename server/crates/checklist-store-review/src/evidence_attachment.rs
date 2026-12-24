@@ -1,6 +1,9 @@
 //! Exact managed and verified external-reference attachment lookups shared by evidence validators.
 use crate::validation::exact_sha;
 use checklist_domain::identity::Digest;
+use checklist_store_core::evidence_mismatch::{
+    missing_attachment_details, non_target_attachment_details,
+};
 use checklist_store_projects::Fault;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
@@ -25,12 +28,7 @@ pub async fn reviewer_report_ref(
     check: ReviewerReportScope<'_>,
     reference: &Value,
 ) -> Result<(), Fault> {
-    let mismatch = |id: Option<&str>| {
-        Fault::Rule(
-            "REVIEW_TARGET_MISMATCH",
-            json!({"field": "evidence_refs", "artifact_id": id, "manifest_id": check.manifest}),
-        )
-    };
+    let mismatch = |id| Fault::Rule("REVIEW_TARGET_MISMATCH", missing_attachment_details(id, check.manifest));
     let id = reference
         .as_str()
         .or_else(|| reference["artifact_id"].as_str())
@@ -50,7 +48,10 @@ pub async fn reviewer_report_ref(
         && entry.details["author"] == check.principal
         && entry.details["author_session_id"] == check.session;
     if !owned {
-        return Err(mismatch(Some(id)));
+        return Err(Fault::Rule(
+            "REVIEW_TARGET_MISMATCH",
+            non_target_attachment_details(id, &entry.details, check.manifest),
+        ));
     }
     Ok(())
 }

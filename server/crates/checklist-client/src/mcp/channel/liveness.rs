@@ -1,9 +1,12 @@
-use super::{Enrollment, FRAME_WRITE_BUDGET, Mcp, SourceCapture};
+use super::{Enrollment, Mcp, SourceCapture};
 use crate::commands::Error;
 use reqwest::StatusCode;
 use serde_json::Value;
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, time::Duration};
 use tokio::time::timeout;
+
+/// Wall bound for one live native binding confirmation (`Supervisor::check` 5 s + rollout proof 1.5 s).
+const CONFIRM_BUDGET: Duration = Duration::from_secs(7);
 
 pub(super) fn update_session(mcp: &mut Mcp, enrolled: &Enrollment) {
     mcp.session = enrolled.session.clone();
@@ -96,7 +99,7 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
         if self.lost {
             return Err(Error::Http(StatusCode::FORBIDDEN));
         }
-        if let Ok(Ok(value)) = timeout(FRAME_WRITE_BUDGET, (self.supervisor)(reenroll)).await {
+        if let Ok(Ok(value)) = timeout(CONFIRM_BUDGET, (self.supervisor)(reenroll)).await {
             return Ok(value);
         }
         self.lost = true;

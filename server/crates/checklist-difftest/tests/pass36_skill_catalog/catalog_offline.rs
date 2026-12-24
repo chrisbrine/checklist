@@ -111,12 +111,14 @@ work_checkpoint,work_scope_adjust,work_takeover,work_health_get,work_source_capt
 work_submit,work_submit_prepare,work_validate,work_handoff_prepare,work_handoff_offer,\
 work_handoff_accept,session_list,session_attach_task,session_inbox,message_mentions_prepare,\
 message_send,message_ack,message_delivery_list,human_request_get,attachment_add,\
+attachment_list,attachment_read,attachment_read_release,\
 command_status,operation_get,operation_wait";
 
 const REVIEWER_TOOLS: &str = "service_info,task_list,task_get,task_context,triage_list,\
 triage_overview,changes_list,history_list,work_resume,work_claim,work_takeover,work_health_get,\
 review_prepare,review_context,review_evidence_add,review_prepare_assessment,review_draft_save,\
 review_record,review_batch_inputs,batch_prepare,batch_claim,batch_review_record,\
+attachment_list,attachment_read,attachment_read_release,\
 message_delivery_list,human_request_get,command_status,operation_get,operation_wait";
 
 const COORD_EXTRA_TOOLS: &str = "triage_orchestrate,group_membership,task_bulk_edit,\
@@ -275,6 +277,17 @@ const OFFLINE_CORE_TOOLS: &[(&str, bool, &str)] = &[
         "attachment_add",
         false,
         "command_id,project_id,task_id,mode,name,description,expected_sha256,source,path,staged_upload,expected_revision",
+    ),
+    ("attachment_list", true, "project_id,task_id,cursor,limit"),
+    (
+        "attachment_read",
+        true,
+        "project_id,attachment_id,expected_revision,representation,object_version,offset,length",
+    ),
+    (
+        "attachment_read_release",
+        false,
+        "command_id,project_id,read_hold_id",
     ),
     (
         "triage_orchestrate",

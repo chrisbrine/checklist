@@ -21,7 +21,9 @@ const HEADER: u64 = 1024 * 1024;
 const CHUNK: u64 = 512 * 1024;
 const MAX_SCAN: u64 = 128 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
-const RECHECK_TRIES: usize = 8;
+const RECHECK_TRIES: usize = 32;
+const RECHECK_IMMEDIATE: usize = 4;
+const RECHECK_PAUSE: Duration = Duration::from_millis(10);
 const TURN_MARKER: &[u8] = b"turn_context";
 const UNPROVEN: Refusal = Refusal::Unproven;
 const MISMATCH: Refusal = Refusal::WorkspaceMismatch;
@@ -174,14 +176,22 @@ fn candidate(
     let Some((file, metadata)) = open_candidate(open, &path, &held, named == thread)? else {
         return Ok(None);
     };
-    let record = header(&file)?;
+    let Some(record) = header(&file, named == thread)? else {
+        return Ok(None);
+    };
     if record.id != thread && named != thread {
         return Ok(None);
     }
     if record.id != thread || named != thread {
         return Err(UNPROVEN);
     }
-    Ok(Some(Candidate { held, path, file, metadata, cwd: record.cwd }))
+    Ok(Some(Candidate {
+        held,
+        path,
+        file,
+        metadata,
+        cwd: record.cwd,
+    }))
 }
 
 fn open_candidate(
@@ -263,15 +273,27 @@ fn recheck(
     scope: WorkspaceScope<'_>,
     deadline: Instant,
 ) -> Result<(), Refusal> {
-    for _ in 0..RECHECK_TRIES {
+    for attempt in 0..RECHECK_TRIES {
         if candidate.recheck_growth(open, scope, deadline)? {
             return Ok(());
+        }
+        if attempt + 1 >= RECHECK_IMMEDIATE {
+            pause_recheck(deadline)?;
         }
     }
     let (_, now) = candidate.open_same(open)?;
     (revision(&now) == revision(&candidate.metadata))
         .then_some(())
         .ok_or(UNPROVEN)
+}
+
+fn pause_recheck(deadline: Instant) -> Result<(), Refusal> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(UNPROVEN);
+    }
+    std::thread::sleep(remaining.min(RECHECK_PAUSE));
+    Ok(())
 }
 
 #[cfg(test)]

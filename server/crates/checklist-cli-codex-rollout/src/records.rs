@@ -25,15 +25,18 @@ pub(super) struct SessionMeta {
     pub(super) cwd: String,
 }
 
-pub(super) fn header(file: &File) -> Result<SessionMeta, Refusal> {
+pub(super) fn header(file: &File, is_target: bool) -> Result<Option<SessionMeta>, Refusal> {
     let mut line = Vec::new();
     BufReader::new(file.take(HEADER))
         .read_until(b'\n', &mut line)
         .map_err(|_| UNPROVEN)?;
-    if !line.ends_with(b"\n") || record_type(&line)? != "session_meta" {
+    if !line.ends_with(b"\n") {
+        return if is_target { Err(UNPROVEN) } else { Ok(None) };
+    }
+    if record_type(&line)? != "session_meta" {
         return Err(UNPROVEN);
     }
-    payload(&line)
+    payload(&line).map(Some)
 }
 
 pub(super) fn record_type(line: &[u8]) -> Result<&str, Refusal> {

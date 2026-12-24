@@ -76,6 +76,9 @@ fn role_visibility_separates_none_reviewer_worker_and_orchestrator() {
     for required in [
         "service_info",
         "task_context",
+        "attachment_list",
+        "attachment_read",
+        "attachment_read_release",
         "review_context",
         "review_prepare",
         "review_record",
@@ -83,6 +86,17 @@ fn role_visibility_separates_none_reviewer_worker_and_orchestrator() {
         "finding_waive",
     ] {
         assert!(reviewer.contains(required), "reviewer missing {required}");
+    }
+    let attachment_reader = names_of(&listed_tools(&capability_mask(&["attachment_read"])));
+    for required in [
+        "attachment_list",
+        "attachment_read",
+        "attachment_read_release",
+    ] {
+        assert!(
+            attachment_reader.contains(required),
+            "attachment_read capability missing {required}"
+        );
     }
     for excluded in [
         "backup_create",

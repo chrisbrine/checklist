@@ -99,7 +99,7 @@ fn source_reference(target: &Value, manifest: &str, reference: &Value, capture: 
     if target["source_capture"]["capture_id"] != capture
         || target["source_capture"]["sha256"] != reference["sha256"]
     {
-        return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","source_capture_id":capture,"manifest_id":manifest})));
+        return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", checklist_store_core::evidence_mismatch::source_capture_mismatch_details(manifest, capture)));
     }
     Ok(())
 }

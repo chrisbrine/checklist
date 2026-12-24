@@ -167,9 +167,6 @@ pub(super) fn conflicting_digest_entry(reference: &Value, ref_id: &str, rows: &[
 }
 
 fn unbound_entry(reference: &Value, row: &CandidateRow, manifest_id: &str) -> Value {
-    let message = format!(
-        "Reference {} ({}) is not bound to or cited by target manifest {manifest_id}. Cite an eligible attachment shown in review_context.review_evidence_requirements.",
-        row.id, row.name
-    );
+    let message = checklist_store_core::evidence_mismatch::unbound_attachment_message(&row.id, &row.name, manifest_id);
     ambiguous_entry(reference, "unbound_to_manifest", vec![candidate_summary(row)], message)
 }

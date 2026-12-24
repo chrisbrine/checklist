@@ -53,7 +53,7 @@ pub(crate) fn check_appended(
     if new_len - old_len > MAX_SCAN {
         return Err(UNPROVEN);
     }
-    let floor = old_len.saturating_sub(CHUNK);
+    let floor = new_len.saturating_sub(MAX_SCAN);
     let mut cursor = new_len;
     let mut carry = Vec::new();
     let mut seen_newline = false;

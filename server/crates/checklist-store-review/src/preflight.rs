@@ -158,8 +158,10 @@ const NEXT_STEPS: &[(&[&str], &str, &str)] = &[
 
 pub(super) fn default_next_step(code: &str, d: &Value) -> Option<Value> {
     if code == "POLICY_ACK_REQUIRED" {
-        Some(json!({"tool": d["next_tool"].as_str().unwrap_or("policy_acknowledge"), "arguments": {}, "description": "Acknowledge the pending project policy revision."}))
-    } else {
-        NEXT_STEPS.iter().find(|(cs, _, _)| cs.contains(&code)).map(|(_, t, desc)| json!({"tool": t, "arguments": {}, "description": desc}))
+        return Some(json!({"tool": d["next_tool"].as_str().unwrap_or("policy_acknowledge"), "arguments": {}, "description": "Acknowledge the pending project policy revision."}));
     }
+    if let Some(step) = checklist_store_core::evidence_mismatch::target_mismatch_next_step(code, d) {
+        return Some(step);
+    }
+    NEXT_STEPS.iter().find(|(cs, _, _)| cs.contains(&code)).map(|(_, t, desc)| json!({"tool": t, "arguments": {}, "description": desc}))
 }

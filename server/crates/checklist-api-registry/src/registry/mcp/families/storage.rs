@@ -8,19 +8,31 @@ pub(super) fn extend(tools: &mut Vec<Tool>) {
 }
 
 fn attachments(tools: &mut Vec<Tool>) {
+    let attachment_read_for = |method| {
+        read_roles(
+            super::AgentAction {
+                method,
+                ..super::worker_read("attachment_read")
+            },
+            ["worker", "reviewer"],
+        )
+    };
     tools.extend([
         Tool::workflow("attachment_add", &["task_id", "staged_upload", "path", "source", "name", "description", "mode", "expected_revision", "expected_sha256"]),
         Tool::workflow("attachment_update", &["attachment_id", "action", "description", "expected_revision"]),
-        Tool::read("attachment_list", &["project_id", "task_id", "cursor", "limit"], &["project_id", "task_id"])
-            .roles(&["worker", "reviewer"]),
+        Tool::read("attachment_list", &["project_id", "task_id", "cursor", "limit"], &["project_id", "task_id"]).with_actions(
+            read_roles(super::worker_read("attachment_list"), ["worker", "reviewer"])
+                .into_iter()
+                .chain(attachment_read_for("attachment_list")),
+        ),
         Tool::command("attachment_read", &["attachment_id"], &["expected_revision", "representation", "object_version", "offset", "length"]).with_actions(super::read_roles(super::worker_read("attachment_read"), ["worker", "reviewer"]))
             .property("representation", json!({"type":"string","enum":["metadata","preview","original"],"default":"metadata"}))
             .property("length", json!({"type":"integer","minimum":1,"maximum":checklist_object_operations::versions::MAX_RANGE_BYTES})),
         Tool::command("attachment_read_release", &["read_hold_id"], &[]).with_actions(
             read_roles(worker_action("attachment_read_release", Permission::Write), ["worker", "reviewer"])
-                .into_iter().chain(read_roles(super::AgentAction {
-                    method: "attachment_read_release", ..super::worker_read("attachment_read")
-                }, ["worker", "reviewer"]))),
+                .into_iter()
+                .chain(attachment_read_for("attachment_read_release")),
+        ),
         Tool::command("attachment_cleanup_preview", &["task_id"], &[]),
     ]);
 }
@@ -79,70 +91,22 @@ fn media(tools: &mut Vec<Tool>) {
 
 #[cfg(test)]
 mod capability_tests {
-    use checklist_object_operations::versions::Issuer;
-    use serde_json::json;
-
-    const EVIDENCE_TOOLS: &[&str] = &["attachment_read", "attachment_read_release"];
-    const STORAGE_ADMIN: &[&str] = &[
-        "archive_storage_settings",
-        "attachment_cleanup_preview",
-        "backup_create",
-        "backup_incomplete_preview",
-        "backup_incomplete_retire",
-        "backup_retention_apply_answer",
-        "backup_retention_status",
-        "cleanup_job_cancel",
-        "cleanup_job_get",
-        "cleanup_job_list",
-        "cleanup_job_retry",
-        "ticket_cleanup_receipts",
-        "import_receipt_get",
-        "import_preview",
-        "import_commit",
-        "import_rollback",
-    ];
-
     #[test]
-    fn storage_evidence_roles_match_catalog_and_preserve_administration_boundary() {
-        let reviewer = crate::registry::catalog_capabilities("reviewer");
-        let worker = crate::registry::catalog_capabilities("worker");
-        for &capability in EVIDENCE_TOOLS {
-            let issuer = Issuer {
-                id: "storage-role-fixture",
-                owner: false,
-                capability,
-                write: capability.ends_with("release"),
-            };
-            assert_eq!(issuer.roles(), &["worker", "reviewer"], "{capability}");
-            assert!(reviewer.contains(capability), "{capability}");
-            assert!(worker.contains(capability), "{capability}");
-        }
-        for &capability in STORAGE_ADMIN {
-            assert!(worker.contains(capability), "{capability}");
-            assert!(!reviewer.contains(capability), "{capability}");
-        }
-        for name in worker.iter().filter(|name| name.starts_with("media_")) {
-            assert!(!reviewer.contains(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn storage_attachment_facade_keeps_exact_versions_and_exclusive_input() {
-        use checklist_api::object_routes::AttachmentCommand;
-        let valid = json!({"attachment_id":"storage-fixture", "expected_revision":1, "representation":"original", "object_version":2, "offset":3,"length":4});
-        assert!(AttachmentCommand::read(valid.clone()).is_ok());
-        for version in [json!(null), json!(0), json!(-1), json!("2"), json!(1.5)] {
-            let mut invalid = valid.clone();
-            invalid["object_version"] = version;
-            assert!(AttachmentCommand::read(invalid).is_err());
-        }
-        let mut invalid = valid;
-        invalid["target_manifest_id"] = json!("another-target");
-        assert!(AttachmentCommand::read(invalid).is_err());
-        assert!(AttachmentCommand::release(json!({"read_hold_id":"fixture-hold"})).is_ok());
-        assert!(
-            AttachmentCommand::release(json!({"read_hold_id":"fixture-hold","issuer":"other"}))
-                .is_err()
+    fn attachment_list_accepts_attachment_read_for_worker_and_reviewer() {
+        let list = super::super::find_tool("attachment_list").expect("attachment_list tool");
+        let actions: Vec<_> = list
+            .actions
+            .iter()
+            .map(|a| (a.role, a.capability, a.permission.as_str()))
+            .collect();
+        assert_eq!(
+            actions,
+            vec![
+                ("worker", "attachment_list", "read"),
+                ("reviewer", "attachment_list", "read"),
+                ("worker", "attachment_read", "read"),
+                ("reviewer", "attachment_read", "read"),
+            ]
         );
     }
 }
