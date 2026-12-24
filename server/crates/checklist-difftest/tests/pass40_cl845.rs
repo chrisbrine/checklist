@@ -10,6 +10,8 @@ pub mod identity_fixture;
 #[path = "retention_records/s3_loopback.rs"]
 pub mod s3_loopback;
 
+#[path = "pass40_cl845/cancel_guards.rs"]
+mod cancel_guards;
 #[path = "pass40_cl845/checks.rs"]
 mod checks;
 #[path = "pass40_cl845/role.rs"]
@@ -44,9 +46,12 @@ async fn cl845_stuck_done_evidence_reproduces_surfaces_and_completes_after_grant
     support::exhaust_worker_attempts(&f, &rec_pool, &store_s3, &job_id).await;
     checks::assert_failed_state_and_files_intact(&f, &store_s3, &seeded, &job_id).await;
 
-    // 2. Verify permanently failed cleanup visibility in cleanup_job_list/get and my_work.
+    // 2. Verify permanently failed cleanup visibility in cleanup_job_list/get and my_work,
+    //    and prove active done_evidence refuses cleanup_job_cancel before retry.
+    let worker = cancel_guards::enroll_cleanup_worker(&f).await;
     checks::assert_cleanup_reads_report_failed(&f, &service, &seeded.ticket_id, &job_id).await;
     checks::assert_my_work_surfaces_failed_cleanup(&f, &job_id).await;
+    cancel_guards::assert_done_evidence_cannot_cancel(&f, &service, &worker, &job_id).await;
 
     // 3. Apply migration 070262 grant repair, retry via cleanup_job_retry, and complete safely.
     role::apply_grant_migration(&f.pool, &rec_role.name).await;
@@ -56,6 +61,9 @@ async fn cl845_stuck_done_evidence_reproduces_surfaces_and_completes_after_grant
 
     // 4. Prove media_round_delete exact recheck also succeeds under the repaired recovery role.
     checks::assert_round_recheck_succeeds_under_recovery_role(&f, &rec_pool).await;
+
+    // 5. Prove cleanup_job_cancel/get/retry state & authorization guards (f-1) and f-3 details isolation.
+    cancel_guards::assert_cancel_and_state_guards(&f, &service, &worker).await;
 
     rec_pool.close().await;
     rec_role.drop(&f.pool).await;

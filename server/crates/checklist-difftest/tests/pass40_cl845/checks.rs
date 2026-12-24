@@ -80,10 +80,11 @@ pub(crate) async fn assert_cleanup_reads_report_failed(
     assert_eq!(got["state"], "failed", "{got}");
     assert_eq!(got["worker_state"], "failed");
     assert_eq!(got["cause"], "done_evidence");
+    assert_eq!(got["can_cancel_remaining"], false);
     assert_eq!(got["next_step"]["arguments"]["expected_revision"], 1);
 }
 
-async fn read_agent_my_work(f: &Fixture) -> Value {
+pub(crate) async fn read_agent_my_work(f: &Fixture) -> Value {
     let mut tx = f.pool.begin().await.unwrap();
     let grants = [(PROJECT.to_owned(), 1_i64)];
     let caller = MyWorkCaller {

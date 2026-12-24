@@ -51,7 +51,7 @@ WHERE w.kind = 'retention_bytes'
   AND w.state IN ('failed', 'suspended')
   AND w.project_id = ANY($1::text[])
   AND (j.kind IN ('archive_cleanup', 'ticket_object_delete') OR j.cause = 'media_round_delete')
-  AND j.state NOT IN ('completed', 'canceled', 'quarantined')
+  AND j.state IN ('queued', 'running', 'suspended', 'failed')
   AND $2::text IS NOT NULL
 ORDER BY j.storage_order DESC, j.id DESC
 OFFSET $4 LIMIT $3

@@ -17,7 +17,10 @@ SELECT jsonb_build_object(
     'updated_at', j.updated_at,
     'not_before', j.details->'not_before',
     'cleanup_preview_id', j.details->'cleanup_preview_id',
-    'can_cancel_remaining', j.state NOT IN ('canceled', 'completed'),
+    'can_cancel_remaining', (
+        j.kind = 'archive_cleanup'
+        AND j.state IN ('queued', 'running', 'suspended', 'failed')
+    ),
     'can_retry', (
         j.state IN ('suspended', 'failed')
         OR (j.state IN ('queued', 'running') AND w.state IN ('failed', 'suspended'))
@@ -57,4 +60,4 @@ CROSS JOIN LATERAL (
 ) i
 WHERE j.project_id = $1 AND j.id = $2
   AND (j.kind IN ('archive_cleanup', 'ticket_object_delete') OR j.cause = 'media_round_delete')
-  AND j.state <> 'quarantined'
+  AND j.state IN ('queued', 'running', 'suspended', 'failed', 'completed', 'canceled')

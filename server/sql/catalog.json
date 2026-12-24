@@ -1101,18 +1101,6 @@
       ]
     },
     {
-      "id": "0c19d6bb379e",
-      "sql": "UPDATE checklist.storage_job_items item SET state='canceled',reason=NULL FROM checklist.storage_jobs j WHERE j.id=item.job_id AND j.project_id=$1 AND j.id=$2 AND j.state NOT IN ('canceled','completed') AND item.section IN ('originals','files') AND item.state NOT IN ('canceled','removed','moved','already_missing','retained') AND NOT EXISTS (SELECT FROM checklist.object_removal_intents intent WHERE intent.object_id=item.object_id AND intent.state='admitted')",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
-          "function": "cancel_archive_job",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "0c2f676bf411",
       "sql": "WITH keys AS MATERIALIZED ( SELECT checklist.reference_token_keys($1::text[]) AS keys ), documents AS ( SELECT j.id,j.project_id,checklist.storage_job_document(j) AS doc FROM checklist.storage_jobs j WHERE j.kind NOT IN ('ticket_object_delete','ticket_cleanup_pass') AND checklist.reference_tokens(checklist.storage_job_document(j)) && (SELECT keys FROM keys) UNION ALL SELECT j.id,j.project_id,i.descriptor::jsonb FROM checklist.storage_job_items i    CROSS JOIN LATERAL ( SELECT id,project_id FROM checklist.storage_jobs WHERE id=i.job_id AND kind NOT IN ('ticket_object_delete','ticket_cleanup_pass') OFFSET 0 ) j  WHERE i.reference_match AND checklist.reference_tokens(i.descriptor) && (SELECT keys FROM keys) ), hits AS ( SELECT DISTINCT j.id::text AS job_id,j.project_id::text AS project,t.target FROM documents j CROSS JOIN LATERAL ( SELECT token FROM jsonb_path_query(j.doc, 'strict $.**') AS tree(token) WHERE CASE jsonb_typeof(token)   WHEN 'object' THEN CASE WHEN cardinality($1) <= 16 THEN token ?| $1 ELSE true END WHEN 'string' THEN (token #>> '{}') COLLATE \"C\"=ANY($1) ELSE false END ) matched CROSS JOIN LATERAL ( SELECT key AS target FROM jsonb_object_keys(CASE jsonb_typeof(token) WHEN 'object' THEN token ELSE '{}'::jsonb END) key UNION ALL SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string' ) t WHERE t.target COLLATE \"C\"=ANY($1) ) SELECT checklist.epic_reference_source_id('storage_jobs','record',jsonb_build_object('id',job_id))::text AS source_id, project,target FROM hits LIMIT $2",
       "sites": [
@@ -1230,6 +1218,18 @@
           "file": "server/crates/checklist-store-records/src/importer/project/records.rs",
           "function": "workflow",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "0cf8a42fafc7",
+      "sql": "SELECT id::text, count(*) OVER() FROM checklist.storage_jobs WHERE project_id = $1 AND task_id = $2 AND kind IN ('archive_cleanup', 'ticket_object_delete') AND state IN ('queued', 'running', 'suspended', 'failed', 'completed', 'canceled') ORDER BY storage_order DESC LIMIT 20",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "cleanup_job_ids",
+          "kind": "query_as"
         }
       ]
     },
@@ -1439,6 +1439,18 @@
           "crate": "checklist-store-project-access",
           "file": "server/crates/checklist-store-project-access/src/reads.rs",
           "function": "inline_project_receipt",
+          "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "0da5a2fe75c0",
+      "sql": "SELECT jsonb_build_object( 'id', j.id, 'project_id', j.project_id, 'task_id', j.task_id, 'media_round_id', j.media_round_id, 'kind', j.kind, 'cause', j.cause, 'revision', j.revision, 'state', CASE WHEN j.state IN ('queued', 'running') AND w.state IN ('failed', 'suspended') THEN w.state ELSE j.state END, 'worker_state', w.state, 'last_error_code', COALESCE(w.last_error_code, j.last_error_code), 'attempt_count', COALESCE(w.attempt_count, 0), 'created_at', j.created_at, 'updated_at', j.updated_at, 'not_before', j.details->'not_before', 'cleanup_preview_id', j.details->'cleanup_preview_id', 'can_cancel_remaining', ( j.kind = 'archive_cleanup' AND j.state IN ('queued', 'running', 'suspended', 'failed') ), 'can_retry', ( j.state IN ('suspended', 'failed') OR (j.state IN ('queued', 'running') AND w.state IN ('failed', 'suspended')) ), 'next_step', CASE WHEN j.state IN ('suspended', 'failed') OR (j.state IN ('queued', 'running') AND w.state IN ('failed', 'suspended')) THEN jsonb_build_object( 'tool', 'cleanup_job_retry', 'kind', 'command', 'arguments', jsonb_build_object( 'project_id', j.project_id, 'cleanup_job_id', j.id, 'expected_revision', j.revision ), 'description', 'Resolve the failure cause (last_error_code) and retry this cleanup job.' ) ELSE NULL END, 'selected_logical_original_bytes', j.selected_bytes, 'removed_logical_original_bytes', j.cleared_bytes, 'physical_reclamation', 'unmeasured', 'backup_retained_physical_bytes', NULL, 'backup_retention_observation', 'unavailable', 'items', COALESCE(i.items, '[]'::jsonb) )::text FROM checklist.storage_jobs j LEFT JOIN checklist.worker_jobs w ON w.kind = 'retention_bytes' AND w.dedupe_key = j.id AND w.project_id = j.project_id CROSS JOIN LATERAL ( SELECT jsonb_agg( descriptor || jsonb_build_object('state', state, 'reason', reason) ORDER BY section, ordinal ) AS items FROM checklist.storage_job_items WHERE job_id = j.id AND section IN ('originals', 'files') ) i WHERE j.project_id = $1 AND j.id = $2 AND (j.kind IN ('archive_cleanup', 'ticket_object_delete') OR j.cause = 'media_round_delete') AND j.state IN ('queued', 'running', 'suspended', 'failed', 'completed', 'canceled')",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "cleanup_job_json",
           "kind": "query_scalar"
         }
       ]
@@ -4209,18 +4221,6 @@
       ]
     },
     {
-      "id": "2670df0536ac",
-      "sql": "SELECT jsonb_build_object( 'id', j.id, 'project_id', j.project_id, 'task_id', j.task_id, 'media_round_id', j.media_round_id, 'kind', j.kind, 'cause', j.cause, 'revision', j.revision, 'state', CASE WHEN j.state IN ('queued', 'running') AND w.state IN ('failed', 'suspended') THEN w.state ELSE j.state END, 'worker_state', w.state, 'last_error_code', COALESCE(w.last_error_code, j.last_error_code), 'attempt_count', COALESCE(w.attempt_count, 0), 'created_at', j.created_at, 'updated_at', j.updated_at, 'not_before', j.details->'not_before', 'cleanup_preview_id', j.details->'cleanup_preview_id', 'can_cancel_remaining', j.state NOT IN ('canceled', 'completed'), 'can_retry', ( j.state IN ('suspended', 'failed') OR (j.state IN ('queued', 'running') AND w.state IN ('failed', 'suspended')) ), 'next_step', CASE WHEN j.state IN ('suspended', 'failed') OR (j.state IN ('queued', 'running') AND w.state IN ('failed', 'suspended')) THEN jsonb_build_object( 'tool', 'cleanup_job_retry', 'kind', 'command', 'arguments', jsonb_build_object( 'project_id', j.project_id, 'cleanup_job_id', j.id, 'expected_revision', j.revision ), 'description', 'Resolve the failure cause (last_error_code) and retry this cleanup job.' ) ELSE NULL END, 'selected_logical_original_bytes', j.selected_bytes, 'removed_logical_original_bytes', j.cleared_bytes, 'physical_reclamation', 'unmeasured', 'backup_retained_physical_bytes', NULL, 'backup_retention_observation', 'unavailable', 'items', COALESCE(i.items, '[]'::jsonb) )::text FROM checklist.storage_jobs j LEFT JOIN checklist.worker_jobs w ON w.kind = 'retention_bytes' AND w.dedupe_key = j.id AND w.project_id = j.project_id CROSS JOIN LATERAL ( SELECT jsonb_agg( descriptor || jsonb_build_object('state', state, 'reason', reason) ORDER BY section, ordinal ) AS items FROM checklist.storage_job_items WHERE job_id = j.id AND section IN ('originals', 'files') ) i WHERE j.project_id = $1 AND j.id = $2 AND (j.kind IN ('archive_cleanup', 'ticket_object_delete') OR j.cause = 'media_round_delete') AND j.state <> 'quarantined'",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
-          "function": "cleanup_job_json",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "2676c20daa3c",
       "sql": "UPDATE checklist.backup_capture_barriers SET manifest_dispatch_at=coalesce(manifest_dispatch_at,clock_timestamp()) WHERE backup_id=$1 AND state='capturing' AND manifest_part=$2",
       "sites": [
@@ -4589,6 +4589,18 @@
           "file": "server/crates/checklist-store-retention/src/retention_records/receipts.rs",
           "function": "retire",
           "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "297f4dc2aff7",
+      "sql": "SELECT jsonb_build_object( 'kind', 'failed_cleanup', 'priority_rank', 6, 'project_id', j.project_id::text, 'cleanup_job_id', j.id::text, 'task_id', j.task_id::text, 'media_round_id', j.media_round_id::text, 'key', t.key, 'title', COALESCE(t.title, 'Media round ' || j.media_round_id::text, 'Cleanup job ' || j.id::text), 'cleanup_kind', j.kind, 'cause', j.cause, 'revision', j.revision::bigint, 'state', w.state, 'last_error_code', COALESCE(w.last_error_code, j.last_error_code, 'UNKNOWN'), 'attempt_count', w.attempt_count, 'pending_count', COALESCE( (j.summary->>'pending_count')::bigint, GREATEST(COALESCE(j.item_count, 0) - COALESCE(j.processed_count, 0), 0) ), 'pending_bytes', COALESCE( (j.summary->>'pending_bytes')::bigint, GREATEST( COALESCE(j.selected_bytes, 0) - COALESCE(j.cleared_bytes, 0) - COALESCE(j.retained_bytes, 0), 0 ) ), 'agent_rule_changes_allowed', (p.agent_rule_changes = 'allowed'), 'responsible_role', CASE WHEN p.agent_rule_changes = 'allowed' THEN 'worker' ELSE 'owner' END, 'reason', 'Cleanup job ' || j.id::text || COALESCE(' (' || j.cause || ')', '') || COALESCE(' for ' || t.key, '') || ' stopped in state ' || w.state || ' after ' || w.attempt_count::text || ' attempt(s): ' || COALESCE(w.last_error_code, j.last_error_code, 'UNKNOWN') || '.', 'next_action', CASE WHEN p.agent_rule_changes = 'allowed' THEN jsonb_build_object( 'tool', 'cleanup_job_get', 'kind', 'read', 'arguments', jsonb_build_object('project_id', j.project_id::text, 'cleanup_job_id', j.id::text) ) ELSE jsonb_build_object('tool', 'service_info', 'kind', 'read', 'arguments', jsonb_build_object()) END ) FROM checklist.worker_jobs w JOIN checklist.storage_jobs j ON j.project_id = w.project_id AND j.id = w.dedupe_key JOIN checklist.projects p ON p.id = j.project_id LEFT JOIN checklist.tickets t ON t.project_id = j.project_id AND t.id = j.task_id WHERE w.kind = 'retention_bytes' AND w.state <> 'complete' AND w.state IN ('failed', 'suspended') AND w.project_id = ANY($1::text[]) AND (j.kind IN ('archive_cleanup', 'ticket_object_delete') OR j.cause = 'media_round_delete') AND j.state IN ('queued', 'running', 'suspended', 'failed') AND $2::text IS NOT NULL ORDER BY j.storage_order DESC, j.id DESC OFFSET $4 LIMIT $3",
+      "sites": [
+        {
+          "crate": "checklist-store-agent-service",
+          "file": "server/crates/checklist-store-agent-service/src/my_work/queries.rs",
+          "function": "load_queue_sections",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -6242,6 +6254,18 @@
           "file": "server/crates/checklist-store-project-transfer/src/export/detached.rs",
           "function": "detached_rows",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "3a66ad8547b2",
+      "sql": "UPDATE checklist.storage_jobs SET revision=revision+1, state='queued', last_error_code=NULL, updated_at=clock_timestamp(), details=CASE WHEN kind='archive_cleanup' THEN jsonb_set( COALESCE(details::jsonb,'{}'::jsonb), '{not_before}', to_jsonb(clock_timestamp() + interval '30 seconds') ) ELSE details END WHERE project_id=$1 AND id=$2 AND state IN ('queued','running','suspended','failed') RETURNING CASE WHEN kind='archive_cleanup' THEN details->>'not_before' ELSE clock_timestamp()::text END",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "retry_cleanup_job",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -8515,18 +8539,6 @@
       ]
     },
     {
-      "id": "5438956d5f2b",
-      "sql": "SELECT revision::bigint, state FROM checklist.storage_jobs WHERE project_id=$1 AND id=$2 AND (kind IN ('archive_cleanup','ticket_object_delete') OR cause='media_round_delete') AND state <> 'quarantined' FOR UPDATE",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
-          "function": "lock_cleanup_job",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "54461a8de1a8",
       "sql": "SELECT EXISTS(SELECT 1 FROM checklist.epics WHERE project_id=$1 AND key=$2)",
       "sites": [
@@ -10168,6 +10180,18 @@
           "file": "server/crates/checklist-store-routing/src/wait_notices/store.rs",
           "function": "current_incarnation",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "634cad630069",
+      "sql": "SELECT revision::bigint, state FROM checklist.storage_jobs WHERE project_id=$1 AND id=$2 AND (kind IN ('archive_cleanup','ticket_object_delete') OR cause='media_round_delete') AND state IN ('queued','running','suspended','failed','completed','canceled') FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "lock_cleanup_job",
+          "kind": "query_as"
         }
       ]
     },
@@ -15055,6 +15079,18 @@
       ]
     },
     {
+      "id": "9372c736ab86",
+      "sql": "UPDATE checklist.storage_jobs SET revision=revision+1,state='canceled',updated_at=clock_timestamp(), completed_at=clock_timestamp() WHERE project_id=$1 AND id=$2 AND kind='archive_cleanup' AND state IN ('queued','running','suspended','failed')",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "cancel_archive_job",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "93c616aa0cfa",
       "sql": "SELECT kind,total,max_rev,sum_rev,max_id FROM ( SELECT 'attempt'::text AS kind,count(*)::bigint AS total, COALESCE(max(revision::bigint),0::bigint) AS max_rev, COALESCE(sum(revision::bigint),0::numeric)::bigint AS sum_rev, COALESCE(max(id::text),''::text) AS max_id FROM checklist.attempts WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'review_request'::text,count(*)::bigint, COALESCE(max(revision::bigint),0::bigint), COALESCE(sum(revision::bigint),0::numeric)::bigint, COALESCE(max(id::text),''::text) FROM checklist.review_requests WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'review'::text,count(*)::bigint, COALESCE(max(revision::bigint),0::bigint), COALESCE(sum(revision::bigint),0::numeric)::bigint, COALESCE(max(id::text),''::text) FROM checklist.reviews WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 'request'::text,count(*)::bigint, COALESCE(max(revision::bigint),0::bigint), COALESCE(sum(revision::bigint),0::numeric)::bigint, COALESCE(max(id::text),''::text) FROM checklist.human_requests WHERE project_id=$1 AND task_id=$2 ) observed ORDER BY kind",
       "sites": [
@@ -15891,18 +15927,6 @@
       ]
     },
     {
-      "id": "9bfeb873a146",
-      "sql": "SELECT id::text, count(*) OVER() FROM checklist.storage_jobs WHERE project_id = $1 AND task_id = $2 AND kind IN ('archive_cleanup', 'ticket_object_delete') AND state <> 'quarantined' ORDER BY storage_order DESC LIMIT 20",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
-          "function": "cleanup_job_ids",
-          "kind": "query_as"
-        }
-      ]
-    },
-    {
       "id": "9c02035c2728",
       "sql": "SELECT o.id::text AS id, o.revision::bigint AS revision, o.session_id::text AS session_id, o.authorization_generation::bigint AS authorization_generation, o.state, to_char(o.started_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS started_at, to_char(o.ended_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS ended_at, COALESCE(o.details->>'actor_display', s.details->>'label') AS actor_display, o.details->>'progress' AS progress, o.details->>'last_checkpoint' AS last_checkpoint, COALESCE(o.ended_at IS NULL AND o.state='active' AND s.state IN ('active','connected') AND s.ended_at IS NULL AND s.authorization_generation=o.authorization_generation AND COALESCE(o.details->'binding_generation', to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation) AND sp.status='active' AND g.revoked_at IS NULL AND g.issuer_id IS NOT NULL, false) AS connection_current FROM checklist.triage_orchestrations o JOIN checklist.sessions s ON s.id=o.session_id LEFT JOIN checklist.session_projects sp ON sp.project_id=o.project_id AND sp.session_id=o.session_id LEFT JOIN checklist.project_grants g ON g.project_id=o.project_id AND g.issuer_id=o.session_id WHERE o.project_id=$1 AND o.triage_id=$2 ORDER BY (o.ended_at IS NULL) DESC, o.started_at DESC NULLS LAST, o.id DESC LIMIT 5",
       "sites": [
@@ -16713,18 +16737,6 @@
       ]
     },
     {
-      "id": "a2cd11bc1931",
-      "sql": "SELECT jsonb_build_object( 'kind', 'failed_cleanup', 'priority_rank', 6, 'project_id', j.project_id::text, 'cleanup_job_id', j.id::text, 'task_id', j.task_id::text, 'media_round_id', j.media_round_id::text, 'key', t.key, 'title', COALESCE(t.title, 'Media round ' || j.media_round_id::text, 'Cleanup job ' || j.id::text), 'cleanup_kind', j.kind, 'cause', j.cause, 'revision', j.revision::bigint, 'state', w.state, 'last_error_code', COALESCE(w.last_error_code, j.last_error_code, 'UNKNOWN'), 'attempt_count', w.attempt_count, 'pending_count', COALESCE( (j.summary->>'pending_count')::bigint, GREATEST(COALESCE(j.item_count, 0) - COALESCE(j.processed_count, 0), 0) ), 'pending_bytes', COALESCE( (j.summary->>'pending_bytes')::bigint, GREATEST( COALESCE(j.selected_bytes, 0) - COALESCE(j.cleared_bytes, 0) - COALESCE(j.retained_bytes, 0), 0 ) ), 'agent_rule_changes_allowed', (p.agent_rule_changes = 'allowed'), 'responsible_role', CASE WHEN p.agent_rule_changes = 'allowed' THEN 'worker' ELSE 'owner' END, 'reason', 'Cleanup job ' || j.id::text || COALESCE(' (' || j.cause || ')', '') || COALESCE(' for ' || t.key, '') || ' stopped in state ' || w.state || ' after ' || w.attempt_count::text || ' attempt(s): ' || COALESCE(w.last_error_code, j.last_error_code, 'UNKNOWN') || '.', 'next_action', CASE WHEN p.agent_rule_changes = 'allowed' THEN jsonb_build_object( 'tool', 'cleanup_job_get', 'kind', 'read', 'arguments', jsonb_build_object('project_id', j.project_id::text, 'cleanup_job_id', j.id::text) ) ELSE jsonb_build_object('tool', 'service_info', 'kind', 'read', 'arguments', jsonb_build_object()) END ) FROM checklist.worker_jobs w JOIN checklist.storage_jobs j ON j.project_id = w.project_id AND j.id = w.dedupe_key JOIN checklist.projects p ON p.id = j.project_id LEFT JOIN checklist.tickets t ON t.project_id = j.project_id AND t.id = j.task_id WHERE w.kind = 'retention_bytes' AND w.state <> 'complete' AND w.state IN ('failed', 'suspended') AND w.project_id = ANY($1::text[]) AND (j.kind IN ('archive_cleanup', 'ticket_object_delete') OR j.cause = 'media_round_delete') AND j.state NOT IN ('completed', 'canceled', 'quarantined') AND $2::text IS NOT NULL ORDER BY j.storage_order DESC, j.id DESC OFFSET $4 LIMIT $3",
-      "sites": [
-        {
-          "crate": "checklist-store-agent-service",
-          "file": "server/crates/checklist-store-agent-service/src/my_work/queries.rs",
-          "function": "load_queue_sections",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "a2e101f6f731",
       "sql": "SELECT task_id::text FROM checklist.triage_memberships WHERE project_id=$1 AND triage_id=$2 AND exited_at IS NULL ORDER BY joined_at ASC, task_id ASC LIMIT 200",
       "sites": [
@@ -17418,6 +17430,18 @@
           "file": "server/crates/checklist-store-projects/src/epics/membership.rs",
           "function": "move_member",
           "kind": "query_scalar"
+        }
+      ]
+    },
+    {
+      "id": "aa0e14f31a5b",
+      "sql": "SELECT kind, state FROM checklist.storage_jobs WHERE project_id=$1 AND id=$2 FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "cancel_archive_job",
+          "kind": "query_as"
         }
       ]
     },
@@ -18455,18 +18479,6 @@
       ]
     },
     {
-      "id": "b4daace0a08d",
-      "sql": "UPDATE checklist.storage_jobs SET revision=revision+1, state='queued', last_error_code=NULL, updated_at=clock_timestamp(), details=jsonb_set( COALESCE(details::jsonb,'{}'::jsonb), '{not_before}', to_jsonb(clock_timestamp() + CASE WHEN kind='archive_cleanup' THEN interval '30 seconds' ELSE interval '0 seconds' END) ) WHERE project_id=$1 AND id=$2 RETURNING details->>'not_before'",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
-          "function": "retry_cleanup_job",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
       "id": "b4e54816d222",
       "sql": "SELECT EXISTS(SELECT 1 FROM checklist.workflow_records WHERE project_id=$1 AND family='batch_claim' AND parent_id=$2) OR EXISTS(SELECT 1 FROM checklist.attempts WHERE project_id=$1 AND details->>'batch_id'=$2)",
       "sites": [
@@ -18631,6 +18643,18 @@
           "file": "server/crates/checklist-store-projects/src/triage_deltas.rs",
           "function": "load_triage_summary_header",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "b6ea9136cd77",
+      "sql": "UPDATE checklist.storage_job_items item SET state='canceled',reason=NULL FROM checklist.storage_jobs j WHERE j.id=item.job_id AND j.project_id=$1 AND j.id=$2 AND j.kind='archive_cleanup' AND j.state IN ('queued','running','suspended','failed') AND item.section='originals' AND item.state NOT IN ('canceled','removed','moved','already_missing','retained') AND NOT EXISTS (SELECT FROM checklist.object_removal_intents intent WHERE intent.object_id=item.object_id AND intent.state='admitted')",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "cancel_archive_job",
+          "kind": "query"
         }
       ]
     },
@@ -19290,18 +19314,6 @@
       ]
     },
     {
-      "id": "bed5d5ccdc39",
-      "sql": "UPDATE checklist.storage_jobs SET revision=revision+1,state='canceled',updated_at=clock_timestamp(), completed_at=clock_timestamp() WHERE project_id=$1 AND id=$2 AND state NOT IN ('canceled','completed')",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
-          "function": "cancel_archive_job",
-          "kind": "query"
-        }
-      ]
-    },
-    {
       "id": "bef501b3c84d",
       "sql": "DELETE FROM checklist.events WHERE project_id=$1 AND entity_id=$2 AND occurred_at>=$3::timestamptz AND occurred_at<=$4::timestamptz RETURNING entity_kind",
       "sites": [
@@ -19778,6 +19790,18 @@
           "file": "server/crates/checklist-store-review/src/prepare_assessment/db.rs",
           "function": "load_artifact_attachments",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "c2fdb9edb9fa",
+      "sql": "SELECT id::text FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup' AND state IN ('queued','running','suspended','failed') FOR UPDATE",
+      "sites": [
+        {
+          "crate": "checklist-store-retention-effects",
+          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
+          "function": "cancel_for_unarchive",
+          "kind": "query_scalar"
         }
       ]
     },
@@ -22941,18 +22965,6 @@
           "file": "server/crates/checklist-store-communication-service/src/communication/requests.rs",
           "function": "create",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "e248e4cfae0d",
-      "sql": "SELECT id::text FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup' AND state NOT IN ('canceled','completed') FOR UPDATE",
-      "sites": [
-        {
-          "crate": "checklist-store-retention-effects",
-          "file": "server/crates/checklist-store-retention-effects/src/archive.rs",
-          "function": "cancel_for_unarchive",
-          "kind": "query_scalar"
         }
       ]
     },

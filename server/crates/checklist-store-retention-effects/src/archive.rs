@@ -35,7 +35,7 @@ pub async fn lock_cleanup_job(
         "SELECT revision::bigint, state FROM checklist.storage_jobs
          WHERE project_id=$1 AND id=$2
            AND (kind IN ('archive_cleanup','ticket_object_delete') OR cause='media_round_delete')
-           AND state <> 'quarantined'
+           AND state IN ('queued','running','suspended','failed','completed','canceled')
          FOR UPDATE",
     )
     .bind(project)
@@ -69,15 +69,20 @@ pub async fn retry_cleanup_job(
         "UPDATE checklist.storage_jobs
          SET revision=revision+1, state='queued', last_error_code=NULL,
              updated_at=clock_timestamp(),
-             details=jsonb_set(
-                 COALESCE(details::jsonb,'{}'::jsonb),
-                 '{not_before}',
-                 to_jsonb(clock_timestamp()
-                     + CASE WHEN kind='archive_cleanup' THEN interval '30 seconds'
-                            ELSE interval '0 seconds' END)
-             )
+             details=CASE
+                 WHEN kind='archive_cleanup' THEN jsonb_set(
+                     COALESCE(details::jsonb,'{}'::jsonb),
+                     '{not_before}',
+                     to_jsonb(clock_timestamp() + interval '30 seconds')
+                 )
+                 ELSE details
+             END
          WHERE project_id=$1 AND id=$2
-         RETURNING details->>'not_before'",
+           AND state IN ('queued','running','suspended','failed')
+         RETURNING CASE
+             WHEN kind='archive_cleanup' THEN details->>'not_before'
+             ELSE clock_timestamp()::text
+         END",
     )
     .bind(project)
     .bind(id)
@@ -100,10 +105,28 @@ pub async fn cancel_archive_job(
 ) -> Result<(), Error> {
     // The item recheck uses this same lock order (project work then corpus
     // then exact job). A durable admission may still reconcile after cancel.
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT kind, state FROM checklist.storage_jobs
+         WHERE project_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(project)
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let (kind, state) = row.ok_or(Error::NotFound)?;
+    if kind != "archive_cleanup"
+        || !matches!(
+            state.as_str(),
+            "queued" | "running" | "suspended" | "failed"
+        )
+    {
+        return Err(Error::Conflict);
+    }
     sqlx::query(
         "UPDATE checklist.storage_job_items item SET state='canceled',reason=NULL
          FROM checklist.storage_jobs j WHERE j.id=item.job_id AND j.project_id=$1 AND j.id=$2
-           AND j.state NOT IN ('canceled','completed') AND item.section IN ('originals','files')
+           AND j.kind='archive_cleanup' AND j.state IN ('queued','running','suspended','failed')
+           AND item.section='originals'
            AND item.state NOT IN ('canceled','removed','moved','already_missing','retained')
            AND NOT EXISTS (SELECT FROM checklist.object_removal_intents intent
                             WHERE intent.object_id=item.object_id AND intent.state='admitted')",
@@ -115,7 +138,8 @@ pub async fn cancel_archive_job(
     sqlx::query(
         "UPDATE checklist.storage_jobs SET revision=revision+1,state='canceled',updated_at=clock_timestamp(),
              completed_at=clock_timestamp()
-         WHERE project_id=$1 AND id=$2 AND state NOT IN ('canceled','completed')",
+         WHERE project_id=$1 AND id=$2 AND kind='archive_cleanup'
+           AND state IN ('queued','running','suspended','failed')",
     ).bind(project).bind(id).execute(&mut *db).await?;
     sqlx::query(
         "UPDATE checklist.worker_jobs SET state='complete' WHERE kind='retention_bytes'
@@ -136,7 +160,8 @@ pub async fn cancel_for_unarchive(
 ) -> Result<(), Error> {
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT id::text FROM checklist.storage_jobs WHERE project_id=$1 AND task_id=$2
-            AND kind='archive_cleanup' AND state NOT IN ('canceled','completed') FOR UPDATE",
+            AND kind='archive_cleanup' AND state IN ('queued','running','suspended','failed')
+            FOR UPDATE",
     )
     .bind(project)
     .bind(task)
