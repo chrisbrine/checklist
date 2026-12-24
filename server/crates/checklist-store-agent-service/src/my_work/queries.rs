@@ -2,8 +2,11 @@
 
 use super::cursor::{DeliveryWatermark, MyWorkCursor};
 use super::delivery::{DeliveryRow, ScannedDeliveries};
+use checklist_store_core::next_actions::{
+    CallerCapabilities, claim_wait_rows, coordination_wait_rows,
+};
 use checklist_store_projects::ReadError;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{PgConnection, query_as, query_scalar as qs};
 use std::collections::BTreeMap;
 
@@ -182,6 +185,21 @@ pub(super) async fn load_queue_sections(
         PagedValues::default()
     };
     out.insert("eligible_suggestions", sug);
+    if !s.project_ids.is_empty() {
+        let access =
+            checklist_store_projects::resolution::load_with_actions(db, s.session_id, None).await?;
+        let encoded = CallerCapabilities::encode_live(&access.actions);
+        if !encoded.is_empty() {
+            out.insert(
+                "_caller_capabilities",
+                PagedValues {
+                    items: encoded,
+                    has_more: false,
+                    next_offset: 0,
+                },
+            );
+        }
+    }
     Ok(())
 }
 
@@ -194,8 +212,8 @@ pub(super) async fn load_waits(
 ) -> Result<PagedValues, ReadError> {
     let mut waits = Vec::new();
     if off == 0 {
-        push_claim_waits(&mut waits, claims);
-        push_coordination_waits(&mut waits, outgoing);
+        waits.extend(claim_wait_rows(claims));
+        waits.extend(coordination_wait_rows(outgoing));
     }
     let s = QueueScope {
         session_id: sid,
@@ -206,33 +224,6 @@ pub(super) async fn load_waits(
     waits.append(&mut paged.items);
     paged.items = waits;
     Ok(paged)
-}
-
-fn push_claim_waits(waits: &mut Vec<Value>, claims: &[Value]) {
-    for c in claims {
-        let Some(res) = c["waiting_for_resource"].as_str().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        waits.push(json!({
-            "kind": "resource_wait", "project_id": c["project_id"], "task_id": c["task_id"],
-            "key": c["key"], "title": c["title"], "label": res, "responsible_role": "implementer",
-            "reason": format!("Active claim is waiting on resource: {res}"),
-            "next_action": {"tool": "work_checkpoint", "kind": "command", "arguments": {"project_id": c["project_id"], "attempt_id": c["attempt_id"]}}
-        }));
-    }
-}
-
-fn push_coordination_waits(waits: &mut Vec<Value>, outgoing: &[Value]) {
-    for cw in outgoing {
-        waits.push(json!({
-            "kind": "coordination_wait", "wait_id": cw["id"], "project_id": cw["project_id"],
-            "task_id": cw["waiter"]["task_id"], "key": cw["waiter"]["key"], "title": cw["waiter"]["title"],
-            "target": cw["target"], "release_event": cw["release_event"], "release_condition_met": cw["release_condition_met"],
-            "responsible_role": cw["responsible_party"]["role"].as_str().unwrap_or("coordinator"),
-            "responsible_party": cw["responsible_party"], "reason": cw["reason"],
-            "next_action": {"tool": "work_wait_list", "kind": "read", "arguments": {"project_id": cw["project_id"]}}
-        }));
-    }
 }
 
 pub(super) async fn load_deliveries_scan(

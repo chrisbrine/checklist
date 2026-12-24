@@ -1,0 +1,133 @@
+//! Live per-project tool permission snapshots for authorized `next_read` and
+//! `action_template` selection (CL-722).
+
+use crate::agent_actions::{AgentAction, LiveAgentActions};
+use checklist_domain::identity::Permission;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+const PICKUP: &[&str] = &["worker", "reviewer", "orchestrator"];
+const WORK_REV: &[&str] = &["worker", "reviewer"];
+
+const TOOL_SPECS: &[(&str, Permission, &[&str])] = &[
+    ("session_inbox", Permission::Read, PICKUP),
+    ("task_context", Permission::Read, WORK_REV),
+    ("review_context", Permission::Read, WORK_REV),
+    ("work_resume", Permission::Read, PICKUP),
+    ("policy_get", Permission::Read, WORK_REV),
+    ("triage_overview", Permission::Read, PICKUP),
+    ("triage_list", Permission::Read, WORK_REV),
+    ("message_delivery_list", Permission::Read, WORK_REV),
+    ("work_wait_list", Permission::Read, PICKUP),
+    ("human_request_get", Permission::Read, PICKUP),
+    ("my_work", Permission::Read, PICKUP),
+    ("message_send", Permission::Write, WORK_REV),
+    ("message_ack", Permission::Write, PICKUP),
+    ("work_claim", Permission::Write, WORK_REV),
+    ("work_checkpoint", Permission::Write, WORK_REV),
+    ("work_takeover", Permission::Write, WORK_REV),
+    ("policy_acknowledge", Permission::Write, WORK_REV),
+    ("review_record", Permission::Write, &["reviewer"]),
+    ("triage_orchestrate", Permission::Write, &["orchestrator"]),
+];
+
+/// Authorized tool names for one project under the caller's live grant intersection.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct ProjectTools {
+    allowed: BTreeSet<String>,
+}
+
+fn spec_permitted(
+    live: &LiveAgentActions,
+    method: &'static str,
+    permission: Permission,
+    roles: &[&'static str],
+) -> bool {
+    roles.iter().any(|&role| {
+        live.permits(AgentAction {
+            method,
+            capability: method,
+            role,
+            permission,
+        })
+    })
+}
+
+fn encode_project_tools(live: &LiveAgentActions) -> Value {
+    let tools: Vec<String> = ProjectTools::from_live(live).allowed.into_iter().collect();
+    json!({"project_id": live.project, "tools": tools})
+}
+
+fn decode_project_tools(row: &Value) -> Option<(String, ProjectTools)> {
+    let project_id = row["project_id"].as_str()?;
+    let allowed = row["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    Some((project_id.to_owned(), ProjectTools { allowed }))
+}
+
+impl ProjectTools {
+    fn from_live(live: &LiveAgentActions) -> Self {
+        let allowed = TOOL_SPECS
+            .iter()
+            .filter(|&&(method, permission, roles)| spec_permitted(live, method, permission, roles))
+            .map(|&(method, _, _)| method.to_owned())
+            .collect();
+        Self { allowed }
+    }
+
+    fn permits(&self, tool: &str) -> bool {
+        tool == "service_info" || self.allowed.contains(tool)
+    }
+}
+
+/// Per-project live tool permissions for the calling `my_work` session.
+#[derive(Clone, Debug)]
+pub struct CallerCapabilities(CapabilitiesInner);
+
+#[derive(Clone, Debug)]
+enum CapabilitiesInner {
+    /// Owner or unrestricted synthetic unit-test context without broker grant rows.
+    Unrestricted,
+    /// Verified agent session bounded by its live per-project grant intersection.
+    Scoped(BTreeMap<String, ProjectTools>),
+}
+
+impl Default for CallerCapabilities {
+    fn default() -> Self {
+        Self(CapabilitiesInner::Unrestricted)
+    }
+}
+
+impl CallerCapabilities {
+    /// Encode live broker project grants into compact JSON rows for internal transport.
+    pub fn encode_live(actions: &[LiveAgentActions]) -> Vec<Value> {
+        actions.iter().map(encode_project_tools).collect()
+    }
+
+    /// Decode compact JSON rows produced by [`Self::encode_live`].
+    /// Empty rows represent an owner or synthetic context with unrestricted reads.
+    pub fn decode_rows(rows: &[Value]) -> Self {
+        if rows.is_empty() {
+            return Self(CapabilitiesInner::Unrestricted);
+        }
+        let map = rows.iter().filter_map(decode_project_tools).collect();
+        Self(CapabilitiesInner::Scoped(map))
+    }
+
+    pub(super) fn permits(&self, project_id: Option<&str>, tool: &str) -> bool {
+        if tool == "service_info" {
+            return true;
+        }
+        match &self.0 {
+            CapabilitiesInner::Unrestricted => true,
+            CapabilitiesInner::Scoped(map) => project_id
+                .and_then(|pid| map.get(pid))
+                .is_some_and(|tools| tools.permits(tool)),
+        }
+    }
+}

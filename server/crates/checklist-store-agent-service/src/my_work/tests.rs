@@ -2,6 +2,7 @@
 //! lower-bound counts, continuations, and honest idle reporting (CL-643, CL-721).
 
 mod completeness_tests;
+mod next_actions_tests;
 
 use super::cursor::{ContinuationSigner, DeliveryWatermark, MyWorkCursor};
 use super::delivery::{DeliveryRow, ScannedDeliveries, prepare_deliveries};

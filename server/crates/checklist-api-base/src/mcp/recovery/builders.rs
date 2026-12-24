@@ -83,7 +83,13 @@ pub(in crate::mcp) fn action(
     arguments: Map<String, Value>,
     description: &str,
 ) -> Value {
-    json!({"tool": tool, "kind": kind, "arguments": arguments, "description": description})
+    json!({
+        "tool": tool,
+        "kind": kind,
+        "callable": kind == "read",
+        "arguments": arguments,
+        "description": description,
+    })
 }
 
 pub(super) fn operation_not_found_action(

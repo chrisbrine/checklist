@@ -1,6 +1,9 @@
-//! Delivery item formatting and action builders for `my_work` (CL-643, CL-721).
+//! Delivery item formatting delegated to `checklist_store_core::next_actions` (CL-643, CL-721, CL-722).
 
 use super::super::delivery::DeduplicatedDelivery;
+use checklist_store_core::next_actions::{
+    CallerCapabilities, format_attention_delivery, format_delivery_row,
+};
 use serde_json::{Value, json};
 
 fn base_delivery(d: &DeduplicatedDelivery) -> Value {
@@ -16,38 +19,19 @@ fn base_delivery(d: &DeduplicatedDelivery) -> Value {
     v
 }
 
-fn dir_action(f: &Value) -> Value {
-    f["task_id"].as_str().map_or_else(
-        || f["read_route"].clone(),
-        |tid| json!({"tool": "task_context", "kind": "read", "arguments": {"project_id": f["project_id"], "task_id": tid}}),
-    )
-}
-
-fn reply_action(f: &Value) -> Value {
-    let mut args = json!({"project_id": f["project_id"], "reply_to": f["message_id"]});
-    if let Some(tid) = f["task_id"].as_str() {
-        args["task_id"] = json!(tid);
-    } else if let Some(tr) = f["triage_id"].as_str() {
-        args["triage_id"] = json!(tr);
-    }
-    json!({"tool": "message_send", "kind": "command", "arguments": args})
-}
-
-pub(super) fn msg_row(d: &DeduplicatedDelivery, attn: bool) -> Value {
+pub(super) fn msg_row(d: &DeduplicatedDelivery, attn: bool, caps: &CallerCapabilities) -> Value {
     let mut v = base_delivery(d);
     v["expects_reply"] = json!(d.expects_reply);
     v["attention_level"] = json!(if attn { "needs_attention" } else { "ordinary" });
-    v["next_action"] = if d.has_unread {
-        json!({"tool": "message_ack", "kind": "command", "arguments": {"project_id": v["project_id"], "delivery_id": v["delivery_id"]}})
-    } else if d.expects_reply {
-        reply_action(&v)
-    } else {
-        dir_action(&v)
-    };
+    format_delivery_row(&mut v, d.has_unread, d.expects_reply, caps);
     v
 }
 
-pub(super) fn attn_item(d: &DeduplicatedDelivery, is_dir: bool) -> Value {
+pub(super) fn attn_item(
+    d: &DeduplicatedDelivery,
+    is_dir: bool,
+    caps: &CallerCapabilities,
+) -> Value {
     let mut v = base_delivery(d);
     let (kind, rank, title, role) = if is_dir {
         ("owner_direction", 1, "Owner direction", "implementer")
@@ -67,28 +51,6 @@ pub(super) fn attn_item(d: &DeduplicatedDelivery, is_dir: bool) -> Value {
         (false, false) =>
             "Message expects a linked reply; acknowledgment alone did not satisfy it.",
     });
-    v["next_action"] = if is_dir {
-        dir_action(&v)
-    } else {
-        reply_action(&v)
-    };
+    format_attention_delivery(&mut v, is_dir, d.has_unread, caps);
     v
-}
-
-pub(super) fn incomplete_rec(p: Option<&str>, u: bool, r: &str, c: Option<&Value>) -> Value {
-    json!({
-        "kind": "incomplete_scan", "complete": false, "urgent_candidates_unchecked": u,
-        "project_id": p, "task_id": null, "key": null, "title": null,
-        "responsible_role": "recipient", "reason": r, "next_action": c
-    })
-}
-
-pub(super) fn fmt_rec(item: &Value, unchecked: bool) -> Value {
-    json!({
-        "kind": item["kind"].as_str().or(item["claim_state"].as_str()).unwrap_or("work"),
-        "complete": !unchecked, "urgent_candidates_unchecked": unchecked,
-        "project_id": item["project_id"], "task_id": item["task_id"], "key": item["key"],
-        "title": item["title"].as_str().or(item["name"].as_str()),
-        "responsible_role": item["responsible_role"], "reason": item["reason"], "next_action": item["next_action"]
-    })
 }

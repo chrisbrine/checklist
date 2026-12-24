@@ -118,6 +118,6 @@ impl<'a> ContinuationSigner<'a> {
         if let Some(p) = self.explicit_project {
             args["project_id"] = json!(p);
         }
-        json!({"tool": "my_work", "kind": "read", "arguments": args})
+        checklist_store_core::next_actions::continuation_read(args)
     }
 }

@@ -1,20 +1,21 @@
 //! Safe scoped next-action builders with strict argument allowlists (CL-636).
 
 mod filters;
+mod policy;
+mod templates;
 mod triage;
 use filters::copy_cursor_filters;
-
+use policy::policy_ack_next_action;
 use super::{
     CallHint,
     builders::{
         action, command_status_action, operation_get_action, project_list_action,
-        scoped_project_list_or_tasks, scoped_task_args, task_context_action, task_selector,
+        scoped_project_list_or_tasks,
     },
     reads::{receipt_resource_read, resource_read, task_or_batch_read},
-    targets::{
-        current_revision, is_auth_denied, is_missing_scope, is_unscoped_tool, safe_id, safe_uuid,
-    },
+    targets::{is_auth_denied, is_missing_scope, is_unscoped_tool, safe_id, safe_uuid},
 };
+use templates::claim_next_action;
 use serde_json::{Map, Value, json};
 
 pub(super) fn accepted_next_action(hint: &CallHint<'_>, data: &Value) -> Option<Value> {
@@ -57,7 +58,9 @@ pub(super) fn next_action(
             "Inspect the bound workspace project, or retry without file_scopes as a new intent.",
         )),
         "CURSOR_RESET" => cursor_next_action(hint),
-        "CLAIM_CONFLICT" | "CLAIM_RECOVERY_REQUIRED" => claim_next_action(hint, code, details),
+        "CLAIM_CONFLICT" | "CLAIM_RECOVERY_REQUIRED" | "STALE_CLAIM" => {
+            claim_next_action(hint, code, details)
+        }
         "POLICY_ACK_REQUIRED" | "CHECKPOINT_REQUIRED" => {
             policy_ack_next_action(hint, code, details)
         }
@@ -131,77 +134,6 @@ fn cursor_next_action(hint: &CallHint<'_>) -> Option<Value> {
         "read",
         args,
         "Restart this read from the first page without the stale cursor.",
-    ))
-}
-
-fn claim_next_action(hint: &CallHint<'_>, code: &str, details: &Value) -> Option<Value> {
-    let project = safe_id(&hint.args["project_id"]);
-    let task = task_selector(hint.args, details, None);
-    let Some((project, task)) = project.zip(task) else {
-        return Some(scoped_project_list_or_tasks(hint.args));
-    };
-    let self_held = code == "CLAIM_RECOVERY_REQUIRED" || details["holder_is_caller"] == true;
-    let rec_tool = details["recovery_tool"].as_str();
-    if self_held && matches!(rec_tool, Some("work_takeover") | None) {
-        return Some(takeover_action(
-            project,
-            task,
-            current_revision(code, details),
-        ));
-    }
-    if rec_tool == Some("work_recover") {
-        let mut args = scoped_task_args(project, task);
-        args.insert("action".into(), json!("confirm_stopped_revoke"));
-        return Some(action(
-            "work_recover",
-            "command",
-            args,
-            "Recover the prior-store claim with work_recover by adding expected_revision, observation_refs, file_state_refs, and reason as a new intent.",
-        ));
-    }
-    Some(task_context_action(
-        project,
-        task,
-        "Read current claim holder and revision with task_context before deciding whether to call work_takeover with a reason as a new intent.",
-    ))
-}
-
-fn takeover_action(project: &str, task: &str, rev: Option<i64>) -> Value {
-    let mut args = scoped_task_args(project, task);
-    if let Some(rev) = rev {
-        args.insert("expected_revision".into(), json!(rev));
-    }
-    action(
-        "work_takeover",
-        "command",
-        args,
-        "Recover your claim with work_takeover by supplying the current expected_revision and a reason as a new intent.",
-    )
-}
-
-fn policy_ack_next_action(hint: &CallHint<'_>, code: &str, details: &Value) -> Option<Value> {
-    let project = safe_id(&hint.args["project_id"])?;
-    if let Some(attempt) = safe_id(&hint.args["attempt_id"]) {
-        let tool = if code == "POLICY_ACK_REQUIRED"
-            && details["next_tool"].as_str() == Some("policy_acknowledge")
-        {
-            "policy_acknowledge"
-        } else {
-            "work_checkpoint"
-        };
-        let mut args = Map::new();
-        args.insert("project_id".into(), json!(project));
-        args.insert("attempt_id".into(), json!(attempt));
-        return Some(action(
-            tool,
-            "command",
-            args,
-            "Supply your active claim_token and required fields with this command as a new intent.",
-        ));
-    }
-    Some(task_or_batch_read(
-        hint,
-        "Read current claim and policy state before retrying as a new intent.",
     ))
 }
 

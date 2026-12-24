@@ -8,8 +8,12 @@ use super::completeness::{
 use super::cursor::{ContinuationSigner, MyWorkCursor};
 use super::delivery::{DeduplicatedDelivery, PreparedDeliveries};
 use super::queries::{PagedValues, ProjectMeta};
+use checklist_store_core::next_actions::{
+    CallerCapabilities, enrich_section, format_idle, format_incomplete_scan,
+    format_recommended_next_step,
+};
 use checklist_store_projects::ReadError;
-use format::{attn_item, fmt_rec, incomplete_rec, msg_row};
+use format::{attn_item, msg_row};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -41,7 +45,13 @@ impl AssembleInput<'_> {
     }
 }
 
-pub(super) fn assemble_reply(i: AssembleInput<'_>) -> Result<Value, ReadError> {
+pub(super) fn assemble_reply(mut i: AssembleInput<'_>) -> Result<Value, ReadError> {
+    let caps = CallerCapabilities::decode_rows(i.sec("_caller_capabilities"));
+    for &name in PAGED_NAMES {
+        if let Some(pv) = i.paged.get_mut(name) {
+            enrich_section(name, &mut pv.items, &caps);
+        }
+    }
     let (cap, d, c) = (i.limit.max(1), &i.deliveries, &i.base_cursor);
     let off = |k| c.section_offset(k);
     let o = sl(&d.owner_directions, off("owner_directions"), cap);
@@ -51,10 +61,10 @@ pub(super) fn assemble_reply(i: AssembleInput<'_>) -> Result<Value, ReadError> {
     let last_wm = ord.last().map(|x| &x.watermark);
     let ret = ([o.len(), r.len(), a.len(), ord.len()], last_wm);
     let dm = build_delivery_meta(&i.signer, c, d, i.projects_truncated, ret)?;
-    let attention = build_attention(o, r, &i);
+    let attention = build_attention(o, r, &i, &caps);
     let msgs = (
-        a.iter().map(|x| msg_row(x, true)).collect(),
-        ord.iter().map(|x| msg_row(x, false)).collect(),
+        a.iter().map(|x| msg_row(x, true, &caps)).collect(),
+        ord.iter().map(|x| msg_row(x, false, &caps)).collect(),
     );
     let meta = build_meta(&i, &dm, attention.len())?;
     let rec = pick_recommended(&attention, &i, &meta);
@@ -75,12 +85,13 @@ fn build_attention(
     owners: &[DeduplicatedDelivery],
     replies: &[DeduplicatedDelivery],
     i: &AssembleInput<'_>,
+    caps: &CallerCapabilities,
 ) -> Vec<Value> {
-    let mut out: Vec<Value> = owners.iter().map(|d| attn_item(d, true)).collect();
+    let mut out: Vec<Value> = owners.iter().map(|d| attn_item(d, true, caps)).collect();
     for k in ["answered_requests", "returned_reviews", "blocked_coworkers"] {
         out.extend(i.sec(k).iter().cloned());
     }
-    out.extend(replies.iter().map(|d| attn_item(d, false)));
+    out.extend(replies.iter().map(|d| attn_item(d, false, caps)));
     out.sort_by_key(|v| v["priority_rank"].as_i64().unwrap_or(99));
     out
 }
@@ -242,11 +253,11 @@ fn envelope(
 fn pick_recommended(attn: &[Value], i: &AssembleInput<'_>, meta: &MetaOut) -> Value {
     let (unchecked, queue_complete) = meta.0.2;
     if let Some(item) = attn.first() {
-        return fmt_rec(item, unchecked);
+        return format_recommended_next_step(item, unchecked);
     }
     if unchecked {
         let msg = "Bounded scan stopped before checking all candidates; follow next_action to inspect remaining urgent work.";
-        return incomplete_rec(i.explicit_project, true, msg, meta.1.as_ref());
+        return format_incomplete_scan(i.explicit_project, true, msg, meta.1.as_ref());
     }
     let chosen = i
         .sec("coordination")
@@ -262,11 +273,11 @@ fn pick_recommended(attn: &[Value], i: &AssembleInput<'_>, meta: &MetaOut) -> Va
         })
         .or_else(|| i.sec("eligible_suggestions").first());
     if let Some(item) = chosen {
-        return fmt_rec(item, false);
+        return format_recommended_next_step(item, false);
     }
     if !queue_complete {
         let msg = "Bounded work section stopped before checking all candidates; follow next_action to inspect remaining work.";
-        return incomplete_rec(i.explicit_project, false, msg, meta.0.3.as_ref());
+        return format_incomplete_scan(i.explicit_project, false, msg, meta.0.3.as_ref());
     }
-    json!({"kind": "idle", "complete": true, "urgent_candidates_unchecked": false, "responsible_role": "none", "reason": "No active claims, urgent attention items, or eligible tickets in scope.", "next_action": null})
+    format_idle()
 }
