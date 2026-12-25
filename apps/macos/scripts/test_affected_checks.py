@@ -27,11 +27,22 @@ class AffectedChecksTests(unittest.TestCase):
 
     def test_noop_manifest_and_full_release(self):
         select = check_deploy.selected_tests
-        recorded = {"toolchain": "swift", "inputs": {"Package.swift": "old"}, "verified": True}
+        recorded = {
+            "toolchain": "swift",
+            "inputs": {"Package.swift": "old"},
+            "product_sha256": "0" * 64,
+            "test_scope": check_deploy.WHOLE_SUITE,
+            "verified": True,
+        }
         self.assertEqual(select(True, recorded, recorded["inputs"], "swift"), [])
+        self.assertEqual(select(False, recorded, recorded["inputs"], "swift"), [])
         self.assertIsNone(select(True, recorded, {"Package.swift": "new"}, "swift"))
         self.assertIsNone(select(True, recorded, recorded["inputs"], "new swift"))
-        self.assertIsNone(select(False, recorded, recorded["inputs"], "swift"))
+        affected = {**recorded, "test_scope": check_deploy.AFFECTED_TESTS, "selected_targets": ["AppTests"]}
+        self.assertEqual(select(True, affected, affected["inputs"], "swift"), [])
+        self.assertIsNone(select(False, affected, affected["inputs"], "swift"))
+        legacy = {k: v for k, v in recorded.items() if k != "test_scope"}
+        self.assertIsNone(select(False, legacy, legacy["inputs"], "swift"))
         failed = {**recorded, "verified": False}
         self.assertIsNone(select(True, failed, {**failed["inputs"], "Sources/Main/App.swift": "new"}, "swift"))
 
@@ -54,11 +65,12 @@ class AffectedChecksTests(unittest.TestCase):
 
     def test_failed_forced_check_supersedes_previous_receipt(self):
         previous = {"inputs": {"Package.swift": "same"}, "verified": True}
+        loaded = check_deploy.LoadedReceipt(previous, "a" * 64, None)
         with (patch.object(check_deploy, "swift_lane", return_value=nullcontext()),
               patch.object(check_deploy, "inputs", return_value=previous["inputs"]),
               patch.object(check_deploy, "default_test_inputs", return_value=True),
               patch.object(check_deploy, "output", return_value="swift"),
-              patch.object(check_deploy, "receipt", return_value=previous),
+              patch.object(check_deploy, "load_receipt", return_value=loaded),
               patch.object(check_deploy, "product", return_value=Path("ChecklistApp")),
               patch.object(check_deploy, "swift_checks", side_effect=RuntimeError("failing check")),
               patch.object(check_deploy, "write_receipt") as save,
