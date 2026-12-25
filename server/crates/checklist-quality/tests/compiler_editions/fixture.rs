@@ -79,3 +79,84 @@ pub(super) fn write(root: &Path, path: &str, source: &str) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, source).unwrap();
 }
+
+#[cfg(unix)]
+fn write_cargo_env_shim(root: &Path) -> (std::ffi::OsString, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let shim_dir = root.join("shim-bin");
+    fs::create_dir_all(&shim_dir).unwrap();
+    let log_path = root.join("cargo-env.log");
+    let shim_path = shim_dir.join("cargo");
+    let script = format!(
+        "#!/bin/sh\n\
+         printf 'SUBCMD=%s\\n' \"$1\" >> \"{}\"\n\
+         env | grep -E '^(CARGO_PKG_|CARGO_MANIFEST_|CARGO_CRATE_NAME=|CARGO_BIN_NAME=|CARGO_BIN_EXE_|CARGO_PRIMARY_PACKAGE=|CARGO_TARGET_TMPDIR=|CARGO_CFG_|CARGO_FEATURE_|CARGO_DEP_|OUT_DIR=)' >> \"{}\" || true\n\
+         exec \"{}\" \"$@\"\n",
+        log_path.display(),
+        log_path.display(),
+        env!("CARGO"),
+    );
+    fs::write(&shim_path, script).unwrap();
+    fs::set_permissions(&shim_path, fs::Permissions::from_mode(0o755)).unwrap();
+    let existing = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let joined = std::env::join_paths(std::iter::once(shim_dir).chain(existing)).unwrap();
+    (joined, log_path)
+}
+
+#[cfg(unix)]
+#[test]
+fn quality_cargo_children_strip_package_and_manifest_env_vars() {
+    let root = fixture("cargo-env-strip", "2024", "");
+    write(&root, "quality/baseline.toml", "entries = []\n");
+    write(
+        &root,
+        &format!("{CRATE}/build.rs"),
+        "fn main() {\n\
+         println!(\"cargo:rerun-if-env-changed=CARGO_PKG_NAME\");\n\
+         println!(\"cargo:rerun-if-env-changed=CARGO_PKG_VERSION_MAJOR\");\n\
+         println!(\"cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR\");\n\
+         println!(\"cargo:rerun-if-env-changed=CARGO_MANIFEST_PATH\");\n\
+         }\n",
+    );
+    super::lock(&root);
+    super::prime(&root, &[]);
+    let (joined_path, log_path) = write_cargo_env_shim(&root);
+    let output = std::process::Command::new(super::CHECKER)
+        .arg("--root")
+        .arg(&root)
+        .args(["--collect-clippy", "--strict-clippy"])
+        .env("PATH", joined_path)
+        .env("CARGO_TARGET_DIR", root.join("server/target"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_PKG_NAME", "leaked-package")
+        .env("CARGO_PKG_VERSION", "9.9.9")
+        .env("CARGO_PKG_VERSION_MAJOR", "9")
+        .env("CARGO_MANIFEST_DIR", root.join("leaked-manifest-dir"))
+        .env("CARGO_MANIFEST_PATH", root.join("leaked/Cargo.toml"))
+        .env("CARGO_MANIFEST_LINKS", "leaked_links")
+        .env("CARGO_PRIMARY_PACKAGE", "1")
+        .env("CARGO_TARGET_TMPDIR", root.join("leaked-tmp"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let logged = fs::read_to_string(&log_path).unwrap();
+    assert!(logged.contains("SUBCMD=metadata\n"), "{logged}");
+    assert!(logged.contains("SUBCMD=clippy\n"), "{logged}");
+    assert!(logged.contains("SUBCMD=clean\n"), "{logged}");
+    let leaked: Vec<_> = logged
+        .lines()
+        .filter(|line| !line.starts_with("SUBCMD="))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "Cargo child processes inherited leaked env vars: {leaked:?}"
+    );
+}

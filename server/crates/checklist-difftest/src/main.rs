@@ -1,10 +1,6 @@
 use checklist_difftest::invocation::{Comparison, PAIRED_TARGETS, paired_target, paired_tests};
-use std::{
-    env,
-    fs::OpenOptions,
-    io::Write,
-    process::{Command, ExitCode},
-};
+use checklist_quality_compiler::cargo_command;
+use std::{env, fs::OpenOptions, io::Write, process::ExitCode};
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = env::args().skip(1).collect();
@@ -40,7 +36,7 @@ fn main() -> ExitCode {
 
     // The integration runner owns the HTTP, signing and PostgreSQL dependencies.
     // Invoke the same executable Cargo uses for the component gate.
-    let mut invocation = Command::new(env!("CARGO"));
+    let mut invocation = cargo_command(env!("CARGO"));
     invocation.args([
         "test",
         "--locked",
@@ -121,7 +117,7 @@ fn assembled(comparison: Comparison) -> Result<(), String> {
 }
 
 fn run_paired_target(target: &str, selected: &[&str]) -> Result<String, String> {
-    let mut invocation = Command::new(env!("CARGO"));
+    let mut invocation = cargo_command(env!("CARGO"));
     invocation
         .args([
             "test",

@@ -26,6 +26,9 @@ path = "tests/parity_streams.rs"
 assembled-3i = []
 browser-gateway-fixture = []
 
+[dependencies]
+checklist-quality-compiler.workspace = true
+
 [dev-dependencies]
 checklist-api = { path = "../checklist-api-http", features = ["difftest-fixture"] }
 checklist-api-registry = { path = "../checklist-api-registry", features = ["difftest-fixture"] }

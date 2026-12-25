@@ -41,10 +41,14 @@ fn prebuilt_command(binary: OsString, case: Option<&OsString>) -> Command {
 fn cargo_command(case: Option<&OsString>) -> Command {
     // Run the PostgreSQL tests with the runtime package that owns them.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut command = Command::new(env!("CARGO"));
-    command
-        .current_dir(workspace)
-        .args(["test", "--locked", "-p", "checklist-store-runtime", "--lib"]);
+    let mut command = checklist_quality_compiler::cargo_command(env!("CARGO"));
+    command.current_dir(workspace).args([
+        "test",
+        "--locked",
+        "-p",
+        "checklist-store-runtime",
+        "--lib",
+    ]);
     if let Some(case) = case {
         command
             .args(["--", "--include-ignored", "--nocapture", "--exact"])
@@ -53,4 +57,24 @@ fn cargo_command(case: Option<&OsString>) -> Command {
         command.args(["base::tests::", "--", "--include-ignored", "--nocapture"]);
     }
     command
+}
+
+#[test]
+fn store_admission_cargo_command_strips_package_and_manifest_env() {
+    let store_cmd = cargo_command(None);
+    assert!(
+        store_cmd
+            .get_envs()
+            .any(|(k, v)| k == "CARGO_PKG_NAME" && v.is_none())
+    );
+    assert!(
+        store_cmd
+            .get_envs()
+            .any(|(k, v)| k == "CARGO_MANIFEST_LINKS" && v.is_none())
+    );
+    assert!(
+        store_cmd
+            .get_envs()
+            .all(|(k, v)| v.is_none() || !checklist_quality_compiler::is_package_cargo_env(k))
+    );
 }

@@ -430,7 +430,7 @@ fn audit_locked(root: &Path, options: &[&str]) -> std::process::Output {
 }
 
 fn cargo(root: &Path) -> Command {
-    let mut cargo = Command::new("cargo");
+    let mut cargo = checklist_quality_compiler::cargo_command("cargo");
     cargo
         .current_dir(root.join("server"))
         .env("CARGO_TARGET_DIR", root.join("server/target"))

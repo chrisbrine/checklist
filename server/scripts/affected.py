@@ -73,8 +73,8 @@ ASSEMBLED_EXTERNAL = tuple(
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
     "client_protocol": {"checklist-cli", "checklist-cli-host", "checklist-client", "checklist-domain"},
-    "move_export": {"checklist-cli", CLI_MOVE_PACKAGE},
-    "s3_backend": {"checklist-objects", EDGE_PACKAGE},
+    "move_export": {"checklist-cli", CLI_MOVE_PACKAGE, "checklist-quality-compiler"},
+    "s3_backend": {"checklist-objects", EDGE_PACKAGE, "checklist-quality-compiler"},
     "server_base": {"checklist-api", "checklist-client", "checklist-server", *STORE_FOUNDATION},
 }
 GATE_PATHS = {

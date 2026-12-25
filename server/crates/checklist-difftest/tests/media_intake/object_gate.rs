@@ -1,3 +1,4 @@
+use checklist_quality_compiler::cargo_command;
 use std::{env, fs, path::Path, process::Command};
 
 pub(crate) fn run() {
@@ -25,17 +26,41 @@ pub(crate) fn run() {
     }
     // The isolated harness links the 4A component without a root lockfile dependency.
     let started = std::time::Instant::now();
-    let status = Command::new(env!("CARGO"))
-        .current_dir(&workspace)
-        .env("CARGO_TARGET_DIR", &target)
-        .args(["test", "--offline", "--manifest-path"])
-        .arg(&path)
-        .args(["--test", "selected", "--", "--nocapture"])
+    let status = selected_cargo_command(&workspace, &target, &path)
         .status()
         .unwrap();
     assert!(status.success(), "selected-file gate failed");
     println!(
         "3Gb isolated object gate {:.2}s",
         started.elapsed().as_secs_f64()
+    );
+}
+
+fn selected_cargo_command(workspace: &Path, target: &Path, manifest: &Path) -> Command {
+    let mut command = cargo_command(env!("CARGO"));
+    command
+        .current_dir(workspace)
+        .env("CARGO_TARGET_DIR", target)
+        .args(["test", "--offline", "--manifest-path"])
+        .arg(manifest)
+        .args(["--test", "selected", "--", "--nocapture"]);
+    command
+}
+
+#[test]
+fn object_gate_cargo_command_strips_package_and_manifest_env() {
+    let command =
+        selected_cargo_command(Path::new("."), Path::new("target"), Path::new("Cargo.toml"));
+    let stripped: Vec<_> = command
+        .get_envs()
+        .filter(|(_, v)| v.is_none())
+        .map(|(k, _)| k)
+        .collect();
+    assert!(stripped.contains(&std::ffi::OsStr::new("CARGO_PKG_NAME")));
+    assert!(stripped.contains(&std::ffi::OsStr::new("CARGO_MANIFEST_DIR")));
+    assert!(
+        command
+            .get_envs()
+            .all(|(k, v)| v.is_none() || !checklist_quality_compiler::is_package_cargo_env(k))
     );
 }

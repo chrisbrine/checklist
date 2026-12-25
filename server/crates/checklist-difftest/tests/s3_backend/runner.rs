@@ -1,5 +1,7 @@
+use checklist_quality_compiler::cargo_command;
 use std::{
     env,
+    ffi::OsStr,
     io::{self, Write},
     path::Path,
     process::Command,
@@ -27,26 +29,7 @@ pub(super) fn verify() {
         env::var_os("CHECKLIST_TEST_S3_SCRATCH_DIR").expect("set CHECKLIST_TEST_S3_SCRATCH_DIR");
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let start = Instant::now();
-    let output = Command::new(env!("CARGO"))
-        .current_dir(workspace)
-        .env("CHECKLIST_2C_DATABASE", database)
-        .env("CHECKLIST_2C_GARAGE", garage)
-        .env("CHECKLIST_2C_EDGE_BIN", edge)
-        .env("CHECKLIST_2C_SCRATCH_DIR", scratch)
-        .args([
-            "test",
-            "--locked",
-            "-p",
-            "checklist-transfer-edge",
-            "--lib",
-            "transfer_edge::qualification::garage_2c",
-            "--",
-            "--ignored",
-            "--exact",
-            "--nocapture",
-            "--format",
-            "terse",
-        ])
+    let output = edge_cargo_command(&workspace, &database, &garage, &edge, &scratch)
         .output()
         .expect("launch linked Garage fixture suite");
     let _ = io::stdout().write_all(&output.stdout);
@@ -65,6 +48,63 @@ pub(super) fn verify() {
     );
 }
 
+fn edge_cargo_command(
+    workspace: &Path,
+    database: &OsStr,
+    garage: &OsStr,
+    edge: &OsStr,
+    scratch: &OsStr,
+) -> Command {
+    let mut command = cargo_command(env!("CARGO"));
+    command
+        .current_dir(workspace)
+        .env("CHECKLIST_2C_DATABASE", database)
+        .env("CHECKLIST_2C_GARAGE", garage)
+        .env("CHECKLIST_2C_EDGE_BIN", edge)
+        .env("CHECKLIST_2C_SCRATCH_DIR", scratch)
+        .args([
+            "test",
+            "--locked",
+            "-p",
+            "checklist-transfer-edge",
+            "--lib",
+            "transfer_edge::qualification::garage_2c",
+            "--",
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "--format",
+            "terse",
+        ]);
+    command
+}
+
 fn skip(variable: &str) {
     let _ = writeln!(io::stderr(), "s3_backend skipped: {variable} unset");
+}
+
+#[test]
+fn s3_backend_cargo_command_strips_package_and_manifest_env() {
+    let edge_cmd = edge_cargo_command(
+        Path::new("."),
+        OsStr::new("db"),
+        OsStr::new("garage"),
+        OsStr::new("edge"),
+        OsStr::new("scratch"),
+    );
+    assert!(
+        edge_cmd
+            .get_envs()
+            .any(|(k, v)| k == "CARGO_PKG_VERSION_MAJOR" && v.is_none())
+    );
+    assert!(
+        edge_cmd
+            .get_envs()
+            .any(|(k, v)| k == "CARGO_MANIFEST_PATH" && v.is_none())
+    );
+    assert!(
+        edge_cmd
+            .get_envs()
+            .all(|(k, v)| v.is_none() || !checklist_quality_compiler::is_package_cargo_env(k))
+    );
 }

@@ -22,13 +22,12 @@ pub(super) fn configure(
     run: &lint_run::LintRun,
     directories: &BTreeSet<&str>,
 ) -> Result<()> {
+    crate::strip_package_cargo_env(command);
     command
         .env(MODE, "1")
         .env(RECEIPTS, receipts)
         .env(LINTS, run.path())
         .env(PACKAGES, serde_json::to_string(directories)?)
-        .env_remove("CARGO_MANIFEST_DIR")
-        .env_remove("CARGO_PRIMARY_PACKAGE")
         .env("RUSTC_WRAPPER", &run.wrapper);
     match std::env::var_os("RUSTC_WRAPPER").filter(|value| !value.is_empty()) {
         Some(wrapper) => command.env(CHAINED, wrapper),

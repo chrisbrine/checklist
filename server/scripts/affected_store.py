@@ -34,7 +34,7 @@ STORE_GATE_SPECS = {
     "deployed_edge": (None, ("edge", "checklist-api", "checklist-server"), ()),
     "mac_supervisor": (None, (), ()),
     "assembly": ("identity", ("difftest", "checklist-client", "object_operations", "edge"), ()),
-    "store_admission": (None, (STORE_CORE, STORE_RUNTIME), (
+    "store_admission": (None, (STORE_CORE, STORE_RUNTIME, "checklist-quality-compiler"), (
         "admission", "events", "activity-service", "backup-records", "records-service",
         "production-service", "project-service", "owner-service", "communication-service",
     )),
@@ -141,7 +141,7 @@ STORE_GATE_SPECS = {
     "media_authoring": ("registry", (), (
         "media-authoring", "media-service", "project-access", "activity-service", "operations",
     )),
-    "media_intake": ("registry", ("object_operations", "edge"), (
+    "media_intake": ("registry", ("object_operations", "edge", "checklist-quality-compiler"), (
         "media-authoring", "media-intake", "media-inspection", "media-service", "activity-service",
     )),
     "media_decisions": ("api", (), (

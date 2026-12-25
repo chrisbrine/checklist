@@ -279,6 +279,27 @@ fn binary() -> PathBuf {
     path.canonicalize().unwrap()
 }
 
+fn sibling_build_command(profile_dir: &Path, target_dir: &Path) -> Command {
+    let mut cargo = checklist_quality_compiler::cargo_command(env!("CARGO"));
+    cargo
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            "checklist-cli",
+            "--bin",
+            "checklist",
+        ])
+        .arg("--target-dir")
+        .arg(target_dir);
+    let profile = profile_dir.file_name().unwrap();
+    if profile != "debug" {
+        cargo.arg("--profile").arg(profile);
+    }
+    cargo
+}
+
 fn build_sibling_if_missing() -> Result<PathBuf, String> {
     let profile_dir = Path::new(env!("CARGO_BIN_EXE_checklist-difftest"))
         .parent()
@@ -286,23 +307,7 @@ fn build_sibling_if_missing() -> Result<PathBuf, String> {
     let binary = profile_dir.join(format!("checklist{}", std::env::consts::EXE_SUFFIX));
     if !binary.is_file() {
         let target_dir = profile_dir.parent().unwrap();
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args([
-                "build",
-                "--locked",
-                "-p",
-                "checklist-cli",
-                "--bin",
-                "checklist",
-            ])
-            .arg("--target-dir")
-            .arg(target_dir);
-        let profile = profile_dir.file_name().unwrap();
-        if profile != "debug" {
-            cargo.arg("--profile").arg(profile);
-        }
+        let mut cargo = sibling_build_command(profile_dir, target_dir);
         let output = cargo
             .output()
             .map_err(|error| format!("Could not run Cargo to build {binary:?}: {error}"))?;
@@ -318,4 +323,21 @@ fn build_sibling_if_missing() -> Result<PathBuf, String> {
         }
     }
     Ok(binary)
+}
+
+#[test]
+fn move_export_cargo_command_strips_package_and_manifest_env() {
+    let cmd = sibling_build_command(Path::new("target/debug"), Path::new("target"));
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == "CARGO_PKG_NAME" && v.is_none())
+    );
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == "CARGO_MANIFEST_DIR" && v.is_none())
+    );
+    assert!(
+        cmd.get_envs()
+            .all(|(k, v)| v.is_none() || !checklist_quality_compiler::is_package_cargo_env(k))
+    );
 }

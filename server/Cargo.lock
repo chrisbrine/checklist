@@ -1217,6 +1217,7 @@ dependencies = [
  "checklist-object-delta",
  "checklist-object-operations",
  "checklist-object-recovery",
+ "checklist-quality-compiler",
  "checklist-server",
  "checklist-store-activity",
  "checklist-store-activity-service",

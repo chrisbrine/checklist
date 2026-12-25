@@ -6,7 +6,6 @@ mod swift_targets;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate_map::CrateMap;
 use paths::PackagePaths;
@@ -90,7 +89,7 @@ pub(crate) fn metadata(
     workspace: &Path,
     toolchain: Option<&crate::compiler::Toolchain>,
 ) -> Result<Metadata> {
-    let mut command = Command::new("cargo");
+    let mut command = crate::compiler::cargo_command("cargo");
     if let Some(toolchain) = toolchain {
         toolchain.configure(&mut command);
     }
