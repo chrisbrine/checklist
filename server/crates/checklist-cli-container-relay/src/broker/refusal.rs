@@ -53,8 +53,8 @@ pub(super) fn unidentified(id: Value, refusal: Refusal) -> Value {
             "Start a fresh conversation and send it from there.",
         ),
         Refusal::TranscriptLimit => (
-            "the Claude transcript folder of this project has more entries than it may check",
-            "A new conversation does not help. Tell the operator to raise the limit or to archive old transcripts, then send it again.",
+            "a Claude transcript folder of this project, or a subagent folder in it, has more entries than it may check",
+            "Send it again after the operator raised the limit or archived old transcripts. A new conversation does not help.",
         ),
         Refusal::Unavailable => ("it could not read the call's proof", "Send it again."),
         _ => (

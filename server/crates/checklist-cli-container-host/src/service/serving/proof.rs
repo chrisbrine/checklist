@@ -183,7 +183,9 @@ impl ClaudeCalls {
         let target = found.map_err(|refusal| Unproven {
             refusal,
             reason: match refusal {
-                Refusal::TranscriptLimit => "the transcript folder has more entries than one look may read",
+                Refusal::TranscriptLimit => {
+                    "a transcript folder or a subagent folder has more entries than one look may read"
+                }
                 _ => "no single transcript holds the call, and no proved conversation can stand in",
             },
             waited,

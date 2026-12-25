@@ -42,6 +42,23 @@ fn claude_raw_subagent_scan_limit_prevents_positive_proof() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The project's own folder has the same limit, and a conversation that an earlier call proved
+/// cannot stand in for a folder that nobody read to its end.
+#[test]
+fn claude_project_folder_scan_limit_prevents_every_proof() {
+    let dir = project();
+    fill(&dir, MAX_DIR_ENTRIES);
+    assert_eq!(look(&dir), Ok(ConversationTarget::root(A.parse().unwrap())));
+    fill(&dir, MAX_DIR_ENTRIES + 1);
+    assert_eq!(look(&dir), Err(Refusal::TranscriptLimit));
+    let (pinned, refused) = (Duration::ZERO, Duration::ZERO);
+    let patience = Patience { pinned, refused };
+    let earlier = Some(A.parse().unwrap());
+    let found = ClaudeSearch::default().look((&dir, "toolu_other"), earlier, patience);
+    assert_eq!(found, Err(Refusal::TranscriptLimit));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Hard links, because so many new files would take the test seconds.
 fn fill(dir: &Path, entries: usize) {
     let first = dir.join("0");
