@@ -126,17 +126,18 @@ async fn delete(worker: &Deletions, round: &Value) -> Result<Vec<(Uuid, String, 
     Ok(files.fetch_all(worker.pool()).await.unwrap())
 }
 
-/// What a deletion must do with every one of these files.
-fn all(files: &[Uuid], state: &str, reason: &str) -> Vec<(Uuid, String, String)> {
-    let mut rows: Vec<_> = files
-        .iter()
-        .map(|id| (*id, state.into(), reason.into()))
-        .collect();
+/// What a deletion must do with every one of these files: the state and the reason.
+fn all(files: &[Uuid], [state, reason]: [&str; 2]) -> Vec<(Uuid, String, String)> {
+    let row = |id: &Uuid| (*id, state.into(), reason.into());
+    let mut rows: Vec<_> = files.iter().map(row).collect();
     rows.sort();
     rows
 }
 
-async fn shared(worker: &Deletions, ticket: Option<&str>) {
+type Shown = (Value, Value);
+
+/// A finished round, its successor with the carried decision, and the successor of that one.
+async fn chain(worker: &Deletions, ticket: Option<&str>) -> ([Shown; 3], [Uuid; 2]) {
     let h = &worker.h;
     let (first, item, files) = pictures(worker, ticket).await;
     shows(worker, &first, &item, &files).await;
@@ -148,39 +149,45 @@ async fn shared(worker: &Deletions, ticket: Option<&str>) {
     shows(worker, &second, &copy, &files).await;
     let (third, last) = succeed(worker, (&second, &copy), None).await;
     publish(worker, &third).await;
+    ([(first, item), (second, copy), (third, last)], files)
+}
 
-    // The older round can go only after its successor, and what it does harms no successor.
+/// The older round can go only after its successor.
+async fn waits_for(worker: &Deletions, round: &Value, successor: &Value) {
+    let refused = json!({"code":"MEDIA_ROUND_REFERENCED","record_id":successor});
+    assert_eq!(delete(worker, round).await, Err(refused));
+}
+
+async fn deletes(worker: &Deletions, round: &Value, files: &[Uuid], each: [&str; 2]) {
+    assert_eq!(delete(worker, round).await, Ok(all(files, each)));
+}
+
+async fn shared(worker: &Deletions, ticket: Option<&str>) {
+    let ([(first, item), (second, copy), (third, last)], files) = chain(worker, ticket).await;
     change(worker, A::RoundArchive, &first).await;
-    let refused = json!({"code":"MEDIA_ROUND_REFERENCED","record_id":second});
-    assert_eq!(delete(worker, &first).await, Err(refused));
+    waits_for(worker, &first, &second).await;
     change(worker, A::RoundCancel, &second).await;
-    let refused = json!({"code":"MEDIA_ROUND_REFERENCED","record_id":third});
-    assert_eq!(delete(worker, &second).await, Err(refused));
+    waits_for(worker, &second, &third).await;
     shows(worker, &third, &last, &files).await;
-    decide(h, &third, &last).await;
+    decide(&worker.h, &third, &last).await;
 
     // A deletion keeps each file that an older round still shows. The last one gives them away.
-    let kept = |free: &'static str| {
-        if ticket.is_some() {
-            "kept_with_ticket"
-        } else {
-            free
-        }
+    let (kept, given) = match ticket {
+        Some(_) => (
+            ["retained", "kept_with_ticket"],
+            ["retained", "kept_with_ticket"],
+        ),
+        None => (
+            ["retained", "shared_reference"],
+            ["pending", "backup_required"],
+        ),
     };
     change(worker, A::RoundCancel, &third).await;
-    let gone = delete(worker, &third).await.unwrap();
-    assert_eq!(gone, all(&files, "retained", kept("shared_reference")));
+    deletes(worker, &third, &files, kept).await;
     shows(worker, &second, &copy, &files).await;
-    let gone = delete(worker, &second).await.unwrap();
-    assert_eq!(gone, all(&files, "retained", kept("shared_reference")));
+    deletes(worker, &second, &files, kept).await;
     shows(worker, &first, &item, &files).await;
-    let state = if ticket.is_some() {
-        "retained"
-    } else {
-        "pending"
-    };
-    let gone = delete(worker, &first).await.unwrap();
-    assert_eq!(gone, all(&files, state, kept("backup_required")));
+    deletes(worker, &first, &files, given).await;
 }
 
 #[tokio::test]
