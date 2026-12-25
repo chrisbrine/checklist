@@ -389,6 +389,12 @@ time. Every pass and turn checks the primary first. The loop that finds it lost 
 the stores, and all three end with whatever they were doing, so a long ticket clean-up
 neither delays a job nor hides a lost primary.
 
+An operation compares the removal epoch of its own start, not of its admission: it has
+read nothing before. A ticket purge or round deletion while it waits does not end it. One
+that commits during the run drops the result, and the operation fails with
+`OPERATION_INTERRUPTED`, `recoverable:false` and
+`reason:"records_removed_during_run"`. Nothing was written; the caller sends a new command.
+
 Media round deletion (CL-828): the search for the stored command answers that name
 the round reads every finished answer of the project once, before any fence
 (`checklist-store-retention-effects`, `receipt_scan.rs`). One statement reads 2,500

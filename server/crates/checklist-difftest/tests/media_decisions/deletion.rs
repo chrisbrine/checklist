@@ -237,7 +237,7 @@ pub(super) async fn deletion_without_ticket_fences_a_preexisting_store_preview(h
         )
         .await
         .unwrap_err();
-    assert_eq!(error.code(), "COMMAND_RESULT_EXPIRED");
+    assert_eq!(error.code(), "OPERATION_INTERRUPTED");
 }
 
 async fn start_store_preview(h: &Harness) -> crate::harness::Pending {

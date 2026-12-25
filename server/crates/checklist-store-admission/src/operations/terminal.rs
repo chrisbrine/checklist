@@ -2,7 +2,9 @@ use super::OperationRow;
 use crate::ReceiptBody;
 use crate::base::Error;
 use crate::commands::CommandRow;
-use sqlx::PgConnection;
+use crate::queues::{Lease, finish_lease};
+use serde_json::json;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 pub(crate) async fn set_succeeded(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
@@ -42,6 +44,33 @@ pub(crate) async fn save_failure(
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// End a run that a removal of records overtook, and return the refusal for its worker. A command
+/// that the removal retired stays expired. Any other run may have read what was removed: its result
+/// is dropped before it wrote anything, and its receipt names no record, so it stays readable.
+pub(super) async fn end_removed_run(
+    mut tx: Transaction<'static, Postgres>,
+    command: &CommandRow,
+    operation: &OperationRow,
+    lease: &Lease,
+) -> Result<Error, Error> {
+    let refusal = if command.expired {
+        retire_publication(&mut tx, command, operation.id).await?;
+        Error::ResultExpired
+    } else {
+        let refusal = Error::Interrupted;
+        let body = ReceiptBody::Inline(json!({
+            "recoverable": false,
+            "reason": "records_removed_during_run",
+            "next_step": "Nothing was written. Send the command again without command_id.",
+        }));
+        save_failure(&mut tx, command, operation, refusal.code(), Some(&body)).await?;
+        refusal
+    };
+    finish_lease(&mut tx, lease).await?;
+    finish_operation_tx(tx, Vec::new(), true).await?;
+    Ok(refusal)
 }
 
 async fn save_error_receipt(

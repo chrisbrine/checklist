@@ -5946,6 +5946,18 @@
       ]
     },
     {
+      "id": "37195ebad060",
+      "sql": "UPDATE checklist.operations SET captured_removal_epoch=$2 WHERE id=$1 AND captured_removal_epoch IS DISTINCT FROM $2",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operations/start.rs",
+          "function": "capture_removal_epoch",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "3755700d6d63",
       "sql": "SELECT m.id::text, left(m.body, 300), m.details->'expected_response'->>'state', to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), COALESCE(m.details->'expected_response', '{}'::jsonb), to_char((m.created_at - interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'), to_char((m.created_at + interval '1 hour') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM checklist.messages m WHERE m.project_id=$1 AND m.task_id=$2 AND m.conversation_id IS NULL AND NOT COALESCE(m.details->'canonical_record_invalid'='true'::jsonb, false) AND (m.details->'expected_response'->>'state' IN ('pending', 'partially_answered') OR EXISTS (SELECT 1 FROM checklist.deliveries d WHERE d.project_id=m.project_id AND d.message_id=m.id AND d.state='queued' AND d.acknowledged_at IS NULL)) ORDER BY m.created_at DESC, m.id DESC LIMIT 20",
       "sites": [
@@ -7442,18 +7454,6 @@
           "file": "server/crates/checklist-store-retention-effects/src/preview_payloads.rs",
           "function": "sql_variants",
           "kind": "sql_variants"
-        }
-      ]
-    },
-    {
-      "id": "466c4210ba55",
-      "sql": "UPDATE checklist.operations o SET captured_removal_epoch=f.epoch FROM checklist.project_removal_fences f WHERE o.id=$1 AND o.removal_scope='project' AND f.project_id=o.project_id",
-      "sites": [
-        {
-          "crate": "checklist-store-admission",
-          "file": "server/crates/checklist-store-admission/src/operations/start.rs",
-          "function": "capture_removal_epoch",
-          "kind": "query"
         }
       ]
     },
@@ -22734,8 +22734,8 @@
       "sites": [
         {
           "crate": "checklist-server",
-          "file": "server/crates/checklist-server/src/base/application.rs",
-          "function": "check_primary",
+          "file": "server/crates/checklist-server/src/base/application/workers.rs",
+          "function": "holds",
           "kind": "query"
         },
         {

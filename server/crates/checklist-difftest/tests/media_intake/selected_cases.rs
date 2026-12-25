@@ -16,19 +16,16 @@ pub(super) async fn assert_epoch_trace(
             .unwrap_err(),
         "INVALID_INPUT"
     );
-    for (source, purge, key) in [
-        (PROJECT, PROJECT, "selected_same_project"),
-        (OTHER_PROJECT, OTHER_PROJECT, "selected_foreign_project"),
-    ] {
-        let code = assert_selected_removal(h, transfers, &round, text, source, purge).await;
-        trace.insert(key.into(), code);
+    // The Swift app expired the receipt of a run that a removal overtook. Since CL-886 it says why.
+    for project in [PROJECT, OTHER_PROJECT] {
+        assert_selected_removal(h, transfers, &round, text, project).await;
     }
     trace.insert(
         "literal_foreign_project".into(),
         assert_literal_ignores_foreign_removal(h, &round, text).await,
     );
     assert_selected_text_through_publish(h, transfers, text, &mut trace).await;
-    assert_eq!(trace.len(), 5);
+    assert_eq!(trace.len(), 3);
     for (key, value) in &trace {
         assert_eq!(*value, fixture["trace"][key], "{key}");
     }
@@ -43,12 +40,11 @@ async fn assert_selected_removal(
     transfers: &Transfers<'_>,
     round: &Value,
     text: &str,
-    source: &str,
-    purge: &str,
-) -> Value {
+    project: &str,
+) {
     let owner = User::Owner;
     let id = transfers
-        .upload(source, "Selected.txt", text.as_bytes())
+        .upload(project, "Selected.txt", text.as_bytes())
         .await;
     let args = json!({"round_id":round["id"],"sources":[{"object_id":id}]});
     let proof = h.sign(owner, Method::Preview, &args).await;
@@ -56,21 +52,15 @@ async fn assert_selected_removal(
     let operation = Uuid::parse_str(first["operation_id"].as_str().unwrap()).unwrap();
     assert_preview_operation(h, operation, &args, text).await;
     let pending = h.start(owner, Method::Preview, &first).await;
-    advance_removal(h, purge).await;
+    advance_removal(h, project).await;
     let error = h.finish(Method::Preview, pending).await.unwrap_err();
-    assert!(matches!(error, Error::ResultExpired));
-    let code = json!(error.code());
-    assert_eq!(
-        h.send(owner, Method::Preview, &args, &proof)
-            .await
-            .unwrap_err(),
-        "COMMAND_RESULT_EXPIRED"
-    );
+    assert!(matches!(error, Error::Interrupted));
+    let replay = h.send(owner, Method::Preview, &args, &proof).await;
+    assert_eq!(replay.unwrap_err(), "OPERATION_INTERRUPTED");
     let records: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.media_records WHERE family IN ('media_intake','media_intake_plan','media_intake_row')",
     ).fetch_one(&h.fixture.pool).await.unwrap();
     assert_eq!(records, 0);
-    code
 }
 
 async fn assert_preview_operation(h: &Harness, operation: Uuid, args: &Value, text: &str) {

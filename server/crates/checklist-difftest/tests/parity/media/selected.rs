@@ -1,7 +1,6 @@
 use super::{
-    AUTHORING, Assembly, INTAKE, OTHER_PROJECT, PROJECT, adopt_type, create_round, create_type,
-    failure, id, json_response, owner_data, queued_failure, queued_ticket, scoped_owner_data,
-    seed_project, send,
+    AUTHORING, Assembly, INTAKE, OTHER_PROJECT, PROJECT, adopt_type, create_round, create_type, id,
+    json_response, owner_data, queued_failure, queued_ticket, scoped_owner_data, seed_project,
 };
 use crate::assembly::operation_wait::{ROUTE, error_code};
 use reqwest::StatusCode;
@@ -150,10 +149,7 @@ async fn check_parked_receipts(
 ) {
     let owner = &server.db.owner;
     let args = json!({"round_id":id(round),"sources":[{"object_id":object_id}]});
-    for (project, ticket, key) in [
-        (PROJECT, tickets[0], "selected_same_project"),
-        (OTHER_PROJECT, tickets[1], "selected_foreign_project"),
-    ] {
+    for (project, ticket) in [(PROJECT, tickets[0]), (OTHER_PROJECT, tickets[1])] {
         let pending = park_intake(server, &args).await;
         let literal = if project == OTHER_PROJECT {
             Some(
@@ -167,15 +163,19 @@ async fn check_parked_receipts(
             None
         };
         purge_control(server, project, ticket).await;
+        // The Swift app expired a preview when any ticket was purged while it waited. Since CL-886
+        // the purge of an unrelated ticket does not end it.
         let result = run_parked_intake(server, &pending).await;
-        assert!(
-            result["error"]["code"] == intake["trace"][key],
+        assert_eq!(
+            result["data"]["rows"][0]["sha256"],
+            intake["trace"]["selected_text_sha256"],
             "{ROUTE}: {}",
             error_code(&result)
         );
         let command = pending["command_id"].as_str().unwrap();
-        let replay = send(server.get(&format!("/v1/commands/{command}"), owner)).await;
-        failure(replay, &intake["trace"][key]).await;
+        let replay = server.get(&format!("/v1/commands/{command}"), owner);
+        let (_, replay) = json_response(replay, StatusCode::OK).await;
+        assert_eq!(replay["data"], result["data"]);
         if let Some(literal) = literal {
             let result = run_parked_intake(server, &literal).await;
             assert!(

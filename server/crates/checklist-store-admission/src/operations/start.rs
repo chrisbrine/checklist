@@ -70,7 +70,7 @@ impl AdmissionStore {
         } = start;
         let (mut tx, installation) = self.begin(Lane::Write).await?;
         let address = resolve(&mut tx, id, scope.project()).await?;
-        run_authority(
+        let removal_epoch = run_authority(
             &mut tx,
             policy,
             caller,
@@ -97,7 +97,7 @@ impl AdmissionStore {
             &mut tx,
             lease,
             resuming,
-            &address.method,
+            removal_epoch,
             (id, row.revision),
         )
         .await?;
@@ -173,16 +173,16 @@ async fn mark_running(db: &mut PgConnection, operation: Uuid) -> Result<i64, Err
     .ok_or(Error::Conflict)
 }
 
-/// A round deletion waits for the earlier ones of its project, and each of those advances the
-/// removal epoch. It has read nothing before it starts, so the epoch at its start is the one that
-/// its result must still match at the end.
-async fn capture_removal_epoch(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
+/// An operation has read nothing before it starts, so the epoch at its start is the one that its
+/// result must still match at the end. A removal while it waited does not end it: a removal that
+/// touches the records it names retires the command itself (`receipts::retire`).
+async fn capture_removal_epoch(db: &mut PgConnection, id: Uuid, epoch: i64) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE checklist.operations o SET captured_removal_epoch=f.epoch
-         FROM checklist.project_removal_fences f
-         WHERE o.id=$1 AND o.removal_scope='project' AND f.project_id=o.project_id",
+        "UPDATE checklist.operations SET captured_removal_epoch=$2
+         WHERE id=$1 AND captured_removal_epoch IS DISTINCT FROM $2",
     )
     .bind(id)
+    .bind(epoch)
     .execute(db)
     .await?;
     Ok(())
@@ -207,7 +207,7 @@ async fn record_operation_start(
     db: &mut PgConnection,
     lease: &Lease,
     resuming: bool,
-    method: &str,
+    removal_epoch: i64,
     (id, revision): (Uuid, i64),
 ) -> Result<i64, Error> {
     if resuming {
@@ -215,8 +215,6 @@ async fn record_operation_start(
         return Ok(revision);
     }
     operation_binding::record_start(db, id, lease.epoch).await?;
-    if method == "media_round_delete" {
-        capture_removal_epoch(db, id).await?;
-    }
+    capture_removal_epoch(db, id, removal_epoch).await?;
     mark_running(db, id).await
 }
