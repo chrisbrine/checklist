@@ -74,14 +74,11 @@ def changes_gate_ownership(parts):
 
 def script_tests(root, paths):
     """Return the sorted test modules selected by paths relative to server/."""
-    folder = Path(root, SCRIPTS)
-    existing = {path.stem for path in folder.glob("test_*.py")}
-    selected = set()
-    for path in paths:
-        parts = PurePosixPath(path).parts
-        if len(parts) == 2 and parts[0] == SCRIPTS:
-            selected |= tests_for_script(parts[1], existing)
-    return sorted(selected)
+    names = [parts[1] for parts in (PurePosixPath(path).parts for path in paths) if len(parts) == 2 and parts[0] == SCRIPTS]
+    if not names:
+        return []
+    existing = {path.stem for path in Path(root, SCRIPTS).glob("test_*.py")}
+    return sorted(set().union(*(tests_for_script(name, existing) for name in names)))
 
 
 def add_script_paths(selection, paths, root):
