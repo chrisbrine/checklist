@@ -1,6 +1,7 @@
 import {badge, button, disclosure, el, heading, note} from "./dom.js";
 import {purposeLabel, record, when} from "./detail-view.js";
-import {scopedKey} from "./routes.js";
+import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
+import {paths, scopedKey} from "./routes.js";
 
 function sessionKey(agent) {
   return `session:${scopedKey(agent.project_id, agent.id)}`;
@@ -86,4 +87,49 @@ export function receivedView(agent, state, ctx) {
   else if (!state.error) nodes.push(note(state.status === "loading" ? "Loading…" : "No received messages.", "hint"));
   if (state.next) nodes.push(button("Load more", ctx.onMore, {data: {key: "more:received"}}));
   return nodes;
+}
+
+/** The reads of the Agents page behind each expanded computer. */
+export class Roster {
+  lane = new Lane();
+  constructor(app) { this.app = app; }
+
+  /** The reads that are on the screen now. */
+  paths() {
+    const {sessions, expanded} = this.app.state;
+    return [...sessions.keys()].filter(key => expanded.has(key)).map(key => sessions.get(key).machine).map(([project, id]) => paths.agents(project, id, null));
+  }
+
+  /** Expand or collapse one roster computer, loading its sessions on first expansion. */
+  async toggle(computer) {
+    const {state} = this.app, key = machineKey(computer);
+    if (state.expanded.has(key)) { state.expanded.delete(key); return this.app.main.render(); }
+    state.expanded.add(key);
+    state.sessions.set(key, {status: "loading", rows: [], machine: [computer.project_id, computer.id]});
+    this.app.main.render();
+    await this.app.run(this.lane, signal => this.#load(key, signal)).catch(error => {
+      if (!interrupted(error)) state.sessions.set(key, {...state.sessions.get(key), status: "error", error: failureText(error)});
+    });
+    this.app.main.render();
+  }
+
+  async #load(key, signal) {
+    const entry = this.app.state.sessions.get(key), [project, id] = entry.machine;
+    const result = await this.app.reader.page(c => paths.agents(project, id, c), null, "decodeAgents", {project_id: project, machine_id: id}, signal);
+    this.app.state.sessions.set(key, {...entry, status: "ready", rows: result.data.rows, error: null});
+  }
+
+  async reload(signal) {
+    let failure = null;
+    for (const key of this.app.state.sessions.keys()) {
+      if (!this.app.state.expanded.has(key)) continue;
+      try { await this.#load(key, signal); }
+      catch (error) {
+        if (interrupted(error)) throw error;
+        if (!settledFailure(error)) failure ??= error;
+        this.app.state.sessions.set(key, {...this.app.state.sessions.get(key), status: "error", error: failureText(error)});
+      }
+    }
+    if (failure) { this.app.main.render("passive"); throw failure; }
+  }
 }

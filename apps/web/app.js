@@ -60,6 +60,8 @@ export class App {
     this.probedAt = -Infinity;
     /** Runs when a page that the owner opened could not be read. */
     this.onFailed = () => {};
+    /** Runs when a long background read ended before its last page. */
+    this.onOlder = () => {};
   }
 
   status(text, stale = false) { setStatus(text, stale); }
@@ -258,7 +260,7 @@ export class App {
       onCategory: category => this.filter({...state.filters, status: category}),
       onEpic: epic => this.go({surface: "project", project: state.project, tab: "tickets",
         filters: {epic: scopedKey(epic.project_id, epic.id)}}),
-      onMachine: computer => quiet(this.main.toggleMachine(computer)),
+      onMachine: computer => quiet(this.main.roster.toggle(computer)),
       onSession: (agent, trigger) => this.open({kind: "session", project: agent.project_id, id: agent.id, title: agent.label, row: agent}, trigger),
     };
   }

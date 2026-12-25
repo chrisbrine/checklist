@@ -107,18 +107,84 @@ test("a background read of a very long list asks for a bounded number of pages a
   assert.equal(backgroundPages, 30, "docs/server/web-client.md has this number");
   assert.ok(list.asked.length <= backgroundPages && list.asked.length > 25, `${list.asked.length} pages asked`);
   assert.deepEqual(shown(app.main), list.ids.slice(0, 199));
+  await complete(live, 40);
+  assert.deepEqual([shown(app.main), app.main.page.olderFrom], [list.ids.slice(0, 200), null], "the rest comes in the next part");
 });
 
-test("a slow server ends a background read before the deadline would throw it away", {skip}, async t => {
-  const live = await scrolled(t, "epics", {at: 5}), {app, workspace, list} = live, clock = performance.now.bind(performance);
+/** Each answer of the list takes `ms` on the clock of the page. The test itself does not wait. */
+function slowly(t, list, ms) {
+  const clock = performance.now.bind(performance);
   let late = 0;
   t.mock.method(performance, "now", () => clock() + late);
-  list.before = () => { late += 2_000; };
-  list.change(ids => ids.filter(id => id !== 1));
+  list.before = () => { late += ms; };
+}
+
+const complete = ({app, workspace}, count) => waitFor(() => !app.main.lane.busy && !app.main.moreLane.busy && workspace.frontier.pending === null && app.main.page.olderFrom === null && app.main.page.pagesLoaded >= count, 900);
+
+test("a slow server: a row that left a late page goes, because the next part goes on where the last one ended", {skip}, async t => {
+  const live = await scrolled(t, "epics", {count: 90, loaded: 12, at: 11}), {app, workspace, list} = live;
+  slowly(t, list, 1_000);
+  list.change(ids => ids.filter(id => id !== 53));
   workspace.recheck();
-  await settled(live);
-  assert.ok(list.asked.length * 2_000 < deadlineMilliseconds, `${list.asked.length} pages asked`);
-  assert.deepEqual(shown(app.main), list.ids.slice(0, 29));
+  await waitFor(() => app.main.page.olderFrom !== null);
+  assert.ok(list.asked.length * 1_000 < deadlineMilliseconds, `${list.asked.length} pages asked`);
+  assert.ok(shown(app.main).includes(53), "its page was not read yet");
+  assert.equal(ui.status.textContent, "The last rows can be older. Reading them again…");
+  await complete(live, 12);
+  assert.deepEqual(shown(app.main), list.ids.slice(0, 60));
+  assert.equal(ui.status.textContent, "");
+  assert.deepEqual(list.asked.slice(2), Array.from({length: 11}, (_, at) => at + 1), "the refused cursor and the first page, then each page once");
+});
+
+for (const [what, notify] of [["after a change that the page knows", true], ["after a change that it does not know yet", false]]) {
+  test(`a slow server: one press for more brings the next page, ${what}`, {skip}, async t => {
+    const live = await scrolled(t, "epics", {count: 90, loaded: 12, at: 12}), {app, workspace, list} = live;
+    slowly(t, list, 1_400);
+    list.change(ids => [500, ...ids.filter(id => id !== 53)]);
+    if (notify) { workspace.recheck(); await waitFor(() => app.main.page.olderFrom !== null); }
+    void app.loadMore(true);
+    await complete(live, 13);
+    assert.deepEqual(shown(app.main), list.ids.slice(0, 65));
+    assert.ok(list.asked.length <= 20, `${list.asked.length} pages asked`);
+  });
+}
+
+test("a wish for more ends with the list", {skip}, async t => {
+  const live = await scrolled(t, "epics", {count: 65, loaded: 12, at: 12}), {app, workspace, list} = live;
+  slowly(t, list, 1_400);
+  list.change(ids => ids.slice(0, 58));
+  workspace.recheck();
+  await waitFor(() => app.main.page.olderFrom !== null);
+  assert.equal(await app.loadMore(), false, "it waits for the older rows");
+  await complete(live, 12);
+  assert.deepEqual([shown(app.main), app.main.next, app.main.wantsMore, ui.pagerStatus.textContent], [list.ids, null, false, ""]);
+});
+
+test("a page in the middle that keeps failing costs one request at a time, and what was read before it stays", {skip}, async t => {
+  const live = await scrolled(t, "epics", {count: 90, loaded: 12, at: 11}), {app, workspace, list} = live;
+  let failures = 0;
+  list.before = page => { list.status = page === 7 && failures < 2 ? 503 : null; failures += list.status ? 1 : 0; };
+  list.change(ids => ids.filter(id => id !== 3 && id !== 53));
+  workspace.recheck();
+  await waitFor(() => app.main.page.olderFrom === 7);
+  assert.ok(!shown(app.main).includes(3) && shown(app.main).includes(53));
+  await complete(live, 12);
+  assert.deepEqual(shown(app.main), list.ids.slice(0, 60));
+  assert.deepEqual(list.asked.slice(2), [1, 2, 3, 4, 5, 6, 7, 7, 7, 8, 9, 10, 11]);
+});
+
+test("a hidden tab leaves a long list until it is shown again", {skip}, async t => {
+  const live = await scrolled(t, "epics"), {app, workspace, list, send} = live;
+  t.after(() => { delete document.hidden; });
+  document.hidden = true;
+  list.change(ids => ids.filter(id => id !== 18));
+  send(`event: change\nid: c-1\ndata: ${JSON.stringify({project_id: project, projection: "epics"})}\n\n`);
+  await waitFor(() => workspace.frontier.applied === "c-1");
+  assert.deepEqual([list.asked, shown(app.main).includes(18)], [[], true]);
+  document.hidden = false;
+  workspace.recheck();
+  await complete(live, 6);
+  assert.deepEqual(shown(app.main), list.ids.slice(0, 30));
 });
 
 for (const status of [404, 503]) {

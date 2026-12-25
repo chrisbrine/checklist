@@ -1,16 +1,15 @@
 import {cachePageFacets, cachedRead, fetchProjectFacets, mergeFacets} from "./cache.js";
+import {categoryAliases, ticketMatchesFilters} from "./filters-view.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
-import {describe, scopedKey, scopedParts} from "./routes.js";
+import {describe, scopedKey} from "./routes.js";
 
-export {cachePageFacets, fetchProjectFacets, mergeFacets};
+export {cachePageFacets, fetchProjectFacets, mergeFacets, ticketMatchesFilters};
 
 export const deadlineMilliseconds = 15000;
 const capabilityNames = {
   projects_read: "Project reading", tickets_read: "Ticket reading", epics_read: "Epic reading",
   ticket_detail_read: "Ticket detail reading", needs_you_read: "Needs You reading", agents_read: "Agent reading",
 };
-const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
-const closedCategories = new Set(["done", "canceled"]);
 
 /** A capability this browser grant does not include for one project. */
 export class Unavailable extends Error {
@@ -149,7 +148,7 @@ export function makePage(kind, data, pagesLoaded, loadedPaths, meta = null) {
   const pageCursors = meta?.pageCursors ?? [null];
   const pageBuckets = meta?.pageBuckets ?? [data];
   const pageSizes = meta?.pageSizes ?? pageBuckets.map(bucket => bucketSize(kind, bucket));
-  return {kind, data, pagesLoaded, loadedPaths, pageCursors, pageBuckets, pageSizes, next: nextCursor(kind, data), hasOlder: Boolean(meta?.hasOlder)};
+  return {kind, data, pagesLoaded, loadedPaths, pageCursors, pageBuckets, pageSizes, next: nextCursor(kind, data), olderFrom: meta?.olderFrom ?? null};
 }
 
 function intersectingPages(pageSizes, top, bottom, rowHeight) {
@@ -178,36 +177,46 @@ const unitsOf = (kind, data) => kind === "tickets" ? data.tickets_page.units : d
 const withUnits = (kind, data, units) => kind === "tickets" ? {...data, tickets_page: {...data.tickets_page, units}} : {...data, rows: units};
 const unitKey = unit => { const row = unit.ticket ?? unit.triage ?? unit; return `${unit.triage ? "triage" : ""}${scopedKey(row.project_id, row.id)}`; };
 
-/** The rows of the loaded pages that stand after the last row that was read again. They stay, so that the owner keeps the place, although they can be older. */
+/** The rows of the loaded pages that stand after those that were read again. They stay, so that the owner keeps the place, although they can be older.
+ * The last rows that were read show where that is. A row that came up from far below would show a wrong place, so the highest of five counts,
+ * and never more rows go than were read. A part of a page joins the page after it, or the list would grow by a page with each change. */
 function olderTail(kind, fresh, {pageBuckets, pageCursors, loadedPaths}) {
-  const known = new Set(fresh.flatMap(data => unitsOf(kind, data).map(unitKey))), all = pageBuckets.flatMap(data => unitsOf(kind, data)), isKnown = unit => known.has(unitKey(unit));
-  const kept = new Set(all.slice(all.findLastIndex(isKnown) + 1).filter(unit => !isKnown(unit)));
-  return pageBuckets.map((data, at) => ({data: withUnits(kind, data, unitsOf(kind, data).filter(unit => kept.has(unit))), cursor: pageCursors[at], path: loadedPaths[at]})).filter(({data}) => unitsOf(kind, data).length);
+  const keys = fresh.flatMap(data => unitsOf(kind, data).map(unitKey)), known = new Set(keys), all = pageBuckets.flatMap(data => unitsOf(kind, data)), places = new Map(all.map((unit, at) => [unitKey(unit), at]));
+  const from = Math.min(...keys.filter(key => places.has(key)).slice(-5).map(key => places.get(key)), keys.length);
+  const kept = new Set(all.slice(from).filter(unit => !known.has(unitKey(unit))));
+  const tail = pageBuckets.map((data, at) => ({data: withUnits(kind, data, unitsOf(kind, data).filter(unit => kept.has(unit))), cursor: pageCursors[at], path: loadedPaths[at]})).filter(({data}) => unitsOf(kind, data).length);
+  while (tail.length > Math.max(1, pageBuckets.length - fresh.length)) {
+    const [{data: part}] = tail.splice(0, 1);
+    tail[0] = {...tail[0], data: withUnits(kind, tail[0].data, [...unitsOf(kind, part), ...unitsOf(kind, tail[0].data)])};
+  }
+  return tail;
 }
 
 /** One background read of the loaded pages: which page comes next, when it is over, and what the list has then. */
 class Rereading {
-  #isChanged;
+  #isChanged = false;
   #hasEnded = false;
   #asked = 0;
   #resets = 0;
   #updates = {};
   #start = performance.now();
 
-  constructor(current, existing, visible, limit) {
-    const {pageBuckets, pageCursors, loadedPaths, next} = existing, last = Math.max(...visible);
-    Object.assign(this, {current, existing, visible, limit, wanted: last > 1 ? Math.max(pageBuckets.length, last + 1) : last + 1});
+  constructor(current, existing, visible) {
+    const {pageBuckets, pageCursors, loadedPaths, next, olderFrom} = existing, last = Math.max(...visible);
+    Object.assign(this, {current, existing, wanted: last > 1 ? Math.max(pageBuckets.length, last + 1) : last + 1});
     this.pages = pageBuckets.map((data, at) => ({data, cursor: pageCursors[at] ?? null, path: loadedPaths?.[at]}));
     this.ahead = [...pageCursors, next];
-    // A read that ended early left older rows. Their pages do not fit the ones before, so this read goes through all of them.
-    this.#isChanged = Boolean(existing.hasOlder);
-    this.at = this.#isChanged || (current.refreshFacets && current.kind === "tickets") ? 0 : Math.min(...visible);
+    // A read that ended early left older rows. This one goes on there, unless the owner is back at the top. Then those rows go, and come again with scrolling.
+    this.targets = olderFrom !== null && last > 1 ? [olderFrom] : visible;
+    this.at = current.refreshFacets && current.kind === "tickets" ? 0 : Math.min(...this.targets);
   }
 
   get cursor() { return this.at ? this.ahead[this.at] : null; }
   get isDone() { return this.#hasEnded || this.at >= this.wanted; }
-  /** A refused cursor costs two requests. After a third change, or half of the deadline, the next background read goes on. */
-  get isSpent() { return this.#asked + (this.at ? 2 : 1) > this.limit || this.#resets > 2 || performance.now() - this.#start > deadlineMilliseconds / 2; }
+  /** A refused cursor costs two requests. After a third change, or half of the deadline, the next part goes on. */
+  get isSpent() { return this.#asked + (this.at ? 2 : 1) > backgroundPages || this.#resets > 2 || performance.now() - this.#start > deadlineMilliseconds / 2; }
+  /** Whether a failure is an early end too. What was read before it is kept, and the next part starts with the page that failed. */
+  get canStop() { return (this.#isChanged && this.at > 0) || this.at === this.existing.olderFrom; }
 
   take({data, reset}) {
     const {kind, build, refreshFacets} = this.current;
@@ -224,34 +233,43 @@ class Rereading {
     this.#hasEnded = !following;
     this.#isChanged ||= next < this.ahead.length && following !== this.ahead[next];
     this.ahead[next] = following;
-    this.at = this.#isChanged || this.#hasEnded ? next : this.visible.find(index => index > this.at) ?? this.wanted;
+    this.at = this.#isChanged || this.#hasEnded ? next : this.targets.find(index => index > this.at) ?? this.wanted;
   }
 
   result() {
-    const {kind, build} = this.current;
-    if (this.#isChanged || this.#hasEnded) this.pages.length = Math.min(this.at, this.pages.length);
-    const fresh = this.pages.length;
-    if (this.#isChanged && !this.isDone) this.#keepTail(build);
-    const merged = this.pages.reduce((all, {data}) => all ? mergePage(kind, all, data) : data, null);
+    const {kind} = this.current, olderFrom = this.#cut(), merged = this.pages.reduce((all, {data}) => all ? mergePage(kind, all, data) : data, null);
     return makePage(kind, kind === "tickets" ? {...merged, tickets_page: {...merged.tickets_page, ...this.#updates}} : merged, this.pages.length, this.pages.map(page => page.path),
-      {pageCursors: this.pages.map(page => page.cursor), pageBuckets: this.pages.map(page => page.data), hasOlder: this.pages.length > fresh});
+      {pageCursors: this.pages.map(page => page.cursor), pageBuckets: this.pages.map(page => page.data), olderFrom});
   }
 
-  /** The kept rows go on from the last page that was read, so the next read starts there and not at the top. */
-  #keepTail(build) {
-    const [first, ...others] = olderTail(this.current.kind, this.pages.map(page => page.data), this.existing);
-    if (first) this.pages.push({...first, cursor: this.cursor, path: build(this.cursor)}, ...others);
+  /** Ends the pages where the read ended, and gives the place from which the rows are older. Older rows start with the cursor of the last page that was read. */
+  #cut() {
+    const {olderFrom} = this.existing;
+    if (!this.#isChanged && !this.#hasEnded) {
+      if (olderFrom !== null && this.isDone) this.pages.length = olderFrom;
+      return this.isDone ? null : olderFrom;
+    }
+    this.pages.length = Math.min(this.at, this.pages.length);
+    const [first, ...others] = this.isDone ? [] : olderTail(this.current.kind, this.pages.map(page => page.data), this.existing);
+    if (first) this.pages.push({...first, cursor: this.cursor, path: this.current.build(this.cursor)}, ...others);
+    return first ? this.at : null;
   }
 }
 
 /**
  * Read the loaded pages in view again, from `visible` indices. Every cursor belongs to one state of the data. So after a change the pages follow each other
  * from the first one, up to all that were loaded, or only to those in view while the owner is on the first two. A change in between starts again from the top.
- * When the read ends early, the rows after it stay as they were.
+ * When the read ends early, the rows after it stay as they were, and `olderFrom` says where the next part goes on.
  */
-export async function fetchViewportPages(reader, current, existing, visible, signal, limit = backgroundPages) {
-  const run = new Rereading(current, existing, visible, limit);
-  while (!run.isDone && !run.isSpent) run.take(await reader.page(current.build, run.cursor, current.decoder, current.scope, signal));
+export async function fetchViewportPages(reader, current, existing, visible, signal) {
+  const run = new Rereading(current, existing, visible);
+  while (!run.isDone && !run.isSpent) {
+    try { run.take(await reader.page(current.build, run.cursor, current.decoder, current.scope, signal)); }
+    catch (error) {
+      if (!run.canStop || !(error instanceof TemporaryReadFailure || error instanceof ReadRefused)) throw error;
+      break;
+    }
+  }
   return run.result();
 }
 
@@ -273,36 +291,7 @@ export function appendPageBucket(existing, kind, path, cursor, data) {
 }
 
 const normalizedCategory = t => { const r = categoryAliases[t.status_category] ?? t.status_category; return t.readiness === "draft" && r === "queued" ? "draft" : r; };
-const scopedId = value => scopedParts(value)?.[1] || value || "";
 const canFilterDelta = filters => !filters?.text && (!filters?.assignee || filters.assignee === "all");
-const matchesGroupFilter = (filterValue, actual) => { const want = scopedId(filterValue); return !want || want === "all" ? true : want === "none" ? !actual : actual === want; };
-const matchesAssigneeFilter = (ticket, assignee) => !assignee || assignee === "all" ? true : assignee === "unassigned" ? !ticket.actual_assignee : assignee === "agent" && Boolean(ticket.actual_assignee);
-
-function matchesFacetFilters(ticket, filters) {
-  const tag = scopedId(filters?.tag);
-  if (tag && tag !== "all" && !(ticket.tags ?? []).some(item => item.id === tag)) return false;
-  return matchesGroupFilter(filters?.epic, ticket.epic_id) && matchesGroupFilter(filters?.triage, ticket.triage_id) && matchesAssigneeFilter(ticket, filters?.assignee);
-}
-
-const specialStatusChecks = {
-  archived: t => Boolean(t.archived), draft: (t, _r, closed) => t.readiness === "draft" && !closed,
-  ready: (t, raw) => t.readiness === "ready" && raw === "queued", queued: (t, raw) => raw === "queued" || (raw === "draft" && t.readiness === "draft"),
-};
-
-function matchesStatusFilter(ticket, status, closed) {
-  if (status === "all") return true;
-  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
-  if (status !== "active" && ticket.status_id === status) return true;
-  return specialStatusChecks[status] ? specialStatusChecks[status](ticket, raw, closed) : raw === status;
-}
-
-/** True when `ticket` satisfies the active non-text ticket view filters. */
-export function ticketMatchesFilters(ticket, filters) {
-  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
-  const closed = Boolean(ticket.archived) || closedCategories.has(raw);
-  return closed === Boolean(filters?.archived) && matchesStatusFilter(ticket, scopedId(filters?.status) || "all", closed) && matchesFacetFilters(ticket, filters);
-}
-
 function groupChanged(next, prev, group) {
   if (next.triage_id !== prev.triage_id) return true;
   const statusChanged = normalizedCategory(next) !== normalizedCategory(prev) || next.status_name !== prev.status_name || next.status_id !== prev.status_id || Boolean(next.archived) !== Boolean(prev.archived);

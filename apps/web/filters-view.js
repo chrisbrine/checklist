@@ -1,6 +1,9 @@
 import {el} from "./dom.js";
-import {clampText, scopedKey} from "./routes.js";
+import {clampText, scopedKey, scopedParts} from "./routes.js";
 import {categoryLabels} from "./tickets-view.js";
+
+export const categoryAliases = {cancelled: "canceled", completed: "done", in_progress: "active", working: "active", in_review: "review"};
+const closedCategories = new Set(["done", "canceled"]);
 
 function select(name, label, options, current, onChange) {
   const values = new Set(options.map(([value]) => value));
@@ -84,4 +87,33 @@ export function inboxToolbar(filters, projects, counts, onFilter) {
     el("div", {className: "toolbar facets"},
       select("status", "Status", statuses, filters.status || "open", change),
       select("project", "Project", [["", "All projects"], ...projects.map(project => [project.id, project.name])], filters.project, change)));
+}
+
+const scopedId = value => scopedParts(value)?.[1] || value || "";
+const matchesGroupFilter = (filterValue, actual) => { const want = scopedId(filterValue); return !want || want === "all" ? true : want === "none" ? !actual : actual === want; };
+const matchesAssigneeFilter = (ticket, assignee) => !assignee || assignee === "all" ? true : assignee === "unassigned" ? !ticket.actual_assignee : assignee === "agent" && Boolean(ticket.actual_assignee);
+
+function matchesFacetFilters(ticket, filters) {
+  const tag = scopedId(filters?.tag);
+  if (tag && tag !== "all" && !(ticket.tags ?? []).some(item => item.id === tag)) return false;
+  return matchesGroupFilter(filters?.epic, ticket.epic_id) && matchesGroupFilter(filters?.triage, ticket.triage_id) && matchesAssigneeFilter(ticket, filters?.assignee);
+}
+
+const specialStatusChecks = {
+  archived: t => Boolean(t.archived), draft: (t, _r, closed) => t.readiness === "draft" && !closed,
+  ready: (t, raw) => t.readiness === "ready" && raw === "queued", queued: (t, raw) => raw === "queued" || (raw === "draft" && t.readiness === "draft"),
+};
+
+function matchesStatusFilter(ticket, status, closed) {
+  if (status === "all") return true;
+  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
+  if (status !== "active" && ticket.status_id === status) return true;
+  return specialStatusChecks[status] ? specialStatusChecks[status](ticket, raw, closed) : raw === status;
+}
+
+/** True when `ticket` satisfies the active non-text ticket view filters. */
+export function ticketMatchesFilters(ticket, filters) {
+  const raw = categoryAliases[ticket.status_category] ?? ticket.status_category;
+  const closed = Boolean(ticket.archived) || closedCategories.has(raw);
+  return closed === Boolean(filters?.archived) && matchesStatusFilter(ticket, scopedId(filters?.status) || "all", closed) && matchesFacetFilters(ticket, filters);
 }

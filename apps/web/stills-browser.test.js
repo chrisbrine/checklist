@@ -88,6 +88,14 @@ test("a card that is much higher than the window loads its pictures", {skip}, as
   await loaded(7);
 });
 
+test("on a phone held sideways the first item loads without a scroll, and the next ones wait for one", {skip}, async () => {
+  await page.open(cards(), {width: 844, height: 340, isPhone: true});
+  const [seen, height] = await tab.run(() => { const {top, height} = document.querySelector(".take-stage").getBoundingClientRect(); return [innerHeight - top, height]; });
+  assert.ok(seen > 0 && seen < height * 0.2 && seen < 340 * 0.4, `${seen} of ${height} px are in view`);
+  await drawn(3);
+  assert.deepEqual([...new Set(state.media.map(id => id.split("-")[0]))], ["Fire"]);
+});
+
 test("items stand in the order of the Mac app, whose server sorts titles by their bytes", {skip}, async () => {
   await page.open(["apple", "Card 2", "Éclair", "Banana", "Card 10"].map(title => card(title, [0, 1])), phone);
   assert.deepEqual(await page.texts(".take-card .title"), ["Banana", "Card 10", "Card 2", "apple", "Éclair"]);
