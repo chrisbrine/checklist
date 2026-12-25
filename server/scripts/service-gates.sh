@@ -520,7 +520,27 @@ bounded() { perl -e 'alarm shift; exec @ARGV or die $!' "$@"; }
 # Resolve missing external inputs before compiling or contacting the NAS.
 audit_digest=$(source_snapshot audit-digest "$reference_dir")
 if [[ $selection != --linux-audit ]]; then
-    bounded 600 ./scripts/check-quality.sh --source-only
+    caller_receipt_dir=${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-$PWD/target}}/checklist-quality-receipts
+    if [[ -z $reference_dir ]] && python3 -B scripts/service_gates_audit.py verify \
+        --scope source-only --root .. --receipt-dir "$caller_receipt_dir" \
+        --audit-digest "$audit_digest" --flag=--source-only; then
+        :
+    else
+        caller_audit_key=
+        if [[ -z $reference_dir ]]; then
+            caller_audit_key=$(python3 -B scripts/service_gates_audit.py key \
+                --scope source-only --root .. --audit-digest "$audit_digest" \
+                --flag=--source-only) || caller_audit_key=
+        fi
+        bounded 600 ./scripts/check-quality.sh --source-only
+        if [[ -n $caller_audit_key ]]; then
+            python3 -B scripts/service_gates_audit.py record \
+                --scope source-only --root .. --receipt-dir "$caller_receipt_dir" \
+                --audit-digest "$audit_digest" --run-id "$run" \
+                --expected-key "$caller_audit_key" --flag=--source-only ||
+                echo 'Warning: could not record source-only audit receipt.' >&2
+        fi
+    fi
 fi
 
 echo "Nalgrove gate run $run: ${gates[*]}"

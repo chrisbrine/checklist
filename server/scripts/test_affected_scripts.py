@@ -13,7 +13,12 @@ from affected_scripts import SERVER, script_tests
 from test_affected import PACKAGES, ROOT
 
 SERVICE_GATE_TESTS = [
-    "test_service_gates", "test_service_gates_caps", "test_service_gates_inventory", "test_service_gates_pg_tools",
+    "test_service_gates",
+    "test_service_gates_audit",
+    "test_service_gates_audit_safety",
+    "test_service_gates_caps",
+    "test_service_gates_inventory",
+    "test_service_gates_pg_tools",
 ]
 
 
@@ -35,6 +40,9 @@ class ScriptRuleTests(unittest.TestCase):
             "retire_test_builds.py": ["test_retire_test_builds"],
             "service-gates-remote.sh": ["test_affected_service_gates", *SERVICE_GATE_TESTS],
             "service-gates.sh": ["test_affected_service_gates", *SERVICE_GATE_TESTS],
+            "service-gates-rust.Dockerfile": ["test_service_gates_audit", "test_service_gates_audit_safety"],
+            "service_gates_audit.py": ["test_service_gates_audit", "test_service_gates_audit_safety"],
+            "service_gates_audit_io.py": ["test_service_gates_audit", "test_service_gates_audit_safety"],
             "service_gates_trash.py": sorted([
                 *SERVICE_GATE_TESTS,
                 "test_affected_inputs",
