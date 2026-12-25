@@ -1,0 +1,795 @@
+# Shared interface design
+
+The design of every page that the web, Mac and Windows share, starting with Media review, and the field list that the page reads from the server.
+
+| | |
+| --- | --- |
+| Ticket | CL-891 "Design the shared minimal UI system, Media review UX, and browser read field contract", in CL-T170 "Pass 42 · One shared version for web and Mac" |
+| Builds on | CL-857 "Choose how the shared version is built, from one measured take card and a function list for each page": its architecture, its security rules and its function map. Where the two differ, CL-857 wins |
+| Used by | CL-860 (Media review, reading), CL-861 (deciding), CL-863 to CL-865 (later pages) |
+| Prototype | `prototype.html` with 16 rendered views, attached to CL-891. All names, pictures and notes in it are made up |
+| Status | A design. It changes no product code, removes no function and authorizes no release |
+
+Owner, 25 December 2026: "make sure the design is minimal, but beautiful, and minimizes clicks and is easy to use." And: "you should make it be cross platform compatible."
+Owner, 6 December 2026: "I did want an improved more minimal look but I still wanted the old features. Never asked for any to be removed from the app."
+
+## The design in seven decisions
+
+1. **The picture is the page.** Controls stay at the edges and stay quiet. No panel, box or color competes with the work under review.
+2. **Color belongs to the pictures and to states.** Surfaces are pure gray, because a tinted frame changes how a picture looks. The main button is ink, not a color. Teal marks only links and where you are.
+3. **One gray backdrop, the same in light and dark mode.** A sprite is judged under the same conditions by day and by night.
+4. **One current item, one strip.** The strip at the bottom names the item, shows its picture and holds every decision. The page moves on by itself after a decision.
+5. **The lower edge of the header is the round.** One segment for each item, in the color of its state: progress, map and shortcut in a line three pixels high.
+6. **Directions stand where they point.** North-west is at the top left. A missing direction is an empty place that everyone sees.
+7. **Rare work is one press away and out of sight.** Every round command of the Mac app sits under Options. None was dropped.
+
+## Design tokens
+
+Every shared page uses these names. A page never writes a raw color, size or duration. They replace the variables at the top of `apps/web/style.css`, whose light and dark values come from an earlier palette.
+
+### Colors
+
+The three numbers are measured contrast on `bench`, `sheet` and `well`. Text needs 4.5, so every row passes on every surface.
+
+| Token | Use | Light | Contrast | Dark | Contrast |
+| --- | --- | --- | --- | --- | --- |
+| `--bench` | Page behind everything | `#f3f3f3` | | `#131313` | |
+| `--sheet` | Cards, header, strip, popovers | `#ffffff` | | `#1d1d1d` | |
+| `--well` | Pressed and selected areas, frame of a picture | `#e9e9e9` | | `#0b0b0b` | |
+| `--line` | Hairlines. Never the only sign of a control | `#dedede` | | `#303030` | |
+| `--edge` | Borders of text fields and selected pills (needs 3) | `#808080` | 3.56 / 3.95 / 3.25 | `#7c7c7c` | 4.45 / 4.04 / 4.72 |
+| `--ink` | Main text, main button, current item | `#171717` | 16.16 / 17.93 / 14.77 | `#f1f1f1` | 16.45 / 14.92 / 17.43 |
+| `--ink-2` | Second text, idle controls | `#4d4d4d` | 7.62 / 8.45 / 6.96 | `#bdbdbd` | 9.89 / 8.97 / 10.48 |
+| `--ink-3` | Facts, placeholders | `#636363` | 5.41 / 6.01 / 4.95 | `#999999` | 6.52 / 5.92 / 6.91 |
+| `--on-ink` | Text on the main button | `#ffffff` | 17.93 | `#131313` | 16.45 |
+| `--accent` | Links, current place | `#05666e` | 6.04 / 6.70 / 5.52 | `#52bcc3` | 8.26 / 7.50 / 8.75 |
+| `--accent-soft` | Behind the current place and a selected row | `#dcebec` | 5.47 with accent | `#17383b` | 5.61 with accent |
+| `--focus` | Focus ring (needs 3) | `#0a7a84` | 4.58 / 5.08 / 4.19 | `#5fd0d8` | 10.18 / 9.23 / 10.78 |
+| `--danger` | Commands that end or delete a round | `#b3261e` | 5.89 / 6.54 / 5.38 | `#ff8b80` | 8.19 / 7.43 / 8.68 |
+
+The accent is the teal of the Mac app (`checklistAccentText`), so shared and native pages look related while both exist in one window. The web loses its blue.
+
+### States
+
+A state is always **a shape, a word and a color together**. Shape and word carry the meaning alone in grayscale, in forced colors and for a color-blind reader.
+
+| State on the server | Word | Shape | Token | Light | Lowest contrast | Dark | Lowest contrast |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `pending` | Waiting | Empty ring | `--wait` | `#5a5a5a` | 5.68 | `#b4b4b4` | 8.13 |
+| `accepted` | Accepted | Filled disc with check | `--accept` | `#1d6b3a` | 5.38 | `#74cf94` | 8.91 |
+| `changes_requested` | Changes requested | Filled diamond with mark | `--change` | `#994009` | 5.59 | `#f2a06a` | 8.04 |
+| `needs_look` | Needs look | Eye | `--look` | `#3d51b5` | 5.68 | `#a5b4ff` | 8.49 |
+| `stale` | Out of date | Dashed ring with mark | `--stale` | `#745300` | 5.80 | `#dcb955` | 8.92 |
+| `excluded` | Excluded | Ring with bar | `--out` | `#636363` | 4.95 | `#999999` | 5.92 |
+| An agent's suggestion | Suggested | Speech bubble | `--advice` | `#83348a` | 6.13 | `#dd9fe2` | 8.13 |
+
+Plum is reserved for advice. No decision is ever plum, so advice cannot pass for a decision. Ticket states reuse this scheme on later pages: active and ready take `--accept`, review `--look`, blocked `--change`, parked `--stale`, the rest `--wait`.
+
+### Backdrops for pictures
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--matte` | `#949494` | Behind sprites and pictures with see-through parts, in **both** themes |
+| `--matte-light` | `#e6e6e6` | The owner's choice, for dark work |
+| `--matte-dark` | `#262626` | The owner's choice, for glows and light effects |
+
+`#949494` is the lightest gray that keeps 3:1 against both pure white (3.03) and pure black (6.92). One step lighter fails against white. So a black outline and a white highlight both stay visible.
+
+- A picture without see-through parts gets no backdrop. Its frame uses `--well`.
+- The page finds out by drawing the loaded picture once at 32 × 32 and reading the alpha values. The files come from the page's own origin, so the browser allows that.
+- Pictures have square corners and are never cropped. A rounded corner would cut pixels off a sprite.
+- Pixel art uses nearest-neighbor scaling. The shared player follows CL-857.
+
+### Type
+
+System fonts only: SF on a Mac, Segoe on Windows, the platform's own elsewhere. Nothing to download, and native and shared text match.
+
+```css
+--font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, sans-serif;
+--font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+font: calc(93.75% * var(--text-scale)) / 1.5 var(--font-ui);  /* 15 px at the usual browser setting */
+```
+
+| Role | Size | Weight | Line height | Use |
+| --- | --- | --- | --- | --- |
+| Title | 1.3333rem (20 px) | 640, −0.018em | 1.25 | The round. One on each page |
+| Heading | 1.0667rem (16 px) | 620 | 1.35 | An item |
+| Body | 1rem (15 px) | 400 | 1.5 | Text |
+| Control | .9rem (13.5 px) | 520 | 1.5 | Buttons, places, menus |
+| Label | .8667rem (13 px) | 400 to 600 | 1.45 | Captions, facts, states |
+| Micro | .7667rem (11.5 px) | 400 to 560 | 1.35 | Rates, dates, group names |
+| Key | .7333rem (11 px) mono | 500 | 1 | Shortcut keys, ticket keys in tables |
+
+- Counts, rates, times and positions use `font-variant-numeric: tabular-nums`, so numbers do not jump.
+- Sentence case everywhere. No capitals-only labels.
+- **Text size.** The base is a percentage, so the reader's browser setting counts. `--text-scale` runs from 0.8 to 1.8 in steps of 0.1, as `WorkspaceTextScale` does. On Mac and Windows the host sets it from ⌘+, ⌘− and ⌘0 (Ctrl on Windows). In a browser those keys stay the browser's own zoom.
+- **Layout answers to text.** Breakpoints are container queries in `rem`. A window at 180 percent text therefore changes to the narrow layout by itself. Media queries do not do that.
+
+### Space, shape, depth and motion
+
+| Group | Tokens |
+| --- | --- |
+| Space | `--s1` .125rem, `--s2` .25rem, `--s3` .5rem, `--s4` .75rem, `--s5` 1rem, `--s6` 1.5rem, `--s7` 2rem |
+| Corners | `--r-picture` 0, `--r-control` .4rem, `--r-sheet` .65rem, `--r-pill` 99rem |
+| Control height | `--hit` 1.95rem, and 44 px for a coarse pointer. No target is under 24 × 24 px |
+| Depth | Flat with a hairline. Only what floats has a shadow: `--shadow-float` for popovers and receipts, `--shadow-strip` for the strip |
+| Focus | 2 px solid `--focus`, 2 px outside, on `:focus-visible`. Never removed |
+| Motion | `--quick` 110 ms for hover and press, `--calm` 200 ms for moving to the next item, `cubic-bezier(.2, .7, .3, 1)`. Nothing else moves except the takes |
+
+With `prefers-reduced-motion` every transition is off, the page jumps instead of scrolling, and takes wait on their first frame until Play. Still pictures do not wait: they need no motion.
+
+## Building blocks
+
+| Block | Rules |
+| --- | --- |
+| Main button | Ink. **At most one on the screen**, always the suggested or the next step |
+| Button | Sheet with hairline. Its label is a verb and the thing, and three dots only when more input follows |
+| Quiet button | No border until hover. For tools |
+| Link button | Accent text, underlined on hover |
+| Pill | Filter with shape, word and count. One press, no menu |
+| Segments | Two to four views of the same thing. The pressed one is a raised sheet |
+| Popover | For a choice or settings. Closes on Escape, on a press outside and after a choice. The page behind stays usable |
+| Sheet | Native only. For round administration with a form or a confirmation |
+| Receipt | Ink pill above the strip: what was recorded, and Withdraw |
+| Notice | One sentence in place, with its action. It never covers a picture |
+
+Use the platform's Popover API for popovers. It gives light dismissal, Escape and the top layer without a script. No block uses an inline `style` attribute in a shipped page. Values that a script sets go through `style.setProperty`, which the content policy allows.
+
+**Words.** Name things as the owner does. Say what happens: "Accept", then "Accepted". An error says what is wrong and what to do. An empty place says what comes next. No IDs, digests, revisions or status codes on a page. Details holds the few that help support.
+
+## Room: three layouts
+
+All three come from one set of rules. Widths are for text at 100 percent.
+
+| Layout | Container | Panes | Media review |
+| --- | --- | --- | --- |
+| Spacious | 73.3rem and wider (1,100 px) | Places with names · page · Details when asked for | Four pictures in a row. Take card with its notes on the right |
+| Compact | 48 to 73.3rem (720 to 1,100 px) | Icon rail, 51 px · page | Still four pictures in a row, because the rail gives its room to them |
+| Narrow | Under 48rem | Page alone. Places open from the menu button | Two pictures in a row, notes below them |
+
+Measured in the prototype:
+
+| Window | Columns | Top of the first picture | Picture width | Strip | Sideways scrolling |
+| --- | --- | --- | --- | --- | --- |
+| 1,280 × 860 | Rail 195 px, page | 216 px | 240 px (four), 355 px (two) | 89 to 107 px | None |
+| 1,100 × 740 | Rail 195 px, page | 219 px | 265 px (two) | 106 px | None |
+| 900 × 650 | Rail 51 px, page | 201 px | 186 px (four) | 101 px | None |
+| 375 × 812 | Page | 197 px | 159 px (two in a row) | Notice, 57 px | None |
+| 320 × 640 | Page | 227 px | 131 px (two in a row) | Notice, 57 px | None |
+
+- **Details is the third pane.** At 1,100 px and wider it opens beside the page, 20rem wide. Below that it covers the page as a panel. It starts closed on Media review, so pictures get the room. Later list pages start with it open.
+- **Pictures shrink before their names leave the screen.** The side of a picture is at most the height of the list minus 9.6rem, never under 180 px (stills) or 200 px (takes). This is the rule of the Mac app.
+- **Stills:** one row while each picture is at least 180 px wide, else two columns, as decided in CL-876.
+- The line between the candidates and the approved picture stands in the gap. All pictures have the same size.
+- A filter with no items hides in the narrow layout.
+- Respect `env(safe-area-inset-*)` on phones.
+
+Inside the native window the host can draw the rail and the tabs itself. It then opens the page with the capability `chrome: "host"`, and the page starts at the round's title.
+
+## Keys, presses and clicks
+
+### Keys
+
+| Key | Action | Where |
+| --- | --- | --- |
+| `↓` `↑` | Next or previous item | Page and strip |
+| `←` `→` `↑` `↓` | Move by position | Directions |
+| `Space` | Play or pause the current take | Page |
+| `P` | Play or pause all takes | Page |
+| `E` | Past approved examples | Page |
+| `I` | Details | Page |
+| `Return` | Closer look at the focused picture | Page |
+| `V` | Next view: Cards, Directions, List | Page |
+| `R` | Choose a round | Page |
+| `O` | Options | Page |
+| `?` | List of keys | Page |
+| `1` to `8` | Pick that candidate | Strip, desktop only |
+| `K` | Keep the suggestion, whatever it is | Strip, desktop only |
+| `A` | Accept | Strip, desktop only |
+| `C` | Changes requested. Goes to the note first when it is empty | Strip, desktop only |
+| `L` | Needs look | Strip, desktop only |
+| `N` | Note | Strip, desktop only |
+| `⌘Return` (`Ctrl+Return`) | Send the choice that waits for its note | Strip, desktop only |
+| `⇧⌘K`, `⇧⌘F` | Keep, Flag. The Mac app's present shortcuts stay | Desktop menu |
+
+- ⌘N, ⌘F, ⌘R, ⌘1, ⌘2, ⌘[, ⌥⌘N and ⌥⌘↑/↓ keep their present meaning and belong to the host. In a browser the page takes no key that the browser uses.
+- Single keys work only while no text field has the focus. **Single-key shortcuts** under Options turns them off (WCAG 2.1.4).
+- A held key counts once.
+
+**Who hears a decision key.** CL-857 accepts only a press on the native control or a key on the *focused* native control. So on the desktop the strip has the keyboard when the page opens, and the page never handles `1` to `8`, `K`, `A`, `C`, `L` or `N`. The strip passes the harmless keys on to the page as requests to move. A pointer press on a picture leaves the keyboard with the strip. Tab, VoiceOver and a text field move it away. Decision keys then do nothing until the strip has it again. CL-861's independent audit must accept this route. If it does not, the click counts below still hold, and a key only moves the focus to its button.
+
+### Click budget
+
+Counted from the present Mac code and this design. Scrolling counts as an action.
+
+| Everyday task | Mac app today | Shared page | Keys only |
+| --- | --- | --- | --- |
+| Open the first item that waits | 1 click | 1 click | |
+| See all its pictures | 0 | 0 | |
+| Keep a suggestion and see the next item | 1 click + scroll | **1 click** | `K` |
+| Pick another still candidate, next item | 1 click + scroll | **1 click** | `1` to `8` |
+| Accept one of several candidates of a take | 3 clicks + scroll | **1 click** | `1` to `8` |
+| Request changes with a note | 2 clicks + text + scroll | 2 clicks + text | `C`, text, `⌘Return` |
+| Correct the last decision | 4 clicks | **1 click** | |
+| Show only accepted items, picture round | 3 clicks | **1 click** | |
+| See all directions together | 2 clicks | **1 click** | `V` |
+| Past approved examples | 3 clicks | **1 click** | `E` |
+| Open another waiting round | up to 5 clicks | **2 clicks** | `R`, `Return` |
+| Next round after the last item | 1 click | 1 click | `Return` |
+| Change between shared and native page | | 1 click | |
+
+A round of 20 stills therefore takes 20 clicks and no scrolling. The Mac app needs 20 clicks and about 20 scrolls.
+
+No everyday action opens a dialog. A confirmation appears only where the native app has one today, plus where CL-857 requires one.
+
+**Safe speed.** After it moves to another item the strip takes no press until that item's own pictures were seen: one full second for a still, one full loop for a take. A double click can therefore never decide two items.
+
+## Accessibility
+
+| Topic | Rule |
+| --- | --- |
+| Landmarks | `nav` "Workspace", `header`, `nav` for the project tabs, `main` "Media review", `region` "Decision for …". The skip link leads to the pictures |
+| Headings | `h1` the round, `h2` a group, `h3` an item. No level is skipped when there are no groups: items are then `h2` |
+| Cards | `article` with `aria-labelledby`. The current one has `aria-current="true"` |
+| Pictures | `figure` with a visible caption. Alternative text: caption, item, and its part: "Painted theater, candidate 2 of 3, suggested, for Brazier" |
+| Suggestion | Read as "Suggested: Painted theater. *Reason.* Advice from the agent that prepared this round." The word is in the text, also where the eye sees only the mark |
+| Strip buttons | Full names: "Pick Painted theater, Brazier". A button that cannot act stays focusable with `aria-disabled` and says why through `aria-describedby` |
+| Ribbon | `role="toolbar"`, one Tab stop, arrow keys inside. Each segment: "3 of 6: Moon gate, Waiting" |
+| Directions | `role="group"`. Reading order runs clockwise from North. The empty place reads "North, no take yet" |
+| Filters | Buttons with `aria-pressed` and their count |
+| Live region | One polite region. It says results only: "Brazier accepted with Painted theater. Hanging lantern, 2 of 6." Loading speaks after two seconds. Nothing speaks on each loop |
+| Errors | `role="alert"` only for a decision that failed. Other failures stay in their place as text |
+| Focus | Moves only on the reader's own action. After a decision on the strip it stays on the strip. A closed popover returns it to its button. A refresh keeps it by item and part, as `replace()` in `dom.js` does |
+| Zoom | 200 percent browser zoom and 180 percent app text: no lost function, no sideways scrolling |
+| Forced colors | Shapes, borders and `Highlight` outlines carry selection and state |
+| Moving pictures | Pause for one card and for all, always visible (WCAG 2.2.2). No sound without a press |
+
+The strip is an AppKit or Windows control with the same names, roles and order. VoiceOver and Narrator reach it as the next region after the page, and their activation route works under the rules of CL-857.
+
+## Web, Mac and Windows
+
+The page is one build. It asks what the host can do and never looks at a platform name.
+
+| | Web | Mac (WKWebView) | Windows (WebView2, later) |
+| --- | --- | --- | --- |
+| Rail, tabs | Page | Host or page | Host or page |
+| Strip | One line of text, no buttons | Native, AppKit | Native, the host's own control |
+| Decisions, notes, unsent text | None | Native desk, signed | Off until its own audit passes |
+| Shared or native page | Absent | One click, by window | Absent until a native page exists |
+| Round commands | Absent. Options shows list and page settings only | Native sheets | Native sheets, when built |
+| Closer look | The page's inspector | Native inspector with verified files | Native inspector |
+| Files | Same-origin media route | Verified handle from the host | Verified handle from the host |
+| Modifier in key hints | Browser's own | ⌘ | Ctrl |
+| Text size | Browser zoom | ⌘+, ⌘−, ⌘0 | Ctrl +, −, 0 |
+
+The browser says: "You can look at everything here. Decisions are signed in the Checklist desktop app." It shows no disabled button, because a dead control promises something that the browser never does.
+
+Required engine functions: container queries, `:has()`, `color-scheme`, the Popover API, `inset`, `100dvh`. The prototype gave the same layout in Chromium and in Playwright's WebKit, within 5 px. WebView2 uses the Chromium engine, but it has not been tested. The product tests of CL-858 and CL-859 must repeat this in the real hosts.
+
+## Media review: the page
+
+### Header
+
+1. **Project tabs.** Media shows the number of *rounds* that wait, not items. The tab is present when a review type is turned on or something waits. On the desktop, Shared and Native sit at the right.
+2. **The round.** Its title is the button that opens the round list. Below it: state, "2 of 6 decided", linked ticket.
+3. **Views.** Cards, Directions (only for types with character, action and direction fields) and List. Play all or Pause all appears only when something moves.
+4. **Filters.** All, Waiting, Accepted, Changes requested, Needs look, each with its count. Excluded and Out of date join them when they have items. At the right, for rounds with directions: Current list, or one character and action.
+5. **Ribbon.** One segment for each item in list order. Press one to go there. Over 200 items it shows proportional bands instead.
+
+Media review opens the first round and item that wait. **All** is the first filter and the default, because the owner's picture page shows every item. The page goes to the first waiting item in it. A saved filter counts for that review type. When it hides the item that a link or an alert asks for, the page shows all items for this visit and says "Your saved filter hides this item, so every item is shown for now", with **Use saved filter**.
+
+### Choosing a round
+
+One popover, one press for each round: *Waiting for you*, *Open, nothing waiting*, *Draft*. Then two folded lines: *Earlier rounds* (closed, canceled, archived) and *Retired types*. The review type is a filter at the top, so a type need not be chosen first. Each line has the title, the type and "4 waiting" or "9 of 9". Over twelve rounds a search field appears.
+
+A round opened from Retired types is history: everything can be read and nothing can be changed.
+
+### A card
+
+| Part | Content |
+| --- | --- |
+| Head | Name, state. A decided item adds the choice and the date: "Accepted · Painted theater · 24 December" |
+| Pictures | By kind, see below |
+| Reason | The suggestion with its note, marked as advice, with its author. "From checks" when a check made it |
+| Hint | "Look at: …", three lines, then **More** |
+| Earlier decision | One quiet line with its note, when the take changed after a decision |
+| Links | **Past approved**, **Details**, **Closer look…** A press on a picture is Closer look too |
+
+The name of a take is "Character · Action · Direction · Take", made only from its fields. A missing field is named: "Direction not set". Anything else uses its title.
+
+| Kind of round | Pictures | Controls |
+| --- | --- | --- |
+| Looping takes | New take and one comparison piece at the same size: the first video reference, else the first picture. Other references are small, with their names | Play and Pause in the caption of the new take. "8 fps" when a rate is stated |
+| Still pictures | All candidates, then the approved picture behind a line | **None.** No Play, no Pause, no rate |
+| Videos that do not loop | Candidates side by side | One Play starts all of them together. Sound from the first. One playing card at a time |
+| Sounds | One row for each candidate with a player and its length | One plays at a time |
+| Texts | Columns of plain text at reading size, 65 characters wide | Equal parts can be folded |
+| Mixed and general types | Pictures first, then text, then other files by name | Download, or Open in on the desktop |
+
+- **Candidate names** follow `TakeKind.names`: plain file names when they tell all of them apart, else "Candidate 1". The number in the caption is the key on the desktop. The browser shows no key.
+- **Watched loop.** A 3 px line runs along the foot of the new take. When one full loop was seen, the strip says "Watched one full loop". There is no ring, no percentage and no badge.
+- **Takes load** when their card comes near, at most two files at once, and give their memory back when they leave.
+
+### Directions
+
+A compass of nine places. Eight hold the directions and the middle holds the name, "7 of 8 directions" and **Play together**. All takes run from one clock. A press on a direction makes it the current item, and the strip follows. With more than one take for a direction the newest is shown, and small numbers switch between them. The same compass works at 320 px, three across.
+
+A filter does not remove a direction from the compass. It dims it, because a hole would look like a missing take.
+
+### List
+
+A table: picture, item, state, suggestion, note, ticket, and up to eight columns of the owner's choice. Two levels of groups show as "Bram › Gather 7". Selecting a row makes it the current item, and Return opens its card.
+
+### The strip
+
+| Place | Content |
+| --- | --- |
+| First line | Verified picture of the take (takes), name, what was seen, note, **More decisions** |
+| Second line | Several candidates: **Pick** and one button for each, with its verified picture. Else **Keep: …** or **Accept**. Then **Changes requested…** and **Needs look** |
+
+- **Keep is the filled button.** "Keep: Accept" signs the suggestion as it stands. Keep can also be "Keep: Changes requested". When the suggestion is Accept, a second Accept that signs the same thing is left out. Among stills, the suggested candidate is the filled button. Without a suggestion no button is filled.
+- **The note is shown whole.** A suggestion's note stands in the field in quieter ink with the advice mark. What the owner types replaces it and becomes the owner's. The field grows to four lines and then scrolls.
+- **Changes requested needs a note.** Without one, the press goes to the field and the strip says "Write what should change, then press ⌘Return." With several candidates it means that none fits.
+- **More decisions** holds Exclude (needs a note), Clear flag, Link item ticket and Withdraw.
+- **After a press** the page goes on at once, and the receipt says "Sending…" and then what was recorded. **Withdraw** takes the decision back with one more press. The receipt stays eight seconds, longer under the pointer or with focus. Pressing the checked choice of a decided item withdraws it too.
+- **A refusal** never moves the page away. The receipt says why and offers **Go back**.
+- **No answer yet:** "It is not certain that this decision arrived." with **Check receipt** and **Retry original**.
+- **While not possible** the strip says why in place of "seen": "Watching…", "This picture did not load", "The round’s context changed. An agent must update the round first."
+- **Last item:** "All decided: 4 accepted, 2 changes requested." The filled button is **Next round: …**. Beside it is **Close round…**.
+- **Go on to the next item** can be turned off under Options.
+
+In a Draft round of a type with review in draft, the filled button is **Publish and decide…**. It opens the native publication sheet with the exact ready items. The two confirmations of CL-857 stay separate.
+
+The strip is drawn, hit-tested and spoken by the host, outside the web view, and is never covered. The page proposes. The host resolves, shows, checks and signs. Only what the strip shows can be signed.
+
+### Options
+
+| Group | Entries | Browser |
+| --- | --- | --- |
+| This list | Sort, Group by, Then by, Suggestions, Columns, With notes only | Yes |
+| This page | Backdrop, Go on to the next item, Single-key shortcuts | Backdrop, shortcuts |
+| This round, Draft | New item…, Intake…, Publish…, Link ticket…, Cancel round… | No |
+| This round, Open | Group decisions…, Create rework tickets…, Create follow-up round…, Send result to ticket…, Link ticket…, Review context…, Close round…, Cancel round… | No |
+| This round, Closed | Create follow-up round…, Send result to ticket…, Archive…, Delete… | No |
+| This round, Canceled or Archived | Archive… (canceled), Delete… | No |
+| Media review | New round…, Review types… | No |
+
+Each entry opens the present native sheet. The menu shows the entries of the round's state and one line that says where the others are.
+
+### When something is missing
+
+| Situation | Text | Action |
+| --- | --- | --- |
+| Nothing waits | "No review waits for your decision." | Newest open round below |
+| Draft without files | "Nothing to review yet. The agent is still adding files." | |
+| Filter without a match | "No item matches this filter." | Show all |
+| File missing for the new take | "This item came without a separate file of the new take. An agent must add it." in its place | |
+| Format that the page cannot draw | "This page cannot draw “walk.mov”." in its place | Closer look…, Download |
+| File does not load | The reason, and Retry only when it can help | Retry |
+| Round is gone | "This round is no longer available." | Choose a round |
+| Reading fails | Last good page stays, with "Not up to date" and when it tries again | Try now |
+| Access refused | Pictures are cleared at once | Sign in |
+
+A new take without a picture always keeps its place, so nobody takes the earlier one for the new one.
+
+## Every function has a place
+
+All 76 rows of CL-857's Media review map: 30 from the 10A report, 40 changes since then, six recorded gaps. "Clicks" counts from the open round. **None is removed.** N means native only.
+
+### From the 10A report
+
+| Row | Function | Place | Clicks |
+| --- | --- | --- | --- |
+| 207 | Project Media workspace, types, retained history | Media tab. Round list, Earlier rounds, Retired types | 1 to 3 |
+| 208 | Create a type, adopt a reviewed revision | Options · Review types… (N) | 2 |
+| 209 | Enable a starter type | Options · Review types… (N) | 2 |
+| 210 | Rename, retire, browse retired rounds | Options · Review types… (N). Browse: round list · Retired types | 2 |
+| 211 | Choose a round by state, paging, refresh | Round list. More rows load on scrolling. Refresh in the tab bar | 2 |
+| 212 | Create a Draft round | Options · New round… (N) | 2 |
+| 213 | Add a Draft item, link item or round to a ticket | Options · New item…, Link ticket… (N). Strip · More · Link item ticket | 2 |
+| 214 | Intake from Finder files with mapping | Options · Intake… (N) | 2 |
+| 215 | Intake from pasted lines and TSV | Options · Intake… (N) | 2 |
+| 216 | Resume, assign, skip, confirm, capture | Options · Intake… opens the running one (N) | 2 |
+| 217 | Preview the ready set and publish | Options · Publish…, or the filled button of the strip (N) | 1 to 2 |
+| 218 | Filters, paging, columns, sort, two groups | Pills. Options · This list | 1 to 2 |
+| 219 | Exact comparison with reference, candidates, notes | Card and strip | 0 |
+| 220 | Inline stills and exact pictures | Card | 0 |
+| 221 | Video and sound comparison, open original | Card, Closer look… | 0 to 1 |
+| 222 | Direction grid, item action, reload, common play | Directions, strip, Play together | 1 |
+| 223 | Quick review, suggestions, play all, Keep and flag keys | Cards, `K`, `L`, `P`, ⇧⌘K, ⇧⌘F | 1 |
+| 224 | Past approved examples and their originals | Card · Past approved | 1 |
+| 225 | Approve project context or a direction | Options · Review context… (N). A notice opens it when it is needed | 1 to 2 |
+| 226 | Reconcile a changed context | The same sheet (N) | 1 to 2 |
+| 227 | Accept, Needs look, Changes requested, Exclude | Strip. Exclude under More decisions | 1 to 2 |
+| 228 | Adopt or dismiss advice, clear a flag, withdraw | Keep. Clear flag under More decisions. Withdraw on the receipt | 1 to 2 |
+| 229 | Bulk selection with exact preview | Options · Group decisions… (N) | 2 |
+| 230 | Apply, resume, retry failures, receipts | The same sheet (N) | 2 |
+| 231 | Close a round after its checks | Options · Close round…, and beside Next round (N) | 1 to 2 |
+| 232 | Cancel with reason, archive, keep history | Options (N). History: round list | 2 |
+| 233 | Delete an eligible round, deletion receipt | Options · Delete… (N) | 2 |
+| 234 | Successor round | Options · Create follow-up round… (N) | 2 |
+| 235 | Rework preview and tickets | Options · Create rework tickets… (N) | 2 |
+| 236 | Send the result to the ticket | Options · Send result to ticket… (N) | 2 |
+
+### Changes since then
+
+The number is the row's place in the table "Media review and decision recovery".
+
+| Row | Function | Place |
+| --- | --- | --- |
+| 1 | Media stays out of Needs You | Media tab only |
+| 2 | Opens the first waiting round and item, else Open, then Draft | Start of the page |
+| 3 | From a count or alert to its take, with a reason when it is gone | Start of the page, notice above the cards |
+| 4 | A reason for every action that is not possible | Strip, Options entries, sheets |
+| 5 | Saved options once a visit, a hiding filter set aside | Notice with Use saved filter |
+| 6 | The chosen item stays through layout, paging and refresh | One current item in Cards, Directions, List and strip |
+| 7 | Few reads after many changes. Ended, failed, reset and old reads told apart | Loader rules, "Not up to date" |
+| 8 | Muted loops in view at the stated rate, sharp pixels, unload | Take card, shared player |
+| 9 | Earlier and new take start together, model sheet, other references | Take card |
+| 10 | Reduce Motion, page pause, own choice by card | Play in the caption, Pause all |
+| 11 | Pictures shrink before the decision hides, small windows, large text | Layout rules |
+| 12 | Both players from one time on Play together | Directions, video card, Closer look (N) |
+| 13 | Latest advice with reason, author, note, not a decision | Reason line in plum |
+| 14 | Advice fills only empty fields and leaves again | Note of the strip (N) |
+| 15 | Keep only for unchanged advice, else the owner's own choice | Strip (N) |
+| 16 | Seen after one full visible loop, reset on interruption | Line on the take, strip (N) |
+| 17 | Size, verification and playback failures explained | In the place of the picture |
+| 18 | The take keeps its slot, missing files named | In the place of the picture |
+| 19 | Inspect an unavailable original before deciding | Closer look… |
+| 20 | One desk for all views and windows | Native. All views show its state |
+| 21 | Other views refresh, newer text and picks stay | Native desk |
+| 22 | Unsettled items and drafts left out of group decisions, by name | Group decisions… (N) |
+| 23 | Check receipt, retry, release a decision that never arrived | Receipt and strip (N) |
+| 24 | Pending state of a deleted round ends on proof | Receipt text (N) |
+| 25 | Received decision with expired receipt | Receipt text (N) |
+| 26 | Closed round and changed manifest told apart | Receipt text (N) |
+| 27 | Rounds counted, not items. Tab shown by type or waiting work | Tab |
+| 28 | Stills, videos and image slots open on a simple page | Still card. No playback controls |
+| 29 | One row above the minimum width, else two columns | Layout rules |
+| 30 | Plain names or numbers, one order | Captions and strip buttons |
+| 31 | Suggested candidate spoken, one press to pick | Caption, strip |
+| 32 | Next review, hidden items named, errors shown, Show all | Next round. Pills with counts. Show all |
+| 33 | Ordered by title, opens at the top, empty round explained | Start of the page |
+| 34 | A still counts after one second, also with Reduce Motion | Strip (N) |
+| 35 | Videos on request, together, one sound, one card | Video card |
+| 36 | Departed videos stop. GIFs move. Text and sound keep access | Video, sound and text cards |
+| 37 | Few loads at once, retries, stop when hidden | Loader rules |
+| 38 | Waiting rounds belong to the project. Old tabs go away | Tab |
+| 39 | Equal titles by ID. Tall cards load | List order, loader rules |
+| 40 | A refused read explained above the tabs, no other list below | Notice |
+
+### Recorded gaps, now with a place
+
+| Gap | Place |
+| --- | --- |
+| Keep all recommendations | Options · Group decisions… opens with every item that has a suggestion chosen (N) |
+| Cards for missing directions | The empty place in Directions |
+| Details popover | Details, `I` |
+| Ticket controls from a card | Details shows the linked ticket and opens it. Strip · More · Link item ticket |
+| Withdraw by a second press | Receipt, or the checked choice again (N) |
+| One press in a Draft | **Not reached.** Publish and decide… still needs the two confirmations of CL-857 |
+
+## Read contract for CL-860
+
+This is the field list that CL-860 needs before coding. It describes seven new reads. It adds no write.
+
+### Three findings that shape it
+
+1. **The browser cannot open pictures of decided items.** `MediaPath::require_visible` in `checklist-store-media-service/src/browser_media/source.rs` looks an item up in the *waiting* list. Decided items, closed rounds and past approved examples answer 404 today. New lists without this change would show empty frames.
+2. **The native item page reads row by row.** `page_row` and `owner_row` in `checklist-store-media-authoring/src/lists.rs` make several statements for each item, and the page does not carry the files. The shared page needs its own set-based statement.
+3. **Live updates do not know media.** Rounds and items arrive as `needs_you`, together with every ticket change. Changes of review types and of context arrive as nothing.
+
+### Routes
+
+The browser uses these paths through the gateway. The desktop host uses the same path behind `/v1/owner/web`, for example `/v1/owner/web/v1/projects/{p}/media/types`. Both return the same JSON.
+
+| Native read | Path after `/v1/projects/{p}/media` | Read kind | Query names | Reply |
+| --- | --- | --- | --- | --- |
+| `media_navigation` | `/types` | `MediaTypes` | `limit`, `cursor` | `Page<MediaType>` |
+| `media_round_page` | `/rounds` | `MediaRounds` | `type_id`, `state`, `limit`, `cursor` | `Page<MediaRound>` |
+| `media_round_header` | `/rounds/{r}` | `MediaRoundHeader` | | `Detail<MediaRoundDetail>` |
+| `media_item_page` | `/rounds/{r}/items` | `MediaItems` | `filter`, `limit`, `cursor` | `MediaItemPage` |
+| `media_item_counts` | `/rounds/{r}/counts` | `MediaItemCounts` | `filter`, `item_id` | `Detail<MediaCounts>` |
+| `media_item_get` | `/rounds/{r}/items/{i}` | `MediaItemRead` | | `Detail<MediaItemDetail>` |
+| `media_approved_examples` | `/rounds/{r}/items/{i}/examples` | `MediaExamples` | `match`, `limit`, `cursor` | `Page<MediaExample>` |
+
+- `{p}` is the `p1_` selector. `{r}` and `{i}` follow `path_id`.
+- Every page has **at most 50 rows** (`MAX_ROWS`), 25 without `limit`. Examples: at most 8, 4 without `limit`. The native limits of 100 stay native.
+- `state`: `live` (draft and open, the default), `earlier` (closed, canceled, archived), or one exact state.
+- Replies are at most `PAGE_BYTES` (4 MiB) for items, one item and the header, and `SMALL_PAGE_BYTES` (256 KiB) for the rest. A page that is too large returns fewer rows and a cursor, as `fitting_rows` does.
+- Rights: `ProjectsRead` and `MediaRead`. No new right and no change of a grant.
+- Refusals: 400 for a bad name or value, 403 `CAPABILITY_FORBIDDEN`, 404 for another project, a missing round or an item of another round, 409 `CURSOR_RESET`, 413 `RESULT_TOO_LARGE`. The page shows them in its own words.
+
+**Two IDs in one path.** `ReadPath` has one `object` today. Add `item: Option<&str>`, and put it into `Scope::selector()` and into the cursor's fence. Without that, two items of a round share one ETag. `ReadKind::paged()` lists what is *not* paged, so the header, the counts and the item must join that list.
+
+### The `filter` value
+
+Compact JSON as unpadded base64url, like the ticket filter. Closed struct `MediaView`, unknown names refused, at most 12 KiB decoded.
+
+| Field | Type | Limit | Native field |
+| --- | --- | --- | --- |
+| `dispositions` | list of states | 6, no repeats | `filter.dispositions` |
+| `metadata` | field ID to value | 3 | `filter.metadata` |
+| `suggestions` | `has`, `none`, `no_changes_requested` | | `has_agent_suggestion`, `agent_suggestion_excludes` |
+| `has_note` | true | | `filter.has_note` |
+| `note_item_ids` | item IDs with unsent notes | 200, only with `has_note` | `filter.note_item_ids`. The desktop host fills it in. A browser has no unsent notes and never sends it |
+| `columns` | field IDs | 8 | `list.visible_columns` |
+| `group_by` | field IDs | 2 | `list.group_by` |
+| `sort` | `{field_id or key, order}` | 3 | `list.sort`. Keys `order`, `title`. Orders `ascending`, `descending`, `declared_choice_order` |
+
+`hidden_item_ids` is not offered. The Mac uses it only to ask whether a filter hides one item. `counts?item_id=` answers that directly.
+
+### Shapes
+
+New records go to a new file `media.rs` beside the present browser records (`protocol/dto`). Conventions of the present records hold: revisions, versions, sizes and counts are decimal strings, times are RFC 3339 in UTC, an absent value is `null`. `MediaOriginal`, `MediaReference` and `MediaReview` exist already.
+
+```rust
+record!(MediaType { id: String, project_id: String, revision: String, title: String,
+    state: String /* draft, adopted, retired */, enabled: bool });
+
+record!(MediaRound { id: String, project_id: String, revision: String, type_id: String, type_title: String,
+    type_retired: bool, title: String, state: String, item_count: String, waiting_count: String,
+    task: Option<MediaTask>, created_at: String });
+record!(MediaTask { id: String, key: Option<String>, title: Option<String>, status_name: Option<String> });
+
+record!(MediaRoundDetail { summary: MediaRound, layout: MediaLayout, fields: Vec<MediaField>, slots: Vec<MediaSlot>,
+    rubric: String, directions: Vec<MediaDirection>, context_changed: bool, cancel_reason: Option<String>,
+    predecessor_round_id: Option<String>, result_sent_at: Option<String> });
+record!(MediaLayout { kind: String, loops: bool, review_in_draft: bool, frame_rate: Option<f64>,
+    frame_rate_field_id: Option<String>, primary_slot_id: Option<String>, reference_slot_ids: Vec<String> });
+record!(MediaField { id: String, label: String, kind: String, choices: Vec<String> });
+record!(MediaSlot { id: String, label: String, kind: String });
+record!(MediaDirection { id: String, kind: String /* rubric, direction, project */, text: String, created_at: String });
+
+pub struct MediaItemPage { #[serde(flatten)] pub page: Page<MediaItem>, pub counts: MediaCounts, pub marks: Vec<MediaMark> }
+record!(MediaCounts { total: String, shown: String, pending: String, accepted: String, changes_requested: String,
+    needs_look: String, stale: String, excluded: String, item_shown: Option<bool> });
+record!(MediaMark { id: String, title: String, disposition: String });
+
+record!(MediaItem { id: String, project_id: String, round_id: String, revision: String, target_id: Option<String>,
+    title: String, order: String, disposition: String, published: bool, ready: bool,
+    metadata: Vec<MediaFact>, group_path: Vec<MediaGroup>, hint: Option<String>, task: Option<MediaTask>,
+    review: MediaReview, originals: Vec<MediaOriginal>, missing: Vec<MediaMissing>, texts: Vec<MediaText>,
+    decision: Option<MediaDecision> });
+record!(MediaFact { field_id: String, value: MediaValue });
+record!(MediaGroup { field_id: String, value: Option<MediaValue>, item_count: String });
+record!(MediaMissing { candidate: Option<u32>, label: String, take: Option<bool>, reason: String });
+record!(MediaText { candidate: Option<u32>, reference: Option<MediaReference>, label: String, text: String,
+    truncated: bool, size: String });
+record!(MediaDecision { disposition: String, note: String, candidate: Option<u32>, decided_at: String, current: bool });
+
+record!(MediaItemDetail { summary: MediaItem, advice: Vec<MediaAdvice>, follow_up: Option<MediaFollowUp> });
+record!(MediaAdvice { suggestion: MediaSuggestion, created_at: String, current: bool, dismissed: bool });
+record!(MediaFollowUp { kind: String /* ticket, worker_reason */, task: Option<MediaTask>, reason: Option<String> });
+
+record!(MediaExample { id: String, project_id: String, round_id: String, item_id: String, target_id: String,
+    title: String, round_title: String, source_name: String, decided_at: String,
+    originals: Vec<MediaOriginal>, texts: Vec<MediaText> });
+```
+
+`MediaValue` is an untagged text, finite number or boolean. `MediaSuggestion` gains two optional fields, `candidate: Option<u32>` and `author: Option<String>`. Pages of the present release ignore them.
+
+### Field by field
+
+*Kept* names the field of the reply. *Left out* never reaches the page, on any host.
+
+**`media_navigation` → `types`**
+
+| Native field | Reply |
+| --- | --- |
+| `types[].id`, `project_id`, `revision`, `title`, `state`, `enabled` | The same names. `revision` as text |
+| `enabled[]` | Left out. The page filters by `enabled` |
+| `revision` (of the project) | Left out. Only the native starter command needs it |
+| `starter_id`, `draft_revision_id`, `adopted_revision_id`, `adoptions[]`, `restorations[]`, `retired_by`, `owner_proof_id` | Left out |
+| `origin`, `author`, `author_session_id`, `created_at`, `updated_at`, `record_references` | Left out |
+
+Turned-on types come first, then by title, then by ID. At most eight are turned on, so the first page always has them all. The native cap of 100 types does not apply, because the list is paged.
+
+**`media_round_page` → `rounds`**
+
+| Native field | Reply |
+| --- | --- |
+| `rows[].id`, `project_id`, `revision`, `type_id`, `title`, `state`, `created_at` | The same names. `title` at most 512 characters |
+| | New: `type_title`, `type_retired`, `item_count`, `waiting_count`, and `task` as the header has it |
+| `offset`, `has_more` | Cursor of the browser pages |
+| `type_revision_id`, `context_id`, `manifest_id`, `attention_ids`, `dismissed_suggestions`, `closure`, `cancellation_reason`, `last_result_sent`, `predecessor_*`, `successor`, `task_id`, `task_linked_by`, `canceled_by`, `archived_by`, `closed_by`, author fields, `record_references` | Left out |
+
+`type_id` becomes optional, so one read fills the round list. Order: newest first by `storage_order`. `waiting_count` counts `pending` and `stale` items by the rule of the waiting list, so it agrees with the tab.
+
+**`media_round_header` → `rounds/{r}`**
+
+| Native field | Reply |
+| --- | --- |
+| Round fields as above, `task` | `summary` |
+| `type_revision.schema.layout` | `layout`. A plain text layout becomes `kind`. `reference_slot_id` joins `reference_slot_ids` at its end, as the Mac card orders them |
+| `type_revision.schema.fields[]`, `slots[]` | `fields`, `slots`. `required`, `material` and `max_candidates` are left out. A missing label is made from the ID, as in `review.sql` |
+| `type_revision.rubric` | `rubric` |
+| `context_sources[]` | `directions`: `kind` from `instruction_kind`, or `project`. `text` from `body`, or the readable project context. At most 100 |
+| `context_attention` | `context_changed` |
+| `cancellation_reason`, `predecessor_round_id` | `cancel_reason`, `predecessor_round_id` |
+| `last_result_sent.at` | `result_sent_at` |
+| **`observed_context_token`** | Left out. It is part of what a decision signs |
+| `manifest` (`id`, `digest`, `items`, pages), `context` (signature, source IDs), `attention[]`, `attention_sources[]` | Left out |
+| `closure_readiness`, `closure_readiness_blockers`, `rework`, `intakes[]`, `project_context_approval`, `project_context_approval_required` | Left out. Their native sheets read them |
+| `definition_signature`, `last_result_sent.decision_ids`, `sends`, `message_id`, author fields, `record_references` | Left out |
+
+**`media_item_page` → `rounds/{r}/items`**
+
+| Native field | Reply |
+| --- | --- |
+| `rows[].id`, `revision`, `target_id`, `order`, `title`, `disposition` | The same names |
+| `rows[].metadata` | `metadata`: the asked columns, plus `character`, `animation_label`, `direction` and `take` when the type has them, for the plain name |
+| `rows[].group_path[]` | `group_path` |
+| `rows[].task`, `task_id` | `task`: the item's own ticket. The page falls back to the round's |
+| `rows[].agent_suggestion_dispositions` | `review.suggestion`, the newest current one, complete |
+| `rows[].decision_id` | Left out. `decision` has what a reader needs |
+| `counts`, `total` | `counts`. **Different from native:** the states count without the `dispositions` part of the filter, so all pills are right after one read. `shown` counts with it |
+| `has_more`, `next_cursor` | The same names |
+| `snapshot`, `requires_current_observation`, `round_id` | Left out. `parent_id` is the round |
+| | New: `published`, `ready`, `hint`, `review`, `originals`, `missing`, `texts`, `decision`. They come from the item read, so a card needs no request of its own |
+| | New: `marks` for the ribbon, first page only, all items of the round in list order. Empty over 200 items |
+
+`hint` is the `hint` field, at most 4,000 characters. `texts[].text` has at most 2,048 characters here. `decision.note` has at most 4,000.
+
+**`media_item_counts` → `rounds/{r}/counts`**
+
+| Native field | Reply |
+| --- | --- |
+| `counts`, `total` | As in the item page |
+| `round_id`, `snapshot`, `requires_current_observation` | Left out |
+| | `item_shown`: whether the filter shows the item in `item_id`. `null` without it. 404 for an item of another round |
+
+**`media_item_get` → `rounds/{r}/items/{i}`**
+
+| Native field | Reply |
+| --- | --- |
+| `id`, `round_id`, `project_id`, `revision`, `title`, `order`, `task`, `published`, `disposition` | `summary` |
+| `target.id`, `target.title`, `target.metadata`, `target.publication_ready` | `summary.target_id`, `title`, `metadata` (all fields here), `ready` |
+| `target.candidate_ids[]`, `candidates[].slots[]` | `review.candidates`, and place, slot and label of each file. Candidate IDs are left out |
+| `originals[]` with a file | `originals`: `reference_id`, `version`, `sha256`, `filename`, `size`, and `candidate`, `reference`, `take` |
+| `originals[]` with `availability: unavailable` | `missing`: `reason` is `missing` or `unavailable` |
+| `candidates[].slots[].text`, `inline_evidence[]` | `texts`, whole here, at most 256 KiB each. Without digest and slot ID |
+| `decision` | `summary.decision`. `candidate` is the place of `winner_id`. `current` is false when the take changed since. A withdrawn decision gives `null` |
+| `agent_suggestions[]`, `suggestions[]` | `advice`, newest first, at most 50 |
+| `rework_link` | `follow_up` |
+| `owner_dispositions` | Left out. The host reads what can be signed |
+| `target.review_basis_signature`, `review_basis_base64`, `content_*`, `material_*`, `context_signature`, `context_id`, `type_revision_id`, `manifest_id`, `stored_review_basis_signature`, `attachment_owner_id`, `attachment_reference_ids` | Left out |
+| `candidates[].content_signature`, `source_name`, `intake_row_id`, `object_ticket_id`, `attachment_id` | Left out |
+| `decision.owner_proof_id`, `manifest_digest`, `supersedes_decision_id`, `adopted_suggestion_id`, `bulk_*`, author fields, `record_references` | Left out |
+
+**`media_approved_examples` → `…/examples`**
+
+| Native field | Reply |
+| --- | --- |
+| `examples` (`enabled`, `page_size`), `expanded` | Gone. The page reads only after the press on Past approved, and `limit` is the size |
+| `examples.match_fields` | `match`: at most three field IDs, separated by commas |
+| `examples.target_ids` | Not offered. No present view uses it |
+| `examples[].decision_id` | `id` |
+| `target_id`, `item_id`, `round_id`, `title`, `round_title`, `source_name` | The same names |
+| `decision_created_at` | `decided_at` |
+| `slots[]`, `original_references[]` | `originals`, `texts` |
+| `metadata`, `type_id`, `winner_id`, `review_basis_signature`, `context_id`, `type_revision_id`, `decision_origin`, `decision_author_session_id` | Left out |
+| `historical_context_label`, `display_only`, `grants_current_approval`, `candidate_cap`, `capped`, `collapsed` | Left out. The page says "For comparison only", and no reply can approve anything |
+
+### What never leaves the server
+
+Host paths, workspace paths and Finder bookmarks. Object keys, buckets, provider versions, lease and hold IDs, transfer addresses, release secrets. Tokens, challenges, proofs and signatures. The context token, manifest digests and review bases. Principals, sessions, machine names and issuers. Internal sequences (`storage_order`, event numbers, epochs). A reply is built from a closed struct, never by removing fields from a stored record, so a new stored field stays inside until someone adds it here.
+
+The object digest and version stay, because the media address needs them and they identify a file that the reader may open anyway.
+
+The native desk keeps using `/v1/queries/…` for everything that it signs. It never takes a value from the page.
+
+### Checks in `checklist-web-core`
+
+One exported decoder for each read: `decodeMediaTypes`, `decodeMediaRounds`, `decodeMediaRound`, `decodeMediaItems`, `decodeMediaCounts`, `decodeMediaItem`, `decodeMediaExamples`. `Scope` gains `object_id` for the item. A reply that fails any rule is refused whole.
+
+| Record | Rules beside the shared page rules (`page_valid`: version 1, project, parent, at most 50 unique rows, cursor only with more rows) |
+| --- | --- |
+| All | IDs pass `id_valid`. Revisions are positive decimals and counts are decimals. Titles have at most 512 characters. Labels have at most 120 |
+| `MediaType` | `state` is one of three. `enabled` only with `adopted` |
+| `MediaRound` | `state` is one of five. `waiting_count` ≤ `item_count`. Waiting is 0 unless the state is draft or open |
+| `MediaRoundDetail` | `summary.id` is the asked round. At most 20 fields and 8 slots with unique IDs. Every slot that the layout names exists. A rate is 1 to 240. `rubric` and `text` have at most 16,000 characters. A `cancel_reason` only in a canceled or archived round |
+| `MediaItem` | `round_id` is the parent. `disposition` is one of six. At most 64 originals and 64 missing with the present `originals_valid`. `candidate` ≤ `review.candidates` ≤ 8. At most 2 groups. `published` needs `target_id`. A current decision agrees with `disposition` |
+| `MediaCounts` | The six states add up to `total`. `shown` ≤ `total` |
+| `MediaMark` | At most 200, unique, and as many as `total`, or none |
+| `MediaValue` | Text has at most 65,536 characters. A number is finite |
+| `MediaItemDetail` | `summary.id` is `object_id`. At most 50 pieces of advice. At most one is current for each state |
+| `MediaExample` | At most 8 rows. `round_id` differs from the parent's round. At least one original or text |
+| `MediaSuggestion` | Present rules. `candidate` only with `accepted`. `author` has at most 120 characters |
+
+Plain names, rates, order of pieces and reasons are computed here too, from the cases in `apps/macos/Tests/Shared/take-pieces.json`, so that no page and no host has its own rule.
+
+### ETags and live updates
+
+- All seven reads are `cacheable`. The validator comes from the fence **before** the page is read, as for the other lists, so an unchanged page costs two small statements and returns 304.
+- Fence families: `media_round`, `media_item`, `media_review_type`, `media_review_context`, `media_intake`, `project`, `import_receipt`. **Ticket and object events are left out on purpose.** Every ticket change in a busy project would otherwise reset the cursor of a long round. A changed ticket title therefore shows with the next media change or after Refresh, as on the Mac today. Refresh sends no `If-None-Match`.
+- The cursor is the sealed offset of the present pages. It is bound to reader, grant, session, path, item, filter and fence. A change in between answers `CURSOR_RESET`, and the page starts again in the background without losing the current item. No read stores a snapshot, unlike the native page.
+- Add the live class **`media`** as the eleventh in `CHANGES` and `Projection`, for the five media kinds under `MediaRead`, with the owner visibility that `needs_you` has for rounds and items. `paired()` allows 10 classes today and needs 11.
+- `needs_you` keeps `media_round` and `media_item`, because the tab count uses that list. It gains `media_review_type`, because `review_type_count` decides whether the tab shows.
+- `routes.js`: the new paths have the class `media` and the capability `media_read`.
+- **Old pages are safe.** `Frontier` treats a class that it cannot decode as "everything changed" and reads again. They stay correct and read more until they are reloaded.
+
+### Pictures of decided items
+
+`GET /v1/web/projects/{p}/media/{round}/{item}/{target}/{reference}` keeps its form, so the edge needs no change for it. `require_visible` changes from "is waiting" to "the reader may read it":
+
+1. `ProjectsRead` and `MediaRead` on a project that is not archived, checked under the present lock.
+2. The round is in one of the five states, and the item belongs to it and is not deleted.
+3. In a Draft, the present readiness rule stays.
+4. The target is the one that the item shows (`selected_target`). For an example, a target with the same review basis is accepted as well.
+5. The file is held by that target, available and not marked for removal, with the exact version and digest. This is the present rule.
+
+`NeedsYouRead` is then no longer part of this check. Any other combination stays 404 without saying which part failed.
+
+### Statements
+
+| Read | Statements | Shape |
+| --- | --- | --- |
+| Fence and grant | 2, as today | |
+| Types | 1 | By `(project_id, family)` |
+| Rounds | 1 | 51 rounds first, then counts for those only, by `(project_id, family, round_id)` |
+| Header | 2 | Round, definition and context by key. Directions in one set |
+| Items | 3 | Members and filters as in `listed_items.sql`, with counts, `LIMIT 51` and marks. Then `review.sql` extended to the page's rows, as one set. Then `originals.sql`, as one set |
+| Counts | 1 | The first statement without rows |
+| Item | 4 | The same two sets for one row, then advice, then follow-up |
+| Examples | At most 1 + 12 for each example | See below |
+
+- **The number of statements never depends on the number of items.** A test counts them for 1 and for 50 items and expects the same number.
+- Do not call `owner_items` in a loop, and do not raise its limits.
+- Examples reuse `approved_example`, because its proof rules must not exist twice. At most eight rows bound it, and the page asks for four. Measure it. Make it one set only when four examples need more than 250 ms.
+- Large records keep part of their text in `payloads`. Read them inside the set with `retention_receipt_payload`, as `review.sql` does.
+- Every statement is a file under `include_str!` or has `sql_variants()`. Run `server/scripts/update-sql-catalog.sh`, then the `sql_plans` gate. Add nothing to the allow list.
+- **No migration is expected.** `media_records_scope_idx`, `media_records_type_idx` and the primary key cover these reads. If the plan gate asks for an index, plan it as its own ticket.
+- Put the new projections into a crate of their own. `checklist-store-project-access` had 5,121 lines on 25 December 2026, tests included, and the limit is 5,000 without tests. CL-858 splits `checklist-wire` (4,174 lines before the split), so the records go to the part that owns `protocol` after it. The crate map in `architecture.md` changes with it.
+
+### Edge rules
+
+The edge refuses what it does not know with its own 404, and no server log shows it. Change `apps/web/testing/edge.js` and Fleet's `stacks/checklist/web-active.caddy.tmpl` together, **and release the edge first**. In the template the seven lines carry the `@M4@` mark and belong to matcher `@api`. Start from Fleet's current main branch.
+
+`SEG` stands for the present segment pattern `(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+`. Write it out in both files. Each `Q(…)` stands for `([?](?:…)(&(?:…))*)?$`.
+
+| Read | Path after `^/v1/projects/p1_([0-9a-f]{2})+/media` | Query names in `Q` |
+| --- | --- | --- |
+| Types | `/types` | `limit=[1-9][0-9]{0,2}`, `cursor=[A-Za-z0-9_-]+` |
+| Rounds | `/rounds` | `type_id=[^&]*`, `state=(live\|earlier\|draft\|open\|closed\|canceled\|archived)`, `limit`, `cursor` |
+| Header | `/rounds/SEG$` | None |
+| Items | `/rounds/SEG/items` | `filter=[A-Za-z0-9_-]+`, `limit`, `cursor` |
+| Counts | `/rounds/SEG/counts` | `filter`, `item_id=[^&]*` |
+| Item | `/rounds/SEG/items/SEG$` | None |
+| Examples | `/rounds/SEG/items/SEG/examples` | `match=[^&]*`, `limit`, `cursor` |
+
+The complete expressions passed 9 allowed and 12 refused paths (`edge-rules.mjs`, attached). `@cacheable` already covers them. The diagnostic probe login gets none of them.
+
+### What CL-860 must prove
+
+1. Browser and owner web return the same JSON for all seven reads.
+2. A second project, a round of another project, an item of another round, a missing right and a revoked grant are refused, for lists and for picture bytes.
+3. A test adds a private field to a stored record and finds it in no reply.
+4. One statement count for 1 and for 50 items.
+5. Decided, closed, canceled, archived and example pictures open. Deleted ones do not.
+6. A decision during paging leads to one restart and keeps the current item.
+7. Old page with new server, and new page with old server: no error, and the waiting list still works.
+8. The page runs through a real Caddy with the changed template, not only against `edge.js`.
+
+## Order of work
+
+| Step | Ticket | Takes from here |
+| --- | --- | --- |
+| Tokens, blocks and layouts in `style.css`, split by area | CL-858 | Design tokens, Building blocks, Room |
+| Edge rules, then the seven reads and picture access | CL-860 | Read contract |
+| Cards, ribbon, round list, filters, List, Directions | CL-860 | Media review: the page |
+| Host page, capability list, switch | CL-859 | Web, Mac and Windows |
+| Native strip with previews, whole notes and receipts | CL-861 | The strip, Keys |
+| Later pages | CL-863 to CL-865 | Tokens, blocks, Details as third pane |
+
+Any part can ship alone. New tokens can go live with the present page.
+
+## Open points
+
+| Point | Why it is open | Default |
+| --- | --- | --- |
+| Decision keys through a strip that holds the keyboard | CL-861's audit decides whether this meets CL-857's rule on focused controls | Clicks only |
+| Moving on at once, before the server answers | It is faster, and a refusal then speaks about an earlier item | On, with a switch |
+| One press to withdraw | The Mac app asks for a confirmation today | One press on the receipt. The confirmation stays in Closer look |
+| Windows | Neither host nor audit exists | No decisions |
+| Real fonts and real pictures | The pictures of the prototype use Inter in place of SF and Segoe, and drawings in place of real work | Repeat in CL-862 with the owner's own round |
