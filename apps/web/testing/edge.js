@@ -15,6 +15,13 @@ const allowed = [
   /^\/v1\/agents(\?(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|machine_id=[^&]*|include_ended=(true|false)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received(\?(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:project_id=[^&]*|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
   /^\/v1\/agents\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/received\?(project_id=p1_([0-9a-f]{2})+&message_id=[^&]+|message_id=[^&]+&project_id=p1_([0-9a-f]{2})+)$/,
+  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/types([?](?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
+  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds([?](?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:type_id=[^&]*|state=(live|earlier|draft|open|closed|canceled|archived)|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
+  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+([?](?:(directions|tickets)=[A-Za-z0-9_-]+)(&(?:(directions|tickets)=[A-Za-z0-9_-]+))*)?$/,
+  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/items([?](?:filter=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:filter=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
+  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/counts([?](?:filter=[A-Za-z0-9_-]+|item_id=[^&]*)(&(?:filter=[A-Za-z0-9_-]+|item_id=[^&]*))*)?$/,
+  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/items\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+$/,
+  /^\/v1\/projects\/p1_([0-9a-f]{2})+\/media\/rounds\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/items\/(?:[A-Za-z0-9_~!$&'()+,;=:@.-]|%20|%[89A-F][0-9A-F])+\/examples([?](?:match=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+)(&(?:match=[A-Za-z0-9_-]+|limit=[1-9][0-9]{0,2}|cursor=[A-Za-z0-9_-]+))*)?$/,
 ];
 
 /** Whether the edge passes this path with its query on to the gateway. */

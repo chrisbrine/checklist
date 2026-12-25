@@ -172,6 +172,7 @@ async fn assert_browser_read_counts(m: &MeasuredFixture) {
                 kind,
                 project: Some(&selector),
                 object: None,
+                item: None,
             },
             query: &query,
             capability: cap,

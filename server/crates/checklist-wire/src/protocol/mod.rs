@@ -1,17 +1,24 @@
 //! Closed read routes and input shared by the gateway and private server.
 
+mod media_view;
 mod query;
 mod view;
 
+#[cfg(test)]
+mod media_tests;
+
+pub use media_view::{MediaSameAs, MediaSort, MediaView};
 pub use query::{QueryError, ReadQuery, TicketFilter, cursor_valid, strong_etag};
 pub use view::View;
 
 use crate::browser_selector;
 
 pub const TARGET_BYTES: usize = 16 * 1024;
+pub const MEDIA_FILTER_BYTES: usize = 8 * 1024;
 pub const PAGE_BYTES: usize = 4 * 1024 * 1024;
 pub const SMALL_PAGE_BYTES: usize = 256 * 1024;
 pub const MAX_ROWS: usize = 50;
+const MAX_EXAMPLE_ROWS: usize = 8;
 /// Checklist web reads at most this many live projects per reader, the same
 /// ceiling as the authorization reads (CL-592). The project list is paged by
 /// bytes (`PROJECT_PAGE_BYTES`) instead of refusing a reader that holds many.
@@ -43,6 +50,13 @@ pub enum ReadKind {
     Roster,
     Agents,
     Received,
+    MediaTypes,
+    MediaRounds,
+    MediaRoundHeader,
+    MediaItems,
+    MediaItemCounts,
+    MediaItemRead,
+    MediaExamples,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +64,7 @@ pub struct ReadPath<'a> {
     pub kind: ReadKind,
     pub project: Option<&'a str>,
     pub object: Option<&'a str>,
+    pub item: Option<&'a str>,
 }
 
 pub fn id_valid(id: &str) -> bool {
@@ -88,18 +103,21 @@ impl<'a> ReadPath<'a> {
     pub fn recognize(path: &'a str) -> Option<Self> {
         use ReadKind::*;
         let parts: Vec<_> = path.strip_prefix("/v1/")?.split('/').collect();
-        let (kind, project, object) = match parts.as_slice() {
-            ["agents", session, "received"] if segment(session) => (Received, None, Some(*session)),
-            ["projects", project, rest @ ..] if browser_selector::valid(project) => {
-                let (kind, object) = Self::project_route(rest)?;
-                (kind, Some(*project), object)
+        let (kind, project, object, item) = match parts.as_slice() {
+            ["agents", session, "received"] if segment(session) => {
+                (Received, None, Some(*session), None)
             }
-            parts => (Self::global(parts)?, None, None),
+            ["projects", project, rest @ ..] if browser_selector::valid(project) => {
+                let (kind, object, item) = Self::project_route(rest)?;
+                (kind, Some(*project), object, item)
+            }
+            parts => (Self::global(parts)?, None, None, None),
         };
         Some(Self {
             kind,
             project,
             object,
+            item,
         })
     }
 
@@ -117,12 +135,42 @@ impl<'a> ReadPath<'a> {
         })
     }
 
-    fn project_route(parts: &[&'a str]) -> Option<(ReadKind, Option<&'a str>)> {
+    fn project_route(parts: &[&'a str]) -> Option<(ReadKind, Option<&'a str>, Option<&'a str>)> {
         use ReadKind::*;
         Some(match parts {
-            ["requests", request] if segment(request) => (Request, Some(request)),
-            ["tickets", task, rest @ ..] if segment(task) => (Self::section(rest)?, Some(task)),
-            rest => (Self::project_surface(rest)?, None),
+            ["requests", request] if segment(request) => (Request, Some(request), None),
+            ["tickets", task, rest @ ..] if segment(task) => {
+                (Self::section(rest)?, Some(task), None)
+            }
+            ["media", rest @ ..] => Self::media_route(rest)?,
+            rest => (Self::project_surface(rest)?, None, None),
+        })
+    }
+
+    fn media_route(parts: &[&'a str]) -> Option<(ReadKind, Option<&'a str>, Option<&'a str>)> {
+        use ReadKind::*;
+        match parts {
+            ["types"] => Some((MediaTypes, None, None)),
+            ["rounds"] => Some((MediaRounds, None, None)),
+            ["rounds", round, rest @ ..] if segment(round) => Self::media_round_route(round, rest),
+            _ => None,
+        }
+    }
+
+    fn media_round_route(
+        round: &'a str,
+        rest: &[&'a str],
+    ) -> Option<(ReadKind, Option<&'a str>, Option<&'a str>)> {
+        use ReadKind::*;
+        Some(match rest {
+            [] => (MediaRoundHeader, Some(round), None),
+            ["items"] => (MediaItems, Some(round), None),
+            ["counts"] => (MediaItemCounts, Some(round), None),
+            ["items", item] if segment(item) => (MediaItemRead, Some(round), Some(item)),
+            ["items", item, "examples"] if segment(item) => {
+                (MediaExamples, Some(round), Some(item))
+            }
+            _ => return None,
         })
     }
 
@@ -165,6 +213,9 @@ impl ReadKind {
                 | Self::Taxonomy
                 | Self::Ticket
                 | Self::Request
+                | Self::MediaRoundHeader
+                | Self::MediaItemCounts
+                | Self::MediaItemRead
         )
     }
 
@@ -176,9 +227,20 @@ impl ReadKind {
 
     pub fn byte_limit(self, query: &ReadQuery) -> usize {
         match self {
-            Self::Roster | Self::Agents => SMALL_PAGE_BYTES,
+            Self::Roster
+            | Self::Agents
+            | Self::MediaTypes
+            | Self::MediaRounds
+            | Self::MediaItemCounts => SMALL_PAGE_BYTES,
             Self::Received if !query.has("message_id") => SMALL_PAGE_BYTES,
             _ => PAGE_BYTES,
+        }
+    }
+
+    pub fn max_rows(self) -> usize {
+        match self {
+            Self::MediaExamples => MAX_EXAMPLE_ROWS,
+            _ => MAX_ROWS,
         }
     }
 }

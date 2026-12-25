@@ -11,11 +11,13 @@ macro_rules! record {
 
 mod change;
 mod communication;
+mod media;
 mod projects;
 mod tickets;
 
-pub use change::Change;
+pub use change::{Change, Projection};
 pub use communication::*;
+pub use media::*;
 pub use projects::*;
 pub use tickets::*;
 

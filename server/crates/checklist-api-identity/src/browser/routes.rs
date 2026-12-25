@@ -46,6 +46,13 @@ read_paths! {
     "/v1/agents",
     "/v1/agents/roster",
     "/v1/agents/{s}/received",
+    "/v1/projects/{p}/media/types",
+    "/v1/projects/{p}/media/rounds",
+    "/v1/projects/{p}/media/rounds/{r}",
+    "/v1/projects/{p}/media/rounds/{r}/items",
+    "/v1/projects/{p}/media/rounds/{r}/counts",
+    "/v1/projects/{p}/media/rounds/{r}/items/{i}",
+    "/v1/projects/{p}/media/rounds/{r}/items/{i}/examples",
 }
 
 const BROWSER_ROUTES: &[(&str, &str, BrowserRoute)] = &[
@@ -118,5 +125,7 @@ fn capability(kind: ReadKind) -> BrowserCapability {
         Ticket | Attempts | Review | Relations | Attachments | History => TicketDetailRead,
         NeedsYou | Request => NeedsYouRead,
         Roster | Agents | Received => AgentsRead,
+        MediaTypes | MediaRounds | MediaRoundHeader | MediaItems | MediaItemCounts
+        | MediaItemRead | MediaExamples => MediaRead,
     }
 }

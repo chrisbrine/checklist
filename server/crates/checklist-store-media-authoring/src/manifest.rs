@@ -11,67 +11,45 @@ fn invalid() -> Fault {
     Fault::rule("CANONICAL_RECORD_INVALID")
 }
 
-fn counts(manifest: &Record) -> Result<(u64, u64), Fault> {
-    let total = manifest.body["item_count"].as_u64().ok_or_else(invalid)?;
-    let pages = manifest.body["page_count"].as_u64().ok_or_else(invalid)?;
-    if total == 0 || pages != total.div_ceil(PAGE_MEMBERS as u64) {
-        return Err(invalid());
+pub fn manifest_header_counts(body: &Value) -> Result<(u64, u64), Fault> {
+    match body.get("items") {
+        Some(Value::Array(items)) => Ok((items.len() as u64, 0)),
+        Some(_) => Err(invalid()),
+        None => {
+            let total = body["item_count"].as_u64().ok_or_else(invalid)?;
+            let pages = body["page_count"].as_u64().ok_or_else(invalid)?;
+            (total != 0 && pages == total.div_ceil(PAGE_MEMBERS as u64)).then_some((total, pages)).ok_or_else(invalid)
+        }
     }
-    Ok((total, pages))
 }
 
-pub(super) fn is_paged(manifest: &Record) -> bool {
-    manifest.body.get("items").is_none()
-}
-
-pub(super) fn push_pages(query: &mut QueryBuilder<Postgres>, manifest: &Record) {
-    query
-        .push("SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal
-               FROM checklist.media_records WHERE family='media_round_manifest_page' AND project_id=")
-        .push_bind(manifest.project())
-        .push(" AND round_id=")
-        .push_bind(manifest.body["round_id"].as_str())
-        .push(" AND details->>'manifest_id'=")
-        .push_bind(manifest.id());
-}
-
-fn check_page(body: &Value, total: u64, ordinal: u64) -> Result<&[Value], Fault> {
+pub fn check_manifest_page(body: &Value, total: u64, ordinal: u64) -> Result<&[Value], Fault> {
     let members = body["items"].as_array().ok_or_else(invalid)?;
     let expected = (total - ordinal * PAGE_MEMBERS as u64).min(PAGE_MEMBERS as u64);
-    if members.len() as u64 != expected
-        || members
-            .windows(2)
-            .any(|pair| pair[0]["item_id"].as_str() >= pair[1]["item_id"].as_str())
-    {
-        return Err(invalid());
-    }
-    Ok(members)
+    let ordered = members.windows(2).all(|p| p[0]["item_id"].as_str() < p[1]["item_id"].as_str());
+    (members.len() as u64 == expected && ordered).then_some(members.as_slice()).ok_or_else(invalid)
+}
+
+pub fn manifest_member_matches(m: &Value, item: &str, target: &str, basis: &Value) -> bool {
+    m["item_id"] == item && m["target_id"] == target && m["review_basis_signature"] == *basis
 }
 
 pub(super) async fn verify(db: &mut PgConnection, manifest: &Record) -> Result<(), Fault> {
-    let items = manifest.body.get("items");
-    let (total, pages) = match items {
-        Some(Value::Array(items)) => (items.len() as u64, 0),
-        Some(_) => return Err(invalid()),
-        None => counts(manifest)?,
-    };
+    let (total, pages) = manifest_header_counts(&manifest.body)?;
     let mut hash = ManifestDigest::new(
         required(&manifest.body, "round_id")?,
         required(&manifest.body, "type_revision_id")?,
         required(&manifest.body, "context_id")?,
         total,
     );
-    if let Some(items) = items {
-        for member in array(items) {
-            hash.push(member);
-        }
+    if let Some(items) = manifest.body.get("items") {
+        append_manifest_members(array(items), &mut String::new(), &mut hash)?;
     } else {
         append_pages(db, manifest, total, pages, &mut hash).await?;
     }
-    if manifest.body["digest"] != hash.finish() {
-        return Err(invalid());
-    }
-    Ok(())
+    (manifest.body["digest"] == hash.finish())
+        .then_some(())
+        .ok_or_else(invalid)
 }
 
 async fn append_pages(
@@ -101,7 +79,11 @@ async fn append_pages(
             if next >= pages || ordinal != Some(next as i64) {
                 return Err(invalid());
             }
-            append_members(check_page(&body, total, next)?, &mut last_item, hash)?;
+            append_manifest_members(
+                check_manifest_page(&body, total, next)?,
+                &mut last_item,
+                hash,
+            )?;
             next += 1;
         }
     }
@@ -111,7 +93,22 @@ async fn append_pages(
     Ok(())
 }
 
-fn append_members(
+pub(super) fn is_paged(manifest: &Record) -> bool {
+    manifest.body.get("items").is_none()
+}
+
+pub(super) fn push_pages(query: &mut QueryBuilder<Postgres>, manifest: &Record) {
+    query
+        .push("SELECT details::jsonb AS details,(details->>'ordinal')::bigint AS ordinal
+               FROM checklist.media_records WHERE family='media_round_manifest_page' AND project_id=")
+        .push_bind(manifest.project())
+        .push(" AND round_id=")
+        .push_bind(manifest.body["round_id"].as_str())
+        .push(" AND details->>'manifest_id'=")
+        .push_bind(manifest.id());
+}
+
+pub fn append_manifest_members(
     members: &[Value],
     last_item: &mut String,
     hash: &mut ManifestDigest,
@@ -165,7 +162,7 @@ pub async fn manifest_member_page(
             .nth(usize::try_from(ordinal).map_err(|_| Fault::rule("INVALID_INPUT"))?)
             .map(<[Value]>::to_vec));
     }
-    let (total, pages) = counts(manifest)?;
+    let (total, pages) = manifest_header_counts(&manifest.body)?;
     if ordinal >= pages {
         return Ok(None);
     }
@@ -178,7 +175,7 @@ pub async fn manifest_member_page(
         .fetch_optional(db)
         .await?
         .ok_or_else(invalid)?;
-    Ok(Some(check_page(&body, total, ordinal)?.to_vec()))
+    Ok(Some(check_manifest_page(&body, total, ordinal)?.to_vec()))
 }
 
 #[cfg(test)]

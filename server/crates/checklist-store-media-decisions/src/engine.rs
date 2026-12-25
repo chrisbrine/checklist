@@ -12,7 +12,10 @@ mod terminal;
 
 pub use checklist_domain::media_decisions::{METHODS, Method};
 pub use deletion::{check_deletion_projection, project_deletion_result, recheck_round_item};
-pub use examples::approved_example;
+pub use examples::{
+    approved_example, example_current_matches, example_decision_matches, example_manifest_matches,
+    example_source_eligible,
+};
 pub use media::targets::target_candidates;
 pub use terminal::{TerminalMediaNotes, ticket_terminated};
 mod warning_dispatch;
@@ -30,7 +33,7 @@ pub use deletion::{
     finalize as finalize_deletion, import_blockers, lock_graph as lock_deletion_graph,
     prepare_deletion, step as step_deletion,
 };
-pub use results::{ResultMessage, send as send_results};
+pub use results::{ResultMessage, decision_result_changed, send as send_results};
 pub use rework::{ReworkWrite, TaskCreation, apply as apply_rework};
 use ring::aead::LessSafeKey;
 use serde_json::{Value, json};

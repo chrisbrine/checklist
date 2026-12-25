@@ -1892,6 +1892,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-store-media-browser"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-activity",
+ "checklist-store-core",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-store-media-decisions"
 version = "0.1.0"
 dependencies = [
@@ -2105,6 +2121,7 @@ dependencies = [
  "checklist-store-core",
  "checklist-store-identity-access",
  "checklist-store-identity-service",
+ "checklist-store-media-browser",
  "checklist-store-project-service",
  "checklist-store-project-transfer",
  "checklist-store-projects",

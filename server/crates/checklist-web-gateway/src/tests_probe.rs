@@ -13,10 +13,7 @@ fn probe_config() -> Config {
 
 fn probe_headers() -> HeaderMap {
     let mut headers = headers();
-    headers.insert(
-        "x-checklist-verified-user",
-        HeaderValue::from_static(PROBE),
-    );
+    headers.insert("x-checklist-verified-user", HeaderValue::from_static(PROBE));
     headers
 }
 
@@ -36,7 +33,11 @@ fn probe_login_reads_only_the_fixed_diagnostic_routes() {
         format!("{PROJECT}/tickets?limit=1"),
         format!("{PROJECT}/epics?limit=1"),
     ] {
-        assert_eq!(read(&config, &headers, &target), Ok(Caller::Probe), "{target}");
+        assert_eq!(
+            read(&config, &headers, &target),
+            Ok(Caller::Probe),
+            "{target}"
+        );
     }
     for target in [
         "/v1/events".to_owned(),
@@ -46,6 +47,13 @@ fn probe_login_reads_only_the_fixed_diagnostic_routes() {
         format!("{PROJECT}/policy"),
         format!("{PROJECT}/tickets/CL-1"),
         format!("{PROJECT}/history"),
+        format!("{PROJECT}/media/types"),
+        format!("{PROJECT}/media/rounds"),
+        format!("{PROJECT}/media/rounds/r"),
+        format!("{PROJECT}/media/rounds/r/items"),
+        format!("{PROJECT}/media/rounds/r/counts"),
+        format!("{PROJECT}/media/rounds/r/items/i"),
+        format!("{PROJECT}/media/rounds/r/items/i/examples"),
     ] {
         assert_eq!(
             read(&config, &headers, &target),
@@ -86,7 +94,12 @@ fn probe_login_is_refused_unless_configured_and_never_writes_or_reads_media() {
 
 #[test]
 fn configured_probe_login_must_differ_from_the_owner_login() {
-    for (probe, valid) in [(PROBE, true), (LOGIN, false), ("two words", false), ("", false)] {
+    for (probe, valid) in [
+        (PROBE, true),
+        (LOGIN, false),
+        ("two words", false),
+        ("", false),
+    ] {
         let config = Config {
             probe_login: Some(probe.into()),
             ..config()

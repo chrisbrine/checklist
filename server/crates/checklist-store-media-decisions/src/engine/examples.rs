@@ -101,46 +101,29 @@ pub async fn approved_example(
     let target = media::get_record(db, project, media::TARGET, target_id).await?;
     let source = round(db, project, &target.body).await?;
     let item = item(db, &source, &target.body["item_id"]).await?;
-    if !source_eligible(display, &source, &item, decision_id) {
+    if !example_source_eligible(display.id(), &display.body["type_id"], &source.body, &item.body, decision_id) {
         return Ok(None);
     }
     let decision = media::get_record(db, project, DECISION, decision_id).await?;
-    if !decision_matches(
-        db,
-        (project, target_id, decision_id),
-        &decision,
-        &target,
-        &source,
-        &item,
-    )
-    .await?
-    {
+    let proved: bool = sqlx::query_scalar(include_str!("examples_owner_proof.sql"))
+        .bind(project).bind(decision_id).fetch_one(&mut *db).await?;
+    if !example_decision_matches(proved, (source.id(), item.id(), target_id), &decision.body, &target.body) {
         return Ok(None);
     }
     let basis = &target.body["review_basis_signature"];
     let manifest = get(db, project, media::MANIFEST, &decision.body["manifest_id"]).await?;
-    if manifest.body["round_id"] != source.id()
-        || manifest.body["digest"] != decision.body["manifest_digest"]
+    if !example_manifest_matches(&manifest.body, source.id(), &decision.body)
         || !contains(db, &manifest, &item, &target).await?
     {
         return Ok(None);
     }
     let (current, published) = media::reads::selected_target(db, &source, &item).await?;
-    if !published || current.body["review_basis_signature"] != *basis {
-        return Ok(None);
-    }
+    if !example_current_matches(published, &current.body, basis) { return Ok(None); }
     let candidates = media::targets::target_candidates(db, &item, &target).await?;
-    let Some(winner) = candidates
-        .iter()
-        .find(|candidate| decision.body["winner_id"] == candidate.id())
-    else {
-        return Ok(None);
-    };
-    if !managed_originals(db, &target, &candidates).await? {
-        return Ok(None);
-    }
-    Ok(Some(
-        json!({"target_id":target_id,"item_id":item.id(),"round_id":source.id(),
+    let Some(winner) = candidates.iter().find(|c| decision.body["winner_id"] == c.id()) else { return Ok(None); };
+    if !managed_originals(db, &target, &candidates).await? { return Ok(None); }
+    Ok(Some(json!({
+        "target_id":target_id,"item_id":item.id(),"round_id":source.id(),
         "type_id":source.body["type_id"],"decision_id":decision_id,"title":target.body["title"],
         "metadata":target.body["metadata"],"winner_id":winner.id(),"slots":winner.body["slots"],
         "review_basis_signature":basis,"context_id":target.body["context_id"],
@@ -149,8 +132,7 @@ pub async fn approved_example(
         "decision_author_session_id":"human","round_title":source.body["title"],
         "source_name":winner.body["source_name"].as_str().unwrap_or("Captured text"),
         "historical_context_label":"Historical owner-accepted example — no current approval",
-        "display_only":true,"grants_current_approval":false}),
-    ))
+        "display_only":true,"grants_current_approval":false})))
 }
 
 async fn contains(
@@ -160,12 +142,12 @@ async fn contains(
     target: &Record,
 ) -> Result<bool, Fault> {
     let mut page = 0;
+    let basis = &target.body["review_basis_signature"];
     while let Some(members) = media::manifest::manifest_member_page(db, manifest, page).await? {
-        if members.iter().any(|member| {
-            member["item_id"] == item.id()
-                && member["target_id"] == target.id()
-                && member["review_basis_signature"] == target.body["review_basis_signature"]
-        }) {
+        if members
+            .iter()
+            .any(|m| media::manifest::manifest_member_matches(m, item.id(), target.id(), basis))
+        {
             return Ok(true);
         }
         page += 1;
@@ -214,38 +196,34 @@ fn parse_options<'a>(options: &'a Value, args: &Value) -> Result<Options<'a>, Fa
         matching,
     })
 }
-async fn decision_matches(
-    db: &mut PgConnection,
-    address: (&str, &str, &str),
-    decision: &Record,
-    target: &Record,
-    source: &Record,
-    item: &Record,
-) -> Result<bool, Fault> {
-    let (project, target_id, decision_id) = address;
-    let proved: bool = sqlx::query_scalar(include_str!("examples_owner_proof.sql"))
-        .bind(project)
-        .bind(decision_id)
-        .fetch_one(&mut *db)
-        .await?;
-    let basis = &target.body["review_basis_signature"];
-    let bytes = target.body["review_basis_base64"]
+pub fn example_decision_matches(
+    proved: bool,
+    (source_id, item_id, target_id): (&str, &str, &str),
+    decision: &Value,
+    target: &Value,
+) -> bool {
+    let basis = &target["review_basis_signature"];
+    let bytes = target["review_basis_base64"]
         .as_str()
         .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
-    if !proved
-        || decision.body["origin"] != "human_ui"
-        || decision.body["author_session_id"] != "human"
-        || decision.body["disposition"] != "accepted"
-        || decision.body["target_id"] != target_id
-        || decision.body["item_id"] != item.id()
-        || decision.body["round_id"] != source.id()
-        || decision.body["review_basis_signature"] != *basis
-        || target.body["publication_ready"] != true
-        || bytes.is_none_or(|b| *basis != checklist_domain::media_authoring::sha256(&b))
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    proved
+        && decision["origin"] == "human_ui"
+        && decision["author_session_id"] == "human"
+        && decision["disposition"] == "accepted"
+        && decision["target_id"] == target_id
+        && decision["item_id"] == item_id
+        && decision["round_id"] == source_id
+        && decision["review_basis_signature"] == *basis
+        && target["publication_ready"] == true
+        && bytes.is_some_and(|b| *basis == checklist_domain::media_authoring::sha256(&b))
+}
+
+pub fn example_manifest_matches(manifest: &Value, source_id: &str, decision: &Value) -> bool {
+    manifest["round_id"] == source_id && manifest["digest"] == decision["manifest_digest"]
+}
+
+pub fn example_current_matches(published: bool, current: &Value, basis: &Value) -> bool {
+    published && current["review_basis_signature"] == *basis
 }
 
 async fn candidates(
@@ -298,13 +276,19 @@ fn original_references(winner: &Record) -> Vec<Value> {
         .collect::<Vec<_>>()
 }
 
-fn source_eligible(display: &Record, source: &Record, item: &Record, decision_id: &str) -> bool {
-    !(source.id() == display.id()
+pub fn example_source_eligible(
+    display_round_id: &str,
+    display_type_id: &Value,
+    source: &Value,
+    item: &Value,
+    decision_id: &str,
+) -> bool {
+    !(source["id"] == display_round_id
         || !matches!(
-            source.body["state"].as_str(),
+            source["state"].as_str(),
             Some("open" | "closed" | "archived")
         )
-        || source.body["type_id"] != display.body["type_id"]
-        || !array(&source.body["attention_ids"]).is_empty()
-        || item.body["last_decision_id"] != decision_id)
+        || source["type_id"] != *display_type_id
+        || !array(&source["attention_ids"]).is_empty()
+        || item["last_decision_id"] != decision_id)
 }

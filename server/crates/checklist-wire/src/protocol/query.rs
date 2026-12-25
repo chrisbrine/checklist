@@ -1,4 +1,7 @@
-use super::{MAX_ROWS, ReadKind, TARGET_BYTES, View, id_valid};
+use super::{
+    MAX_ROWS, MediaView, ReadKind, TARGET_BYTES, View, id_valid,
+    media_view::{parse_match_fields, parse_media_filter},
+};
 use crate::{browser_selector, json_input};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -51,6 +54,7 @@ impl ReadQuery {
             NeedsYou => self.get("surface") != Some("requests"),
             Received => self.received_invalid(),
             Tickets => self.has("ids") && self.has("cursor"),
+            MediaRoundHeader => self.has("directions") && self.has("tickets"),
             _ => false,
         };
         if invalid { Err(QueryError) } else { Ok(()) }
@@ -85,6 +89,14 @@ impl ReadQuery {
         self.get("filter").and_then(filter)
     }
 
+    pub fn media_filter(&self) -> Option<MediaView> {
+        self.get("filter").and_then(media_filter)
+    }
+
+    pub fn match_fields(&self) -> Option<Vec<String>> {
+        self.get("match").and_then(match_fields)
+    }
+
     pub fn ticket_ids(&self) -> Option<Vec<&str>> {
         self.get("ids").map(|raw| raw.split(',').collect())
     }
@@ -96,6 +108,8 @@ impl ReadQuery {
     pub fn without_cursor(&self) -> Self {
         let mut query = Self(self.0.clone());
         query.0.remove("cursor");
+        query.0.remove("directions");
+        query.0.remove("tickets");
         query.0.remove("facets");
         query
     }
@@ -105,15 +119,15 @@ fn accepted(kind: ReadKind, key: &str, value: &str) -> bool {
     use ReadKind::*;
     match (kind, key) {
         (_, "cursor") => (matches!(kind, Events | Projects) || kind.paged()) && cursor_valid(value),
-        (_, "limit") => kind.paged() && limit_valid(value),
+        (_, "limit") => kind.paged() && limit_valid(kind, value),
         _ => selector(kind, key, value),
     }
 }
 
-fn limit_valid(value: &str) -> bool {
+fn limit_valid(kind: ReadKind, value: &str) -> bool {
     value
         .parse::<usize>()
-        .is_ok_and(|n| (1..=MAX_ROWS).contains(&n) && n.to_string() == value)
+        .is_ok_and(|n| (1..=kind.max_rows()).contains(&n) && n.to_string() == value)
 }
 
 fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
@@ -134,6 +148,21 @@ fn selector(kind: ReadKind, key: &str, value: &str) -> bool {
         | (Triages, "triage_id")
         | (History, "task_id")
         | (Received, "message_id") => id_valid(value),
+        _ => media_selector(kind, key, value),
+    }
+}
+
+fn media_selector(kind: ReadKind, key: &str, value: &str) -> bool {
+    use ReadKind::*;
+    match (kind, key) {
+        (MediaItems | MediaItemCounts, "filter") => media_filter(value).is_some(),
+        (MediaExamples, "match") => match_fields(value).is_some(),
+        (MediaRounds, "state") => matches!(
+            value,
+            "live" | "earlier" | "draft" | "open" | "closed" | "canceled" | "archived"
+        ),
+        (MediaRoundHeader, "directions" | "tickets") => cursor_valid(value),
+        (MediaRounds, "type_id") | (MediaItemCounts, "item_id") => id_valid(value),
         _ => false,
     }
 }
@@ -171,6 +200,16 @@ fn filter(value: &str) -> Option<TicketFilter> {
     let parsed: TicketFilter = serde_json::from_value(result).ok()?;
     (matches!(parsed.view.surface.as_str(), "tickets" | "archived") && parsed.view.valid())
         .then_some(parsed)
+}
+
+fn media_filter(value: &str) -> Option<MediaView> {
+    let bytes = base64url(value)?;
+    parse_media_filter(&bytes)
+}
+
+fn match_fields(value: &str) -> Option<Vec<String>> {
+    let bytes = base64url(value)?;
+    parse_match_fields(&bytes)
 }
 
 fn base64url(value: &str) -> Option<Vec<u8>> {

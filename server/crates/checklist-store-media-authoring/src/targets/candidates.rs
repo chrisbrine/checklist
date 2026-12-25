@@ -127,33 +127,39 @@ pub async fn target_candidates(
     Ok(candidates)
 }
 
-/// The kept predecessor target proves a borrowed candidate, item by item back to its own.
-async fn prove(
-    db: &mut PgConnection,
-    item: &Record,
-    mut candidates: Vec<&Record>,
-) -> Result<(), Fault> {
-    let (mut current, mut seen) = (item.clone(), BTreeSet::from([item.id().to_owned()]));
+pub fn remaining_borrowed<'a>(item: &Value, mut cands: Vec<&'a Value>) -> Vec<&'a Value> {
+    cands.retain(|c| c["item_id"] != item["id"] || c["round_id"] != item["round_id"]);
+    cands
+}
+
+pub fn check_borrowed_step(
+    seen: &mut BTreeSet<String>,
+    (old, pred, kept): (&str, &Value, &Value),
+    cands: &[&Value],
+) -> bool {
+    let proven = array(&kept["candidate_ids"]);
+    seen.insert(old.to_owned())
+        && kept["item_id"] == old
+        && kept["round_id"] == pred["round_id"]
+        && cands.iter().all(|c| proven.iter().any(|id| *id == c["id"]))
+}
+
+async fn prove(db: &mut PgConnection, item: &Record, cands: Vec<&Record>) -> Result<(), Fault> {
+    let mut rem: Vec<&Value> = cands.iter().map(|c| &c.body).collect();
+    let (mut cur, mut seen) = (item.clone(), BTreeSet::from([item.id().to_owned()]));
     loop {
-        candidates.retain(|c| {
-            c.body["item_id"] != current.id() || c.body["round_id"] != current.body["round_id"]
-        });
-        if candidates.is_empty() {
+        rem = remaining_borrowed(&cur.body, rem);
+        if rem.is_empty() {
             return Ok(());
         }
         let [old, kept] = ["predecessor_item_id", "predecessor_target_id"]
-            .map(|field| current.body[field].as_str().ok_or(Error::NotFound));
+            .map(|f| cur.body[f].as_str().ok_or(Error::NotFound));
         let (old, kept) = (old?, kept?);
         let kept = child(db, item.project(), TARGET, kept, "item_id", old).await?;
-        let predecessor = get_record(db, item.project(), ITEM, old).await?;
-        let proven = array(&kept.body["candidate_ids"]);
-        let proven = |candidate: &&Record| proven.iter().any(|id| id == candidate.id());
-        if !seen.insert(old.to_owned())
-            || kept.body["round_id"] != predecessor.body["round_id"]
-            || !candidates.iter().all(proven)
-        {
+        let pred = get_record(db, item.project(), ITEM, old).await?;
+        if !check_borrowed_step(&mut seen, (old, &pred.body, &kept.body), &rem) {
             return Err(Error::NotFound.into());
         }
-        current = predecessor;
+        cur = pred;
     }
 }

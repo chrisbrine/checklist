@@ -31,6 +31,7 @@ fn browser_spec<'a>(
             kind,
             project: Some(selector),
             object: None,
+            item: None,
         },
         query,
         capability,

@@ -1,0 +1,20 @@
+[package]
+name = "checklist-store-media-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-activity = { path = "../checklist-store-activity" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
+checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

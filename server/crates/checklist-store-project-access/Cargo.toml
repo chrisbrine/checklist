@@ -11,6 +11,7 @@ checklist-store-communication-service = { path = "../checklist-store-communicati
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-identity-access.workspace = true
 checklist-store-identity-service = { path = "../checklist-store-identity-service" }
+checklist-store-media-browser = { path = "../checklist-store-media-browser" }
 checklist-store-project-service = { path = "../checklist-store-project-service" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-project-transfer = { path = "../checklist-store-project-transfer" }

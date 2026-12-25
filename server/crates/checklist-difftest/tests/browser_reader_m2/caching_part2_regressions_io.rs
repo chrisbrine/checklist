@@ -169,7 +169,7 @@ async fn read_needs_you(m: &MeasuredFixture, key: &CursorKey, inm: Option<&str>)
         m.browser_request(),
         key,
         checklist_store_runtime::identity::BrowserReadSpec {
-            path: ReadPath { kind: ReadKind::NeedsYou, project: None, object: None },
+            path: ReadPath { kind: ReadKind::NeedsYou, project: None, object: None, item: None },
             query: &q,
             capability: BrowserCapability::NeedsYouRead,
             validator: inm,

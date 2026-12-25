@@ -70,49 +70,83 @@ impl MediaPath<'_> {
         .bind([round, item, target].as_slice())
         .fetch_all(&mut *db)
         .await?;
-        self.require_visible(db).await?;
         let round = media::get_record(db, self.project, media::ROUND, round)
             .await
             .map_err(media_error)?;
+        if !matches!(
+            round.body["state"].as_str(),
+            Some("draft" | "open" | "closed" | "canceled" | "archived")
+        ) {
+            return Err(Error::NotFound);
+        }
         let item = media::get_record(db, self.project, media::ITEM, item)
             .await
             .map_err(media_error)?;
-        let (selected, _) = media::reads::selected_target(db, &round, &item)
-            .await
-            .map_err(media_error)?;
-        if selected.id() != target {
+        if item.body["round_id"] != round.id()
+            || matches!(
+                item.body["state"].as_str(),
+                Some("deleted" | "deleting" | "tombstone")
+            )
+        {
             return Err(Error::NotFound);
         }
-        Ok((item, selected))
+        let (selected, published) = media::reads::selected_target(db, &round, &item)
+            .await
+            .map_err(media_error)?;
+        let resolved = self
+            .resolve_target(db, &round, &item, selected, published)
+            .await?;
+        Ok((item, resolved))
     }
 
-    async fn require_visible(&self, db: &mut PgConnection) -> Result<(), Error> {
-        let workspace =
-            include_str!("../../../checklist-store-owner-service/src/owner_inbox/workspace.sql");
-        let statement = format!(
-            "{workspace}
-            SELECT check_draft FROM (
-               SELECT row,check_draft FROM drafts UNION ALL SELECT row,false FROM published
-            ) visible WHERE row->>'round_id'=$3 AND row->>'id'=$4 AND row->>'target_id'=$5"
-        );
-        let check_draft: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
-            .bind([self.project].as_slice())
-            .bind("media")
-            .bind(self.round_id)
-            .bind(self.item_id)
-            .bind(self.target_id)
-            .fetch_optional(&mut *db)
-            .await?;
-        match check_draft {
-            Some(false) => Ok(()),
-            Some(true)
-                if (self.draft_readiness)(db, self.project, self.round_id, self.item_id)
-                    .await? =>
-            {
-                Ok(())
+    async fn resolve_target(
+        &self,
+        db: &mut PgConnection,
+        round: &media::Record,
+        item: &media::Record,
+        selected: media::Record,
+        published: bool,
+    ) -> Result<media::Record, Error> {
+        if selected.id() == self.target_id {
+            if round.body["state"] == "draft" {
+                self.require_draft_ready(db, round, &selected).await?;
             }
-            _ => Err(Error::NotFound),
+            return Ok(selected);
         }
+        if !published {
+            return Err(Error::NotFound);
+        }
+        let historical = media::get_record(db, self.project, media::TARGET, self.target_id)
+            .await
+            .map_err(media_error)?;
+        if historical.body["round_id"] != round.id()
+            || historical.body["item_id"] != item.id()
+            || historical.body["publication_ready"] != true
+            || historical.body["review_basis_signature"].is_null()
+            || historical.body["review_basis_signature"] != selected.body["review_basis_signature"]
+        {
+            return Err(Error::NotFound);
+        }
+        Ok(historical)
+    }
+
+    async fn require_draft_ready(
+        &self,
+        db: &mut PgConnection,
+        round: &media::Record,
+        target: &media::Record,
+    ) -> Result<(), Error> {
+        let same_def = target.body["type_revision_id"] == round.body["type_revision_id"];
+        if same_def && target.body["publication_ready"] == false {
+            return Err(Error::NotFound);
+        }
+        if same_def && target.body["publication_ready"] == true {
+            return Ok(());
+        }
+        if (self.draft_readiness)(db, self.project, self.round_id, self.item_id).await? {
+            return Ok(());
+        }
+        Err(Error::NotFound)
     }
 }
 

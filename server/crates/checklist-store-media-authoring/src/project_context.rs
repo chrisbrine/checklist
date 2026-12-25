@@ -68,6 +68,6 @@ impl ProjectContext {
     }
 }
 
-pub(super) fn display(body: &Value) -> String {
+pub fn display(body: &Value) -> String {
     serde_json::to_string_pretty(body).expect("JSON value is serializable")
 }

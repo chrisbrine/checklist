@@ -43,7 +43,7 @@ async fn previous(
     Ok(previous)
 }
 
-fn changed(old: &Value, current: &Value) -> bool {
+pub fn decision_result_changed(old: &Value, current: &Value) -> bool {
     [
         "disposition",
         "note",
@@ -245,10 +245,9 @@ async fn gather_member(
     }
     *decided = true;
     if let Some(task) = item.body["task_id"].as_str().or(fallback) {
-        if baseline
-            .get(item.id())
-            .is_none_or(|old| old.task != task || changed(&old.decision.body, &decision.body))
-        {
+        if baseline.get(item.id()).is_none_or(|old| {
+            old.task != task || decision_result_changed(&old.decision.body, &decision.body)
+        }) {
             notes
                 .entry(task.into())
                 .or_default()

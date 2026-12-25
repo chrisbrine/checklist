@@ -205,6 +205,13 @@ impl PageScan {
         }
     }
 
+    pub(super) fn mark_truncated(&mut self, position: i64) {
+        self.truncated = true;
+        if position > self.position {
+            self.position = position;
+        }
+    }
+
     pub(super) fn browser_change(
         &mut self,
         change: super::browser::BrowserChange<'_>,

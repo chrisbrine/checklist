@@ -87,6 +87,7 @@ async fn run_browser_tickets_read(wf: &WorkloadFixture) -> WorkflowMeasurement {
             kind: ReadKind::Tickets,
             project: Some(&selector),
             object: None,
+            item: None,
         },
         query: &query,
         capability: BrowserCapability::TicketsRead,

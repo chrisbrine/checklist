@@ -87,7 +87,7 @@ pub(super) fn rich_spec<'a>(
     validator: Option<&'a str>,
 ) -> BrowserReadSpec<'a> {
     BrowserReadSpec {
-        path: ReadPath { kind, project: Some(selector), object },
+        path: ReadPath { kind, project: Some(selector), object, item: None },
         query,
         capability,
         validator,

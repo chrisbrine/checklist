@@ -223,6 +223,7 @@ impl Rows<'_> {
                 kind,
                 project: Some(&selector),
                 object: None,
+                item: None,
             },
             query: &query,
             capability: BrowserCapability::TicketsRead,

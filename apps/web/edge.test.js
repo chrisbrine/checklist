@@ -43,3 +43,42 @@ test("the web edge refuses a query name that it does not know", () => {
   for (const path of ["/v1/workspace?surface=requests&owner_inbox_kind=approval", "/v1/workspace?surface=tickets", "/v1/tickets?project_id=bad",
     `/v1/projects/${projectSelector(id)}/policy?limit=5`, "/v1/unknown"]) assert.equal(passesEdge(path), false, path);
 });
+
+test("the web edge allows the seven Media review read routes and refuses unknown media paths or oversized targets", () => {
+  const p = `/v1/projects/${projectSelector(id)}/media`;
+  const rid = "0b9f3c1e-7a52-4a1f-9a55-2f0c7d1e8b11";
+  const yes = [
+    `${p}/types`,
+    `${p}/types?limit=50&cursor=AbC_-9`,
+    `${p}/rounds?state=live&limit=50`,
+    `${p}/rounds?type_id=${rid}&state=earlier&limit=50&cursor=x`,
+    `${p}/rounds/${rid}`,
+    `${p}/rounds/${rid}?tickets=AbC_-9`,
+    `${p}/rounds/${rid}?directions=x`,
+    `${p}/rounds/${rid}/items?filter=eyJ9&limit=50`,
+    `${p}/rounds/${rid}/counts?filter=eyJ9&item_id=${rid}`,
+    `${p}/rounds/${rid}/items/${rid}`,
+    `${p}/rounds/${rid}/items/${rid}/examples?match=WyJjaGFyYWN0ZXIiXQ&limit=4`,
+    `${p}/rounds/${rid}/items?filter=${"A".repeat(10924)}&limit=50&cursor=${cursor}`,
+  ];
+  for (const path of yes) assert.ok(passesEdge(path), path);
+  const no = [
+    `${p}`,
+    `${p}/types?project=1`,
+    `${p}/rounds?state=all`,
+    `${p}/rounds?offset=100`,
+    `${p}/rounds/${rid}/items?list=x`,
+    `${p}/rounds/${rid}/items/${rid}/decide`,
+    `${p}/rounds/${rid}/items/${rid}?limit=5`,
+    "/v1/projects/lan/media/types",
+    "/v1/queries/media_item_page",
+    `/v1/owner/web${p}/types`,
+    `${p}/rounds//items`,
+    `${p}/rounds/a%2Fb`,
+    `${p}/rounds/${rid}/items/${rid}/examples?match=a,b`,
+    `${p}/rounds/${rid}?limit=5`,
+    `${p}/rounds/${rid}?cursor=x`,
+    `${p}/rounds/${rid}/items?filter=${"A".repeat(16385)}`,
+  ];
+  for (const path of no) assert.equal(passesEdge(path), false, path);
+});

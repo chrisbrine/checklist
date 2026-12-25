@@ -70,11 +70,18 @@ record!(MediaReview {
     round_title: Option<String>, candidates: Option<u32>, frame_rate: Option<f64>, suggestion: Option<MediaSuggestion>,
 });
 // The agent's free text and its choice. It is advice and never a decision.
-record!(MediaSuggestion {
-    disposition: String,
-    note: String,
-    source: String
-});
+#[derive(Deserialize, Serialize)]
+pub struct MediaSuggestion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub disposition: String,
+    pub note: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

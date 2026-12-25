@@ -1,7 +1,7 @@
 mod candidates;
 
 pub(super) use candidates::candidates;
-pub use candidates::target_candidates;
+pub use candidates::{check_borrowed_step, remaining_borrowed, target_candidates};
 
 use super::{
     Admission, CANDIDATE, CONTEXT, DEFINITION, Fault, Record, TARGET, array, insert_record,

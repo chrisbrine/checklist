@@ -15,6 +15,7 @@ pub enum Projection {
     Agents,
     Received,
     History,
+    Media,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -66,7 +67,7 @@ fn ticket_changes_valid(tickets: &[TicketChange]) -> bool {
 }
 
 fn paired(first: Projection, classes: &[Projection]) -> bool {
-    (2..=10).contains(&classes.len())
+    (2..=11).contains(&classes.len())
         && classes.first() == Some(&first)
         && classes.iter().collect::<BTreeSet<_>>().len() == classes.len()
 }

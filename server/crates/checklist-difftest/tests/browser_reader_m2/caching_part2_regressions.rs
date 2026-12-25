@@ -330,6 +330,7 @@ async fn read_received(
                     kind: ReadKind::Received,
                     project: None,
                     object: Some(recip),
+                    item: None,
                 },
                 query: q,
                 capability: BrowserCapability::AgentsRead,
