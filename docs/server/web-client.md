@@ -162,6 +162,19 @@ The browser receives bytes only through these new GET pairs, with a live gateway
 
 Media target selection comes from either a visible exact ticket attachment or a visible Media review target. An M3 browser grant still requires `projects_read` and the relevant `ticket_detail_read` or `needs_you_read`. Project icons use `projects_read`. Before normalizing Range, the gateway calls private `POST /v1/web/media/resolve` with a closed discriminated selector (`attachment`, `media_original` or `project_icon`) carrying the corresponding full table path IDs and exact object version/digest. The server returns the authorized safe size, type and exact representation with no hold, locator or transfer handle. It rechecks live scope, lineage and the same tuple before signing the lease. No external path, portable export, arbitrary object ID query or alternate current head fallback. Return the actual representation. Only use a preview fallback when the client's exact requested version/digest also match the returned original and it is safe for the requested presentation. Add a distinct typed browser read-lease projection with the normalized `selector` echoed from the request, UUID `object_id` and `grant_id`, exact total size, actual representation, safe MIME, full SHA-256, offset/length/EOF, required range digest, hold ID, expiry and qualified transfer handle. Use the server's held metadata, never infer authority from a storage header. The browser reader can lease only GET, with no PUT, copy, list, delete or export capability.
 
+### Long lists
+
+A list loads 50 rows at a time while the owner scrolls (CL-881). A background read after a live change, a return to the page or a retry keeps the loaded pages and the owner's place:
+
+- While every cursor is still the known one, nothing changed. Then only the pages in view are read.
+- Every cursor belongs to one state of the data, so a change ends them all. Then the pages follow each other from the first one, up to all that were loaded. While the owner is on the first two pages, only those are read again.
+- **One background read asks for at most 30 pages** (`backgroundPages` in `loader.js`), one after the other. It also ends after a third change in between, or after half of the 15 second deadline, because a read that runs into the deadline loses everything.
+- The rows after an early end stay on the page and can be older. The next background read of that list goes through all of it again. Rows that left the list go as soon as their part was read.
+
+Why 30: on 24 December 2026 the longest project had 1,032 tickets, which is 21 pages. All others had 6 or fewer. After a change up to 28 pages are read, because the refused cursor costs two requests. A page took about 0.1 seconds, so the longest project takes about 2 to 3 seconds. All Tickets had about 1,700 tickets, 34 pages, and some of its pages took more than a second. There the rows of the last pages can be older. Raise the number when a project comes near 28 pages.
+
+A place, a filter or a page that the owner comes back to is read again by itself when the server is busy or refuses it, after 1 to 10 seconds, until it or the next place is there. Only then the page says that it retries. A detail or a part of one says "Try again in a moment."
+
 ### Media review page
 
 Media review is a tab of the project, beside Tickets and Epics (owner, 24 December 2026; CL-877). A project has it when a review type is turned on or a review waits. The tab shows how many reviews wait, not how many items they have. The page shows every item that waits, by round, with its pictures side by side and without a press. Clips play in their cards (CL-825). The owner decides in the Mac app, and the page says so in one line.

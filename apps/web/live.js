@@ -106,7 +106,7 @@ function projectsChanged(batch) {
 }
 
 /** Why the visible lists are not current. A detail settles its own 404, so here a list was refused, and it is read again. */
-const waitText = (error, {main}) => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error, true, Boolean(main.page)));
+const waitText = (error, {main}) => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error, true, main.page ? "shown" : "empty"));
 
 /** Wait for every read; reject unless all finished with a current result. */
 async function allCurrent(work) {
@@ -343,7 +343,8 @@ export class Workspace {
   recheck() {
     if (!this.app.session.active || this.#running) return;
     void this.#refreshVisible({all: true, changes: new Map()}).catch(error => {
-      if (!interrupted(error)) this.app.status(failureText(error, true, Boolean(this.app.main.page)), true);
+      if (error instanceof TemporaryReadFailure || error instanceof ReadRefused) this.#tryAgain(error);
+      else if (!interrupted(error)) this.app.status(failureText(error, true), true);
     });
   }
 }

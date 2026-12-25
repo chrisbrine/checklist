@@ -131,6 +131,26 @@ test("a list that is refused while another page is still on the screen never lea
   await drawn(3);
 });
 
+test("the owner far down in a long list stays there when an Epic comes and another one goes", {skip}, async () => {
+  state.epics = Array.from({length: 320}, (_, at) => `Epic ${at + 1}`);
+  await page.open([], phone);
+  await page.press("#tabs button", "Epics");
+  for (const count of [50, 100, 150, 200]) {
+    await tab.until(`${count} Epics`, wanted => document.querySelectorAll(".row.epic").length >= wanted, count);
+    await tab.run(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  }
+  const top = () => tab.run(() => { const row = [...document.querySelectorAll(".row.epic")].find(one => one.getBoundingClientRect().top > 100); return [row.querySelector(".title").textContent, Math.round(row.getBoundingClientRect().top)]; });
+  await tab.run(() => [...document.querySelectorAll(".row.epic")][170].scrollIntoView({block: "center"}));
+  const before = await top(), count = await tab.run(() => document.querySelectorAll(".row.epic").length);
+  state.epics = ["Epic new", ...state.epics.filter(title => title !== "Epic 9")];
+  state.version += 1;
+  state.change("epics");
+  await tab.until("the new Epic", () => document.querySelector(".row.epic .title").textContent === "Epic new");
+  assert.deepEqual(await top(), before, "the same row at the same height");
+  assert.equal(await tab.run(() => document.querySelectorAll(".row.epic").length), count);
+  assert.ok(!(await page.texts(".row.epic .title")).includes("Epic 9"));
+});
+
 test("the details of an item say when its round was canceled", {skip}, async () => {
   await page.open(cards(), {width: 1600, height: 1100});
   await page.press(".take-card .title", "Goblin");

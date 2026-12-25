@@ -1,8 +1,8 @@
-import {cachePageFacets, cachedRead, mergeFacets} from "./cache.js";
+import {cachePageFacets, cachedRead, fetchProjectFacets, mergeFacets} from "./cache.js";
 import {AccessRequired, CapabilityRefused, CursorReset, ReadRefused, TemporaryReadFailure, readResponse} from "./read.js";
-import {describe, paths, scopedKey, scopedParts} from "./routes.js";
+import {describe, scopedKey, scopedParts} from "./routes.js";
 
-export {cachePageFacets, mergeFacets};
+export {cachePageFacets, fetchProjectFacets, mergeFacets};
 
 export const deadlineMilliseconds = 15000;
 const capabilityNames = {
@@ -88,10 +88,13 @@ export const settledFailure = error => error instanceof Unavailable;
 
 const refusedList = "The server refused this list, so this page cannot show what waits. Try Refresh, or look in the Mac app.";
 
-/** Plain-language status for a failed read. `isShown` says whether the page still shows earlier data. A list is no item that went away, and an empty page would say that nothing waits. */
-export function failureText(error, isList = false, isShown = true) {
+const plans = {shown: "Showing earlier data; retrying.", empty: "Retrying…"};
+
+/** Plain-language status for a failed read. Only a caller that reads again by itself names a `plan`: "shown" while the page still has earlier data, else "empty".
+ * A list is no item that went away, and an empty page would say that nothing waits. */
+export function failureText(error, isList = false, plan = null) {
   if (error instanceof Unavailable) return error.message;
-  if (error instanceof TemporaryReadFailure) return `Checklist is temporarily unavailable. ${isShown ? "Showing earlier data; retrying." : "Retrying…"}`;
+  if (error instanceof TemporaryReadFailure) return `Checklist is temporarily unavailable. ${plans[plan] ?? "Try again in a moment."}`;
   if (error instanceof ReadRefused && error.status === 404) return isList ? refusedList : "This item is no longer available.";
   if (error instanceof ReadRefused && error.code) return `Checklist could not load this view (${error.code}).`;
   return "Checklist could not load this view. Try Refresh.";
@@ -140,28 +143,13 @@ export async function fetchAllRows(reader, build, decoder, scope, signal, maxPag
   return merged?.rows ?? [];
 }
 
-/** Fetch project facets from separate cacheable taxonomy/epics/triages reads. */
-export async function fetchProjectFacets(reader, project, signal) {
-  const scope = {project_id: project};
-  const [tax, epics, triages] = await Promise.all([
-    reader.json(paths.taxonomy(project), "decodeTaxonomy", scope, signal),
-    reader.json(paths.epics(project, null), "decodeEpics", scope, signal),
-    reader.json(paths.triages(project, null), "decodeTriages", scope, signal),
-  ]);
-  return {
-    statuses: tax.data.item.statuses ?? [], tags: tax.data.item.tags ?? [],
-    epics: (epics.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.title})),
-    triages: (triages.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.name})),
-  };
-}
-
 const bucketSize = (kind, data) => kind === "tickets" ? data.tickets_page.units.length : data.rows.length;
 
 export function makePage(kind, data, pagesLoaded, loadedPaths, meta = null) {
   const pageCursors = meta?.pageCursors ?? [null];
   const pageBuckets = meta?.pageBuckets ?? [data];
   const pageSizes = meta?.pageSizes ?? pageBuckets.map(bucket => bucketSize(kind, bucket));
-  return {kind, data, pagesLoaded, loadedPaths, pageCursors, pageBuckets, pageSizes, next: nextCursor(kind, data)};
+  return {kind, data, pagesLoaded, loadedPaths, pageCursors, pageBuckets, pageSizes, next: nextCursor(kind, data), hasOlder: Boolean(meta?.hasOlder)};
 }
 
 function intersectingPages(pageSizes, top, bottom, rowHeight) {
@@ -183,81 +171,97 @@ export function visiblePageIndices(pageSizes, scrollTop, viewportHeight, rowHeig
   return hit.length ? hit.slice(0, maxPages) : [Math.min(totalPages - 1, Math.max(0, Math.floor(scrollTop / (50 * rowHeight))))];
 }
 
-const mergeBuckets = (kind, buckets) => buckets.reduce((acc, bucket) => acc ? mergePage(kind, acc, bucket) : bucket, null);
+/** A background read asks for at most this many pages. The longest project has 21 (1,032 tickets, 24 December 2026), see docs/server/web-client.md. */
+export const backgroundPages = 30;
 
-/** Read and accumulate `targetPages` pages for one surface, restarting once if a mid-stream cursor resets. */
-export async function fetchPages(reader, current, targetPages, signal) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    let merged = null, cursor = null, restarted = false;
-    const loadedPaths = [], pageCursors = [], pageBuckets = [];
-    while (loadedPaths.length < targetPages) {
-      const result = await reader.page(current.build, cursor, current.decoder, current.scope, signal);
-      if (result.reset && loadedPaths.length > 0) { restarted = true; break; }
-      loadedPaths.push(current.build(cursor));
-      pageCursors.push(cursor);
-      pageBuckets.push(result.data);
-      merged = merged ? mergePage(current.kind, merged, result.data) : result.data;
-      if (!(cursor = nextCursor(current.kind, merged))) break;
-    }
-    if (!restarted) return makePage(current.kind, merged, loadedPaths.length, loadedPaths, {pageCursors, pageBuckets});
+const unitsOf = (kind, data) => kind === "tickets" ? data.tickets_page.units : data.rows;
+const withUnits = (kind, data, units) => kind === "tickets" ? {...data, tickets_page: {...data.tickets_page, units}} : {...data, rows: units};
+const unitKey = unit => { const row = unit.ticket ?? unit.triage ?? unit; return `${unit.triage ? "triage" : ""}${scopedKey(row.project_id, row.id)}`; };
+
+/** The rows of the loaded pages that stand after the last row that was read again. They stay, so that the owner keeps the place, although they can be older. */
+function olderTail(kind, fresh, {pageBuckets, pageCursors, loadedPaths}) {
+  const known = new Set(fresh.flatMap(data => unitsOf(kind, data).map(unitKey))), all = pageBuckets.flatMap(data => unitsOf(kind, data)), isKnown = unit => known.has(unitKey(unit));
+  const kept = new Set(all.slice(all.findLastIndex(isKnown) + 1).filter(unit => !isKnown(unit)));
+  return pageBuckets.map((data, at) => ({data: withUnits(kind, data, unitsOf(kind, data).filter(unit => kept.has(unit))), cursor: pageCursors[at], path: loadedPaths[at]})).filter(({data}) => unitsOf(kind, data).length);
+}
+
+/** One background read of the loaded pages: which page comes next, when it is over, and what the list has then. */
+class Rereading {
+  #isChanged;
+  #hasEnded = false;
+  #asked = 0;
+  #resets = 0;
+  #updates = {};
+  #start = performance.now();
+
+  constructor(current, existing, visible, limit) {
+    const {pageBuckets, pageCursors, loadedPaths, next} = existing, last = Math.max(...visible);
+    Object.assign(this, {current, existing, visible, limit, wanted: last > 1 ? Math.max(pageBuckets.length, last + 1) : last + 1});
+    this.pages = pageBuckets.map((data, at) => ({data, cursor: pageCursors[at] ?? null, path: loadedPaths?.[at]}));
+    this.ahead = [...pageCursors, next];
+    // A read that ended early left older rows. Their pages do not fit the ones before, so this read goes through all of them.
+    this.#isChanged = Boolean(existing.hasOlder);
+    this.at = this.#isChanged || (current.refreshFacets && current.kind === "tickets") ? 0 : Math.min(...visible);
   }
-  const first = await reader.page(current.build, null, current.decoder, current.scope, signal);
-  return makePage(current.kind, first.data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [first.data]});
-}
 
-function advanceViewportBoundary(freshNext, idx, nextIndex, nextCursors) {
-  if (!freshNext) return idx + 1;
-  if (idx + 1 >= nextCursors.length || freshNext === nextCursors[idx + 1]) return null;
-  if (nextIndex === idx + 1) { nextCursors[idx + 1] = freshNext; return null; }
-  return idx + 1;
-}
+  get cursor() { return this.at ? this.ahead[this.at] : null; }
+  get isDone() { return this.#hasEnded || this.at >= this.wanted; }
+  /** A refused cursor costs two requests. After a third change, or half of the deadline, the next background read goes on. */
+  get isSpent() { return this.#asked + (this.at ? 2 : 1) > this.limit || this.#resets > 2 || performance.now() - this.#start > deadlineMilliseconds / 2; }
 
-const viewportTargets = (current, indices) =>
-  current.refreshFacets && current.kind === "tickets" && !indices.includes(0) ? [0, ...indices] : indices;
-
-function recordViewportBucket(current, idx, data, updates) {
-  if (current.kind !== "tickets") return;
-  updates.counts = data.tickets_page.counts;
-  if (current.refreshFacets && idx === 0) updates.facets = data.tickets_page.facets;
-}
-
-function finalizeViewportPage(kind, buckets, cursors, pathsList, updates = null) {
-  let merged = mergeBuckets(kind, buckets);
-  if (kind === "tickets" && (updates?.counts || updates?.facets)) {
-    merged = {...merged, tickets_page: {...merged.tickets_page, ...(updates.counts ? {counts: updates.counts} : {}), ...(updates.facets ? {facets: updates.facets} : {})}};
+  take({data, reset}) {
+    const {kind, build, refreshFacets} = this.current;
+    this.#asked += reset ? 2 : 1;
+    if (reset) [this.at, this.#isChanged, this.#resets] = [0, true, this.#resets + 1];
+    this.pages[this.at] = {data, cursor: this.cursor, path: build(this.cursor)};
+    if (kind === "tickets") Object.assign(this.#updates, {counts: data.tickets_page.counts}, refreshFacets && !this.at ? {facets: data.tickets_page.facets} : {});
+    this.#goOn(nextCursor(kind, data));
   }
-  return makePage(kind, merged, buckets.length, pathsList, {pageCursors: cursors, pageBuckets: buckets});
-}
 
-const canRefreshViewport = (existing, indices) =>
-  Boolean(existing?.pageBuckets?.length && existing.pageBuckets.length === existing?.pageCursors?.length && indices.length < existing.pageBuckets.length);
-
-/** Re-read only the loaded pages intersecting the viewport, splicing them into accumulated state. */
-export async function fetchViewportPages(reader, current, existing, indices, signal) {
-  const targets = viewportTargets(current, indices);
-  if (!canRefreshViewport(existing, targets)) return fetchPages(reader, current, Math.max(1, existing?.pagesLoaded ?? 1), signal);
-  const nextBuckets = [...existing.pageBuckets], nextCursors = [...existing.pageCursors], nextPaths = [...(existing.loadedPaths ?? [])];
-  const updates = {counts: null, facets: null};
-  let truncateAt = null;
-  for (let i = 0; i < targets.length && truncateAt === null; i += 1) {
-    const idx = targets[i], cursor = nextCursors[idx] ?? null;
-    const result = await reader.page(current.build, cursor, current.decoder, current.scope, signal);
-    if (result.reset) return fetchPages(reader, current, Math.min(nextBuckets.length, 2), signal);
-    nextBuckets[idx] = result.data; nextPaths[idx] = current.build(cursor);
-    recordViewportBucket(current, idx, result.data, updates);
-    truncateAt = advanceViewportBoundary(nextCursor(current.kind, result.data), idx, targets[i + 1], nextCursors);
+  /** While each cursor is the known one, nothing changed, and only the pages in view are read. */
+  #goOn(following) {
+    const next = this.at + 1;
+    this.#hasEnded = !following;
+    this.#isChanged ||= next < this.ahead.length && following !== this.ahead[next];
+    this.ahead[next] = following;
+    this.at = this.#isChanged || this.#hasEnded ? next : this.visible.find(index => index > this.at) ?? this.wanted;
   }
-  if (truncateAt !== null) { nextBuckets.length = truncateAt; nextCursors.length = truncateAt; nextPaths.length = truncateAt; }
-  return finalizeViewportPage(current.kind, nextBuckets, nextCursors, nextPaths, updates);
+
+  result() {
+    const {kind, build} = this.current;
+    if (this.#isChanged || this.#hasEnded) this.pages.length = Math.min(this.at, this.pages.length);
+    const fresh = this.pages.length;
+    if (this.#isChanged && !this.isDone) this.#keepTail(build);
+    const merged = this.pages.reduce((all, {data}) => all ? mergePage(kind, all, data) : data, null);
+    return makePage(kind, kind === "tickets" ? {...merged, tickets_page: {...merged.tickets_page, ...this.#updates}} : merged, this.pages.length, this.pages.map(page => page.path),
+      {pageCursors: this.pages.map(page => page.cursor), pageBuckets: this.pages.map(page => page.data), hasOlder: this.pages.length > fresh});
+  }
+
+  /** The kept rows go on from the last page that was read, so the next read starts there and not at the top. */
+  #keepTail(build) {
+    const [first, ...others] = olderTail(this.current.kind, this.pages.map(page => page.data), this.existing);
+    if (first) this.pages.push({...first, cursor: this.cursor, path: build(this.cursor)}, ...others);
+  }
 }
 
-/** Load either viewport-intersecting pages on passive refresh or page 1 on initial navigation. */
-export function loadSurfacePage(reader, current, existing, mode, vp, signal) {
-  const sameKind = mode === "passive" && existing?.kind === current.kind;
-  if (sameKind && (existing.pagesLoaded ?? 1) > 1) {
+/**
+ * Read the loaded pages in view again, from `visible` indices. Every cursor belongs to one state of the data. So after a change the pages follow each other
+ * from the first one, up to all that were loaded, or only to those in view while the owner is on the first two. A change in between starts again from the top.
+ * When the read ends early, the rows after it stay as they were.
+ */
+export async function fetchViewportPages(reader, current, existing, visible, signal, limit = backgroundPages) {
+  const run = new Rereading(current, existing, visible, limit);
+  while (!run.isDone && !run.isSpent) run.take(await reader.page(current.build, run.cursor, current.decoder, current.scope, signal));
+  return run.result();
+}
+
+/** Load the pages in view again on a passive refresh, or page 1 of a place. */
+export async function loadSurfacePage(reader, current, existing, mode, vp, signal) {
+  if (mode === "passive" && existing?.kind === current.kind && (existing.pagesLoaded ?? 1) > 1) {
     return fetchViewportPages(reader, current, existing, visiblePageIndices(existing.pageSizes, vp.scrollTop, vp.height, vp.rowHeight, vp.overscan), signal);
   }
-  return fetchPages(reader, current, sameKind ? Math.max(1, existing.pagesLoaded ?? 1) : 1, signal);
+  const {data} = await reader.page(current.build, null, current.decoder, current.scope, signal);
+  return makePage(current.kind, data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [data]});
 }
 
 /** Append one continuation bucket onto an accumulated page state. */

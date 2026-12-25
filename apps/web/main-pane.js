@@ -4,7 +4,7 @@ import {note, replace} from "./dom.js";
 import {ticketToolbar} from "./filters-view.js";
 import {inboxPage} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
-import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
+import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchViewportPages, interrupted, loadSurfacePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {epicRows, followReview, infoView, mediaPage} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
@@ -206,10 +206,10 @@ export class MainPane {
     const result = await this.app.reader.page(current.build, cursor, current.decoder, current.scope, signal);
     if (!this.page || this.page.kind !== kind) return false;
     if (result.reset) {
-      const fresh = this.#facetsStale(current) ? this.#currentSpec() : null;
-      const data = fresh ? (await this.app.reader.page(fresh.build, null, fresh.decoder, fresh.scope, signal)).data : result.data;
-      this.page = this.#applyCachedFacets(makePage(kind, data, 1, [(fresh ?? current).build(null)], {pageCursors: [null], pageBuckets: [data]}));
-      announce("This list changed. Reloaded from the top.");
+      // The owner asks for one page more than there are, so this read has no other limit.
+      const loaded = this.page.pageBuckets.length;
+      this.page = this.#applyCachedFacets(await fetchViewportPages(this.app.reader, this.#currentSpec(), this.page, [loaded], signal, loaded + 4));
+      announce("This list changed. Loaded it again.");
     } else {
       const appended = appendPageBucket(this.page, kind, current.build(cursor), cursor, result.data);
       this.page = this.#facetCache.has(this.#facetKey()) ? this.#applyCachedFacets(appended) : appended;
@@ -250,10 +250,10 @@ export class MainPane {
   #failed(error, mode) {
     if (interrupted(error)) throw error;
     const isPassive = mode === "passive" && !settledFailure(error), place = placeOf(this.app.state);
-    if (isPassive && this.#listed === place) { setStatus(failureText(error, true), true); throw error; }
+    if (isPassive && this.#listed === place) { setStatus(failureText(error, true, "shown"), true); throw error; }
     this.clear(place);
     if (this.app.state.surface === "project" && this.app.state.tab === "media") this.app.countReviews(null);
-    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true, false), "warning"));
+    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true, "empty"), "warning"));
     setPager({hasMore: false}); setStatus("");
     if (mode === "enter") ui.mainHeading.focus();
     if (isPassive) throw error;
@@ -264,7 +264,7 @@ export class MainPane {
     try { return {value: await this.app.reader.json(path, decoder, {project_id: project}, signal), failure: null}; }
     catch (error) {
       if (interrupted(error)) throw error;
-      return {value: {error: failureText(error)}, failure: settledFailure(error) ? null : error};
+      return {value: {error: failureText(error, false, "empty")}, failure: settledFailure(error) ? null : error};
     }
   }
 
@@ -283,7 +283,7 @@ export class MainPane {
     ui.toolbar.replaceChildren();
     replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce, placed: () => this.app.deck.place()});
     setPager({hasMore: false});
-    setStatus(failure ? failureText(failure) : "", Boolean(failure));
+    setStatus(failure ? failureText(failure, false, "empty") : "", Boolean(failure));
     if (mode === "enter") ui.mainHeading.focus();
     if (failure && mode === "passive") throw failure;
     return failure ?? true;

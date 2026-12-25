@@ -103,7 +103,7 @@ async function sendRange(request, response, bytes, type, {speed, stall}) {
 }
 
 /** The state of a server that answers at once. */
-export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null});
+export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null, epics: [], version: 1});
 
 /** The lists of the page: Needs You is empty, and Media review has the rows. `state.types` null is a server that does not count reviews yet. */
 function workspace(url, state) {
@@ -113,7 +113,14 @@ function workspace(url, state) {
     open_count: String(rows.length), snoozed_count: "0", answered_count: "0", ...counts}};
 }
 
-const emptyList = {data: {schema_version: 1, project_id: project, parent_id: null, has_more: false, next_cursor: null, rows: []}};
+/** The Epics by their titles, 50 on a page. A cursor belongs to `state.version`, and gives null after a change. */
+function epicPage(url, {epics, version}) {
+  const [given, page = "0"] = (url.searchParams.get("cursor") ?? "").split("-"), first = Number(page) * 50, more = first + 50 < epics.length;
+  if (given && given !== `v${version}`) return null;
+  return {data: {schema_version: 1, project_id: project, parent_id: null, has_more: more, next_cursor: more ? `v${version}-${Number(page) + 1}` : null, rows: epics.slice(first, first + 50).map(title => (
+    {id: title, project_id: project, key: title, title, summary: "", revision: "1", archived: false, status: "active", ticket_count: "1"}))}};
+}
+
 
 /** Serves the page. While `state.held` is a list, each read of the reviews waits in it as a function that answers. `state.change()` tells it that a review of the project changed, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
  * `state.limit` how many answers may run at a time, `state.full` how many were refused for that, and `state.probes` counts reads of the projects.
@@ -154,10 +161,13 @@ export async function servePage(packageFolder, clips) {
     },
     "/v1/events": response => {
       response.writeHead(200, {"content-type": "text/event-stream"}).write("event: ready\nid: r\ndata: {}\n\n");
-      state.change = () => response.write(`event: change\nid: c\ndata: ${JSON.stringify({project_id: project, projection: "needs_you"})}\n\n`);
+      state.change = (projection = "needs_you") => response.write(`event: change\nid: c\ndata: ${JSON.stringify({project_id: project, projection})}\n\n`);
     },
     "/v1/workspace": (response, url) => json(response, workspace(url, state)),
-    [`/v1/projects/${projectSelector(project)}/epics`]: response => json(response, emptyList),
+    [`/v1/projects/${projectSelector(project)}/epics`]: (response, url) => {
+      const page = epicPage(url, state);
+      return page ? json(response, page) : response.writeHead(409, {"content-type": "application/json"}).end('{"error":{"code":"CURSOR_RESET"}}');
+    },
   };
   const asset = (response, name) => {
     const file = core.files.get(name) ?? [app, packageFolder].map(folder => join(folder, name)).filter(existsSync).map(path => readFileSync(path))[0];
