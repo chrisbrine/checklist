@@ -26,7 +26,8 @@ STORE = "checklist-store"
 DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations", "checklist-object-recovery", "checklist-move-json", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
-EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "backup_capture", "incremental_backups", "upload_reconcile"}
+# object_lifecycle reads the same fixture file as the others. Until CL-822 a Cargo run of its own hid that.
+EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "object_lifecycle", "backup_capture", "incremental_backups", "upload_reconcile"}
 
 
 def git(repo, *args):

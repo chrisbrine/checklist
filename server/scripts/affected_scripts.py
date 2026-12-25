@@ -1,7 +1,8 @@
 """Python script-test routing for server/scripts, split from affected.py.
 
 A changed path directly under scripts/ selects the unittest files that cover
-it. Script changes add no Cargo package and no service gate. Each selected
+it. A changed difftest source or crate manifest selects the test that holds the
+gate ownership of affected_store.py against both (CL-885). Script changes add no Cargo package and no service gate. Each selected
 file runs with `unittest discover -s scripts`, which puts scripts/ on the
 import path (several tests import their sibling modules by name).
 """
@@ -19,6 +20,7 @@ SERVICE_GATE_TESTS = (
     "test_service_gates_pg_tools",
 )
 AUDIT_TESTS = ("test_service_gates_audit", "test_service_gates_audit_safety")
+OWNERSHIP_TEST = "test_affected_store"
 HEAVY_TESTS = ("test_heavy_job",)
 BUDGET_TESTS = ("test_heavy_job", "test_disposable_caps")
 # Scripts whose tests are not named test_<stem>.py, or that more tests read.
@@ -62,6 +64,14 @@ def tests_for_script(name, existing):
     return {test for test in chosen if test in existing}
 
 
+def changes_gate_ownership(parts):
+    """A difftest source or a crate manifest can add a target, a use or an edge that affected_store.py must know."""
+    return parts[:1] == ("crates",) and (
+        (len(parts) == 3 and parts[2] == "Cargo.toml")
+        or (parts[1:3] == ("checklist-difftest", "tests") and parts[-1].endswith(".rs"))
+    )
+
+
 def script_tests(root, paths):
     """Return the sorted test modules selected by paths relative to server/."""
     folder = Path(root, SCRIPTS)
@@ -74,9 +84,12 @@ def script_tests(root, paths):
     return sorted(selected)
 
 
-def add_script_paths(selection, paths):
+def add_script_paths(selection, paths, root):
     """Record script tests on the selection; every path still goes to the Rust routes."""
     selection.script_tests.update(script_tests(SERVER, paths))
+    # That test reads this workspace, so it tells nothing about a plan of another one.
+    if Path(root) == SERVER and any(changes_gate_ownership(PurePosixPath(path).parts) for path in paths):
+        selection.script_tests.add(OWNERSHIP_TEST)
     return paths
 
 

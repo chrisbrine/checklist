@@ -30,10 +30,13 @@ the affected production packages or an edited harness library. Edits to the
 Linux transfer-edge qualification source also compile the edge library test
 binary. The shared qualification module keeps its production and wrapper
 builds. Production source edits select their dependent gates in check and test
-modes. Add the owning crate names or source paths in
-`scripts/affected.py` when adding a gate from [the work breakdown](work-breakdown.md).
-Until a gate has a mapping, a change to a workspace dependency of the differential
-harness selects it.
+modes. When you add a gate from [the work breakdown](work-breakdown.md), or let one
+use another crate, add the owning crates in `scripts/affected_store.py` (combined
+passes: `scripts/affected_store_passes.py`), or source paths in `scripts/affected.py`.
+A change of a differential source or a crate manifest runs `test_affected_store.py`,
+which names a gate without an owner and a crate that a gate uses and the planner
+does not know. Until then, a change to a workspace dependency of the differential
+harness selects a gate without a mapping.
 
 Local builds use Cargo's default dev profile, which includes incremental
 compilation, and the system linker on macOS. The Linux container builder uses

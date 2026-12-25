@@ -7,6 +7,7 @@ import affected
 from affected import GATE_PACKAGES, WorkspaceRoutes, plan
 from affected_store import STORE_FACADE, reverse_dependents
 from affected_store_audit import independent_required_gates
+from affected_store_passes import PASS_GATE_SPECS
 from test_affected import FIXTURE_TARGETS, PACKAGES, ROOT, package
 
 
@@ -53,29 +54,40 @@ _COMM_EXCLUDED = {"server_base", "object_lifecycle", "s3_backend", "deployed_edg
 # ticket rows through project-access to prove active-attempt wait and progress.
 # CL-784 raises communication (85 -> 86): the upload_reconcile target builds the identity
 # fixture, which compiles the communication store.
+# CL-885 maps the 16 targets of passes 39 and 40, which were added without an owner, and gives
+# backup_capture the areas that round_files.rs uses since CL-844. The numbers grow by the targets
+# that the independent audit asks for, and by no other: tickets, triage, review 9 (cl719, 720, 724,
+# 729, 731, 806, 834, 839, 845) + backup_capture; communication 16 (all; it had 86 of 87) +
+# backup_capture; media-authoring the 9 and cl869 + backup_capture (82 of 83); backup-records and
+# records-service 5 (cl723, 806, 834, 845, 869; they had one free and backup_capture already);
+# media-intake and media-service 4 (cl729, 731, 806, 839) + backup_capture; agent-service 5 (cl719,
+# 720, 806, 834, 845); owner-service 3 (cl719, 720, 806); project-access the same 3 +
+# backup_capture; project-service 7 (cl719, 720, 729, 731, 806, 834, 839) + backup_capture;
+# production-service and operations 2 (cl834, 869). test_pass_targets_select_only_what_they_use
+# holds this for every row.
 STORE_AREA_CASES = (
     ("checklist-store-tickets", {"projects", "triages", "review", "authority", "ticket_context_parity", "catalog", "sql_plans"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 76),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 86),
     ("checklist-store-triage", {"triages", "review", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 75),
+     _DOMAIN_EXCLUDED, "checklist-store-backup-records", 85),
     ("checklist-store-communication", {"communication", "activity", "parity_communication", "catalog"},
-     _COMM_EXCLUDED, "checklist-store-backup-records", 87),
+     _COMM_EXCLUDED, "checklist-store-backup-records", 103),
     ("checklist-store-review", {"review", "review_prepare_parity", "authority", "parity_workflow", "catalog"},
-     _DOMAIN_EXCLUDED, "checklist-store-tickets", 75),
+     _DOMAIN_EXCLUDED, "checklist-store-tickets", 85),
     ("checklist-store-media-authoring",
      {"media_authoring", "media_intake", "media_decisions", "owner_inbox", "parity_media", "catalog", "sql_plans"},
-     _COMM_EXCLUDED, "checklist-store-tickets", 83),
+     _COMM_EXCLUDED, "checklist-store-tickets", 93),
     ("checklist-store-backup-records",
      {"backup_records", "backup_attention_parity", "storage_incomplete_retirement", "object_retention",
       "backup_capture", "incremental_backups", "store_admission", "parity_storage", "identity", "mcp_error_recovery",
       "browser_owner_writes", "catalog", "sql_plans"},
      {"projects", "triages", "review", "media_authoring", "communication", "owner_inbox"},
-     "checklist-store-tickets", 36),
+     "checklist-store-tickets", 41),
     ("checklist-store-media-intake",
      {"media_intake", "media_decisions", "media_example_read_parity", "media_schema_contract",
       "upload_reissue_parity", "parity_media", "scenarios", "owner_inbox", "catalog"},
      {"projects", "triages", "review", "authority", "backup_records", "identity"},
-     "checklist-store-tickets", 24),
+     "checklist-store-tickets", 29),
     ("checklist-store-records",
      {"backup_records", "move_import", "move_verify", "project_transfer", "parity_storage", "scenarios", "catalog"},
      {"projects", "triages", "review", "authority", "media_authoring", "communication", "identity"},
@@ -86,7 +98,7 @@ STORE_AREA_CASES = (
       "parity_projects", "parity_storage", "parity_workflow", "parity_media", "projects",
       "scenarios", "ticket_context_parity", "review_prepare_parity", "triages", "catalog"},
      {"backup_records", "media_authoring", "media_intake", "project_transfer", "owner_inbox"},
-     "checklist-store-tickets", 36),
+     "checklist-store-tickets", 41),
     ("checklist-store-native-service",
      {"automatic_machine_host", "native_capture", "native_cli", "native_desktop",
       "native_handoff", "native_container", "owner_agents", "owner_agent_roster",
@@ -100,7 +112,7 @@ STORE_AREA_CASES = (
       "owner_workspace_binding", "store_admission", "catalog"},
      {"backup_records", "media_intake", "media_decisions", "project_transfer",
       "automatic_machine_host", "existing_machine_host"},
-     "checklist-store-tickets", 38),
+     "checklist-store-tickets", 41),
     ("checklist-store-project-access",
      {"triages", "native_capture", "native_handoff", "workflow_effort", "workflow_effort_compare",
       "retention_records", "media_authoring", "identity", "native_container",
@@ -109,14 +121,14 @@ STORE_AREA_CASES = (
       "parity_workflow", "review", "projects", "project_transfer", "authority", "catalog"},
      {"backup_records", "media_intake", "media_decisions", "owner_inbox", "owner_slice",
       "automatic_machine_host", "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 44),
+     "checklist-store-backup-records", 48),
     ("checklist-store-project-service",
      {"native_container", "owner_workspace_binding", "existing_machine_grants", "native_capture",
       "native_handoff", "retention_records", "browser_owner_writes", "projects", "triages",
       "review", "authority", "communication", "store_admission", "owner_inbox", "catalog"},
      {"backup_records", "owner_slice", "automatic_machine_host",
       "existing_machine_host", "object_lifecycle"},
-     "checklist-store-backup-records", 62),
+     "checklist-store-backup-records", 70),
 )
 
 
@@ -180,6 +192,13 @@ class AffectedStoreTests(unittest.TestCase):
                 self.assertTrue(gates, f"{crate} must select at least one difftest gate")
         self.assertEqual(missed, [], "Missed difftest gates:\n" + "\n".join(missed))
 
+    def test_pass_targets_select_only_what_they_use(self):
+        """A row may name no crate that the target does not need, so its numbers above cannot grow by a guess."""
+        for target in PASS_GATE_SPECS:
+            with self.subTest(target=target):
+                needed = {crate for crate, targets in self.required_by_crate.items() if target in targets}
+                self.assertEqual(GATE_PACKAGES[target] - affected.REGISTRY_FIXTURE_PACKAGES - needed, set())
+
     def test_cl674_regression_guards_cover_service_access_and_registry_gates(self):
         registry_required = {
             "projects", "authority", "review", "communication", "activity", "media_authoring",
@@ -189,11 +208,11 @@ class AffectedStoreTests(unittest.TestCase):
         _, _, gates = self.routes.for_path(f"{self.crate_dirs['checklist-api-registry']}/src/lib.rs", build_only=False)
         self.assertLessEqual(registry_required, gates)
         for crate, expected, max_gates in (
-            ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 21),
-            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring", "triages"}, 26),
-            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 32),
+            ("checklist-store-production-service", {"parity_media", "parity_projects", "backup_records"}, 23),
+            ("checklist-store-operations", {"parity_media", "parity_projects", "projects", "media_authoring", "triages"}, 28),
+            ("checklist-store-records-service", {"parity_media", "backup_records", "retention_records", "incremental_backups"}, 37),
             ("checklist-store-native-service", {"parity_communication", "native_handoff"}, 21),
-            ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 24),
+            ("checklist-store-media-service", {"owner_inbox", "media_authoring", "parity_media"}, 29),
         ):
             _, _, crate_gates = self.routes.for_path(f"{self.crate_dirs[crate]}/src/lib.rs", build_only=False)
             self.assertLessEqual(expected, crate_gates, crate)

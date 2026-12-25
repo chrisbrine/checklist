@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from affected import WorkspaceRoutes, plan
+from affected_paths import workspace_packages
 from affected_scripts import SERVER, script_tests
 from test_affected import PACKAGES, ROOT
 
@@ -105,6 +106,20 @@ class ScriptPlanTests(unittest.TestCase):
         self.assertEqual(mixed, base + [unittest_command("test_heavy_job")])
         self.assertEqual(mixed[0], ["./scripts/check-quality.sh", "--source-only"])
         self.assertEqual(gates, base_gates)
+
+    def test_a_changed_difftest_source_or_manifest_checks_the_gate_ownership(self):
+        difftest, command = "crates/checklist-difftest", unittest_command("test_affected_store")
+        routes = WorkspaceRoutes(SERVER, workspace_packages(SERVER))
+        for path, is_checked in (
+            (f"{difftest}/tests/pass99.rs", True),
+            (f"{difftest}/tests/object_retention/round_files.rs", True),
+            (f"{difftest}/Cargo.toml", True),
+            ("crates/checklist-store-tickets/Cargo.toml", True),
+            ("crates/checklist-store-tickets/src/lib.rs", False),
+            (f"{difftest}/fixtures/3A/taxonomy-remap.json", False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(command in plan(SERVER, {path}, "check", routes=routes)[1], is_checked)
 
     def test_emitted_command_runs_from_the_server_folder(self):
         result = subprocess.run(unittest_command("test_affected_web"), cwd=SERVER, capture_output=True,
