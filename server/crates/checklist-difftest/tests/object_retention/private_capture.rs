@@ -6,7 +6,7 @@ mod object_delta;
 pub(crate) use object_delta::object_delta;
 
 use super::*;
-use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};
+use checklist_api_backup::{BackupWorker, WorkerStorage};
 use checklist_object_recovery::backups::PgDump;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{path::Path, process::Stdio, str::FromStr};

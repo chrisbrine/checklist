@@ -93,8 +93,19 @@ pub struct Started {
     pub after_failure: Option<(Uuid, String)>,
 }
 
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// One schedule check. Returns the admitted operation, if one started.
-pub async fn service_backup_turn(
+pub fn service_backup_turn<'a>(
+    primary: &'a Primary,
+    admission: &'a AdmissionStore,
+    schedule: BackupSchedule,
+) -> impl std::future::Future<Output = Result<Option<Started>, Error>> + Send + 'a {
+    let fut: BoxFuture<'a, _> = Box::pin(service_backup_turn_inner(primary, admission, schedule));
+    fut
+}
+
+async fn service_backup_turn_inner(
     primary: &Primary,
     admission: &AdmissionStore,
     schedule: BackupSchedule,

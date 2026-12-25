@@ -1,0 +1,35 @@
+[package]
+name = "checklist-api-commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+checklist-api = { path = "../checklist-api-http" }
+checklist-api-catalog.workspace = true
+checklist-api-registry-core.workspace = true
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-agent-service = { path = "../checklist-store-agent-service" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
+checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
+checklist-store-media-intake = { path = "../checklist-store-media-intake" }
+checklist-store-owner-service = { path = "../checklist-store-owner-service" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-runtime = { path = "../checklist-store-runtime" }
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+checklist-api-registry-core = { path = "../checklist-api-registry-core", features = ["difftest-fixture"] }
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-migrations.workspace = true
+sqlx = { workspace = true, features = ["uuid"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

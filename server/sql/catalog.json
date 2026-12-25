@@ -4309,9 +4309,9 @@
       "sql": "SELECT manifest_sha256::bytea FROM checklist.backup_generations WHERE id=$1 AND state='complete' AND verified_at IS NOT NULL",
       "sites": [
         {
-          "crate": "checklist-api-registry",
-          "file": "server/crates/checklist-api-registry/src/registry/private_backup/export.rs",
-          "function": "export",
+          "crate": "checklist-api-backup",
+          "file": "server/crates/checklist-api-backup/src/export.rs",
+          "function": "load_verified_source",
           "kind": "query_scalar"
         }
       ]
@@ -8161,7 +8161,7 @@
         {
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/owner/proof.rs",
-          "function": "admit_owner",
+          "function": "admit_owner_inner",
           "kind": "query_scalar!"
         }
       ]
@@ -20599,7 +20599,7 @@
         {
           "crate": "checklist-store-events",
           "file": "server/crates/checklist-store-events/src/lib.rs",
-          "function": "finish_transaction",
+          "function": "finish_transaction_inner",
           "kind": "query"
         }
       ]
@@ -23352,8 +23352,8 @@
       "sites": [
         {
           "crate": "checklist-store-admission",
-          "file": "server/crates/checklist-store-admission/src/commands/submit.rs",
-          "function": "insert_command",
+          "file": "server/crates/checklist-store-admission/src/commands/submit/finish.rs",
+          "function": "insert_command_inner",
           "kind": "query!"
         }
       ]
@@ -24766,7 +24766,7 @@
         {
           "crate": "checklist-store-identity",
           "file": "server/crates/checklist-store-identity/src/owner/proof.rs",
-          "function": "admit_owner",
+          "function": "admit_owner_inner",
           "kind": "query!"
         }
       ]

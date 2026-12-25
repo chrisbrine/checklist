@@ -1,0 +1,19 @@
+[package]
+name = "checklist-api-commands-work"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-api = { path = "../checklist-api-http" }
+checklist-api-catalog.workspace = true
+checklist-api-registry-core.workspace = true
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-runtime = { path = "../checklist-store-runtime" }
+futures-util.workspace = true
+
+[lints]
+workspace = true

@@ -23,9 +23,19 @@ fn is_lock_unavailable(error: &Error) -> bool {
     error.sqlstate() == Some("55P03")
 }
 
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// Check the tickets that are due. Locked projects and rows are skipped without
 /// waiting; a non-lock failure puts off only its own ticket.
-pub async fn observe_due_health(
+pub fn observe_due_health<'a>(
+    primary: &'a Primary,
+    notes: HealthNotes,
+) -> impl std::future::Future<Output = Result<Vec<HealthFailure>, Error>> + Send + 'a {
+    let fut: BoxFuture<'a, _> = Box::pin(observe_due_health_inner(primary, notes));
+    fut
+}
+
+async fn observe_due_health_inner(
     primary: &Primary,
     notes: HealthNotes,
 ) -> Result<Vec<HealthFailure>, Error> {

@@ -23,9 +23,17 @@ edition = "2024"
 rust-version = "1.96"
 
 [workspace.dependencies]
+checklist-api-backup = { path = "crates/checklist-api-backup" }
 checklist-api-base = { path = "crates/checklist-api-base" }
+checklist-api-catalog = { path = "crates/checklist-api-catalog" }
+checklist-api-commands = { path = "crates/checklist-api-commands" }
+checklist-api-commands-work = { path = "crates/checklist-api-commands-work" }
 checklist-api-identity = { path = "crates/checklist-api-identity" }
+checklist-api-mcp = { path = "crates/checklist-api-mcp" }
 checklist-api-objects = { path = "crates/checklist-api-objects" }
+checklist-api-reads = { path = "crates/checklist-api-reads" }
+checklist-api-reads-workflow = { path = "crates/checklist-api-reads-workflow" }
+checklist-api-registry-core = { path = "crates/checklist-api-registry-core" }
 checklist-cli-native-claude = { path = "crates/checklist-cli-native-claude" }
 checklist-cli-native-codex = { path = "crates/checklist-cli-native-codex" }
 checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }

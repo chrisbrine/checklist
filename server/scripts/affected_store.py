@@ -15,15 +15,12 @@ STORE_FOUNDATION = frozenset({
 # through all Cargo reverse-dependents, while area store crates match difftest
 # gates through non-umbrella dependencies instead of fanning out to every gate.
 STORE_GATE_UMBRELLAS = frozenset({
-    "checklist-store-identity-service",
-    "checklist-store-identity-access",
-    STORE_RUNTIME,
-    "checklist-api-identity",
-    "checklist-api-objects",
-    "checklist-api",
-    "checklist-api-registry",
-    "checklist-server",
-    "checklist-difftest",
+    "checklist-store-identity-service", "checklist-store-identity-access", STORE_RUNTIME,
+    "checklist-api-identity", "checklist-api-objects", "checklist-api-backup",
+    "checklist-api-catalog", "checklist-api-registry-core", "checklist-api-commands",
+    "checklist-api-commands-work", "checklist-api-reads", "checklist-api-reads-workflow",
+    "checklist-api-mcp", "checklist-api", "checklist-api-registry",
+    "checklist-server", "checklist-difftest",
 })
 FULL_CATALOG_GATES = frozenset({"catalog", "catalog_scoped"})
 
@@ -192,9 +189,9 @@ STORE_GATE_SPECS = {
     "object_lifecycle": ("registry", ("checklist-api-objects", "object_operations", "edge"), ()),
     "upload_reconcile": ("registry", ("object_operations", "edge"), ("native", "admission", "projects", "events", "activity", "activity-service", "communication")),
     **dict.fromkeys(("object_retention", "backup_capture"), ("registry", (
-        "object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
+        "checklist-api-backup", "object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
         "backup-records", "records-service", "retention", "retention-effects", "production-service"))),
-    "incremental_backups": ("registry", ("object_operations", "object_recovery", "checklist-object-delta"), (
+    "incremental_backups": ("registry", ("checklist-api-backup", "object_operations", "object_recovery", "checklist-object-delta"), (
         "activity-service", "backup-records", "records-service", "retention", "retention-effects",
     )),
     "attachment_read_replay": ("api", ("checklist-api-objects", "object_operations"), ("records-service", "retention-effects")),

@@ -16,8 +16,8 @@ import skill_references as sr
 SKILL_ROOT = REPO / 'skills/checklist'
 RULES_DOC = SKILL_ROOT / 'references/context-reuse.md'
 EXAMPLES_DOC = SKILL_ROOT / 'references/context-reuse-examples.md'
-WIRE_DEFS = REPO / 'server/crates/checklist-api-registry/src/registry/mcp/schema/wire_definitions.json'
-COMPAT_DEFS = REPO / 'server/crates/checklist-api-registry/src/registry/mcp/schema/compatibility.rs'
+WIRE_DEFS = REPO / 'server/crates/checklist-api-catalog/src/schema/wire_definitions.json'
+COMPAT_DEFS = REPO / 'server/crates/checklist-api-catalog/src/schema/compatibility.rs'
 
 READ_IGNORED_FIELDS = frozenset({'command_id', 'expected_revision'})
 

@@ -99,9 +99,9 @@ fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
 }
 
 fn command_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
-    for name in super::commands::PROJECT_COMMANDS
+    for name in checklist_api_catalog::PROJECT_COMMANDS
         .iter()
-        .chain(super::commands::COMPATIBILITY_COMMANDS)
+        .chain(checklist_api_catalog::COMPATIBILITY_COMMANDS)
         .chain(checklist_api::authority::COMMANDS)
         .chain(checklist_api::authority::OWNER_COMMANDS)
         .chain(checklist_api::review::OWNER_COMMANDS)
@@ -216,7 +216,7 @@ const CLIENT_GET_PATHS: &[&str] = &[
     "/v1/tickets",
     "/v1/projects/{project_id}/taxonomy",
     "/v1/projects/{project_id}/policy",
-    super::reads::SESSION_LIST,
+    checklist_api_reads_workflow::SESSION_LIST,
     "/v1/projects/{project_id}/epics",
     "/v1/projects/{project_id}/tickets",
     "/v1/projects/{project_id}/tickets/{task_ref}",
@@ -266,7 +266,7 @@ const POST_PATHS: &[&str] = &[
     "/v1/commands/connection_allow",
     "/v1/commands/connection_revoke",
     "/mcp",
-    super::reads::POLICY_PREVIEW,
+    checklist_api_reads_workflow::POLICY_PREVIEW,
     checklist_api::owner_settings_slice::SAVE_PATH,
     super::objects::APPLY,
     super::objects::EXPORT,
@@ -329,12 +329,9 @@ mod route_tests {
 
     #[test]
     fn project_icon_lease_is_a_public_get_in_the_generated_manifest() {
-        let mut leases = deployment_routes()
-            .unwrap()
-            .into_iter()
-            .filter(|route| {
-                route.path == checklist_api_objects::object_routes::PROJECT_ICON_LEASE_PATH
-            });
+        let mut leases = deployment_routes().unwrap().into_iter().filter(|route| {
+            route.path == checklist_api_objects::object_routes::PROJECT_ICON_LEASE_PATH
+        });
         let lease = leases.next().unwrap();
         assert!(leases.next().is_none());
         assert_eq!((lease.method, lease.access), ("GET", Access::Client));
@@ -354,6 +351,61 @@ mod route_tests {
                 "{method} {sample}",
             );
             assert!(!Registry::client_route_allowed(&Method::HEAD, &sample));
+        }
+    }
+
+    #[test]
+    fn policy_and_session_contract_pairs_are_registered() {
+        let routes = deployment_routes().unwrap();
+        let expected = [
+            (
+                "policy_preview",
+                "POST",
+                "/v1/commands/policy_preview",
+                true,
+            ),
+            (
+                "policy_propose",
+                "POST",
+                "/v1/commands/policy_propose",
+                false,
+            ),
+            ("policy_apply", "POST", "/v1/commands/policy_apply", false),
+            (
+                "policy_acknowledge",
+                "POST",
+                "/v1/commands/policy_acknowledge",
+                false,
+            ),
+            (
+                "session_list",
+                "GET",
+                "/v1/projects/{project_id}/sessions",
+                true,
+            ),
+            (
+                "session_update",
+                "POST",
+                "/v1/commands/session_update",
+                false,
+            ),
+        ];
+        for (name, verb, path, read_only) in expected {
+            assert!(
+                routes
+                    .iter()
+                    .any(|route| route.method == verb && route.path == path),
+                "{verb} {path}"
+            );
+            let tool = checklist_api_catalog::tools()
+                .iter()
+                .find(|tool| tool.name == name)
+                .expect(name);
+            assert_eq!(tool.read_only, read_only, "{name}");
+            assert!(
+                tool.actions.iter().any(|action| action.role == "worker"),
+                "{name}"
+            );
         }
     }
 

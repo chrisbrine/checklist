@@ -1,6 +1,6 @@
 use super::super::*;
 use super::backup_worker;
-use checklist_api_registry::registry::private_backup::BackupWorker;
+use checklist_api_backup::BackupWorker;
 use checklist_store_admission::OperationState;
 
 fn idle_backup_worker(g: &Gear, work: &std::path::Path) -> BackupWorker {

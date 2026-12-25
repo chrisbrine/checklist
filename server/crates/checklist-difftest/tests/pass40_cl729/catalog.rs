@@ -43,7 +43,7 @@ pub(crate) fn repo_root() -> PathBuf {
 }
 
 fn load_wire_map(repo: &Path) -> BTreeMap<String, Value> {
-    let base = repo.join("server/crates/checklist-api-registry/src/registry/mcp/schema");
+    let base = repo.join("server/crates/checklist-api-catalog/src/schema");
     let wire_raw = fs::read_to_string(base.join("wire_definitions.json")).expect("wire json");
     let mut list: Vec<Value> = serde_json::from_str(&wire_raw).expect("parse wire");
     let compat_src = fs::read_to_string(base.join("compatibility.rs")).expect("compat rs");

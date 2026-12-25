@@ -1,4 +1,4 @@
-use super::{Registry, bearer};
+use super::Registry;
 use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
@@ -9,6 +9,7 @@ use axum::{
 };
 use checklist_api::base::limits::{KIB, decoded_json_charge};
 use checklist_api_base::StrictJson;
+use checklist_api_registry_core::bearer;
 use checklist_store_agent_service::agents::t3::METHOD;
 use checklist_store_core::{AuthError, Error};
 use serde_json::{Value, json};
@@ -20,8 +21,8 @@ enum Dispatch {
 
 pub(super) fn router(registry: Registry) -> Router {
     checklist_api_identity::desktop_observations::router(
-        registry.0.config.identity.clone(),
-        registry.0.respond,
+        registry.core.config().identity.clone(),
+        registry.core.respond(),
     )
     .route_layer(middleware::from_fn_with_state(registry, dispatch))
 }
@@ -46,7 +47,7 @@ async fn dispatch(State(registry): State<Registry>, request: Request, next: Next
     }
     .await;
     match result {
-        Ok(Dispatch::Machine(data)) => registry.json(
+        Ok(Dispatch::Machine(data)) => registry.core.json(
             &parts.extensions,
             &json!({"data":data,"request_id":uuid::Uuid::new_v4()}),
             StatusCode::OK,
@@ -55,7 +56,7 @@ async fn dispatch(State(registry): State<Registry>, request: Request, next: Next
             next.run(Request::from_parts(parts, Body::from(bytes)))
                 .await
         }
-        Err(error) => registry.reject(&parts.extensions, error),
+        Err(error) => registry.core.reject(&parts.extensions, error),
     }
 }
 
@@ -73,8 +74,8 @@ async fn dispatch_observation(
                 return Err(Error::InvalidInput.into());
             }
             registry
-                .0
-                .t3
+                .core
+                .t3()
                 .lease(
                     access,
                     serde_json::from_value(input).map_err(|_| Error::InvalidInput)?,
@@ -89,8 +90,8 @@ async fn dispatch_observation(
                 return Err(Error::InvalidInput.into());
             }
             registry
-                .0
-                .t3
+                .core
+                .t3()
                 .observe(
                     access,
                     serde_json::from_value(input).map_err(|_| Error::InvalidInput)?,
@@ -98,7 +99,7 @@ async fn dispatch_observation(
                 .await?
         }
         (OBSERVATIONS_PATH, _) if checklist_api::native_handoff::is_observation(&input) => {
-            checklist_api::native_handoff::observe(&registry.0.config.identity, access, input)
+            checklist_api::native_handoff::observe(&registry.core.config().identity, access, input)
                 .await?
         }
         _ => return Ok(Dispatch::Desktop(bytes)),

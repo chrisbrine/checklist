@@ -21,17 +21,19 @@ impl CredentialsStore {
         Ok(subject)
     }
 
-    pub async fn check_access(
-        &self,
-        db: &mut PgConnection,
-        access: &str,
+    pub fn check_access<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        access: &'a str,
         audience: Audience,
         epoch: i64,
-    ) -> Result<CredentialIdentity, AuthError> {
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<CredentialIdentity, AuthError>> + Send + 'a>,
+    > {
         if audience == Audience::Browser {
-            return Err(Error::Unauthorized.into());
+            return Box::pin(std::future::ready(Err(Error::Unauthorized.into())));
         }
-        Ok(self.verify_access(db, access, audience, epoch, None).await?.0)
+        Box::pin(async move { Ok(self.verify_access(db, access, audience, epoch, None).await?.0) })
     }
 
     pub async fn check_browser_session(

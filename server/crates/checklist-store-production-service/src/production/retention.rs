@@ -147,7 +147,13 @@ pub async fn closed_evidence_turn(
 
 /// Run four due tickets or one stale-preview page. Persist the last
 /// inspected position so a retained item does not starve later projects.
-pub async fn retention_scan_turn(primary: &Primary) -> Result<(), Error> {
+pub fn retention_scan_turn<'a>(
+    primary: &'a Primary,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> {
+    Box::pin(retention_scan_turn_inner(primary))
+}
+
+async fn retention_scan_turn_inner(primary: &Primary) -> Result<(), Error> {
     let (mut read, _) = primary.begin(Lane::Snapshot).await?;
     let mut next = load_sweep(&mut read).await?;
     let Some(project) = next.project.clone() else {

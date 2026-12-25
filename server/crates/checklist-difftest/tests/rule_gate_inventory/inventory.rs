@@ -185,9 +185,9 @@ pub(super) const GATES: [Gate; 17] = [
 /// Production files that store, show or describe the policy switch without gating an
 /// agent command (owner app, policy storage, seeds and catalog text).
 pub(super) const OTHER_FILES: [&str; 21] = [
-    "checklist-api-registry/src/registry/commands/receipt/pg_seed.rs",
-    "checklist-api-registry/src/registry/mcp/families/work.rs",
-    "checklist-api-registry/src/registry/mcp/schema/compatibility.rs",
+    "checklist-api-catalog/src/families/work.rs",
+    "checklist-api-catalog/src/schema/compatibility.rs",
+    "checklist-api-commands/src/receipt/pg_seed.rs",
     "checklist-client-transport/src/mcp/instructions.rs",
     "checklist-domain/src/owner_settings_slice/mod.rs",
     "checklist-store-agent-service/src/my_work/sql/failed_cleanups.sql",

@@ -8,22 +8,23 @@ rust-version.workspace = true
 difftest-fixture = []
 
 [dependencies]
-checklist-object-operations = { path = "../checklist-object-operations" }
-checklist-object-recovery = { path = "../checklist-object-recovery" }
+axum.workspace = true
 checklist-api = { path = "../checklist-api-http" }
 checklist-api-base.workspace = true
+checklist-api-catalog.workspace = true
+checklist-api-commands.workspace = true
+checklist-api-commands-work.workspace = true
 checklist-api-identity.workspace = true
+checklist-api-mcp.workspace = true
 checklist-api-objects.workspace = true
-checklist-store-backup-records = { path = "../checklist-store-backup-records" }
-serde.workspace = true
-axum.workspace = true
-futures-util.workspace = true
-tokio.workspace = true
+checklist-api-reads.workspace = true
+checklist-api-reads-workflow.workspace = true
+checklist-api-registry-core.workspace = true
 checklist-domain = { path = "../checklist-domain" }
-checklist-store-activity-service = { path = "../checklist-store-activity-service" }
+checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-agent-service = { path = "../checklist-store-agent-service" }
-checklist-store-communication-service = { path = "../checklist-store-communication-service" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
@@ -31,14 +32,18 @@ checklist-store-media-intake = { path = "../checklist-store-media-intake" }
 checklist-store-owner-service = { path = "../checklist-store-owner-service" }
 checklist-store-projects = { path = "../checklist-store-projects" }
 checklist-store-runtime = { path = "../checklist-store-runtime" }
-sqlx = { workspace = true, features = ["uuid"] }
-serde_json = { workspace = true, features = ["raw_value"] }
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+checklist-api-catalog = { path = "../checklist-api-catalog", features = ["difftest-fixture"] }
+checklist-api-registry-core = { path = "../checklist-api-registry-core", features = ["difftest-fixture"] }
 checklist-store-migrations.workspace = true
 object_store.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+sqlx = { workspace = true, features = ["uuid"] }
 
 [lints]
 workspace = true

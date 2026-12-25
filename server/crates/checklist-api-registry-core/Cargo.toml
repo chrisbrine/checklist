@@ -1,0 +1,33 @@
+[package]
+name = "checklist-api-registry-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+difftest-fixture = ["dep:serde"]
+
+[dependencies]
+axum.workspace = true
+checklist-api = { path = "../checklist-api-http" }
+checklist-api-base.workspace = true
+checklist-api-catalog.workspace = true
+checklist-domain = { path = "../checklist-domain" }
+checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-store-activity-service = { path = "../checklist-store-activity-service" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-runtime = { path = "../checklist-store-runtime" }
+futures-util.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+sqlx = { workspace = true, features = ["uuid"] }
+tokio.workspace = true
+
+[dev-dependencies]
+checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
+
+[lints]
+workspace = true

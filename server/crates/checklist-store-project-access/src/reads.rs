@@ -60,7 +60,12 @@ impl ProjectAccess<'_> {
             .await
     }
 
-    pub async fn read_project_resource_conditional(
+    pub fn read_project_resource_conditional<'a>(
+        &'a self, access: &'a str, read: Read<'a>, args: &'a Value, if_none_match: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ResourceView, ReadError>> + Send + 'a>> {
+        Box::pin(self.read_project_resource_conditional_inner(access, read, args, if_none_match))
+    }
+    async fn read_project_resource_conditional_inner(
         &self,
         access: &str,
         read: Read<'_>,

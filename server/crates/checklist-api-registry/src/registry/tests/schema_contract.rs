@@ -31,7 +31,10 @@ pub(super) async fn run() {
     let catalog = catalog(&fixture, &worker).await;
     assert_eq!(
         catalog.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-        crate::registry::mcp::published_names().collect::<BTreeSet<_>>(),
+        checklist_api_catalog::tools()
+            .iter()
+            .map(|tool| tool.name)
+            .collect::<BTreeSet<_>>(),
         "the fixture must exercise the entire registry"
     );
     let mcp = Mcp {

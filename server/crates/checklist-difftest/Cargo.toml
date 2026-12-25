@@ -31,6 +31,7 @@ checklist-quality-compiler.workspace = true
 
 [dev-dependencies]
 checklist-api = { path = "../checklist-api-http", features = ["difftest-fixture"] }
+checklist-api-backup.workspace = true
 checklist-api-base.workspace = true
 checklist-api-identity.workspace = true
 checklist-api-objects.workspace = true

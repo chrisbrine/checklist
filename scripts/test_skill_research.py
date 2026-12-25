@@ -22,7 +22,7 @@ import public_source_privacy
 import skill_references
 
 RESEARCH_FILES = ('references/research.md', 'references/research-example.md')
-REGISTRY_DIR = REPO / 'server/crates/checklist-api-registry/src/registry/mcp'
+REGISTRY_DIR = REPO / 'server/crates/checklist-api-catalog/src'
 WIRE_PATH = REGISTRY_DIR / 'schema/wire_definitions.json'
 COMPAT_PATH = REGISTRY_DIR / 'schema/compatibility.rs'
 FAMILIES_DIR = REGISTRY_DIR / 'families'
