@@ -79,6 +79,7 @@ fn load(path: &Path, tree: &Tree) -> Result<(String, PackagePaths)> {
                 rename,
                 kind: None,
                 path: None,
+                optional: false,
                 features: vec![],
             }
         })

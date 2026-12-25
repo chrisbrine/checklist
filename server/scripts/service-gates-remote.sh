@@ -106,7 +106,7 @@ check_gate_quality() {
 }
 
 build_selected_gates() {
-    local -a helpers=() features=()
+    local -a helpers=() features=(--features checklist-dev-features/difftest-fixture)
     local status=0 builder=$name-build
     if $has_client; then helpers+=(checklist); fi
     if $has_stdio_fixture; then helpers+=(checklist-stdio-fixture); fi
@@ -114,7 +114,9 @@ build_selected_gates() {
     if $has_assembly; then helpers+=(checklist-server); fi
     if $has_native_capture; then helpers+=(native-capture); fi
     if $has_store_admission; then helpers+=(store-admission); fi
-    if $has_assembly || $has_native_component; then features=(--features assembled-3i); fi
+    if $has_assembly || $has_native_component; then
+        features=(--features checklist-dev-features/difftest-fixture,checklist-difftest/assembled-3i)
+    fi
 
     create_container 6g --role build --name "$builder" --network "$network" --cgroupns private \
         "${external_mounts[@]}" -v "$lane/server:/scratch/server" \
@@ -130,25 +132,35 @@ build_selected_gates() {
             }
             trap record_build_peak EXIT
             : > /build-run/cargo-messages.json
+            build_targets=()
+            unit_helpers=()
             while [[ $1 != -- ]]; do
                 case $1 in
-                    checklist) time cargo build --locked -p checklist-cli --bin checklist ;;
-                    checklist-stdio-fixture)
-                        time cargo build --locked -p checklist-cli-host --example checklist-stdio-fixture ;;
-                    checklist-transfer-edge) time cargo build --locked -p checklist-objects --bin checklist-transfer-edge ;;
-                    checklist-server) time cargo build --locked -p checklist-server --bin checklist-server ;;
-                    native-capture)
-                        time cargo test --locked -p checklist-cli-capture --lib --no-run --message-format=json \
-                            >> /build-run/cargo-messages.json ;;
-                    store-admission)
-                        time cargo test --locked -p checklist-store-runtime --lib --no-run --message-format=json \
-                            >> /build-run/cargo-messages.json ;;
+                    checklist) build_targets+=(--bin checklist) ;;
+                    checklist-stdio-fixture) build_targets+=(--example checklist-stdio-fixture) ;;
+                    checklist-transfer-edge) build_targets+=(--bin checklist-transfer-edge) ;;
+                    checklist-server) build_targets+=(--bin checklist-server) ;;
+                    native-capture|store-admission) unit_helpers+=("$1") ;;
                 esac
                 shift
             done
             shift
-            time cargo test --locked -p checklist-difftest --no-run --message-format=json "$@" \
-                >> /build-run/cargo-messages.json
+            time cargo build --locked --workspace --message-format=json \
+                ${build_targets[@]+"${build_targets[@]}"} "$@" >> /build-run/cargo-messages.json
+            for helper in ${unit_helpers[@]+"${unit_helpers[@]}"}; do
+                case $helper in
+                    native-capture)
+                        time cargo test --locked -p checklist-cli-capture --lib --no-run \
+                            --message-format=json -p checklist-dev-features \
+                            --features checklist-dev-features/difftest-fixture \
+                            >> /build-run/cargo-messages.json ;;
+                    store-admission)
+                        time cargo test --locked -p checklist-store-runtime --lib --no-run \
+                            --message-format=json -p checklist-dev-features \
+                            --features checklist-dev-features/difftest-fixture \
+                            >> /build-run/cargo-messages.json ;;
+                esac
+            done
         ' -- "${helpers[@]}" -- "${features[@]}" "${test_flags[@]}"
     builder_started=true
     timeout -k 5 1050 docker start --attach "$builder" </dev/null &
@@ -334,7 +346,8 @@ with messages.open() as stream:
                 sys.exit("Duplicate store admission fixture executable")
             store_admission = Path(message["executable"]).relative_to(container_target)
             binaries.add(store_admission)
-        if artifact["kind"] == ["test"] and artifact["name"] in selected:
+        if (artifact["kind"] == ["test"] and artifact["name"] in selected
+                and Path(artifact["src_path"]).is_relative_to(package)):
             binary = Path(message["executable"]).relative_to(container_target)
             source = Path(artifact["src_path"]).relative_to(package)
             if artifact["name"] in tests:
@@ -1753,18 +1766,20 @@ create_container 6g --role runner --name "$cargo" --network "$fixture_network" -
             "${CHECKLIST_4B_PG_TOOLS}/pg_dump" --version
             "${CHECKLIST_4B_PG_TOOLS}/pg_restore" --version
         fi
-        if [[ -v CHECKLIST_5B_SHIM && ! -v CHECKLIST_GATE_PREBUILT ]]; then
-            time cargo build --locked -p checklist-cli --bin checklist
+        helper_targets=()
+        if [[ ! -v CHECKLIST_GATE_PREBUILT ]]; then
+            if [[ -v CHECKLIST_5B_SHIM ]]; then helper_targets+=(--bin checklist); fi
+            if [[ -v CHECKLIST_5B_TEST_SHIM ]]; then helper_targets+=(--example checklist-stdio-fixture); fi
+            if [[ -v CHECKLIST_TEST_S3_EDGE_BIN ]]; then helper_targets+=(--bin checklist-transfer-edge); fi
+            if [[ -v CHECKLIST_3I_SERVER ]]; then helper_targets+=(--bin checklist-server); fi
+            if (( ${#helper_targets[@]} )); then
+                time cargo build --locked --workspace \
+                    --features checklist-dev-features/difftest-fixture "${helper_targets[@]}"
+            fi
         fi
-        if [[ -v CHECKLIST_5B_TEST_SHIM && ! -v CHECKLIST_GATE_PREBUILT ]]; then
-            time cargo build --locked -p checklist-cli-host --example checklist-stdio-fixture
-        fi
-        if [[ -v CHECKLIST_TEST_S3_EDGE_BIN && ! -v CHECKLIST_GATE_PREBUILT ]]; then
-            time cargo build --locked -p checklist-objects --bin checklist-transfer-edge
-        fi
-        features=()
+        difftest_features=checklist-dev-features/difftest-fixture
         if [[ -v CHECKLIST_3I_NATIVE_COMPONENT ]]; then
-            features=(--features assembled-3i)
+            difftest_features+=,checklist-difftest/assembled-3i
         fi
         if [[ -v CHECKLIST_6D_SCRATCH ]]; then
             if [[ -v CHECKLIST_GATE_PREBUILT ]]; then
@@ -1777,6 +1792,7 @@ create_container 6g --role runner --name "$cargo" --network "$fixture_network" -
                 )
             else
                 time cargo test --locked -p checklist-cli-capture --lib \
+                    -p checklist-dev-features --features checklist-dev-features/difftest-fixture \
                     source_capture::snapshot::tests::linux_native_git_fixture -- --exact --nocapture
             fi
         fi
@@ -1797,15 +1813,12 @@ create_container 6g --role runner --name "$cargo" --network "$fixture_network" -
             case_filters+=(--skip s5::s5_move_and_catalog)
         fi
         if [[ -v CHECKLIST_3I_SERVER ]]; then
-            if [[ ! -v CHECKLIST_GATE_PREBUILT ]]; then
-                time cargo build --locked -p checklist-server --bin checklist-server
-            fi
             fixture=crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs
             umask 077
             sed -n "s/^const KEY: &str = \"\([^\"]*\)\";$/\1/p" "$fixture" > "$CHECKLIST_3I_S3_ACCESS_FILE"
             sed -n "s/^const SECRET: &str = \"\([^\"]*\)\";$/\1/p" "$fixture" > "$CHECKLIST_3I_S3_SECRET_FILE"
             [[ -s $CHECKLIST_3I_S3_ACCESS_FILE && -s $CHECKLIST_3I_S3_SECRET_FILE ]]
-            features=(--features assembled-3i)
+            difftest_features=checklist-dev-features/difftest-fixture,checklist-difftest/assembled-3i
             test_threads=(--test-threads=1)
             if [[ -v CHECKLIST_3I_REQUIRE_REFERENCE ]]; then
                 echo "3I service leg with Swift reference on candidate $CHECKLIST_3I_CANDIDATE."
@@ -1817,7 +1830,8 @@ create_container 6g --role runner --name "$cargo" --network "$fixture_network" -
             time bash /gate-tests/run "$@" -- --nocapture "${test_threads[@]}" "${case_filters[@]}"
             exit 0
         fi
-        time cargo test --locked --no-fail-fast -p checklist-difftest "${features[@]}" "$@" -- --nocapture "${test_threads[@]}" "${case_filters[@]}"
+        time cargo test --locked --no-fail-fast -p checklist-difftest -p checklist-dev-features \
+            --features "$difftest_features" "$@" -- --nocapture "${test_threads[@]}" "${case_filters[@]}"
     ' -- "${test_flags[@]}"
 runner=(timeout -k 5 1050 docker start --attach "$cargo")
 if [[ $role != single ]]; then

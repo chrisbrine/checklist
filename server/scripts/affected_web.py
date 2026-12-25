@@ -6,6 +6,8 @@ WEB_SHARED_CASES = "apps/macos/Tests/Shared"
 WEB_CORE_PACKAGE = "checklist-web-core"
 WEB_GATEWAY_PACKAGE = "checklist-web-gateway"
 TRANSFER_EDGE_PACKAGE = "checklist-transfer-edge"
+DEV_FEATURES_PKG = "checklist-dev-features"
+DEV_FEATURES_FLAG = f"{DEV_FEATURES_PKG}/difftest-fixture"
 WEB_TESTS = (
     "events.test.js",
     "workspace.test.js",
@@ -30,6 +32,12 @@ def cargo_command(command, flags):
     if command == "clippy":
         args.extend(["--", "-D", "warnings"])
     return args
+
+
+def unified_cargo_command(command, flags, *, workspace=False, extra_features=()):
+    features = ",".join((DEV_FEATURES_FLAG, *extra_features))
+    unify = () if workspace else ("-p", DEV_FEATURES_PKG)
+    return cargo_command(command, [*flags, *unify, "--features", features])
 
 
 def register_web_gates(assembled_packages, database_url, gate_packages, gate_paths, service_gates):

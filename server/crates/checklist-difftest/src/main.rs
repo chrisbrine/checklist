@@ -1,4 +1,7 @@
-use checklist_difftest::invocation::{Comparison, PAIRED_TARGETS, paired_target, paired_tests};
+use checklist_difftest::{
+    DEV_FEATURES_ARGS,
+    invocation::{Comparison, PAIRED_TARGETS, paired_target, paired_tests},
+};
 use checklist_quality_compiler::cargo_command;
 use std::{env, fs::OpenOptions, io::Write, process::ExitCode};
 
@@ -33,23 +36,25 @@ fn main() -> ExitCode {
         };
         args[evidence_flag + 1] = evidence;
     }
+    run_2d_harness(&args)
+}
 
+fn run_2d_harness(args: &[String]) -> ExitCode {
     // The integration runner owns the HTTP, signing and PostgreSQL dependencies.
     // Invoke the same executable Cargo uses for the component gate.
     let mut invocation = cargo_command(env!("CARGO"));
-    invocation.args([
-        "test",
-        "--locked",
-        "-p",
-        "checklist-difftest",
-        "--test",
-        "harness",
-        "compare_reference",
-        "--",
-        "--ignored",
-        "--exact",
-        "--nocapture",
-    ]);
+    invocation
+        .args(["test", "--locked", "-p", "checklist-difftest"])
+        .args(DEV_FEATURES_ARGS)
+        .args([
+            "--test",
+            "harness",
+            "compare_reference",
+            "--",
+            "--ignored",
+            "--exact",
+            "--nocapture",
+        ]);
     for (index, value) in args.iter().enumerate() {
         invocation.env(format!("CHECKLIST_DIFF_ARG_{index}"), value);
     }
@@ -124,8 +129,10 @@ fn run_paired_target(target: &str, selected: &[&str]) -> Result<String, String> 
             "--locked",
             "-p",
             "checklist-difftest",
+            "-p",
+            "checklist-dev-features",
             "--features",
-            "assembled-3i",
+            "checklist-dev-features/difftest-fixture,checklist-difftest/assembled-3i",
             "--test",
             target,
             "--",

@@ -92,6 +92,10 @@ def flags(command, flag):
     return {value for option, value in zip(command, command[1:]) if option == flag}
 
 
+def normalized_features(command):
+    raw = {item for value in flags(command, "--features") for item in value.split(",") if item}
+    return {item.removeprefix(f"{affected.DIFFTEST}/") for item in raw if item != affected.DEV_FEATURES_FLAG}
+
 def selections(planner, root, paths, mode, **options):
     _, commands, gates = planner.plan(root, paths, mode, **options)
     selected = {("service", gate, planner.missing_service_input(gate) or "") for gate in gates}
@@ -99,16 +103,14 @@ def selections(planner, root, paths, mode, **options):
         if command[0] != "cargo":
             continue
         operation = command[1]
-        options = (*(flag for flag in ("--all-targets", "--no-run") if flag in command),
-                   *sorted(flags(command, "--features")))
+        opts = (*(f for f in ("--all-targets", "--no-run") if f in command), *sorted(normalized_features(command)))
         if "--workspace" in command:
-            selected.add((operation, "workspace", *options))
-        for package in flags(command, "-p"):
-            tests = {("test", target) for target in flags(command, "--test")}
-            binaries = {("bin", target) for target in flags(command, "--bin")}
-            library = {("lib",)} if "--lib" in command else set()
-            selected.update((operation, "package", package, *target, *options)
-                            for target in tests | binaries | library or {("default",)})
+            selected.add((operation, "workspace", *opts))
+        for package in flags(command, "-p") - {affected.DEV_FEATURES_PKG}:
+            targets = ({("test", t) for t in flags(command, "--test")}
+                       | {("bin", t) for t in flags(command, "--bin")}
+                       | ({("lib",)} if "--lib" in command else set()) or {("default",)})
+            selected.update((operation, "package", package, *t, *opts) for t in targets)
     return selected
 
 
@@ -175,7 +177,7 @@ def dependent_packages(packages, owner):
         if name not in seen:
             seen.add(name)
             pending.extend(consumers[name])
-    return seen - {affected.DIFFTEST}
+    return seen - {affected.DIFFTEST, affected.DEV_FEATURES_PKG}
 
 
 def explicit_package_scopes(packages, files, excluded):
@@ -422,11 +424,10 @@ class ReferencePlannerTests(unittest.TestCase):
                 self.assertLessEqual(
                     expected, selections(self.old_planner, self.reference, paths, mode))
                 _, commands, _ = affected.plan(self.root, paths, mode)
-                test_commands = [command for command in commands
-                                 if command[1] == "test" and "--features" in command]
+                test_commands = [c for c in commands if c[1] == "test" and normalized_features(c)]
                 self.assertEqual(len(test_commands), 1)
                 self.assertEqual(flags(test_commands[0], "--test"), {"catalog", "native_handoff"})
-                self.assertEqual(flags(test_commands[0], "--features"), {"assembled-3i"})
+                self.assertEqual(normalized_features(test_commands[0]), {"assembled-3i"})
 
     def test_parity_only_keeps_default_object_retention_test(self):
         paths = {"crates/checklist-difftest/tests/object_retention/backup_identity.rs"}
