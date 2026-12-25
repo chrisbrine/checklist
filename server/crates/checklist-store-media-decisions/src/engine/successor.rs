@@ -7,7 +7,6 @@ use super::{
 use checklist_domain::media_decisions::text;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeSet;
 use write::write_item;
 
 struct Included {
@@ -123,70 +122,6 @@ struct Draft<'a> {
     definition: &'a Record,
     context: &'a Record,
     signature: &'a str,
-}
-
-/// Resolve only candidates owned by the item or proved by its exact retained predecessor target.
-/// Repeat the proof when a predecessor itself used candidates from an earlier round.
-pub async fn target_candidates(
-    db: &mut PgConnection,
-    item: &Record,
-    target: &Record,
-) -> Result<Vec<Record>, Fault> {
-    if target.project() != item.project()
-        || target.body["item_id"] != item.id()
-        || target.body["round_id"] != item.body["round_id"]
-    {
-        return Err(rule("NOT_FOUND"));
-    }
-    let mut candidates = Vec::new();
-    for id in array(&target.body["candidate_ids"]) {
-        candidates.push(get(db, item.project(), media::CANDIDATE, id).await?);
-    }
-    let owns = |item: &Record, candidate: &Record| {
-        candidate.body["item_id"] == item.id()
-            && candidate.body["round_id"] == item.body["round_id"]
-    };
-    let mut borrowed = candidates
-        .iter()
-        .filter(|candidate| !owns(item, candidate))
-        .collect::<Vec<_>>();
-    let mut current = item.clone();
-    let mut seen = BTreeSet::from([item.id().to_owned()]);
-    while !borrowed.is_empty() {
-        if !current.body["predecessor_item_id"].is_string()
-            || !current.body["predecessor_target_id"].is_string()
-        {
-            return Err(rule("NOT_FOUND"));
-        }
-        let predecessor = get(
-            db,
-            item.project(),
-            media::ITEM,
-            &current.body["predecessor_item_id"],
-        )
-        .await?;
-        let proof = get(
-            db,
-            item.project(),
-            media::TARGET,
-            &current.body["predecessor_target_id"],
-        )
-        .await?;
-        if !seen.insert(predecessor.id().to_owned())
-            || proof.body["item_id"] != predecessor.id()
-            || proof.body["round_id"] != predecessor.body["round_id"]
-            || borrowed.iter().any(|candidate| {
-                !array(&proof.body["candidate_ids"])
-                    .iter()
-                    .any(|id| id == candidate.id())
-            })
-        {
-            return Err(rule("NOT_FOUND"));
-        }
-        borrowed.retain(|candidate| !owns(&predecessor, candidate));
-        current = predecessor;
-    }
-    Ok(candidates)
 }
 
 struct Successor {

@@ -41,7 +41,7 @@ pub(super) async fn refresh_manifest(
         page += 1;
     }
     let pairs = pairs.iter().map(|(i, t)| (i, t)).collect::<Vec<_>>();
-    let mut fields = media::build_manifest(round, definition, context, &pairs)?;
+    let mut fields = build_manifest(round, definition, context, &pairs)?;
     let refs = fields["record_references"]
         .take()
         .as_array()
@@ -74,7 +74,7 @@ async fn refresh_member(
     } = refresh;
     let mut item = item(db, round, &member["item_id"]).await?;
     let previous = get(db, round.project(), media::TARGET, &member["target_id"]).await?;
-    let candidates = crate::engine::successor::target_candidates(db, &item, &previous).await?;
+    let candidates = media::targets::target_candidates(db, &item, &previous).await?;
     let mut signatures = sources
         .iter()
         .filter(|s| covers(&s.body, round, Some(item.id())))

@@ -26,5 +26,9 @@ mod scenarios;
 mod settlement;
 #[path = "media_decisions_terminal/successor_state.rs"]
 mod successor_state;
+#[path = "media_decisions_terminal/successor_files.rs"]
+mod successor_files;
+#[path = "media_decisions_terminal/successor_use.rs"]
+mod successor_use;
 #[path = "media_decisions_terminal/suggestions.rs"]
 mod suggestions;

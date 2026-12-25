@@ -56,18 +56,6 @@ fn slot(row: &Record) -> Result<Value, Fault> {
     Ok(slot)
 }
 
-pub(super) async fn target_candidates(
-    db: &mut PgConnection,
-    item: &Record,
-    target: &Record,
-) -> Result<Vec<Record>, Fault> {
-    let mut candidates = Vec::new();
-    for id in array(&target.body["candidate_ids"]) {
-        candidates.push(super::child(db, item, media::CANDIDATE, id, "item_id").await?);
-    }
-    Ok(candidates)
-}
-
 pub(super) async fn save_target(
     db: &mut PgConnection,
     item: &Record,
@@ -320,7 +308,7 @@ async fn candidate(
     } = position;
     let row = &rows[index];
     let mut candidates = match previous {
-        Some(previous) => target_candidates(db, item, previous).await?,
+        Some(previous) => media::targets::target_candidates(db, item, previous).await?,
         None => Vec::new(),
     };
     let mut slots = vec![slot(row)?];

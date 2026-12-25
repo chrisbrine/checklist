@@ -415,9 +415,10 @@ pub(super) async fn attach_target(
     Ok(())
 }
 
+/// Each file still lies as the capture recorded it. A successor has borrowed files of the ticket of
+/// its predecessor, so the file's own ticket counts and not the one that the round names now.
 pub(super) async fn check_target(
     db: &mut PgConnection,
-    round: &Record,
     target: &Record,
     slots: &[&Value],
 ) -> Result<(), Fault> {
@@ -433,7 +434,7 @@ pub(super) async fn check_target(
                AND r.representation='original' AND r.active
                AND NOT EXISTS (SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id=o.id AND d.state='admitted')
              FOR SHARE OF o,r",
-        ).bind(id).bind(round.project()).bind(round.body["task_id"].as_str())
+        ).bind(id).bind(target.project()).bind(slot["object_ticket_id"].as_str())
             .bind(slot["object_version"].as_i64()).bind(slot["size"].as_i64()).bind(hash)
             .bind(target.id()).fetch_optional(&mut *db).await?.is_some();
         if !exists {

@@ -11,7 +11,7 @@ use checklist_store_media_decisions::Method as M;
 use serde_json::{Value, json};
 
 /// A project whose agents may change rounds.
-async fn worker() -> Deletions {
+pub(crate) async fn worker() -> Deletions {
     let worker = Deletions::new(SLICE).await;
     let allowed = "UPDATE checklist.projects SET agent_rule_changes='allowed' WHERE id=$1";
     let allowed = sqlx::query(allowed).bind(PROJECT);
@@ -46,7 +46,7 @@ pub(crate) async fn change(worker: &Deletions, method: A, round: &Value) {
 }
 
 /// The agent's exact arguments for a successor of the round as it is now.
-async fn arguments(worker: &Deletions, round: &Value, item: &Value) -> Value {
+pub(crate) async fn arguments(worker: &Deletions, round: &Value, item: &Value) -> Value {
     let read = worker.h.header(round, true).await;
     let manifest = &read["manifest"];
     json!({"source_round_id":round,"expected_revision":read["revision"],

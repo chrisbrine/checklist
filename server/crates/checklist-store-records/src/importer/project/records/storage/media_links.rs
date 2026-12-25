@@ -7,7 +7,7 @@ use crate::importer::{
     project::source_row,
     project::{Page, opt_pg_text, pg_text},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -147,12 +147,44 @@ async fn target_objects(
     for candidate in list(&target["candidate_ids"])? {
         let line = source(db, "media_candidate", project, pg_text(candidate)?).await?;
         let candidate = Record::new(&line)?;
-        if candidate.body["item_id"] != target["item_id"] {
+        if !may_show(db, project, target.clone(), &candidate).await? {
             return Err(Error::Conflict("media target candidate item"));
         }
         objects.extend(imported_edges(db, "media_candidate", project, candidate.id).await?);
     }
     Ok(objects)
+}
+
+/// A target shows candidates of its own item. A successor's item also keeps those that the target
+/// of its predecessor names, item by item back to the candidate's own.
+async fn may_show(
+    db: &mut Target<'_>,
+    project: &str,
+    mut target: Value,
+    candidate: &Record<'_>,
+) -> Result<bool> {
+    let mut seen = BTreeSet::new();
+    while candidate.body["item_id"] != target["item_id"] {
+        let line = source(db, "media_item", project, pg_text(&target["item_id"])?).await?;
+        let item = Record::new(&line)?.body;
+        let Some(previous) = opt_pg_text(&item["predecessor_target_id"])? else {
+            return Ok(false);
+        };
+        let kept = source(db, "media_item_target", project, previous).await?;
+        target = Record::new(&kept)?.body.clone();
+        let named = list(&target["candidate_ids"])?.contains(&json!(candidate.id));
+        let fresh = seen.insert(previous.to_owned());
+        if [
+            named,
+            fresh,
+            target["item_id"] == item["predecessor_item_id"],
+        ]
+        .contains(&false)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 async fn objects_at_target(

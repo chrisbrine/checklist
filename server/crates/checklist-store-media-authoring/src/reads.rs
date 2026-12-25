@@ -201,10 +201,7 @@ fn round_states(value: Option<&Value>) -> Result<Vec<&str>, Fault> {
                 .as_array()
                 .filter(|a| (1..=5).contains(&a.len()))
                 .ok_or_else(|| Fault::rule("INVALID_INPUT"))?;
-            if values
-                .iter()
-                .any(|v| v.as_str().is_none_or(|s| !STATES.contains(&s)))
-            {
+            if !values.iter().all(|v| STATES.iter().any(|s| v == *s)) {
                 return Err(Fault::rule("INVALID_INPUT"));
             }
             STATES
@@ -218,15 +215,8 @@ fn round_states(value: Option<&Value>) -> Result<Vec<&str>, Fault> {
 
 async fn owner_rounds(db: &mut PgConnection, project: &str, args: &Value) -> Result<Value, Fault> {
     let record = from_arg(db, project, TYPE, &args["type_id"]).await?;
-    let state = args
-        .get("state")
-        .map(|v| {
-            v.as_str()
-                .filter(|s| STATES.contains(s))
-                .ok_or_else(|| Fault::rule("INVALID_INPUT"))
-        })
-        .transpose()?
-        .unwrap_or("draft");
+    let state = json!([args.get("state").unwrap_or(&json!("draft"))]);
+    let state = round_states(Some(&state))?;
     let offset = bound(args, "offset", 0, 0, 10_000)?;
     let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "{} WHERE project_id=$1 AND family='media_round'
@@ -235,7 +225,7 @@ async fn owner_rounds(db: &mut PgConnection, project: &str, args: &Value) -> Res
     )))
     .bind(project)
     .bind(record.id())
-    .bind(state)
+    .bind(state[0])
     .bind(offset)
     .fetch_all(&mut *db)
     .await?;

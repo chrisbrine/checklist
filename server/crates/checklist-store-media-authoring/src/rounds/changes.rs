@@ -8,7 +8,7 @@ use crate::{
     records::{child, from_arg, new_record, required, visible_round},
     replace_head, revision,
     schema::Definition,
-    targets::{ShapeInput, candidates, save_target, target_candidates, target_shape},
+    targets::{ShapeInput, candidates, save_target, target_shape},
     text, types,
 };
 use checklist_store_core::{Error, media_round_refusal};
@@ -305,13 +305,8 @@ async fn edit_item(
         &definition.body["schema"],
         round.body["type_id"].as_str().ok_or(Error::Conflict)?,
     )?;
-    let captured = if let Some(input) = args.get("candidates") {
-        candidates(db, &item, &schema, input, auth).await?
-    } else if let Some(previous) = &previous {
-        target_candidates(db, &item, previous).await?
-    } else {
-        Vec::new()
-    };
+    let input = args.get("candidates");
+    let captured = candidates(db, (&item, previous.as_ref()), &schema, input, auth).await?;
     let metadata = args
         .get("metadata")
         .or_else(|| previous.as_ref().and_then(|t| t.body.get("metadata")));

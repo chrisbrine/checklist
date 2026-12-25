@@ -247,7 +247,7 @@ impl Publication<'_> {
         if let Some(hash) = &mut self.ready_hash {
             hash.push(item.id(), item.revision(), old.id(), old.revision())?;
         }
-        files::check_target(db, self.round, &old, &capture::slots(&candidates)).await?;
+        files::check_target(db, &old, &capture::slots(&candidates)).await?;
         shape["published_from_target_id"] = json!(old.id());
         shape["manifest_id"] = json!(self.manifest_id);
         let target =
@@ -379,7 +379,7 @@ async fn target_shape(
     context: &Record,
     historical: bool,
 ) -> Result<(Vec<Record>, Value), Fault> {
-    let candidates = capture::target_candidates(db, item, target).await?;
+    let candidates = media::targets::target_candidates(db, item, target).await?;
     let context_signature = capture::effective_signature(db, context, item.id()).await?;
     let input = media::ShapeInput {
         item_id: item.id(),

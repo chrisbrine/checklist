@@ -16,7 +16,7 @@ pub(super) async fn included(
             return Err(rule("MEDIA_BASIS_CHANGED"));
         }
         let carry = carry_record(db, project, source, &item, &target, entry).await?;
-        let candidates = target_candidates(db, &item, &target).await?;
+        let candidates = media::targets::target_candidates(db, &item, &target).await?;
         included.push(Included {
             item,
             target,

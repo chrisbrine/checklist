@@ -1,12 +1,13 @@
+mod candidates;
+
+pub(super) use candidates::candidates;
+pub use candidates::target_candidates;
+
 use super::{
-    Admission, CANDIDATE, CONTEXT, DEFINITION, Fault, ITEM, MANIFEST, Record, TARGET, array,
-    get_record, id, insert_record,
-    records::{child, new_record, required},
+    Admission, CANDIDATE, CONTEXT, DEFINITION, Fault, Record, TARGET, array, insert_record,
+    records::{new_record, required},
 };
-use super::{
-    canonical::{canonical, manifest_basis, signature},
-    schema::Definition,
-};
+use super::{canonical::canonical, schema::Definition};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use checklist_domain::{
     identity::identifier_valid,
@@ -15,100 +16,6 @@ use checklist_domain::{
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
-
-pub(super) async fn candidates(
-    db: &mut PgConnection,
-    item: &Record,
-    definition: &Definition<'_>,
-    input: &Value,
-    auth: &Admission,
-) -> Result<Vec<Record>, Fault> {
-    let values = input
-        .as_array()
-        .filter(|values| values.len() <= definition.max_candidates)
-        .ok_or_else(|| Fault::rule("INVALID_INPUT"))?;
-    let mut result = Vec::new();
-    let mut existing = BTreeSet::new();
-    for value in values {
-        if value.as_object().is_none_or(|obj| obj.len() != 1) {
-            return Err(Fault::rule("INVALID_INPUT"));
-        }
-        if let Some(candidate) = value.get("candidate_id") {
-            let candidate = id(candidate)?;
-            if !existing.insert(candidate) {
-                return Err(Fault::rule("INVALID_INPUT"));
-            }
-            let candidate = get_record(db, item.project(), CANDIDATE, candidate).await?;
-            if candidate.body["item_id"] != item.id() {
-                return Err(Fault::rule("FORBIDDEN"));
-            }
-            result.push(candidate);
-            continue;
-        }
-        let content = inline_slots(value, definition)?;
-        let record = new_record(
-            CANDIDATE,
-            item.project(),
-            json!({"round_id":item.body["round_id"],
-            "item_id":item.id(),"content_signature":signature(&content),"slots":content}),
-            vec![item.reference()],
-            auth,
-        );
-        insert_record(db, &record, auth.proof).await?;
-        result.push(record);
-    }
-    result.sort_by(|a, b| a.id().cmp(b.id()));
-    Ok(result)
-}
-
-fn inline_slots(value: &Value, definition: &Definition<'_>) -> Result<Value, Fault> {
-    let slots = value["slots"]
-        .as_array()
-        .filter(|slots| (1..=8).contains(&slots.len()))
-        .ok_or_else(|| Fault::rule("INVALID_INPUT"))?;
-    let mut content = Vec::new();
-    let mut seen = BTreeSet::new();
-    for slot in slots {
-        if slot.as_object().is_none_or(|obj| {
-            obj.len() != 2 || !obj.contains_key("slot_id") || !obj.contains_key("text")
-        }) {
-            return Err(Fault::rule("MEDIA_CAPTURE_REQUIRED"));
-        }
-        let slot_id = super::text(&slot["slot_id"], 256)?;
-        if !seen.insert(slot_id) || definition.slot_kind(slot_id) != Some("text") {
-            return Err(Fault::rule("INVALID_INPUT"));
-        }
-        let text = slot["text"]
-            .as_str()
-            .filter(|s| s.len() <= MAX_INLINE_TEXT_BYTES)
-            .ok_or_else(|| Fault::rule("INVALID_INPUT"))?;
-        content.push(json!({"slot_id":slot_id,"text":text,"sha256":sha256(text.as_bytes()),"encoding":"utf-8-exact-v1"}));
-    }
-    content.sort_by(|a, b| a["slot_id"].as_str().cmp(&b["slot_id"].as_str()));
-    Ok(Value::Array(content))
-}
-
-pub async fn target_candidates(
-    db: &mut PgConnection,
-    item: &Record,
-    target: &Record,
-) -> Result<Vec<Record>, Fault> {
-    let mut result = Vec::new();
-    for candidate in array(&target.body["candidate_ids"]) {
-        result.push(
-            child(
-                db,
-                item.project(),
-                CANDIDATE,
-                id(candidate)?,
-                "item_id",
-                item.id(),
-            )
-            .await?,
-        );
-    }
-    Ok(result)
-}
 
 pub struct ShapeInput<'a> {
     pub item_id: &'a str,
@@ -341,63 +248,6 @@ pub async fn save_target(
     let target = new_record(TARGET, item.project(), shape, refs, auth);
     insert_record(db, &target, auth.proof).await?;
     Ok(target)
-}
-
-/// Build the canonical immutable manifest body from exact, scoped members.
-/// Publication admits the selected target set and advances the round separately.
-pub fn build_manifest(
-    round: &Record,
-    definition: &Record,
-    context: &Record,
-    targets: &[(&Record, &Record)],
-) -> Result<Value, Fault> {
-    if definition.family != DEFINITION
-        || context.family != CONTEXT
-        || definition.project() != round.project()
-        || context.project() != round.project()
-        || context.body["round_id"] != round.id()
-        || context.body["type_revision_id"] != definition.id()
-    {
-        return Err(Fault::rule("MEDIA_CONTEXT_CHANGED"));
-    }
-    let mut members = Vec::new();
-    let mut unique = BTreeSet::new();
-    for (item, target) in targets {
-        if item.family != ITEM
-            || target.family != TARGET
-            || item.project() != round.project()
-            || target.project() != round.project()
-            || item.body["round_id"] != round.id()
-            || target.body["item_id"] != item.id()
-            || target.body["type_revision_id"] != definition.id()
-            || target.body["context_id"] != context.id()
-            || target.body["publication_ready"] != true
-            || !unique.insert(item.id())
-        {
-            return Err(Fault::rule("MEDIA_MANIFEST_CHANGED"));
-        }
-        members.push(
-            json!({"item_id":item.id(),"target_id":target.id(),"target_revision":target.revision(),
-            "review_basis_signature":required(&target.body,"review_basis_signature")?}),
-        );
-    }
-    let mut basis = manifest_basis(round.id(), definition.id(), context.id(), members);
-    let bytes = canonical(&basis);
-    basis["digest"] = json!(sha256(&bytes));
-    basis["canonical_basis_base64"] = json!(STANDARD.encode(bytes));
-    let mut references = vec![
-        round.reference(),
-        definition.reference(),
-        context.reference(),
-    ];
-    for (item, target) in targets {
-        references.extend([item.reference(), target.reference()]);
-    }
-    if let Some(id) = round.body["manifest_id"].as_str() {
-        references.push(json!({"type":MANIFEST,"id":id,"revision":1}));
-    }
-    basis["record_references"] = json!(references);
-    Ok(basis)
 }
 
 #[cfg(test)]

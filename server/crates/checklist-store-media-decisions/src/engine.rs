@@ -13,7 +13,7 @@ mod terminal;
 pub use checklist_domain::media_decisions::{METHODS, Method};
 pub use deletion::{check_deletion_projection, project_deletion_result, recheck_round_item};
 pub use examples::approved_example;
-pub use successor::target_candidates;
+pub use media::targets::target_candidates;
 pub use terminal::{TerminalMediaNotes, ticket_terminated};
 mod warning_dispatch;
 
@@ -23,7 +23,7 @@ use checklist_store_core::media_round_refusal;
 pub use checklist_store_media_authoring::Fault;
 use checklist_store_media_authoring::{self as media, Admission, Record, get_record};
 pub use checklist_store_retention_effects::ReceiptScan;
-pub use context::apply as apply_context;
+pub use context::{apply as apply_context, build_manifest};
 pub use decisions::apply as apply_decision;
 pub use deletion::{
     Context as DeletionContext, Prepared as PreparedDeletionPlan, Step as DeletionStep,
