@@ -136,19 +136,21 @@ struct MediaPieces {
     let others: [Piece]
     /// Originals that the page cannot draw, such as a sound or a document.
     let rest: [MediaOriginal]
-    /// The names of the candidates by their place, when the owner chooses between several.
-    let names: [Int: String]
+    /// The names of the candidates by their place.
+    let names: [String]
 
     init(_ originals: [MediaOriginal], item: WatchValue, schema: WatchValue) {
         rest = originals.filter { $0.canInspect && ($0.inlineText != nil || TakeKind(name: $0.name) == nil) }
         let layout = schema["layout"], one = layout["reference_slot_id"].string.map { [$0] } ?? []
         let order = layout["reference_slot_ids"].array.compactMap(\.string) + one
         let slots = Self.slots(item), own = layout["primary_slot_id"].string
-        var names: [Int: String] = [:]
-        let files = originals.filter { $0.inlineText == nil }.map { original -> (TakeFile<MediaOriginal>, name: String) in
-            let uses = slots[original.reference] ?? [], reference = uses.last.flatMap { Self.reference($0, in: order, schema) }
-            let place = Self.candidate(of: original.reference, in: item), name = place.map { MediaReview.candidate($0, file: original.name) }
-            if let place, reference == nil { names[place] = name }
+        let known = originals.filter { $0.inlineText == nil }.map { original in
+            let uses = slots[original.reference] ?? []
+            return (original, uses, reference: uses.last.flatMap { Self.reference($0, in: order, schema) }, place: Self.candidate(of: original.reference, in: item))
+        }
+        let names = TakeKind.names(of: item["target"]["candidate_ids"].array.count, known.filter { $0.reference == nil }.map { ($0.place, $0.0.name) })
+        let files = known.map { original, uses, reference, place -> (TakeFile<MediaOriginal>, name: String) in
+            let name = place.map { names[$0] }
             var file = TakeFile(original, name: original.name, reference: reference, candidate: name,
                                 issue: original.canInspect ? nil : ownerIssue(MediaInspectionIssue.heldVersionMissing))
             file.isOwn = own.map(uses.contains)

@@ -5,6 +5,7 @@ import SwiftUI
 import XCTest
 @testable import ChecklistApp
 @testable import ChecklistMedia
+import ChecklistStyle
 @testable import ChecklistTransport
 
 @MainActor

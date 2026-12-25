@@ -20,10 +20,45 @@ package extension EnvironmentValues {
 package struct MediaPickers<Content: View>: View {
     @Environment(\.hidesMediaPickers) private var isHidden
     private let content: () -> Content
+    private let next: (() -> Void)?
 
-    package init(@ViewBuilder content: @escaping () -> Content) { self.content = content }
+    /// `next` opens another review that waits. The simple page offers it in place of the pickers.
+    package init(next: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content) { (self.next, self.content) = (next, content) }
 
-    package var body: some View { if !isHidden { content() } }
+    package var body: some View {
+        if !isHidden { content() } else if let next { Button("Next review", action: next).buttonStyle(.link) }
+    }
+}
+
+/// Says that the saved filter leaves items out of the simple page, which shows no filter.
+package struct MediaFilteredNotice: View {
+    private let showAll: () -> Void
+
+    package init(showAll: @escaping () -> Void) { self.showAll = showAll }
+
+    package var body: some View {
+        HStack {
+            Text("A filter hides some items.").foregroundStyle(.secondary)
+            Button("Show all", action: showAll).buttonStyle(.link)
+        }.checklistFont(.caption)
+    }
+}
+
+package struct MediaRoundAccess {
+    package let refresh: UUID?
+    package let historyOnly: Bool
+
+    package init(refresh: UUID? = nil, historyOnly: Bool = false) { (self.refresh, self.historyOnly) = (refresh, historyOnly) }
+
+    package var allowsWrites: Bool { !historyOnly }
+
+    package func allows(_ sheet: MediaRoundSheet) -> Bool { allowsWrites || sheet == .group }
+}
+
+package enum MediaRoundSheet: String, Identifiable {
+    case item, link, intake, publication, bulk, cancel, close, group, archive, send, rework, successor, delete
+
+    package var id: String { rawValue }
 }
 
 /// Says that this visit does not use the saved filter.

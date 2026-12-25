@@ -38,18 +38,3 @@ enum MediaRoundPresentation: Equatable {
 enum MediaTakeTitle {
     static func make(_ row: MediaRow) -> String { MediaTakeLabel.text(row.record["metadata"]) ?? row.title }
 }
-
-struct MediaRoundAccess {
-    var refresh: UUID?
-    var historyOnly = false
-
-    var allowsWrites: Bool { !historyOnly }
-
-    func allows(_ sheet: MediaRoundSheet) -> Bool { allowsWrites || sheet == .group }
-}
-
-enum MediaRoundSheet: String, Identifiable {
-    case item, link, intake, publication, bulk, cancel, close, group, archive, send, rework, successor, delete
-
-    var id: String { rawValue }
-}

@@ -79,7 +79,8 @@ package struct MediaWorkspace: View {
     }
 
     @ViewBuilder private var top: some View {
-        MediaPickers { header }
+        let next = configuration.waiting?.next(after: location?.round.id)
+        MediaPickers(next: next.map { take in { Task { await locate(take) } } }) { header }
         ForEach([configuration.waitingIssue, notice].compactMap { $0 }, id: \.self) { MediaError(message: $0) }
     }
 

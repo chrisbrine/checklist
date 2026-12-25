@@ -48,6 +48,10 @@ final class MediaReviewRouteTests: XCTestCase {
             XCTAssertEqual(waiting.summary, "3 reviews wait for your decision")
             let empty = try await MediaWaiting.read(MediaClient(client: api.client, project: "empty"))
             XCTAssertEqual(empty.summary, "No review waits for your decision")
+            XCTAssertNil(empty.next(after: "video-round"))
+            XCTAssertEqual(["retired-round", "video-round", "story-round", "decided-round"].map { waiting.next(after: $0) },
+                           ["video-take", "draft-take", "old-take", "old-take"])
+            XCTAssertNil(MediaWaiting(takes: Array(waiting.takes.prefix(1))).next(after: "retired-round"), "The only review has no next one")
         }
         XCTAssertEqual(network.queries.count, 4)
         XCTAssertTrue(network.queries.allSatisfy { $0.contains("owner_inbox_kind=media") && $0.contains("owner_inbox_status=open") })

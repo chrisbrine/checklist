@@ -12,6 +12,16 @@ package struct MediaWaiting: Sendable {
 
     private var reviews: Int { Set(takes.map { $0.record["round_id"].string.opaqueID }).count }
 
+    /// The first take of the review after this one, when another review waits.
+    func next(after round: String?) -> String? {
+        let firsts = takes.reduce(into: [(round: OpaqueID?, take: String)]()) { list, take in
+            let round = take.record["round_id"].string.opaqueID
+            if !list.contains(where: { $0.round == round }) { list.append((round, take.id.id)) }
+        }
+        let place = firsts.firstIndex { $0.round == round.opaqueID }
+        return firsts.count > (place == nil ? 0 : 1) ? firsts[((place ?? -1) + 1) % firsts.count].take : nil
+    }
+
     var summary: String {
         let items = takes.count > reviews ? ", with \(takes.count) items" : ""
         return switch reviews {

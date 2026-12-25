@@ -315,9 +315,14 @@ layouts and `generic` types with an image slot:
   picture stand in one row while each is at least 180 points wide, else in two columns.
 - The page shows the round's title, the pictures and the decision. The pickers, the
   settings and the round's actions come with Options. Errors always show.
-- When an item has several candidates, each has a Pick button that approves it with one
-  press. A candidate goes by its file name when that is plain words, such as
-  `Painted theater.png`, else by its number. The order is the same on every card.
+- In an open round, an item with several candidates has a Pick button for each that
+  approves it with one press. A Draft offers its publication first, like other cards.
+- Candidates go by their file names when those are plain words, such as
+  `Painted theater.png`, and tell all of them apart. Else every candidate has its number.
+  The order of names is the same on every card. The suggested one says so.
+- When another review waits, Next review opens it. When a filter leaves items out, the
+  page says so and offers Show all.
+- The page starts at its title. An alert for one item brings that item into view.
 - Items are in the order of their titles, unless the owner chose another one.
 - A still picture never pauses, so Reduce Motion does not hold up its decision. The card
   has no Play button and no Keep button: the suggested choice does the same as Keep.

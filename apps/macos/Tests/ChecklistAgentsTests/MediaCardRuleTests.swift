@@ -123,12 +123,17 @@ final class MediaCardRuleTests: XCTestCase {
         XCTAssertEqual(columns(1_300, 4, still: false), 2, "Moving takes keep two columns")
     }
 
-    func testAPlainFileNameNamesItsCandidate() {
-        XCTAssertEqual(MediaReview.candidate(1, file: "Painted theater.png"), "Painted theater")
-        for file in ["goblin-oils-qwen-s2_00001_.png", "front.png", "Painted theater.mp4", "Look 2.png"] {
-            XCTAssertEqual(MediaReview.candidate(1, file: file), "Candidate 2", file)
+    /// Two choices with one name would let the owner approve another picture than the one that the button names.
+    func testCandidatesGoByTheirFileNamesOnlyWhenThoseTellThemApart() {
+        let numbers = ["Candidate 1", "Candidate 2"], oils = "Old master oils.png"
+        func names(_ files: String...) -> [String] { TakeKind.names(of: 2, files.enumerated().map { ($0, $1) }) }
+        XCTAssertEqual(names(oils, "Painted theater.png"), ["Old master oils", "Painted theater"])
+        XCTAssertEqual(TakeKind.names(of: 2, [(1, "Painted theater.png"), (0, oils)]), ["Old master oils", "Painted theater"])
+        for other in [oils, "old Master oils.jpg", "goblin-oils-qwen-s2_00001_.png", "front.png", "Painted theater.mp4", "Look 2.png"] {
+            XCTAssertEqual(names(oils, other), numbers, other)
         }
-        XCTAssertEqual(MediaReview.candidate(0), "Candidate 1")
+        XCTAssertEqual(names(oils), numbers, "A candidate without a picture")
+        XCTAssertEqual(TakeKind.names(of: 2, [(0, oils), (1, "Painted theater.png"), (1, "Second page.png")]), numbers, "A candidate with two pictures")
     }
 
     func testThePicturesShrinkBeforeTheDecisionLeavesTheScreen() {

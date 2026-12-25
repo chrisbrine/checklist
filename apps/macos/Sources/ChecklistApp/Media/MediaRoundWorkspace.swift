@@ -64,6 +64,7 @@ struct MediaRoundWorkspace: View {
         if presentation(header) == .pictures { heading(header) }
         controls.environment(\.hidesMediaPickers, isSimple(header))
         if !isSimple(header) { toolbar(header) }
+        if isSimple(header), listing.hasFilter, !page.isEmpty { MediaFilteredNotice { listing = listing.filtered(like: .init()) } }
         if let setAside { MediaFilterNotice { listing = listing.filtered(like: setAside) } }
     }
 

@@ -13,8 +13,15 @@ package enum TakeKind {
         else { return nil }
     }
 
-    /// The name of a picture whose file name is plain words, such as “Painted theater.png”.
-    package static func plainName(ofImage file: String) -> String? {
+    /// The names of the candidates of an item, by their place. A picture goes by its file name when that is plain words, such as
+    /// “Painted theater.png”. The names must tell all candidates apart, else each one has its number.
+    package static func names(of count: Int, _ pictures: [(place: Int?, file: String)]) -> [String] {
+        let named = pictures.sorted { ($0.place ?? -1) < ($1.place ?? -1) }, names = named.compactMap { plainName($0.file) }
+        let isClear = named.map(\.place) == Array(0..<count) && Set(names.map { $0.lowercased() }).count == count
+        return isClear ? names : (0..<count).map { "Candidate \($0 + 1)" }
+    }
+
+    private static func plainName(_ file: String) -> String? {
         let name = (file as NSString).deletingPathExtension
         guard Self(name: file) == .image, name.count <= 40, name.contains(" ") else { return nil }
         return name.allSatisfy { $0.isLetter || $0 == " " } ? name : nil
