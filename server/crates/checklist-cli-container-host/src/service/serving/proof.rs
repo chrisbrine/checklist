@@ -182,7 +182,10 @@ impl ClaudeCalls {
     ) -> Result<ConversationTarget, Unproven> {
         let target = found.map_err(|refusal| Unproven {
             refusal,
-            reason: "no single transcript holds the call, and no proved conversation can stand in",
+            reason: match refusal {
+                Refusal::TranscriptLimit => "the transcript folder has more entries than one look may read",
+                _ => "no single transcript holds the call, and no proved conversation can stand in",
+            },
             waited,
         })?;
         if target.subagent.is_none() {

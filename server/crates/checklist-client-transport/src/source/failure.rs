@@ -109,6 +109,7 @@ pub fn sign_refusal(error: io::Error) -> CaptureFailure {
         | "CODEX_ROLLOUT_MISSING"
         | "CODEX_ROLLOUT_UNPROVEN"
         | "AMBIGUOUS_SESSION"
+        | "TRANSCRIPT_LIMIT"
         | "UNKNOWN_PROCESS" => (
             "provider_thread_binding_changed",
             "Source attestation refused: provider thread or workspace binding could not be re-verified.",

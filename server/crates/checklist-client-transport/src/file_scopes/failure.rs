@@ -76,6 +76,7 @@ impl FileScopeFailure {
             | "CODEX_ROLLOUT_MISSING"
             | "CODEX_ROLLOUT_UNPROVEN"
             | "AMBIGUOUS_SESSION"
+            | "TRANSCRIPT_LIMIT"
             | "UNKNOWN_PROCESS" => Self::refused(
                 "provider_thread_binding_changed",
                 "The broker could not confirm the original provider thread.",

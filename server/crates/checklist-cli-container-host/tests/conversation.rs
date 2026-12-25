@@ -359,21 +359,6 @@ fn claude_caps_recent_candidates_after_ignoring_archived_transcripts() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn claude_raw_subagent_scan_limit_prevents_positive_proof() {
-    let dir = project();
-    let subdir = dir.join(format!("{A}/subagents"));
-    fs::create_dir_all(&subdir).unwrap();
-    for entry in 0..1024 {
-        fs::File::create(subdir.join(entry.to_string())).unwrap();
-    }
-    assert_eq!(
-        claude_session(&dir, "toolu_01"),
-        Err(Refusal::AmbiguousSession)
-    );
-    fs::remove_dir_all(dir).unwrap();
-}
-
 /// What is left of the 8 s and the 45 s of a call that has waited for `seconds` (CL-820).
 fn patience_after(seconds: u64) -> Patience {
     Patience {

@@ -15,8 +15,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
-/// Maximum directory entries inspected when scanning a Claude project directory.
-pub const MAX_DIR_ENTRIES: usize = 1024;
+/// Maximum directory entries inspected when scanning a Claude project directory. Claude keeps a file
+/// and often a folder for each conversation and removes none, so a busy project passed 1,024
+/// entries after two weeks (CL-878). At that pace this limit lasts more than a year.
+pub const MAX_DIR_ENTRIES: usize = 32_768;
 const TOOL_PREFIX: &str = "mcp__checklist__";
 
 /// Check the bounded Claude identifier syntax.
@@ -46,19 +48,35 @@ pub fn is_recent(changed: SystemTime, now: SystemTime, window: Duration) -> bool
         .map_or(true, |age| age <= window)
 }
 
-/// Visit up to `MAX_DIR_ENTRIES` entries in `entries`, returning `false` on truncation or error.
+/// What a look at a directory covered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scan {
+    /// Every entry.
+    Complete,
+    /// Not an entry that could not be read.
+    Unreadable,
+    /// Not the entries after the first `MAX_DIR_ENTRIES`.
+    OverLimit,
+}
+
+/// Visit up to `MAX_DIR_ENTRIES` entries in `entries`.
 pub fn scan_directory(
     mut entries: fs::ReadDir,
     mut visit: impl FnMut(fs::DirEntry) -> io::Result<()>,
-) -> bool {
-    let mut complete = true;
+) -> Scan {
+    let mut covered = Scan::Complete;
     for _ in 0..MAX_DIR_ENTRIES {
         let Some(entry) = entries.next() else {
-            return complete;
+            return covered;
         };
-        complete &= entry.and_then(&mut visit).is_ok();
+        if entry.and_then(&mut visit).is_err() {
+            covered = Scan::Unreadable;
+        }
     }
-    false
+    match entries.next() {
+        None => covered,
+        Some(_) => Scan::OverLimit,
+    }
 }
 
 /// Open `path` via `open`, verify regular file, optional `(dev, ino)` identity, and recency.

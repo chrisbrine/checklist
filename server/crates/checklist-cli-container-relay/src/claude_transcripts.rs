@@ -146,6 +146,9 @@ pub fn session(
         return Err(Refusal::NoSessionId);
     }
     let files = newest_transcripts(access, dir, now)?;
+    if files.over_limit {
+        return Err(Refusal::TranscriptLimit);
+    }
     let (mut incomplete, mut found) = (files.truncated, None);
     for transcript in files.entries {
         match transcript_matches(access, dir, &transcript, (tool_use_id, seen), now)? {

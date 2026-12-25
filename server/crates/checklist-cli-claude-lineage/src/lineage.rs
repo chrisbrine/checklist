@@ -210,7 +210,7 @@ fn unique_successor(
             return false;
         }
     }
-    false
+    entries.next().is_none()
 }
 
 fn sibling_allows(
