@@ -33,13 +33,16 @@ pub fn write_outcome(code: Option<&str>, out: Option<&str>, d: &Value, err: bool
 }
 fn error_write_outcome(code: &str, out: Option<&str>, rec: bool) -> WriteOutcome {
     match code {
-        "OPERATION_INTERRUPTED" if rec => RejectedBeforeExecution,
+        "OPERATION_INTERRUPTED" => interrupted_outcome(out, rec),
         "NOT_FOUND" if !matches!(out, Some("rejected" | "failed")) => RejectedBeforeExecution,
         c if has(STALE, c) => StaleInputs,
         c if has(UNKNOWN, c) => Unknown,
         c if has(PRE, c) || unproven(c) => RejectedBeforeExecution,
         _ => TerminalFailure,
     }
+}
+fn interrupted_outcome(out: Option<&str>, rec: bool) -> WriteOutcome {
+    if out.is_none() { Unknown } else if rec { RejectedBeforeExecution } else { TerminalFailure }
 }
 pub fn intent_policy(code: &str, out: WriteOutcome, d: &Value, id: bool) -> (bool, IntentPolicy) {
     match out {
@@ -84,9 +87,7 @@ pub fn decorate_client_reply(mut reply: Value, command: Option<&str>) -> Value {
     let [f, res, t, advice, desc] = client_rule(code, msg, (out, pol, cmd.is_some()));
     let mut rec = json!({"code":code,"write_outcome":out,"affected":{"resource":res},
         "retry":{"retryable":retry,"intent_policy":pol,"advice":advice}});
-    if let Some(f) = (!f.is_empty()).then_some(f).or_else(|| d["field"].as_str()) {
-        rec["affected"]["field"] = json!(f);
-    }
+    if let Some(f) = (!f.is_empty()).then_some(f).or_else(|| d["field"].as_str()) { rec["affected"]["field"] = json!(f); }
     if !t.is_empty() {
         let args = &[json!({}), json!({"command_id": cmd})][usize::from(t == "command_status")];
         rec["next_action"] = json!({"tool":t,"kind":"read","arguments":args,"description":desc});

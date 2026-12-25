@@ -10,6 +10,7 @@ mod page;
 mod plans;
 mod publish;
 mod staged;
+mod state;
 mod wire;
 
 pub use checklist_domain::media_intake::{METHODS, Method};
@@ -101,16 +102,11 @@ async fn write_round(
     project: &str,
     id: &Value,
     auth: &Admission,
-    publication: bool,
+    method: Method,
 ) -> Result<(Record, Record), Fault> {
     let round = get(db, project, media::ROUND, id).await?;
     require_visible(db, &round).await?;
-    match round.body["state"].as_str() {
-        Some("draft") => {}
-        Some("open") if auth.owner || publication => {}
-        Some("open") => return Err(rule("MEDIA_ROUND_NOT_DRAFT")),
-        _ => return Err(rule("MEDIA_ROUND_CLOSED")),
-    }
+    state::accept(&round, method, auth)?;
     let head = get(db, project, media::TYPE, &round.body["type_id"]).await?;
     if !array(&head.body["adoptions"])
         .iter()
@@ -205,7 +201,7 @@ pub async fn inspect_selection(
     args: &Value,
     auth: &Admission,
 ) -> Result<SelectionRows, Fault> {
-    let (round, _) = write_round(db, project, &args["round_id"], auth, false).await?;
+    let (round, _) = write_round(db, project, &args["round_id"], auth, Method::Preview).await?;
     files::inspect(db, &round, &args["sources"], auth).await
 }
 

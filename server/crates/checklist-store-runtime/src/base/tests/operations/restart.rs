@@ -69,7 +69,7 @@ async fn enqueue_control(fixture: &Fixture, method: &str) -> Uuid {
     operation(receipt).id
 }
 
-async fn job_state(fixture: &Fixture, operation: Uuid) -> String {
+pub(super) async fn job_state(fixture: &Fixture, operation: Uuid) -> String {
     sqlx::query_scalar(
         "SELECT state FROM checklist.worker_jobs WHERE kind='operation' AND target_id=$1",
     )

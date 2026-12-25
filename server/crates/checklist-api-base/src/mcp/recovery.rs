@@ -202,6 +202,9 @@ fn advice_for_accepted() -> &'static str {
 }
 fn retry_advice(code: &str, outcome: &str, details: &Value, has_id: bool) -> String {
     match outcome {
+        "terminal_failure" if let Some(advice) = actions::media_round::advice(code, details) => {
+            advice
+        }
         "applied" => applied_advice(code).into(),
         "accepted" => advice_for_accepted().into(),
         "unknown" => unknown_advice(code, details).into(),
@@ -309,5 +312,7 @@ fn terminal_advice(code: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod media_round_tests;
 #[cfg(test)]
 mod tests;

@@ -1,12 +1,12 @@
 mod preparation;
 mod write;
 use super::{
-    Admission, DECISION, Fault, Record, array, get, media, new_record, observe, round, rule, string,
+    Admission, DECISION, Fault, Method, Record, array, get, media, new_record, observe,
+    observed_manifest, round, round_state, rule, string,
 };
 use checklist_domain::media_decisions::text;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeSet;
 use write::write_item;
 
 struct Included {
@@ -22,7 +22,10 @@ pub async fn apply(
     args: &Value,
     auth: &Admission,
 ) -> Result<Value, Fault> {
-    let (source, manifest) = source_manifest(db, project, args, auth).await?;
+    let source = round(db, project, &json!({"round_id":args["source_round_id"]})).await?;
+    round_state(&source, Method::RoundSuccessor)?;
+    observe(db, args, &source, auth, false).await?;
+    let manifest = observed_manifest(db, args, &source).await?;
     let included = preparation::included(db, project, &source, args).await?;
     let Successor {
         round,
@@ -121,70 +124,6 @@ struct Draft<'a> {
     signature: &'a str,
 }
 
-/// Resolve only candidates owned by the item or proved by its exact retained predecessor target.
-/// Repeat the proof when a predecessor itself used candidates from an earlier round.
-pub async fn target_candidates(
-    db: &mut PgConnection,
-    item: &Record,
-    target: &Record,
-) -> Result<Vec<Record>, Fault> {
-    if target.project() != item.project()
-        || target.body["item_id"] != item.id()
-        || target.body["round_id"] != item.body["round_id"]
-    {
-        return Err(rule("NOT_FOUND"));
-    }
-    let mut candidates = Vec::new();
-    for id in array(&target.body["candidate_ids"]) {
-        candidates.push(get(db, item.project(), media::CANDIDATE, id).await?);
-    }
-    let owns = |item: &Record, candidate: &Record| {
-        candidate.body["item_id"] == item.id()
-            && candidate.body["round_id"] == item.body["round_id"]
-    };
-    let mut borrowed = candidates
-        .iter()
-        .filter(|candidate| !owns(item, candidate))
-        .collect::<Vec<_>>();
-    let mut current = item.clone();
-    let mut seen = BTreeSet::from([item.id().to_owned()]);
-    while !borrowed.is_empty() {
-        if !current.body["predecessor_item_id"].is_string()
-            || !current.body["predecessor_target_id"].is_string()
-        {
-            return Err(rule("NOT_FOUND"));
-        }
-        let predecessor = get(
-            db,
-            item.project(),
-            media::ITEM,
-            &current.body["predecessor_item_id"],
-        )
-        .await?;
-        let proof = get(
-            db,
-            item.project(),
-            media::TARGET,
-            &current.body["predecessor_target_id"],
-        )
-        .await?;
-        if !seen.insert(predecessor.id().to_owned())
-            || proof.body["item_id"] != predecessor.id()
-            || proof.body["round_id"] != predecessor.body["round_id"]
-            || borrowed.iter().any(|candidate| {
-                !array(&proof.body["candidate_ids"])
-                    .iter()
-                    .any(|id| id == candidate.id())
-            })
-        {
-            return Err(rule("NOT_FOUND"));
-        }
-        borrowed.retain(|candidate| !owns(&predecessor, candidate));
-        current = predecessor;
-    }
-    Ok(candidates)
-}
-
 struct Successor {
     round: Record,
     review_type: Record,
@@ -192,35 +131,4 @@ struct Successor {
     context: Record,
     signature: String,
     title: String,
-}
-
-async fn source_manifest(
-    db: &mut PgConnection,
-    project: &str,
-    args: &Value,
-    auth: &Admission,
-) -> Result<(Record, Record), Fault> {
-    let source = round(db, project, &json!({"round_id":args["source_round_id"]})).await?;
-    let (id, state) = (&source.body["manifest_id"], source.body["state"].as_str());
-    if !matches!(state, Some("open" | "closed")) || !id.is_string() {
-        return Err(no_successor(state, id));
-    }
-    observe(db, args, &source, auth, false).await?;
-    let manifest = get(db, project, media::MANIFEST, id).await?;
-    let digest = &manifest.body["digest"];
-    let named = args["manifest_id"] == *id && args["manifest_digest"] == *digest;
-    if !named || manifest.body["round_id"] != source.id() {
-        let current = json!({"current_manifest_id":id,"current_manifest_digest":digest});
-        return Err(Fault::Rule("MEDIA_MANIFEST_CHANGED", current));
-    }
-    Ok((source, manifest))
-}
-
-fn no_successor(state: Option<&str>, manifest: &Value) -> Fault {
-    let step = match state {
-        Some("draft") => "Publish this Draft with media_round_publish, or change it as it is.",
-        _ => "Create a new round with media_round_create and add its files with media intake.",
-    };
-    let details = json!({"state":state,"manifest_id":manifest,"allowed_states":["open","closed"],"next_step":step});
-    Fault::Rule("MEDIA_ROUND_NO_SUCCESSOR", details)
 }

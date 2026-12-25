@@ -189,6 +189,34 @@ def report_sort_key(report):
     return (2, 0, 0, run)
 
 
+def tests_text(report):
+    status = report.get("status", "?")
+    return "ok" if status == 0 else f"FAILED (exit {status})"
+
+
+def cleanup_text(report):
+    """How the cleanup of a group ended. A worker that died in it leaves "not finished"."""
+    result = report.get("cleanup", "not reported")
+    seconds = f" ({report['cleanup_s']}s)" if "cleanup_s" in report else ""
+    return (result if result in ("ok", "not reported") else result.upper()) + seconds
+
+
+def result_lines(ordered):
+    """The last lines: which tests failed, and which cleanup is not confirmed."""
+    failed = [report.get("run", "unknown") for report in ordered if tests_text(report) != "ok"]
+    unclean = [report.get("run", "unknown") for report in ordered if report.get("cleanup", "ok") != "ok"]
+    lines = [f"  tests: {'FAILED in ' + ', '.join(failed) if failed else 'ok in all groups'}"]
+    if unclean:
+        lines.append(f"  cleanup: NOT CONFIRMED in {', '.join(unclean)}, so this run does not end with 0")
+    else:
+        lines.append("  cleanup: nothing left behind")
+    return lines
+
+
+def is_confirmed(reports):
+    return all(report.get("status") == 0 and report.get("cleanup", "ok") == "ok" for report in reports)
+
+
 def format_summary(reports):
     """Render per-group and per-gate wall times and PostgreSQL data locations."""
     ordered = sorted(reports, key=report_sort_key)
@@ -213,6 +241,8 @@ def format_summary(reports):
             f"  group {run} (role={role}, slot={slot}, status={status}, "
             f"test={test_s}s/{limit_s}s {within}, total={total_s}s): {gates_list}"
         )
+        lines.append(f"    result: tests {tests_text(report)}, cleanup {cleanup_text(report)}")
+        lines.extend(f"      left behind: {issue}" for issue in report.get("cleanup_issues", ()))
         lines.append(f"    pg: data={pg_data} storage={pg_storage} durability={pg_durability}")
         for entry in report.get("gate_timings", ()):
             lines.append(
@@ -222,15 +252,11 @@ def format_summary(reports):
         lines.append(f"  limit check: FAILED ({', '.join(over_limit)})")
     else:
         lines.append(f"  limit check: all {len(ordered)} group(s) within {GROUP_LIMIT_SECONDS}s")
-    return "\n".join(lines)
+    return "\n".join(lines + result_lines(ordered))
 
 
-def summarize_directory(folder):
-    paths = sorted(Path(folder).glob("*.json"))
-    if not paths:
-        return ""
-    reports = [json.loads(path.read_text()) for path in paths]
-    return format_summary(reports)
+def read_reports(folder):
+    return [json.loads(path.read_text()) for path in sorted(Path(folder).glob("*.json"))]
 
 
 def parse_args(argv):
@@ -255,10 +281,11 @@ def main(argv=None):
     if args.action == "waves":
         print(wave_count(args.gates, slots=args.slots, target_seconds=args.target))
         return 0
-    text = summarize_directory(args.report_dir)
-    if text:
-        print(text)
-    return 0
+    reports = read_reports(args.report_dir)
+    if reports:
+        print(format_summary(reports))
+    # The launcher must not end with 0 when a report says otherwise.
+    return 0 if is_confirmed(reports) else 1
 
 
 if __name__ == "__main__":

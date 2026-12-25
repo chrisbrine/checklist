@@ -114,7 +114,7 @@ class ServiceGateCleanupTests(unittest.TestCase):
 
     def test_timed_out_creation_cannot_confirm_cleanup_from_empty_listing(self):
         result = run_lifecycle("timeout", "owned=false; create_container 6g --name cargo")
-        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.returncode, 124, result.stdout)
         self.assertIn("listed", result.stdout)
         self.assertIn("Could not verify container creation", result.stdout)
         self.assertNotIn("Disposable containers removed.", result.stdout)

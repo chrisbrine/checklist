@@ -2,7 +2,7 @@
 //! handles never enter a media record. Capture and publication update only scoped references.
 
 use super::wire::text;
-use super::{Admission, Fault, Record, array, rule, stored};
+use super::{Admission, Fault, Record, array, rule};
 use checklist_domain::{
     media_authoring::{MAX_INLINE_TEXT_BYTES, sha256},
     media_intake::MAX_SELECTED_BYTES,
@@ -363,95 +363,49 @@ fn object_id(body: &Value) -> Result<Uuid, Fault> {
     serde_json::from_value(body["object_id"].clone()).map_err(|_| rule("CANONICAL_RECORD_INVALID"))
 }
 
-pub(super) async fn reference(
-    db: &mut PgConnection,
-    row: &Record,
-    family: &str,
-) -> Result<(), Fault> {
-    let object = object_id(&row.body)?;
-    insert_link(
-        db,
-        object,
-        row.project(),
-        row.body["object_ticket_id"].as_str(),
-        family,
-        row.id(),
-    )
-    .await
-}
-
-async fn insert_link(
-    db: &mut PgConnection,
-    object: Uuid,
-    project: &str,
-    ticket: Option<&str>,
-    family: &str,
-    id: &str,
-) -> Result<(), Fault> {
-    sqlx::query(
-        "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
-         VALUES($1,$2,$3,'original',$4,$5,true)
-         ON CONFLICT(object_id,ref_kind,ref_id,representation) DO NOTHING",
-    ).bind(object).bind(family).bind(id).bind(project).bind(ticket).execute(db).await?;
-    Ok(())
-}
-
-pub(super) async fn attach_target(
-    db: &mut PgConnection,
-    target: &Record,
-    slots: &[&Value],
-) -> Result<(), Fault> {
-    for slot in slots.iter().filter(|slot| slot["object_id"].is_string()) {
-        insert_link(
-            db,
-            object_id(slot)?,
-            target.project(),
-            slot["object_ticket_id"].as_str(),
-            super::media::TARGET,
-            target.id(),
-        )
-        .await?;
-    }
-    Ok(())
-}
-
+/// Each file still lies as the capture recorded it. A successor has borrowed files of the ticket of
+/// its predecessor, so the file's own ticket counts and not the one that the round names now.
 pub(super) async fn check_target(
     db: &mut PgConnection,
-    round: &Record,
     target: &Record,
-    slots: &[&Value],
+    candidates: &[Record],
 ) -> Result<(), Fault> {
-    for slot in slots.iter().filter(|slot| slot["media_kind"].is_string()) {
-        let id = object_id(slot).map_err(|_| rule("MANAGED_ORIGINAL_UNAVAILABLE"))?;
-        let hash = stored(&slot["sha256"])?;
-        let exists = sqlx::query_scalar::<_, i32>(
-            "SELECT 1 FROM checklist.objects o JOIN checklist.object_references r ON r.object_id=o.id
-             WHERE o.id=$1 AND o.project_id=$2 AND o.ticket_id IS NOT DISTINCT FROM $3
-               AND o.kind='media' AND o.bucket_role='managed' AND o.state='available'
-               AND o.object_version=$4 AND o.size=$5 AND encode(o.sha256,'hex')=$6
-               AND r.project_id=$2 AND r.ref_kind='media_item_target' AND r.ref_id=$7
-               AND r.representation='original' AND r.active
-               AND NOT EXISTS (SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id=o.id AND d.state='admitted')
-             FOR SHARE OF o,r",
-        ).bind(id).bind(round.project()).bind(round.body["task_id"].as_str())
-            .bind(slot["object_version"].as_i64()).bind(slot["size"].as_i64()).bind(hash)
-            .bind(target.id()).fetch_optional(&mut *db).await?.is_some();
-        if !exists {
+    let mut tickets = std::collections::BTreeSet::new();
+    let managed: Vec<&Value> = candidates
+        .iter()
+        .flat_map(|candidate| array(&candidate.body["slots"]))
+        .filter(|slot| slot["media_kind"].is_string())
+        .collect();
+    for slot in &managed {
+        let _ = object_id(slot).map_err(|_| rule("MANAGED_ORIGINAL_UNAVAILABLE"))?;
+        match slot.get("object_ticket_id") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(ticket)) => {
+                tickets.insert(ticket.as_str());
+            }
+            _ => return Err(rule("MANAGED_ORIGINAL_UNAVAILABLE")),
+        }
+    }
+    for ticket in tickets {
+        super::versions::lock_ticket(db, target.project(), Some(ticket))
+            .await
+            .map_err(target_ticket_error)?;
+    }
+    for slot in managed {
+        if super::media::reads::managed_original(db, target, slot)
+            .await?
+            .is_none()
+        {
             return Err(rule("MANAGED_ORIGINAL_UNAVAILABLE"));
         }
     }
     Ok(())
 }
 
-pub(super) async fn release(db: &mut PgConnection, record: &Record) -> Result<(), Fault> {
-    sqlx::query(
-        "UPDATE checklist.object_references SET active=false WHERE project_id=$1 AND ref_kind=$2
-         AND ref_id=$3 AND representation='original' AND active",
-    )
-    .bind(record.project())
-    .bind(record.family)
-    .bind(record.id())
-    .execute(db)
-    .await?;
-    Ok(())
+fn target_ticket_error(error: super::versions::Error) -> Fault {
+    match error {
+        super::versions::Error::Missing => rule("MANAGED_ORIGINAL_UNAVAILABLE"),
+        super::versions::Error::Store(error) => error.into(),
+        _ => rule("OBJECT_STORE_UNAVAILABLE"),
+    }
 }

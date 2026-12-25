@@ -57,14 +57,15 @@ LEFT JOIN LATERAL (
     SELECT jsonb_object_agg(f.id,f.value) AS value FROM (
         -- The order of the owner's own item read: by candidate, then as the candidate lists its files. A
         -- file in several slots stands at its first place, and its last slot says what it is. "take" says
-        -- whether one of them is the slot of the take itself. It is null when the layout names no such slot.
+        -- whether one of them is the slot of the take itself. It is null when the layout names no such slot. The
+        -- takes of a successor belong to the item of its predecessor, and only a proven take gets into a target.
         SELECT file.id,jsonb_build_object('order',min(c.place*1000+slot.place),
             'candidate',CASE WHEN jsonb_path_exists(target.body,'$.candidate_ids[1]') THEN min(c.place) END,
             'take',bool_or(slot.body->>'slot_id'=r.layout->>'primary_slot_id'),
             'reference',r.reference_slots->((array_agg(slot.body->>'slot_id'
                 ORDER BY c.place DESC,slot.place DESC))[1])) AS value
         FROM jsonb_path_query(target.body,'$.candidate_ids[*]') WITH ORDINALITY AS c(id,place)
-        JOIN checklist.media_records m ON m.project_id=s.project_id AND m.id=c.id#>>'{}' AND m.item_id=s.item_id
+        JOIN checklist.media_records m ON m.project_id=s.project_id AND m.id=c.id#>>'{}'
             AND m.family='media_candidate'
         CROSS JOIN LATERAL jsonb_path_query(
             COALESCE(checklist.retention_receipt_payload(m.payload_id),m.details::jsonb),'$.slots[*]')

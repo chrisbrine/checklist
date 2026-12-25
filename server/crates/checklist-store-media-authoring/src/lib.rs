@@ -1,7 +1,6 @@
 //! Transactional media authoring and project-scoped projections.
 
 pub mod canonical {
-    pub(super) use checklist_domain::media_authoring::canonical::manifest_basis;
     pub use checklist_domain::media_authoring::canonical::{ManifestDigest, canonical, signature};
 }
 pub mod lists;
@@ -16,7 +15,7 @@ pub mod targets;
 mod types;
 
 pub use records::{Record, get_record, insert_record, replace_head};
-pub use targets::{ShapeInput, build_manifest, target_preview, target_shape};
+pub use targets::{ShapeInput, target_preview, target_shape};
 
 use self::{canonical::canonical, schema::ShapeError};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -288,12 +287,13 @@ fn revision(args: &Value, record: &Value) -> Result<(), Fault> {
         .filter(|n| (1..=9_007_199_254_740_991).contains(n))
         .ok_or_else(|| Fault::rule("REVISION_REQUIRED"))?;
     if record["revision"].as_i64() != Some(expected) {
-        return Err(Fault::Rule(
-            "REVISION_CONFLICT",
-            json!({"current_revision":record["revision"]}),
-        ));
+        return Err(conflict(json!(record["revision"])));
     }
     Ok(())
+}
+
+fn conflict(revision: Value) -> Fault {
+    Fault::Rule("REVISION_CONFLICT", json!({"current_revision":revision}))
 }
 
 fn pick(value: &Value, keys: &[&str]) -> Value {
@@ -374,10 +374,7 @@ async fn check_tag(
         Ok(data) => data,
         Err(Fault::Rule("MEDIA_TYPE_NOT_ADOPTED", _)) => {
             let record = records::from_arg(db, project, TYPE, &args["type_id"]).await?;
-            return Err(Fault::Rule(
-                "REVISION_CONFLICT",
-                json!({"current_revision":record.revision()}),
-            ));
+            return Err(conflict(json!(record.revision())));
         }
         Err(error) => return Err(error),
     };
@@ -390,10 +387,7 @@ async fn check_tag(
         Some("media:v1"),
     )?;
     if tag.as_str() != Some(&expected) {
-        return Err(Fault::Rule(
-            "REVISION_CONFLICT",
-            json!({"current_revision":data["revision"]}),
-        ));
+        return Err(conflict(json!(data["revision"])));
     }
     Ok(())
 }
@@ -413,11 +407,7 @@ async fn tag_observation(
         }
         TypeAdoptStarter => {
             revision(args, policy)?;
-            let conflict = Fault::Rule(
-                "REVISION_CONFLICT",
-                json!({"current_revision":policy["revision"]}),
-            );
-            return Err(conflict);
+            return Err(conflict(json!(policy["revision"])));
         }
         TypeRevise | TypeAdopt | TypeRetire | TypeRestore => {
             (TypeGet, json!({"type_id":args["type_id"]}))
@@ -442,10 +432,7 @@ async fn tag_observation(
                 id(&args["round_id"])?,
             )
             .await?;
-            return Err(Fault::Rule(
-                "REVISION_CONFLICT",
-                json!({"current_revision":item.revision()}),
-            ));
+            return Err(conflict(json!(item.revision())));
         }
         _ => (
             if auth.owner { RoundHeader } else { RoundGet },

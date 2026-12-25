@@ -7,6 +7,7 @@ use checklist_api_registry::registry::{Access, deployment_routes};
 use checklist_domain::media_authoring::sha256;
 use checklist_object_operations::backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer};
 use checklist_store_media_authoring::{self as media, Record};
+use checklist_store_media_decisions::build_manifest;
 use checklist_store_runtime::media_intake::{MediaIntake, MediaObjects};
 use futures_util::FutureExt;
 use identity_fixture::{Fixture, OTHER_PROJECT, OWNER_ID, PROJECT, RECOVERY_TEST_KEY};
@@ -390,11 +391,8 @@ async fn seed(pool: &PgPool, winner: Uuid, loser: Uuid) {
             "review_basis_base64":"ZXhhY3QtYmFzaXM=","candidate_ids":["winner","loser"]
         }),
     );
-    let manifest = record(
-        media::MANIFEST,
-        "manifest",
-        media::build_manifest(&source, &definition, &context, &[(&item, &target)]).unwrap(),
-    );
+    let body = build_manifest(&source, &definition, &context, &[(&item, &target)]).unwrap();
+    let manifest = record(media::MANIFEST, "manifest", body);
     source.body["manifest_id"] = json!(manifest.id());
     let decision = record(
         "media_owner_decision",

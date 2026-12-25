@@ -12,6 +12,7 @@ use checklist_store_identity::Credentials;
 use checklist_store_media_authoring::{
     self as media, CANDIDATE, CONTEXT, DEFINITION, ITEM, MANIFEST, METHODS, ROUND, TARGET, TYPE,
 };
+use checklist_store_media_decisions::build_manifest;
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -323,8 +324,7 @@ impl Harness {
         item.body["draft_target_id"] = json!(target.id());
         item.append_reference(&target).unwrap();
         media::replace_head(db, item).await.unwrap();
-        let mut body =
-            media::build_manifest(round, definition, context, &[(item, &target)]).unwrap();
+        let mut body = build_manifest(round, definition, context, &[(item, &target)]).unwrap();
         body["id"] = json!(uuid::Uuid::new_v4());
         body["project_id"] = json!(project);
         body["revision"] = json!(1);

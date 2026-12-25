@@ -22,6 +22,7 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>) {
     assert_order(&rows, &files[0]);
     assert_choice(&rows, &files[0]);
     assert_twice(&rows, &files[0]);
+    assert_kept(&rows, &files[0]);
     assert_counts(browser).await;
     assert_readers(f, browser).await;
 }
@@ -100,6 +101,19 @@ fn assert_twice(rows: &[Value], [.., first, second]: &[Uuid; 5]) {
     assert_eq!(bare["review"]["candidates"], 0);
 }
 
+/// CL-889: a successor shows a take of its predecessor, so the take names another item.
+fn assert_kept(rows: &[Value], [_, sheet, .., first, _]: &[Uuid; 5]) {
+    let kept = find(rows, "kept");
+    let slot = json!({"place":1,"label":"Model sheet"});
+    let shown = json!([
+        kept["review"]["candidates"],
+        place(kept, first),
+        place(kept, sheet)
+    ]);
+    assert_eq!(shown, json!([1, [null, null], [null, slot]]));
+    assert_eq!(kept["originals"][0]["take"], true);
+}
+
 /// The same capabilities that open the files open the review. Another project's reader gets neither.
 async fn assert_readers(f: &Fixture, browser: &Browser<'_>) {
     let media = ["projects_read", "needs_you_read", "media_read"];
@@ -117,7 +131,7 @@ async fn assert_readers(f: &Fixture, browser: &Browser<'_>) {
         reader: &other,
     })
     .await;
-    assert_eq!(page.len(), 5);
+    assert_eq!(page.len(), 6);
     assert!(page.iter().all(|row| row["project_id"] == OTHER_PROJECT));
     let note = &find(&page, "whole")["review"]["suggestion"]["note"];
     assert_eq!(note, MARKUP);
@@ -215,6 +229,13 @@ async fn seed_rounds(records: &Records<'_>) {
     }
 }
 
+/// An item without a take, and one of a successor.
+async fn seed_edges(records: &Records<'_>, [take, sheet]: [Uuid; 2]) {
+    records.item("bare", "single", &json!([]), json!({})).await;
+    let kept = json!([[["take", take], ["model_sheet", sheet]]]);
+    records.item("kept", "list", &kept, json!({})).await;
+}
+
 async fn seed(f: &Fixture, project: &str) -> [Uuid; 5] {
     let records = Records { f, project };
     seed_rounds(&records).await;
@@ -270,8 +291,16 @@ async fn seed(f: &Fixture, project: &str) -> [Uuid; 5] {
     records.item("both", "list", &both, json!({})).await;
     let film = json!({"frame_rate":23.976_023_976_023_978});
     records.item("twice", "single", &twice, film).await;
-    records.item("bare", "single", &json!([]), json!({})).await;
+    seed_edges(&records, [first, sheet]).await;
     [take, sheet, earlier, first, second]
+}
+
+/// The item whose take the named one shows. A successor's item shows one of its predecessor.
+fn owner_of(name: &str) -> &str {
+    match name {
+        "kept" => "before",
+        own => own,
+    }
 }
 
 struct Records<'a> {
@@ -334,13 +363,14 @@ impl Records<'_> {
     async fn item(&self, name: &str, layout: &str, candidates: &Value, metadata: Value) {
         let (round, item) = (self.id("round", layout), self.id("item", name));
         let target = self.id("target", name);
+        let owner = self.id("item", owner_of(name));
         let body = json!({"draft_target_id":target});
         self.add("media_item", &item, Some(["", &round, ""]), body)
             .await;
         let mut ids = Vec::new();
         for (at, slots) in candidates.as_array().unwrap().iter().enumerate() {
             let id = self.id("candidate", &format!("{name}-{at}"));
-            self.candidate(&id, [&round, &item, &target], slots).await;
+            self.candidate(&id, [&round, &owner, &target], slots).await;
             ids.push(id);
         }
         let body = json!({"title":format!("review {name}"),"candidate_ids":ids,"metadata":metadata,

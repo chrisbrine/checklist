@@ -6,7 +6,7 @@ use super::{
     Admission, Fault, Record, array, capture, child, exact_revision, files, get, media, page,
     parts, rule, stored, write_round,
 };
-use checklist_domain::media_intake::MAX_PAGE;
+use checklist_domain::media_intake::{MAX_PAGE, Method};
 use checklist_store_media_authoring::rounds::{ReadySet, ReadySetHash};
 use ring::digest;
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ pub(super) async fn apply(
     auth: &Admission,
     key: &ring::aead::LessSafeKey,
 ) -> Result<Value, Fault> {
-    let (round, _) = write_round(db, project, &args["round_id"], auth, true).await?;
+    let (round, _) = write_round(db, project, &args["round_id"], auth, Method::Publish).await?;
     exact_revision(args, &round)?;
     let (observed, ready) = compact_round(db, &round, auth).await?;
     if args["observed_context_token"] != observed["observed_context_token"] {
@@ -247,14 +247,14 @@ impl Publication<'_> {
         if let Some(hash) = &mut self.ready_hash {
             hash.push(item.id(), item.revision(), old.id(), old.revision())?;
         }
-        files::check_target(db, self.round, &old, &capture::slots(&candidates)).await?;
+        files::check_target(db, &old, &candidates).await?;
         shape["published_from_target_id"] = json!(old.id());
         shape["manifest_id"] = json!(self.manifest_id);
         let target =
             capture::save_target(db, &item, shape, &candidates, Some(&old), self.auth).await?;
         // Previously published targets retain an independent original reference.
         if !old.body["published_from_target_id"].is_string() {
-            files::release(db, &old).await?;
+            media::targets::release_originals(db, &old).await?;
         }
         item.body["draft_target_id"] = json!(target.id());
         item.append_reference(&target)?;
@@ -379,7 +379,7 @@ async fn target_shape(
     context: &Record,
     historical: bool,
 ) -> Result<(Vec<Record>, Value), Fault> {
-    let candidates = capture::target_candidates(db, item, target).await?;
+    let candidates = media::targets::target_candidates(db, item, target).await?;
     let context_signature = capture::effective_signature(db, context, item.id()).await?;
     let input = media::ShapeInput {
         item_id: item.id(),

@@ -5074,6 +5074,18 @@
       ]
     },
     {
+      "id": "2e3ab61f5ee5",
+      "sql": "WITH shown AS MATERIALIZED ( SELECT r.place,r.project_id,r.round_id,r.id AS item_id,r.target_id FROM jsonb_to_recordset($1) AS r(place integer,project_id text,round_id text,id text,target_id text) ), rounds AS MATERIALIZED ( SELECT r.project_id,r.id,type.schema->'layout' AS layout,left(round.body->>'title',512) AS title, jsonb_path_query_array(round.body,'$.dismissed_suggestions.*.target_id') AS dismissed,  (SELECT jsonb_object_agg(o.slot,jsonb_build_object('place',o.place,'label',left(COALESCE(( SELECT NULLIF(named->>'label','') FROM jsonb_path_query(type.schema,'$.slots[*]') named WHERE named->>'id'=o.slot LIMIT 1), upper(left(o.slot,1))||replace(substr(o.slot,2),'_',' ')),120))) FROM (SELECT slot#>>'{}' AS slot,min(place) AS place FROM jsonb_path_query( jsonb_path_query_array(type.schema,'$.layout.reference_slot_ids[*]') || jsonb_path_query_array(type.schema,'$.layout.reference_slot_id'),'$[*]') WITH ORDINALITY AS listed(slot,place) GROUP BY 1) o WHERE o.slot IS NOT NULL) AS reference_slots FROM (SELECT DISTINCT project_id,round_id FROM shown) s JOIN checklist.media_records r ON r.project_id=s.project_id AND r.id=s.round_id AND r.family='media_round' CROSS JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(r.payload_id),r.details::jsonb) AS body) round JOIN checklist.media_records d ON d.project_id=r.project_id AND d.id=r.details->>'type_revision_id' AND d.family='media_review_type_revision' CROSS JOIN LATERAL (SELECT COALESCE(checklist.retention_receipt_payload(d.payload_id),d.details::jsonb) ->'schema' AS schema) type ) SELECT s.place,jsonb_build_object('round_title',r.title,'candidates', jsonb_array_length(jsonb_path_query_array(target.body,'$.candidate_ids[*]')), 'frame_rate',rate.value,'suggestion',advice.value),COALESCE(files.value,'{}') FROM shown s JOIN rounds r ON r.project_id=s.project_id AND r.id=s.round_id JOIN checklist.media_records t ON t.project_id=s.project_id AND t.id=s.target_id AND t.item_id=s.item_id AND t.family='media_item_target' CROSS JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(t.payload_id),t.details::jsonb) AS body) target LEFT JOIN LATERAL ( SELECT stated.value FROM (VALUES (1,target.body->'metadata'->>COALESCE(r.layout->>'frame_rate_field_id','frame_rate')), (2,r.layout->>'frame_rate')) raw(place,value) CROSS JOIN LATERAL ( SELECT CASE WHEN raw.value ~ '^[0-9]{1,3}([.][0-9]{1,30})?$' THEN raw.value::float8 END AS value) stated WHERE stated.value BETWEEN 1 AND 240 ORDER BY raw.place LIMIT 1) rate ON true LEFT JOIN LATERAL ( SELECT jsonb_build_object('disposition',a.details->>'disposition','note',left(COALESCE(given.body->>'note',''),4000), 'source',CASE given.body->>'source' WHEN 'check' THEN 'check' ELSE 'agent' END) AS value FROM checklist.media_records a CROSS JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(a.payload_id),a.details::jsonb) AS body) given WHERE a.project_id=s.project_id AND a.family='media_suggestion' AND a.round_id=s.round_id AND a.item_id=s.item_id AND a.details->>'review_basis_signature'=t.details->>'review_basis_signature' AND (a.details->>'target_id'=s.target_id OR a.details->>'target_phase'='draft' AND a.details->>'target_id'=t.details->>'published_from_target_id') AND (a.details->>'disposition'='accepted' OR a.details->>'disposition' IN ('changes_requested','needs_look') AND NOT r.dismissed ?| ARRAY[s.target_id,t.details->>'published_from_target_id']) ORDER BY a.storage_order DESC LIMIT 1) advice ON true LEFT JOIN LATERAL ( SELECT jsonb_object_agg(f.id,f.value) AS value FROM (     SELECT file.id,jsonb_build_object('order',min(c.place*1000+slot.place), 'candidate',CASE WHEN jsonb_path_exists(target.body,'$.candidate_ids[1]') THEN min(c.place) END, 'take',bool_or(slot.body->>'slot_id'=r.layout->>'primary_slot_id'), 'reference',r.reference_slots->((array_agg(slot.body->>'slot_id' ORDER BY c.place DESC,slot.place DESC))[1])) AS value FROM jsonb_path_query(target.body,'$.candidate_ids[*]') WITH ORDINALITY AS c(id,place) JOIN checklist.media_records m ON m.project_id=s.project_id AND m.id=c.id#>>'{}' AND m.family='media_candidate' CROSS JOIN LATERAL jsonb_path_query( COALESCE(checklist.retention_receipt_payload(m.payload_id),m.details::jsonb),'$.slots[*]') WITH ORDINALITY AS slot(body,place) CROSS JOIN LATERAL (SELECT COALESCE(slot.body->>'object_id',slot.body->>'attachment_id') AS id) file WHERE file.id IS NOT NULL GROUP BY file.id) f) files ON true",
+      "sites": [
+        {
+          "crate": "checklist-store-project-access",
+          "file": "server/crates/checklist-store-project-access/src/browser/rich/requests/review.rs",
+          "function": "add",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "2e3af495e526",
       "sql": "SELECT s.id::text AS session_id, s.provider AS provider, s.machine_id::text AS machine_id, s.native_conversation_id::text AS native_conversation_id, s.native_subagent_id::text AS native_subagent_id, (s.ended_at IS NOT NULL) AS ended, COALESCE(s.details->>'native_closure_ref' IS NOT NULL OR s.details->>'native_closure_state' IN ('released','confirmed'), false) AS closure_confirmed, COALESCE(s.details->'owner_started'='true'::jsonb OR lower(s.provider) IN ('owner','human') OR ib.kind IN ('owner_device','browser_reader') OR s.principal='owner' OR s.principal LIKE 'owner:%' OR s.details->>'origin'='human_ui', false) AS is_owner, (EXISTS (SELECT 1 FROM checklist.triage_orchestrations o WHERE o.project_id=$2 AND o.session_id=s.id AND o.ended_at IS NULL) OR EXISTS (SELECT 1 FROM checklist.session_projects sp JOIN checklist.triage_orchestrations o ON o.project_id=sp.project_id AND o.session_id=sp.session_id AND o.ended_at IS NULL WHERE sp.session_id=s.id) OR EXISTS (SELECT 1 FROM checklist.orchestrator_designations od WHERE od.current AND od.session_id=s.id)) AS is_orchestrator FROM checklist.sessions s LEFT JOIN checklist.issuer_bindings ib ON ib.id=s.id WHERE s.id=ANY($1::text[]) ORDER BY s.id ASC",
       "sites": [
@@ -5245,6 +5257,18 @@
           "file": "server/crates/checklist-store-projects/src/closeout/db.rs",
           "function": "load_notice_data",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "2f6a92561e0d",
+      "sql": "UPDATE checklist.operations SET state=CASE WHEN state IN ('queued','running') THEN 'failed' ELSE state END, intent=NULL,intent_payload_id=NULL,recoverable=false, interruption_code=CASE WHEN state IN ('queued','running') THEN 'OPERATION_INTERRUPTED' ELSE interruption_code END, terminal_at=CASE WHEN state IN ('queued','running') THEN clock_timestamp() ELSE terminal_at END, interruption_replay_until=CASE WHEN state IN ('queued','running') THEN clock_timestamp() WHEN interruption_code IS NOT NULL AND method<>'media_round_delete' AND $2::text IS NULL THEN LEAST(interruption_replay_until,clock_timestamp()) ELSE interruption_replay_until END, revision=revision+1 WHERE id=ANY($1::text[]::uuid[]) AND (state IN ('succeeded','failed') OR (state IN ('queued','running') AND method='media_intake_preview'))",
+      "sites": [
+        {
+          "crate": "checklist-store-media-decisions",
+          "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/history.rs",
+          "function": "retire_operations",
+          "kind": "query"
         }
       ]
     },
@@ -5568,6 +5592,18 @@
       ]
     },
     {
+      "id": "32ac89026381",
+      "sql": "UPDATE checklist.operations SET state='queued',revision=revision+1,started_at=NULL WHERE id=$1 AND state='running'",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operations/removal.rs",
+          "function": "queue_again",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "32ced8af7500",
       "sql": "SELECT details || jsonb_build_object('id',id,'project_id',project_id,'revision',revision, 'created_at',created_at) FROM checklist.workflow_records WHERE project_id=$1 AND family=$2 AND parent_id=$3 ORDER BY id LIMIT 1",
       "sites": [
@@ -5784,6 +5820,18 @@
       ]
     },
     {
+      "id": "345b0326d5d3",
+      "sql": "WITH members AS MATERIALIZED ( SELECT (entry->>0) COLLATE \"C\" AS id, entry->>1 AS kind FROM jsonb_array_elements($2::jsonb) entry UNION ALL SELECT id,kind FROM checklist.media_deletion_journal_members WHERE job_id=$7 AND target UNION ALL SELECT (entry->>0) COLLATE \"C\",entry->>1 FROM checklist.storage_job_items CROSS JOIN LATERAL jsonb_array_elements(descriptor->'members') entry WHERE job_id=$7 AND section='delete_members' ), tokens AS MATERIALIZED ( SELECT ARRAY(SELECT id FROM members) AS ids ), recovery_commands AS MATERIALIZED ( SELECT j.parent_principal AS principal,j.parent_command_id AS id FROM checklist.storage_jobs j WHERE j.project_id=$1 AND j.kind='attachment_import' AND j.id=ANY($5) AND j.state IN ('committed','repair_required') AND j.parent_command_id IS NOT NULL ), related_operations AS MATERIALIZED ( SELECT o.* FROM checklist.operations o WHERE (o.intent IS NOT NULL OR o.intent_payload_id IS NOT NULL) AND (o.project_id=$1 OR o.removal_scope='store') AND (o.principal,o.command_id)<>($3,$4) AND NOT EXISTS (SELECT FROM recovery_commands r WHERE (r.principal,r.id)=(o.principal,o.command_id)) AND (checklist.retention_references(o.intent,(SELECT ids FROM tokens)) OR checklist.retention_references(checklist.retention_receipt_payload(o.intent_payload_id),(SELECT ids FROM tokens))) ), answers AS MATERIALIZED ( SELECT principal COLLATE \"C\" AS principal,id COLLATE \"C\" AS id FROM unnest($8::text[],$9::text[]) AS named(principal,id) UNION SELECT principal,command_id FROM related_operations UNION SELECT principal,error_command_id FROM related_operations WHERE error_command_id IS NOT NULL ), command_rows AS ( SELECT 'command' AS kind,c.command_id::text AS id,c.principal::text AS principal, COALESCE(own_op.state='succeeded' OR (error_op.state='failed' AND error_op.interruption_code IS NULL),false) AS terminal_operation, (c.protected_refcount>0 OR COALESCE(own_op.recoverable OR (own_op.state IN ('queued','running') AND own_op.method NOT IN ('media_intake_preview','media_round_delete')),false) OR COALESCE(error_op.recoverable OR (error_op.state IN ('queued','running') AND error_op.method NOT IN ('media_intake_preview','media_round_delete')),false)) AS protected, c.payload_id,sha256(convert_to(jsonb_build_array(to_jsonb(c),own_op.state,own_op.recoverable, error_op.state,error_op.recoverable,error_op.interruption_code)::text,'UTF8')) AS witness, (octet_length(c.principal)+octet_length(c.command_id)+ COALESCE(p.bytes,octet_length(c.result::text),0))::bigint AS bytes FROM answers a CROSS JOIN LATERAL ( SELECT * FROM checklist.commands WHERE (principal,command_id)=(a.principal,a.id) OFFSET 0 ) c LEFT JOIN checklist.payloads p ON p.id=c.payload_id LEFT JOIN checklist.operations own_op ON (own_op.principal,own_op.command_id)=(c.principal,c.command_id) LEFT JOIN checklist.operations error_op ON (error_op.principal,error_op.error_command_id)=(c.principal,c.command_id) WHERE (c.project_id=$1 OR c.project_id IS NULL OR own_op.removal_scope='store' OR error_op.removal_scope='store') AND c.state IN ('succeeded','failed') AND c.media_redaction_job_id IS NULL AND (c.principal,c.command_id)<>($3,$4) AND NOT EXISTS (SELECT FROM recovery_commands r WHERE (r.principal,r.id)=(c.principal,c.command_id) OR (r.principal,r.id)=(error_op.principal,error_op.command_id)) AND (EXISTS (SELECT FROM related_operations o WHERE o.principal=c.principal AND (c.command_id=o.command_id OR c.command_id=o.error_command_id)) OR checklist.retention_references(c.result,(SELECT ids FROM tokens)) OR checklist.retention_references(checklist.retention_receipt_payload(c.payload_id),(SELECT ids FROM tokens))) ORDER BY c.command_id::text,c.principal::text LIMIT $6 ), operation_rows AS ( SELECT 'operation' AS kind,o.id::text AS id,NULL::text AS principal,false AS terminal_operation, o.recoverable OR (o.state IN ('queued','running') AND o.method NOT IN ('media_intake_preview','media_round_delete')) AS protected, o.intent_payload_id AS payload_id,sha256(convert_to(to_jsonb(o)::text,'UTF8')) AS witness, COALESCE(p.bytes,octet_length(o.intent::text),0)::bigint AS bytes FROM related_operations o LEFT JOIN checklist.payloads p ON p.id=o.intent_payload_id WHERE o.state IN ('succeeded','failed') OR o.method<>'media_round_delete' ORDER BY o.id::text LIMIT $6 ), matched_events AS ( SELECT e.occurred_at,e.seq FROM (SELECT DISTINCT id FROM members) m CROSS JOIN LATERAL ( SELECT e.occurred_at,e.seq FROM checklist.events e WHERE e.project_id=$1 AND e.entity_id=m.id AND (e.entity_kind IS NULL OR (e.entity_id,e.entity_kind) IN (SELECT id,kind FROM members)) OFFSET 0 ) e UNION SELECT e.occurred_at,e.seq FROM checklist.events e WHERE e.project_id=$1 AND starts_with(e.kind,'media_') AND e.kind<>'media_history_redacted' AND checklist.retention_references(e.payload,(SELECT ids FROM tokens)) ), event_rows AS ( SELECT 'event' AS kind,e.id::text AS id,NULL::text AS principal,false AS terminal_operation, false AS protected,NULL::uuid AS payload_id, sha256(convert_to(to_jsonb(e)::text,'UTF8')) AS witness, octet_length(to_jsonb(e)::text)::bigint AS bytes FROM matched_events me CROSS JOIN LATERAL ( SELECT e.* FROM checklist.events e WHERE (e.occurred_at,e.seq)=(me.occurred_at,me.seq) OFFSET 0 ) e ORDER BY e.id::text LIMIT $6 ), snapshot_rows AS ( SELECT 'snapshot' AS kind,s.id::text AS id,NULL::text AS principal,false AS terminal_operation, false AS protected,s.payload_id, sha256(convert_to(to_jsonb(s)::text,'UTF8')) AS witness,p.bytes::bigint AS bytes FROM checklist.query_snapshots s JOIN checklist.payloads p ON p.id=s.payload_id WHERE checklist.retention_references(checklist.retention_receipt_payload(s.payload_id),(SELECT ids FROM tokens)) ORDER BY s.id::text LIMIT $6 ) SELECT * FROM ( SELECT * FROM command_rows UNION ALL SELECT * FROM operation_rows UNION ALL SELECT * FROM event_rows UNION ALL SELECT * FROM snapshot_rows ) all_rows ORDER BY kind,id,principal LIMIT $6",
+      "sites": [
+        {
+          "crate": "checklist-store-media-decisions",
+          "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/history/selection.rs",
+          "function": "candidates",
+          "kind": "query_as"
+        }
+      ]
+    },
+    {
       "id": "346609b73aa4",
       "sql": "WITH counts_src AS MATERIALIZED ( SELECT project_id, status_category, sum(ticket_count)::bigint AS cnt FROM checklist.ticket_category_counters WHERE project_id = ANY($1::text[]) AND bucket = ANY(CASE WHEN $2::boolean THEN ARRAY['closed','archived'] ELSE ARRAY['open'] END) GROUP BY project_id, status_category HAVING sum(ticket_count) > 0 ), cat_totals AS ( SELECT status_category, sum(cnt)::bigint AS cnt FROM counts_src GROUP BY status_category ), active_triages AS MATERIALIZED ( SELECT g.project_id, g.id, g.name FROM checklist.triages g WHERE $3::boolean AND ($4::jsonb IS NULL OR $5::boolean OR ($4::jsonb->>'kind_rank')::smallint = 0) AND g.project_id = ANY($1::text[]) AND ($2::boolean OR NOT g.archived) ), triage_members AS MATERIALIZED ( SELECT g.project_id, g.id AS group_id, g.name AS triage_label, t.id, t.key, t.archived, t.sort_order, t.created_at, s.name AS status_name, s.category, checklist.ticket_counter_category(t.readiness, s.category) AS display_category FROM active_triages g JOIN checklist.triage_memberships m ON m.project_id = g.project_id AND m.triage_id = g.id AND m.exited_at IS NULL JOIN checklist.tickets t ON t.project_id = m.project_id AND t.id = m.task_id AND NOT t.purged AND NOT t.trashed LEFT JOIN checklist.statuses s ON s.project_id = t.project_id AND s.id = t.status_id WHERE (t.archived OR COALESCE(s.category IN ('done','completed','canceled','cancelled'), false)) = $2::boolean ), triage_counts AS MATERIALIZED ( SELECT project_id, group_id, triage_label, count(*)::bigint AS matched FROM triage_members GROUP BY project_id, group_id, triage_label ), triage_raw AS ( SELECT c.project_id::text, NULL::text AS id, c.group_id::text, c.matched AS group_matched, 0::smallint AS kind_rank, c.triage_label AS k_triage_label, c.group_id::text AS k_group_id, 0::smallint AS row_rank, false AS k_archived, 0::smallint AS k_category_rank, ''::text AS k_group_label, 0::bigint AS k_sort_order, NULL::timestamptz AS k_created_at, ''::text AS k_key, ''::text AS k_id FROM triage_counts c UNION ALL SELECT m.project_id::text, m.id::text, m.group_id::text, c.matched, 0::smallint, m.triage_label, m.group_id::text, 1::smallint, m.archived, (CASE m.display_category WHEN 'active' THEN 0 WHEN 'review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3 WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6 WHEN 'done' THEN 7 WHEN 'canceled' THEN 8 ELSE 99 END)::smallint, CASE WHEN m.display_category = 'draft' AND NOT m.archived THEN 'Drafts' WHEN m.display_category = 'active' AND NOT m.archived THEN 'Active' ELSE CASE WHEN m.archived THEN 'Archived · ' ELSE '' END || CASE WHEN m.display_category = 'draft' THEN 'Draft' WHEN m.display_category = 'done' THEN CASE WHEN lower(COALESCE(m.status_name,'')) IN ('','done','completed') THEN 'Done' ELSE 'Done · ' || m.status_name END WHEN m.display_category = 'canceled' THEN CASE WHEN lower(COALESCE(m.status_name,'')) IN ('','canceled','cancelled') THEN 'Canceled' ELSE 'Canceled · ' || m.status_name END ELSE COALESCE(m.status_name, m.category, '') END END, COALESCE(m.sort_order, 1), m.created_at, m.key, m.id::text FROM triage_members m JOIN triage_counts c USING (project_id, group_id) ), triage_units AS ( SELECT r.* FROM triage_raw r WHERE $4::jsonb IS NULL OR ($5::boolean AND (($4::jsonb->>'kind_rank')::smallint > 0 OR (r.k_triage_label COLLATE checklist.ticket_label_order, r.k_group_id COLLATE \"C\", r.row_rank, r.k_archived, r.k_category_rank, r.k_group_label COLLATE \"C\", r.k_sort_order, COALESCE(r.k_created_at, '-infinity'::timestamptz), r.k_key COLLATE checklist.ticket_label_order, r.k_id COLLATE \"C\", r.project_id COLLATE \"C\") < (($4::jsonb->>'triage_label') COLLATE checklist.ticket_label_order, ($4::jsonb->>'group_id') COLLATE \"C\", ($4::jsonb->>'row_rank')::smallint, ($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\", ($4::jsonb->>'sort_order')::bigint, COALESCE(($4::jsonb->>'created_at')::timestamptz, '-infinity'::timestamptz), ($4::jsonb->>'ticket_key') COLLATE checklist.ticket_label_order, ($4::jsonb->>'id') COLLATE \"C\", ($4::jsonb->>'project_id') COLLATE \"C\"))) OR (NOT $5::boolean AND ($4::jsonb->>'kind_rank')::smallint = 0 AND (r.k_triage_label COLLATE checklist.ticket_label_order, r.k_group_id COLLATE \"C\", r.row_rank, r.k_archived, r.k_category_rank, r.k_group_label COLLATE \"C\", r.k_sort_order, COALESCE(r.k_created_at, '-infinity'::timestamptz), r.k_key COLLATE checklist.ticket_label_order, r.k_id COLLATE \"C\", r.project_id COLLATE \"C\") > (($4::jsonb->>'triage_label') COLLATE checklist.ticket_label_order, ($4::jsonb->>'group_id') COLLATE \"C\", ($4::jsonb->>'row_rank')::smallint, ($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\", ($4::jsonb->>'sort_order')::bigint, COALESCE(($4::jsonb->>'created_at')::timestamptz, '-infinity'::timestamptz), ($4::jsonb->>'ticket_key') COLLATE checklist.ticket_label_order, ($4::jsonb->>'id') COLLATE \"C\", ($4::jsonb->>'project_id') COLLATE \"C\")) ORDER BY r.k_triage_label COLLATE checklist.ticket_label_order DESC, r.k_group_id COLLATE \"C\" DESC, r.row_rank DESC, r.k_archived DESC, r.k_category_rank DESC, r.k_group_label COLLATE \"C\" DESC, r.k_sort_order DESC, r.k_created_at DESC NULLS FIRST, r.k_key COLLATE checklist.ticket_label_order DESC, r.k_id COLLATE \"C\" DESC, r.project_id COLLATE \"C\" DESC LIMIT $6 ), buckets_raw AS ( SELECT s.project_id, s.id AS status_id, d.is_draft, a.archived, (CASE dc.cat WHEN 'active' THEN 0 WHEN 'review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3 WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6 WHEN 'done' THEN 7 WHEN 'canceled' THEN 8 ELSE 99 END)::smallint AS category_rank, CASE WHEN dc.cat = 'draft' AND NOT a.archived THEN 'Drafts' WHEN dc.cat = 'active' AND NOT a.archived THEN 'Active' ELSE CASE WHEN a.archived THEN 'Archived · ' ELSE '' END || CASE WHEN dc.cat = 'draft' THEN 'Draft' WHEN dc.cat = 'done' THEN CASE WHEN lower(COALESCE(s.name,'')) IN ('','done','completed') THEN 'Done' ELSE 'Done · ' || s.name END WHEN dc.cat = 'canceled' THEN CASE WHEN lower(COALESCE(s.name,'')) IN ('','canceled','cancelled') THEN 'Canceled' ELSE 'Canceled · ' || s.name END ELSE COALESCE(s.name, s.category, '') END END AS display_label FROM checklist.statuses s CROSS JOIN (VALUES (false), (true)) AS d(is_draft) CROSS JOIN (VALUES (false), (true)) AS a(archived) CROSS JOIN LATERAL (SELECT checklist.ticket_counter_category(CASE WHEN d.is_draft THEN 'draft' ELSE 'ready' END, s.category) AS cat) dc WHERE ($4::jsonb IS NULL OR NOT $5::boolean OR ($4::jsonb->>'kind_rank')::smallint = 1) AND s.project_id = ANY($1::text[]) AND (a.archived OR COALESCE(s.category IN ('done','completed','canceled','cancelled'), false)) = $2::boolean AND EXISTS (SELECT 1 FROM counts_src cs WHERE cs.project_id = s.project_id AND cs.status_category = dc.cat) ), buckets AS MATERIALIZED ( SELECT b.*, ($4::jsonb IS NOT NULL AND ($4::jsonb->>'kind_rank')::smallint = 1 AND b.archived = ($4::jsonb->>'archived')::boolean AND b.category_rank = ($4::jsonb->>'category_rank')::smallint AND b.display_label COLLATE \"C\" = ($4::jsonb->>'group_label') COLLATE \"C\") AS is_edge FROM buckets_raw b WHERE $4::jsonb IS NULL OR ($4::jsonb->>'kind_rank')::smallint <> 1 OR (NOT $5::boolean AND (b.archived, b.category_rank, b.display_label COLLATE \"C\") >= (($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\")) OR ($5::boolean AND (b.archived, b.category_rank, b.display_label COLLATE \"C\") <= (($4::jsonb->>'archived')::boolean, ($4::jsonb->>'category_rank')::smallint, ($4::jsonb->>'group_label') COLLATE \"C\")) ), ordinary_units AS ( SELECT t.project_id::text, t.id::text, NULL::text AS group_id, 0::bigint AS group_matched, 1::smallint AS kind_rank, ''::text AS k_triage_label, ''::text AS k_group_id, 1::smallint AS row_rank, b.archived AS k_archived, b.category_rank AS k_category_rank, b.display_label AS k_group_label, COALESCE(t.sort_order, 1) AS k_sort_order, t.created_at AS k_created_at, t.key::text AS k_key, t.id::text AS k_id FROM buckets b CROSS JOIN LATERAL ( SELECT t.project_id, t.id, t.key, t.sort_order, t.created_at FROM checklist.tickets t WHERE t.project_id = b.project_id AND t.archived = b.archived AND t.status_id = b.status_id AND (t.readiness = 'draft') = b.is_draft AND NOT t.purged AND NOT t.trashed AND (NOT b.is_edge OR ( COALESCE(t.sort_order, 1) >= ($4::jsonb->>'sort_order')::bigint AND (COALESCE(t.sort_order, 1), COALESCE(t.created_at, '-infinity'::timestamptz), t.key COLLATE checklist.ticket_label_order, t.id COLLATE \"C\", t.project_id COLLATE \"C\") > (($4::jsonb->>'sort_order')::bigint, COALESCE(($4::jsonb->>'created_at')::timestamptz, '-infinity'::timestamptz), ($4::jsonb->>'ticket_key') COLLATE checklist.ticket_label_order, ($4::jsonb->>'id') COLLATE \"C\", ($4::jsonb->>'project_id') COLLATE \"C\") )) AND (NOT $3::boolean OR NOT EXISTS ( SELECT 1 FROM checklist.triage_memberships m JOIN checklist.triages g ON g.project_id = m.project_id AND g.id = m.triage_id WHERE m.project_id = t.project_id AND m.task_id = t.id AND m.exited_at IS NULL AND ($2::boolean OR NOT g.archived) )) ORDER BY COALESCE(t.sort_order, 1) DESC, t.created_at DESC NULLS FIRST, t.key COLLATE checklist.ticket_label_order DESC, t.id COLLATE \"C\" DESC LIMIT $6 ) t ORDER BY b.archived DESC, b.category_rank DESC, b.display_label COLLATE \"C\" DESC, COALESCE(t.sort_order, 1) DESC, t.created_at DESC NULLS FIRST, t.key COLLATE checklist.ticket_label_order DESC, t.id COLLATE \"C\" DESC, t.project_id COLLATE \"C\" DESC LIMIT $6 ), combined AS ( SELECT * FROM triage_units UNION ALL SELECT * FROM ordinary_units ), chosen AS ( SELECT c.*, row_number() OVER () AS ord FROM ( SELECT * FROM combined ORDER BY kind_rank DESC, k_triage_label COLLATE checklist.ticket_label_order DESC, k_group_id COLLATE \"C\" DESC, row_rank DESC, k_archived DESC, k_category_rank DESC, k_group_label COLLATE \"C\" DESC, k_sort_order DESC, k_created_at DESC NULLS FIRST, k_key COLLATE checklist.ticket_label_order DESC, k_id COLLATE \"C\" DESC, project_id COLLATE \"C\" DESC LIMIT $6 ) c ) SELECT COALESCE((SELECT sum(cnt)::bigint FROM cat_totals), 0) AS total, COALESCE((SELECT jsonb_agg(jsonb_build_object('category', status_category, 'count', cnt::text) ORDER BY status_category) FROM cat_totals), '[]'::jsonb) AS categories, COALESCE((SELECT jsonb_agg(jsonb_build_object( 'project_id', ch.project_id, 'id', ch.id, 'group_id', ch.group_id, 'group_matched', ch.group_matched, 'cursor', jsonb_build_object( 'kind_rank', ch.kind_rank, 'triage_label', ch.k_triage_label, 'group_id', ch.k_group_id, 'row_rank', ch.row_rank, 'archived', ch.k_archived, 'category_rank', ch.k_category_rank, 'group_label', ch.k_group_label, 'storage_order', 0, 'updated_at', NULL, 'priority_rank', 0, 'sort_order', ch.k_sort_order, 'created_at', to_jsonb(ch.k_created_at) #>> '{}', 'ticket_key', ch.k_key, 'id', ch.k_id, 'project_id', ch.project_id ) ) ORDER BY ch.ord) FROM chosen ch), '[]'::jsonb) AS window",
       "sites": [
@@ -5941,6 +5989,18 @@
           "crate": "checklist-store-records",
           "file": "server/crates/checklist-store-records/src/importer/project/records.rs",
           "function": "typed",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "37195ebad060",
+      "sql": "UPDATE checklist.operations SET captured_removal_epoch=$2 WHERE id=$1 AND captured_removal_epoch IS DISTINCT FROM $2",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operations/start.rs",
+          "function": "capture_removal_epoch",
           "kind": "query"
         }
       ]
@@ -7140,6 +7200,18 @@
       ]
     },
     {
+      "id": "4396d8bcd38f",
+      "sql": "UPDATE checklist.worker_jobs SET state='ready',lease_owner=NULL,lease_until=NULL, available_at=clock_timestamp(),attempt_count=GREATEST(attempt_count-1,0) WHERE id=$1 AND state='leased' AND lease_epoch=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operations/removal.rs",
+          "function": "queue_again",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "43b06fedfe71",
       "sql": "SELECT l.round_id FROM checklist.media_terminal_links l WHERE l.project_id=$1 AND l.task_id=$2 AND l.round_id>$3 AND l.linked_at<=$4 AND (l.unlinked_at IS NULL OR l.unlinked_at>$4) ORDER BY l.round_id LIMIT 1",
       "sites": [
@@ -7442,18 +7514,6 @@
           "file": "server/crates/checklist-store-retention-effects/src/preview_payloads.rs",
           "function": "sql_variants",
           "kind": "sql_variants"
-        }
-      ]
-    },
-    {
-      "id": "466c4210ba55",
-      "sql": "UPDATE checklist.operations o SET captured_removal_epoch=f.epoch FROM checklist.project_removal_fences f WHERE o.id=$1 AND o.removal_scope='project' AND f.project_id=o.project_id",
-      "sites": [
-        {
-          "crate": "checklist-store-admission",
-          "file": "server/crates/checklist-store-admission/src/operations/start.rs",
-          "function": "capture_removal_epoch",
-          "kind": "query"
         }
       ]
     },
@@ -8703,6 +8763,18 @@
           "file": "server/crates/checklist-store-tickets/src/coordination/reservations_preview/db.rs",
           "function": "query_file_candidates",
           "kind": "query_as"
+        }
+      ]
+    },
+    {
+      "id": "560340424e25",
+      "sql": "WITH named AS MATERIALIZED ( SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[]) ), indexed AS ( INSERT INTO checklist.epic_incoming_refs (source_kind,source_id,source_project_id,target) SELECT $1,$2,$3,n.id FROM named n ON CONFLICT DO NOTHING ) SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))",
+      "sites": [
+        {
+          "crate": "checklist-store-records",
+          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
+          "function": "epic_references",
+          "kind": "query"
         }
       ]
     },
@@ -10368,9 +10440,9 @@
       "sql": "UPDATE checklist.object_references SET active=false WHERE project_id=$1 AND ref_kind=$2 AND ref_id=$3 AND representation='original' AND active",
       "sites": [
         {
-          "crate": "checklist-store-media-intake",
-          "file": "server/crates/checklist-store-media-intake/src/engine/files.rs",
-          "function": "release",
+          "crate": "checklist-store-media-authoring",
+          "file": "server/crates/checklist-store-media-authoring/src/targets.rs",
+          "function": "release_originals",
           "kind": "query"
         }
       ]
@@ -11906,21 +11978,9 @@
       "sql": "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active) VALUES($1,$2,$3,'original',$4,$5,true) ON CONFLICT(object_id,ref_kind,ref_id,representation) DO NOTHING",
       "sites": [
         {
-          "crate": "checklist-store-media-intake",
-          "file": "server/crates/checklist-store-media-intake/src/engine/files.rs",
-          "function": "insert_link",
-          "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "744e5fa5f6eb",
-      "sql": "WITH named AS MATERIALIZED ( SELECT DISTINCT e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[]) ) SELECT checklist.epic_ref_l3_add_values($1,$2,$3,ARRAY(SELECT n.id::text FROM named n))",
-      "sites": [
-        {
-          "crate": "checklist-store-records",
-          "file": "server/crates/checklist-store-records/src/importer/project/epic.rs",
-          "function": "epic_references",
+          "crate": "checklist-store-media-authoring",
+          "file": "server/crates/checklist-store-media-authoring/src/targets.rs",
+          "function": "link_original",
           "kind": "query"
         }
       ]
@@ -12071,18 +12131,6 @@
           "crate": "checklist-store-communication",
           "file": "server/crates/checklist-store-communication/src/messages/disposition.rs",
           "function": "direction_evidence",
-          "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "757e354dd6ff",
-      "sql": "SELECT 1 FROM checklist.objects o JOIN checklist.object_references r ON r.object_id=o.id WHERE o.id=$1 AND o.project_id=$2 AND o.ticket_id IS NOT DISTINCT FROM $3 AND o.kind='media' AND o.bucket_role='managed' AND o.state='available' AND o.object_version=$4 AND o.size=$5 AND encode(o.sha256,'hex')=$6 AND r.project_id=$2 AND r.ref_kind='media_item_target' AND r.ref_id=$7 AND r.representation='original' AND r.active AND NOT EXISTS (SELECT 1 FROM checklist.object_removal_intents d WHERE d.object_id=o.id AND d.state='admitted') FOR SHARE OF o,r",
-      "sites": [
-        {
-          "crate": "checklist-store-media-intake",
-          "file": "server/crates/checklist-store-media-intake/src/engine/files.rs",
-          "function": "check_target",
           "kind": "query_scalar"
         }
       ]
@@ -17242,6 +17290,18 @@
       ]
     },
     {
+      "id": "a785983715c3",
+      "sql": "UPDATE checklist.internal_receipts SET state=NULL,revision=revision+1 WHERE id=$1 AND family='operation_authority' AND state=$2",
+      "sites": [
+        {
+          "crate": "checklist-store-admission",
+          "file": "server/crates/checklist-store-admission/src/operation_binding.rs",
+          "function": "forget_start",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "a786a581ac27",
       "sql": "UPDATE checklist.commands SET replay_until=$1 WHERE legacy_digest IS NOT NULL AND state IN ('succeeded','failed') AND replay_until IS NULL",
       "sites": [
@@ -17849,6 +17909,18 @@
           "crate": "checklist-object-delta",
           "file": "server/crates/checklist-object-delta/src/incremental/reconcile.rs",
           "function": "restore_delta_backup_objects",
+          "kind": "query"
+        }
+      ]
+    },
+    {
+      "id": "ae3fe4a46001",
+      "sql": "UPDATE checklist.worker_jobs j SET state='complete',lease_owner=NULL,lease_until=NULL FROM checklist.operations o WHERE o.id=ANY($1::text[]::uuid[]) AND o.state IN ('queued','running') AND o.method='media_intake_preview' AND j.kind='operation' AND j.target_id=o.id::text AND j.state IN ('ready','leased')",
+      "sites": [
+        {
+          "crate": "checklist-store-media-decisions",
+          "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/history.rs",
+          "function": "retire_operations",
           "kind": "query"
         }
       ]
@@ -19178,18 +19250,6 @@
           "file": "server/crates/checklist-object-recovery/src/cleanup/trash/sweep.rs",
           "function": "finish_release",
           "kind": "query"
-        }
-      ]
-    },
-    {
-      "id": "bcf94f322226",
-      "sql": "WITH shown AS MATERIALIZED ( SELECT r.place,r.project_id,r.round_id,r.id AS item_id,r.target_id FROM jsonb_to_recordset($1) AS r(place integer,project_id text,round_id text,id text,target_id text) ), rounds AS MATERIALIZED ( SELECT r.project_id,r.id,type.schema->'layout' AS layout,left(round.body->>'title',512) AS title, jsonb_path_query_array(round.body,'$.dismissed_suggestions.*.target_id') AS dismissed,  (SELECT jsonb_object_agg(o.slot,jsonb_build_object('place',o.place,'label',left(COALESCE(( SELECT NULLIF(named->>'label','') FROM jsonb_path_query(type.schema,'$.slots[*]') named WHERE named->>'id'=o.slot LIMIT 1), upper(left(o.slot,1))||replace(substr(o.slot,2),'_',' ')),120))) FROM (SELECT slot#>>'{}' AS slot,min(place) AS place FROM jsonb_path_query( jsonb_path_query_array(type.schema,'$.layout.reference_slot_ids[*]') || jsonb_path_query_array(type.schema,'$.layout.reference_slot_id'),'$[*]') WITH ORDINALITY AS listed(slot,place) GROUP BY 1) o WHERE o.slot IS NOT NULL) AS reference_slots FROM (SELECT DISTINCT project_id,round_id FROM shown) s JOIN checklist.media_records r ON r.project_id=s.project_id AND r.id=s.round_id AND r.family='media_round' CROSS JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(r.payload_id),r.details::jsonb) AS body) round JOIN checklist.media_records d ON d.project_id=r.project_id AND d.id=r.details->>'type_revision_id' AND d.family='media_review_type_revision' CROSS JOIN LATERAL (SELECT COALESCE(checklist.retention_receipt_payload(d.payload_id),d.details::jsonb) ->'schema' AS schema) type ) SELECT s.place,jsonb_build_object('round_title',r.title,'candidates', jsonb_array_length(jsonb_path_query_array(target.body,'$.candidate_ids[*]')), 'frame_rate',rate.value,'suggestion',advice.value),COALESCE(files.value,'{}') FROM shown s JOIN rounds r ON r.project_id=s.project_id AND r.id=s.round_id JOIN checklist.media_records t ON t.project_id=s.project_id AND t.id=s.target_id AND t.item_id=s.item_id AND t.family='media_item_target' CROSS JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(t.payload_id),t.details::jsonb) AS body) target LEFT JOIN LATERAL ( SELECT stated.value FROM (VALUES (1,target.body->'metadata'->>COALESCE(r.layout->>'frame_rate_field_id','frame_rate')), (2,r.layout->>'frame_rate')) raw(place,value) CROSS JOIN LATERAL ( SELECT CASE WHEN raw.value ~ '^[0-9]{1,3}([.][0-9]{1,30})?$' THEN raw.value::float8 END AS value) stated WHERE stated.value BETWEEN 1 AND 240 ORDER BY raw.place LIMIT 1) rate ON true LEFT JOIN LATERAL ( SELECT jsonb_build_object('disposition',a.details->>'disposition','note',left(COALESCE(given.body->>'note',''),4000), 'source',CASE given.body->>'source' WHEN 'check' THEN 'check' ELSE 'agent' END) AS value FROM checklist.media_records a CROSS JOIN LATERAL ( SELECT COALESCE(checklist.retention_receipt_payload(a.payload_id),a.details::jsonb) AS body) given WHERE a.project_id=s.project_id AND a.family='media_suggestion' AND a.round_id=s.round_id AND a.item_id=s.item_id AND a.details->>'review_basis_signature'=t.details->>'review_basis_signature' AND (a.details->>'target_id'=s.target_id OR a.details->>'target_phase'='draft' AND a.details->>'target_id'=t.details->>'published_from_target_id') AND (a.details->>'disposition'='accepted' OR a.details->>'disposition' IN ('changes_requested','needs_look') AND NOT r.dismissed ?| ARRAY[s.target_id,t.details->>'published_from_target_id']) ORDER BY a.storage_order DESC LIMIT 1) advice ON true LEFT JOIN LATERAL ( SELECT jsonb_object_agg(f.id,f.value) AS value FROM (    SELECT file.id,jsonb_build_object('order',min(c.place*1000+slot.place), 'candidate',CASE WHEN jsonb_path_exists(target.body,'$.candidate_ids[1]') THEN min(c.place) END, 'take',bool_or(slot.body->>'slot_id'=r.layout->>'primary_slot_id'), 'reference',r.reference_slots->((array_agg(slot.body->>'slot_id' ORDER BY c.place DESC,slot.place DESC))[1])) AS value FROM jsonb_path_query(target.body,'$.candidate_ids[*]') WITH ORDINALITY AS c(id,place) JOIN checklist.media_records m ON m.project_id=s.project_id AND m.id=c.id#>>'{}' AND m.item_id=s.item_id AND m.family='media_candidate' CROSS JOIN LATERAL jsonb_path_query( COALESCE(checklist.retention_receipt_payload(m.payload_id),m.details::jsonb),'$.slots[*]') WITH ORDINALITY AS slot(body,place) CROSS JOIN LATERAL (SELECT COALESCE(slot.body->>'object_id',slot.body->>'attachment_id') AS id) file WHERE file.id IS NOT NULL GROUP BY file.id) f) files ON true",
-      "sites": [
-        {
-          "crate": "checklist-store-project-access",
-          "file": "server/crates/checklist-store-project-access/src/browser/rich/requests/review.rs",
-          "function": "add",
-          "kind": "query_as"
         }
       ]
     },
@@ -20625,18 +20685,6 @@
           "file": "server/crates/checklist-store-tickets/src/lib.rs",
           "function": "retirement_safe",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "cb4331e95754",
-      "sql": "UPDATE checklist.operations SET intent=NULL,intent_payload_id=NULL,recoverable=false, interruption_replay_until=CASE WHEN interruption_code IS NOT NULL AND method<>'media_round_delete' AND $2::text IS NULL THEN LEAST(interruption_replay_until,clock_timestamp()) ELSE interruption_replay_until END,revision=revision+1 WHERE id=ANY($1::text[]::uuid[]) AND state IN ('succeeded','failed')",
-      "sites": [
-        {
-          "crate": "checklist-store-media-decisions",
-          "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/history.rs",
-          "function": "retire_operations",
-          "kind": "query"
         }
       ]
     },
@@ -22734,8 +22782,8 @@
       "sites": [
         {
           "crate": "checklist-server",
-          "file": "server/crates/checklist-server/src/base/application.rs",
-          "function": "check_primary",
+          "file": "server/crates/checklist-server/src/base/application/workers.rs",
+          "function": "holds",
           "kind": "query"
         },
         {
@@ -24442,6 +24490,18 @@
       ]
     },
     {
+      "id": "f27ae22699fd",
+      "sql": "UPDATE checklist.commands c SET state='expired',result=NULL,payload_id=NULL FROM checklist.operations o WHERE o.id=ANY($1::text[]::uuid[]) AND o.state IN ('queued','running') AND o.method='media_intake_preview' AND (c.principal,c.command_id)=(o.principal,o.command_id) AND c.state='accepted'",
+      "sites": [
+        {
+          "crate": "checklist-store-media-decisions",
+          "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/history.rs",
+          "function": "retire_operations",
+          "kind": "query"
+        }
+      ]
+    },
+    {
       "id": "f2900ceb4375",
       "sql": "SELECT to_jsonb(t)-'storage_order'-'updated_at' FROM checklist.statuses t WHERE project_id=ANY($1::text[]) ORDER BY storage_order LIMIT 10001",
       "sites": [
@@ -24696,18 +24756,6 @@
           "file": "server/crates/checklist-store-projects/src/lib.rs",
           "function": "project_list",
           "kind": "query_scalar"
-        }
-      ]
-    },
-    {
-      "id": "f57b2c2d2fed",
-      "sql": "WITH members AS MATERIALIZED ( SELECT (entry->>0) COLLATE \"C\" AS id, entry->>1 AS kind FROM jsonb_array_elements($2::jsonb) entry UNION ALL SELECT id,kind FROM checklist.media_deletion_journal_members WHERE job_id=$7 AND target UNION ALL SELECT (entry->>0) COLLATE \"C\",entry->>1 FROM checklist.storage_job_items CROSS JOIN LATERAL jsonb_array_elements(descriptor->'members') entry WHERE job_id=$7 AND section='delete_members' ), tokens AS MATERIALIZED ( SELECT ARRAY(SELECT id FROM members) AS ids ), recovery_commands AS MATERIALIZED ( SELECT j.parent_principal AS principal,j.parent_command_id AS id FROM checklist.storage_jobs j WHERE j.project_id=$1 AND j.kind='attachment_import' AND j.id=ANY($5) AND j.state IN ('committed','repair_required') AND j.parent_command_id IS NOT NULL ), related_operations AS MATERIALIZED ( SELECT o.* FROM checklist.operations o WHERE (o.intent IS NOT NULL OR o.intent_payload_id IS NOT NULL) AND (o.project_id=$1 OR o.removal_scope='store') AND (o.principal,o.command_id)<>($3,$4) AND NOT EXISTS (SELECT FROM recovery_commands r WHERE (r.principal,r.id)=(o.principal,o.command_id)) AND (checklist.retention_references(o.intent,(SELECT ids FROM tokens)) OR checklist.retention_references(checklist.retention_receipt_payload(o.intent_payload_id),(SELECT ids FROM tokens))) ), answers AS MATERIALIZED ( SELECT principal COLLATE \"C\" AS principal,id COLLATE \"C\" AS id FROM unnest($8::text[],$9::text[]) AS named(principal,id) UNION SELECT principal,command_id FROM related_operations UNION SELECT principal,error_command_id FROM related_operations WHERE error_command_id IS NOT NULL ), command_rows AS ( SELECT 'command' AS kind,c.command_id::text AS id,c.principal::text AS principal, COALESCE(own_op.state='succeeded' OR (error_op.state='failed' AND error_op.interruption_code IS NULL),false) AS terminal_operation, (c.protected_refcount>0 OR COALESCE(own_op.recoverable OR (own_op.state IN ('queued','running') AND own_op.method NOT IN ('media_intake_preview','media_round_delete')),false) OR COALESCE(error_op.recoverable OR (error_op.state IN ('queued','running') AND error_op.method NOT IN ('media_intake_preview','media_round_delete')),false)) AS protected, c.payload_id,sha256(convert_to(jsonb_build_array(to_jsonb(c),own_op.state,own_op.recoverable, error_op.state,error_op.recoverable,error_op.interruption_code)::text,'UTF8')) AS witness, (octet_length(c.principal)+octet_length(c.command_id)+ COALESCE(p.bytes,octet_length(c.result::text),0))::bigint AS bytes FROM answers a CROSS JOIN LATERAL ( SELECT * FROM checklist.commands WHERE (principal,command_id)=(a.principal,a.id) OFFSET 0 ) c LEFT JOIN checklist.payloads p ON p.id=c.payload_id LEFT JOIN checklist.operations own_op ON (own_op.principal,own_op.command_id)=(c.principal,c.command_id) LEFT JOIN checklist.operations error_op ON (error_op.principal,error_op.error_command_id)=(c.principal,c.command_id) WHERE (c.project_id=$1 OR c.project_id IS NULL OR own_op.removal_scope='store' OR error_op.removal_scope='store') AND c.state IN ('succeeded','failed') AND c.media_redaction_job_id IS NULL AND (c.principal,c.command_id)<>($3,$4) AND NOT EXISTS (SELECT FROM recovery_commands r WHERE (r.principal,r.id)=(c.principal,c.command_id) OR (r.principal,r.id)=(error_op.principal,error_op.command_id)) AND (EXISTS (SELECT FROM related_operations o WHERE o.principal=c.principal AND (c.command_id=o.command_id OR c.command_id=o.error_command_id)) OR checklist.retention_references(c.result,(SELECT ids FROM tokens)) OR checklist.retention_references(checklist.retention_receipt_payload(c.payload_id),(SELECT ids FROM tokens))) ORDER BY c.command_id::text,c.principal::text LIMIT $6 ), operation_rows AS ( SELECT 'operation' AS kind,o.id::text AS id,NULL::text AS principal,false AS terminal_operation, o.recoverable OR (o.state IN ('queued','running') AND o.method NOT IN ('media_intake_preview','media_round_delete')) AS protected, o.intent_payload_id AS payload_id,sha256(convert_to(to_jsonb(o)::text,'UTF8')) AS witness, COALESCE(p.bytes,octet_length(o.intent::text),0)::bigint AS bytes FROM related_operations o LEFT JOIN checklist.payloads p ON p.id=o.intent_payload_id WHERE o.state IN ('succeeded','failed') OR o.method NOT IN ('media_intake_preview','media_round_delete') ORDER BY o.id::text LIMIT $6 ), matched_events AS ( SELECT e.occurred_at,e.seq FROM (SELECT DISTINCT id FROM members) m CROSS JOIN LATERAL ( SELECT e.occurred_at,e.seq FROM checklist.events e WHERE e.project_id=$1 AND e.entity_id=m.id AND (e.entity_kind IS NULL OR (e.entity_id,e.entity_kind) IN (SELECT id,kind FROM members)) OFFSET 0 ) e UNION SELECT e.occurred_at,e.seq FROM checklist.events e WHERE e.project_id=$1 AND starts_with(e.kind,'media_') AND e.kind<>'media_history_redacted' AND checklist.retention_references(e.payload,(SELECT ids FROM tokens)) ), event_rows AS ( SELECT 'event' AS kind,e.id::text AS id,NULL::text AS principal,false AS terminal_operation, false AS protected,NULL::uuid AS payload_id, sha256(convert_to(to_jsonb(e)::text,'UTF8')) AS witness, octet_length(to_jsonb(e)::text)::bigint AS bytes FROM matched_events me CROSS JOIN LATERAL ( SELECT e.* FROM checklist.events e WHERE (e.occurred_at,e.seq)=(me.occurred_at,me.seq) OFFSET 0 ) e ORDER BY e.id::text LIMIT $6 ), snapshot_rows AS ( SELECT 'snapshot' AS kind,s.id::text AS id,NULL::text AS principal,false AS terminal_operation, false AS protected,s.payload_id, sha256(convert_to(to_jsonb(s)::text,'UTF8')) AS witness,p.bytes::bigint AS bytes FROM checklist.query_snapshots s JOIN checklist.payloads p ON p.id=s.payload_id WHERE checklist.retention_references(checklist.retention_receipt_payload(s.payload_id),(SELECT ids FROM tokens)) ORDER BY s.id::text LIMIT $6 ) SELECT * FROM ( SELECT * FROM command_rows UNION ALL SELECT * FROM operation_rows UNION ALL SELECT * FROM event_rows UNION ALL SELECT * FROM snapshot_rows ) all_rows ORDER BY kind,id,principal LIMIT $6",
-      "sites": [
-        {
-          "crate": "checklist-store-media-decisions",
-          "file": "server/crates/checklist-store-media-decisions/src/engine/deletion/history/selection.rs",
-          "function": "candidates",
-          "kind": "query_as"
         }
       ]
     },

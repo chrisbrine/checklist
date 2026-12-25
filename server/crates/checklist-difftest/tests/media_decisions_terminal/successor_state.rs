@@ -11,7 +11,7 @@ use checklist_store_media_decisions::Method as M;
 use serde_json::{Value, json};
 
 /// A project whose agents may change rounds.
-async fn worker() -> Deletions {
+pub(crate) async fn worker() -> Deletions {
     let worker = Deletions::new(SLICE).await;
     let allowed = "UPDATE checklist.projects SET agent_rule_changes='allowed' WHERE id=$1";
     let allowed = sqlx::query(allowed).bind(PROJECT);
@@ -20,13 +20,13 @@ async fn worker() -> Deletions {
 }
 
 /// A published round with one item.
-async fn open_round(worker: &Deletions, title: &str) -> (Value, Value) {
+pub(crate) async fn open_round(worker: &Deletions, title: &str) -> (Value, Value) {
     let (round, item) = draft_round(worker, title).await;
     publish(worker, &round).await;
     (round, item)
 }
 
-async fn draft_round(worker: &Deletions, title: &str) -> (Value, Value) {
+pub(crate) async fn draft_round(worker: &Deletions, title: &str) -> (Value, Value) {
     let round = json!({"type_id":"fixture-text","title":title});
     let round = worker.h.author(A::RoundCreate, &round).await["id"].clone();
     let item = json!({"round_id":round,"title":"Take",
@@ -36,7 +36,7 @@ async fn draft_round(worker: &Deletions, title: &str) -> (Value, Value) {
 }
 
 /// Close, cancel or archive the round as the agent does.
-async fn change(worker: &Deletions, method: A, round: &Value) {
+pub(crate) async fn change(worker: &Deletions, method: A, round: &Value) {
     let read = worker.h.header(round, false).await;
     let mut args = json!({"round_id":round,"expected_revision":read["revision"]});
     if method == A::RoundCancel {
@@ -46,7 +46,7 @@ async fn change(worker: &Deletions, method: A, round: &Value) {
 }
 
 /// The agent's exact arguments for a successor of the round as it is now.
-async fn arguments(worker: &Deletions, round: &Value, item: &Value) -> Value {
+pub(crate) async fn arguments(worker: &Deletions, round: &Value, item: &Value) -> Value {
     let read = worker.h.header(round, true).await;
     let manifest = &read["manifest"];
     json!({"source_round_id":round,"expected_revision":read["revision"],
@@ -54,6 +54,29 @@ async fn arguments(worker: &Deletions, round: &Value, item: &Value) -> Value {
         "manifest_id":manifest["id"].as_str().unwrap_or("none"),
         "manifest_digest":manifest["digest"].as_str().unwrap_or(&"0".repeat(64)),
         "title":"Successor","items":[{"item_id":item}]})
+}
+
+/// Send the exact arguments with another manifest, once for its ID and once for its digest.
+pub(crate) fn other_manifests(exact: &Value) -> [Value; 2] {
+    let digest = "0".repeat(64);
+    [
+        ("manifest_id", "other"),
+        ("manifest_digest", digest.as_str()),
+    ]
+    .map(|(field, other)| {
+        let mut args = exact.clone();
+        args[field] = json!(other);
+        args
+    })
+}
+
+/// The refusal names the manifest that the exact arguments hold.
+pub(crate) fn assert_manifest((code, details): (String, Value), round: &Value, exact: &Value) {
+    assert_eq!(code, "MEDIA_MANIFEST_CHANGED", "{details}");
+    assert_eq!(&details["round_id"], round);
+    assert_eq!(details["current_manifest_id"], exact["manifest_id"]);
+    assert_eq!(details["current_manifest_digest"], exact["manifest_digest"]);
+    assert!(details["next_step"].is_string(), "{details}");
 }
 
 /// Run the command to its end. Its code and details, or `None` when it succeeded.
@@ -88,6 +111,7 @@ async fn refuses(worker: &Deletions, round: &Value, item: &Value, state: &str, r
     let (code, details) = successor(worker, &args).await.expect("a refusal");
     assert_eq!(code, "MEDIA_ROUND_NO_SUCCESSOR", "{state}: {details}");
     assert_eq!(details["state"], state, "{details}");
+    assert_eq!(&details["round_id"], round);
     assert_eq!(details["allowed_states"], json!(["open", "closed"]));
     let step = details["next_step"].as_str().unwrap();
     assert!(step.contains(route), "{state}: {step}");
@@ -120,21 +144,10 @@ async fn a_changed_manifest_names_the_current_one() {
     let worker = worker().await;
     let (round, item) = open_round(&worker, "Open").await;
     let exact = arguments(&worker, &round, &item).await;
-    let current = json!({"current_manifest_id":exact["manifest_id"],
-        "current_manifest_digest":exact["manifest_digest"]});
     let before = rounds(&worker).await;
-    for (field, other) in [
-        ("manifest_id", "other"),
-        ("manifest_digest", &"0".repeat(64)),
-    ] {
-        let mut args = exact.clone();
-        args[field] = json!(other);
-        let (code, details) = successor(&worker, &args).await.expect("a refusal");
-        assert_eq!(
-            (code.as_str(), &details),
-            ("MEDIA_MANIFEST_CHANGED", &current),
-            "{field}"
-        );
+    for args in other_manifests(&exact) {
+        let refused = successor(&worker, &args).await.expect("a refusal");
+        assert_manifest(refused, &round, &exact);
     }
     assert_eq!(rounds(&worker).await, before);
     assert_eq!(successor(&worker, &exact).await, None);

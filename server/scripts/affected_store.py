@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from affected_store_passes import PASS_GATE_SPECS
+
 STORE_FACADE = "checklist-store"
 STORE_PREFIX = f"{STORE_FACADE}-"
 STORE_CORE = "checklist-store-core"
@@ -188,9 +190,14 @@ STORE_GATE_SPECS = {
     )),
     "object_lifecycle": ("registry", ("checklist-api-objects", "object_operations", "edge"), ()),
     "upload_reconcile": ("registry", ("object_operations", "edge"), ("native", "admission", "projects", "events", "activity", "activity-service", "communication")),
-    **dict.fromkeys(("object_retention", "backup_capture"), ("registry", (
+    "object_retention": ("registry", (
         "checklist-api-backup", "object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
-        "backup-records", "records-service", "retention", "retention-effects", "production-service"))),
+        "backup-records", "records-service", "retention", "retention-effects", "production-service")),
+    # CL-844: round_files.rs drives a whole media round, so this one also needs the media and project areas (CL-885).
+    "backup_capture": ("registry", (
+        "checklist-api-backup", "object_operations", "object_recovery", "checklist-object-delta", "checklist-server"), (
+        "backup-records", "records-service", "retention", "retention-effects", "production-service", "activity-service",
+        "media-authoring", "media-decisions", "media-intake", "media-service", "operations", "project-access", "project-transfer")),
     "incremental_backups": ("registry", ("checklist-api-backup", "object_operations", "object_recovery", "checklist-object-delta"), (
         "activity-service", "backup-records", "records-service", "retention", "retention-effects",
     )),
@@ -247,6 +254,7 @@ STORE_GATE_SPECS = {
     # CL-638: the gate inventory reads the production source of every server crate
     # (tests/rule_gate_inventory/source.rs); register_store_gates adds every crate.
     "rule_gate_inventory": (None, ("checklist-domain", "checklist-wire"), ()),
+    **PASS_GATE_SPECS,
 }
 WEB_GATE_STORE_AREAS = {
     "browser_reader": ((), ("activity-service", "project-access", "owner-service")),

@@ -91,7 +91,8 @@ async fn worker_delete(h: &Harness, closed: &Value, decision: &Value) {
         panic!("worker replay result");
     };
     assert_eq!(replayed.id, operation.id);
-    assert!(matches!(replayed.state, OperationState::Succeeded(_)));
+    let state = replayed.state;
+    assert!(matches!(state, OperationState::Succeeded(_)), "{state:?}");
     assert_eq!(counts(h, &closed["id"]).await, (0, 0));
 }
 
@@ -237,10 +238,7 @@ async fn assert_cancellation_order(
         assert!(outcome.is_ok());
         assert_eq!(counts(h, &round["id"]).await, (1, 0));
     } else {
-        assert!(matches!(
-            outcome.unwrap_err().as_str(),
-            "REVISION_CONFLICT" | "MEDIA_MANIFEST_CHANGED" | "MEDIA_CONTEXT_CHANGED"
-        ));
+        assert_eq!(outcome.unwrap_err(), "MEDIA_ROUND_CLOSED");
         assert_eq!(counts(h, &round["id"]).await, (0, 0));
     }
 }

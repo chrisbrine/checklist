@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Affected-check planner tests for the web client and browser reader."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -10,27 +11,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from affected import WorkspaceRoutes, plan
+from affected_web import web_tests
 from test_affected import PACKAGES, ROOT, UNI, package
 
-WEB_TESTS = [
-    "node",
-    "../apps/web/testing/every-test.js",
-    "../apps/web/events.test.js",
-    "../apps/web/workspace.test.js",
-    "../apps/web/core.test.js",
-    "../apps/web/media.test.js",
-    "../apps/web/session.test.js",
-    "../apps/web/host.test.js",
-    "../apps/web/write.test.js",
-    "../apps/web/request-pane.test.js",
-    "../apps/web/edge.test.js",
-    "../apps/web/places.test.js",
-    "../apps/web/long-lists.test.js",
-    "../apps/web/takes.test.js",
-    "../apps/web/takes-browser.test.js",
-    "../apps/web/takes-loading.test.js",
-    "../apps/web/stills-browser.test.js",
-]
+WEB_FOLDER = Path(__file__).resolve().parents[2] / "apps/web"
+RUNNER = ["node", "../apps/web/testing/every-test.js"]
+
+
+def files_with_tests():
+    """What the folder has, read in another way than the planner does, and with any ending."""
+    return {
+        os.path.relpath(os.path.join(parent, name), WEB_FOLDER)
+        for parent, _, names in os.walk(WEB_FOLDER) for name in names if ".test." in name
+    }
 
 
 def web_routes():
@@ -51,6 +44,23 @@ def web_routes():
 
 
 class AffectedWebTests(unittest.TestCase):
+    def assert_runs_every_web_test(self, commands):
+        runs = [command for command in commands if command[:2] == RUNNER]
+        self.assertEqual(len(runs), 1)
+        names = [path.removeprefix("../apps/web/") for path in runs[0][2:]]
+        self.assertEqual(files_with_tests() - set(names), set(), "the checks would skip these web tests")
+        self.assertEqual(names, sorted(files_with_tests()))
+
+    def test_a_new_web_test_file_joins_the_checks_by_itself(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            with self.assertRaises(FileNotFoundError):
+                web_tests(folder)
+            (folder / "deeper").mkdir()
+            for path in ("b.test.js", "a.test.js", "deeper/c.test.js", "main.js"):
+                (folder / path).touch()
+            self.assertEqual(web_tests(folder), ["a.test.js", "b.test.js", "deeper/c.test.js"])
+
     def test_apps_web_inputs_trigger_web_core_and_js_checks(self):
         routes = web_routes()
         for path in ("apps/web/main.js", "apps/web/style.css", "apps/web/index.html"):
@@ -59,14 +69,14 @@ class AffectedWebTests(unittest.TestCase):
                 ["cargo", "check", "--locked", "-p", "checklist-web-core", "--target", "wasm32-unknown-unknown"],
                 commands,
             )
-            self.assertIn(WEB_TESTS, commands)
+            self.assert_runs_every_web_test(commands)
             self.assertEqual(gates, set())
 
     def test_the_cases_shared_with_the_mac_app_trigger_the_js_checks(self):
         _, commands, gates = plan(
             ROOT, {"apps/macos/Tests/Shared/take-pieces.json"}, "test", routes=web_routes()
         )
-        self.assertIn(WEB_TESTS, commands)
+        self.assert_runs_every_web_test(commands)
         self.assertEqual(gates, set())
 
     @unittest.skipUnless(shutil.which("node"), "no node")

@@ -30,10 +30,13 @@ the affected production packages or an edited harness library. Edits to the
 Linux transfer-edge qualification source also compile the edge library test
 binary. The shared qualification module keeps its production and wrapper
 builds. Production source edits select their dependent gates in check and test
-modes. Add the owning crate names or source paths in
-`scripts/affected.py` when adding a gate from [the work breakdown](work-breakdown.md).
-Until a gate has a mapping, a change to a workspace dependency of the differential
-harness selects it.
+modes. When you add a gate from [the work breakdown](work-breakdown.md), or let one
+use another crate, add the owning crates in `scripts/affected_store.py` (combined
+passes: `scripts/affected_store_passes.py`), or source paths in `scripts/affected.py`.
+A change of a differential source or a crate manifest runs `test_affected_store.py`,
+which names a gate without an owner and a crate that a gate uses and the planner
+does not know. Until then, a change to a workspace dependency of the differential
+harness selects a gate without a mapping.
 
 Local builds use Cargo's default dev profile, which includes incremental
 compilation, and the system linker on macOS. The Linux container builder uses
@@ -128,6 +131,13 @@ The runner provisions their synthetic fixtures, supplies the Linux runner's
 removal of its containers on exit, including failure and Ctrl-C. The remote
 Cargo target and downloaded dependencies stay warm between runs. Local
 `check.sh` prints the command to run skipped service gates.
+
+Docker can need half a minute to remove a container on a busy computer. The cleanup waits up to
+60 seconds for the containers and 60 for the network, and goes on as soon as they are gone. Each
+group says how its tests and its cleanup ended, and the summary repeats it. A failed test keeps its
+exit code. A cleanup that is not confirmed never ends with 0, and names each container, network and
+folder that it left. The next gate run finishes it: `runs/<run>/worker.lock` stays, and nobody holds
+it any more once the worker and its children are gone.
 
 Repeated gate runs reuse passed quality-audit receipts (`server/scripts/service_gates_audit.py`)
 on both the caller side (`server/target/checklist-quality-receipts/`) and the Nalgrove

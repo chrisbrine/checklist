@@ -56,18 +56,6 @@ fn slot(row: &Record) -> Result<Value, Fault> {
     Ok(slot)
 }
 
-pub(super) async fn target_candidates(
-    db: &mut PgConnection,
-    item: &Record,
-    target: &Record,
-) -> Result<Vec<Record>, Fault> {
-    let mut candidates = Vec::new();
-    for id in array(&target.body["candidate_ids"]) {
-        candidates.push(super::child(db, item, media::CANDIDATE, id, "item_id").await?);
-    }
-    Ok(candidates)
-}
-
 pub(super) async fn save_target(
     db: &mut PgConnection,
     item: &Record,
@@ -77,15 +65,8 @@ pub(super) async fn save_target(
     auth: &Admission,
 ) -> Result<Record, Fault> {
     let target = media::targets::save_target(db, item, shape, previous, auth).await?;
-    files::attach_target(db, &target, &slots(candidates)).await?;
+    media::targets::attach_target(db, &target, candidates).await?;
     Ok(target)
-}
-
-pub(super) fn slots(candidates: &[Record]) -> Vec<&Value> {
-    candidates
-        .iter()
-        .flat_map(|candidate| array(&candidate.body["slots"]))
-        .collect()
 }
 
 pub(super) async fn effective_signature(
@@ -320,7 +301,7 @@ async fn candidate(
     } = position;
     let row = &rows[index];
     let mut candidates = match previous {
-        Some(previous) => target_candidates(db, item, previous).await?,
+        Some(previous) => media::targets::target_candidates(db, item, previous).await?,
         None => Vec::new(),
     };
     let mut slots = vec![slot(row)?];
@@ -385,7 +366,7 @@ async fn item_target(
     })?;
     let target = save_target(db, item, shape, candidates, previous, auth).await?;
     if let Some(previous) = previous {
-        files::release(db, previous).await?;
+        media::targets::release_originals(db, previous).await?;
     }
     item.body["draft_target_id"] = json!(target.id());
     item.append_reference(&target)?;
@@ -450,7 +431,7 @@ async fn commit_row(
     .execute(&mut *db)
     .await?;
     media::replace_head(db, row).await?;
-    files::release(db, row).await?;
+    media::targets::release_originals(db, row).await?;
     Ok(row.id().to_owned())
 }
 

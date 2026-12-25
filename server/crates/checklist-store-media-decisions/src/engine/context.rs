@@ -1,4 +1,5 @@
 mod approval;
+mod manifest;
 mod reconciliation;
 mod refresh;
 use super::{
@@ -7,6 +8,7 @@ use super::{
 };
 use checklist_domain::media_decisions::{entity, text};
 use checklist_store_media_authoring::project_context::ProjectContext;
+pub use manifest::build_manifest;
 use refresh::refresh_manifest;
 use serde_json::{Value, json};
 use sqlx::PgConnection;

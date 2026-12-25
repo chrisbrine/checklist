@@ -1,4 +1,5 @@
 mod reclaim;
+mod removal;
 mod restart;
 
 use super::*;
@@ -39,44 +40,6 @@ async fn recoverable_operation_preserves_id_unknown_outcome_and_independent_expi
     let slot = assert_recoverable_failure(&fixture, &op, &id, &request).await;
     let interrupted = assert_restart_uncertainty(&fixture, op.id).await;
     assert_operation_error_expiry(&fixture, op.id, &request, &id, &slot, interrupted).await;
-}
-
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL 19"]
-async fn changed_removal_epoch_prevents_worker_publication() {
-    let fixture = Fixture::ordinary().await;
-    let store = &fixture.store;
-    let admit = store.mint_command(caller(1), &Policy).await.unwrap();
-    let id = admit.command_id.to_string();
-    let request = command(&id, Some(&admit), METHOD);
-    let op = operation(store.submit(&request, &Policy, queue).await.unwrap());
-    let worker = lease(&fixture).await;
-    let run = store
-        .start_operation(caller(1), PROJECT_SCOPE, op.id, &worker, &Policy)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE checklist.project_removal_fences SET epoch = epoch + 1")
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-    error(
-        store
-            .finish_operation(
-                (caller(1), PROJECT_SCOPE),
-                &run,
-                &worker,
-                &Policy,
-                async |_| {
-                    panic!("stale publication cannot write or recreate a receipt body");
-                },
-            )
-            .await,
-        "COMMAND_RESULT_EXPIRED",
-    );
-    error(
-        store.submit(&request, &Policy, queue).await,
-        "COMMAND_RESULT_EXPIRED",
-    );
 }
 
 #[tokio::test]

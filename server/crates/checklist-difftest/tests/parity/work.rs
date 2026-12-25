@@ -1,5 +1,6 @@
 mod batch;
 mod children;
+mod interrupted_ops;
 mod returned;
 mod triage_cases;
 
@@ -240,6 +241,15 @@ async fn triage(server: &Assembly, endpoint: &str, id: &str) -> Value {
         .and_then(|items| items.iter().find(|item| item["id"] == id))
         .unwrap_or(data)
         .clone()
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "assembled-3i"),
+    ignore = "requires assembled S3 report staging and removal fences"
+)]
+async fn interrupted_report_and_batch_return_unknown_recoverable_receipts() {
+    interrupted_ops::interrupted_report_and_batch_return_unknown_recoverable_receipts().await;
 }
 
 #[tokio::test]

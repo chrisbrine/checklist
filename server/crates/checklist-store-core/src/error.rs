@@ -21,6 +21,8 @@ pub enum Error {
     RetentionUnproved,
     CleanupBackupRequired,
     LeaseLost,
+    /// A removal of records ended this run. It is queued again, or its receipt says why it ended.
+    Interrupted,
     EffectRequiresReconciliation,
     Conflict,
     Database(Option<SqlState>),
@@ -77,6 +79,7 @@ impl Error {
             Self::RetentionUnproved => "RETENTION_UNPROVED",
             Self::CleanupBackupRequired => "BACKUP_PROOF_REQUIRED",
             Self::LeaseLost => "LEASE_LOST",
+            Self::Interrupted => "OPERATION_INTERRUPTED",
             Self::EffectRequiresReconciliation => "EFFECT_REQUIRES_RECONCILIATION",
             _ => "STORE_UNAVAILABLE",
         }

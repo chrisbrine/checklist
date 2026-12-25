@@ -26,7 +26,8 @@ STORE = "checklist-store"
 DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations", "checklist-object-recovery", "checklist-move-json", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
-EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "backup_capture", "incremental_backups", "upload_reconcile"}
+# object_lifecycle reads the same fixture file as the others. Until CL-822 a Cargo run of its own hid that.
+EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "object_lifecycle", "backup_capture", "incremental_backups", "upload_reconcile"}
 
 
 def git(repo, *args):
@@ -365,6 +366,9 @@ class ReferencePlannerTests(unittest.TestCase):
             previous = selections(self.old_planner, self.reference, self.reference_inputs({path}), mode)
             return set(map_successors(previous, current_packages, self.core_dependents))
 
+        # Thousands of store files have the same origins, so their selections are joined once.
+        inherited = cache(lambda olds, mode: set().union(*(before(old, mode) for old in olds)))
+
         for path in self.inputs:
             for mode in MODES:
                 actual = self.select_current({path}, mode)
@@ -373,7 +377,7 @@ class ReferencePlannerTests(unittest.TestCase):
                     if missing:
                         yield f"{mode} {path} with {sorted(env)}: {sorted(missing)}"
                     continue
-                required = before(path, mode).union(*(before(old, mode) for old in origins[path]))
+                required = before(path, mode) | inherited(frozenset(origins[path]), mode)
                 if scope := self.package_scopes.get(path):
                     crate, packages = scope
                     narrowed = crate in self.narrowed_crates

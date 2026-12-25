@@ -1,5 +1,7 @@
 """Web client affected-check routing split from affected.py."""
 
+from pathlib import Path
+
 WEB_APP_ROOT = "apps/web"
 # Cases that the web page and the Mac app both run.
 WEB_SHARED_CASES = "apps/macos/Tests/Shared"
@@ -8,23 +10,15 @@ WEB_GATEWAY_PACKAGE = "checklist-web-gateway"
 TRANSFER_EDGE_PACKAGE = "checklist-transfer-edge"
 DEV_FEATURES_PKG = "checklist-dev-features"
 DEV_FEATURES_FLAG = f"{DEV_FEATURES_PKG}/difftest-fixture"
-WEB_TESTS = (
-    "events.test.js",
-    "workspace.test.js",
-    "core.test.js",
-    "media.test.js",
-    "session.test.js",
-    "host.test.js",
-    "write.test.js",
-    "request-pane.test.js",
-    "edge.test.js",
-    "places.test.js",
-    "long-lists.test.js",
-    "takes.test.js",
-    "takes-browser.test.js",
-    "takes-loading.test.js",
-    "stills-browser.test.js",
-)
+WEB_FOLDER = Path(__file__).resolve().parents[2] / WEB_APP_ROOT
+
+
+def web_tests(folder=WEB_FOLDER):
+    """Every web test file by its path in the folder. A list by hand forgot some of them (CL-884)."""
+    names = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*.test.js"))
+    if not names:
+        raise FileNotFoundError(f"no web tests in {folder}")
+    return names
 
 
 def cargo_command(command, flags):
@@ -76,4 +70,4 @@ def web_commands(selection):
     if selection.mode in ("test", "check"):
         # Unlike "node --test", this one fails when a test was skipped.
         runner = f"../{WEB_APP_ROOT}/testing/every-test.js"
-        yield ["node", runner, *(f"../{WEB_APP_ROOT}/{name}" for name in WEB_TESTS)]
+        yield ["node", runner, *(f"../{WEB_APP_ROOT}/{name}" for name in web_tests())]

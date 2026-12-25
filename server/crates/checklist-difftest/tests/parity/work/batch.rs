@@ -56,6 +56,28 @@ pub(super) async fn frozen_review_batch_claims_only_the_original_members() {
     .await;
 }
 
+pub(super) async fn submit_review_ticket(
+    server: &Assembly,
+    lead: &Credentials,
+    title: &str,
+) -> String {
+    let ticket = queued_ticket(server, title).await;
+    let attempt = data(
+        worker_intent(server, lead, "work_claim", &claim_args(&ticket, 1)).await,
+        "claim a ticket for review",
+    )
+    .await;
+    let mut submit = claim_authority(&attempt);
+    submit["acceptance_revision"] = json!(1);
+    submit["evidence_manifest"] = json!({"kind":"decision","decision":{"text":title}});
+    data(
+        worker_intent(server, lead, "work_submit", &submit).await,
+        "submit a ticket for review",
+    )
+    .await;
+    ticket
+}
+
 async fn submit_batch_tickets(
     server: &Assembly,
     lead: &Credentials,
@@ -67,20 +89,7 @@ async fn submit_batch_tickets(
         "Second frozen member",
         "Later live member",
     ] {
-        let ticket = queued_ticket(server, title).await;
-        let attempt = data(
-            worker_intent(server, lead, "work_claim", &claim_args(&ticket, 1)).await,
-            "claim a ticket for review",
-        )
-        .await;
-        let mut submit = claim_authority(&attempt);
-        submit["acceptance_revision"] = json!(1);
-        submit["evidence_manifest"] = json!({"kind":"decision","decision":{"text":title}});
-        data(
-            worker_intent(server, lead, "work_submit", &submit).await,
-            "submit a ticket for review",
-        )
-        .await;
+        let ticket = submit_review_ticket(server, lead, title).await;
         assert_eq!(
             membership(server, &ticket).await.as_deref(),
             Some(triage_id)

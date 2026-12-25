@@ -370,7 +370,7 @@ class Selection:
         build_only = self.mode == "build"
         if build_only and any(routes.is_edge_qualification_source(path, include_shared=True) for path in paths):
             self.prerequisite_builds.append(unified_cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
-        for path in add_web_paths(self, routes, add_script_paths(self, paths), within):
+        for path in add_web_paths(self, routes, add_script_paths(self, paths, routes.root), within):
             self.add(*routes.for_path(path, build_only=build_only))
 
     def test_commands(self, whole_assembled, assembled_features):

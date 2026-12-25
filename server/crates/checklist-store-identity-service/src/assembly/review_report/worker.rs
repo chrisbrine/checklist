@@ -9,6 +9,7 @@ use checklist_object_operations::uploads::{
 };
 use checklist_object_recovery::cleanup::UploadQuotaCleanup;
 use checklist_store_admission::{OperationRun, queues::Lease};
+use checklist_store_core::AuthError;
 
 struct ReportCopy<'a> {
     upload: Uuid,
@@ -34,34 +35,23 @@ impl ReportService<'_> {
         input: ReportRun<'_>,
         receipt: Receipt,
     ) -> Result<Receipt, ReadError> {
-        let ReceiptOutcome::Operation(operation) = &receipt.outcome else {
-            return Ok(receipt);
-        };
-        if !matches!(
-            operation.state,
-            OperationState::Queued | OperationState::Running
-        ) {
+        let ReceiptOutcome::Operation(operation) = &receipt.outcome else { return Ok(receipt); };
+        if !matches!(operation.state, OperationState::Queued | OperationState::Running) {
             return Ok(receipt);
         }
-        let Some(mut lease) = self.claim_report_job(operation.id).await? else {
-            return Ok(receipt);
-        };
-        let scope = input.scope();
-        let caller = caller(input.subject);
-        let policy = input.policy(self.read.credentials);
+        let Some(mut lease) = self.claim_report_job(operation.id).await? else { return Ok(receipt); };
+        let (scope, caller, policy) = (input.scope(), caller(input.subject), input.policy(self.read.credentials));
         let run = self
             .admission
             .start_resumable_operation(caller, scope, operation.id, &lease, &policy)
             .await?;
-        match self
-            .drive_upload(&input, &run, &mut lease, operation.id, &receipt)
-            .await?
-        {
-            ReportProgress::Deferred => Ok(receipt),
-            ReportProgress::Finished => {
-                self.known_report_receipt(input.access, input.project, &receipt.command_id)
-                    .await
+        match self.drive_upload(&input, &run, &mut lease, operation.id, &receipt).await {
+            Ok(ReportProgress::Deferred) => Ok(receipt),
+            Ok(ReportProgress::Finished)
+            | Err(ReadError::Auth(AuthError::Store(Error::Interrupted))) => {
+                self.known_report_receipt(input.access, input.project, &receipt.command_id).await
             }
+            Err(error) => Err(error),
         }
     }
     async fn drive_upload(

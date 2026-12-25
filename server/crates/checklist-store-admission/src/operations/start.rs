@@ -1,8 +1,5 @@
 use super::super::operation_binding;
-use super::{
-    Address, OperationRow, OperationRun, check_operation_lease, resolve, row_by_command,
-    run_authority,
-};
+use super::{Address, OperationRow, check_operation_lease, resolve, row_by_command, run_authority};
 use crate::AdmissionStore;
 use crate::base::{Error, Identity, Lane};
 use crate::commands::command_row;
@@ -10,6 +7,21 @@ use crate::queues::{Lease, finish_lease, require_live_lease};
 use crate::{Authorize, Caller, ReceiptBody, Scope};
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+pub struct OperationRun {
+    pub(crate) id: Uuid,
+    pub(crate) revision: i64,
+    pub(crate) lease_epoch: i64,
+    /// Its handler can commit a part of its work before it finishes.
+    pub(super) commits_early: bool,
+    pub intent: ReceiptBody,
+}
+
+impl OperationRun {
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+}
 
 struct StartOperation<'a> {
     id: Uuid,
@@ -70,7 +82,7 @@ impl AdmissionStore {
         } = start;
         let (mut tx, installation) = self.begin(Lane::Write).await?;
         let address = resolve(&mut tx, id, scope.project()).await?;
-        run_authority(
+        let removal_epoch = run_authority(
             &mut tx,
             policy,
             caller,
@@ -93,20 +105,16 @@ impl AdmissionStore {
             return Err(Error::EffectRequiresReconciliation);
         }
         let intent = operation_intent(row.intent, row.intent_payload_id)?;
-        let revision = record_operation_start(
-            &mut tx,
-            lease,
-            resuming,
-            &address.method,
-            (id, row.revision),
-        )
-        .await?;
+        let revision =
+            record_operation_start(&mut tx, lease, resuming, removal_epoch, (id, row.revision))
+                .await?;
         require_live_lease(&mut tx, lease).await?;
         tx.commit().await?;
         Ok(OperationRun {
             id,
             revision,
             lease_epoch: lease.epoch,
+            commits_early: reconcile_original,
             intent,
         })
     }
@@ -173,22 +181,22 @@ async fn mark_running(db: &mut PgConnection, operation: Uuid) -> Result<i64, Err
     .ok_or(Error::Conflict)
 }
 
-/// A round deletion waits for the earlier ones of its project, and each of those advances the
-/// removal epoch. It has read nothing before it starts, so the epoch at its start is the one that
-/// its result must still match at the end.
-async fn capture_removal_epoch(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
+/// An operation has read nothing before it starts, so the epoch at its start is the one that its
+/// result must still match at the end. A removal while it waited does not end it: a removal that
+/// touches the records it names retires the command itself (`receipts::retire`).
+async fn capture_removal_epoch(db: &mut PgConnection, id: Uuid, epoch: i64) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE checklist.operations o SET captured_removal_epoch=f.epoch
-         FROM checklist.project_removal_fences f
-         WHERE o.id=$1 AND o.removal_scope='project' AND f.project_id=o.project_id",
+        "UPDATE checklist.operations SET captured_removal_epoch=$2
+         WHERE id=$1 AND captured_removal_epoch IS DISTINCT FROM $2",
     )
     .bind(id)
+    .bind(epoch)
     .execute(db)
     .await?;
     Ok(())
 }
 
-async fn interrupt_reclaimed_run(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
+pub(super) async fn interrupt_reclaimed_run(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {
     sqlx::query!(
         "WITH terminal AS (SELECT clock_timestamp() AS now)
          UPDATE checklist.operations SET state = 'failed', revision = revision + 1,
@@ -207,7 +215,7 @@ async fn record_operation_start(
     db: &mut PgConnection,
     lease: &Lease,
     resuming: bool,
-    method: &str,
+    removal_epoch: i64,
     (id, revision): (Uuid, i64),
 ) -> Result<i64, Error> {
     if resuming {
@@ -215,8 +223,6 @@ async fn record_operation_start(
         return Ok(revision);
     }
     operation_binding::record_start(db, id, lease.epoch).await?;
-    if method == "media_round_delete" {
-        capture_removal_epoch(db, id).await?;
-    }
+    capture_removal_epoch(db, id, removal_epoch).await?;
     mark_running(db, id).await
 }

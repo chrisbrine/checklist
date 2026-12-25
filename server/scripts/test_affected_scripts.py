@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from affected import WorkspaceRoutes, plan
+from affected_paths import workspace_packages
 from affected_scripts import SERVER, script_tests
 from test_affected import PACKAGES, ROOT
 
@@ -17,8 +18,12 @@ SERVICE_GATE_TESTS = [
     "test_service_gates_audit",
     "test_service_gates_audit_safety",
     "test_service_gates_caps",
+    "test_service_gates_cleanup",
     "test_service_gates_inventory",
     "test_service_gates_pg_tools",
+    "test_service_gates_plan",
+    "test_service_gates_slow_cleanup",
+    "test_service_gates_trash",
 ]
 
 
@@ -47,7 +52,6 @@ class ScriptRuleTests(unittest.TestCase):
                 *SERVICE_GATE_TESTS,
                 "test_affected_inputs",
                 "test_retire_test_builds",
-                "test_service_gates_trash",
                 "test_sqlx_watch",
             ]),
             "test_heavy_job.py": ["test_heavy_job"],
@@ -56,6 +60,10 @@ class ScriptRuleTests(unittest.TestCase):
         for name, expected in cases.items():
             with self.subTest(name=name):
                 self.assertEqual(script_tests(SERVER, {f"scripts/{name}"}), expected)
+
+    def test_the_launcher_selects_every_test_of_its_own(self):
+        existing = sorted(path.stem for path in (SERVER / "scripts").glob("test_service_gates*.py"))
+        self.assertEqual(existing, SERVICE_GATE_TESTS, "a change of the launcher would not run these")
 
     def test_affected_modules_select_every_affected_test(self):
         expected = sorted(path.stem for path in (SERVER / "scripts").glob("test_affected*.py"))
@@ -105,6 +113,20 @@ class ScriptPlanTests(unittest.TestCase):
         self.assertEqual(mixed, base + [unittest_command("test_heavy_job")])
         self.assertEqual(mixed[0], ["./scripts/check-quality.sh", "--source-only"])
         self.assertEqual(gates, base_gates)
+
+    def test_a_changed_difftest_source_or_manifest_checks_the_gate_ownership(self):
+        difftest, command = "crates/checklist-difftest", unittest_command("test_affected_store")
+        routes = WorkspaceRoutes(SERVER, workspace_packages(SERVER))
+        for path, is_checked in (
+            (f"{difftest}/tests/pass99.rs", True),
+            (f"{difftest}/tests/object_retention/round_files.rs", True),
+            (f"{difftest}/Cargo.toml", True),
+            ("crates/checklist-store-tickets/Cargo.toml", True),
+            ("crates/checklist-store-tickets/src/lib.rs", False),
+            (f"{difftest}/fixtures/3A/taxonomy-remap.json", False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(command in plan(SERVER, {path}, "check", routes=routes)[1], is_checked)
 
     def test_emitted_command_runs_from_the_server_folder(self):
         result = subprocess.run(unittest_command("test_affected_web"), cwd=SERVER, capture_output=True,

@@ -23,6 +23,9 @@ use uuid::Uuid;
 #[path = "reviewed_purge.rs"]
 mod reviewed_purge;
 use reviewed_purge::{paired_preview_graph, purge};
+#[path = "background.rs"]
+mod background;
+use background::{background, background_with, publish};
 #[path = "archive.rs"]
 mod archive;
 use archive::{archive, archive_admission_ready, archive_original};
@@ -181,59 +184,6 @@ async fn start(f: &Fixture, project: &str, id: Uuid) -> (Lease, OperationRun) {
         .await
         .unwrap();
     (lease, run)
-}
-
-async fn background(
-    f: &Fixture,
-    project: &str,
-    removal_scope: RemovalScope,
-) -> (Uuid, Lease, OperationRun) {
-    background_with(
-        f,
-        project,
-        removal_scope,
-        "media_intake_preview",
-        json!({"fixture":true}),
-    )
-    .await
-}
-
-async fn background_with(
-    f: &Fixture,
-    project: &str,
-    removal_scope: RemovalScope,
-    method: &str,
-    intent: Value,
-) -> (Uuid, Lease, OperationRun) {
-    let proof = f
-        .service
-        .mint(&f.owner.access_token, Audience::Owner)
-        .await
-        .unwrap();
-    let wire_id = proof.command_id.to_string();
-    let cmd = Command {
-        caller: caller(),
-        scope: scope(project),
-        method,
-        wire_id: &wire_id,
-        proof: Some(proof.proof()),
-        digest: CommandDigest::from_normalized(method, Some(project), &intent).unwrap(),
-        legacy_digest: None,
-        removal_scope,
-        removes_content: false,
-    };
-    let first = f
-        .store
-        .submit(&cmd, &Runner, async |_| {
-            Ok(TransactionWork::new(CommandOutcome::Queue {
-                intent: ReceiptBody::Inline(intent.clone()),
-            }))
-        })
-        .await
-        .unwrap();
-    let id = queued(first);
-    let (lease, run) = start(f, project, id).await;
-    (id, lease, run)
 }
 
 async fn seed(f: &Fixture) {

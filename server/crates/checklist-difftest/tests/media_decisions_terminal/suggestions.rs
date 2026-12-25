@@ -105,23 +105,31 @@ async fn suggest(
     done["decisions"][0].clone()
 }
 
-pub(crate) async fn publish(worker: &Deletions, round: &Value) {
+pub(crate) async fn try_publish(worker: &Deletions, round: &Value) -> Result<(), String> {
     let fixture = &worker.h.fixture;
     let (store, identity) = (fixture.store.clone(), fixture.service.clone());
     let intake = MediaIntake::new(identity, store, RECOVERY_TEST_KEY, 1, None);
     let (access, args) = (&fixture.owner.access_token, json!({"round_id":round}));
     let ready = intake.read(access, P::PublicationPreview, PROJECT, &args);
-    let ready = ready.await.map_err(fault).unwrap().data;
+    let ready = ready.await.map_err(fault)?.data;
     let args = json!({"round_id":round,"expected_revision":ready["round"]["revision"],
         "observed_context_token":ready["round"]["observed_context_token"],
         "selection":ready["selection"]});
     let signed = sign_command(fixture, P::Publish.name(), Some(PROJECT), &args).await;
     let receipt = intake.write(access, P::Publish, PROJECT, &args, signed.mutation());
-    let ReceiptOutcome::Operation(operation) = receipt.await.map_err(fault).unwrap().outcome else {
+    let ReceiptOutcome::Operation(operation) = receipt.await.map_err(fault)?.outcome else {
         panic!("a publication is accepted as an operation");
     };
-    let ended = worker.finish(operation.id).await;
-    assert_eq!(ended, ("succeeded".into(), None));
+    let (state, code) = worker.finish(operation.id).await;
+    if state == "succeeded" {
+        Ok(())
+    } else {
+        Err(code.unwrap_or(state))
+    }
+}
+
+pub(crate) async fn publish(worker: &Deletions, round: &Value) {
+    assert_eq!(try_publish(worker, round).await, Ok(()));
 }
 
 async fn adopt(

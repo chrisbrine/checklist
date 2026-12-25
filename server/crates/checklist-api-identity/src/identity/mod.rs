@@ -288,9 +288,10 @@ fn status(error: &AuthError) -> StatusCode {
         Error::InvalidInput => StatusCode::BAD_REQUEST,
         Error::Unauthorized | Error::OwnerProofRefused => StatusCode::FORBIDDEN,
         Error::NotFound => StatusCode::NOT_FOUND,
-        Error::Conflict | Error::AdmissionRequired | Error::IdempotencyConflict => {
-            StatusCode::CONFLICT
-        }
+        Error::Conflict
+        | Error::AdmissionRequired
+        | Error::IdempotencyConflict
+        | Error::Interrupted => StatusCode::CONFLICT,
         Error::ResultExpired => StatusCode::GONE,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     }

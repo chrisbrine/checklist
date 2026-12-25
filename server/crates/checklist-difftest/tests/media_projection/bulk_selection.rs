@@ -212,7 +212,9 @@ async fn seed_round(fixture: &Fixture) -> String {
     let (definition, context) = media::rounds::parts(&mut tx, &round).await.unwrap();
     let members = seed_members(&mut tx, round_id, definition.id(), context.id()).await;
     let selected = members.iter().map(|(i, t)| (i, t)).collect::<Vec<_>>();
-    let basis = media::build_manifest(&round, &definition, &context, &selected).unwrap();
+    let basis =
+        checklist_store_media_decisions::build_manifest(&round, &definition, &context, &selected)
+            .unwrap();
     let manifest = record(media::MANIFEST, "bulk-manifest", basis);
     media::insert_record(&mut tx, &manifest, None)
         .await

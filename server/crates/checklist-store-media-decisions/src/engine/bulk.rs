@@ -1,5 +1,5 @@
 use super::{
-    Admission, DECISION, Fault, Record,
+    Admission, DECISION, Fault, RECORDED, Record,
     decisions::{self, DecisionMode},
     get, media, new_record, observed_manifest, round, rule, string,
 };
@@ -402,15 +402,7 @@ async fn execute_chunk(
             write.commit().await?;
             (std::mem::take(&mut result["decisions"]), None)
         }
-        Err(Fault::Rule(
-            code @ ("REVISION_CONFLICT"
-            | "MEDIA_CONTEXT_CHANGED"
-            | "MEDIA_CONTEXT_ATTENTION"
-            | "MEDIA_MANIFEST_CHANGED"
-            | "MEDIA_BASIS_CHANGED"
-            | "MEDIA_UNRESOLVED"),
-            _,
-        )) => {
+        Err(Fault::Rule(code, _)) if RECORDED.contains(&code) => {
             write.rollback().await?;
             (json!([]), Some(code))
         }

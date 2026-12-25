@@ -198,7 +198,7 @@ fn classify_command_state(is_error: bool, code: Option<&str>, cmd_out: Option<&s
 }
 
 fn classify_interrupted(cmd_out: Option<&str>, details: &Value) -> Classification {
-    if cmd_out == Some("unknown") { cls("uncertain", false, false, "reconcile_before_retry", ACT_UNCERTAIN) }
+    if matches!(cmd_out, None | Some("unknown")) { cls("uncertain", false, false, "reconcile_before_retry", ACT_UNCERTAIN) }
     else if details["recoverable"] == true { cls("failed", false, false, "reconcile_before_retry", ACT_RECOVERABLE) }
     else { cls("failed", true, true, "terminal_failed", ACT_FAILED) }
 }

@@ -58,6 +58,15 @@ pub fn command_refusal_wire(id: &str, error: &ReadError) -> Option<Value> {
             "EFFECT_REQUIRES_RECONCILIATION",
             json!({"command_id":id,"next_step":"Call command_status or inspect the target record before retrying with this command_id."}),
         )
+    } else if matches!(
+        error,
+        ReadError::Auth(AuthError::Store(Error::Interrupted))
+            | ReadError::Rule("OPERATION_INTERRUPTED", _)
+    ) {
+        (
+            "OPERATION_INTERRUPTED",
+            json!({"command_id":id,"next_step":"Call command_status or inspect the target record before retrying with this command_id."}),
+        )
     } else {
         return None;
     };
@@ -239,4 +248,19 @@ fn wire_operation(
     };
     value["operation_id"] = json!(operation.id);
     (status, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_interrupted_refusal_reports_unknown_outcome_with_command_id() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let wire = command_refusal_wire(id, &ReadError::Auth(AuthError::Store(Error::Interrupted)))
+            .expect("interrupted refusal wire");
+        assert_eq!(wire["command_id"], id);
+        assert_eq!(wire["command_outcome"], "unknown");
+        assert_eq!(wire["error"]["code"], "OPERATION_INTERRUPTED");
+    }
 }

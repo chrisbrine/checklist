@@ -332,35 +332,24 @@ async fn assert_named_preview_retired(
 }
 
 async fn assert_publication_barriers(f: &Fixture, operations: [(&str, RunningOperation, bool); 3]) {
-    for (project, (id, lease, run), expired) in operations {
-        let finish = f
-            .store
-            .finish_operation(
-                (caller(), scope(project)),
-                &run,
-                &lease,
-                &Runner,
-                async |_| {
-                    Ok(TransactionWork::new(Terminal::Success(
-                        ReceiptBody::Inline(json!({"published":true})),
-                    )))
-                },
-            )
-            .await;
+    for (project, (id, lease, run), overtaken) in operations {
+        let finish = publish(f, project, &run, &lease).await;
+        if overtaken {
+            // It wrote nothing, so it runs again on the records that the purge left.
+            assert!(matches!(finish, Err(Error::Interrupted)));
+            let (lease, run) = start(f, project, id).await;
+            publish(f, project, &run, &lease).await.unwrap();
+        } else {
+            finish.unwrap();
+        }
         let observed = f
             .store
             .operation_get(caller(), scope(project), id, &Runner)
             .await;
-        if expired {
-            assert!(matches!(finish, Err(Error::ResultExpired)));
-            assert!(matches!(observed, Err(Error::ResultExpired)));
-        } else {
-            finish.unwrap();
-            assert!(matches!(
-                observed.unwrap().state,
-                OperationState::Succeeded(_)
-            ));
-        }
+        assert!(matches!(
+            observed.unwrap().state,
+            OperationState::Succeeded(_)
+        ));
     }
 }
 

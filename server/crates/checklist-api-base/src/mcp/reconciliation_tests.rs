@@ -131,6 +131,13 @@ fn recoverable_interrupted_and_wait_busy_route_safely_without_leaks() {
     assert_eq!(rec_int["reconciliation"]["definitive"], false);
     assert_eq!(rec_int["reconciliation"]["next_read"]["tool"], "command_status");
 
+    let mut bare_int = json!({"error": {"code": "OPERATION_INTERRUPTED", "details": {}}});
+    attach_http_error(&mut bare_int, "OPERATION_INTERRUPTED", &ctx);
+    assert_eq!(bare_int["reconciliation"]["outcome"], "uncertain");
+    assert_eq!(bare_int["reconciliation"]["definitive"], false);
+    assert_eq!(bare_int["reconciliation"]["stop_condition"]["stop"], false);
+    assert_eq!(bare_int["reconciliation"]["next_read"]["tool"], "command_status");
+
     let mut busy = json!({"error": {"code": "OPERATION_WAIT_BUSY", "details": {}}});
     attach_http_error(&mut busy, "OPERATION_WAIT_BUSY", &ctx);
     assert_eq!(busy["reconciliation"]["outcome"], "accepted");

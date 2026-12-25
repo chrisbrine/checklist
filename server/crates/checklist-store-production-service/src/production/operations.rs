@@ -73,22 +73,38 @@ pub async fn operation_lane_turn(
         .claim_operation_jobs(owner, &lane.methods(has_stages), lane.limit())
         .await?;
     let worked = !jobs.is_empty();
-    let results = futures_util::future::join_all(jobs.into_iter().map(|mut job| async move {
-        admission.renew_job(&mut job).await?;
-        if let Err(error) = runner.run_bound_operation(&mut job).await {
-            if !matches!(error, Error::LeaseLost) {
-                admission
-                    .fail_job(&job, error.code(), FailureDisposition::SafeRetry)
-                    .await?;
-            }
-            return Err(error);
-        }
-        Ok(())
-    }))
+    let results = futures_util::future::join_all(
+        jobs.into_iter()
+            .map(|job| run_one_operation(admission, lane, runner, job)),
+    )
     .await;
     if lane == OperationLane::Deletion && results.iter().any(Result::is_err) {
         admission.settle_failed_operations(DELETION).await?;
     }
     results.into_iter().collect::<Result<(), Error>>()?;
     Ok(worked)
+}
+
+async fn run_one_operation(
+    admission: &AdmissionStore,
+    lane: OperationLane,
+    runner: &impl OperationRunner,
+    mut job: Lease,
+) -> Result<(), Error> {
+    admission.renew_job(&mut job).await?;
+    let Err(error) = runner.run_bound_operation(&mut job).await else {
+        return Ok(());
+    };
+    // An ordinary run overtaken by a removal was already queued again to reread;
+    // keep the lane healthy so it drains immediately without a refusal warning.
+    if lane == OperationLane::Ordinary && matches!(error, Error::Interrupted) {
+        return Ok(());
+    }
+    // An interrupted deletion or lost lease has already ended or changed its job.
+    if !matches!(error, Error::LeaseLost | Error::Interrupted) {
+        admission
+            .fail_job(&job, error.code(), FailureDisposition::SafeRetry)
+            .await?;
+    }
+    Err(error)
 }

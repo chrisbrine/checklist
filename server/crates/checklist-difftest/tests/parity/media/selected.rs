@@ -1,9 +1,9 @@
 use super::{
-    AUTHORING, Assembly, INTAKE, OTHER_PROJECT, PROJECT, adopt_type, create_round, create_type,
-    failure, id, json_response, owner_data, queued_failure, queued_ticket, scoped_owner_data,
-    seed_project, send,
+    AUTHORING, Assembly, INTAKE, OTHER_PROJECT, PROJECT, adopt_type, create_round, create_type, id,
+    json_response, owner_data, queued_failure, queued_ticket, scoped_owner_data, seed_project,
 };
 use crate::assembly::operation_wait::{ROUTE, error_code};
+use checklist_domain::media_authoring::sha256;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -24,7 +24,7 @@ pub(super) async fn run() {
     let round = create_round(&server, id(&draft), title).await;
     let selected_receipt = preview_selected_bytes(&server, &round, &uploaded, &intake).await;
     park_worker_jobs(&server.db.pool).await;
-    check_purge_controls(&server, &round, &draft, &uploaded["object_id"], &intake).await;
+    check_purge_controls(&server, &draft, &uploaded["object_id"], &intake).await;
     publish_retained_receipt(&server, &round, &intake, &selected_receipt).await;
 }
 
@@ -104,13 +104,7 @@ async fn park_worker_jobs(pool: &sqlx::PgPool) {
     .unwrap();
 }
 
-async fn check_purge_controls(
-    server: &Assembly,
-    round: &Value,
-    draft: &Value,
-    object_id: &Value,
-    intake: &Value,
-) {
+async fn check_purge_controls(server: &Assembly, draft: &Value, object_id: &Value, intake: &Value) {
     let same = queued_ticket(server, "Unrelated purge control").await;
     let foreign = scoped_owner_data(
         server,
@@ -129,9 +123,12 @@ async fn check_purge_controls(
         }),
     )
     .await;
+    // The previews of this round stay unconfirmed, so it is never published.
+    let parked = create_round(server, id(draft), "Previews beside a purge").await;
+    check_removed_source(server, &parked).await;
     check_parked_receipts(
         server,
-        round,
+        &parked,
         object_id,
         intake,
         &literal_round,
@@ -150,10 +147,7 @@ async fn check_parked_receipts(
 ) {
     let owner = &server.db.owner;
     let args = json!({"round_id":id(round),"sources":[{"object_id":object_id}]});
-    for (project, ticket, key) in [
-        (PROJECT, tickets[0], "selected_same_project"),
-        (OTHER_PROJECT, tickets[1], "selected_foreign_project"),
-    ] {
+    for (project, ticket) in [(PROJECT, tickets[0]), (OTHER_PROJECT, tickets[1])] {
         let pending = park_intake(server, &args).await;
         let literal = if project == OTHER_PROJECT {
             Some(
@@ -167,15 +161,18 @@ async fn check_parked_receipts(
             None
         };
         purge_control(server, project, ticket).await;
+        // CL-886: the purge of an unrelated ticket ends no waiting preview.
         let result = run_parked_intake(server, &pending).await;
-        assert!(
-            result["error"]["code"] == intake["trace"][key],
+        assert_eq!(
+            result["data"]["rows"][0]["sha256"],
+            intake["trace"]["selected_text_sha256"],
             "{ROUTE}: {}",
             error_code(&result)
         );
         let command = pending["command_id"].as_str().unwrap();
-        let replay = send(server.get(&format!("/v1/commands/{command}"), owner)).await;
-        failure(replay, &intake["trace"][key]).await;
+        let replay = server.get(&format!("/v1/commands/{command}"), owner);
+        let (_, replay) = json_response(replay, StatusCode::OK).await;
+        assert_eq!(replay["data"], result["data"]);
         if let Some(literal) = literal {
             let result = run_parked_intake(server, &literal).await;
             assert!(
@@ -184,6 +181,25 @@ async fn check_parked_receipts(
                 error_code(&result)
             );
         }
+    }
+}
+
+/// A preview that waits while the ticket of its file is purged shows nothing of that file.
+async fn check_removed_source(server: &Assembly, round: &Value) {
+    let text = "Bytes of a purged ticket";
+    let doomed = queued_ticket(server, "Doomed source").await;
+    let name = "doomed-source.txt";
+    let upload =
+        super::super::upload::upload(server, Some(&doomed), name, "media", text.as_bytes()).await;
+    let args = json!({"round_id":id(round),"sources":[{"object_id":upload["object_id"]}]});
+    let pending = park_intake(server, &args).await;
+    purge_control(server, PROJECT, &doomed).await;
+    let result = run_parked_intake(server, &pending).await;
+    let row = &result["data"]["rows"][0];
+    assert_eq!(row["error_code"], "MEDIA_SOURCE_UNAVAILABLE");
+    let shown = result.to_string();
+    for removed in [text, name, &sha256(text.as_bytes())] {
+        assert!(!shown.contains(removed), "the preview shows {removed}");
     }
 }
 
