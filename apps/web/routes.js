@@ -266,6 +266,9 @@ function setNonDefault(target, entries) {
   }
 }
 
+/** The place that a state shows: a general one, or a tab of a project. */
+export const placeOf = ({surface, project, tab}) => JSON.stringify(surface === "project" ? [project, tab] : [surface]);
+
 /** Extract only non-sensitive UI navigation coordinates (never credentials, page data, cursors or search text). */
 export function extractNav(state) {
   const nav = {surface: state.surface};

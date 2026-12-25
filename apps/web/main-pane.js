@@ -7,7 +7,7 @@ import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, set
 import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {epicRows, followReview, infoView, mediaPage} from "./project-view.js";
 import {ReadRefused} from "./read.js";
-import {paths, scopedKey} from "./routes.js";
+import {paths, placeOf, scopedKey} from "./routes.js";
 import {defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
 
 const maxAutoFills = 12;
@@ -52,15 +52,18 @@ export class MainPane {
   #raf = null;
   #scrollRaf = null;
   #lastVirtualBand = null;
+  /** The place whose content the list shows. While another one loads, the list still has the old one. */
+  #listed = null;
 
   abort() {
     for (const lane of [this.lane, this.moreLane, this.machines, this.triageLane]) lane.abort();
     this.loadingMore = false;
   }
 
-  clear() {
+  /** `place` is what the list shows from now on without a page: a refusal or Info. */
+  clear(place = null) {
     this.page = this.next = this.loadMoreError = this.#lastVirtualBand = null;
-    this.loadingMore = false; this.autoFills = 0; this.triageLoads.clear(); this.#facetCache.clear();
+    this.#listed = place; this.loadingMore = false; this.autoFills = 0; this.triageLoads.clear(); this.#facetCache.clear();
   }
 
   /** Forget cached project facets when taxonomy, epics or triages change (hook for live.js). */
@@ -159,8 +162,7 @@ export class MainPane {
   #resetBeforeLoad() {
     this.moreLane.abort(); this.triageLane.abort();
     this.loadingMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null;
-    this.triageLoads.clear();
-    setStatus("Loading…");
+    this.triageLoads.clear(); setStatus("Loading…");
   }
 
   #facetsStale(current) { return current.kind === "tickets" && !current.refreshFacets && !this.#facetCache.has(this.#facetKey()); }
@@ -170,7 +172,7 @@ export class MainPane {
       let next = await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal);
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
       this.page = this.#applyCachedFacets(next);
-      this.next = this.page.next; this.loadMoreError = null;
+      this.next = this.page.next; this.loadMoreError = null; this.#listed = placeOf(this.app.state);
       if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
       if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
@@ -246,14 +248,14 @@ export class MainPane {
 
   #failed(error, mode) {
     if (interrupted(error)) throw error;
-    if (mode === "passive" && !settledFailure(error)) { setStatus(failureText(error, true), true); throw error; }
-    this.clear();
+    const isPassive = mode === "passive" && !settledFailure(error), place = placeOf(this.app.state);
+    if (isPassive && this.#listed === place) { setStatus(failureText(error, true), true); throw error; }
+    this.clear(place);
     if (this.app.state.surface === "project" && this.app.state.tab === "media") this.app.countReviews(null);
-    ui.toolbar.replaceChildren();
-    ui.list.replaceChildren(note(failureText(error, true), "warning"));
-    setPager({hasMore: false});
-    setStatus("");
+    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true), "warning"));
+    setPager({hasMore: false}); setStatus("");
     if (mode === "enter") ui.mainHeading.focus();
+    if (isPassive) throw error;
     return settledFailure(error) ? true : error;
   }
 
@@ -276,7 +278,7 @@ export class MainPane {
       parts[name] = res.value;
       failure ??= res.failure;
     }
-    this.clear();
+    this.clear(placeOf(this.app.state));
     ui.toolbar.replaceChildren();
     replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce, placed: () => this.app.deck.place()});
     setPager({hasMore: false});

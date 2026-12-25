@@ -174,10 +174,10 @@ Still pictures follow the Mac app's page for them (CL-876, [ui.md](ui.md)):
 
 - All candidates and the approved picture stand in one row while each is at least 180 px wide, else in two columns. The page never scrolls sideways.
 - Candidates go by their file names when those are two or more plain words and tell all of them apart, in the order of these names. Else each has its number.
-- Items stand in the order of the Mac app: by title, compared by bytes. So `Card 10` stands before `Card 2`, and small letters after capitals.
+- Items stand in the order of the Mac app: by title and then by ID, both compared by bytes. So `Card 10` stands before `Card 2`, and small letters after capitals.
 - They have no Play or Pause.
 
-A refused list says that the server refused it, and the tab stays without a number. A refused picture says so in its place. The page never says that no review waits when it could not read the list. It reads a refused list again by itself after 1 to 10 seconds, also when the owner has just opened the tab. The details of an item say `no longer waits` after its round was canceled or decided.
+A refused list says that the server refused it, and the tab stays without a number. A refused picture says so in its place. The page never says that no review waits when it could not read the list. It reads a refused list again by itself after 1 to 10 seconds, also when the owner has just opened the tab. The details of an item say `no longer waits` after its round was canceled or decided. While the list has more items than are loaded, the page cannot know this, and the details keep `open`.
 
 A media row of `/v1/workspace?surface=requests&owner_inbox_kind=media` lists its files in `originals`, in the order of the Mac card: by candidate, then as the candidate lists them. For a reader with `needs_you_read` and `media_read` on the project, it also carries:
 

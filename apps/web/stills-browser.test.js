@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {after, before, beforeEach, test} from "node:test";
+import {wait} from "./testing/browser.js";
 import {TakePage, earlier, review, skip} from "./testing/take-page.js";
 import {makeStills, row} from "./testing/take-server.js";
 
@@ -78,18 +79,21 @@ test("every picture of the round loads while the owner scrolls, two at a time at
 test("a card that is much higher than the window loads its pictures", {skip}, async () => {
   const files = [...manyLooks, {...approved, name: "Approved card.png"}];
   await page.open([row("high", files, clips, {title: "High", review: {...note, candidates: 6}})], {width: 844, height: 340, isPhone: true});
-  const middle = () => tab.run(() => { const card = document.querySelector(".take-stage"); card.scrollIntoView({block: "center"}); return innerHeight / card.offsetHeight; });
+  const middle = () => tab.run(() => { document.querySelector(".take-stage").scrollIntoView({block: "center"}); });
   const loaded = count => tab.until(`${count} pictures`, wanted => [...document.querySelectorAll(".take-card img")].filter(image => image.naturalHeight === 1536).length >= wanted, count);
   await middle();
-  await loaded(1); // Only now the card has its height.
-  const share = await middle();
-  assert.ok(share < 0.2, `the window shows ${share} of the card`);
+  await loaded(1);
+  await tab.until("a card of more than five windows", () => document.querySelector(".take-stage").offsetHeight > innerHeight * 5);
+  await middle();
   await loaded(7);
 });
 
 test("items stand in the order of the Mac app, whose server sorts titles by their bytes", {skip}, async () => {
   await page.open(["apple", "Card 2", "Éclair", "Banana", "Card 10"].map(title => card(title, [0, 1])), phone);
   assert.deepEqual(await page.texts(".take-card .title"), ["Banana", "Card 10", "Card 2", "apple", "Éclair"]);
+  // Items with one title stand by their ID.
+  await page.open(["b", "C", "a"].map(id => ({...card("Goblin", [0, 1]), id})), phone);
+  assert.deepEqual(await tab.run(() => [...document.querySelectorAll(".take-card .title")].map(node => JSON.parse(node.dataset.key.slice(8))[1])), ["C", "a", "b"]);
 });
 
 test("a list that is refused when the owner presses the tab is read again by itself, and the tab drops its old number", {skip}, async () => {
@@ -104,6 +108,27 @@ test("a list that is refused when the owner presses the tab is read again by its
   state.isListRefused = false;
   await drawn(3);
   assert.deepEqual([await page.texts("#tabs button"), await page.texts("#status")], [["Tickets", "Epics", "Media review (1)", "Info"], ["1 review · 6 items"]]);
+});
+
+test("a list that is refused while another page is still on the screen never leaves that page under its heading", {skip}, async () => {
+  await page.open(cards(), phone);
+  await page.press("#tabs button", "Epics");
+  await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
+  const held = async count => { for (let tries = 0; state.held.length < count; tries += 1) { assert.ok(tries < 500, `${state.held.length} reads`); await wait(10); } };
+  state.held = [];
+  await page.press("#tabs button", "Media review (1)");
+  await held(1); // The read of the press.
+  state.change();
+  await held(2); // The page reads again by itself, which ends the first read. Epics is still on the screen.
+  assert.match((await page.texts("#list"))[0], /no Epics/);
+  const answers = state.held;
+  Object.assign(state, {held: null, isListRefused: true});
+  answers.forEach(answer => answer());
+  await tab.until("the words above the tabs", () => document.querySelector("#status").textContent === "The server refused this list. Trying again…");
+  assert.match((await page.texts("#list"))[0], /^The server refused this list, so this page cannot show what waits\./);
+  assert.deepEqual([await page.texts("#main-heading"), await page.texts("#tabs button")], [["Project one · Media review"], ["Tickets", "Epics", "Media review", "Info"]]);
+  state.isListRefused = false;
+  await drawn(3);
 });
 
 test("the details of an item say when its round was canceled", {skip}, async () => {

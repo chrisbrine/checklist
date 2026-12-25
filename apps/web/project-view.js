@@ -126,9 +126,9 @@ function takesToolbar(deck) {
   }, {data: {key: "takes:pause"}}));
 }
 
-/** The rounds of a page with their items. Still pictures stand in the order of the Mac app, whose server sorts titles by their bytes, and takes as the server lists them. */
+/** The rounds of a page with their items. Still pictures stand in the order of the Mac app, whose server sorts by the bytes of the title and then of the ID, and takes as the server lists them. */
 function rounds(rows) {
-  const found = new Map(), bytes = ({title}) => String.fromCharCode(...new TextEncoder().encode(title));
+  const found = new Map(), bytes = ({title, id}) => String.fromCharCode(...new TextEncoder().encode(`${title}\0${id}`));
   for (const row of rows) found.set(row.round_id, [...(found.get(row.round_id) ?? []), row]);
   return [...found.values()].map(items => (items.every(isStill) ? items.sort((a, b) => (bytes(a) < bytes(b) ? -1 : Number(bytes(a) > bytes(b)))) : items));
 }

@@ -103,7 +103,7 @@ async function sendRange(request, response, bytes, type, {speed, stall}) {
 }
 
 /** The state of a server that answers at once. */
-export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false});
+export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null});
 
 /** The lists of the page: Needs You is empty, and Media review has the rows. `state.types` null is a server that does not count reviews yet. */
 function workspace(url, state) {
@@ -115,7 +115,7 @@ function workspace(url, state) {
 
 const emptyList = {data: {schema_version: 1, project_id: project, parent_id: null, has_more: false, next_cursor: null, rows: []}};
 
-/** Serves the page. `state.change()` tells it that a review of the project changed, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
+/** Serves the page. While `state.held` is a list, each read of the reviews waits in it as a function that answers. `state.change()` tells it that a review of the project changed, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
  * `state.limit` how many answers may run at a time, `state.full` how many were refused for that, and `state.probes` counts reads of the projects.
  * `state.speed` and `state.stall` slow the answers down. Nothing from the byte `state.broken` on is ever sent, and `state.late` counts the requests
  * for that part. `state.isSignedOut` ends the session. */
@@ -165,7 +165,7 @@ export async function servePage(packageFolder, clips) {
     return response.writeHead(200, {"content-type": types[extname(name)] ?? "application/octet-stream", "cache-control": "no-store", "content-security-policy": policy,
       "x-content-type-options": "nosniff"}).end(file);
   };
-  const server = http.createServer((request, response) => {
+  const answer = (request, response) => {
     const url = new URL(request.url, "http://localhost"), path = url.pathname, original = path.startsWith(`/v1/web/projects/${projectSelector(project)}/media/`);
     if (original) return media(request, response, path.split("/").at(-1));
     if (state.isSignedOut && path.startsWith("/v1/")) return response.writeHead(401, {"content-type": "application/json"}).end('{"error":{"code":"UNAUTHENTICATED"}}');
@@ -175,6 +175,10 @@ export async function servePage(packageFolder, clips) {
     }
     if (answers[path]) return answers[path](response, url);
     return path.startsWith("/v1/") ? response.writeHead(404, {"content-type": "application/json"}).end('{"error":{"code":"NOT_FOUND"}}') : asset(response, path.slice(1) || "index.html");
+  };
+  const server = http.createServer((request, response) => {
+    if (state.held && request.url.includes("owner_inbox_kind")) return void state.held.push(() => answer(request, response));
+    return answer(request, response);
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   return {state, origin: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections(); server.close(); }};
