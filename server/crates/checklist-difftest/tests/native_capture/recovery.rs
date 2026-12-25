@@ -3,7 +3,7 @@ use crate::{
     identity_fixture::{native_binding, sign_command},
     objects::Gateway,
 };
-use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
+use checklist_api_objects::object_routes::{AttachmentCommand, ObjectCommands};
 
 pub(crate) async fn source_backed_submit_recaptures_after_takeover() {
     let mut fixture = Fixture::new().await;

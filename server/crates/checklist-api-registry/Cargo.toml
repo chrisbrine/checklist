@@ -11,6 +11,9 @@ difftest-fixture = []
 checklist-object-operations = { path = "../checklist-object-operations" }
 checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-api = { path = "../checklist-api-http" }
+checklist-api-base.workspace = true
+checklist-api-identity.workspace = true
+checklist-api-objects.workspace = true
 checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 serde.workspace = true
 axum.workspace = true

@@ -2,7 +2,7 @@
 
 #[path = "native_cli/attestation.rs"]
 mod attestation;
-use checklist_api::host_attestation;
+use checklist_api_identity::host_attestation;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "native_cli/unisolated.rs"]

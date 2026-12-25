@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use checklist_api::activity::StreamAuthority;
-use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
+use checklist_api_objects::object_routes::{AttachmentCommand, ObjectCommands};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_activity_service::activity::HistoryQuery;
 use checklist_store_admission::CommandId;

@@ -28,7 +28,8 @@ impl Fixture {
         let identity = identity_fixture::Fixture::new().await;
         identity.store.prepare_event_window().await.unwrap();
         let project = |_: &Extensions, value: &Value| Json(value).into_response();
-        let router = checklist_api::identity::router(identity.service.clone(), project, |_| true)
+        let router =
+            checklist_api_identity::identity::router(identity.service.clone(), project, |_| true)
             .merge(checklist_api::agents::router(
                 identity.service.clone(),
                 [76; 32],

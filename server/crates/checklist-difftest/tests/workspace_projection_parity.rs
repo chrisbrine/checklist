@@ -4,7 +4,7 @@
 pub mod identity_fixture;
 
 use axum::{Json, response::IntoResponse};
-use checklist_api::owner_inbox;
+use checklist_api_identity::owner_workspace as owner_inbox;
 use checklist_api_registry::registry::{Access, deployment_routes};
 use checklist_domain::identity::Permission;
 use checklist_store_events::{EventDraft, finish_transaction};

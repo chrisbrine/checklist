@@ -4,7 +4,7 @@
 pub mod identity_fixture;
 
 use axum::{Router, extract::State, http::StatusCode, routing::head};
-use checklist_api::object_routes::{AttachmentCommand, AttachmentCommandFailure, ObjectCommands};
+use checklist_api_objects::object_routes::{AttachmentCommand, AttachmentCommandFailure, ObjectCommands};
 use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint},
     versions::Objects,

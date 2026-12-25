@@ -53,7 +53,7 @@ impl BackupWorker {
         let prepared = result?;
         operation
             .finish(async move |db| {
-                checklist_api::object_retention::finish_export(db, &prepared).await
+                checklist_api_objects::object_retention::finish_export(db, &prepared).await
             })
             .await
     }

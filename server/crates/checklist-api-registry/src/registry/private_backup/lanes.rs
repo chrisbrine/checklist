@@ -2,7 +2,7 @@
 //! own queues and claims only lanes with due work; housekeeping keeps its cadence.
 
 use super::{BackupWorker, Error, Store};
-use checklist_api::object_retention::CLEAR_JOB;
+use checklist_api_objects::object_retention::CLEAR_JOB;
 use checklist_store_runtime::{
     backup_records::RETENTION_JOB_KIND, production::private_operation_lane, queues::LaneSpec,
 };

@@ -1,12 +1,11 @@
 //! Client identity routes and signed command extraction. Local recovery and
 //! first-owner approval are capabilities of the restricted operator channel.
 
-mod agent_routes;
 mod dispatch;
-mod headers;
-pub use agent_routes::{agent_bearer, agent_error_status, no_store};
-pub use headers::{bearer, field, owner_headers};
-mod strict_json;
+pub(crate) use crate::base::{
+    ProjectResponse, StrictJson,
+    headers::{agent_bearer, agent_error_status, bearer, field, no_store, owner_headers},
+};
 use dispatch::dispatch;
 
 use crate::base::limits::{KIB, decoded_json_charge};
@@ -15,7 +14,7 @@ use axum::{
     Router,
     body::to_bytes,
     extract::{Path, Request, State},
-    http::{Extensions, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
@@ -24,7 +23,6 @@ use checklist_store_core::{AuthError, Error};
 use checklist_store_runtime::identity::IdentityService;
 use serde_json::{Value, json};
 use std::sync::Arc;
-pub use strict_json::StrictJson;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
@@ -33,10 +31,6 @@ const AUTH_DECODE_BYTES: usize = 1024 * KIB;
 const REAUTH_ISSUE_SLOTS: usize = 8;
 const OWNER_REAUTH_CHALLENGE: &str = "/v1/auth/owner/reauth/challenge";
 const OWNER_REAUTH_FINISH: &str = "/v1/auth/owner/reauth/finish";
-
-/// The composition root supplies its bounded response projection for the
-/// current request, using the ordinary 2A frame budget.
-pub type ProjectResponse = fn(&Extensions, &Value) -> Response;
 
 #[derive(Clone)]
 struct Routes {
@@ -305,7 +299,7 @@ fn status(error: &AuthError) -> StatusCode {
 #[cfg(test)]
 mod bounds_tests {
     use super::*;
-    use axum::http::HeaderMap;
+    use axum::http::{Extensions, HeaderMap};
 
     #[test]
     fn owner_header_classes_defer_proof_refusal_until_admission() {

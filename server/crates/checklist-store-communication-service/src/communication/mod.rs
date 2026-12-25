@@ -8,7 +8,7 @@ mod reads;
 mod requests;
 use checklist_store_communication::{
     input::{changed, flag, optional_id, optional_text, required_id, required_text},
-    mentions, rich_content,
+    mentions,
     write::{Actor, Write},
 };
 use checklist_store_routing::routing;
@@ -26,7 +26,6 @@ pub use reads::{
     pending_notes_unavailable, received, received_body, request_get,
 };
 pub use requests::{ApprovalContext, InspectedAttachment, prepare_agent_request_view};
-pub use rich_content::canonical_content;
 pub use routing::{PICKUP_ROLES, ReplyGrant, check_delivery_recipient};
 
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};

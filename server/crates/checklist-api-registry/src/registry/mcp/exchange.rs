@@ -58,7 +58,7 @@ fn inspect_rpc<'a, 'r>(rpc: &'r Rpc<'a>) -> McpEnvelopeFields<'a, 'r> {
 }
 
 fn parse_mcp_rpc(input: &McpInput) -> Result<Option<(Rpc<'_>, Value)>, McpInputError> {
-    use checklist_api::identity::StrictJson;
+    use checklist_api_base::StrictJson;
     input.parse_mcp(
         |text| serde_json::from_str::<Rpc<'_>>(text).ok(),
         inspect_rpc,

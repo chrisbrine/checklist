@@ -27,7 +27,7 @@ impl Routes {
             Json(value).into_response()
         }
         let router =
-            checklist_api::identity::router(fixture.service.clone(), project, |_| false).merge(
+            checklist_api_identity::identity::router(fixture.service.clone(), project, |_| false).merge(
                 checklist_api::owner_settings_slice::router(fixture.service.clone(), project),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

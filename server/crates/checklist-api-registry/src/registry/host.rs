@@ -7,10 +7,8 @@ use axum::{
     middleware::{self, Next},
     response::Response,
 };
-use checklist_api::{
-    base::limits::{KIB, decoded_json_charge},
-    identity::StrictJson,
-};
+use checklist_api::base::limits::{KIB, decoded_json_charge};
+use checklist_api_base::StrictJson;
 use checklist_store_agent_service::agents::t3::METHOD;
 use checklist_store_core::{AuthError, Error};
 use serde_json::{Value, json};
@@ -21,7 +19,7 @@ enum Dispatch {
 }
 
 pub(super) fn router(registry: Registry) -> Router {
-    checklist_api::desktop_observations::router(
+    checklist_api_identity::desktop_observations::router(
         registry.0.config.identity.clone(),
         registry.0.respond,
     )
@@ -29,7 +27,7 @@ pub(super) fn router(registry: Registry) -> Router {
 }
 
 async fn dispatch(State(registry): State<Registry>, request: Request, next: Next) -> Response {
-    use checklist_api::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH};
+    use checklist_api_identity::t3_host::{LEASE_PATH, OBSERVATIONS_PATH};
 
     if request.method() != Method::POST
         || !matches!(request.uri().path(), LEASE_PATH | OBSERVATIONS_PATH)
@@ -68,7 +66,7 @@ async fn dispatch_observation(
     input: Value,
     bytes: Bytes,
 ) -> Result<Dispatch, AuthError> {
-    use checklist_api::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH};
+    use checklist_api_identity::t3_host::{LEASE_PATH, OBSERVATIONS_PATH};
     let data = match (path, input["kind"].as_str()) {
         (LEASE_PATH, Some(METHOD)) => {
             if bytes.len() > 8 * KIB {

@@ -7,7 +7,7 @@ use crate::{
     tickets::{queued_ticket, seed_project},
     work_support::{claim_args, status},
 };
-use checklist_api::desktop_observations::{DesktopProvider, Target};
+use checklist_api_identity::desktop_observations::{DesktopProvider, Target};
 use checklist_domain::identity::{BrokerBinding, Digest};
 use checklist_store_identity::Credentials;
 use reqwest::{Method, StatusCode};

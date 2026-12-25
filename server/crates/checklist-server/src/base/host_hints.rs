@@ -8,9 +8,8 @@ use axum::{
     },
     routing::{get, post},
 };
-use checklist_api::{
-    activity::StreamAuthority, desktop_observations::HINTS_PATH, host_attestation::reported_host,
-};
+use checklist_api::activity::StreamAuthority;
+use checklist_api_identity::{desktop_observations::HINTS_PATH, host_attestation::reported_host};
 use checklist_domain::communication::container_relay::{WAKE_CONTEXT_HEADER, WAKE_CONTEXT_VERSION};
 use checklist_store_activity_service::activity::{Cursor, CursorKey};
 use checklist_store_core::{AuthError, Error};

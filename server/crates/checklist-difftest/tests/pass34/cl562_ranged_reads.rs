@@ -1,7 +1,7 @@
 //! End-to-end PG 19 + MCP tests for CL-562 (ranged reads, revision checks, and failure context).
 
 use super::harness::*;
-use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
+use checklist_api_objects::object_routes::{AttachmentCommand, ObjectCommands};
 use checklist_domain::evidence_wire::{LeaseSelector, enrich_transfer_unavailable};
 use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},

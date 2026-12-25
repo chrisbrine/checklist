@@ -11,7 +11,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use checklist_api::browser::{BrowserApi, Observation};
+use checklist_api_identity::browser::{BrowserApi, Observation};
 use checklist_api_registry::registry::Registry;
 use std::net::{IpAddr, SocketAddr};
 use tokio::sync::watch;
@@ -105,7 +105,7 @@ impl Ingress {
             return response;
         }
         if (Registry::client_protected_route(method, path)
-            || checklist_api::browser::owner_route(method, path))
+            || checklist_api_identity::browser::owner_route(method, path))
             && let Some(denied) = self.api.reject_published_browser(request.headers()).await
         {
             return denied;
@@ -130,7 +130,7 @@ async fn private_request(
     }
     let method = request.method();
     let path = request.uri().path();
-    let owner_route = checklist_api::browser::owner_route(method, path);
+    let owner_route = checklist_api_identity::browser::owner_route(method, path);
     if owner_route && !owner_writes {
         return api.reject_private_route();
     }

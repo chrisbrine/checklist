@@ -8,26 +8,19 @@ mod recovery;
 use crate::challenges::{ChallengeSpec, OWNER_COMMAND, consume, envelope_json};
 use crate::pairing::{ApprovalOwner, current_key};
 use crate::{AuthError, Challenge, CredentialIdentity, CredentialsStore, now};
-use checklist_domain::identity::{Audience, Digest, KeyPurpose, Signature};
+use checklist_domain::identity::{Audience, Digest, KeyPurpose};
 use checklist_store_admission::{
     Access, AdmissionStore, Authorize, Caller, Command, CommandDigest, CommandId, CommandOutcome,
     Receipt, RemovalScope, Scope, TransactionWork,
 };
 use checklist_store_core::{Error, Lane};
-use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::{future::Future, pin::Pin};
 use time::Duration;
 use uuid::Uuid;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OwnerHeaders {
-    pub device_id: String,
-    pub challenge_id: Uuid,
-    pub signature: Signature,
-}
+pub use checklist_store_core::OwnerHeaders;
 
 /// Only the signed owner execution path can construct this handle. The
 /// domain stores its ID with owner-origin records in the same transaction.

@@ -17,8 +17,8 @@ use axum::{
 use checklist_api::{
     activity::StreamAuthority,
     base::limits::{ORDINARY_OUTPUT_BYTES, STREAM_OUTPUT_BYTES},
-    desktop_observations::HINTS_PATH,
 };
+use checklist_api_identity::desktop_observations::HINTS_PATH;
 use checklist_api_registry::registry::Registry;
 use std::{future::poll_fn, pin::Pin, sync::Arc};
 use tokio::sync::OwnedSemaphorePermit;

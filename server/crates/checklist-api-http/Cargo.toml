@@ -9,8 +9,6 @@ difftest-fixture = ["checklist-api-base/difftest-fixture"]
 
 [dependencies]
 checklist-api-base.workspace = true
-checklist-api-identity.workspace = true
-checklist-api-objects.workspace = true
 checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 serde.workspace = true
 axum.workspace = true

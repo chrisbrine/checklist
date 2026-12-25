@@ -1,6 +1,6 @@
 use super::Registry;
 use axum::http::Method;
-pub use checklist_api::browser::BrowserRoute;
+pub use checklist_api_identity::browser::BrowserRoute;
 
 impl Registry {
     pub fn browser_route_allowed(method: &Method, path: &str) -> bool {
@@ -23,13 +23,13 @@ impl Registry {
         wakes: tokio::sync::watch::Receiver<Option<u64>>,
         owner_writes: bool,
     ) -> (
-        checklist_api::browser::BrowserApi,
+        checklist_api_identity::browser::BrowserApi,
         super::Events,
         axum::Router,
     ) {
         let config = &self.0.config;
         let draft_readiness = checklist_store_owner_service::owner_inbox::DRAFT_READINESS;
-        let api = checklist_api::browser::BrowserApi::new(
+        let api = checklist_api_identity::browser::BrowserApi::new(
             config.identity.clone(),
             self.0.cursor.clone(),
             self.0.respond,
@@ -45,7 +45,7 @@ impl Registry {
             objects,
             draft_readiness,
         );
-        let media = checklist_api::browser_media::router(api.clone(), service, wakes);
+        let media = checklist_api_identity::browser_media::router(api.clone(), service, wakes);
         (api, self.0.events.clone(), media)
     }
 }

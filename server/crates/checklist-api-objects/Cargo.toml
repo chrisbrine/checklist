@@ -6,7 +6,6 @@ rust-version.workspace = true
 
 [dependencies]
 checklist-api-base.workspace = true
-checklist-api-identity.workspace = true
 axum.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-object-operations = { path = "../checklist-object-operations" }

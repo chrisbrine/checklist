@@ -30,6 +30,13 @@ mod cutover_marks;
 
 pub use cutover_marks::{mark_external, mark_semantic};
 
+/// Signed owner proof headers extracted at the HTTP edge for command admission.
+pub struct OwnerHeaders {
+    pub device_id: String,
+    pub challenge_id: uuid::Uuid,
+    pub signature: checklist_domain::identity::Signature,
+}
+
 /// Evaluate a retained owner inbox draft inside the caller's snapshot.
 pub type DraftReadiness = for<'a> fn(
     &'a mut sqlx::PgConnection,

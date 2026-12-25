@@ -178,7 +178,7 @@ impl BackupWorker {
                 verified.telemetry.phase_ms.begin_ms = begin_ms;
                 operation
                     .finish(async move |db| {
-                        checklist_api::object_retention::finish_capture(db, id, verified).await
+                        checklist_api_objects::object_retention::finish_capture(db, id, verified).await
                     })
                     .await?;
                 store.rearm_backup_waiters().await?;

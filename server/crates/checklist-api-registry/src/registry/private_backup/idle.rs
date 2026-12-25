@@ -13,7 +13,7 @@ impl BackupWorker {
         if due.retention && self.automatic_retention(store).await? {
             return Ok(true);
         }
-        let clear = checklist_api::object_retention::CLEAR_JOB;
+        let clear = checklist_api_objects::object_retention::CLEAR_JOB;
         let scheduled = self.lane_cleanup(store, due.clear, clear).await;
         let exact = self.lane_cleanup(store, due.bytes, BYTES_JOB).await;
         if scheduled? || exact? {

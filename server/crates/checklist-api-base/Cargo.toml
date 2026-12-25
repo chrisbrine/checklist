@@ -9,11 +9,14 @@ difftest-fixture = []
 
 [dependencies]
 axum.workspace = true
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-core = { path = "../checklist-store-core" }
 checklist-wire = { path = "../checklist-wire" }
 futures-util.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 
 [lints]
 workspace = true

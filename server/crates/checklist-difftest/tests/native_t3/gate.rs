@@ -6,7 +6,7 @@ use axum::{
     http::{Extensions, StatusCode},
     response::{IntoResponse, Response},
 };
-use checklist_api::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH, router};
+use checklist_api_identity::t3_host::{LEASE_PATH, OBSERVATIONS_PATH, router};
 use checklist_domain::identity::{Digest, Origin, Permission};
 use checklist_store_admission::{
     CommandOutcome, ReceiptBody, ReceiptOutcome, RemovalScope, TransactionWork,

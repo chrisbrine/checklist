@@ -5,7 +5,7 @@ use axum::{
     routing::get,
 };
 use checklist_api::activity::{EVENTS_PATH, Events, SEND_BUDGET};
-use checklist_api::browser::{BrowserApi, harden, reject};
+use checklist_api_identity::browser::{BrowserApi, harden, reject};
 use checklist_store_core::Error;
 use serde::Deserialize;
 use tokio::sync::watch;

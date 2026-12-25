@@ -1,5 +1,5 @@
 use super::{Caller, Failure, ObjectCommands, Routes, append_transfer, scalar_header};
-use crate::identity::StrictJson;
+use crate::base::StrictJson;
 use axum::{
     body::{Body, to_bytes},
     extract::{Path, Request, State},

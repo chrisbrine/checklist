@@ -163,7 +163,7 @@ async fn policy_preview(State(registry): State<Registry>, request: Request) -> R
         let bytes = axum::body::to_bytes(body, 256 * 1024)
             .await
             .map_err(|_| ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})))?;
-        let checklist_api::identity::StrictJson(args) =
+        let checklist_api_base::StrictJson(args) =
             serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
         registry.read_named(access, "policy_preview", &args).await
     }

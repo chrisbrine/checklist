@@ -155,7 +155,7 @@ impl Net {
         let url = format!(
             "{}{}",
             self.base,
-            checklist_api::desktop_observations::HINTS_PATH
+            checklist_api_identity::desktop_observations::HINTS_PATH
         );
         let request = self.client.get(url).bearer_auth(&machine.access_token);
         let mut sse = Sse::open_delivery_hints(request, None, wake_context)

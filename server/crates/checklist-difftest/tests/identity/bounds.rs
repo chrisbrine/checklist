@@ -129,7 +129,7 @@ async fn authenticated_transaction_holds_family_until_completion_and_refuses_ret
     );
 }
 
-fn retention_routes(f: &Fixture) -> checklist_api::object_retention::Routes {
+fn retention_routes(f: &Fixture) -> checklist_api_objects::object_retention::Routes {
     use checklist_object_operations::{
         backend::{BucketNames, Maintenance, MaintenanceEndpoint},
         versions::Objects,
@@ -148,7 +148,7 @@ fn retention_routes(f: &Fixture) -> checklist_api::object_retention::Routes {
         f.pool.clone(),
     )
     .expect("unused fixture maintenance client");
-    checklist_api::object_retention::Routes::new(
+    checklist_api_objects::object_retention::Routes::new(
         f.service.clone(),
         f.pool.clone(),
         f.store.identity().incarnation,
@@ -172,7 +172,7 @@ async fn retired_bearer_refuses_every_retention_projection_and_owner_import_rece
     assert!(matches!(
         created,
         Err(
-            checklist_api::object_retention::CreateError::Authentication(
+            checklist_api_objects::object_retention::CreateError::Authentication(
                 AuthError::Unauthenticated
             )
         )

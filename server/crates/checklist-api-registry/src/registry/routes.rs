@@ -1,8 +1,9 @@
 use super::Registry;
 use axum::http::Method;
 use checklist_api::base::target::path_matches;
-use checklist_api::object_routes::{OBJECT_GET_PATHS, OBJECT_POST_PATHS};
-use checklist_api::{agents, browser, media_intake};
+use checklist_api::{agents, media_intake};
+use checklist_api_identity::browser;
+use checklist_api_objects::object_routes::{OBJECT_GET_PATHS, OBJECT_POST_PATHS};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 macro_rules! route_manifest {
@@ -70,7 +71,7 @@ fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
     }
     let post_paths = POST_PATHS.iter().chain(OBJECT_POST_PATHS).copied();
     for path in post_paths
-        .chain(checklist_api::identity::post_paths())
+        .chain(checklist_api_identity::identity::post_paths())
         .chain(media_intake::reader_paths())
     {
         insert(&mut pairs, "POST", path, Access::Client)?;
@@ -209,7 +210,7 @@ const CLIENT_GET_PATHS: &[&str] = &[
     "/healthz",
     "/v1/service",
     "/v1/workspace/bootstrap",
-    checklist_api::owner_inbox::PATH,
+    checklist_api_identity::owner_workspace::PATH,
     "/v1/orchestrator",
     "/v1/projects",
     "/v1/tickets",
@@ -229,7 +230,7 @@ const CLIENT_GET_PATHS: &[&str] = &[
     checklist_api::communication::DELIVERIES,
     checklist_api::communication::REQUEST,
     checklist_api::activity::EVENTS_PATH,
-    checklist_api::desktop_observations::HINTS_PATH,
+    checklist_api_identity::desktop_observations::HINTS_PATH,
     checklist_api::activity::HISTORY_PATH,
     checklist_api::activity::HEALTH_PATH,
     "/v1/commands/{command_id}",
@@ -242,7 +243,7 @@ const CLIENT_GET_PATHS: &[&str] = &[
     "/v1/queries/delivery_host_status",
     "/v1/queries/source_execution_get",
     "/v1/queries/agent_resolve",
-    checklist_api::object_routes::PROJECT_ICON_LEASE_PATH,
+    checklist_api_objects::object_routes::PROJECT_ICON_LEASE_PATH,
     super::objects::SCHEDULE,
     super::objects::RESULT,
     super::objects::PART,
@@ -277,7 +278,7 @@ const POST_PATHS: &[&str] = &[
     "/v1/commands/task_handoff_prepare",
     "/v1/host/observations",
     "/v1/host/deliveries/lease",
-    checklist_api::desktop_observations::HINTS_PATH,
+    checklist_api_identity::desktop_observations::HINTS_PATH,
     "/v1/host/deliveries/{delivery_id}/result",
     checklist_api::review::REVIEW_PREPARE,
 ];
@@ -331,7 +332,9 @@ mod route_tests {
         let mut leases = deployment_routes()
             .unwrap()
             .into_iter()
-            .filter(|route| route.path == checklist_api::object_routes::PROJECT_ICON_LEASE_PATH);
+            .filter(|route| {
+                route.path == checklist_api_objects::object_routes::PROJECT_ICON_LEASE_PATH
+            });
         let lease = leases.next().unwrap();
         assert!(leases.next().is_none());
         assert_eq!((lease.method, lease.access), ("GET", Access::Client));

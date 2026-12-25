@@ -12,7 +12,7 @@ use axum::{
     response::IntoResponse,
     routing::head,
 };
-use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
+use checklist_api_objects::object_routes::{AttachmentCommand, ObjectCommands};
 use checklist_api::project_transfer as transfer_api;
 use checklist_domain::{
     browser_selector,

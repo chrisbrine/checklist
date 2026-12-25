@@ -46,7 +46,7 @@ async fn verify_metadata_revision(
     objects: std::sync::Arc<Objects>,
     prior: &Value,
 ) -> i64 {
-    let routes = checklist_api::object_routes::ObjectCommands::new(
+    let routes = checklist_api_objects::object_routes::ObjectCommands::new(
         fixture.service.clone(),
         fixture.pool.clone(),
         objects,
