@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {backgroundPages, deadlineMilliseconds} from "./loader.js";
-import {emptyFacets, makeLiveHarness, makeTicket, okJson, project, skip, ui, waitFor} from "./testing/facets-fixture.js";
+import {emptyFacets, makeLiveHarness, makeTicket, okJson, otherProject, project, skip, ui, waitFor} from "./testing/facets-fixture.js";
 
 /* CL-881: a list with several loaded pages keeps them and the owner's place when data changes, and a failed filter is read again by itself. */
 const perPage = 5, code = (status, name) => new Response(JSON.stringify({error: {code: name}}), {status, headers: {"content-type": "application/json"}});
@@ -36,21 +36,20 @@ const kindOf = path => new URL(path, "http://localhost").pathname.split("/").at(
 const shown = ({page}) => (page.kind === "tickets" ? page.data.tickets_page.units.map(unit => Number(unit.ticket.id.slice(2))) : page.data.rows.map(row => Number(row.id.slice(1))));
 const settled = async ({app, workspace}) => { await waitFor(() => !app.main.lane.busy && workspace.frontier.pending === null); for (let turn = 0; turn < 5; turn += 1) await new Promise(done => setTimeout(done, 1)); };
 
-/** `loaded` pages of a list of `count` rows, with the owner on page `at` (from 1). */
-async function scrolled(t, kind, {count = 40, loaded = 6, at = 4} = {}) {
+/** `loaded` pages of a list of `count` rows. */
+async function scrolled(t, kind, {count = 40, loaded = 6} = {}) {
   const list = new List(kind, count), start = new List("tickets", 1), live = makeLiveHarness(t, async path => (kindOf(path) === kind ? list.answer(path) : kindOf(path) === "tickets" ? start.answer(path) : code(404, "NOT_FOUND"))), {app, workspace} = live;
   t.after(() => workspace.stop());
   app.main.viewportOverride = {scrollTop: 0, height: 92, rowHeight: 46, overscan: 0, threshold: 1e6};
   await workspace.bootstrap(true);
   await app.go({surface: "project", project, tab: kind});
   while (app.main.page.pagesLoaded < loaded) assert.ok(await app.loadMore(true));
-  app.main.viewportOverride.scrollTop = ((at - 1) * perPage + 1) * 46;
   list.asked.length = 0;
   return {...live, list};
 }
 
 for (const kind of ["tickets", "epics"]) {
-  test(`${kind}: the owner on page four keeps the loaded pages when rows come and go`, {skip}, async t => {
+  test(`${kind}: all loaded pages stay when rows come and go`, {skip}, async t => {
     const live = await scrolled(t, kind), {app, workspace, list} = live;
     list.change(ids => [101, ...ids.filter(id => id !== 3 && id !== 18)]);
     workspace.recheck();
@@ -61,12 +60,12 @@ for (const kind of ["tickets", "epics"]) {
     assert.deepEqual(shown(app.main), list.ids.slice(0, 35));
   });
 
-  test(`${kind}: without a change only the pages in view are read again`, {skip}, async t => {
+  test(`${kind}: without a change one page tells that all are current`, {skip}, async t => {
     const live = await scrolled(t, kind), {app, workspace, list} = live;
     workspace.recheck();
     await settled(live);
     assert.deepEqual(shown(app.main), list.ids.slice(0, 30));
-    assert.ok(list.asked.length <= 3, `${list.asked}`);
+    assert.deepEqual(list.asked, [0]);
   });
 
   test(`${kind}: a list that got shorter ends where it ends now`, {skip}, async t => {
@@ -79,14 +78,14 @@ for (const kind of ["tickets", "epics"]) {
 }
 
 test("a change while the owner scrolls for more keeps the place too", {skip}, async t => {
-  const {app, list} = await scrolled(t, "epics", {at: 6});
+  const {app, list} = await scrolled(t, "epics");
   list.change(ids => ids.filter(id => id !== 2));
   assert.ok(await app.loadMore(true));
   assert.deepEqual(shown(app.main), list.ids.slice(0, 35));
 });
 
 test("a list that changes during each read keeps its rows, and the reads stay bounded", {skip}, async t => {
-  const live = await scrolled(t, "epics", {at: 5}), {app, workspace, list} = live;
+  const live = await scrolled(t, "epics"), {app, workspace, list} = live;
   let next = 200;
   list.before = page => { if (page === 2) list.change(ids => [...ids, next += 1]); };
   list.change(ids => ids.filter(id => id !== 1));
@@ -100,7 +99,7 @@ test("a list that changes during each read keeps its rows, and the reads stay bo
 });
 
 test("a background read of a very long list asks for a bounded number of pages and keeps the rest", {skip}, async t => {
-  const live = await scrolled(t, "epics", {count: 250, loaded: 40, at: 38}), {app, workspace, list} = live;
+  const live = await scrolled(t, "epics", {count: 250, loaded: 40}), {app, workspace, list} = live;
   list.change(ids => ids.filter(id => id !== 7));
   workspace.recheck();
   await settled(live);
@@ -122,7 +121,7 @@ function slowly(t, list, ms) {
 const complete = ({app, workspace}, count) => waitFor(() => !app.main.lane.busy && !app.main.moreLane.busy && workspace.frontier.pending === null && app.main.page.olderFrom === null && app.main.page.pagesLoaded >= count, 900);
 
 test("a slow server: a row that left a late page goes, because the next part goes on where the last one ended", {skip}, async t => {
-  const live = await scrolled(t, "epics", {count: 90, loaded: 12, at: 11}), {app, workspace, list} = live;
+  const live = await scrolled(t, "epics", {count: 90, loaded: 12}), {app, workspace, list} = live;
   slowly(t, list, 1_000);
   list.change(ids => ids.filter(id => id !== 53));
   workspace.recheck();
@@ -133,12 +132,12 @@ test("a slow server: a row that left a late page goes, because the next part goe
   await complete(live, 12);
   assert.deepEqual(shown(app.main), list.ids.slice(0, 60));
   assert.equal(ui.status.textContent, "");
-  assert.deepEqual(list.asked.slice(2), Array.from({length: 11}, (_, at) => at + 1), "the refused cursor and the first page, then each page once");
+  assert.deepEqual(list.asked, Array.from({length: 12}, (_, at) => at), "each page once");
 });
 
 for (const [what, notify] of [["after a change that the page knows", true], ["after a change that it does not know yet", false]]) {
   test(`a slow server: one press for more brings the next page, ${what}`, {skip}, async t => {
-    const live = await scrolled(t, "epics", {count: 90, loaded: 12, at: 12}), {app, workspace, list} = live;
+    const live = await scrolled(t, "epics", {count: 90, loaded: 12}), {app, workspace, list} = live;
     slowly(t, list, 1_400);
     list.change(ids => [500, ...ids.filter(id => id !== 53)]);
     if (notify) { workspace.recheck(); await waitFor(() => app.main.page.olderFrom !== null); }
@@ -150,7 +149,7 @@ for (const [what, notify] of [["after a change that the page knows", true], ["af
 }
 
 test("a wish for more ends with the list", {skip}, async t => {
-  const live = await scrolled(t, "epics", {count: 65, loaded: 12, at: 12}), {app, workspace, list} = live;
+  const live = await scrolled(t, "epics", {count: 65, loaded: 12}), {app, workspace, list} = live;
   slowly(t, list, 1_400);
   list.change(ids => ids.slice(0, 58));
   workspace.recheck();
@@ -161,7 +160,7 @@ test("a wish for more ends with the list", {skip}, async t => {
 });
 
 test("a page in the middle that keeps failing costs one request at a time, and what was read before it stays", {skip}, async t => {
-  const live = await scrolled(t, "epics", {count: 90, loaded: 12, at: 11}), {app, workspace, list} = live;
+  const live = await scrolled(t, "epics", {count: 90, loaded: 12}), {app, workspace, list} = live;
   let failures = 0;
   list.before = page => { list.status = page === 7 && failures < 2 ? 503 : null; failures += list.status ? 1 : 0; };
   list.change(ids => ids.filter(id => id !== 3 && id !== 53));
@@ -170,7 +169,22 @@ test("a page in the middle that keeps failing costs one request at a time, and w
   assert.ok(!shown(app.main).includes(3) && shown(app.main).includes(53));
   await complete(live, 12);
   assert.deepEqual(shown(app.main), list.ids.slice(0, 60));
-  assert.deepEqual(list.asked.slice(2), [1, 2, 3, 4, 5, 6, 7, 7, 7, 8, 9, 10, 11]);
+  assert.deepEqual(list.asked, [0, 1, 2, 3, 4, 5, 6, 7, 7, 7, 8, 9, 10, 11]);
+});
+
+test("a project whose tickets may not be read never gets the list of the place before", {skip}, async t => {
+  const live = await scrolled(t, "epics"), {app, workspace, list} = live, words = () => ui.list.textContent;
+  app.state.projects = app.state.projects.map(one => (one.id === otherProject ? {...one, tickets_readable: false} : one));
+  let asked = null;
+  list.change(ids => ids.filter(id => id !== 18));
+  list.before = () => { asked ??= app.main.lane.busy; };
+  workspace.recheck();
+  await waitFor(() => asked);
+  await app.go({surface: "project", project: otherProject, tab: "tickets"});
+  const said = words();
+  assert.doesNotMatch(said, /Epic 1/);
+  for (let turn = 0; turn < 20; turn += 1) await new Promise(done => setTimeout(done, 5));
+  assert.deepEqual([words(), ui.mainHeading.textContent.includes("Other"), app.main.page], [said, true, null]);
 });
 
 test("a hidden tab leaves a long list until it is shown again", {skip}, async t => {
@@ -189,7 +203,7 @@ test("a hidden tab leaves a long list until it is shown again", {skip}, async t 
 
 for (const status of [404, 503]) {
   test(`a new filter whose first read gives ${status} is read again by itself`, {skip}, async t => {
-    const live = await scrolled(t, "tickets", {loaded: 1, at: 1}), {app, list} = live;
+    const live = await scrolled(t, "tickets", {loaded: 1}), {app, list} = live;
     list.status = status;
     await app.filter({...app.state.filters, status: "queued"});
     assert.match(ui.status.textContent, status === 404 ? /Trying again…/ : /Retrying…/);
@@ -200,7 +214,7 @@ for (const status of [404, 503]) {
 }
 
 test("a page that comes back to a busy server reads again by itself", {skip}, async t => {
-  const live = await scrolled(t, "tickets", {loaded: 1, at: 1}), {app, workspace, list} = live;
+  const live = await scrolled(t, "tickets", {loaded: 1}), {app, workspace, list} = live;
   list.status = 503;
   workspace.recheck();
   await waitFor(() => /Showing earlier data; retrying/.test(ui.status.textContent));
@@ -210,7 +224,7 @@ test("a page that comes back to a busy server reads again by itself", {skip}, as
 });
 
 test("a place that does not try again does not say so", {skip}, async t => {
-  const live = await scrolled(t, "tickets", {loaded: 1, at: 1}), {app} = live;
+  const live = await scrolled(t, "tickets", {loaded: 1}), {app} = live;
   app.reader.json = async () => { throw new (await import("./read.js")).TemporaryReadFailure(); };
   await app.select(app.main.page.data.tickets_page.units[0].ticket, {dataset: {key: "row"}});
   assert.match(ui.detailBody.textContent, /temporarily unavailable/);

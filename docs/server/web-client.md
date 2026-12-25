@@ -164,20 +164,21 @@ Media target selection comes from either a visible exact ticket attachment or a 
 
 ### Long lists
 
-A list loads 50 rows at a time while the owner scrolls (CL-881). A background read after a live change, a return to the page or a retry keeps the loaded pages and the owner's place:
+A list loads 50 rows at a time while the owner scrolls (CL-881). A background read after a live change, a return to the page or a retry keeps all loaded pages and the owner's place:
 
-- While every cursor is still the known one, nothing changed. Then only the pages in view are read.
-- Every cursor belongs to one state of the data, so a change ends them all. Then the pages follow each other from the first one, up to all that were loaded. While the owner is on the first two pages, only those are read again.
+- Every cursor belongs to one state of the data. So the first page tells whether anything changed: when it leads to the known cursor, all loaded pages are current, and nothing more is read.
+- After a change every cursor has ended. Then all loaded pages follow each other from the first one, wherever the owner is. The page does not guess which rows are on the screen. The server sends Triages with all their members, and the page folds them, so ten pages can be lower than the window.
 - **One background read asks for at most 30 pages** (`backgroundPages` in `loader.js`), one after the other. It also ends after a third change in between, or after half of the 15 second deadline, because a read that runs into the deadline loses everything. A failing page ends it too, once a page before it was read. When the filter choices became old in the meantime, a second pass follows at once, so one read of a ticket list can ask for up to 60 pages.
 - The rows after an early end stay on the page and can be older. The status line says "The last rows can be older. Reading them again…". Rows that left the list go as soon as their part was read.
 - **The next part goes on where the last one ended** (`olderFrom`), as long as its cursor is good. It comes by itself after 1 to 10 seconds. The pauses grow while the same page stops it, and start again at 1 second when it got further. A further change ends the cursor, and then the next part starts at the top.
-- When the owner is back on the first two pages, the older rows go, and come again with scrolling.
 - "Load more" and scrolling to the end never get lost. While older rows wait or a read runs, the page keeps the wish, and the further page comes when they are done. A press on "Load more" reads the next part at once.
 - A hidden tab does not read a long list again. It does so when it is shown.
 
 One limit stays: when a list changes again and again before all of its parts were read, each change starts from the top. The last rows can then stay older until it is quiet for the time of one whole pass. Tickets that a change names are still updated in their place, without a new read of the list.
 
-Why 30: on 24 December 2026 the longest project had 1,032 tickets, which is 21 pages. All others had 6 or fewer. After a change up to 28 pages are read, because the refused cursor costs two requests. A page took about 0.1 seconds, so the longest project takes about 2 to 3 seconds. All Tickets had about 1,700 tickets, 34 pages, and some of its pages took more than a second. There the last pages come with a later part. Raise the number when a project comes near 28 pages, so that one part is enough.
+Why 30: a normal list shows open tickets. On 24 December 2026 the longest one of a project had 115 tickets in 3 pages, and All Tickets had about 470 in 11 pages, with the Triages. So one part is enough for both. With closed tickets the longest project has 1,032 tickets in 21 pages, and All Tickets about 1,700 in 34 pages. There the last pages come with a second part. A page took about 0.1 seconds for a project, and up to 1.8 seconds for All Tickets. Raise the number when an open list comes near 30 pages.
+
+With more than 80 loose tickets, the page leaves out rows that are off the screen (`virtualRange`). It places them by the measured height of the Triages above them, and draws once more when that height changed. The 46 pixels for a row are only its own unit there. At the very end of such a list a refresh can move the rows by one.
 
 A place, a filter or a page that the owner comes back to is read again by itself when the server is busy or refuses it, after 1 to 10 seconds, until it or the next place is there. Only then the page says that it retries. A detail or a part of one says "Try again in a moment."
 

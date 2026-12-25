@@ -173,10 +173,10 @@ test("accumulated loadMore appends pages, merges split Triages, and passive refr
   assert.deepEqual(arranged.triages[0].members.map(m => m.id), ["k1", "k2"]);
   assert.deepEqual(arranged.sections.map(s => [s.key, s.entries.map(e => e.id)]), [["queued", ["k3"]]]);
 
-  // Passive SSE refresh re-reads both loaded pages cleanly without collapsing back to page 1.
+  // A passive refresh reads the first page. It leads to the known cursor, so both loaded pages stay.
   seen.length = 0;
   await app.main.load("passive");
-  assert.equal(seen.length, 2);
+  assert.equal(seen.length, 1);
   assert.equal(app.main.page.pagesLoaded, 2);
   assert.equal(arrange(app.main.page.data.tickets_page, "status").triages[0].members.length, 2);
 

@@ -4,7 +4,7 @@ import {note, replace} from "./dom.js";
 import {ticketToolbar} from "./filters-view.js";
 import {inboxPage} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
-import {Lane, Unavailable, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchViewportPages, interrupted, loadSurfacePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
+import {Lane, Unavailable, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchLoadedPages, interrupted, loadSurfacePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {epicRows, followReview, infoView, mediaPage} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
@@ -75,10 +75,9 @@ export class MainPane {
     return facets;
   }
 
-  /** Current scroll viewport geometry for DOM virtualization and viewport-only refresh. */
-  viewport(measureTriages = false) {
-    if (this.viewportOverride) return this.viewportOverride;
-    return {...scrollViewport(measureTriages), rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold};
+  /** Current scroll viewport geometry for DOM virtualization, with the measured height of the Triages above the rows. */
+  viewport() {
+    return this.viewportOverride ?? {...scrollViewport(), rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold};
   }
 
   /** Attach IntersectionObserver and scroll listeners for dynamic live pagination and virtualization. */
@@ -92,11 +91,11 @@ export class MainPane {
 
   #scheduleVirtualRender() {
     if (this.page?.kind !== "tickets" || this.#scrollRaf !== null) return;
-    const vp = this.viewport(true);
+    const vp = this.viewport();
     if (!vp.height || this.page.data.tickets_page.units.length <= (vp.threshold ?? virtualThreshold)) return;
     const band = Math.floor(vp.scrollTop / ((vp.rowHeight ?? defaultRowHeight) * 4));
     if (band === this.#lastVirtualBand) return;
-    const run = () => { this.#scrollRaf = null; const cur = this.viewport(true); this.#lastVirtualBand = Math.floor(cur.scrollTop / ((cur.rowHeight ?? defaultRowHeight) * 4)); this.render("scroll"); };
+    const run = () => { this.#scrollRaf = null; const cur = this.viewport(); this.#lastVirtualBand = Math.floor(cur.scrollTop / ((cur.rowHeight ?? defaultRowHeight) * 4)); this.render("scroll"); };
     if (typeof window?.requestAnimationFrame === "function") this.#scrollRaf = window.requestAnimationFrame(run);
     else run();
   }
@@ -127,7 +126,10 @@ export class MainPane {
     else if (document.hidden && this.page?.pagesLoaded > 1) return true; // Nobody sees this long list. The tab reads it when it is shown again.
     const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
       || this.app.state.projects.find(p => p.id === this.app.state.project)?.tickets_readable;
-    if (!readable) return this.#failed(new Unavailable("tickets_read", false), mode);
+    if (!readable) {
+      this.lane.abort(); // A read of the place before would bring its list back under this heading.
+      return this.#failed(new Unavailable("tickets_read", false), mode);
+    }
     return this.app.run(this.lane, signal => current.kind === "info" ? this.#info(signal, mode) : this.#page(current, signal, mode));
   }
 
@@ -168,8 +170,8 @@ export class MainPane {
   async #page(current, signal, mode) {
     const before = this.page;
     try {
-      let next = await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal);
-      if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
+      let next = await loadSurfacePage(this.app.reader, current, this.page, mode, signal);
+      if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, signal);
       this.wantsMore ||= mode === "passive" && this.page !== before; // The owner got more rows in the meantime, which this read does not have.
       this.page = this.#applyCachedFacets(next);
       this.next = this.page.next; this.loadMoreError = null; this.#listed = placeOf(this.app.state);
@@ -217,10 +219,10 @@ export class MainPane {
   }
 
   async #appendPage(current, before, signal) {
-    let next = await fetchViewportPages(this.app.reader, current, before, [before.pageBuckets.length], signal);
-    if (this.#facetsStale(current)) next = await fetchViewportPages(this.app.reader, this.#currentSpec(), next, [next.pageBuckets.length - 1], signal);
+    let next = await fetchLoadedPages(this.app.reader, current, before, signal, true);
+    if (this.#facetsStale(current)) next = await fetchLoadedPages(this.app.reader, this.#currentSpec(), next, signal);
     this.loadingMore = false; this.loadMoreError = null;
-    this.wantsMore = this.page !== before || next.olderFrom !== null;
+    this.wantsMore = this.page !== before || next.olderFrom !== null || next.pageBuckets.length <= before.pageBuckets.length; // The read can also end just before the further page.
     if (this.page === before) this.page = this.#facetCache.has(this.#facetKey()) ? this.#applyCachedFacets(next) : next;
     if (!this.page) return false;
     this.next = this.page.next;
@@ -245,13 +247,22 @@ export class MainPane {
     setPager({hasMore: Boolean(this.next), loading: this.loadingMore || this.wantsMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
   }
 
+  #view(viewport) { return views[this.page.kind](this.page.data, this.app, viewport); }
+
+  /** Rows that are off the screen are left out. Which ones depends on the height of the Triages above them. After a change that can be another one than in `seen`. */
+  #placeRows(seen, drawn) {
+    const now = this.viewport();
+    if (now.triagesHeight !== seen.triagesHeight && ui.list.querySelector(".virtual-spacer")) replace(ui.list, this.#view(now).nodes, {passive: true, scroll: true, ...drawn});
+  }
+
   /** Render the accumulated pages again without a read, keeping focus and scroll. */
   render(mode = "passive") {
     if (!this.page) return;
     const scroll = mode === "scroll", passive = mode === "passive" || mode === "filter" || scroll;
-    const view = views[this.page.kind](this.page.data, this.app, this.viewport(scroll));
+    const seen = this.viewport(), view = this.#view(seen), drawn = {announce, placed: () => this.app.deck.place()};
     if (!scroll && (mode !== "passive" || !ui.toolbar.contains(document.activeElement))) replace(ui.toolbar, [view.toolbar], {passive, announce});
-    replace(ui.list, view.nodes, {passive, scroll, announce, placed: () => this.app.deck.place()});
+    replace(ui.list, view.nodes, {passive, scroll, ...drawn});
+    this.#placeRows(seen, drawn);
     this.next = view.next;
     if (!scroll) { this.#updatePager(); setStatus(this.page.olderFrom === null ? view.status ?? "" : "The last rows can be older. Reading them again…"); }
     if (mode === "enter") ui.mainHeading.focus();

@@ -193,13 +193,13 @@ function windowScrollTop() {
 }
 
 /** Active scroll container geometry (wide #main pane vs narrow window scroll). */
-export function scrollViewport(measureTriages = false) {
+export function scrollViewport() {
   const box = document.getElementById?.("main");
   const usePane = paneScrolls(box);
   const height = usePane
     ? (box.clientHeight || 0)
     : (globalThis.window?.innerHeight || globalThis.document?.documentElement?.clientHeight || 0);
-  const triagesEl = measureTriages ? ui.list?.querySelector?.(".triages-section") : null;
+  const triagesEl = ui.list?.querySelector?.(".triages-section");
   return {
     scrollTop: usePane ? paneScrollTop(box) : windowScrollTop(),
     height,

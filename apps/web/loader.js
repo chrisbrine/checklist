@@ -142,35 +142,13 @@ export async function fetchAllRows(reader, build, decoder, scope, signal, maxPag
   return merged?.rows ?? [];
 }
 
-const bucketSize = (kind, data) => kind === "tickets" ? data.tickets_page.units.length : data.rows.length;
-
 export function makePage(kind, data, pagesLoaded, loadedPaths, meta = null) {
   const pageCursors = meta?.pageCursors ?? [null];
   const pageBuckets = meta?.pageBuckets ?? [data];
-  const pageSizes = meta?.pageSizes ?? pageBuckets.map(bucket => bucketSize(kind, bucket));
-  return {kind, data, pagesLoaded, loadedPaths, pageCursors, pageBuckets, pageSizes, next: nextCursor(kind, data), olderFrom: meta?.olderFrom ?? null};
+  return {kind, data, pagesLoaded, loadedPaths, pageCursors, pageBuckets, next: nextCursor(kind, data), olderFrom: meta?.olderFrom ?? null};
 }
 
-function intersectingPages(pageSizes, top, bottom, rowHeight) {
-  const hit = [];
-  for (let idx = 0, cursorY = 0; idx < pageSizes.length; idx += 1) {
-    const height = Math.max(1, pageSizes[idx]) * rowHeight;
-    if (cursorY + height >= top && cursorY <= bottom) hit.push(idx);
-    cursorY += height;
-  }
-  return hit;
-}
-
-/** Return the subset of loaded page indices intersecting the scroll viewport. */
-export function visiblePageIndices(pageSizes, scrollTop, viewportHeight, rowHeight = 46, overscan = 10, maxPages = 3) {
-  const totalPages = pageSizes?.length ?? 0;
-  if (totalPages <= 1) return [0];
-  if (!viewportHeight || viewportHeight <= 0) return [0, 1].slice(0, totalPages);
-  const hit = intersectingPages(pageSizes, Math.max(0, scrollTop - overscan * rowHeight), scrollTop + viewportHeight + overscan * rowHeight, rowHeight);
-  return hit.length ? hit.slice(0, maxPages) : [Math.min(totalPages - 1, Math.max(0, Math.floor(scrollTop / (50 * rowHeight))))];
-}
-
-/** A background read asks for at most this many pages. The longest project has 21 (1,032 tickets, 24 December 2026), see docs/server/web-client.md. */
+/** One part of a background read asks for at most this many pages. Why this number: docs/server/web-client.md. */
 export const backgroundPages = 30;
 
 const unitsOf = (kind, data) => kind === "tickets" ? data.tickets_page.units : data.rows;
@@ -201,14 +179,14 @@ class Rereading {
   #updates = {};
   #start = performance.now();
 
-  constructor(current, existing, visible) {
-    const {pageBuckets, pageCursors, loadedPaths, next, olderFrom} = existing, last = Math.max(...visible);
-    Object.assign(this, {current, existing, wanted: last > 1 ? Math.max(pageBuckets.length, last + 1) : last + 1});
+  constructor(current, existing, isMore) {
+    const {pageBuckets, pageCursors, loadedPaths, next, olderFrom} = existing;
+    Object.assign(this, {current, existing, wanted: pageBuckets.length + (isMore ? 1 : 0)});
     this.pages = pageBuckets.map((data, at) => ({data, cursor: pageCursors[at] ?? null, path: loadedPaths?.[at]}));
     this.ahead = [...pageCursors, next];
-    // A read that ended early left older rows. This one goes on there, unless the owner is back at the top. Then those rows go, and come again with scrolling.
-    this.targets = olderFrom !== null && last > 1 ? [olderFrom] : visible;
-    this.at = current.refreshFacets && current.kind === "tickets" ? 0 : Math.min(...this.targets);
+    // A read that ended early left older rows. This one goes on there.
+    this.start = olderFrom ?? (isMore ? pageBuckets.length : 0);
+    this.at = current.refreshFacets && current.kind === "tickets" ? 0 : this.start;
   }
 
   get cursor() { return this.at ? this.ahead[this.at] : null; }
@@ -227,13 +205,13 @@ class Rereading {
     this.#goOn(nextCursor(kind, data));
   }
 
-  /** While each cursor is the known one, nothing changed, and only the pages in view are read. */
+  /** A page that leads to the known cursor shows that nothing changed. Then the loaded pages are current, and only older rows or a further page are left to read. */
   #goOn(following) {
     const next = this.at + 1;
     this.#hasEnded = !following;
-    this.#isChanged ||= next < this.ahead.length && following !== this.ahead[next];
+    this.#isChanged ||= this.at === this.existing.olderFrom || (next < this.ahead.length && following !== this.ahead[next]);
     this.ahead[next] = following;
-    this.at = this.#isChanged || this.#hasEnded ? next : this.targets.find(index => index > this.at) ?? this.wanted;
+    this.at = this.#isChanged || this.#hasEnded ? next : next <= this.start ? this.start : this.wanted;
   }
 
   result() {
@@ -244,11 +222,7 @@ class Rereading {
 
   /** Ends the pages where the read ended, and gives the place from which the rows are older. Older rows start with the cursor of the last page that was read. */
   #cut() {
-    const {olderFrom} = this.existing;
-    if (!this.#isChanged && !this.#hasEnded) {
-      if (olderFrom !== null && this.isDone) this.pages.length = olderFrom;
-      return this.isDone ? null : olderFrom;
-    }
+    if (!this.#isChanged && !this.#hasEnded) return this.existing.olderFrom;
     this.pages.length = Math.min(this.at, this.pages.length);
     const [first, ...others] = this.isDone ? [] : olderTail(this.current.kind, this.pages.map(page => page.data), this.existing);
     if (first) this.pages.push({...first, cursor: this.cursor, path: this.current.build(this.cursor)}, ...others);
@@ -257,12 +231,12 @@ class Rereading {
 }
 
 /**
- * Read the loaded pages in view again, from `visible` indices. Every cursor belongs to one state of the data. So after a change the pages follow each other
- * from the first one, up to all that were loaded, or only to those in view while the owner is on the first two. A change in between starts again from the top.
- * When the read ends early, the rows after it stay as they were, and `olderFrom` says where the next part goes on.
+ * Read the loaded pages again, and with `isMore` one further page. Every cursor belongs to one state of the data. So the first page tells whether anything changed,
+ * and after a change all loaded pages follow each other. A change in between starts again from the top. Which rows are on the screen does not matter:
+ * folded Triages and high rows make each guess of that wrong. When the read ends early, the rows after it stay as they were, and `olderFrom` says where the next part goes on.
  */
-export async function fetchViewportPages(reader, current, existing, visible, signal) {
-  const run = new Rereading(current, existing, visible);
+export async function fetchLoadedPages(reader, current, existing, signal, isMore = false) {
+  const run = new Rereading(current, existing, isMore);
   while (!run.isDone && !run.isSpent) {
     try { run.take(await reader.page(current.build, run.cursor, current.decoder, current.scope, signal)); }
     catch (error) {
@@ -273,11 +247,9 @@ export async function fetchViewportPages(reader, current, existing, visible, sig
   return run.result();
 }
 
-/** Load the pages in view again on a passive refresh, or page 1 of a place. */
-export async function loadSurfacePage(reader, current, existing, mode, vp, signal) {
-  if (mode === "passive" && existing?.kind === current.kind && (existing.pagesLoaded ?? 1) > 1) {
-    return fetchViewportPages(reader, current, existing, visiblePageIndices(existing.pageSizes, vp.scrollTop, vp.height, vp.rowHeight, vp.overscan), signal);
-  }
+/** Load the loaded pages again on a passive refresh, or page 1 of a place. */
+export async function loadSurfacePage(reader, current, existing, mode, signal) {
+  if (mode === "passive" && existing?.kind === current.kind && (existing.pagesLoaded ?? 1) > 1) return fetchLoadedPages(reader, current, existing, signal);
   const {data} = await reader.page(current.build, null, current.decoder, current.scope, signal);
   return makePage(current.kind, data, 1, [current.build(null)], {pageCursors: [null], pageBuckets: [data]});
 }
@@ -355,5 +327,5 @@ export function patchPageBuckets(page, deltaData, requestedKeys, filters, option
     if (!next.applied) return null;
     pageBuckets.push(next.data);
   }
-  return {...page, data: patched.data, pageBuckets, pageSizes: pageBuckets.map(b => b.tickets_page.units.length)};
+  return {...page, data: patched.data, pageBuckets};
 }
