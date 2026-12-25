@@ -2,12 +2,15 @@ use super::challenge::{OwnerIntent, owner_spec};
 use super::*;
 
 impl CredentialsStore {
-    pub async fn admit_owner(
-        &self,
-        db: &mut PgConnection,
-        subject: &CredentialIdentity,
-        attempt: &OwnerAttempt<'_>,
-        grant_generation: Option<i64>,
+    pub fn admit_owner<'a>(
+        &'a self, db: &'a mut PgConnection, subject: &'a CredentialIdentity,
+        attempt: &'a OwnerAttempt<'a>, grant_generation: Option<i64>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(self.admit_owner_inner(db, subject, attempt, grant_generation))
+    }
+    async fn admit_owner_inner(
+        &self, db: &mut PgConnection, subject: &CredentialIdentity,
+        attempt: &OwnerAttempt<'_>, grant_generation: Option<i64>,
     ) -> Result<(), Error> {
         let id = attempt.id.as_uuid();
         lock_owner_intent(db, &subject.principal, attempt.id).await?;

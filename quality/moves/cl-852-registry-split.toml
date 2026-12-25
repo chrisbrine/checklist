@@ -1,0 +1,81 @@
+# Baseline keys for the CL-852 checklist-api-registry split. Caps and origins carry forward.
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/commands/receipt.rs"
+to = "server/crates/checklist-api-commands/src/receipt.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/commands/receipt/tests.rs"
+to = "server/crates/checklist-api-commands/src/receipt/tests.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp.rs"
+to = "server/crates/checklist-api-mcp/src/lib.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp/calls.rs"
+to = "server/crates/checklist-api-mcp/src/calls.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp/catalog.rs"
+to = "server/crates/checklist-api-catalog/src/catalog.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp/exchange.rs"
+to = "server/crates/checklist-api-mcp/src/exchange.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp/families/communication.rs"
+to = "server/crates/checklist-api-catalog/src/families/communication.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp/output.rs"
+to = "server/crates/checklist-api-mcp/src/output.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp/reads.rs"
+to = "server/crates/checklist-api-mcp/src/reads.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mcp/transport.rs"
+to = "server/crates/checklist-api-mcp/src/transport.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/mod.rs"
+to = "server/crates/checklist-api-registry-core/src/lib.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/private_backup.rs"
+to = "server/crates/checklist-api-backup/src/lib.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/private_backup/export.rs"
+to = "server/crates/checklist-api-backup/src/export.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/private_backup/restore.rs"
+to = "server/crates/checklist-api-backup/src/restore.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/private_backup/retention.rs"
+to = "server/crates/checklist-api-backup/src/retention.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-registry/src/registry/reads.rs"
+to = "server/crates/checklist-api-reads/src/lib.rs"
+rule = "rust-expect:clippy::excessive_nesting"

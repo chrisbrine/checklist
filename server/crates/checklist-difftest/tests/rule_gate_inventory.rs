@@ -91,7 +91,7 @@ fn project_gate_covers_its_named_registry_commands() {
     let named: Vec<String> = source::literals(&route_text(gate))
         .map(str::to_owned)
         .collect();
-    let actions = &source::files()["checklist-api-registry/src/registry/commands/actions.rs"];
+    let actions = &source::files()["checklist-api-catalog/src/actions.rs"];
     let list = actions
         .split("PROJECT_COMMANDS: &[&str] = &[")
         .nth(1)

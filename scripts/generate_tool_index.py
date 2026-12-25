@@ -70,7 +70,7 @@ def load_registered_names(repo: Path) -> set[str]:
         src = (repo / rel).read_text()
         marked = set(re.findall(var_re, re.search(r'pub fn worker.*?\}', src, re.S).group(0)))
         names.update(n for v, n in re.findall(pair_re, src) if (v in marked) == keep)
-    for path in sorted((repo / 'server/crates/checklist-api-registry/src/registry/mcp/families').glob('*.rs')):
+    for path in sorted((repo / 'server/crates/checklist-api-catalog/src/families').glob('*.rs')):
         if not path.name.endswith('_tests.rs'):
             cleaned = re.sub(r'\.property\(\s*"[a-z0-9_]+"', '', path.read_text().split('#[cfg(test)]', 1)[0])
             for pat in (r'Tool::(?:read|write|workflow|command)\(\s*"([a-z0-9_]+)"', r'(?:^|\n|")([a-z][a-z0-9_]+)\|', r'\(\s*"([a-z][a-z0-9_]+)"\s*,'):
@@ -91,11 +91,11 @@ def load_contract_rules(repo: Path) -> tuple[dict[str, tuple[str, ...]], set[str
 
 
 def load_raw_definitions(repo: Path) -> dict[str, tuple[bool, tuple[str, ...], str]]:
-    wire = json.loads((repo / 'server/crates/checklist-api-registry/src/registry/mcp/schema/wire_definitions.json').read_text())
-    compat_src = (repo / 'server/crates/checklist-api-registry/src/registry/mcp/schema/compatibility.rs').read_text()
+    wire = json.loads((repo / 'server/crates/checklist-api-catalog/src/schema/wire_definitions.json').read_text())
+    compat_src = (repo / 'server/crates/checklist-api-catalog/src/schema/compatibility.rs').read_text()
     compat = json.loads(re.search(r'const DEFINITIONS: &str = r###"(.*?)"###;', compat_src, re.S).group(1))
     defs = {d['name']: (bool(d.get('annotations', {}).get('readOnlyHint', False)), tuple(d['inputSchema'].get('required', [])), d['description']) for d in wire + compat}
-    work_src = (repo / 'server/crates/checklist-api-registry/src/registry/mcp/families/work.rs').read_text()
+    work_src = (repo / 'server/crates/checklist-api-catalog/src/families/work.rs').read_text()
     defs['work_handoff'] = (False, tuple(re.search(r'let handoff = words\("([^"]+)"\)', work_src).group(1).split()[1:]), re.search(r'Tool::write\("work_handoff".*?\.described\("([^"]+)"\)', work_src, re.S).group(1))
     for name, rel, fn_re, desc_re in (
         ('work_source_capture', 'server/crates/checklist-client-transport/src/mcp.rs', r'pub fn source_tool\(\).*?\n\}', r'labelled\(SOURCE_TOOL,\s*"([^"]+)"\)'),

@@ -47,49 +47,39 @@ struct Storage {
 
 /// Call only for the server's explicit local operator modes. This entry point
 /// never launches ordinary ingress or a backup worker.
-pub async fn run_private_operator(args: &[OsString]) -> Result<()> {
+pub fn run_private_operator<'a>(
+    args: &'a [OsString],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + 'a>> {
+    Box::pin(run_private_operator_inner(args))
+}
+async fn run_private_operator_inner(args: &[OsString]) -> Result<()> {
     let (mode, mut flags) = Invocation::parse(args)?;
-    if flags.operation.as_deref() == Some("preflight") {
-        return preflight(flags).await;
-    }
+    if flags.operation.as_deref() == Some("preflight") { return preflight(flags).await; }
     let profile: Profile = parse(&read_private(&flags.take("operator-config")?, 16_384)?)?;
     if profile.destination.build != executable_digest()? {
         return Err(Error::Unproved("profile pins the running executable build"));
     }
-    if mode == "move-restore" {
-        return restore_private(&profile, flags).await;
+    if mode == "move-restore" { return restore_private(&profile, flags).await; }
+    let operation = flags.operation.take().ok_or(Error::Invalid("private importer operation"))?;
+    if operation == "register-projection" { return register_projection(profile, flags).await; }
+    run_importer_operation(&profile, &operation, flags).await
+}
+async fn run_importer_operation(profile: &Profile, operation: &str, mut flags: Invocation) -> Result<()> {
+    let (importer, fence) = open_importer(profile, &mut flags)?;
+    match operation {
+        "stage" | "project" => { flags.finish()?; run_import_phase(&importer, operation).await }
+        "begin-verification" => start_private_verification(&importer, flags).await,
+        "link-identity" => link_identity_private(profile, &importer, flags).await,
+        "promote" => promote_private(profile, &importer, &fence, flags).await,
+        _ => Err(Error::Invalid("private importer operation")),
     }
-
-    let operation = flags
-        .operation
-        .take()
-        .ok_or(Error::Invalid("private importer operation"))?;
-    if operation == "register-projection" {
-        return register_projection(profile, flags).await;
-    }
-    let (importer, fence) = open_importer(&profile, &mut flags)?;
-    match operation.as_str() {
-        "stage" | "project" => {
-            flags.finish()?;
-            run_import_phase(&importer, &operation).await?;
-        }
-        "begin-verification" => start_private_verification(&importer, flags).await?,
-        "link-identity" => {
-            let linked = flags.signed("link-receipt")?;
-            let authority = read_private(&flags.take("present-authority-signature")?, 64)?;
-            flags.finish()?;
-            let key = public_key(
-                profile
-                    .continuity_key_file
-                    .as_deref()
-                    .ok_or(Error::Invalid("continuity verifier key file"))?,
-            )?;
-            importer.link_identity(&key, &linked, &authority).await?;
-        }
-        "promote" => promote_private(&profile, &importer, &fence, flags).await?,
-        _ => return Err(Error::Invalid("private importer operation")),
-    }
-    Ok(())
+}
+async fn link_identity_private(profile: &Profile, importer: &Importer, mut flags: Invocation) -> Result<()> {
+    let linked = flags.signed("link-receipt")?;
+    let authority = read_private(&flags.take("present-authority-signature")?, 64)?;
+    flags.finish()?;
+    let path = profile.continuity_key_file.as_deref().ok_or(Error::Invalid("continuity verifier key file"))?;
+    importer.link_identity(&public_key(path)?, &linked, &authority).await
 }
 
 async fn preflight(mut flags: Invocation) -> Result<()> {

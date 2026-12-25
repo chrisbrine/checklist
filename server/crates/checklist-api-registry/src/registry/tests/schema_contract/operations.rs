@@ -54,10 +54,10 @@ pub(in super::super) fn object_services(pool: &PgPool) -> super::super::super::O
 
 impl Operations {
     pub(super) fn new(fixture: &Fixture) -> Self {
-        let registry = &fixture.registry.0;
+        let core = &fixture.registry.core;
         let bucket = Arc::new(InMemory::new());
         let stages = ObjectStageReader::new(
-            registry.config.store.clone(),
+            core.config().store.clone(),
             bucket.clone(),
             MANAGED,
             EXPORTS,
@@ -65,10 +65,10 @@ impl Operations {
         .unwrap();
         Self {
             services: OperationServices {
-                intake: registry.intake.clone(),
-                decisions: registry.decisions.clone(),
-                retention: registry.retention.clone(),
-                transfer: registry.transfer.clone(),
+                intake: core.intake().clone(),
+                decisions: core.decisions().clone(),
+                retention: core.retention().clone(),
+                transfer: core.transfer().clone(),
                 stages: Some(stages),
                 backup_schedule: None,
             },

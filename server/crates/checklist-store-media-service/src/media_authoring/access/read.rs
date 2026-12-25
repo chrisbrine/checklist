@@ -2,7 +2,12 @@ use super::*;
 use checklist_store_media_authoring::lists::PendingSnapshot;
 
 impl AuthoringAccess<'_> {
-    pub async fn read_media(
+    pub fn read_media<'a>(
+        &'a self, access: &'a str, method: Method, project: &'a str, args: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ResourceView, Fault>> + Send + 'a>> {
+        Box::pin(self.read_media_inner(access, method, project, args))
+    }
+    async fn read_media_inner(
         &self,
         access: &str,
         method: Method,

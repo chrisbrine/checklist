@@ -329,10 +329,17 @@ fn backup_arguments(
 ) -> Result<(), checklist_store_core::Error> {
     // Snapshot and object maintenance run outside this registry fixture. Check
     // the private worker's actual argument parser before treating admission as evidence.
-    let raw = serde_json::to_vec(args).unwrap();
+    let params = serde_json::to_string(&json!({"arguments": args})).unwrap();
     let ignore_revision = checklist_domain::catalog_rules::ignored_revision(name, false);
-    let args = crate::registry::commands::Input::decode_mcp(name, &raw, None, ignore_revision)?.args;
-    checklist_store_backup_records::validation::validate(method, &args)
+    let args = checklist_api_registry_core::Input::from_mcp_value(
+        name,
+        args.clone(),
+        &params,
+        None,
+        ignore_revision,
+    )?
+    .args;
+    checklist_store_runtime::backup_records::validate(method, &args)
 }
 
 fn required_arguments(name: &str, schema: &Value) -> Value {

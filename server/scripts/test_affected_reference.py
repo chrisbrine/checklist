@@ -23,9 +23,8 @@ from test_affected_store import independent_required_gates
 REFERENCE = "efa9a1e9a6ceef390f5db3f1a14638fdcaee7772"
 MODES = ("build", "test", "check")
 STORE = "checklist-store"
-DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations",
-             "checklist-object-recovery", "checklist-move-json"}
-DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge"}
+DECOUPLED = {"checklist-objects", "checklist-transfer-edge", "checklist-object-operations", "checklist-object-recovery", "checklist-move-json", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
+DECOUPLED_GATES = {"checklist-objects", "checklist-transfer-edge", "checklist-api-identity", "checklist-api-objects", "checklist-api-backup"}
 EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
 EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention", "backup_capture", "incremental_backups", "upload_reconcile"}
 

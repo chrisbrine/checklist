@@ -196,7 +196,14 @@ impl Preparation {
         Ok(())
     }
 
-    async fn discover(&self, db: &mut PgConnection) -> Result<Prepared, ReadError> {
+    fn discover<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Prepared, ReadError>> + Send + 'a>> {
+        Box::pin(self.discover_inner(db))
+    }
+
+    async fn discover_inner(&self, db: &mut PgConnection) -> Result<Prepared, ReadError> {
         if let Some((code, details)) = &self.resolution_rule {
             return Err(ReadError::Rule(code, details.clone()));
         }

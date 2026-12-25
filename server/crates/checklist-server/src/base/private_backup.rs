@@ -3,7 +3,7 @@ use super::{
     dependencies,
     settings::{PEM_BYTES, Settings, read_file, read_secret},
 };
-use checklist_api_registry::registry::private_backup::{BackupLanes, BackupWorker, WorkerStorage};
+use checklist_api_backup::{BackupLanes, BackupWorker, WorkerStorage};
 use checklist_object_operations::backups::{
     DEFAULT_BACKUP_ROOT, ExactStorage, publish_recovery_ready,
 };

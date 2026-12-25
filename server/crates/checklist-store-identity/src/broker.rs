@@ -167,38 +167,40 @@ pub async fn prior_broker_binding(
     })
 }
 
-pub async fn verify_broker_session(
-    db: &mut PgConnection,
-    session: &str,
+pub fn verify_broker_session<'a>(
+    db: &'a mut PgConnection,
+    session: &'a str,
     generation: i64,
-    expected_machine: Option<&str>,
-) -> Result<BrokerBinding, Error> {
-    let bound = broker_record(db, session, generation).await?;
-    if expected_machine.is_some_and(|machine| machine != bound.machine_id) {
-        return Err(Error::Unauthorized);
-    }
-    let machine = live_issuer(db, &bound.machine_id, false).await?;
-    if machine.kind != Audience::Machine.issuer_kind()
-        || machine.generation != bound.machine_generation
-    {
-        return Err(Error::Unauthorized);
-    }
-    let attestation: BrokerBinding = stored(bound.attestation)?;
-    let workspace = machine_workspace(db, &bound.machine_id, &attestation).await?;
-    if bound.workspace_revision != workspace.workspace_revision
-        || bound.machine_grant_generation != workspace.machine_grant_generation
-    {
-        return Err(Error::Unauthorized);
-    }
-    let live_grant = sqlx::query_scalar!(
-        r#"SELECT generation::bigint AS "generation!" FROM checklist.project_grants
+    expected_machine: Option<&'a str>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<BrokerBinding, Error>> + Send + 'a>> {
+    Box::pin(async move {
+        let bound = broker_record(db, session, generation).await?;
+        if expected_machine.is_some_and(|machine| machine != bound.machine_id) {
+            return Err(Error::Unauthorized);
+        }
+        let machine = live_issuer(db, &bound.machine_id, false).await?;
+        if machine.kind != Audience::Machine.issuer_kind()
+            || machine.generation != bound.machine_generation
+        {
+            return Err(Error::Unauthorized);
+        }
+        let attestation: BrokerBinding = stored(bound.attestation)?;
+        let workspace = machine_workspace(db, &bound.machine_id, &attestation).await?;
+        if bound.workspace_revision != workspace.workspace_revision
+            || bound.machine_grant_generation != workspace.machine_grant_generation
+        {
+            return Err(Error::Unauthorized);
+        }
+        let live_grant = sqlx::query_scalar!(
+            r#"SELECT generation::bigint AS "generation!" FROM checklist.project_grants
            WHERE project_id=$1 AND issuer_id=$2 AND workspace_id=$3 AND revoked_at IS NULL FOR SHARE"#,
-        &workspace.project_id, session, &attestation.workspace_id,
-    ).fetch_optional(db).await?;
-    if live_grant.is_none() {
-        return Err(Error::Unauthorized);
-    }
-    Ok(attestation)
+            &workspace.project_id, session, &attestation.workspace_id,
+        ).fetch_optional(db).await?;
+        if live_grant.is_none() {
+            return Err(Error::Unauthorized);
+        }
+        Ok(attestation)
+    })
 }
 
 pub(super) async fn verify_agent_refresh(

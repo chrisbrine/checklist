@@ -884,6 +884,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-api-backup"
+version = "0.1.0"
+dependencies = [
+ "checklist-api-objects",
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-object-recovery",
+ "checklist-store-admission",
+ "checklist-store-backup-records",
+ "checklist-store-core",
+ "checklist-store-runtime",
+ "futures-util",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-api-base"
 version = "0.1.0"
 dependencies = [
@@ -896,6 +915,62 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "checklist-api-catalog"
+version = "0.1.0"
+dependencies = [
+ "checklist-api",
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-runtime",
+ "serde_json",
+]
+
+[[package]]
+name = "checklist-api-commands"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-api",
+ "checklist-api-catalog",
+ "checklist-api-registry-core",
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-agent-service",
+ "checklist-store-core",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-migrations",
+ "checklist-store-owner-service",
+ "checklist-store-projects",
+ "checklist-store-runtime",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-api-commands-work"
+version = "0.1.0"
+dependencies = [
+ "checklist-api",
+ "checklist-api-catalog",
+ "checklist-api-registry-core",
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "checklist-store-runtime",
+ "futures-util",
 ]
 
 [[package]]
@@ -913,6 +988,30 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-api-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-api",
+ "checklist-api-base",
+ "checklist-api-catalog",
+ "checklist-api-objects",
+ "checklist-api-registry-core",
+ "checklist-domain",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "checklist-store-runtime",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tokio",
  "uuid",
 ]
 
@@ -940,22 +1039,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-api-reads"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-api",
+ "checklist-api-registry-core",
+ "checklist-store-activity-service",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-projects",
+ "checklist-store-runtime",
+ "futures-util",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "checklist-api-reads-workflow"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-api",
+ "checklist-api-base",
+ "checklist-api-registry-core",
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "checklist-store-runtime",
+ "futures-util",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
 name = "checklist-api-registry"
 version = "0.1.0"
 dependencies = [
  "axum",
  "checklist-api",
  "checklist-api-base",
+ "checklist-api-catalog",
+ "checklist-api-commands",
+ "checklist-api-commands-work",
  "checklist-api-identity",
+ "checklist-api-mcp",
  "checklist-api-objects",
+ "checklist-api-reads",
+ "checklist-api-reads-workflow",
+ "checklist-api-registry-core",
  "checklist-domain",
  "checklist-object-operations",
  "checklist-object-recovery",
- "checklist-store-activity-service",
  "checklist-store-admission",
  "checklist-store-agent-service",
- "checklist-store-backup-records",
- "checklist-store-communication-service",
  "checklist-store-core",
  "checklist-store-media-authoring",
  "checklist-store-media-decisions",
@@ -971,6 +1111,30 @@ dependencies = [
  "sqlx",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "checklist-api-registry-core"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-api",
+ "checklist-api-base",
+ "checklist-api-catalog",
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-projects",
+ "checklist-store-runtime",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -1215,6 +1379,7 @@ dependencies = [
  "axum",
  "axum-server",
  "checklist-api",
+ "checklist-api-backup",
  "checklist-api-base",
  "checklist-api-identity",
  "checklist-api-objects",
@@ -1399,6 +1564,7 @@ dependencies = [
  "axum",
  "axum-server",
  "checklist-api",
+ "checklist-api-backup",
  "checklist-api-identity",
  "checklist-api-registry",
  "checklist-domain",

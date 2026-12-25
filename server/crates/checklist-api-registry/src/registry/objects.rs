@@ -1,4 +1,4 @@
-use super::{Registry, bearer, commands::Input, single};
+use super::Registry;
 use axum::{
     Router,
     body::to_bytes,
@@ -7,10 +7,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use checklist_api_registry_core::{Input, bearer, single, typed_query};
 use checklist_object_operations::portable_read::PartRequest;
 use checklist_object_recovery::cleanup::Filter;
 use checklist_store_core::Error;
-use checklist_store_runtime::identity::Mutation;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -48,30 +48,30 @@ async fn schedule(
     query: Result<Query<Schedule>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
-    let query = match super::reads::typed_query(query) {
+    let query = match typed_query(query) {
         Ok(value) => value,
-        Err(error) => return registry.reject(request.extensions(), error.into()),
+        Err(error) => return registry.core.reject(request.extensions(), error.into()),
     };
 
     let (parts, _) = request.into_parts();
     let ext = &parts.extensions;
-    let Some(service) = &registry.0.object_retention else {
-        return registry.reject(ext, Error::Fenced.into());
+    let Some(service) = &registry.object_retention else {
+        return registry.core.reject(ext, Error::Fenced.into());
     };
     let access = match bearer(&parts.headers) {
         Ok(value) => value,
-        Err(error) => return registry.reject(ext, error),
+        Err(error) => return registry.core.reject(ext, error),
     };
     let page = if let Some(cursor) = query.cursor {
         if query.ticket_id.is_some() || query.kind.is_some() || query.due_before.is_some() {
-            return registry.reject(ext, Error::InvalidInput.into());
+            return registry.core.reject(ext, Error::InvalidInput.into());
         }
         service.page(access, &project, &cursor, query.limit).await
     } else {
         let Ok(filter) = serde_json::from_value::<Filter>(json!({
             "ticket_id":query.ticket_id,"kind":query.kind,"due_before":query.due_before,
         })) else {
-            return registry.reject(ext, Error::InvalidInput.into());
+            return registry.core.reject(ext, Error::InvalidInput.into());
         };
         match service.create(access, &project, &filter, query.limit).await {
             Ok(page) => Ok(page),
@@ -79,9 +79,8 @@ async fn schedule(
                 Err(error)
             }
             Err(error) => {
-                let status =
-                    StatusCode::from_u16(error.status()).unwrap_or(StatusCode::CONFLICT);
-                return registry.fail(
+                let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::CONFLICT);
+                return registry.core.fail(
                     ext,
                     status,
                     error.code(),
@@ -91,8 +90,10 @@ async fn schedule(
         }
     };
     match page {
-        Ok(page) => registry.json(ext, &json!({"data":page}), StatusCode::OK),
-        Err(error) => registry.reject(ext, error),
+        Ok(page) => registry
+            .core
+            .json(ext, &json!({"data":page}), StatusCode::OK),
+        Err(error) => registry.core.reject(ext, error),
     }
 }
 
@@ -109,14 +110,14 @@ async fn result_page(
     query: Result<Query<ResultPage>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
-    let query = match super::reads::typed_query(query) {
+    let query = match typed_query(query) {
         Ok(value) => value,
-        Err(error) => return registry.reject(request.extensions(), error.into()),
+        Err(error) => return registry.core.reject(request.extensions(), error.into()),
     };
 
     let (parts, _) = request.into_parts();
     let result = async {
-        let routes = registry.0.object_retention.as_ref().ok_or(Error::Fenced)?;
+        let routes = registry.object_retention.as_ref().ok_or(Error::Fenced)?;
         routes
             .result(
                 bearer(&parts.headers)?,
@@ -129,8 +130,10 @@ async fn result_page(
     }
     .await;
     match result {
-        Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.reject(&parts.extensions, error),
+        Ok(data) => registry
+            .core
+            .json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
+        Err(error) => registry.core.reject(&parts.extensions, error),
     }
 }
 
@@ -181,7 +184,7 @@ async fn write(
         {
             return Err(Error::InvalidInput.into());
         }
-        let service = registry.0.object_retention.as_ref().ok_or(Error::Fenced)?;
+        let service = registry.object_retention.as_ref().ok_or(Error::Fenced)?;
         let access = bearer(&parts.headers)?;
         let raw = to_bytes(body, 16 * 1024)
             .await
@@ -199,12 +202,10 @@ async fn write(
             return Err(Error::InvalidInput.into());
         }
         args[locator.0] = path_value;
-        let signature = checklist_api_base::headers::owner_headers(&parts.headers)?;
-        let mutation = Mutation {
-            command_id: &input.id,
-            admission: single(&parts.headers, "checklist-command-admission")?,
-            signature: signature.as_ref(),
-        };
+        let (admission, signature) =
+            checklist_api_registry_core::mutation_headers(&parts.headers)?;
+        let mutation =
+            checklist_api_registry_core::build_mutation(&input.id, admission, signature.as_ref());
         if method == checklist_api_objects::object_retention::CLEAR_APPLY {
             service.apply(access, &project, &args, mutation).await
         } else {
@@ -213,8 +214,10 @@ async fn write(
     }
     .await;
     match result {
-        Ok(receipt) => registry.receipt_response(&parts.extensions, receipt, true, None),
-        Err(error) => registry.reject(&parts.extensions, error),
+        Ok(receipt) => registry
+            .core
+            .receipt_response(&parts.extensions, receipt, true, None),
+        Err(error) => registry.core.reject(&parts.extensions, error),
     }
 }
 
@@ -230,14 +233,14 @@ async fn part(
     query: Result<Query<Part>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
-    let query = match super::reads::typed_query(query) {
+    let query = match typed_query(query) {
         Ok(value) => value,
-        Err(error) => return registry.reject(request.extensions(), error.into()),
+        Err(error) => return registry.core.reject(request.extensions(), error.into()),
     };
 
     let (parts, _) = request.into_parts();
     let result = async {
-        let service = registry.0.object_retention.as_ref().ok_or(Error::Fenced)?;
+        let service = registry.object_retention.as_ref().ok_or(Error::Fenced)?;
         let part = service
             .part(
                 bearer(&parts.headers)?,
@@ -267,8 +270,10 @@ async fn part(
     }
     .await;
     match result {
-        Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.reject(&parts.extensions, error),
+        Ok(data) => registry
+            .core
+            .json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
+        Err(error) => registry.core.reject(&parts.extensions, error),
     }
 }
 

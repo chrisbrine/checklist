@@ -22,13 +22,13 @@ import skill_references  # noqa: E402
 CATALOG_SOURCES = (
     'server/crates/checklist-wire/src/catalog_sets.rs',
     'server/crates/checklist-wire/src/catalog_contract.rs',
-    'server/crates/checklist-api-registry/src/registry/mcp/schema/wire_definitions.json',
-    'server/crates/checklist-api-registry/src/registry/mcp/schema/compatibility.rs',
-    'server/crates/checklist-api-registry/src/registry/mcp/families/work.rs',
-    'server/crates/checklist-api-registry/src/registry/mcp/families/projects.rs',
-    'server/crates/checklist-api-registry/src/registry/mcp/families/communication.rs',
-    'server/crates/checklist-api-registry/src/registry/mcp/families/storage.rs',
-    'server/crates/checklist-api-registry/src/registry/mcp/families/host.rs',
+    'server/crates/checklist-api-catalog/src/schema/wire_definitions.json',
+    'server/crates/checklist-api-catalog/src/schema/compatibility.rs',
+    'server/crates/checklist-api-catalog/src/families/work.rs',
+    'server/crates/checklist-api-catalog/src/families/projects.rs',
+    'server/crates/checklist-api-catalog/src/families/communication.rs',
+    'server/crates/checklist-api-catalog/src/families/storage.rs',
+    'server/crates/checklist-api-catalog/src/families/host.rs',
     'server/crates/checklist-store-media-authoring/src/lib.rs',
     'server/crates/checklist-domain/src/media_decisions/mod.rs',
     'server/crates/checklist-domain/src/media_intake/mod.rs',
@@ -166,7 +166,7 @@ class ToolIndexTests(unittest.TestCase):
     def test_negative_unclassified_entries_in_catalog_and_index(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = _copy_fixture_repo(Path(tmp))
-            work_rs = repo / 'server/crates/checklist-api-registry/src/registry/mcp/families/work.rs'
+            work_rs = repo / 'server/crates/checklist-api-catalog/src/families/work.rs'
             work_rs.write_text(work_rs.read_text().replace(
                 'Tool::workflow("work_release", &[]).roles(WR),',
                 'Tool::workflow("work_release", &[]).roles(WR),\n        Tool::workflow("work_unclassified_probe", &[]).roles(WR),',

@@ -50,13 +50,12 @@ impl IdentityService {
         Ok(data)
     }
 
-    pub async fn session_list(
-        &self,
-        access: &str,
-        project: &str,
-        args: &Value,
-        key: &CursorKey,
-    ) -> Result<Value, ReadError> {
+    pub fn session_list<'a>(
+        &'a self, access: &'a str, project: &'a str, args: &'a Value, key: &'a CursorKey,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>> {
+        Box::pin(self.session_list_inner(access, project, args, key))
+    }
+    async fn session_list_inner(&self, access: &str, project: &str, args: &Value, key: &CursorKey) -> Result<Value, ReadError> {
         let page = SessionPage::parse(args, key, access)?;
         let task = args
             .get("task_id")
@@ -81,12 +80,12 @@ impl IdentityService {
         tx.commit().await?;
         session_projection(sessions, &page)
     }
-    pub async fn policy_preview(
-        &self,
-        access: &str,
-        project: &str,
-        args: &Value,
-    ) -> Result<Value, ReadError> {
+    pub fn policy_preview<'a>(
+        &'a self, access: &'a str, project: &'a str, args: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>> {
+        Box::pin(self.policy_preview_inner(access, project, args))
+    }
+    async fn policy_preview_inner(&self, access: &str, project: &str, args: &Value) -> Result<Value, ReadError> {
         let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
         bound_grants(
             &mut tx,
@@ -110,13 +109,12 @@ impl IdentityService {
         self.my_work_with_cursor(access, args, key, None).await
     }
 
-    pub async fn my_work_with_cursor(
-        &self,
-        access: &str,
-        args: &Value,
-        key: &[u8; 32],
-        cursor: Option<&CursorKey>,
-    ) -> Result<Value, ReadError> {
+    pub fn my_work_with_cursor<'a>(
+        &'a self, access: &'a str, args: &'a Value, key: &'a [u8; 32], cursor: Option<&'a CursorKey>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, ReadError>> + Send + 'a>> {
+        Box::pin(self.my_work_with_cursor_inner(access, args, key, cursor))
+    }
+    async fn my_work_with_cursor_inner(&self, access: &str, args: &Value, key: &[u8; 32], cursor: Option<&CursorKey>) -> Result<Value, ReadError> {
         use checklist_store_agent_service::my_work::{MyWorkCaller, MyWorkQuery, read_my_work};
         use checklist_store_identity_service::activity::{
             ChangesCursorOrigin, ChangesScopeTarget, mint_scoped_changes_continuation,
@@ -279,13 +277,12 @@ impl IdentityService {
             .raw_bound_message(access, project, receipt)
             .await
     }
-    pub async fn compatibility_read(
-        &self,
-        access: &str,
-        project: Option<&str>,
-        method: &'static str,
-        args: &Value,
-    ) -> Result<Value, checklist_store_projects::ReadError> {
+    pub fn compatibility_read<'a>(
+        &'a self, access: &'a str, project: Option<&'a str>, method: &'static str, args: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, checklist_store_projects::ReadError>> + Send + 'a>> {
+        Box::pin(self.compatibility_read_inner(access, project, method, args))
+    }
+    async fn compatibility_read_inner(&self, access: &str, project: Option<&str>, method: &'static str, args: &Value) -> Result<Value, checklist_store_projects::ReadError> {
         self.read_context()
             .compatibility_read(access, project, method, args)
             .await

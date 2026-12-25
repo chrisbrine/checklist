@@ -27,12 +27,12 @@ impl Registry {
         super::Events,
         axum::Router,
     ) {
-        let config = &self.0.config;
+        let config = self.core.config();
         let draft_readiness = checklist_store_owner_service::owner_inbox::DRAFT_READINESS;
         let api = checklist_api_identity::browser::BrowserApi::new(
             config.identity.clone(),
-            self.0.cursor.clone(),
-            self.0.respond,
+            self.core.cursor().clone(),
+            self.core.respond(),
             draft_readiness,
         )
         .for_origin(origin, owner_writes);
@@ -46,7 +46,7 @@ impl Registry {
             draft_readiness,
         );
         let media = checklist_api_identity::browser_media::router(api.clone(), service, wakes);
-        (api, self.0.events.clone(), media)
+        (api, self.core.events().clone(), media)
     }
 }
 

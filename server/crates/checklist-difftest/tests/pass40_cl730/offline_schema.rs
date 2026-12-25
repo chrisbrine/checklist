@@ -58,7 +58,7 @@ pub(crate) fn validate_packaged_examples(
 }
 
 fn load_published_schemas_from_server_defs() -> BTreeMap<String, Value> {
-    let base = repo_root().join("server/crates/checklist-api-registry/src/registry/mcp/schema");
+    let base = repo_root().join("server/crates/checklist-api-catalog/src/schema");
     let wire_text = fs::read_to_string(base.join("wire_definitions.json")).expect("wire defs");
     let mut defs: Vec<Value> = serde_json::from_str(&wire_text).expect("parse wire defs");
     let compat_src = fs::read_to_string(base.join("compatibility.rs")).expect("compat defs");

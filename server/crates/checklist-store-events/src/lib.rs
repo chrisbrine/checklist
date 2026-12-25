@@ -105,7 +105,17 @@ const CONTINUE_EVENTS: &str =
 
 /// All work that can access domain rows has finished. This is the only
 /// allocator for live events. Commit order and event order are identical.
-pub async fn finish_transaction(
+pub fn finish_transaction(
+    tx: Transaction<'static, Postgres>,
+    events: Vec<EventDraft>,
+    wake_jobs: bool,
+) -> impl std::future::Future<Output = Result<(), Error>> + Send {
+    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>> =
+        Box::pin(finish_transaction_inner(tx, events, wake_jobs));
+    fut
+}
+
+async fn finish_transaction_inner(
     mut tx: Transaction<'static, Postgres>,
     events: Vec<EventDraft>,
     wake_jobs: bool,

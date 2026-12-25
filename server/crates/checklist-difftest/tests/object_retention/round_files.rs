@@ -7,7 +7,7 @@ use crate::opened_round::{
 };
 use crate::round_fixture::RoundFixture;
 use crate::round_worker::{SLICE, delete, finish, services};
-use checklist_api_registry::registry::private_backup::{BackupLanes, BackupWorker};
+use checklist_api_backup::{BackupLanes, BackupWorker};
 use checklist_object_operations::backend::Locator;
 use std::path::Path;
 

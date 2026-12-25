@@ -59,14 +59,12 @@ impl MediaDecisions {
         }
     }
 
-    pub async fn write(
-        &self,
-        access: &str,
-        method: Method,
-        project: &str,
-        args: &Value,
-        mutation: Mutation<'_>,
-    ) -> Result<Receipt, Fault> {
+    pub fn write<'a>(
+        &'a self, access: &'a str, method: Method, project: &'a str, args: &'a Value, mutation: Mutation<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Receipt, Fault>> + Send + 'a>> {
+        Box::pin(self.write_inner(access, method, project, args, mutation))
+    }
+    async fn write_inner(&self, access: &str, method: Method, project: &str, args: &Value, mutation: Mutation<'_>) -> Result<Receipt, Fault> {
         if method.read() || !identifier_valid(project) {
             return Err(Fault::rule("INVALID_INPUT"));
         }
@@ -75,51 +73,27 @@ impl MediaDecisions {
         let subject = self.identity.authenticate(access, audience).await?;
         let command_id = mutation.command_id.parse::<CommandId>()?.to_string();
         let principal = subject.principal().to_owned();
-        let work = Work {
-            service: self.clone(),
-            method,
-            subject: Arc::new(subject),
-            project: project.into(),
-            args: args.clone(),
-            command_id,
-        };
-        let result = if audience == Audience::Owner {
-            let command = OwnerCommand {
-                method: method.name(),
-                project: Some(project),
-                command_id: mutation.command_id,
-                admission: mutation.admission,
-                signature: mutation.signature,
-                args,
-                legacy_digest: None,
-                removal_scope: RemovalScope::Project,
-                removes_content: method == Method::RoundDelete,
-            };
-            self.identity
-                .submit_owner(access, command, move |db, proof| {
-                    work.clone().run(db, Some(proof))
-                })
-                .await?
-        } else {
-            if mutation.signature.is_some() {
-                return Err(Fault::rule("INVALID_INPUT"));
-            }
-            self.identity
-                .submit_agent(
-                    access,
-                    AgentCommand {
-                        project,
-                        action: action(method),
-                        mutation,
-                        args,
-                    },
-                    async move |db| work.clone().run(db, None).await,
-                )
-                .await?
-        };
-        self.check_deletion_receipt(&principal, &result.command_id)
-            .await?;
+        let work = Work { service: self.clone(), method, subject: Arc::new(subject), project: project.into(), args: args.clone(), command_id };
+        let result = self.submit_write(access, audience, args, mutation, work).await?;
+        self.check_deletion_receipt(&principal, &result.command_id).await?;
         Ok(result)
+    }
+
+    async fn submit_write(&self, access: &str, audience: Audience, args: &Value, mutation: Mutation<'_>, work: Work) -> Result<Receipt, Fault> {
+        let (method, project) = (work.method, work.project.clone());
+        if audience == Audience::Owner {
+            let command = OwnerCommand {
+                method: method.name(), project: Some(&project), command_id: mutation.command_id,
+                admission: mutation.admission, signature: mutation.signature, args,
+                legacy_digest: None, removal_scope: RemovalScope::Project, removes_content: method == Method::RoundDelete,
+            };
+            return Ok(self.identity.submit_owner(access, command, move |db, proof| work.clone().run(db, Some(proof))).await?);
+        }
+        if mutation.signature.is_some() {
+            return Err(Fault::rule("INVALID_INPUT"));
+        }
+        let cmd = AgentCommand { project: &project, action: action(method), mutation, args };
+        Ok(self.identity.submit_agent(access, cmd, async move |db| work.clone().run(db, None).await).await?)
     }
 
     async fn check_deletion_receipt(&self, principal: &str, command: &str) -> Result<(), Error> {
@@ -154,13 +128,12 @@ impl MediaDecisions {
         Ok(data)
     }
 
-    pub async fn read(
-        &self,
-        access: &str,
-        method: Method,
-        project: &str,
-        args: &Value,
-    ) -> Result<Value, Fault> {
+    pub fn read<'a>(
+        &'a self, access: &'a str, method: Method, project: &'a str, args: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Fault>> + Send + 'a>> {
+        Box::pin(self.read_inner(access, method, project, args))
+    }
+    async fn read_inner(&self, access: &str, method: Method, project: &str, args: &Value) -> Result<Value, Fault> {
         if !method.read() || !identifier_valid(project) {
             return Err(Fault::rule("INVALID_INPUT"));
         }

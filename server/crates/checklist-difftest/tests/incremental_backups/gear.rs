@@ -5,7 +5,7 @@ use crate::{
 };
 use checklist_api::backup_records as backup_api;
 use checklist_api_objects::object_retention as api;
-use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};
+use checklist_api_backup::{BackupWorker, WorkerStorage};
 use checklist_domain::backup_records::Method;
 use checklist_object_delta::incremental::WalSnapshotConfig;
 use checklist_object_operations::{

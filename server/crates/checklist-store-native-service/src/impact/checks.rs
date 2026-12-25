@@ -137,7 +137,11 @@ fn add_rust_crate_checks(rel: &str, krate: &str, col: &mut CheckCollector<'_>) {
     col.add(&tgt, kind, &cmd, &why, rel);
     if matches!(
         krate,
-        "checklist-wire" | "checklist-api-registry" | "checklist-client-transport"
+        "checklist-wire"
+            | "checklist-api-catalog"
+            | "checklist-api-mcp"
+            | "checklist-api-registry"
+            | "checklist-client-transport"
     ) {
         let cmd = "cd server && cargo test --locked -p checklist-api-registry --lib && cargo test --locked -p checklist-difftest --features assembled-3i --test catalog --no-run";
         let why = format!("Path {rel} touches MCP wire/registry contract crate {krate}.");

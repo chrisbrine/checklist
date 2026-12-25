@@ -1,6 +1,11 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sqlx::{PgPool, Postgres, Transaction};
+
+type BeginFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + 'a>>;
 
 use crate::cache::Cache;
 use crate::{
@@ -55,7 +60,15 @@ impl Primary {
 
     /// Takes the exclusive maintenance fence and verifies the installed identity.
     /// Recovery commands also use this path while the previous writer is blocked.
-    pub async fn begin_maintenance(
+    pub fn begin_maintenance(
+        &self,
+        lane: Option<Lane>,
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+        let fut: BeginFuture<'_> = Box::pin(self.begin_maintenance_inner(lane));
+        fut
+    }
+
+    async fn begin_maintenance_inner(
         &self,
         lane: Option<Lane>,
     ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
@@ -64,7 +77,15 @@ impl Primary {
         Ok((tx, installation))
     }
 
-    pub async fn begin(
+    pub fn begin(
+        &self,
+        lane: Lane,
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+        let fut: BeginFuture<'_> = Box::pin(self.begin_inner(lane));
+        fut
+    }
+
+    async fn begin_inner(
         &self,
         lane: Lane,
     ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
@@ -79,7 +100,16 @@ impl Primary {
     }
 
     /// `begin`, or with `wait` false refuse with 55P03 while maintenance holds the fence.
-    pub async fn begin_with(
+    pub fn begin_with(
+        &self,
+        lane: Lane,
+        wait: bool,
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+        let fut: BeginFuture<'_> = Box::pin(self.begin_with_inner(lane, wait));
+        fut
+    }
+
+    async fn begin_with_inner(
         &self,
         lane: Lane,
         wait: bool,
@@ -98,7 +128,14 @@ impl Primary {
     /// writer admission fence, so they answer while maintenance holds it. The
     /// snapshot stays writable only because token checks take FOR SHARE row
     /// locks; callers write nothing, and every mutation takes the fence again.
-    pub async fn begin_observation(
+    pub fn begin_observation(
+        &self,
+    ) -> impl Future<Output = Result<(Transaction<'static, Postgres>, Installation), Error>> + Send + '_ {
+        let fut: BeginFuture<'_> = Box::pin(self.begin_observation_inner());
+        fut
+    }
+
+    async fn begin_observation_inner(
         &self,
     ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
         self.require_primary()?;

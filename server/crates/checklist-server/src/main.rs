@@ -120,29 +120,20 @@ fn run_mode(
     runtime: &tokio::runtime::Runtime,
     args: &[OsString],
 ) -> Result<(), Box<dyn Error>> {
-    use checklist_server::base;
-    match mode {
-        Mode::Http => runtime.block_on(base::run()),
+    use checklist_server::entrypoint::{RunMode, run};
+    let mode = match mode {
+        Mode::Http => RunMode::Http,
         Mode::Print(_) => unreachable!(),
-        Mode::MigrateOnly => runtime.block_on(base::migrate_only()),
-        Mode::PrivateWorker(_) => runtime.block_on(base::run_private_backup_worker(root)),
-        Mode::CutoverOwnerGrant(plan, digest) => {
-            runtime.block_on(base::grant_cutover_owner_project(&plan, &digest))
-        }
-        Mode::OwnerProjectGrants(plan, digest) => {
-            runtime.block_on(base::grant_owner_projects(&plan, &digest))
-        }
-        Mode::ProtectUpgradeBackup(id) => runtime.block_on(base::protect_upgrade_backup(&id)),
-        Mode::SealObjectDelta(request, _) => {
-            runtime.block_on(base::seal_object_delta(&request, root))
-        }
-        Mode::BrowserAdmin(socket) => {
-            Ok(runtime.block_on(base::run_browser_admin_client(&socket))?)
-        }
-        Mode::MoveOperator => Ok(runtime.block_on(
-            checklist_store_records::importer::run_private_operator(args),
-        )?),
-    }
+        Mode::MigrateOnly => RunMode::MigrateOnly,
+        Mode::PrivateWorker(_) => RunMode::PrivateWorker,
+        Mode::CutoverOwnerGrant(plan, digest) => RunMode::CutoverOwnerGrant(plan, digest),
+        Mode::OwnerProjectGrants(plan, digest) => RunMode::OwnerProjectGrants(plan, digest),
+        Mode::ProtectUpgradeBackup(id) => RunMode::ProtectUpgradeBackup(id),
+        Mode::SealObjectDelta(request, _) => RunMode::SealObjectDelta(request),
+        Mode::BrowserAdmin(socket) => RunMode::BrowserAdmin(socket),
+        Mode::MoveOperator => RunMode::MoveOperator,
+    };
+    run(mode, root, runtime, args)
 }
 
 #[cfg(test)]

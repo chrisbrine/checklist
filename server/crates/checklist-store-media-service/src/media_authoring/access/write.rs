@@ -2,7 +2,12 @@ use super::*;
 use checklist_store_identity_access::AgentCommand;
 
 impl AuthoringAccess<'_> {
-    pub async fn write_media(
+    pub fn write_media<'a>(
+        &'a self, access: &'a str, method: Method, project: &'a str, args: &'a Value, mutation: Mutation<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Receipt, Fault>> + Send + 'a>> {
+        Box::pin(self.write_media_inner(access, method, project, args, mutation))
+    }
+    async fn write_media_inner(
         &self,
         access: &str,
         method: Method,
