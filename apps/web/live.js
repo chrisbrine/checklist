@@ -1,7 +1,7 @@
 import {affects, cachedAuxRead, extractTicketDeltas, facetChanged, invalidateBatchFacets, mergeBatch, rowDeltaPayload} from "./cache.js";
 import {readEvents} from "./events.js";
 import {Lane, failureText, interrupted} from "./loader.js";
-import {AccessRequired, TemporaryReadFailure, readAllProjects} from "./read.js";
+import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize, projectSelector} from "./routes.js";
 
 export {affects, extractTicketDeltas};
@@ -105,6 +105,9 @@ function projectsChanged(batch) {
   return batch.all || [...batch.changes.values()].some(classes => classes.has("projects"));
 }
 
+/** Why the visible lists are not current. A detail settles its own 404, so here a list was refused, and it is read again. */
+const waitText = error => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error));
+
 /** Wait for every read; reject unless all finished with a current result. */
 async function allCurrent(work) {
   const results = await Promise.allSettled(work);
@@ -200,7 +203,7 @@ export class Workspace {
         break;
       } catch (error) {
         if (error instanceof AccessRequired || epoch !== this.#epoch) return;
-        this.app.status(failureText(error), true);
+        this.app.status(waitText(error), true);
         await new Promise(resolve => { this.#pause = setTimeout(resolve, backoff.next()); });
         if (epoch !== this.#epoch) return;
         mode = "passive";
@@ -272,7 +275,7 @@ export class Workspace {
     } catch (error) {
       if (error instanceof AccessRequired || epoch !== this.#epoch) return;
       this.frontier.restore(batch);
-      if (error?.name !== "AbortError") this.app.status(failureText(error), true);
+      if (error?.name !== "AbortError") this.app.status(waitText(error), true);
       this.#retry = setTimeout(() => {
         this.#retry = null;
         void this.#reconcile();
@@ -328,7 +331,7 @@ export class Workspace {
   recheck() {
     if (!this.app.session.active || this.#running) return;
     void this.#refreshVisible({all: true, changes: new Map()}).catch(error => {
-      if (!interrupted(error)) this.app.status(failureText(error), true);
+      if (!interrupted(error)) this.app.status(failureText(error, true), true);
     });
   }
 }

@@ -246,7 +246,7 @@ export class MainPane {
 
   #failed(error, mode) {
     if (interrupted(error)) throw error;
-    if (mode === "passive" && !settledFailure(error)) { setStatus(failureText(error), true); throw error; }
+    if (mode === "passive" && !settledFailure(error)) { setStatus(failureText(error, true), true); throw error; }
     this.clear();
     ui.toolbar.replaceChildren();
     ui.list.replaceChildren(note(failureText(error, true), "warning"));

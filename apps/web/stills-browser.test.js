@@ -118,7 +118,11 @@ test("a refused list and a refused picture say so and never look empty", {skip},
   state.isListRefused = true;
   await page.open(cards(), phone);
   assert.match((await page.texts("#list"))[0], /The server refused this list, so this page cannot show what waits\./);
-  assert.doesNotMatch((await page.texts("body"))[0], /No review waits/);
+  await tab.until("the words above the tabs", () => document.querySelector("#status").textContent === "The server refused this list. Trying again…");
+  assert.doesNotMatch((await page.texts("body"))[0], /No review waits|no longer available/);
+  state.isListRefused = false;
+  await drawn(3); // Without a press.
+  state.isListRefused = true;
   await page.press("#tabs button", "Epics");
   await tab.until("the other page", () => /no Epics/.test(document.querySelector("#list").textContent));
   assert.deepEqual(await page.texts("#tabs button"), ["Tickets", "Epics", "Media review", "Info"], "the tab stays, without a count");
