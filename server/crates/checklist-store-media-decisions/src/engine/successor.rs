@@ -1,7 +1,7 @@
 mod preparation;
 mod write;
 use super::{
-    Admission, DECISION, Fault, Record, array, get, media, new_record, observe, rule, string,
+    Admission, DECISION, Fault, Record, array, get, media, new_record, observe, round, rule, string,
 };
 use checklist_domain::media_decisions::text;
 use serde_json::{Value, json};
@@ -200,26 +200,27 @@ async fn source_manifest(
     args: &Value,
     auth: &Admission,
 ) -> Result<(Record, Record), Fault> {
-    let source = get(db, project, media::ROUND, &args["source_round_id"]).await?;
-    if matches!(
-        source.body["state"].as_str(),
-        Some("deleting" | "tombstone")
-    ) {
-        return Err(rule("NOT_FOUND"));
+    let source = round(db, project, &json!({"round_id":args["source_round_id"]})).await?;
+    let (id, state) = (&source.body["manifest_id"], source.body["state"].as_str());
+    if !matches!(state, Some("open" | "closed")) || !id.is_string() {
+        return Err(no_successor(state, id));
     }
     observe(db, args, &source, auth, false).await?;
-    if !matches!(source.body["state"].as_str(), Some("open" | "closed"))
-        || !source.body["manifest_id"].is_string()
-        || args["manifest_id"] != source.body["manifest_id"]
-    {
-        return Err(rule("MEDIA_MANIFEST_CHANGED"));
+    let manifest = get(db, project, media::MANIFEST, id).await?;
+    let digest = &manifest.body["digest"];
+    let named = args["manifest_id"] == *id && args["manifest_digest"] == *digest;
+    if !named || manifest.body["round_id"] != source.id() {
+        let current = json!({"current_manifest_id":id,"current_manifest_digest":digest});
+        return Err(Fault::Rule("MEDIA_MANIFEST_CHANGED", current));
     }
-    let manifest = get(db, project, media::MANIFEST, &source.body["manifest_id"]).await?;
-    if manifest.body["round_id"] != source.id()
-        || args["manifest_digest"] != manifest.body["digest"]
-    {
-        return Err(rule("MEDIA_MANIFEST_CHANGED"));
-    }
-
     Ok((source, manifest))
+}
+
+fn no_successor(state: Option<&str>, manifest: &Value) -> Fault {
+    let step = match state {
+        Some("draft") => "Publish this Draft with media_round_publish, or change it as it is.",
+        _ => "Create a new round with media_round_create and add its files with media intake.",
+    };
+    let details = json!({"state":state,"manifest_id":manifest,"allowed_states":["open","closed"],"next_step":step});
+    Fault::Rule("MEDIA_ROUND_NO_SUCCESSOR", details)
 }
