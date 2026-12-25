@@ -238,6 +238,19 @@ pub(super) async fn deletion_without_ticket_fences_a_preexisting_store_preview(h
         .await
         .unwrap_err();
     assert_eq!(error.code(), "OPERATION_INTERRUPTED");
+    // It wrote nothing, so it is queued again and finishes under the new epoch.
+    let again = h.start(preview.id, false).await;
+    let done = ReceiptBody::Inline(json!({"fixture":"after the removal"}));
+    let authority = (again.caller(), scope());
+    h.fixture
+        .store
+        .finish_operation(authority, &again.run, &again.lease, &Permit, async |_db| {
+            Ok(checklist_store_admission::TransactionWork::new(
+                Terminal::Success(done),
+            ))
+        })
+        .await
+        .unwrap();
 }
 
 async fn start_store_preview(h: &Harness) -> crate::harness::Pending {
