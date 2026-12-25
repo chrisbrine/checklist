@@ -72,12 +72,7 @@ impl FileScopeFailure {
                 "The workspace root no longer matches its approval.",
                 "Reconnect from the approved workspace and verify its root with the owner.",
             ),
-            "CODEX_WORKSPACE_MISMATCH"
-            | "CODEX_ROLLOUT_MISSING"
-            | "CODEX_ROLLOUT_UNPROVEN"
-            | "AMBIGUOUS_SESSION"
-            | "TRANSCRIPT_LIMIT"
-            | "UNKNOWN_PROCESS" => Self::refused(
+            code if crate::source::failure::lost_binding(code) => Self::refused(
                 "provider_thread_binding_changed",
                 "The broker could not confirm the original provider thread.",
                 "Reconnect from the original thread in the approved workspace.",

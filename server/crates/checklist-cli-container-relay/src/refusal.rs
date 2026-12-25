@@ -63,6 +63,16 @@ impl Refusal {
         }
     }
 
+    /// Why a Claude call has no proof, for the log of the host.
+    pub fn unproved(self) -> &'static str {
+        match self {
+            Self::TranscriptLimit => {
+                "a transcript folder or a subagent folder has more entries than one look may read"
+            }
+            _ => "no single transcript holds the call, and no proved conversation can stand in",
+        }
+    }
+
     fn conversation_code(self) -> &'static str {
         match self {
             Self::NoSessionId | Self::ProofPending => "NO_SESSION_ID",
