@@ -5,4 +5,3 @@ pub use checklist_store_media_authoring::{
     Record, SUGGESTION, ShapeInput, TARGET, TYPE, get_record, insert_record, replace_head,
     target_preview, target_shape,
 };
-pub use checklist_store_media_decisions::build_manifest;

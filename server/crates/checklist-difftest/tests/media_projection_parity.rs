@@ -206,7 +206,9 @@ async fn record_manifest(fixture: &Fixture, round_id: &str) {
         .iter()
         .map(|(item, target)| (item, target))
         .collect::<Vec<_>>();
-    let basis = media::build_manifest(&round, &definition, &context, &selected).unwrap();
+    let basis =
+        checklist_store_media_decisions::build_manifest(&round, &definition, &context, &selected)
+            .unwrap();
     let manifest = record(media::MANIFEST, "fixture-manifest", basis);
     media::insert_record(&mut tx, &manifest, None)
         .await

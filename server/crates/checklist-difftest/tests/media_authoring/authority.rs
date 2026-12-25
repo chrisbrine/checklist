@@ -2,6 +2,7 @@ use super::{
     CONTEXT, DEFINITION, Harness, ITEM, MANIFEST, OTHER_PROJECT, PROJECT, ROUND, StatusCode,
     TARGET, TYPE, Value, json, media,
 };
+use checklist_store_media_decisions::build_manifest;
 
 pub(crate) async fn manifest_and_authority() {
     let h = Harness::new().await;
@@ -146,9 +147,9 @@ fn verify_manifest_members(
     item: &media::Record,
     target: &media::Record,
 ) -> Value {
-    let body = media::build_manifest(round, definition, context, &[(item, target)]).unwrap();
+    let body = build_manifest(round, definition, context, &[(item, target)]).unwrap();
     assert!(
-        media::build_manifest(
+        build_manifest(
             round,
             definition,
             context,
@@ -158,7 +159,7 @@ fn verify_manifest_members(
     );
     let mut forged = target.clone();
     forged.body["context_id"] = json!("foreign-context");
-    assert!(media::build_manifest(round, definition, context, &[(item, &forged)]).is_err());
+    assert!(build_manifest(round, definition, context, &[(item, &forged)]).is_err());
     body
 }
 
