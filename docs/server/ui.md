@@ -1,23 +1,20 @@
 # Checklist macOS client
 
-Phases 0c–0e, 1 December 2026. The owner watches the work, writes notes and
-responds to decisions assigned to them. Agents manage work through MCP. The
-server owns records, policy, identity and authority. See the [server plan](plan.md)
-and [product boundaries](../../AGENTS.md).
+The owner can watch and edit work, capture tickets, answer requests, review
+evidence and administer projects. Agents manage work through MCP. The server
+owns records, policy, identity and authority. The 6 December 2026 parity
+decision supersedes the narrower 1 December watcher design in the
+[server plan](plan.md). See the [inventory](#current-app-inventory) and
+[shared page plan](shared-mac-web.md) before replacing a view. The 25 December
+cross-platform direction keeps the installed client responsible for trust,
+drafts and decisions. Retain native playback until cold entry and independent
+inspection pass the [card gates](shared-mac-web.md#measurement-contract).
 
 ## Package, bundle and transition
 
-Start the remote SwiftUI app in phase 5C in a separate package at
-`apps/macos/Package.swift`. The root Swift package still builds the legacy app
-and service and supplies the 2D/3I parity harness. The working installation uses
-that build until phase 10. At cutover, install the staged remote app. After the
-cutover checks, retire the root app from production build entry points and keep
-the legacy source for parity and rollback.
-
-The next authorized contract edit must update the monorepo layout in
-[plan.md](plan.md#monorepo-layout) and the Swift layout in
-[architecture.md](architecture.md) to show the two packages from phase 5 onward
-and the production bundle switch in phase 10.
+The installed SwiftUI client uses `apps/macos/Package.swift`. The root Swift
+package retired at cutover 10B and stays frozen for parity and rollback.
+The following transition steps record the installation safeguards.
 
 - Production uses `/Applications/Checklist.app`, bundle ID `org.checklist.app`
   and executable `ChecklistApp`. The bundle also ships the signed Rust
@@ -56,8 +53,11 @@ and the production bundle switch in phase 10.
 
 ## Screens and actions
 
-Use one native window with a toggleable sidebar, a list and a nonmodal detail
-pane that can overlay the list. Back returns to the previous detail and Close
+Give each workspace window its own navigation, filters, selection and capture
+draft. Share the connection, event stream and command journal. Reopen the last
+workspace only within its installation and grants. Keep a toggleable sidebar,
+a list and a nonmodal detail pane that can overlay the list. Back returns to
+the previous detail and Close
 restores focus to the opening row. Check both keyboard and large-text use
 at 1100×740 and 900×650. Use stable project/entity IDs for selection and links.
 Show loading, stale, empty, denied and missing states in place. Keep cursor paging
@@ -65,8 +65,9 @@ and manual Refresh.
 
 ### Tickets
 
-Overview becomes **All Tickets**. A project opens **Tickets**. The project tabs
-are **Tickets** and **Epics**. Search across the selected scope. Filter by status,
+Keep **Overview** and **All Tickets** as separate destinations. A project
+opens **Tickets**. Keep **Epics** and the conditional **Media review** tab.
+Search across the selected scope. Filter by status,
 tags, Epic or Triage. Show Done and archived records on request. Archived
 projects are browsable from a collapsed group.
 
@@ -83,7 +84,8 @@ ticket's Epic.
 
 ```text
 [Sidebar]                        [All Tickets or project]     [Search]
-All Tickets                      [Tickets | Epics] [Filters] [Done / Archived]
+Overview                         [Tickets | Epics | Media review] [Filters]
+All Tickets                      [Done / Archived]
 Needs You (2)                    Active (status count)
 Agents                             ▾ Release pass · orchestrator
 Projects                             EX-18  Packaging  In progress
@@ -138,8 +140,9 @@ project grants and effective policy. An image requires an authorized read of the
 stored icon. Use the selected symbol and accent when the image is unavailable.
 
 Use `GET /v1/projects/{project_id}/settings`, `/policy` and `/taxonomy` under
-the same project path. Effective settings are read-only apart from the
-`agent_rule_changes` switch. Submit that field through signed
+the same project path. Project info shows effective values. Project Settings
+retains editing, previews and revision checks. Only the trusted owner app can
+change the `agent_rule_changes` switch. Submit that field through signed
 `project_settings_save` with the existing revision preconditions and field-level
 auth. The server copies the complete current policy and records the new switch
 value in its next revision. A revision exposes the same policy while current and
@@ -253,10 +256,10 @@ on selection. For ticket owner verification use signed `human_request_answer`
 linked to the exact review request. Keep partial answer progress and use
 `human_request_snooze` and `human_request_cancel` only for eligible owner
 requests. Use the existing signed typed endpoints for explicit key or grant
-approvals. The active count comes from the server; the old general
-Your tickets count must not inflate it. Package 5E must specify any owner-only
-status filter or inbox count change before implementation. Preserve the
-workspace compatibility projection for existing callers.
+approvals. Show Your Tickets and its assigned-work count separately from the
+server’s actionable inbox count. Retain the independent Dock badge preference
+and its combined attention count. Preserve the workspace compatibility
+projection for existing callers.
 
 Media decisions do not appear in Needs You or its count (owner direction,
 22 December 2026; CL-811). They live in the project's Media review tab. The tab
@@ -613,55 +616,44 @@ their original installation until an explicit rebind.
 
 ## Current app inventory
 
-Reviewed the 167 Swift files under `Sources/ChecklistApp/` by feature. The
-table groups controls that share a destination. A command named under
-**Agents** uses the enrolled role and the published MCP catalog. Signed owner
-or operator routes do not gain agent authority. See the
-[interface](../interface.md), [acceptance scenarios](../acceptance.md) and
-[server manifest](api.md#route-manifest).
+On 6 December 2026 the owner said, “I did want an improved more minimal look
+but I still wanted the old features. Never asked for any to be removed from
+the app.” This supersedes the 1 December removal and agent-only assignments.
+The [function map](shared-mac-web-functions.md) lists every 10A row and
+subsequent additions, including gaps. It is the replacement checklist. This
+summary groups actions by destination. A worker route never substitutes for an
+owner control. Preserve each channel’s checks in the
+[server manifest](api.md#route-manifest) and [product boundaries](../../AGENTS.md).
 
-| Current screen or action | Disposition and reason |
-|---|---|
-| Main sidebar, workspace windows, Navigate/View, keyboard row movement, Back/Close, Refresh, text size | **Keep** the sidebar, focus, accessibility preferences and navigation. **Drop** extra workspace windows and their reopen command for the one-window watcher. |
-| Overview counts, project cards, active and queued rows, requests preview | **Merge** into All Tickets and Needs You so each count has one source. |
-| New Project, folder picker, sidebar/project archive and restore | **Agents** via `project_create`, `project_edit` and `project_archive`; actual workspace binding is established on the machine. **Keep** archived project browsing. |
-| Tickets and Done/Archived/Trash views, row open and key copy, search, status/tag/Epic/Triage filters | **Keep** browsing and filters. **Merge** closed views under Done / Archived with separate archive and Trash filters. |
-| Sort/group layout variants and named personal views, save/update/remove/reset personal presets | **Drop** the preset editor and layout variants. Remember the session's simple filters locally. Project default views remain readable and use `project_settings_save` for agent changes. |
-| New Ticket, all capture kinds, global Quick Capture, menu-bar capture, Dock/file drop, capture-created Epic, starter fields and capture draft | **Agents** via `task_create`, `epic_create`, `attachment_add`; projects and work start through the enrolled tool path. **Drop** capture surfaces and their shortcuts. |
-| Bulk selection, edit status/tags/assignee/Triage/archive, preview/apply and Undo | **Agents** via `task_bulk_edit` and `task_bulk_undo`; preserve compound preconditions. |
-| Inline and past Triages, Triage detail, brief/current orchestrator/member intervals, fixed batch phase/detail and notes | **Keep** the read views and owner note composer. Tickets remain in their own status sections. |
-| Create/edit Triage, start/finish orchestration, add/remove members, apply status to all | **Agents** via `triage_create`, `triage_edit`, `triage_orchestrate`, `group_membership`, `triage_transition`; the atomic group guard remains on the server. Frozen batch commands remain MCP only. |
-| Epics list and detail, Create Epic, rename/edit brief, member selection and move | **Keep** Epics browsing. **Agents** via `epic_create`, `epic_edit`, `epic_delete`, `group_membership`; membership edits use the stable Epic ID. |
-| Ticket detail/edit, status menu, tags, assign me/worker/unassigned, reason, ready/reopen/cancel, Done | **Keep** the display and reasons. **Agents** via `task_edit`, `task_transition`, `task_complete`; the transition and claim rules own eligibility. |
-| Ticket archive/unarchive/Trash/restore, optional archive cleanup | **Agents** via `task_archive`, `attachment_cleanup_preview` and the allowed `cleanup_job_cancel` or `cleanup_job_retry`; signed clear schedules use the existing explicit approval route when applicable. |
-| Related tickets, duplicates, canonical redirect, prerequisites and link editor | **Keep** navigation and blocker reasons. **Agents** via `task_link` and `task_transition`; the server evaluates prerequisite gates. |
-| Notes, mentions, audience, correction/retraction, delivery views, pinned owner direction | **Keep** the scoped note flow and provenance on ticket/Triage. **Merge** history and delivery details into their records. |
-| Free-form attachment add/update, Finder picker, drag/paste and reference/copy controls | **Agents** via `attachment_add` and `attachment_update` for ordinary ticket files. **Merge** selection, remove/relink and exact copy/reference actions into owner forms where they request evidence. |
-| Markdown/raw preview, images, Quick Look, original, compare and inspection | **Keep** the common file inspector. **Merge** comparison and inspection into exact owner request/review detail. Drop separate raw JSON and specialized standalone preview surfaces. |
-| Work Sessions table, health, attempt/checkpoint history, provider readiness and conversation access | **Merge** read views into Agents, ticket work and Connection. Open an already linked conversation only on explicit selection when its verified destination is available. |
-| Recover/revoke stopped work, save checkpoint, start/claim/release/submit, accept new rules, prepare continuation | **Agents** via `work_recover` or `work_takeover` subject to their distinct evidence rules, `work_checkpoint`, `work_claim`, `work_release`, `work_submit`, `policy_acknowledge`. **Drop** new general human implementation controls. Resolve actual in-flight owner work explicitly at cutover and retain its history. |
-| Legacy session access allow/revoke and non-provider manual access sheets | **Drop** legacy access controls. Security approvals and revocations use only the current signed issuer/grant paths with exact authority in Connection or Needs You. |
-| Native start, copy instructions, choose provider, prepare reviewer | **Agents** use the authorized host and review routes. **Start in T3** is hidden in this release. 6E's Codex composer fallback still needs owner Send. |
-| Review requirements editing, enqueue/retry review, start reviewer or finish accepted ticket | **Agents** via `project_settings_save` or `task_edit` for requirements; `review_request`, `work_claim`, `review_record`, `task_complete` for execution. |
-| Review targets and outcomes, findings and explicit waivers, reports, measured/test/playtest evidence | **Merge** evidence, prior targets, findings and verdicts into ticket evidence and assigned owner review. Agent waiver uses `finding_waive` only where permitted. Keep a signed owner waiver with exact finding and reason only when explicitly needed for owner decision. |
-| Needs You Requests/Your tickets, dock count, answer/check/file forms, snooze, cancel, historical replies | **Keep** the request and decision flow, including snoozed work and prior responses. **Merge** owner review, approvals and assigned verification into the same inbox. **Drop** the general owner implementation list and its count. |
-| Project Settings identity and icon picker | **Keep** owner editing in the app. Owners and agents use `project_edit`, `project_icon_import` and `project_icon_clear` with their respective project authorization. Workspace rebinds still require verified enrollment. |
-| Project Settings Work/Storage, rules/pinned decisions, routing/work health, templates/defaults, archive settings, status/tag admin | **Merge** effective values into read-only Project info. **Agents** via `project_settings_save`, `policy_propose`/`policy_apply`, `status_create`/`status_edit`/`status_retire`, `tag_create`/`tag_edit`/`tag_retire`, and `archive_storage_settings`. **Keep** the signed `agent_rule_changes` switch. |
-| Project Activity, external file evidence and cleanup receipts | **Merge** scoped history, evidence and relevant receipts into ticket/Triage detail. Remove the independent Activity destination. |
-| General Settings, local store Finder, desktop alert preferences, diagnostics export | **Merge** Connection, text size/sidebar and the actionable dock badge. **Drop** local store controls, desktop alert routing and diagnostics export from the app. Needs You works without desktop notifications. Authorized agents can use `diagnostics_summary`. |
-| Installation-wide orchestrator settings | **Merge** the designation read into Connection. Use `orchestrator_designation_apply_answer` through MCP for eligible application of the exact verified owner response. Keep designation/revocation as explicit signed owner security decisions, separate from project Triages. |
-| Backup alerts, retention editor, pin/prune, backup/export/restore preview, settle missing catalog, cleanup settings and jobs | **Drop** local operations panels. **Merge** genuine owner consent or missing-file requests into Needs You. **Agents** use `backup_create`, `backup_retention_get`, `backup_retention_apply_answer`, `backup_pin`, `backup_prune_preview`, `backup_prune`, `storage_missing_settle`, `cleanup_job_list`, `cleanup_job_cancel` and `cleanup_job_retry` where granted. Portable export, owner-direct retention and recovery retain their typed or operator channels. |
-| Media workspace, type create/adopt/rename/retire, round draft/intake/import/publication, item/round linking, list settings | **Agents** use `media_type_create`, `media_type_adopt`, `media_type_adopt_starter`, `media_type_revise`, `media_type_retire`, `media_round_create`, `media_intake_preview`, `media_intake_revise`, `media_intake_capture`, `media_intake_confirm`, `media_round_publish`, `media_item_link_task` and `media_round_link_task` under existing workspace, policy and exact-target checks. **Drop** standalone workspace/operator menus and the app-only `media_item_create` authoring control. |
-| Media comparisons, direction grid, quick review, context review, suggestions, bulk decisions, decision withdrawal | **Merge** exact-target comparison, owner disposition, the eligible first Draft decision with publication and required context approval into Media review, not Needs You (CL-811). **Drop** standalone grid, suggestion adoption/dismissal, bulk panels and withdrawal controls. Retain their history and signed route contracts. Owner verdicts require the trusted owner channel. |
-| Media close/cancel/archive/delete, successor, send result and rework management | **Agents** use `media_round_finish`, `media_round_cancel`, `media_round_archive`, `media_round_delete`, `media_round_successor`, `media_rework_preview` and `media_rework_create` when eligible. **Drop** round administration and the app-only `media_round_send_result` control. Keep existing authority and receipts. |
+| Destination | Owner functions and limits to keep |
+| --- | --- |
+| Workspace | New Window and Reopen Last Workspace, independent navigation, sidebar and picker, keyboard traversal, Back, Close, focus, Refresh, text size and search. |
+| Overview and Activity | Cross-project counts, working and quiet groups, recovery, reviews, completion digest and drill-down. Keep the separate paged project timeline with reasons and receipts. |
+| Projects | Create, choose verified workspace, archive, restore and browse archived work. Binding requires the enrolled machine’s proof. |
+| Capture | New Ticket, kinds, defaults, starters, inline Epic creation, files, durable drafts and receipts. Keep floating and menu-bar Quick Capture, global shortcut, clipboard, Dock and Finder drops. |
+| Tickets | Active, Done, Canceled, Archived and Trash browsing, search, status, multi-tag, assignee, Epic and Triage filters, sorting, grouping, named personal and default views. |
+| Bulk changes | Selection and eligibility, preview and apply status, tags, assignment, Epic, Triage and archive, exact skipped rows, receipts and Undo. |
+| Triages | Inline and past groups, plans, purpose, orchestrator, member intervals, notes and delivery, frozen batch phase and lineage. Keep creation, edits, archive, restore, membership and atomic transitions. Prepare orchestration for an eligible session. Keep signed finish where permitted. Frozen batch execution stays with workers. |
+| Epics | Search and archive filters, progress, create, edit, detail, members and confirmed moves preserving the primary Epic. |
+| Ticket detail | Edit fields, status, priority, reasons, assignment, readiness, cancel, reopen, completion, archive, restore, cleanup preview, links, duplicate redirects and prerequisite gates. Keep Trash history. The old Trash mutation buttons had already retired and the purge contract had no owner panel. |
+| Notes and files | Scoped mentions, audience, owner direction, attachments, correction, retraction, history and delivery evidence. Keep file add/update, paste, picker, reference, relink and managed copy with machine proof when needed. |
+| Inspector | Styled and raw text, rich sources, tables, charts, still and animated images, sprite controls, exact versions, comparisons, originals, Quick Look, Open in and verified source reveal. |
+| Work and sessions | History, checkpoint, health and recovery, owner claim/start, release, acknowledgment and submission with exact held authority. Keep provider readiness, signed session allow/revoke, continuation, copy and explicit app opening. Unsupported historical manual access confers no authority. |
+| Review | Requirements, prepared reviewer instructions and retry, previous and current targets, verdicts, findings, reasoned waiver, release, reports, tests, playtest evidence and gated completion. Independent verdicts require an eligible independent reviewer. |
+| Needs You | Requests and Your Tickets, counts, snoozed and previous answers, partial, custom, check, file and comparison forms, clarification, cannot do, cancellation, owner verification and approvals. Keep media decisions on Media review. |
+| Agents | Roster, proof, current work, Received, scoped Send note and explicit native computer actions. Viewing grants no rights. Keep unsupported T3 start and open actions disabled. |
+| Project Settings | Identity and managed icons, Work, Storage, briefs, pins, policy previews, routing, gates, health, templates, defaults, statuses, tags and archive settings. Keep the signed owner-only rule switch. |
+| General Settings and Connection | Server, pairing, designation and revocation, version, session help, desktop alert routing, Dock badge, diagnostics export and Finder access to Mac client data. The retired SQLite store controls remain historical. |
+| Storage | Backup health and failure links, catalog settlement, create, progress, verified export, restore preview, retention, pin and prune, protected copies, cleanup settings, receipts, cancel, retry and Undo archive. Restore uses verified server backup identity. |
+| Media workspace | Review types, starters, adoption, rename, retirement, retained history, Draft creation, item creation, intake, import, publishing, linked tickets and list settings. |
+| Media decisions | Cards, stills, exact comparison, directions grid, synchronized playback, Closer look, examples, context, suggestions, adoption, dismissal, bulk preview and recovery, individual decisions and withdrawal. Preserve the shortcut gaps listed above until resolved. |
+| Media follow-up | Readiness, close, cancel, archive, eligible deletion, successor selection, result delivery to linked tickets, rework and each receipt. |
 
 Media MCP writes require an eligible enrolled worker in the selected project and
 keep their method-specific state, revision and content guards. In particular,
 type creation/adoption, round publication/finish/successor and rework creation
 refuse under `agent_rule_changes=owner_only`. `media_rework_preview` is a scoped
-read with no write authority. Before the phase 10 freeze, settle any existing
-round that still needs owner-only close, successor or rework, or authorize an
-explicit follow-on owner flow. Keep all decision and administration history.
+read with no write authority. Keep all decision and administration history.
 
 The cancelled personal-assistant features stay disabled. Agents displays actual
 machines and sessions, with no named assistant directory, subscription controls
