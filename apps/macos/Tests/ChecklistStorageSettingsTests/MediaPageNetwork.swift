@@ -233,19 +233,8 @@ final class MediaPageNetwork: @unchecked Sendable {
         name.hasSuffix(".png") ? sheet : clips[(index + (name.contains("earlier") ? 1 : 0)) % clips.count]
     }
 
-    /// Like the round of the card fronts in HEIR-1137.
-    private func stillRound(_ state: String) -> [String: Any] {
-        ["id": "round", "project_id": "p", "type_id": "video", "title": "Pick a look", "state": state, "revision": 2,
-         "observed_context_token": "context", "attention": [[String: Any]](), "manifest": ["id": "manifest", "digest": fixtureDigest],
-         "type_revision": ["schema": [
-            "layout": ["kind": "image_compare", "review_in_draft": true, "primary_slot_id": "front", "reference_slot_ids": ["approved"]],
-            "slots": [["id": "front", "label": "Card front", "kind": "image"], ["id": "approved", "label": "Approved image", "kind": "image"]],
-            "fields": [["id": "card"]],
-         ]]]
-    }
-
     private var round: [String: Any] {
-        if let stills { return stillRound(stills) }
+        if let stills { return Self.stillRound(stills) }
         let slots = [("take", "Take"), ("model_sheet", "Model sheet"), ("concept_art", "Concept art"), ("reference", "Earlier take")]
         return ["id": "round", "project_id": "p", "type_id": "video", "title": "Chapter 1 quests, part A: Posy reach, Grub gather, Scamper set down",
                 "state": "open", "revision": 2 + dismissed.values.count, "observed_context_token": contexts.values.last ?? "context", "attention": [[String: Any]](),

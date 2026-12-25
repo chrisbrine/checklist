@@ -12,6 +12,13 @@ package enum TakeKind {
         else if type?.conforms(to: .image) == true { self = .image }
         else { return nil }
     }
+
+    /// The name of a picture whose file name is plain words, such as “Painted theater.png”.
+    package static func plainName(ofImage file: String) -> String? {
+        let name = (file as NSString).deletingPathExtension
+        guard Self(name: file) == .image, name.count <= 40, name.contains(" ") else { return nil }
+        return name.allSatisfy { $0.isLetter || $0 == " " } ? name : nil
+    }
 }
 
 /// What a picture still waits for before it counts as watched.

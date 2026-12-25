@@ -217,11 +217,6 @@ private extension MediaGroupReview {
     }
 }
 
-private struct MediaCardHeights: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
-}
-
 private struct MediaGroupRead: Equatable {
     let criteria: [WatchValue]
     let refresh: UUID?

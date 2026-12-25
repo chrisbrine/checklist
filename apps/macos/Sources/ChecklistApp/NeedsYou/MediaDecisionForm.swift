@@ -13,13 +13,7 @@ extension MediaReview {
     }
 
     /// How the pictures and the picker name one of several candidates.
-    /// A picture whose file name is plain words, such as “Painted theater.png”, goes by that name.
-    static func candidate(_ place: Int, file: String? = nil) -> String {
-        guard let file, TakeKind(name: file) == .image else { return "Candidate \(place + 1)" }
-        let name = (file as NSString).deletingPathExtension
-        let isPlain = name.count <= 40 && name.contains(" ") && name.allSatisfy { $0.isLetter || $0 == " " }
-        return isPlain ? name : "Candidate \(place + 1)"
-    }
+    static func candidate(_ place: Int, file: String = "") -> String { TakeKind.plainName(ofImage: file) ?? "Candidate \(place + 1)" }
 
     /// The candidates with the names that their pictures have, in the order of the pictures.
     var choices: [(id: String, name: String)] {

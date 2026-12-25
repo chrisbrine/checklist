@@ -3,6 +3,7 @@ import XCTest
 @testable import ChecklistApp
 @testable import ChecklistMedia
 @testable import ChecklistOwner
+import ChecklistStyle
 @testable import ChecklistTransport
 
 /// CL-811, CL-814, CL-817: pending takes live in Media review, which opens the type and round of a waiting take.

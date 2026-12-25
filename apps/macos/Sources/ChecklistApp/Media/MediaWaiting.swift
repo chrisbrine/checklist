@@ -54,18 +54,6 @@ package struct MediaWaiting: Sendable {
     }
 }
 
-/// One click on a media alert.
-package struct MediaReviewLink: Equatable, Sendable {
-    let take: String
-    private let activation = UUID()
-
-    package init(take: String) { self.take = take }
-}
-
-package extension EnvironmentValues {
-    @Entry var mediaReviewLink: MediaReviewLink? = nil
-}
-
 /// The type, round and item of one waiting take.
 struct MediaTakeLocation: Equatable, Sendable {
     let id = UUID()
@@ -123,19 +111,6 @@ struct MediaTakeSearch: Sendable {
         let (location, obstacle) = try await MediaTakeLocation.first(of: takes, types: configuration.enabledTypes, api: api)
         if wanted != nil || location == nil { notice = notice ?? obstacle?.notice(alert: wanted != nil) }
         return (location, notice)
-    }
-}
-
-/// Says that this visit does not use the saved filter.
-struct MediaFilterNotice: View {
-    let restore: () -> Void
-
-    var body: some View {
-        HStack {
-            Text("Your saved filter hides the waiting take, so the list shows every item for now. The filter stays saved.")
-                .foregroundStyle(.secondary)
-            Button("Use saved filter", action: restore).buttonStyle(.link)
-        }.checklistFont(.caption)
     }
 }
 
