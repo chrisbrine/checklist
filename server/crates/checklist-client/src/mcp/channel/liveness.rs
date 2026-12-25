@@ -10,7 +10,8 @@ const CONFIRM_BUDGET: Duration = Duration::from_secs(7);
 
 pub(super) fn update_session(mcp: &mut Mcp, enrolled: &Enrollment) {
     mcp.session = enrolled.session.clone();
-    let _ = mcp.live_session.send(enrolled.session.clone());
+    // `send` drops the value when no capture listens; the next capture needs it (CL-875).
+    mcp.live_session.send_replace(enrolled.session.clone());
     mcp.catalog.clear();
     mcp.bound_project = None;
 }

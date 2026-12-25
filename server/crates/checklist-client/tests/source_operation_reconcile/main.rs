@@ -3,6 +3,7 @@
 
 mod edge_cases;
 mod harness;
+mod refresh_before_capture;
 
 use checklist_client::commands::mcp::channel::{SharedEnrollment, SourceCapture};
 use harness::{
