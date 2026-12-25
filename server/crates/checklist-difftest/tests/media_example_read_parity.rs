@@ -391,8 +391,8 @@ async fn seed(pool: &PgPool, winner: Uuid, loser: Uuid) {
             "review_basis_base64":"ZXhhY3QtYmFzaXM=","candidate_ids":["winner","loser"]
         }),
     );
-    let basis = build_manifest(&source, &definition, &context, &[(&item, &target)]).unwrap();
-    let manifest = record(media::MANIFEST, "manifest", basis);
+    let body = build_manifest(&source, &definition, &context, &[(&item, &target)]).unwrap();
+    let manifest = record(media::MANIFEST, "manifest", body);
     source.body["manifest_id"] = json!(manifest.id());
     let decision = record(
         "media_owner_decision",
