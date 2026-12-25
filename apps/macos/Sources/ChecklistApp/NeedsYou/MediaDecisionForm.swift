@@ -13,7 +13,19 @@ extension MediaReview {
     }
 
     /// How the pictures and the picker name one of several candidates.
-    static func candidate(_ place: Int) -> String { "Candidate \(place + 1)" }
+    /// A picture whose file name is plain words, such as “Painted theater.png”, goes by that name.
+    static func candidate(_ place: Int, file: String? = nil) -> String {
+        guard let file, TakeKind(name: file) == .image else { return "Candidate \(place + 1)" }
+        let name = (file as NSString).deletingPathExtension
+        let isPlain = name.count <= 40 && name.contains(" ") && name.allSatisfy { $0.isLetter || $0 == " " }
+        return isPlain ? name : "Candidate \(place + 1)"
+    }
+
+    /// The candidates with the names that their pictures have, in the order of the pictures.
+    var choices: [(id: String, name: String)] {
+        let names = MediaPieces(evidence, item: item, schema: round["type_revision"]["schema"]).names
+        return candidates.enumerated().map { ($1, names[$0] ?? Self.candidate($0)) }.sorted { $0.name < $1.name }
+    }
 
     /// The candidate that an approval signs.
     func approved(_ winner: String?) -> String? {
@@ -108,8 +120,8 @@ struct MediaCandidatePicker: View {
     var body: some View {
         Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
             Text("Choose…").tag("".opaqueID)
-            ForEach(Array(review.candidates.enumerated()), id: \.element.opaqueID) { place, id in
-                Text("\(MediaReview.candidate(place)) · \(id)").tag(id.opaqueID)
+            ForEach(review.choices, id: \.id.opaqueID) { choice in
+                Text(choice.name).tag(choice.id.opaqueID)
             }
         }
     }

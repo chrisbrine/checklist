@@ -28,6 +28,7 @@ package struct TakeStage<Panel: View>: View {
     @State private var clock = TakeClock()
     @State private var loads: [AnyHashable: Loaded] = [:]
     @State private var sizes: [AnyHashable: CGSize] = [:]
+    @State private var stills: Set<AnyHashable> = []
     @State private var watches: [AnyHashable: TakeWatch] = [:]
     @State private var tries = 0
     /// The owner's own play or pause of this card, until the page's button changes them all.
@@ -41,7 +42,8 @@ package struct TakeStage<Panel: View>: View {
     }
 
     package var body: some View {
-        let plan = TakePlan(room: page.room, pictures: set.main.count, panelHeight: panelHeight, scale: scale)
+        let plan = TakePlan(room: page.room, pictures: set.main.count, panelHeight: panelHeight, scale: scale,
+                            inOneRow: set.main.allSatisfy { $0.gap != nil || $0.kind == .image })
         let layout = plan.beside ? AnyLayout(HStackLayout(alignment: .top, spacing: TakePlan.gap))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.small))
         layout {
@@ -56,7 +58,7 @@ package struct TakeStage<Panel: View>: View {
         let drawn = set.main.filter { $0.gap == nil }
         // Without any picture a place needs only room for its words.
         let box = drawn.isEmpty ? CGSize(width: plan.side, height: Self.small.height) : plan.box(drawn.map { sizes[$0.id] })
-        return LazyVGrid(columns: Array(repeating: GridItem(.fixed(plan.side), spacing: TakePlan.gap, alignment: .top), count: min(max(set.main.count, 1), 2)),
+        return LazyVGrid(columns: Array(repeating: GridItem(.fixed(plan.side), spacing: TakePlan.gap, alignment: .top), count: plan.columns),
                          alignment: .leading, spacing: Spacing.small) {
             ForEach(set.main) { picture($0, box: box, in: plan.limit) }
         }.fixedSize()
@@ -81,10 +83,15 @@ package struct TakeStage<Panel: View>: View {
             else { screen(piece, limit: limit).frame(width: box.width, height: box.height).background(Card.background) }
             HStack(spacing: Spacing.small) {
                 Text(piece.label).checklistFont(.captionStrong).lineLimit(1).help(piece.name)
-                if piece.id == set.main.first(where: { $0.gap == nil })?.id, loaded(piece)?.issue == nil { playButton }
+                if piece.id == set.main.first(where: { $0.gap == nil })?.id, loaded(piece)?.issue == nil, set.main.contains(where: moves) { playButton }
             }
         }
         .task(id: Load(piece: piece.id, attempt: tries, visit: page.visit)) { await load(piece) }
+    }
+
+    /// An image can be an animation. That is known once it is open.
+    private func moves(_ piece: TakePiece) -> Bool {
+        piece.gap == nil && (piece.kind == .movie || (sizes[piece.id] != nil && !stills.contains(piece.id)))
     }
 
     private var playButton: some View {
@@ -99,7 +106,10 @@ package struct TakeStage<Panel: View>: View {
             let size = TakePlan.fit(sizes[piece.id] ?? limit, in: limit)
             TakePicture(url: url, clock: clock, framesPerSecond: piece.kind == .movie ? set.framesPerSecond : nil, paused: isPaused,
                         watched: set.seen.contains(piece.id),
-                        sized: { sizes[piece.id] = $0 }, watch: { watches[piece.id] = $0 },
+                        sized: { size, isStill in
+                            if isStill { stills.insert(piece.id) }
+                            sizes[piece.id] = size
+                        }, watch: { watches[piece.id] = $0 },
                         finished: { set.see(piece.id) }, failed: { fail(piece, $0) })
                 .frame(width: size.width, height: size.height)
                 .overlay { if (watches[piece.id] ?? .loading) == .loading { ProgressView().controlSize(.small) } }
@@ -177,15 +187,20 @@ struct TakePlan {
     private static let largest: CGFloat = 512
     private static let wanted: CGFloat = 400
     private static let smallest: CGFloat = 200
+    /// Still pictures stand side by side down to this width, because the owner compares them at one glance.
+    private static let narrowest: CGFloat = 180
 
     let beside: Bool
+    let columns: Int
     /// The width of each picture's place.
     let side: CGFloat
     let limit: CGSize
 
-    init(room: CGSize, pictures: Int, panelHeight: CGFloat, scale: CGFloat) {
-        let columns = CGFloat(min(max(pictures, 1), 2)), gaps = (columns - 1) * Self.gap
-        let width = max(room.width - 2 * Self.padding, 120), panel = 270 * scale
+    init(room: CGSize, pictures: Int, panelHeight: CGFloat, scale: CGFloat, inOneRow: Bool = false) {
+        let width = max(room.width - 2 * Self.padding, 120), all = CGFloat(pictures)
+        let fits = inOneRow && (width - (all - 1) * Self.gap) / all >= Self.narrowest
+        self.columns = fits ? max(pictures, 1) : min(max(pictures, 1), 2)
+        let columns = CGFloat(self.columns), gaps = (columns - 1) * Self.gap, panel = 270 * scale
         let left = (width - panel - Self.gap - gaps) / columns
         beside = left >= Self.wanted
         let widest = min(Self.largest, beside ? left : (width - gaps) / columns)

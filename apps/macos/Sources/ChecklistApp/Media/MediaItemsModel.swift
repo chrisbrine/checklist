@@ -118,6 +118,8 @@ final class MediaItemsModel {
     private(set) var counts: [String: WatchValue] = [:]
     private(set) var issue: String?
     private(set) var loading = false
+    /// The list was read and holds nothing.
+    private(set) var isEmpty = false
     @ObservationIgnored private var read = UUID()
     @ObservationIgnored private var filter: [String: WatchValue] = [:]
 
@@ -154,7 +156,7 @@ final class MediaItemsModel {
             if read == id { return await load(api: api, round: round, options: options, more: false, drafts: drafts) }
         } catch is CancellationError {} catch {
             guard !Task.isCancelled, read == id else { return false }
-            rows = []
+            (rows, isEmpty) = ([], false)
             counts = [:]
             next = nil
             issue = ownerIssue(error)
@@ -176,7 +178,7 @@ final class MediaItemsModel {
         let newRows = append ? rows + page.rows : page.rows
         guard Set(newRows.map { $0.id.opaqueID }).count == newRows.count,
               !append || page.next == nil || page.next.opaqueID != next.opaqueID else { throw WatchIssue.changed }
-        rows = newRows
+        (rows, isEmpty) = (newRows, newRows.isEmpty)
         next = page.next
         counts = page.counts
     }

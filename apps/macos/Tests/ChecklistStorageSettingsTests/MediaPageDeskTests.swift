@@ -9,7 +9,7 @@ import XCTest
 final class MediaPageDeskTests: MediaPageCase {
     private let advised = MediaPageNetwork.Take(suggestion: ("accepted", "Advice of the agent."))
     private let pair = MediaPageNetwork.Take(files: [("take", "take.mp4"), ("take", "earlier.mp4")], isPair: true)
-    private let first = "Candidate 1 · candidate-0", second = "Candidate 2 · candidate-0-b"
+    private let first = "Candidate 1", second = "Candidate 2"
     private let old = "Information may be out of date"
 
     // MARK: Notes

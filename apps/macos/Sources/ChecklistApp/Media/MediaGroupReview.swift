@@ -14,6 +14,8 @@ struct MediaGroupReview: View {
     var selected: Binding<MediaRow?> = .constant(nil)
     /// What scrolls with the cards of a round, above and below them.
     var above = AnyView(EmptyView()), below = AnyView(EmptyView())
+    /// Off on the simple page of still pictures, until the owner asks for the options.
+    var showsControls = true
     var inspect: ((MediaGroupAction) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -62,9 +64,9 @@ struct MediaGroupReview: View {
 
     private var cards: some View {
         LazyVStack(alignment: .leading, spacing: Spacing.control) {
-            if embedded { above; tools }
+            if embedded { above; if showsControls { tools } else if let issue { MediaError(message: issue) } }
             ForEach(activeRows) { row in
-                MediaTakeCard(api: api, header: header, row: row, selected: row == chosen, access: access,
+                MediaTakeCard(api: api, header: header, row: row, selected: showsControls && row == chosen, access: access,
                               select: { pick(row) }, inspect: { inspect(row, "") }, changed: changed)
                     .environment(\.takePage, page)
                     .background(GeometryReader { card in Color.clear.preference(key: MediaCardHeights.self, value: card.size.height) })
@@ -83,6 +85,8 @@ struct MediaGroupReview: View {
     /// Brings the waiting take into view once, and not a card that the owner picked on the page.
     private func show(_ id: String?, in reader: ScrollViewProxy) {
         guard let id, id != picked, activeRows.contains(where: { $0.id == id }) else { return }
+        // The simple page starts at its title while its first item still waits.
+        if !showsControls, activeRows.first?.record["disposition"].string ?? "pending" == "pending" { return picked = id }
         (picked, landing) = (id, id)
         reader.scrollTo(id, anchor: .top)
     }

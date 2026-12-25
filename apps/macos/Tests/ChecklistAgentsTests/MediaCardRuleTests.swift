@@ -114,6 +114,23 @@ final class MediaCardRuleTests: XCTestCase {
         XCTAssertTrue(long.count < 130 && long.contains("end.bin”"), long)
     }
 
+    func testStillPicturesStandInOneRowWhileTheyFit() {
+        func columns(_ width: CGFloat, _ pictures: Int, still: Bool = true) -> Int {
+            TakePlan(room: CGSize(width: width, height: 700), pictures: pictures, panelHeight: 120, scale: 1, inOneRow: still).columns
+        }
+        XCTAssertEqual([columns(828, 1), columns(828, 2), columns(828, 3), columns(828, 4)], [1, 2, 3, 4])
+        XCTAssertEqual([columns(600, 4), columns(1_300, 8), columns(828, 0)], [2, 2, 1])
+        XCTAssertEqual(columns(1_300, 4, still: false), 2, "Moving takes keep two columns")
+    }
+
+    func testAPlainFileNameNamesItsCandidate() {
+        XCTAssertEqual(MediaReview.candidate(1, file: "Painted theater.png"), "Painted theater")
+        for file in ["goblin-oils-qwen-s2_00001_.png", "front.png", "Painted theater.mp4", "Look 2.png"] {
+            XCTAssertEqual(MediaReview.candidate(1, file: file), "Candidate 2", file)
+        }
+        XCTAssertEqual(MediaReview.candidate(0), "Candidate 1")
+    }
+
     func testThePicturesShrinkBeforeTheDecisionLeavesTheScreen() {
         func plan(_ width: CGFloat, _ height: CGFloat, _ pictures: Int, panel: CGFloat = 130, scale: CGFloat = 1) -> TakePlan {
             TakePlan(room: CGSize(width: width, height: height), pictures: pictures, panelHeight: panel, scale: scale)

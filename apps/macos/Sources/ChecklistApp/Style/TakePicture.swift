@@ -45,7 +45,8 @@ struct TakePicture: NSViewRepresentable {
     let framesPerSecond: Double?
     let paused: Bool
     let watched: Bool
-    let sized: (CGSize) -> Void
+    /// The size of the picture, and whether it is a still one.
+    let sized: (CGSize, Bool) -> Void
     let watch: (TakeWatch) -> Void
     let finished: () -> Void
     let failed: (any Error) -> Void
@@ -160,6 +161,9 @@ struct TakePicture: NSViewRepresentable {
         return TakeSight.current.isSeen(window) && !inView.isEmpty
     }
 
+    /// A still picture has nothing to pause, so the page's pause never keeps the owner from looking at it.
+    private var isPaused: Bool { picture?.paused == true && reel?.isStill != true }
+
     /// The part of the picture that is in view. `visibleRect` alone is larger: a view that does not clip reports everything around it too.
     private var inView: CGRect { visibleRect.intersection(bounds) }
     private var isWhole: Bool { inView.width >= bounds.width - 1 && inView.height >= bounds.height - 1 }
@@ -180,7 +184,7 @@ struct TakePicture: NSViewRepresentable {
     private func waiting(_ picture: TakePicture, _ active: Bool) -> TakeWatch {
         if picture.watched { return .watched }
         if shown == nil { return .loading }
-        if picture.paused { return .paused }
+        if isPaused { return .paused }
         guard isWhole else { return .partly }
         return active ? .running : .inactive
     }
@@ -203,7 +207,7 @@ struct TakePicture: NSViewRepresentable {
                 guard let self, self.visit == visit else { return }
                 self.opening = false
                 self.reel = reel
-                self.picture?.sized(reel.size)
+                self.picture?.sized(reel.size, reel.isStill)
                 self.picture?.clock.add(self)
             } catch { self?.fail(error, in: visit) }
         }
@@ -247,7 +251,7 @@ struct TakePicture: NSViewRepresentable {
         look()
         guard let picture, reel != nil else { return }
         // A paused picture still draws its first frame. The card says that it is paused.
-        if picture.paused, shown != nil { complete = false; timer?.invalidate(); return }
+        if isPaused, shown != nil { complete = false; timer?.invalidate(); return }
         let now = CACurrentMediaTime()
         guard now >= due - 0.002 else { return schedule(at: due) }
         if shown?.isLast == true, complete, !picture.watched {
@@ -259,7 +263,7 @@ struct TakePicture: NSViewRepresentable {
         draw(ready.removeFirst(), now, picture)
         refill()
         look()
-        if !picture.paused { schedule(at: due) }
+        if !isPaused { schedule(at: due) }
     }
 
     private func draw(_ frame: TakeFrame, _ now: Double, _ picture: TakePicture) {

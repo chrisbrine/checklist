@@ -224,7 +224,7 @@ Answer and evidence notes                                [Send answer]
 ```
 
 ```text
-Media review (4)                  [Review type]  4 takes wait for your decision
+Media review (1)      [Review type]  1 review waits for your decision, with 4 items
 [Round status] [Round]            [Refresh round] [Actions] [Pause all takes]
 Grub · Gather · South-east · Take 1   Pending               [Closer look…]
 [New take, plays in a loop]  [Earlier take or model sheet]
@@ -232,6 +232,14 @@ Hint. Accept suggested by Robin. Keep it or change it.
 [Decision note]
 [Keep] [Accept (suggested)] [Changes requested] [Needs look]
 (i) Watch one full loop of “New take”.
+
+A review of still pictures (CL-876)
+Card fronts: pick a look                                             [Options]
+Goblin   Pending                                            [Closer look…]
+[Old master oils] [Painted theater] [Storybook watercolor] [Approved image]
+[Decision note]
+[Pick Old master oils] [Pick Painted theater] [Pick Storybook watercolor]
+[Changes requested] [Needs look]
 
 For a first Draft media decision
 Publish ready items: [round and exact targets]          [Publish ready items]
@@ -252,7 +260,9 @@ workspace compatibility projection for existing callers.
 
 Media decisions do not appear in Needs You or its count (owner direction,
 22 December 2026; CL-811). They live in the project's Media review tab. The tab
-shows how many takes of that project wait for the owner (CL-814). The Mac reads
+shows how many reviews of that project wait for the owner, not how many items they
+have (owner, 24 December 2026; CL-876). Its help text also names the number of items.
+The Mac reads
 them from `owner_inbox_kind=media`, which covers every visible project, and
 keeps the rows of the selected project.
 
@@ -296,6 +306,24 @@ available or its type is turned off, Media review says which and opens the next
 one. With no waiting take, it starts on Open rounds, falls back to Draft when none
 is open, and selects a single round by itself. When the server refuses the list,
 the tab stays without a count and Media review names the failed read.
+
+A round of still pictures opens on its own simple page (owner, 24 December 2026:
+"It should be easy quick and minimal and simple"; CL-876). It covers `image_compare`
+layouts and `generic` types with an image slot:
+
+- The pictures of an item show at once, without a press. All takes and the approved
+  picture stand in one row while each is at least 180 points wide, else in two columns.
+- The page shows the round's title, the pictures and the decision. The pickers, the
+  settings and the round's actions come with Options. Errors always show.
+- When an item has several candidates, each has a Pick button that approves it with one
+  press. A candidate goes by its file name when that is plain words, such as
+  `Painted theater.png`, else by its number. The order is the same on every card.
+- Items are in the order of their titles, unless the owner chose another one.
+- A still picture never pauses, so Reduce Motion does not hold up its decision. The card
+  has no Play button and no Keep button: the suggested choice does the same as Keep.
+- A round without items says so. An agent creates a round before it adds the files.
+
+Text, audio and videos that do not loop keep the item list.
 
 The Cards layout is the page where the owner decides a round by scrolling (CL-824).
 It follows the card rules of [media intake](../media-intake.md) (CL-421, CL-428):

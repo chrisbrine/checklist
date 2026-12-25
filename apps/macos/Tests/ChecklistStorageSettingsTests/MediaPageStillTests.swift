@@ -1,0 +1,91 @@
+import AppKit
+import XCTest
+@testable import ChecklistMedia
+@testable import ChecklistOwner
+@testable import ChecklistStyle
+
+/// CL-876: a round of still pictures shows them at once, side by side, with nothing to open first.
+final class MediaPageStillTests: MediaPageCase {
+    private static let looks = ["Old master oils", "Painted theater", "Storybook watercolor"]
+    private let looks = MediaPageNetwork.Take(files: MediaPageStillTests.looks.map { ("front", $0 + ".png") } + [("approved", "goblin_v3.png")])
+    private let single = MediaPageNetwork.Take(suggestion: ("accepted", "Reads as paint."), files: [("front", "goblin-oils.png"), ("approved", "goblin_v3.png")])
+
+    private func open(_ takes: [MediaPageNetwork.Take], state: String = "open", size: CGSize = CGSize(width: 1_000, height: 900),
+                      _ test: (HostedView, MediaPageNetwork, OwnerFixture) async throws -> Void) async throws {
+        let network = try await MediaPageNetwork(takes, sheet: (1_024, 1_024), stills: state)
+        try await network.open(size: size) { views, fixture in try await test(views[0], network, fixture) }
+    }
+
+    /// The server lists the candidates by ID, so their order differs from item to item.
+    func testTheSameLooksStandInTheSameOrderOnEveryCard() async throws {
+        let turned = MediaPageNetwork.Take(files: Array(looks.files.prefix(3).reversed()) + looks.files.suffix(1))
+        try await open([looks, turned], size: CGSize(width: 1_000, height: 1_600)) { view, _, _ in
+            try await view.wait("both items") { self.playing(view).count == 8 }
+            let names = view.texts.filter((Self.looks + ["Approved image"]).contains)
+            XCTAssertEqual(names, [Self.looks, ["Approved image"], Self.looks, ["Approved image"]].flatMap { $0 }, "\(view.texts)")
+        }
+    }
+
+    func testAllLooksAndTheApprovedPictureStandInOneRowAndOnePressPicksOne() async throws {
+        try await open([looks, looks]) { view, network, fixture in
+            fixture.device.permit(4)
+            try await view.wait("the pictures of the first item") { self.playing(view).count >= 4 }
+            let places = view.views(TakeCanvas.self).prefix(4).map(view.place)
+            XCTAssertEqual(Set(places.map { $0.minY.rounded() }).count, 1, "The pictures are not in one row: \(places)")
+            XCTAssertEqual(Set(places.map { $0.width.rounded() }).count, 1)
+            XCTAssertGreaterThanOrEqual(places[0].width, 180)
+            for name in Self.looks + ["Approved image"] { XCTAssertTrue(view.shows(name), "\(name) in \(view.texts)") }
+            let pick = "Pick Painted theater, Item 0"
+            try await view.wait("the look at all pictures") { view.isEnabled(pick) }
+            try await view.press(pick)
+            try await view.wait("the decision") { network.decisions.values.count == 1 }
+            let sent = try XCTUnwrap(network.decisions.values.first)
+            XCTAssertEqual(sent.method, "media_decide")
+            XCTAssertEqual(sent.fields, ["item": "item-0", "disposition": "accepted", "note": "", "winner": "candidate-0-1", "suggestion": ""])
+        }
+    }
+
+    /// The owner sees the title, the pictures and the decision. Everything else waits behind Options.
+    func testThePageShowsNoControlsUntilTheOwnerAsks() async throws {
+        try await open([single, single]) { view, _, _ in
+            try await view.wait("the pictures") { self.playing(view).count >= 4 }
+            let hidden = ["Pause all takes", "Item comparison", "New round…", "Keep selected…", "Refresh round", "Inspect original", "Pause", "Selected", "Keep, Item 0"]
+            for name in hidden { XCTAssertFalse(view.shows(name) || view.isEnabled(name), "\(name) in \(view.texts)") }
+            XCTAssertTrue(view.shows("Pick a look"))
+            XCTAssertLessThanOrEqual(try page(view).contentView.bounds.minY, 1, "The page starts below its title")
+            XCTAssertFalse(view.texts.contains { $0.contains(fixtureDigest) || $0.contains("Version") }, "\(view.texts)")
+            try await view.press("Options")
+            try await view.wait("the options") { view.isEnabled("Item comparison") && view.isEnabled("New round…") }
+            try await view.press("Item comparison")
+            try await view.press("Back to cards")
+            try await view.press("Hide options")
+            try await view.wait("the simple page") { !view.isEnabled("Item comparison") && !self.playing(view).isEmpty }
+        }
+    }
+
+    /// With Reduce Motion the page starts paused. A still picture has no Play button, so it must count anyway.
+    func testAPausedPageDoesNotKeepAStillPictureFromTheDecision() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("still-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try PageClip.sheet(width: 64, height: 64).write(to: url)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let canvas = TakeCanvas(frame: CGRect(x: 0, y: 0, width: 200, height: 200)), seen = expectation(description: "The picture counts")
+        window.contentView?.addSubview(canvas)
+        var isStill: Bool?
+        canvas.show(TakePicture(url: url, clock: TakeClock(), framesPerSecond: nil, paused: true, watched: false, sized: { isStill = $1 },
+                                watch: { XCTAssertNotEqual($0, .paused) }, finished: { seen.fulfill(); canvas.stop() }, failed: { XCTFail("\($0)") }))
+        await fulfillment(of: [seen], timeout: 5)
+        XCTAssertEqual(isStill, true)
+    }
+
+    func testARoundWithoutItemsSaysWhy() async throws {
+        for (state, notice) in [("draft", "Nothing to review yet. The agent is still adding files"), ("open", "This review has no items")] {
+            try await open([], state: state) { view, _, _ in
+                try await view.wait("the reason") { view.shows(notice) }
+                XCTAssertTrue(view.shows("Pick a look") && view.isEnabled("Options"), "\(view.texts)")
+            }
+        }
+    }
+}

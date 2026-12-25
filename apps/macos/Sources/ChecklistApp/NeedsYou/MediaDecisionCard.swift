@@ -64,7 +64,7 @@ struct MediaDecisionCard<Extra: View>: View {
 
     @ViewBuilder private var decision: some View {
         if let suggestion = review.suggestion { advice(suggestion) }
-        if review.candidates.count > 1 { MediaCandidatePicker(review: review, winner: Binding { state.pick.value } set: { desk.choose($0, in: state) }) }
+        if review.candidates.count > 1, !picksDirectly { MediaCandidatePicker(review: review, winner: Binding { state.pick.value } set: { desk.choose($0, in: state) }) }
         TextField("Decision note", text: Binding { state.text } set: { desk.type($0, in: state) }, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(1...16)
             .accessibilityLabel("Decision note for \(name)")
         ViewThatFits(in: .horizontal) {
@@ -86,8 +86,9 @@ struct MediaDecisionCard<Extra: View>: View {
 
     @ViewBuilder private var buttons: some View {
         let suggestion = review.suggestion, mine = review.item["decision"] == .null ? nil : review.item["disposition"].string
-        if let suggestion { button("Keep", suggestion.disposition, prominent: true) }
-        ForEach(MediaSuggestion.choices.filter(review.dispositions.contains), id: \.self) { choice in
+        if picksDirectly { ForEach(review.choices, id: \.id.opaqueID) { pickButton($0.id, $0.name) } }
+        else if let suggestion, !isStill { button("Keep", suggestion.disposition, prominent: true) }
+        ForEach(MediaSuggestion.choices.filter { review.dispositions.contains($0) && !($0 == "accepted" && picksDirectly) }, id: \.self) { choice in
             let suggested = suggestion?.disposition == choice
             button((Self.titles[choice] ?? choice) + (suggested ? " (suggested)" : mine == choice ? " ✓" : ""), choice, prominent: mine == choice)
         }
@@ -100,6 +101,21 @@ struct MediaDecisionCard<Extra: View>: View {
         if prominent { button.buttonStyle(.borderedProminent).tint(.checklistAccent) } else { button }
     }
 
+    private var isStill: Bool { !review.evidence.isEmpty && review.evidence.allSatisfy { TakeKind(name: $0.name) == .image } }
+    /// Among several still pictures, one press on a name approves that picture.
+    private var picksDirectly: Bool { isStill && review.candidates.count > 1 && review.dispositions.contains("accepted") }
+
+    private func pickButton(_ candidate: String, _ title: String) -> some View {
+        let chosen = review.item["decision"]["winner_id"].string
+        let step = MediaDecisionStep.decision(review, inspected: inspected, choice: .init(disposition: "accepted", note: state.text, winner: candidate))
+        return Button("Pick \(title)" + (chosen.opaqueID == candidate.opaqueID ? " ✓" : "")) {
+            desk.choose(candidate, in: state)
+            Task { await desk.decide(state.choice("accepted"), on: review, inspected, in: state) }
+        }
+        .buttonStyle(.borderedProminent).tint(.checklistAccent).disabled(step != nil).help(step ?? "Approve \(title)")
+        .accessibilityLabel("Pick \(title), \(name)").accessibilityHint(step ?? "")
+    }
+
     private var name: String { MediaTakeLabel.text(review.metadata) ?? review.target.text("title") ?? review.targetID }
 
     /// The same rule as the buttons. While a picture is missing, the pictures say what they wait for.
@@ -110,7 +126,7 @@ struct MediaDecisionCard<Extra: View>: View {
 
     /// What a single button still needs.
     private var next: String? {
-        if review.candidates.count > 1, state.pick.value.isEmpty { return "Choose the approved candidate to accept one." }
+        if review.candidates.count > 1, !picksDirectly, state.pick.value.isEmpty { return "Choose the approved candidate to accept one." }
         return state.text.isBlank ? "Write a note to request changes." : nil
     }
 }

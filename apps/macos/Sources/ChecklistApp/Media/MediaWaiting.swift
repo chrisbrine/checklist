@@ -7,14 +7,17 @@ import SwiftUI
 package struct MediaWaiting: Sendable {
     let takes: [InboxEntry]
 
-    /// What the project tab shows.
-    package var tab: (count: Int, summary: String) { (takes.count, summary) }
+    /// What the project tab shows: the reviews that wait, however many items each one has.
+    package var tab: (count: Int, summary: String) { (reviews, summary) }
+
+    private var reviews: Int { Set(takes.map { $0.record["round_id"].string.opaqueID }).count }
 
     var summary: String {
-        switch takes.count {
-        case 0: "No take waits for your decision"
-        case 1: "1 take waits for your decision"
-        default: "\(takes.count) takes wait for your decision"
+        let items = takes.count > reviews ? ", with \(takes.count) items" : ""
+        return switch reviews {
+        case 0: "No review waits for your decision"
+        case 1: "1 review waits for your decision\(items)"
+        default: "\(reviews) reviews wait for your decision\(items)"
         }
     }
 

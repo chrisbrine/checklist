@@ -79,7 +79,7 @@ package struct MediaWorkspace: View {
     }
 
     @ViewBuilder private var top: some View {
-        header
+        MediaPickers { header }
         ForEach([configuration.waitingIssue, notice].compactMap { $0 }, id: \.self) { MediaError(message: $0) }
     }
 

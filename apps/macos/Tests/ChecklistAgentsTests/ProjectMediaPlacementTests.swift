@@ -83,6 +83,19 @@ final class ProjectMediaPlacementTests: XCTestCase {
         }
     }
 
+    /// CL-876: each review type of still pictures shows them, also one that a project made itself.
+    func testEveryStartersTypeOpensWhereItsFilesShow() throws {
+        let wanted: [MediaStarter: MediaRoundPresentation] = [
+            .generic: .pictures, .animation: .pictures, .animationVideo: .cards, .story: .comparison, .video: .comparison, .audio: .comparison,
+        ]
+        for starter in MediaStarter.allCases {
+            XCTAssertEqual(MediaRoundPresentation(schema: starter.schema(title: "Type")), wanted[starter], starter.rawValue)
+        }
+        let own = try wire(["layout": ["kind": "image_compare", "primary_slot_id": "front"], "slots": [["id": "front", "kind": "image"]]])
+        XCTAssertEqual(MediaRoundPresentation(schema: own), .pictures)
+        XCTAssertTrue(MediaRoundPresentation(schema: own).showsCards)
+    }
+
     func testRoundPagesRequireExactProjectTypeStateAndOffset() async throws {
         let fixture = try OwnerFixture { request, reply, _ in
             guard request.path == "/v1/queries/media_round_page" else { return false }

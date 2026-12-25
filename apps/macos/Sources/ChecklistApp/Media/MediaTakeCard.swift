@@ -6,6 +6,16 @@ import SwiftUI
 extension EnvironmentValues {
     /// The controls above a round. The card page scrolls them away with its cards.
     @Entry var mediaHeader = AnyView(EmptyView())
+    /// Set on the simple page of still pictures, until the owner asks for the options.
+    @Entry var hidesMediaPickers = false
+}
+
+/// The pickers above a round. They can go away, and the errors beside them stay.
+struct MediaPickers<Content: View>: View {
+    @Environment(\.hidesMediaPickers) private var isHidden
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { if !isHidden { content() } }
 }
 
 /// One take of the round page. Its pictures play beside its decision, and no other screen comes first.

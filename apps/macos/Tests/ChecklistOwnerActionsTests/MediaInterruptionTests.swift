@@ -25,7 +25,7 @@ final class MediaInterruptionTests: XCTestCase {
             try await view.wait("a running count read") { network.heldReads == 1 }
             try await sendOthers(network, to: window)
             network.release()
-            try await view.wait("the new count") { view.value(of: "Media review") == "2 takes wait for your decision" }
+            try await view.wait("the new count") { view.value(of: "Media review") == "1 review waits for your decision, with 2 items" }
             XCTAssertEqual(network.reads, 2, "A change that moves no take causes no read")
 
             network.hold("/v1/workspace")
@@ -41,7 +41,7 @@ final class MediaInterruptionTests: XCTestCase {
             try await endReadWithoutAChange(network, in: window)
             network.release(from: 1)
             try await view.wait("the last count and the round") {
-                view.value(of: "Media review") == "\(media.count + 2) takes wait for your decision" && view.shows("video scene")
+                view.value(of: "Media review") == "1 review waits for your decision, with \(media.count + 2) items" && view.shows("video scene")
             }
         }
     }
