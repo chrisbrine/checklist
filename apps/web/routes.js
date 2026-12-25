@@ -136,7 +136,7 @@ export const paths = {
     limit: pageLimit,
     cursor,
   })}`,
-  mediaReviews: cursor => `/v1/workspace${query({surface: "requests", owner_inbox_kind: "media", limit: pageLimit, cursor})}`,
+  mediaReviews: (project, cursor) => `/v1/workspace${query({surface: "requests", project_id: projectSelector(project), owner_inbox_kind: "media", limit: pageLimit, cursor})}`,
   request: (project, request) => projectPath(project, `/requests/${segment(request)}`),
   roster: cursor => `/v1/agents/roster${query({limit: pageLimit, cursor})}`,
   agents: (project, machine, cursor) =>
@@ -240,8 +240,8 @@ export function cacheable(path) {
   return !url.searchParams.has("message_id") && !url.searchParams.has("ids") && describe(path) !== null;
 }
 
-const validSurfaces = new Set(["all", "inbox", "media", "agents", "project"]);
-const validTabs = new Set(["tickets", "epics", "info"]);
+const validSurfaces = new Set(["all", "inbox", "agents", "project"]);
+const validTabs = new Set(["tickets", "epics", "media", "info"]);
 const validGroups = new Set(["status", "epic", "none"]);
 const validOrders = new Set(["manual", "priority", "updated_desc"]);
 const validStatuses = new Set(["all", "active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"]);
@@ -265,6 +265,9 @@ function setNonDefault(target, entries) {
     if (value && value !== fallback) target[key] = value;
   }
 }
+
+/** The place that a state shows: a general one or a tab of a project, with its filters. */
+export const placeOf = ({surface, project, tab, filters, inbox}) => JSON.stringify([surface, surface === "project" ? [project, tab] : null, surface === "inbox" ? inbox : filters]);
 
 /** Extract only non-sensitive UI navigation coordinates (never credentials, page data, cursors or search text). */
 export function extractNav(state) {

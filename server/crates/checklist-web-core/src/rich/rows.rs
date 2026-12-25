@@ -173,9 +173,12 @@ fn originals_valid(rows: &[MediaOriginal]) -> bool {
 }
 
 fn review_valid(review: &MediaReview) -> bool {
-    review
-        .frame_rate
-        .is_none_or(|rate| (1.0..=240.0).contains(&rate))
+    let title = review.round_title.as_ref();
+    title.is_none_or(|title| title.chars().count() <= 512)
+        && review.candidates.is_none_or(|count| count <= 8)
+        && review
+            .frame_rate
+            .is_none_or(|rate| (1.0..=240.0).contains(&rate))
         && review.suggestion.as_ref().is_none_or(|advice| {
             matches!(
                 advice.disposition.as_str(),

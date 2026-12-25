@@ -23,5 +23,8 @@ sqlx = { workspace = true, features = ["uuid"] }
 tokio.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
+[dev-dependencies]
+checklist-store-migrations.workspace = true
+
 [lints]
 workspace = true

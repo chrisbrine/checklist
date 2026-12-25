@@ -52,6 +52,10 @@ pub(super) fn unidentified(id: Value, refusal: Refusal) -> Value {
             "more than one live conversation matched it",
             "Start a fresh conversation and send it from there.",
         ),
+        Refusal::TranscriptLimit => (
+            "a Claude transcript folder of this project, or a subagent folder in it, has more entries than it may check",
+            "Send it again after the operator raised the limit or archived old transcripts. A new conversation does not help.",
+        ),
         Refusal::Unavailable => ("it could not read the call's proof", "Send it again."),
         _ => (
             "it is missing verified conversation proof (transcript, rollout, or Antigravity conversation database)",

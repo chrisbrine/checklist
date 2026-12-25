@@ -5,7 +5,7 @@ use sqlx::PgPool;
 /// A disposable database migrated through the latest migration.
 async fn open_db() -> PgPool {
     let pool = disposable_pool("ticket-search").await;
-    checklist_store_core::migrate(&pool)
+    checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
         .await
         .expect("migrate through latest");
     pool

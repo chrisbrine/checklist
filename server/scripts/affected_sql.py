@@ -27,9 +27,11 @@ _EXCLUDED_MARKERS = (
 _CATALOG_CACHE = {}
 
 
-def register_sql_gates(store_core, database_url, gate_packages, gate_paths, service_gates):
+def register_sql_gates(store_packages, database_url, gate_packages, gate_paths, service_gates):
     """Register the production-shaped SQL plan build guard target."""
-    gate_packages[SQL_PLAN_GATE] = {store_core}
+    gate_packages[SQL_PLAN_GATE] = (
+        {store_packages} if isinstance(store_packages, str) else set(store_packages)
+    )
     gate_paths[SQL_PLAN_GATE] = ("sql",)
     service_gates[SQL_PLAN_GATE] = (database_url,)
 

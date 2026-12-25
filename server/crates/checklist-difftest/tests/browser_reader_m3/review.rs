@@ -22,12 +22,30 @@ pub(super) async fn check(f: &Fixture, browser: &Browser<'_>) {
     assert_order(&rows, &files[0]);
     assert_choice(&rows, &files[0]);
     assert_twice(&rows, &files[0]);
+    assert_counts(browser).await;
     assert_readers(f, browser).await;
+}
+
+/// CL-877: the tab of the project counts the rounds that wait, not their items, and the types that are turned on.
+async fn assert_counts(browser: &Browser<'_>) {
+    let page = net::body(browser.request(Method::GET, ROUTE)).await;
+    let rows = page["data"]["rows"].as_array().unwrap();
+    let rounds: std::collections::BTreeSet<_> = rows
+        .iter()
+        .map(|row| row["round_id"].as_str().unwrap())
+        .collect();
+    assert!(rounds.len() > 1 && rounds.len() < rows.len());
+    assert_eq!(page["data"]["review_count"], rounds.len().to_string());
+    assert_eq!(page["data"]["review_type_count"], "1");
+    let requests = net::body(browser.request(Method::GET, "/v1/workspace?surface=requests")).await;
+    assert!(requests["data"].get("review_count").is_none());
 }
 
 fn assert_whole(rows: &[Value], [take, sheet, earlier, ..]: &[Uuid; 5]) {
     let whole = find(rows, "whole");
     assert_eq!(whole["review"]["frame_rate"], 12.0);
+    assert_eq!(whole["review"]["round_title"], "Round list");
+    assert_eq!(whole["review"]["candidates"], 1);
     let advice = json!({"disposition":"needs_look","note":MARKUP,"source":"check"});
     assert_eq!(whole["review"]["suggestion"], advice);
     assert_eq!(place(whole, take), json!([null, null]));
@@ -58,6 +76,7 @@ fn assert_choice(rows: &[Value], [.., first, second]: &[Uuid; 5]) {
     // The flag is dismissed, so the older suggestion of the Draft is the current one.
     let choice = find(rows, "choice");
     assert_eq!(choice["review"]["frame_rate"], 8.0);
+    assert_eq!(choice["review"]["candidates"], 2);
     assert_eq!(choice["review"]["suggestion"]["disposition"], "accepted");
     let note = choice["review"]["suggestion"]["note"].as_str().unwrap();
     assert_eq!(note.chars().count(), 4000);
@@ -78,6 +97,7 @@ fn assert_twice(rows: &[Value], [.., first, second]: &[Uuid; 5]) {
     assert_eq!(bare["review"]["frame_rate"], 8.0);
     assert!(bare["review"]["suggestion"].is_null());
     assert_eq!(bare["originals"], json!([]));
+    assert_eq!(bare["review"]["candidates"], 0);
 }
 
 /// The same capabilities that open the files open the review. Another project's reader gets neither.
@@ -181,13 +201,14 @@ async fn seed_rounds(records: &Records<'_>) {
         let definition = json!({"schema":{"layout":layout,"slots":slots}});
         let (kind, round) = (records.id("type", name), records.id("round", name));
         let revision = records.id("definition", name);
-        let adopted = json!({"adopted_revision_id":revision});
+        let adopted = json!({"adopted_revision_id":revision,"enabled":name == "list"});
         records.add("media_review_type", &kind, None, adopted).await;
         records
             .add("media_review_type_revision", &revision, None, definition)
             .await;
         let dismissed = json!({"flag":{"target_id":records.id("target","choice")}});
-        let body = json!({"type_revision_id":revision,"dismissed_suggestions":dismissed});
+        let body = json!({"type_revision_id":revision,"dismissed_suggestions":dismissed,
+            "title":format!("Round {name}")});
         records
             .add("media_round", &round, Some([&kind, "", ""]), body)
             .await;

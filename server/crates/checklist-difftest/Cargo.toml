@@ -58,6 +58,7 @@ checklist-store-media-authoring = { path = "../checklist-store-media-authoring" 
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
 checklist-store-media-intake = { path = "../checklist-store-media-intake" }
 checklist-store-media-service = { path = "../checklist-store-media-service" }
+checklist-store-migrations.workspace = true
 checklist-store-native = { path = "../checklist-store-native" }
 checklist-store-native-service = { path = "../checklist-store-native-service" }
 checklist-store-owner-service = { path = "../checklist-store-owner-service" }

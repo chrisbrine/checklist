@@ -8,7 +8,7 @@ import {installDom} from "./testing/fake-dom.js";
  * and takes-loading.test.js at how the files load. */
 installDom();
 const {clipStep} = await import("./dom.js");
-const {mediaPage} = await import("./inbox-view.js");
+const {mediaPage} = await import("./project-view.js");
 const {takePieces} = await import("./media-view.js");
 
 const shared = JSON.parse(readFileSync(new URL("../macos/Tests/Shared/take-pieces.json", import.meta.url), "utf8"));
@@ -52,6 +52,18 @@ for (const {name, files, own = shared.own, ...wanted} of shared.cases) {
   });
 }
 
+test("candidates have the names of the Mac app: plain file names that tell them apart, else numbers", () => {
+  const review = {frame_rate: null, suggestion: null}, names = (count, ...files) => takePieces(row(files.map(([candidate, name]) => ({slot: "take", name, candidate})),
+    {review: {...review, candidates: count}}), selector).main.map(({label, file}) => [label, file.label]);
+  const oils = "Old master oils.png", theater = "Painted theater.png", numbers = (...files) => files.map((file, at) => [`Candidate ${at + 1}`, file]);
+  assert.deepEqual(names(2, [2, oils], [1, theater]), [["Old master oils", oils], ["Painted theater", theater]], "by name, in the same order on every card");
+  assert.deepEqual(names(2, [1, "Rote Bälle.jpg"], [2, theater]), [["Painted theater", theater], ["Rote Bälle", "Rote Bälle.jpg"]]);
+  for (const other of ["painted.png", "Look 2.png", "a_b c.png", `${"Long ".repeat(9)}name.png`]) assert.deepEqual(names(2, [1, oils], [2, other]), numbers(oils, other));
+  assert.deepEqual(names(2, [1, "Same look.png"], [2, "same Look.jpg"]), numbers("Same look.png", "same Look.jpg"));
+  assert.deepEqual(names(3, [1, oils], [2, theater]), numbers(oils, theater), "a third candidate has no picture");
+  assert.deepEqual(names(2, [1, "One clip.mp4"], [2, "Two clip.mp4"]), numbers("One clip.mp4", "Two clip.mp4"), "only pictures go by their names");
+});
+
 test("the words of a suggestion stay text, and the card calls them advice", () => {
   const words = "<img src=x onerror=alert(1)> **Hands** <b>stop</b> too high.";
   const {list, notice} = card(row([{slot: "take", name: "take.mp4"}], {review: {frame_rate: 8, suggestion: {disposition: "needs_look", note: words, source: "agent"}}}));
@@ -60,7 +72,7 @@ test("the words of a suggestion stay text, and the card calls them advice", () =
   assert.equal(said.childNodes.length, 0);
   assert.equal(list.querySelectorAll("img, b, a, script").length, 0);
   assert.match(list.textContent, /Suggested: Needs look By the agent that prepared this round\. This is advice, not a decision\./);
-  assert.match(notice.textContent, /Decide in the Checklist Mac app/);
+  assert.match(notice.textContent, /To decide, open Media review in the Checklist Mac app\./);
   assert.equal(list.querySelectorAll("button").length, 1, "only the title is a button beside the pictures");
 });
 

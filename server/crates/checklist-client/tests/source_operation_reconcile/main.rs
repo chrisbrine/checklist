@@ -3,12 +3,14 @@
 
 mod edge_cases;
 mod harness;
+mod local_files;
+mod refresh_before_capture;
 
 use checklist_client::commands::mcp::channel::{SharedEnrollment, SourceCapture};
 use harness::{
     FixtureIds, MockHost, MockReply, accepted_op_id, admit_reply, agent_creds, applied_receipt,
-    call_shared, capture_call, catalog_reply, enroll_session, mcp_err, op_call, start_mock,
-    test_binding, ticket_reply,
+    call_shared, capture_call, catalog_reply, enroll_session, mcp_err, start_mock, test_binding,
+    ticket_reply,
 };
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +18,13 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+
+fn op_call(name: &str, id: Uuid) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": name,
+        "arguments": {"project_id": "project", "operation_id": id},
+    }})
+}
 
 #[tokio::test]
 async fn source_capture_with_warnings_succeeds_sync_and_async_in_memory() {

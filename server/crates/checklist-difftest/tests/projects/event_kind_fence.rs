@@ -121,8 +121,7 @@ async fn open_seeded() -> PgConnection {
     let mut db = PgConnection::connect_with(&endpoint.database(&database))
         .await
         .expect("connect disposable event-fence database");
-    let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
-    migrator.dangerous_set_table_name("public._sqlx_migrations");
+    let migrator = checklist_store_migrations::migrator();
     migrator
         .run_direct(Some(70222), &mut db, false)
         .await

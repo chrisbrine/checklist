@@ -1,6 +1,8 @@
 use crate::{Error, begin_exclusive};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, migrate::Migrator};
 use uuid::Uuid;
+
+const MIGRATION_TABLE: &str = "public._sqlx_migrations";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Identity {
@@ -35,13 +37,17 @@ pub struct Installation {
     pub writable: bool,
 }
 
-/// Run the embedded forward migration ledger in numeric order.
-pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
+/// Configure a SQLx migrator to track applied versions in `public._sqlx_migrations`.
+/// The baseline changes `search_path` inside the migration transaction, so the
+/// ledger table must be schema-qualified before running migrations.
+pub fn configure_migrator(mut migrator: Migrator) -> Migrator {
+    migrator.dangerous_set_table_name(MIGRATION_TABLE);
+    migrator
+}
+
+/// Run the supplied forward migration ledger in numeric order.
+pub async fn migrate(pool: &PgPool, migrator: &Migrator) -> Result<(), Error> {
     let mut connection = pool.acquire().await?;
-    // The baseline changes search_path in the migration transaction.
-    // Qualify the existing ledger so the schema and checksum commit together.
-    let mut migrator = sqlx::migrate!();
-    migrator.dangerous_set_table_name("public._sqlx_migrations");
     // SQLx holds a session advisory lock. Close the session even if a
     // migration fails or this future is cancelled before unlock.
     connection.close_on_drop();

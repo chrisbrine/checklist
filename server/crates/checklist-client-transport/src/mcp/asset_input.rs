@@ -3,15 +3,18 @@ mod external_ref;
 pub use external_ref::ExternalRefInput;
 #[cfg(unix)]
 pub use external_ref::inspect_external_ref_data;
-use super::asset::{AssetSource, attachment_stage_failure, take_source};
+use super::asset::{AssetSource, attachment_stage_failure};
 use crate::{
     StagedFile, command::canonical_id,
-    source::{SourceCapture, failure::{CaptureFailure, receipt_failure, refusal, stage_failure}},
+    source::{SourceCapture, failure::{CaptureFailure, invalid_field, receipt_failure, refusal, stage_failure}},
 };
 use checklist_domain::{
-    evidence_wire::client::{
-        check_reservation_shape, icon_header_valid as icon_header, is_valid_icon_arg_keys,
-        staged_asset_arguments, validate_common_asset_args,
+    evidence_wire::{
+        client::{
+            SHA256, check_reservation_shape, icon_header_valid as icon_header, staged_asset_arguments,
+            validate_common_asset_args,
+        },
+        take_source_wire, take_workspace_file,
     },
     identity::{Digest, identifier_valid},
 };
@@ -73,20 +76,33 @@ pub struct LocalInput {
 
 impl LocalInput {
     pub fn new(asset: Asset, mut args: Map<String, Value>) -> Result<Self, CaptureFailure> {
-        let invalid = || refusal("INVALID_INPUT");
-        if matches!(asset, Asset::Icon) && !is_valid_icon_arg_keys(&args) {
-            return Err(invalid());
-        }
         let is_attachment = matches!(asset, Asset::Attachment);
-        let (selection, name) = take_source(&mut args, is_attachment)?;
-        let expected = args
-            .remove("expected_sha256")
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| invalid())?;
-        let (project, task) =
-            validate_common_asset_args(&args, is_attachment, identifier_valid).ok_or_else(invalid)?;
+        let (selection, name, expected) = if is_attachment {
+            let (selection, name) = take_source_wire(&mut args)?;
+            (selection, name, take_digest(&mut args)?)
+        } else {
+            let (path, name) = take_workspace_file("path", args.remove("path"))?;
+            (AssetSource::Workspace(path), name, None)
+        };
+        let (project, task) = validate_common_asset_args(&args, is_attachment, identifier_valid)?;
         Ok(Self { selection, project, task, name, expected, args })
+    }
+
+    /// The claim folder's ticket ID, when `task_id` does not name the same ticket.
+    fn other_folder(&self) -> Option<&str> {
+        let AssetSource::AttemptEvidence { task_id, .. } = &self.selection else { return None };
+        Some(task_id.as_str()).filter(|folder| self.task.as_deref() != Some(folder))
+    }
+
+    /// The ticket to read before `prepare`: a key never equals the folder's internal ID.
+    pub fn unresolved_ticket(&self) -> Option<&str> {
+        self.other_folder().and(self.task.as_deref())
+    }
+
+    /// Use the internal ID of the ticket that was read. `prepare` still compares it with the folder.
+    pub fn resolve_ticket(&mut self, ticket: &Value) {
+        self.task = ticket["id"].as_str().map(str::to_owned);
+        self.args.insert("task_id".into(), ticket["id"].clone());
     }
 
     pub async fn prepare(
@@ -95,6 +111,10 @@ impl LocalInput {
         source: &Arc<dyn SourceCapture>,
         deadline: Instant,
     ) -> Result<(Body, u64, Digest), CaptureFailure> {
+        if let Some(folder) = self.other_folder() {
+            let expected = format!("the key or internal ID of the ticket of the evidence folder, {folder},");
+            return Err(invalid_field("task_id", &expected));
+        }
         let result = match &mut self.selection {
             AssetSource::Report(text) => {
                 let bytes = std::mem::take(text).into_bytes();
@@ -129,6 +149,11 @@ impl LocalInput {
             upload,
         )
     }
+}
+
+fn take_digest(args: &mut Map<String, Value>) -> Result<Option<Digest>, CaptureFailure> {
+    let digest = args.remove("expected_sha256").map(serde_json::from_value).transpose();
+    digest.map_err(|_| invalid_field("expected_sha256", SHA256))
 }
 
 async fn prepare_evidence(

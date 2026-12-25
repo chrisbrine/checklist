@@ -135,6 +135,7 @@ async fn every_refusal_without_a_proof_says_what_happened_and_what_to_do() {
     for refusal in [
         Refusal::NoSessionId,
         Refusal::AmbiguousSession,
+        Refusal::TranscriptLimit,
         Refusal::CodexThreadRequired,
         Refusal::CodexRolloutMissing,
         Refusal::CodexRolloutUnproven,

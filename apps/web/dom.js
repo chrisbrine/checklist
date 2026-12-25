@@ -206,9 +206,11 @@ export class TakeStage {
       this.resume();
     }, {className: "link", data: {key: `${key}:play`}});
     const moves = this.pieces.find(piece => piece.video && piece.src);
-    this.element = el("div", {className: "take-stage", data: {count: Math.min(pieces.length, 2)}},
+    const isStill = !this.pieces.some(piece => piece.video);
+    this.element = el("div", {className: isStill ? "take-stage still" : "take-stage", data: {count: Math.min(pieces.length, 2)}},
       ...this.pieces.map(piece => el("figure", {}, piece.screen,
         el("figcaption", {}, el("span", {className: "take-label", text: piece.label, attrs: {title: piece.name}}), piece === moves ? this.toggle : null))));
+    this.element.style.setProperty("--count", pieces.length);
     for (const piece of this.pieces) {
       if (piece.src) this.#fresh(piece);
       else this.#tell(piece, piece.reason, false);

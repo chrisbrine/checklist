@@ -88,7 +88,7 @@ pub(crate) struct Coverage {
 
 pub(crate) async fn open() -> PgPool {
     let pool = disposable_pool("reference-layout").await;
-    checklist_store_core::migrate(&pool)
+    checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
         .await
         .expect("migrate through latest");
     install(&pool).await;
@@ -97,10 +97,8 @@ pub(crate) async fn open() -> PgPool {
 
 pub(crate) async fn open_at(version: i64) -> PgPool {
     let pool = disposable_pool("reference-layout-at").await;
-    let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
-    migrator.dangerous_set_table_name("public._sqlx_migrations");
     let mut conn = pool.acquire().await.expect("acquire");
-    migrator
+    checklist_store_migrations::migrator()
         .run_direct(Some(version), &mut *conn, false)
         .await
         .expect("migrate through version");

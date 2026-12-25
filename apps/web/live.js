@@ -1,7 +1,7 @@
 import {affects, cachedAuxRead, extractTicketDeltas, facetChanged, invalidateBatchFacets, mergeBatch, rowDeltaPayload} from "./cache.js";
 import {readEvents} from "./events.js";
 import {Lane, failureText, interrupted} from "./loader.js";
-import {AccessRequired, TemporaryReadFailure, readAllProjects} from "./read.js";
+import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize, projectSelector} from "./routes.js";
 
 export {affects, extractTicketDeltas};
@@ -105,6 +105,9 @@ function projectsChanged(batch) {
   return batch.all || [...batch.changes.values()].some(classes => classes.has("projects"));
 }
 
+/** Why the visible lists are not current. A detail settles its own 404, so here a list was refused, and it is read again. */
+const waitText = (error, {main}) => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error, true, Boolean(main.page)));
+
 /** Wait for every read; reject unless all finished with a current result. */
 async function allCurrent(work) {
   const results = await Promise.allSettled(work);
@@ -133,6 +136,18 @@ export class Workspace {
 
   constructor(app) {
     this.app = app;
+    app.onFailed = error => this.#tryAgain(error);
+  }
+
+  /** The page that the owner opened could not be read. It is read again after a pause, as on the first load, until it or the next page is current. */
+  #tryAgain(error) {
+    if (!this.app.session.active) return;
+    this.app.status(waitText(error, this.app), true);
+    this.frontier.restore({...emptyBatch(this.frontier.generation), cursor: this.frontier.applied, all: true});
+    this.#retry ??= setTimeout(() => {
+      this.#retry = null;
+      void this.#reconcile();
+    }, this.#backoff.next());
   }
 
   /** Explicit auth refusal or pagehide: cancel every read, stop reconnecting and clear the page. */
@@ -179,7 +194,7 @@ export class Workspace {
       } catch (error) {
         if (interrupted(error) || epoch !== this.#epoch) return;
         if (error instanceof TemporaryReadFailure) {
-          this.app.status(failureText(error), true);
+          this.app.status(waitText(error, this.app), true);
           await new Promise(resolve => { this.#pause = setTimeout(resolve, backoff.next()); });
           if (epoch !== this.#epoch) return;
           continue;
@@ -200,7 +215,7 @@ export class Workspace {
         break;
       } catch (error) {
         if (error instanceof AccessRequired || epoch !== this.#epoch) return;
-        this.app.status(failureText(error), true);
+        this.app.status(waitText(error, this.app), true);
         await new Promise(resolve => { this.#pause = setTimeout(resolve, backoff.next()); });
         if (epoch !== this.#epoch) return;
         mode = "passive";
@@ -241,13 +256,14 @@ export class Workspace {
   /** Re-read every visible surface the batch affects; forget hidden cached views it affects. */
   async #refreshVisible(batch) {
     const facets = invalidateBatchFacets(this.app.main, batch);
-    const listed = this.app.main.paths(), detailed = this.app.detail.paths();
-    const keep = new Set([...listed, ...detailed].map(normalize));
+    const listed = this.app.main.paths(), detailed = this.app.detail.paths(), counted = this.app.reviewPaths?.() ?? [];
+    const keep = new Set([...listed, ...detailed, ...counted].map(normalize));
     if (projectsChanged(batch)) keep.add("/v1/projects");
     this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
     const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
     const mainHit = hit(listed), detailHit = hit(detailed), work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
+    if (hit(counted)) work.push(this.app.loadReviews());
     if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));
     if (facets && mainHit && detailHit) { await allCurrent(work); return allCurrent([this.app.detail.load("passive")]); }
     if (detailHit) work.push(this.app.detail.load("passive"));
@@ -271,7 +287,7 @@ export class Workspace {
     } catch (error) {
       if (error instanceof AccessRequired || epoch !== this.#epoch) return;
       this.frontier.restore(batch);
-      if (error?.name !== "AbortError") this.app.status(failureText(error), true);
+      if (error?.name !== "AbortError") this.app.status(waitText(error, this.app), true);
       this.#retry = setTimeout(() => {
         this.#retry = null;
         void this.#reconcile();
@@ -327,7 +343,7 @@ export class Workspace {
   recheck() {
     if (!this.app.session.active || this.#running) return;
     void this.#refreshVisible({all: true, changes: new Map()}).catch(error => {
-      if (!interrupted(error)) this.app.status(failureText(error), true);
+      if (!interrupted(error)) this.app.status(failureText(error, true, Boolean(this.app.main.page)), true);
     });
   }
 }

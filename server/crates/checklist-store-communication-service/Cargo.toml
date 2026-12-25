@@ -23,5 +23,8 @@ sqlx = { workspace = true, features = ["json", "time", "uuid"] }
 time.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+checklist-store-migrations.workspace = true
+
 [lints]
 workspace = true

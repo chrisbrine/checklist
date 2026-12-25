@@ -2,7 +2,7 @@
 
 use super::{ConversationTarget, RECENT, Refusal, TranscriptAccess, valid_tool_use_id};
 use checklist_cli_claude_lineage::{
-    directory_id, file_id, is_recent, open_recent_file, scan_directory, transcript_stem,
+    Scan, directory_id, file_id, is_recent, open_recent_file, scan_directory, transcript_stem,
 };
 use std::{
     ffi::OsString,
@@ -20,6 +20,8 @@ pub(super) const MAX_FILES: usize = 64;
 pub(super) struct Transcripts {
     pub(super) entries: Vec<Transcript>,
     pub(super) truncated: bool,
+    /// A folder has more entries than one look may read.
+    pub(super) over_limit: bool,
     pub(super) child_activity: bool,
 }
 
@@ -29,6 +31,13 @@ pub(super) struct Transcript {
     dir: Option<OsString>,
     changed: SystemTime,
     pub(super) identity: (u64, u64),
+}
+
+impl Transcripts {
+    fn covered(&mut self, scan: Scan) {
+        self.truncated |= scan != Scan::Complete;
+        self.over_limit |= scan == Scan::OverLimit;
+    }
 }
 
 impl Transcript {
@@ -64,10 +73,10 @@ pub(super) fn newest_transcripts(
         files: Transcripts::default(),
         now,
     };
-    let complete = scan_directory(fs::read_dir(dir)?, |entry| {
+    let scan = scan_directory(fs::read_dir(dir)?, |entry| {
         inventory.root_entry(access, dir, entry)
     });
-    inventory.files.truncated |= !complete;
+    inventory.files.covered(scan);
     Ok(inventory.files)
 }
 
@@ -118,10 +127,10 @@ impl Inventory {
         if is_recent(fs::metadata(path)?.modified()?, self.now, RECENT) {
             self.files.child_activity = true;
         }
-        let complete = scan_directory(fs::read_dir(path)?, |entry| {
+        let scan = scan_directory(fs::read_dir(path)?, |entry| {
             self.child_entry(entry, conversation, &dir)
         });
-        self.files.truncated |= !complete;
+        self.files.covered(scan);
         Ok(())
     }
 

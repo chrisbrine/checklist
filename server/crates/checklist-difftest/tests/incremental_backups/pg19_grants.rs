@@ -70,7 +70,9 @@ async fn setup_role_grant_db(admin: &PgPool, db: &str, r: &NalgroveRoles) {
 async fn migrate_as_role(port: u16, db: &str, role: &str) {
     let url = format!("postgresql://{role}@127.0.0.1:{port}/{db}?sslmode=disable");
     let pool = PgPoolOptions::new().max_connections(2).connect(&url).await.unwrap();
-    checklist_store_core::migrate(&pool).await.unwrap();
+    checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
+        .await
+        .unwrap();
     pool.close().await;
 }
 

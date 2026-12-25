@@ -171,7 +171,7 @@ async fn verify_070258_migration_gate(pool: &PgPool) {
     .await;
     let l3_edges_before = l3_edge_count(pool).await;
 
-    checklist_store_core::migrate(pool)
+    checklist_store_core::migrate(pool, checklist_store_migrations::migrator())
         .await
         .expect("migrate 070257 store through 070261 with valid receipt");
     let l0_exists: bool =

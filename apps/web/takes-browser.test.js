@@ -245,7 +245,7 @@ test("the suggestion stands there as plain text and as advice", {skip}, async ()
   assert.match((await texts(".take-advice"))[0], /Suggested: Needs look From checks by the agent that prepared this round\. This is advice, not a decision\./);
   assert.equal(await tab.run(() => document.querySelectorAll(".take-advice img, .take-advice b").length), 0);
   assert.notEqual(await tab.run(() => document.title), "broken");
-  assert.match((await texts("#list .notice"))[0], /Decide in the Checklist Mac app/);
+  assert.match((await texts("#list > .hint"))[0], /To decide, open Media review in the Checklist Mac app/);
 });
 
 test("the owner can stop one take or all, and with reduced motion they wait for Play", {skip}, async () => {

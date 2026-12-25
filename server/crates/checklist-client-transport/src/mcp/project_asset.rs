@@ -1,9 +1,9 @@
-use super::{
-    asset::{AssetSource, take_source},
-    asset_input::Asset,
+use super::asset_input::Asset;
+use crate::source::failure::{CaptureFailure, invalid_field};
+use checklist_domain::{
+    evidence_wire::{only_fields, take_workspace_file},
+    media_intake::MAX_ROWS,
 };
-use crate::source::failure::{CaptureFailure, refusal};
-use checklist_domain::media_intake::MAX_ROWS;
 use serde_json::{Map, Value};
 
 pub struct WorkspaceFile {
@@ -27,24 +27,18 @@ pub(super) fn local_call(name: &str, args: &Value) -> Option<Asset> {
 }
 
 pub fn take_media_files(
-    args: &mut Value,
+    args: &mut Map<String, Value>,
     placeholder: &Value,
 ) -> Result<Vec<(usize, WorkspaceFile)>, CaptureFailure> {
     let allowed = ["project_id", "round_id", "sources", "mapping"];
-    if args
-        .as_object()
-        .is_none_or(|fields| fields.keys().any(|key| !allowed.contains(&key.as_str())))
-    {
-        return Err(invalid());
-    }
-    let rows = args["sources"]
-        .as_array_mut()
+    only_fields("arguments", args, &allowed)?;
+    let rows = args.get_mut("sources").and_then(Value::as_array_mut);
+    let rows = rows
         .filter(|rows| !rows.is_empty() && rows.len() <= MAX_ROWS)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid_field("sources", &format!("an array of 1 to {MAX_ROWS} objects")))?;
     let mut files = Vec::new();
     for (index, row) in rows.iter_mut().enumerate() {
-        let fields = row.as_object_mut().ok_or_else(invalid)?;
-        if let Some(file) = take_media_file(fields, placeholder)? {
+        if let Some(file) = take_media_file(&format!("sources[{index}]"), row, placeholder)? {
             files.push((index, file));
         }
     }
@@ -52,22 +46,23 @@ pub fn take_media_files(
 }
 
 fn take_media_file(
-    fields: &mut Map<String, Value>,
+    at: &str,
+    row: &mut Value,
     placeholder: &Value,
 ) -> Result<Option<WorkspaceFile>, CaptureFailure> {
-    let Some(path) = fields.remove("path") else {
+    let fields = row
+        .as_object_mut()
+        .ok_or_else(|| invalid_field(at, "an object with path or object_id"))?;
+    if !fields.contains_key("path") {
         return Ok(None);
-    };
-    if fields.keys().any(|key| key != "columns") {
-        return Err(invalid());
     }
-    let file = workspace_file(path)?;
+    only_fields(at, fields, &["path", "columns"])?;
+    let file = workspace_file(&format!("{at}.path"), fields.remove("path"))?;
     fields.insert("object_id".into(), placeholder.clone());
     Ok(Some(file))
 }
 
-pub fn take_import_file(args: &mut Value) -> Result<WorkspaceFile, CaptureFailure> {
-    let fields = args.as_object_mut().ok_or_else(invalid)?;
+pub fn take_import_file(args: &mut Map<String, Value>) -> Result<WorkspaceFile, CaptureFailure> {
     let allowed = [
         "path",
         "project_id",
@@ -77,21 +72,11 @@ pub fn take_import_file(args: &mut Value) -> Result<WorkspaceFile, CaptureFailur
         "expected_revision",
         "preview_digest",
     ];
-    if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid());
-    }
-    workspace_file(fields.remove("path").ok_or_else(invalid)?)
+    only_fields("arguments", args, &allowed)?;
+    workspace_file("path", args.remove("path"))
 }
 
-fn workspace_file(path: Value) -> Result<WorkspaceFile, CaptureFailure> {
-    let (AssetSource::Workspace(path), name) =
-        take_source(&mut Map::from_iter([("path".into(), path)]), false)?
-    else {
-        return Err(invalid());
-    };
+fn workspace_file(field: &str, path: Option<Value>) -> Result<WorkspaceFile, CaptureFailure> {
+    let (path, name) = take_workspace_file(field, path)?;
     Ok(WorkspaceFile { path, name })
-}
-
-fn invalid() -> CaptureFailure {
-    refusal("INVALID_INPUT")
 }

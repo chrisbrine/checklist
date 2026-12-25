@@ -20,6 +20,7 @@ axum-server.workspace = true
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-migrations.workspace = true
 checklist-store-records = { path = "../checklist-store-records" }
 checklist-store-runtime = { path = "../checklist-store-runtime" }
 figment = { version = "=0.10.19", features = ["env", "toml"] }

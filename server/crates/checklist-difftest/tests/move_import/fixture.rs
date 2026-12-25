@@ -61,7 +61,7 @@ impl Services {
         let pool = PgPool::connect_with(self.db.clone().database(&name))
             .await
             .unwrap();
-        Store::migrate(&pool).await.unwrap();
+        Store::migrate(&pool, checklist_store_migrations::migrator()).await.unwrap();
         let destination = Destination {
             server: Uuid::new_v4(),
             incarnation: Uuid::new_v4(),

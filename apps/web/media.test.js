@@ -159,13 +159,17 @@ test("teardown on auth refusal closes the inspector and blanks every media eleme
 });
 
 test("Media review asks for media only and shares the Needs You capability and live class", () => {
-  assert.equal(paths.mediaReviews(null), "/v1/workspace?surface=requests&owner_inbox_kind=media&limit=50");
+  assert.equal(paths.mediaReviews("project.one", null), `/v1/workspace?surface=requests&project_id=${selector}&owner_inbox_kind=media&limit=50`);
   assert.doesNotMatch(paths.inbox({}, null), /owner_inbox_kind/);
-  assert.deepEqual(describe(paths.mediaReviews(null)), {project: null, classes: ["needs_you"], capability: "needs_you_read"});
+  assert.deepEqual(describe(paths.mediaReviews("project.one", null)), {project: selector, classes: ["needs_you"], capability: "needs_you_read"});
 });
 
 test("Media review survives a reload", () => {
   const state = {};
-  assert.equal(applySavedNav(state, parseNavHash(navToHash(extractNav({surface: "media"}))), []), true);
-  assert.equal(state.surface, "media");
+  const saved = navToHash(extractNav({surface: "project", project: "p", tab: "media", filters: {}}));
+  assert.equal(applySavedNav(state, parseNavHash(saved), [{id: "p"}]), true);
+  assert.deepEqual([state.surface, state.project, state.tab], ["project", "p", "media"]);
+  // The former place beside All Tickets is gone. A saved link to it opens the start page.
+  assert.equal(applySavedNav(state, parseNavHash("#surface=media"), [{id: "p"}]), true);
+  assert.deepEqual([state.surface, state.tab], ["all", "tickets"]);
 });

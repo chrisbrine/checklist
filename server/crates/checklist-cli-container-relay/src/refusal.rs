@@ -28,6 +28,8 @@ pub enum Refusal {
     ProofPending,
     /// More than one transcript or rollout matches.
     AmbiguousSession,
+    /// The transcript folder has more entries than one look may read (CL-878).
+    TranscriptLimit,
     /// The issuer does not permit the shared Codex app-server route.
     CodexSharedModeDisabled,
     /// A shared Codex call lacks a canonical native thread selector.
@@ -61,10 +63,21 @@ impl Refusal {
         }
     }
 
+    /// Why a Claude call has no proof, for the log of the host.
+    pub fn unproved(self) -> &'static str {
+        match self {
+            Self::TranscriptLimit => {
+                "a transcript folder or a subagent folder has more entries than one look may read"
+            }
+            _ => "no single transcript holds the call, and no proved conversation can stand in",
+        }
+    }
+
     fn conversation_code(self) -> &'static str {
         match self {
             Self::NoSessionId | Self::ProofPending => "NO_SESSION_ID",
             Self::AmbiguousSession => "AMBIGUOUS_SESSION",
+            Self::TranscriptLimit => "TRANSCRIPT_LIMIT",
             Self::CodexSharedModeDisabled => "CODEX_SHARED_MODE_DISABLED",
             Self::CodexThreadRequired => "CODEX_THREAD_REQUIRED",
             Self::CodexRolloutMissing => "CODEX_ROLLOUT_MISSING",

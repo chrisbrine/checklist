@@ -2,6 +2,7 @@ use crate::{
     Error,
     mcp::{tool_error, unknown_outcome},
 };
+use checklist_domain::evidence_wire::{self, AssetWireError};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::io;
@@ -26,6 +27,24 @@ impl From<Error> for CaptureFailure {
     fn from(error: Error) -> Self {
         Self::Upstream(error)
     }
+}
+
+impl From<AssetWireError> for CaptureFailure {
+    fn from(error: AssetWireError) -> Self {
+        match error {
+            AssetWireError::Code(code) => refusal(code),
+            AssetWireError::Detailed {
+                code,
+                message,
+                details,
+            } => refusal_with_details(code, message, details),
+        }
+    }
+}
+
+/// An `INVALID_INPUT` refusal that names the argument and what it takes.
+pub fn invalid_field(field: &str, expected: &str) -> CaptureFailure {
+    evidence_wire::invalid_field(field, expected).into()
 }
 
 pub fn refusal(code: &str) -> CaptureFailure {
@@ -95,6 +114,13 @@ fn attestation_refused(reason: &str, message: &str, extra: Value) -> CaptureFail
     refusal_with_details("SOURCE_ATTESTATION_REFUSED", message, details)
 }
 
+/// The codes of a channel whose provider thread or workspace could not be proved again.
+pub(crate) fn lost_binding(code: &str) -> bool {
+    "CODEX_WORKSPACE_MISMATCH CODEX_ROLLOUT_MISSING CODEX_ROLLOUT_UNPROVEN AMBIGUOUS_SESSION TRANSCRIPT_LIMIT UNKNOWN_PROCESS"
+        .split(' ')
+        .any(|known| known == code)
+}
+
 pub fn sign_refusal(error: io::Error) -> CaptureFailure {
     let (reason, message) = match error.to_string().as_str() {
         "SOURCE_SIGNER_ROTATING" => (
@@ -105,11 +131,7 @@ pub fn sign_refusal(error: io::Error) -> CaptureFailure {
             "machine_credentials_missing",
             "Source attestation refused: container host machine credentials are incomplete.",
         ),
-        "CODEX_WORKSPACE_MISMATCH"
-        | "CODEX_ROLLOUT_MISSING"
-        | "CODEX_ROLLOUT_UNPROVEN"
-        | "AMBIGUOUS_SESSION"
-        | "UNKNOWN_PROCESS" => (
+        code if lost_binding(code) => (
             "provider_thread_binding_changed",
             "Source attestation refused: provider thread or workspace binding could not be re-verified.",
         ),

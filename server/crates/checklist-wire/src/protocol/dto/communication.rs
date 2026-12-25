@@ -65,8 +65,10 @@ record!(MediaReference {
     place: u32,
     label: String
 });
-// What the Media review page draws besides the files. An older server sends none (CL-825).
-record!(MediaReview { frame_rate: Option<f64>, suggestion: Option<MediaSuggestion> });
+// What the Media review page draws besides the files. An older server sends none (CL-825), or no title and number (CL-877).
+record!(MediaReview {
+    round_title: Option<String>, candidates: Option<u32>, frame_rate: Option<f64>, suggestion: Option<MediaSuggestion>,
+});
 // The agent's free text and its choice. It is advice and never a decision.
 record!(MediaSuggestion {
     disposition: String,
@@ -89,9 +91,11 @@ pub enum RequestKind {
     Media,
 }
 
+// Only the media list has `review_count`, the rounds that wait, and `review_type_count`, the types that are turned on.
 record!(NeedsYou {
     schema_version: u8, project_id: Option<String>, rows: Vec<RequestSummary>,
     open_count: String, snoozed_count: String, answered_count: String,
+    review_count: Option<String>, review_type_count: Option<String>,
     has_more: bool, next_cursor: Option<String>,
 });
 record!(RequestDetail {

@@ -30,6 +30,23 @@ async fn workspace_media_stage_keeps_columns_and_uses_the_round_ticket() {
     assert_eq!(result["sources"][1], json!({"object_id":existing}));
 }
 
+/// CL-879: the claim folder has the ticket's internal ID, and the caller gives the key.
+#[tokio::test]
+async fn a_ticket_key_stages_a_claim_file_by_selector_and_by_absolute_path() {
+    let source = json!({"kind":"attempt_evidence","task_id":"ticket","attempt_id":"claim","path":"review.patch"});
+    let path = "/tmp/checklist-evidence/ticket/claim/evidence/review.patch";
+    for (field, file) in [("source", source), ("path", json!(path))] {
+        let mut args = json!({"project_id":"project","task_id":"T-7"});
+        args[field] = file;
+        let read = json!({"data":{"id":"ticket","key":"T-7","project_id":"project"}});
+        let read = Some(Reply::Json("200 OK", read));
+        let upload = ("attachment", Some("ticket"));
+        let (staged, ids) = verify_staging(Asset::Attachment, args, read, upload).await;
+        assert_eq!(staged["task_id"], "ticket");
+        assert_eq!(staged["staged_upload"], json!(ids.upload));
+    }
+}
+
 #[tokio::test]
 async fn workspace_import_stages_for_preview_and_commit() {
     let mut args = json!({"project_id":"project","path":"review.patch",
@@ -58,9 +75,18 @@ async fn verify_staging(
         upload: Uuid::new_v4(),
         object: Uuid::new_v4(),
     };
-    let (session, requests) =
-        scripted_server_with(|origin| read.into_iter().chain(replies(origin, &ids)).collect())
-            .await;
+    let (session, requests) = scripted_server_with(|origin| {
+        // The server publishes an attachment itself, so the broker sends no commit.
+        let count = if matches!(asset, Asset::Attachment) {
+            3
+        } else {
+            5
+        };
+        read.into_iter()
+            .chain(replies(origin, &ids).into_iter().take(count))
+            .collect()
+    })
+    .await;
     let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
         "params":{"name":asset.name(),"arguments":args}});
     assert!(Asset::local_call(&request).is_some());
@@ -164,7 +190,7 @@ async fn workspace_media_checks_the_remaining_total_before_each_copy() {
     let source: Arc<dyn SourceCapture> = limited.clone();
     let mut args = json!({"project_id":"project","round_id":"round",
         "sources":[{"path":"one.wav"},{"path":"two.wav"}]});
-    let Ok(sources) = take_media_files(&mut args, &json!(Uuid::nil())) else {
+    let Ok(sources) = take_media_files(args.as_object_mut().unwrap(), &json!(Uuid::nil())) else {
         panic!("media sources were refused");
     };
     let files = ProjectFiles {
@@ -177,7 +203,9 @@ async fn workspace_media_checks_the_remaining_total_before_each_copy() {
     let total = BYTES.len() as u64 * 3 / 2;
     let mut verify = async |_| Ok(None);
     let mut check = LiveBinding::new(Some(&source), &mut verify);
-    let result = files.media(&mut args, sources, total, &mut check).await;
+    let result = files
+        .media(args.as_object_mut().unwrap(), sources, total, &mut check)
+        .await;
     assert!(matches!(result, Err(CaptureFailure::Refused(code)) if code == "CAPACITY_EXCEEDED"));
     assert_eq!(
         *limited.0.lock().unwrap(),
@@ -234,8 +262,9 @@ async fn run_stage(
 ) -> Result<Value, CaptureFailure> {
     let mut verify = async |_| Ok(None);
     let mut check = LiveBinding::new(Some(source), &mut verify);
-    stage(
-        asset,
+    let binding = super::super::local_asset::tests::worker_binding();
+    super::super::local_asset::stage_fresh(
+        (asset, &binding),
         source,
         session,
         (args.as_object().unwrap().clone(), request),

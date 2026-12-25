@@ -217,7 +217,9 @@ impl MeasuredFixture {
             .connect_with(endpoint.clone().database(&db))
             .await
             .unwrap();
-        Store::migrate(&setup_pool).await.unwrap();
+        Store::migrate(&setup_pool, checklist_store_migrations::migrator())
+            .await
+            .unwrap();
         let identity = Identity {
             server_id: Uuid::new_v4(),
             incarnation: Uuid::new_v4(),

@@ -650,6 +650,12 @@ and a prompt to retry after the first turn. Other refusals include
 `CODEX_THREAD_REQUIRED`, `AMBIGUOUS_SESSION`, `CODEX_WORKSPACE_MISMATCH` and
 `CODEX_ROLLOUT_UNPROVEN`.
 
+For a Claude call the host reads at most 32,768 entries of the project's transcript
+folder and of each subagent folder in it. A larger folder refuses every call with
+`TRANSCRIPT_LIMIT`, because an unread entry could hold the same call (CL-878). A new
+conversation in that folder is refused too. Raise `MAX_DIR_ENTRIES`, or archive old
+transcripts with the owner's word.
+
 A pooled channel holds up to 64 conversation enrollments. When an identified
 new caller reaches that limit, the host takes one bounded inventory of rollout
 names still held by the pinned provider. The channel returns detached entries

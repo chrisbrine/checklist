@@ -164,7 +164,20 @@ Media target selection comes from either a visible exact ticket attachment or a 
 
 ### Media review page
 
-The page plays every waiting take in its card (CL-825). The owner decides in the Mac app, and the page says so.
+Media review is a tab of the project, beside Tickets and Epics (owner, 24 December 2026; CL-877). A project has it when a review type is turned on or a review waits. The tab shows how many reviews wait, not how many items they have. The page shows every item that waits, by round, with its pictures side by side and without a press. Clips play in their cards (CL-825). The owner decides in the Mac app, and the page says so in one line.
+
+The list has two numbers of its own: `review_count`, the rounds with an open item, and `review_type_count`, the review types that are turned on. An older server sends neither. Then the page counts the rounds itself and always shows the tab.
+
+**The web edge must know every query name.** The edge (Fleet `stacks/checklist/web-active.caddy.tmpl`, matcher `@api`) answers an unknown path or query name with 404 by itself. The gateway and the server never log such a read. Media review never worked on the live site until CL-877, because the edge did not know `owner_inbox_kind`. `apps/web/testing/edge.js` has a copy of the rules. `edge.test.js` checks every read of the page against it, and the test server refuses what the edge refuses. Change the edge and the copy together, and release the edge rule before a page that needs it.
+
+Still pictures follow the Mac app's page for them (CL-876, [ui.md](ui.md)):
+
+- All candidates and the approved picture stand in one row while each is at least 180 px wide, else in two columns. The page never scrolls sideways.
+- Candidates go by their file names when those are two or more plain words and tell all of them apart, in the order of these names. Else each has its number.
+- Items stand in the order of the Mac app: by title and then by ID, both compared by bytes. So `Card 10` stands before `Card 2`, and small letters after capitals.
+- They have no Play or Pause.
+
+A refused list says that the server refused it, and the tab stays without a number. A refused picture says so in its place. The page never says that no review waits when it could not read the list. It reads a refused list again by itself after 1 to 10 seconds, also when the owner has just opened the tab. The details of an item say `no longer waits` after its round was canceled or decided. While the list has more items than are loaded, the page cannot know this, and the details keep `open`.
 
 A media row of `/v1/workspace?surface=requests&owner_inbox_kind=media` lists its files in `originals`, in the order of the Mac card: by candidate, then as the candidate lists them. For a reader with `needs_you_read` and `media_read` on the project, it also carries:
 
@@ -173,6 +186,8 @@ A media row of `/v1/workspace?surface=requests&owner_inbox_kind=media` lists its
 | `originals[].reference` | `{place, label}` when the file fills a reference slot of the review type's layout: its place in the order of the layout, from 1, and the label of the slot. A file without it is a take. |
 | `originals[].candidate` | The place of the file's candidate, from 1, when the owner chooses between several. |
 | `originals[].take` | Whether the file stands in the slot of the take itself (`primary_slot_id`). Absent when the layout does not name that slot. |
+| `review.round_title` | The title of the item's round, at most 512 characters. |
+| `review.candidates` | How many candidates the item has, also those without a picture. |
 | `review.frame_rate` | The rate that the item or its layout states, 1 to 240. Without one, a clip keeps its own rate. |
 | `review.suggestion` | The current agent suggestion: `disposition`, `note` (at most 4,000 characters) and `source` (`agent` or `check`). It is current by the same tests as in the Mac app: review basis, target, and not dismissed. |
 
@@ -184,15 +199,16 @@ A take that the page cannot draw keeps its place and says why there, for example
 
 - A card starts its clips by itself, muted, in a loop, and together, at the stated rate. Play and a return into view start two clips together again. With reduced motion they wait for Play. One button stops a card, another one all takes.
 - The page measures a clip's own rate from its first frames, and runs a clip above 45 frames a second slowly for that moment. Frames before and after a restart of the clip are never counted together. Then it sets the speed.
-- Only cards in view load and play, and a hidden tab does neither. A clip that still loads when its card leaves the view is let go, and loads again later. The page keeps the files of the cards in view and of at most 12 others. A refresh keeps the players and the scroll place.
+- Only cards in view load and play, and a hidden tab does neither. A card is in view with a fifth of its height, or when it covers two fifths of the window. A clip that still loads when its card leaves the view is let go, and loads again later. The page keeps the files of the cards in view and of at most 12 others. A refresh keeps the players and the scroll place.
 - One file loads at a time, until the browser asks for nothing more. The gateway answers two media requests of a reader at a time, and refuses a third one with 429. A long clip asks for more while it plays, so a third card waits while two such clips play.
 - A refused answer or one that breaks off is asked for again after 1, 2, 4, 8 and 15 seconds, without a press. Then the card says why nothing plays, and offers Retry. A clip gets these tries back only when all of it has loaded.
+- Known: after five refused answers in a row the pauses add up to 30 seconds. The last one alone is 15 seconds, also when the server is free again before that.
 - A clip that brings no data for 30 seconds and cannot go on playing is given up in the same way. Data that comes starts the time again.
 - Bytes come only from the media original route, with the listed version and digest. The content security policy does not change.
 - The note of a suggestion is shown as plain text. The card calls it advice, not a decision.
 - A file that does not load or play leaves its reason in its place, with Download, and with Retry where another try can help.
 
-`apps/web/takes-browser.test.js` and `takes-loading.test.js` open the page in a local Chromium. The first one reads the drawn frames of one-second H.264 clips, the second one has a server with the limit of the gateway. They need ffmpeg, a Chromium of Playwright or `CHECKLIST_BROWSER`, and a built package. Without them they are skipped. A test that reads frames against the clock has a second browser with plain clips beside the page. When those play well, the fault is the page's. When they stutter too, the test looks again, and at last is skipped with the numbers. `server/scripts/affected.sh` runs the web tests through `apps/web/testing/every-test.js`, which fails for a skipped test and names it. `node --test` alone does not.
+`apps/web/stills-browser.test.js` opens a round of still pictures of 1024 x 1024 at the size of a phone. `takes-browser.test.js` and `takes-loading.test.js` open the page with clips in a local Chromium. The first one reads the drawn frames of one-second H.264 clips, the second one has a server with the limit of the gateway. All three need ffmpeg, a Chromium of Playwright or `CHECKLIST_BROWSER`, and a built package. Without them they are skipped. A test that reads frames against the clock has a second browser with plain clips beside the page. When those play well, the fault is the page's. When they stutter too, the test looks again, and at last is skipped with the numbers. `server/scripts/affected.sh` runs the web tests through `apps/web/testing/every-test.js`, which fails for a skipped test and names it. `node --test` alone does not.
 
 ### Browser transfer authority
 

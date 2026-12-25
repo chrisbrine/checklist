@@ -142,7 +142,9 @@ async fn create_migrated_template(endpoint: &PgConnectOptions) -> String {
         .connect_with(endpoint.clone().database(&tpl))
         .await
         .unwrap();
-    Store::migrate(&pool).await.unwrap();
+    Store::migrate(&pool, checklist_store_migrations::migrator())
+        .await
+        .unwrap();
     sqlx::query(
         "DO $$ DECLARE r record; BEGIN \
            FOR r IN SELECT n.nspname, c.relname FROM pg_class c \

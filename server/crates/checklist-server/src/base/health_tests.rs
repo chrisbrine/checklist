@@ -142,7 +142,9 @@ async fn check_store_transitions(pool: &sqlx::PgPool, client: &reqwest::Client, 
 }
 
 async fn initialize_store(pool: &sqlx::PgPool) {
-    Store::migrate(pool).await.unwrap();
+    Store::migrate(pool, checklist_store_migrations::migrator())
+        .await
+        .unwrap();
     Store::initialize(
         pool,
         Identity {

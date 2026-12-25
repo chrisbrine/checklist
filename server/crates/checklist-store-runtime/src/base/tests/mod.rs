@@ -134,8 +134,12 @@ impl Fixture {
             .connect(&url)
             .await
             .unwrap();
-        Store::migrate(&pool).await.unwrap();
-        Store::migrate(&pool).await.unwrap();
+        Store::migrate(&pool, checklist_store_migrations::migrator())
+            .await
+            .unwrap();
+        Store::migrate(&pool, checklist_store_migrations::migrator())
+            .await
+            .unwrap();
         Store::initialize(&pool, identity, mode).await.unwrap();
         let store = Store::for_verified_primary(pool.clone(), identity, AdmissionKey::new(key));
         store.prepare_event_window().await.unwrap();

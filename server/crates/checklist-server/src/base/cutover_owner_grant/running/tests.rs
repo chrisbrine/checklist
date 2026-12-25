@@ -178,7 +178,9 @@ async fn multi_project_run_commits_valid_entries_around_a_refusal(pool: PgPool) 
 }
 
 async fn seed(pool: &PgPool, plan: &Plan) {
-    migrate(pool).await.unwrap();
+    migrate(pool, checklist_store_migrations::migrator())
+        .await
+        .unwrap();
     initialize(
         pool,
         Identity {

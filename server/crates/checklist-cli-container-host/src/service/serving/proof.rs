@@ -182,7 +182,7 @@ impl ClaudeCalls {
     ) -> Result<ConversationTarget, Unproven> {
         let target = found.map_err(|refusal| Unproven {
             refusal,
-            reason: "no single transcript holds the call, and no proved conversation can stand in",
+            reason: refusal.unproved(),
             waited,
         })?;
         if target.subagent.is_none() {

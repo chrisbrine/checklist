@@ -2,14 +2,14 @@ import {ProjectionCache} from "./cache.js";
 import {DetailPane} from "./detail-pane.js";
 import {releaseMedia} from "./dom.js";
 import {
-  announce, clearStoredNav, focusMain, readStoredNav, renderRail,
+  announce, clearStoredNav, focusMain, readStoredNav, renderRail, renderTabs,
   setHeadingIcon, setMode, setPager, setStatus, TakeDeck, ui, writeStoredNav,
 } from "./layout.js";
-import {Lane, Reader, interrupted} from "./loader.js";
+import {Lane, Reader, interrupted, settledFailure} from "./loader.js";
 import {MainPane} from "./main-pane.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
-import {MediaShelf} from "./project-view.js";
-import {BrowserSession, readPage} from "./read.js";
+import {MediaShelf, waitingReviews} from "./project-view.js";
+import {BrowserSession, ReadRefused, readPage} from "./read.js";
 import {
   applySavedNav, defaultFilters, extractNav, isUnfilteredTickets,
   parseNavHash, paths, scopedKey, scopedParts,
@@ -31,6 +31,7 @@ export function initialState() {
     expanded: new Set(),
     sessions: new Map(),
     icons: new Map(),
+    reviews: new Map(),
   };
 }
 
@@ -54,8 +55,11 @@ export class App {
     this.shelf = new MediaShelf(probe);
     this.deck = new TakeDeck(probe);
     this.iconLane = new Lane();
+    this.reviewLane = new Lane();
     this.probeLane = new Lane();
     this.probedAt = -Infinity;
+    /** Runs when a page that the owner opened could not be read. */
+    this.onFailed = () => {};
   }
 
   status(text, stale = false) { setStatus(text, stale); }
@@ -71,6 +75,7 @@ export class App {
     this.main.abort();
     this.detail.abort();
     this.iconLane.abort();
+    this.reviewLane.abort();
     this.probeLane.abort();
   }
 
@@ -133,7 +138,7 @@ export class App {
     this.paintRail();
     if (state.surface === "project" && state.project) {
       setHeadingIcon(this.icon("heading", state.project));
-      void this.loadIcon(state.project);
+      this.#learnProject(state.project);
     }
   }
 
@@ -190,6 +195,39 @@ export class App {
     if (this.state.project === projectId) setHeadingIcon(this.icon("heading", projectId));
   }
 
+  #learnProject(project) {
+    void this.loadIcon(project);
+    void this.loadReviews().catch(() => {});
+  }
+
+  /** The list behind the count of the Media review tab. That page itself reads the same list. */
+  reviewPaths() {
+    const {surface, tab, project} = this.state;
+    return surface === "project" && tab !== "media" ? [paths.mediaReviews(project, null)] : [];
+  }
+
+  /** Learn whether the project has review types and how many reviews wait. A refused list leaves the tab without a count, and its page says why. */
+  async loadReviews() {
+    const [path] = this.reviewPaths(), {project, reviews} = this.state;
+    if (!path) return true;
+    try {
+      const {data} = await this.run(this.reviewLane, signal => this.reader.json(path, "decodeNeedsYou", {project_id: project}, signal));
+      if (this.state.project === project) this.countReviews(data);
+    } catch (error) {
+      if (interrupted(error)) throw error;
+      reviews.set(project, {isShown: !settledFailure(error), count: null});
+      if (this.state.reviews === reviews && this.state.project === project) renderTabs(this.state, nav => this.go(nav));
+      if (!settledFailure(error) && !(error instanceof ReadRefused)) throw error;
+    }
+    return true;
+  }
+
+  /** `data` is null when the list was refused. An old number would be a guess then. */
+  countReviews(data) {
+    this.state.reviews.set(this.state.project, data ? waitingReviews(data) : {isShown: true, count: null});
+    renderTabs(this.state, nav => this.go(nav));
+  }
+
   projectName(id) {
     return this.state.projects.find(project => project.id === id)?.name ?? id ?? "";
   }
@@ -226,7 +264,7 @@ export class App {
   }
 
   select(row, trigger) {
-    if (["inbox", "media"].includes(this.state.surface)) {
+    if (row.form_revision) {
       return this.open({kind: "request", project: row.project_id, id: row.id, title: row.title, row}, trigger);
     }
     return this.open({kind: "ticket", project: row.project_id, id: row.id, title: `${row.key} · ${row.title}`, row}, trigger);
@@ -275,9 +313,12 @@ export class App {
     ui.shell.dataset.view = "list";
     this.paintRail();
     setHeadingIcon(state.surface === "project" ? this.icon("heading", state.project) : null);
-    if (state.surface === "project") void this.loadIcon(state.project);
+    if (state.surface === "project") this.#learnProject(state.project);
     focusMain();
-    return quiet(this.main.load("enter"));
+    return quiet(this.main.load("enter").then(result => {
+      if (result instanceof Error) this.onFailed(result);
+      return result;
+    }));
   }
 
   /** Apply ticket filters. A project-scoped status, tag, Epic or Triage chosen in All Tickets opens

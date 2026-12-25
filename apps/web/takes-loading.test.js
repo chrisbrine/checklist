@@ -198,7 +198,8 @@ test("visits and refreshes leave nothing behind", {skip}, async () => {
     for (let count = 0; count < times; count += 1) {
       await page.press("#workspace-nav button", "Needs You");
       await tab.until("no card", () => !document.querySelector(".take-card"));
-      await page.press("#workspace-nav button", "Media review");
+      await page.press("#projects button", "Project one");
+      await page.press("#tabs button", "Media review (1)");
       await tab.until("a take", () => globalThis.videos()[0]?.currentTime > 0);
     }
   };

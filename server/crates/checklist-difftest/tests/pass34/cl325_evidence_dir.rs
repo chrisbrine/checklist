@@ -184,12 +184,12 @@ async fn assert_stage_evidence_and_refuse_scratch(
         "project_id": PROJECT, "task_id": TASK_1,
         "source": {"kind": "attempt_evidence", "task_id": TASK_1, "attempt_id": att_id, "path": "scratch/scratch.log"}
     }).as_object().unwrap().clone();
-    assert!(matches!(take_source_wire(&mut rel_scratch, true), Err(AssetWireError::Detailed { code: "SCRATCH_EVIDENCE_REFUSED", .. })));
+    assert!(matches!(take_source_wire(&mut rel_scratch), Err(AssetWireError::Detailed { code: "SCRATCH_EVIDENCE_REFUSED", .. })));
 
     let mut abs_scratch = json!({
         "project_id": PROJECT, "task_id": TASK_1, "path": sc_file.to_string_lossy()
     }).as_object().unwrap().clone();
-    assert!(matches!(take_source_wire(&mut abs_scratch, true), Err(AssetWireError::Detailed { code: "SCRATCH_EVIDENCE_REFUSED", .. })));
+    assert!(matches!(take_source_wire(&mut abs_scratch), Err(AssetWireError::Detailed { code: "SCRATCH_EVIDENCE_REFUSED", .. })));
 }
 
 fn verify_non_blocking_accidental_output_warnings() {

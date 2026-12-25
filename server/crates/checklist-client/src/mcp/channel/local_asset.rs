@@ -1,10 +1,10 @@
 use super::super::{Mcp, ToolIntent, intent_digest, request_limits::check_asset_forward_size};
 use super::SourceCapture;
-use super::source::{CaptureFailure, failure_reply, refusal};
+use super::source::{CaptureFailure, failure_reply, invalid_field, refusal};
 use super::source_upload::{complete_upload, object_command, send_put, transfer_request};
 use crate::commands::{BrokerBinding, Digest, Error, Session};
 pub(super) use checklist_client_transport::mcp::asset_input::Asset;
-use checklist_client_transport::mcp::asset_input::{ExternalRefInput, LocalInput, reservation};
+use checklist_client_transport::{mcp::{asset_input::{ExternalRefInput, LocalInput, reservation}, intent::intent_failure}, source::selection::lookup_failure};
 #[cfg(unix)]
 use checklist_client_transport::mcp::asset_input::inspect_external_ref_data;
 #[cfg(unix)]
@@ -31,10 +31,10 @@ pub(super) async fn exchange(
 ) -> Value {
     let id = request["id"].clone();
     if !is_valid_tool_call_rpc(&request) { return super::rpc_error(id, -32600, "Invalid Request"); }
-    let Ok(intent) = ToolIntent::parse(&mut request["params"]) else { return failure_reply(id, refusal("INVALID_INPUT")); };
+    let intent = match ToolIntent::parse(&mut request["params"]) { Ok(intent) => intent, Err(error) => return failure_reply(id, intent_failure(error)) };
     if !binding.roles.contains("worker") || !allows(&binding.capabilities, asset.name(), true) { return failure_reply(id, refusal("FORBIDDEN")); }
     let Some(source) = check.source.cloned() else { return failure_reply(id, refusal("FILE_ACCESS_REQUIRED")); };
-    let Ok(basis) = intent_digest(asset.name(), &intent.logical_args) else { return failure_reply(id, refusal("INVALID_INPUT")); };
+    let Ok(basis) = intent_digest(asset.name(), &intent.logical_args) else { return failure_reply(id, invalid_field("arguments", "values with a canonical JSON form")); };
     let stages = mcp.stages.clone();
     if matches!(asset, Asset::Attachment) && let Some(command) = intent.prior_id && !ExternalRefInput::is_external_reference(&intent.logical_args) {
         return resume::replay_attachment((mcp, &source, check), (id, request, intent, command, basis), (deadline, dispatch)).await;
@@ -76,7 +76,7 @@ async fn staged_args(
     Ok(args)
 }
 
-async fn stage_fresh(
+pub(super) async fn stage_fresh(
     (asset, binding): (Asset, &BrokerBinding), source: &Arc<dyn SourceCapture>, session: &Session,
     (logical_args, request): (serde_json::Map<String, Value>, &Value),
     (deadline, check): (Instant, &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>),
@@ -85,11 +85,24 @@ async fn stage_fresh(
         return stage_external_reference(binding, source, logical_args, request, (deadline, check)).await;
     }
     if matches!(asset, Asset::Attachment | Asset::Icon) {
-        let args = LocalInput::new(asset, logical_args)?;
+        let args = local_input(asset, logical_args, session, check).await?;
         check_forward_size(&args, asset, request)?;
         return upload(args, asset, source, session, (deadline, check)).await;
     }
     super::project_assets::stage(asset, source, session, (logical_args, request), (deadline, check)).await
+}
+
+/// Read the caller's arguments. A ticket key becomes the internal ID that names a claim folder.
+async fn local_input(
+    asset: Asset, args: serde_json::Map<String, Value>, session: &Session,
+    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Result<LocalInput, CaptureFailure> {
+    let mut input = LocalInput::new(asset, args)?;
+    if let Some(ticket) = input.unresolved_ticket() {
+        let ticket = check.send(session.ticket(&input.project, ticket)).await.map_err(lookup_failure)?;
+        input.resolve_ticket(&ticket);
+    }
+    Ok(input)
 }
 
 async fn stage_external_reference(
@@ -100,7 +113,7 @@ async fn stage_external_reference(
     check.verify().await?;
     let root_fp = binding.root_fingerprint.to_string();
     let projected = input.stage_hash(source, (&binding.workspace_id, &root_fp), deadline).await?;
-    check_asset_forward_size(request, projected.clone()).map_err(|_| refusal("INVALID_INPUT"))?;
+    check_asset_forward_size(request, projected.clone())?;
     Ok(projected)
 }
 
@@ -126,7 +139,7 @@ pub(super) async fn inspect_external_reference(
 
 fn check_forward_size(args: &LocalInput, asset: Asset, request: &Value) -> Result<(), CaptureFailure> {
     let projected = args.staged_arguments(asset, Digest::hash(b""), &Uuid::nil().to_string());
-    check_asset_forward_size(request, projected).map_err(|_| refusal("INVALID_INPUT"))
+    check_asset_forward_size(request, projected)
 }
 
 async fn upload(

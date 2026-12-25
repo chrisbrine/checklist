@@ -12,7 +12,7 @@ pub use projection::Projection;
 use checklist_client_transport::command::{
     Admission, CommandRequest, canonical_id, safe_segment, validate_name,
 };
-use checklist_client_transport::http::{Clients, origin_request, read_reply};
+use checklist_client_transport::http::{Clients, origin_request, read_reply, read_success};
 use checklist_client_transport::{Error, health::Trust};
 use checklist_domain::identity::Origin;
 use reqwest::{
@@ -257,6 +257,13 @@ impl Session {
                 admission.proof(),
             )
             .await
+    }
+
+    /// Read one ticket by its internal ID or its key, with the attempt that can capture sources.
+    pub async fn ticket(&self, project: &str, ticket: &str) -> Result<Value, Error> {
+        let path = ["v1", "projects", project, "tickets", ticket];
+        let query = [("source_attempt".into(), "true".into())];
+        read_success(self.request_with_query(Method::GET, &path, &query)).await
     }
 
     pub async fn command_status(&self, id: &str) -> Result<Value, Error> {

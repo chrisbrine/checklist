@@ -2,7 +2,7 @@ use super::super::request_limits::check_asset_forward_size;
 use super::{
     LiveBinding, SourceCapture,
     local_asset::{Asset, put},
-    source::{CaptureFailure, refusal},
+    source::{CaptureFailure, invalid_field, refusal},
     source_upload::complete_upload,
 };
 use crate::commands::Session;
@@ -28,13 +28,14 @@ pub(super) async fn stage(
     asset: Asset,
     source: &Arc<dyn SourceCapture>,
     session: &Session,
-    (args, request): (Map<String, Value>, &Value),
+    (mut args, request): (Map<String, Value>, &Value),
     (deadline, check): (
         Instant,
         &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
 ) -> Result<Value, CaptureFailure> {
-    let project = parse_id(args.get("project_id")).ok_or_else(invalid)?;
+    let project = parse_id(args.get("project_id"))
+        .ok_or_else(|| invalid_field("project_id", "the enrolled project ID"))?;
     let files = ProjectFiles {
         asset,
         source,
@@ -43,32 +44,31 @@ pub(super) async fn stage(
         deadline,
     };
     let placeholder = json!(Uuid::nil());
-    let mut normalized = Value::Object(args);
     if matches!(asset, Asset::Media) {
-        let sources = take_media_files(&mut normalized, &placeholder)?;
-        check_asset_forward_size(request, normalized.clone()).map_err(|_| invalid())?;
+        let sources = take_media_files(&mut args, &placeholder)?;
+        check_asset_forward_size(request, json!(args))?;
         files
-            .media(&mut normalized, sources, MAX_SELECTED_BYTES, check)
+            .media(&mut args, sources, MAX_SELECTED_BYTES, check)
             .await?;
     } else {
-        let file = take_import_file(&mut normalized)?;
-        normalized["staged_upload"] = placeholder;
-        check_asset_forward_size(request, normalized.clone()).map_err(|_| invalid())?;
+        let file = take_import_file(&mut args)?;
+        args.insert("staged_upload".into(), placeholder);
+        check_asset_forward_size(request, json!(args))?;
         let (upload, _, _) = files.publish(file, None, asset.max_bytes(), check).await?;
-        normalized["staged_upload"] = json!(upload);
+        args["staged_upload"] = json!(upload);
     }
-    Ok(normalized)
+    Ok(Value::Object(args))
 }
 
 impl ProjectFiles<'_> {
     async fn media(
         &self,
-        args: &mut Value,
+        args: &mut Map<String, Value>,
         sources: Vec<(usize, WorkspaceFile)>,
         mut remaining: u64,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(), CaptureFailure> {
-        let round = parse_id(args.get("round_id")).ok_or_else(invalid)?;
+        let round = parse_id(args.get("round_id")).ok_or_else(invalid_round)?;
         let task = self.round_ticket(round, check).await?;
         for (index, file) in sources {
             let (_, object, size) = self
@@ -96,13 +96,13 @@ impl ProjectFiles<'_> {
         );
         let data: Value = check.send(crate::commands::read_success(request)).await?;
         if data["project_id"] != self.project || data["id"] != round || data["state"] != "draft" {
-            return Err(invalid());
+            return Err(invalid_round());
         }
         match data.get("task_id") {
             None | Some(Value::Null) => Ok(None),
             value => parse_id(value)
                 .map(|id| Some(id.into()))
-                .ok_or_else(invalid),
+                .ok_or_else(invalid_round),
         }
     }
 
@@ -159,8 +159,8 @@ fn parse_id(value: Option<&Value>) -> Option<&str> {
         .filter(|id| identifier_valid(id))
 }
 
-fn invalid() -> CaptureFailure {
-    refusal("INVALID_INPUT")
+fn invalid_round() -> CaptureFailure {
+    invalid_field("round_id", "the ID of a draft media round in this project")
 }
 
 #[cfg(test)]

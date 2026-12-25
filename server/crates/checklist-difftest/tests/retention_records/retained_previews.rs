@@ -48,8 +48,7 @@ pub(super) async fn retention_migration_keeps_preview_with_retired_event_token()
         )
         .await
         .unwrap();
-    let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
-    migrator.dangerous_set_table_name("public._sqlx_migrations");
+    let migrator = checklist_store_migrations::migrator();
     let mut connection = pool.acquire().await.unwrap();
     migrator
         .run_direct(Some(30809), &mut *connection, false)

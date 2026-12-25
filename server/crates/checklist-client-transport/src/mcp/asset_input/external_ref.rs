@@ -1,4 +1,4 @@
-use super::super::asset::{attachment_stage_failure, take_external_source};
+use super::{super::asset::attachment_stage_failure, take_digest};
 use crate::source::{SourceCapture, failure::{CaptureFailure, refusal}};
 #[cfg(unix)]
 use crate::{StagedFile, source::failure::stage_failure};
@@ -9,10 +9,10 @@ use checklist_domain::evidence_wire::client::{
     ExternalTarget, file_inspected_content, inline_base64_content, inline_utf8_content,
 };
 use checklist_domain::{
-    evidence_wire::client::{
+    evidence_wire::{client::{
         build_workspace_reference, external_ref_arguments, external_ref_proof_input,
         extract_hashed_workspace_file, format_utc_rfc3339, validate_common_asset_args,
-    },
+    }, take_external_source_wire},
     identity::{Digest, identifier_valid},
 };
 use serde_json::{Map, Value, json};
@@ -36,10 +36,9 @@ impl ExternalRefInput {
     }
 
     pub fn new(mut args: Map<String, Value>) -> Result<Self, CaptureFailure> {
-        let invalid = || refusal("INVALID_INPUT");
-        let (path, name) = take_external_source(&mut args)?;
-        let expected = args.remove("expected_sha256").map(serde_json::from_value).transpose().map_err(|_| invalid())?;
-        validate_common_asset_args(&args, true, identifier_valid).ok_or_else(invalid)?;
+        let (path, name) = take_external_source_wire(&mut args)?;
+        let expected = take_digest(&mut args)?;
+        validate_common_asset_args(&args, true, identifier_valid)?;
         Ok(Self { path, name, expected, args })
     }
 

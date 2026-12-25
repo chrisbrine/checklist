@@ -56,7 +56,7 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
 pub async fn migrate_only() -> Result<(), Box<dyn Error>> {
     let settings = Settings::load()?;
     let pool = dependencies::database_at(&settings, settings.migration_database_url()?).await?;
-    Store::migrate(&pool)
+    Store::migrate(&pool, checklist_store_migrations::migrator())
         .await
         .map_err(|_| "database migration failed")?;
     let mut connection = pool
@@ -301,7 +301,7 @@ fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
         let probes = probes.clone();
         tokio::spawn(async move {
             if matches!(
-                timeout(Duration::from_secs(60), Store::migrate(&postgres)).await,
+                timeout(Duration::from_secs(60), Store::migrate(&postgres, checklist_store_migrations::migrator())).await,
                 Ok(Ok(()))
             ) {
                 probes.finish_starting();

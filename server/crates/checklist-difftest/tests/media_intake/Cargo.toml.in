@@ -20,6 +20,7 @@ checklist-store-core = { path = "../../crates/checklist-store-core" }
 checklist-store-identity = { path = "../../crates/checklist-store-identity" }
 checklist-store-media-authoring = { path = "../../crates/checklist-store-media-authoring" }
 checklist-store-media-intake = { path = "../../crates/checklist-store-media-intake", features = ["media-intake-test-support"] }
+checklist-store-migrations = { path = "../../crates/checklist-store-migrations" }
 checklist-store-runtime = { path = "../../crates/checklist-store-runtime", features = ["difftest-fixture", "media-intake-test-support"] }
 axum = "0.8"
 futures-util = "0.3.32"

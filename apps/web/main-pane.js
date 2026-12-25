@@ -2,12 +2,12 @@ import {rosterView, machineKey} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
 import {ticketToolbar} from "./filters-view.js";
-import {inboxPage, mediaPage} from "./inbox-view.js";
+import {inboxPage} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
-import {epicRows, infoView} from "./project-view.js";
+import {epicRows, followReview, infoView, mediaPage} from "./project-view.js";
 import {ReadRefused} from "./read.js";
-import {paths, scopedKey} from "./routes.js";
+import {paths, placeOf, scopedKey} from "./routes.js";
 import {defaultRowHeight, ticketSections, virtualThreshold} from "./tickets-view.js";
 
 const maxAutoFills = 12;
@@ -21,9 +21,9 @@ function spec(app, ticketOptions = null) {
   const refreshFacets = ticketOptions?.facets !== "none";
   if (state.surface === "all") return {kind: "tickets", title: "All Tickets", build: c => paths.allTickets(state.filters, c, ticketOptions), decoder: "decodeAllTickets", scope: all, refreshFacets};
   if (state.surface === "inbox") return {kind: "inbox", title: "Needs You", build: c => paths.inbox(state.inbox, c), decoder: "decodeNeedsYou", scope: state.inbox.project ? {project_id: state.inbox.project} : all};
-  if (state.surface === "media") return {kind: "media", title: "Media review", build: c => paths.mediaReviews(c), decoder: "decodeNeedsYou", scope: all};
   if (state.surface === "agents") return {kind: "agents", title: "Agents", build: c => paths.roster(c), decoder: "decodeAgentsRoster", scope: all};
   if (state.tab === "epics") return {kind: "epics", title: `${name} · Epics`, build: c => paths.epics(state.project, c), decoder: "decodeEpics", scope: local};
+  if (state.tab === "media") return {kind: "media", title: `${name} · Media review`, build: c => paths.mediaReviews(state.project, c), decoder: "decodeNeedsYou", scope: local};
   if (state.tab === "info") return {kind: "info", title: `${name} · Info`};
   return {kind: "tickets", title: `${name} · Tickets`, build: c => paths.tickets(state.project, state.filters, c, ticketOptions), decoder: "decodeRichTickets", scope: local, refreshFacets};
 }
@@ -49,18 +49,20 @@ export class MainPane {
     this.loadingMore = false; this.autoFills = 0; this.triageLoads = new Map();
   }
   #facetCache = new Map();
-  #raf = null;
-  #scrollRaf = null;
+  #raf = null; #scrollRaf = null;
   #lastVirtualBand = null;
+  /** The place whose content the list shows. While another one loads, the list still has the old one. */
+  #listed = null;
 
   abort() {
     for (const lane of [this.lane, this.moreLane, this.machines, this.triageLane]) lane.abort();
     this.loadingMore = false;
   }
 
-  clear() {
+  /** `place` is what the list shows from now on without a page: a refusal or Info. */
+  clear(place = null) {
     this.page = this.next = this.loadMoreError = this.#lastVirtualBand = null;
-    this.loadingMore = false; this.autoFills = 0; this.triageLoads.clear(); this.#facetCache.clear();
+    this.#listed = place; this.loadingMore = false; this.autoFills = 0; this.triageLoads.clear(); this.#facetCache.clear();
   }
 
   /** Forget cached project facets when taxonomy, epics or triages change (hook for live.js). */
@@ -123,6 +125,8 @@ export class MainPane {
     const current = this.#currentSpec();
     ui.mainHeading.textContent = current.title;
     renderTabs(this.app.state, nav => this.app.go(nav));
+    // The list still shows the place before. Its pages are no start for a background read, a live change or more rows of this one.
+    if (this.#listed && this.#listed !== placeOf(this.app.state)) this.page = this.next = null;
     if (mode !== "passive") this.#resetBeforeLoad();
     const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
       || this.app.state.projects.find(p => p.id === this.app.state.project)?.tickets_readable;
@@ -159,8 +163,7 @@ export class MainPane {
   #resetBeforeLoad() {
     this.moreLane.abort(); this.triageLane.abort();
     this.loadingMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null;
-    this.triageLoads.clear();
-    setStatus("Loading…");
+    this.triageLoads.clear(); setStatus("Loading…");
   }
 
   #facetsStale(current) { return current.kind === "tickets" && !current.refreshFacets && !this.#facetCache.has(this.#facetKey()); }
@@ -170,7 +173,8 @@ export class MainPane {
       let next = await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal);
       if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
       this.page = this.#applyCachedFacets(next);
-      this.next = this.page.next; this.loadMoreError = null;
+      this.next = this.page.next; this.loadMoreError = null; this.#listed = placeOf(this.app.state);
+      if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
       if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
       this.render(mode);
@@ -245,13 +249,14 @@ export class MainPane {
 
   #failed(error, mode) {
     if (interrupted(error)) throw error;
-    if (mode === "passive" && !settledFailure(error)) { setStatus(failureText(error), true); throw error; }
-    this.clear();
-    ui.toolbar.replaceChildren();
-    ui.list.replaceChildren(note(failureText(error), "warning"));
-    setPager({hasMore: false});
-    setStatus("");
+    const isPassive = mode === "passive" && !settledFailure(error), place = placeOf(this.app.state);
+    if (isPassive && this.#listed === place) { setStatus(failureText(error, true), true); throw error; }
+    this.clear(place);
+    if (this.app.state.surface === "project" && this.app.state.tab === "media") this.app.countReviews(null);
+    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true, false), "warning"));
+    setPager({hasMore: false}); setStatus("");
     if (mode === "enter") ui.mainHeading.focus();
+    if (isPassive) throw error;
     return settledFailure(error) ? true : error;
   }
 
@@ -274,9 +279,9 @@ export class MainPane {
       parts[name] = res.value;
       failure ??= res.failure;
     }
-    this.clear();
+    this.clear(placeOf(this.app.state));
     ui.toolbar.replaceChildren();
-    replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce});
+    replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce, placed: () => this.app.deck.place()});
     setPager({hasMore: false});
     setStatus(failure ? failureText(failure) : "", Boolean(failure));
     if (mode === "enter") ui.mainHeading.focus();

@@ -114,7 +114,7 @@ async fn counter_summary(conn: &mut PgConnection, project: &str) -> (i64, i64) {
 
 pub(crate) async fn event_fence_counters_stay_exact() {
     let pool = disposable_pool("b3-counters").await;
-    checklist_store_core::migrate(&pool)
+    checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
         .await
         .expect("migrate latest");
     seed_base_store(&pool).await;
@@ -232,7 +232,7 @@ const PLAN_CASES: [(&str, &str, &[&str], &[&str]); 10] = [
 
 pub(crate) async fn non_board_read_plans_use_indexes() {
     let pool = disposable_pool("b3-plans").await;
-    checklist_store_core::migrate(&pool)
+    checklist_store_core::migrate(&pool, checklist_store_migrations::migrator())
         .await
         .expect("migrate latest");
     seed_base_store(&pool).await;

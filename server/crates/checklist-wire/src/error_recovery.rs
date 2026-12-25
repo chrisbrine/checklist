@@ -142,7 +142,7 @@ const A_DEF: &str = "No write applied. Fix inputs, scope, or request size (check
 const A_AGAIN: &str = "Rejected before execution; no write occurred. Send the identical call again. Check service_info if it is refused again.";
 const A_PROOF: &str = "Rejected before execution; no write occurred. Follow the next step in the message, then send the identical call again.";
 const A_RO: &str = "Rejected before execution; no write occurred. Repeating on this read-only CLI channel does not help; run mutating tools from an active agent MCP session instead.";
-const PROOF: &str = "NO_SESSION_ID AMBIGUOUS_SESSION CODEX_THREAD_REQUIRED CODEX_ROLLOUT_MISSING CODEX_ROLLOUT_UNPROVEN CODEX_WORKSPACE_MISMATCH";
+const PROOF: &str = "NO_SESSION_ID AMBIGUOUS_SESSION TRANSCRIPT_LIMIT CODEX_THREAD_REQUIRED CODEX_ROLLOUT_MISSING CODEX_ROLLOUT_UNPROVEN CODEX_WORKSPACE_MISMATCH";
 /// Retryable refusals of a container channel. Their message names the next step.
 const CHANNEL: &str = "HOST_UNAVAILABLE UNKNOWN_CONTAINER WRONG_CONTAINER WRONG_USER UNKNOWN_SHIM UNKNOWN_PROCESS EXTRA_HOLDER NO_WORKSPACE FOLDER_ROUTE_CHANGED CODEX_SHARED_MODE_DISABLED";
 const STALE: &str = "REVISION_CONFLICT CURSOR_RESET CLAIM_CONFLICT STALE_CLAIM CLAIM_RECOVERY_REQUIRED EVIDENCE_STALE REVIEW_TARGET_MISMATCH POLICY_CHANGED POLICY_ACK_REQUIRED CHECKPOINT_REQUIRED RECIPIENT_CHANGED TARGET_CHANGED MEDIA_BASIS_CHANGED MEMBERSHIP_CONFLICT BULK_CONFLICT DEPENDENCY_UNSATISFIED IMPORT_ROLLBACK_CHANGED RECOVERY_REQUIRED";

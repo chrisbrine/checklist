@@ -5,13 +5,11 @@ from pathlib import Path
 STORE_FACADE = "checklist-store"
 STORE_PREFIX = f"{STORE_FACADE}-"
 STORE_CORE = "checklist-store-core"
+STORE_MIGRATIONS = "checklist-store-migrations"
 STORE_RUNTIME = "checklist-store-runtime"
 STORE_FOUNDATION = frozenset({
-    STORE_CORE,
-    "checklist-store-admission",
-    "checklist-store-events",
-    "checklist-store-identity",
-    STORE_RUNTIME,
+    STORE_CORE, STORE_MIGRATIONS, STORE_RUNTIME,
+    "checklist-store-admission", "checklist-store-events", "checklist-store-identity",
 })
 # Cross-area dispatch and runtime facades. Package builds/tests propagate
 # through all Cargo reverse-dependents, while area store crates match difftest
@@ -34,7 +32,7 @@ STORE_GATE_SPECS = {
     "deployed_edge": (None, ("edge", "checklist-api", "checklist-server"), ()),
     "mac_supervisor": (None, (), ()),
     "assembly": ("identity", ("difftest", "checklist-client", "object_operations", "edge"), ()),
-    "store_admission": (None, (STORE_CORE, STORE_RUNTIME, "checklist-quality-compiler"), (
+    "store_admission": (None, (STORE_CORE, STORE_MIGRATIONS, STORE_RUNTIME, "checklist-quality-compiler"), (
         "admission", "events", "activity-service", "backup-records", "records-service",
         "production-service", "project-service", "owner-service", "communication-service",
     )),
@@ -180,7 +178,7 @@ STORE_GATE_SPECS = {
         "admission", "retention", "backup-records", "records-service", "activity", "activity-service", "communication",
     )),
     # CL-712/CL-714/CL-717: reference-layout oracle, routed job wakeups and workload budgets.
-    "job_wakeups": (None, (STORE_CORE, STORE_RUNTIME, "checklist-api-registry"), ("admission", "production-service")),
+    "job_wakeups": (None, (STORE_CORE, STORE_MIGRATIONS, STORE_RUNTIME, "checklist-api-registry"), ("admission", "production-service")),
     "reference_layout": ("registry", (), ("cursors", "projects", "queues", "routing")),
     "workload_budgets": ("registry", ("object_operations", "object_recovery"), ("admission", "projects", "tickets", "project-service", "activity-service", "retention", "retention-effects", "backup-records", "production-service", "authority", "communication-service", "native", "owner", "owner-service", "project-access", "review", "review-mutations")),
     # CL-682: opt-in purge fence measurements over the retention SQL and runtime fence.

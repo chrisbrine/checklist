@@ -94,7 +94,7 @@ impl TemplateBoard {
         let (template_db, postgres_version) =
             board_setup::create_empty_db(&endpoint, "effort_tpl").await;
         let (pool, checkouts) = counted_pool(endpoint.clone().database(&template_db)).await;
-        Store::migrate(&pool).await.expect("template migrations");
+        Store::migrate(&pool, checklist_store_migrations::migrator()).await.expect("template migrations");
         let identity = Identity {
             server_id: Uuid::new_v4(),
             incarnation: Uuid::new_v4(),
