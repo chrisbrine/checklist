@@ -42,7 +42,8 @@ impl Startup {
         if configured.is_none() && !numeric_loopback(&database_url) {
             return Err("remote production primary requires pinned store identity");
         }
-        let background_pool = pool_lane(pool, 8);
+        // One holds the primary guard, one serves the maintenance turn, the others serve jobs.
+        let background_pool = pool_lane(pool, 9);
         let hint_pool = pool_lane(pool, 4);
         // Change wakes, job lane wakes and, with the web gateway, browser authority.
         let listener_pool = pool_lane(pool, 2 + u32::from(settings.web_gateway_peer.is_some()));
@@ -188,5 +189,5 @@ pub(super) fn upload_reconcile(
     source: Option<Arc<Maintenance>>,
     store: &Store,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    checklist_api::upload_reconcile::spawn(source, store.primary(), log_all)
+    checklist_api::upload_reconcile::spawn(source, store.primary(), workers::log_all)
 }

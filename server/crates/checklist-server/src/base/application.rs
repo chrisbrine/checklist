@@ -1,8 +1,11 @@
 mod backup_schedule;
+#[cfg(test)]
+mod held_maintenance_tests;
 mod listen;
 mod maintenance;
 pub(super) mod startup;
 mod transfer_profile;
+mod workers;
 use super::{
     browser_admin::Admin,
     browser_ingress::BrowserWakes,
@@ -27,11 +30,10 @@ use checklist_store_runtime::{
     identity::{IdentityService, OperatorAuthority},
     media_decisions::MediaDecisions,
     media_intake::{MediaIntake, MediaObjects},
-    production::{HealthNotes, JobLane, LaneDriver, OperationServices},
+    production::{JobLane, OperationServices},
     project_transfer::{ObjectStageReader, ProjectTransfer},
     retention_records::Retention,
 };
-use maintenance::{log_err, maintenance_turn};
 use object_store::aws::AmazonS3;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, pool::PoolConnection};
@@ -40,7 +42,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{OwnedSemaphorePermit, watch},
     task::JoinHandle,
-    time::{interval, timeout},
+    time::timeout,
 };
 use uuid::Uuid;
 
@@ -125,7 +127,7 @@ impl Application {
             startup.hint_store,
         ];
         handles.extend(startup::upload_reconcile(source, &stores[1]));
-        handles.push(tokio::spawn(workers(
+        handles.push(tokio::spawn(workers::workers(
             stores,
             worker_identity,
             (services, settings.health_notes()),
@@ -305,81 +307,6 @@ fn project_raw(extensions: &Extensions, data: &str) -> Response {
 
 fn reserve(extensions: &Extensions, bytes: usize) -> Option<OwnedSemaphorePermit> {
     extensions.get::<FrameBudget>()?.reserve(bytes).ok()
-}
-
-fn skip_tick(mut timer: tokio::time::Interval) -> tokio::time::Interval {
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    timer
-}
-
-async fn workers(
-    stores: [Arc<Store>; 3],
-    identity: Arc<IdentityService>,
-    (services, notes): (OperationServices, HealthNotes),
-    mut primary: PoolConnection<Postgres>,
-    mut lanes: LaneDriver,
-) {
-    let owner = Uuid::new_v4();
-    let day = Duration::from_secs(24 * 60 * 60);
-    let tomorrow = tokio::time::Instant::now() + day;
-    let mut timers = [
-        skip_tick(interval(Duration::from_secs(5))),
-        skip_tick(interval(Duration::from_secs(30))),
-        skip_tick(tokio::time::interval_at(tomorrow, day)),
-    ];
-    let mut schedule = backup_schedule::ScheduleTurns::new(services.backup_schedule);
-    loop {
-        let tick = next_tick(&mut timers, &lanes).await;
-        if !check_primary(&stores, &mut primary).await {
-            return;
-        }
-        let worker = &stores[1];
-        match tick {
-            Tick::Verify => (),
-            Tick::Jobs => log_all(identity.job_pass(&mut lanes, owner, &services).await),
-            Tick::Partitions => log_err(
-                worker.prepare_event_window().await,
-                "event window maintenance refused",
-            ),
-            Tick::Maintenance => maintenance_turn(worker, &mut schedule, notes).await,
-        }
-    }
-}
-
-enum Tick {
-    Verify,
-    Maintenance,
-    Partitions,
-    Jobs,
-}
-
-/// The 5 s timer keeps verifying the primary; job lanes wake on their own.
-async fn next_tick(timers: &mut [tokio::time::Interval; 3], lanes: &LaneDriver) -> Tick {
-    let [verify, maintenance, partitions] = timers;
-    tokio::select! {
-        _ = verify.tick() => Tick::Verify,
-        _ = maintenance.tick() => Tick::Maintenance,
-        _ = partitions.tick() => Tick::Partitions,
-        () = lanes.ready() => Tick::Jobs,
-    }
-}
-
-fn log_all(errors: Vec<checklist_store_core::Error>) {
-    for error in errors {
-        tracing::warn!(code = error.code(), "job worker turn refused");
-    }
-}
-
-async fn check_primary(stores: &[Arc<Store>; 3], primary: &mut PoolConnection<Postgres>) -> bool {
-    let check = sqlx::query("SELECT 1").execute(&mut **primary);
-    if !matches!(timeout(Duration::from_secs(3), check).await, Ok(Ok(_))) {
-        for store in stores {
-            store.block_primary();
-        }
-        tracing::error!("verified primary guard disconnected");
-        return false;
-    }
-    true
 }
 
 fn browser_admin(

@@ -382,13 +382,19 @@ Work health: the same 30-second turn checks the due tickets. It sends notes only
 with `work_health_notes = true`; without it the check keeps its state
 ([notes switch](../work-health.md#notes-switch-cl-829)).
 
+Background work of the HTTP process (CL-886): three loops share the guarded primary
+connection and never wait for each other. One checks the primary every 5 seconds, one
+runs the job lanes, and one runs the maintenance turn every 30 seconds, one turn at a
+time. Every pass and turn checks the primary first. The loop that finds it lost blocks
+the stores, and all three end with whatever they were doing, so a long ticket clean-up
+neither delays a job nor hides a lost primary.
+
 Media round deletion (CL-828): the search for the stored command answers that name
 the round reads every finished answer of the project once, before any fence
 (`checklist-store-retention-effects`, `receipt_scan.rs`). One statement reads 2,500
 commands or 16 MiB of payloads. A slice takes about 750 ms, and one worker pass runs up
-to five. The worker loop waits for the whole pass: for about 4 to 7 s it claims no other
-job and runs no maintenance and no primary check. Then the deletion waits 2 s and the
-others get their turn. Up to eight unfinished searches stay in the memory of the
+to five. The job loop waits for the whole pass: for about 4 to 7 s it claims no other
+job. Then the deletion waits 2 s and the others get their turn. Up to eight unfinished searches stay in the memory of the
 process; a restart or another worker starts them again. Under the corpus fence only the commands that a transaction wrote
 after the first snapshot are read again (`write_xid`, CL-682), and the exact match
 then tests each command that was found.
@@ -412,12 +418,13 @@ pool also sheds capacity above the last minute's observed peak concurrent
 use plus one spare. The spare is eligible for normal idle retirement too.
 This leaves checked-out work, advisory locks, agent sessions and streams
 intact. The other pools add fixed ceilings. The API process also opens an
-8-connection worker pool (one connection holds the primary guard), the
+9-connection worker pool (one connection holds the primary guard and one serves the
+maintenance turn), the
 4-connection delivery-hint pool and a listener pool with one connection each for
 change wakes, routed job-ready wakes (CL-714) and, with a web gateway, browser
 authority. The private recovery process adds one job-ready listener connection,
 and each transfer edge keeps 2. With an identity key and a web gateway the API
-process can reach 43 connections, the recovery process 9 (29 with an identity
+process can reach 44 connections, the recovery process 9 (29 with an identity
 key) and one edge 2: more than the 47 non-superuser slots of the production
 primary (max_connections 50, 3 reserved for superusers). Steady use is far lower:
 20 at idle on 19 December 2026 before CL-714 (15 API including 2 listeners,
