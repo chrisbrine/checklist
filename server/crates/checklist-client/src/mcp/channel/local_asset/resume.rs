@@ -2,7 +2,7 @@
 
 use super::{
     Asset, CaptureFailure, Digest, Error, LocalInput, Mcp, SourceCapture, ToolIntent,
-    check_asset_forward_size, dispatch_staged, failure_reply, invalid_field, local_input, refusal,
+    check_asset_forward_size, dispatch_staged, failure_reply, invalid_field, refusal, resolve_key,
 };
 use crate::commands::{REQUEST_TIME, mcp::channel::LiveBinding};
 use checklist_client_transport::mcp::unknown_outcome_for;
@@ -31,7 +31,7 @@ pub(super) async fn replay_attachment(
         Err(CaptureFailure::Upstream(Error::Unknown(_))) => {}
         Err(error) => return failure_reply(id, error),
     }
-    let mut local = match local_input(Asset::Attachment, intent.logical_args.clone(), &mcp.session, check).await {
+    let mut local = match LocalInput::new(Asset::Attachment, intent.logical_args.clone()) {
         Ok(local) => local,
         Err(error) => return failure_reply(id, error),
     };
@@ -39,9 +39,11 @@ pub(super) async fn replay_attachment(
         desc: intent.logical_args.get("description").and_then(Value::as_str),
         expected_sha: intent.logical_args.get("expected_sha256").and_then(Value::as_str),
     };
-    let status_reply = match fetch_command_status(mcp, check, (&id, command, &local.project), deadline).await {
-        Ok(reply) => reply,
-        Err(reply) => return reply,
+    // A failed read says nothing about the first call: its outcome stays unknown.
+    let resolved = resolve_key(&mut local, &mcp.session, check).await.is_ok();
+    let status = if resolved { fetch_command_status(mcp, check, (&id, command, &local.project), deadline).await } else { None };
+    let Some(status_reply) = status else {
+        return unknown_outcome_for(id, command, Some("attachment_add"), Some(&local.project));
     };
     let data = &status_reply["result"]["structuredContent"];
     let is_err = status_reply["result"]["isError"] == true;
@@ -57,27 +59,18 @@ pub(super) async fn replay_attachment(
     }
 }
 
+/// Read the command's receipt, or `None` when the read gives no answer.
 async fn fetch_command_status(
     mcp: &Mcp,
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     (id, command, project): (&Value, Uuid, &str),
     deadline: Instant,
-) -> Result<Value, Value> {
-    if check.verify().await.is_err() {
-        return Err(failure_reply(id.clone(), refusal("FILE_ACCESS_REQUIRED")));
-    }
+) -> Option<Value> {
     let params = json!({"name": "command_status", "arguments": {"command_id": command.to_string(), "project_id": project}});
     let req = super::super::super::http::post(&mcp.session, id, "tools/call", &params, REQUEST_TIME, Some(deadline));
-    let mut reply = match check.send(req).await {
-        Ok(reply) => reply,
-        Err(_) if check.lost => return Err(failure_reply(id.clone(), refusal("FILE_ACCESS_REQUIRED"))),
-        Err(_) => return Err(unknown_outcome_for(id.clone(), command, Some("attachment_add"), Some(project))),
-    };
+    let mut reply = check.send(req).await.ok()?;
     reply["id"] = id.clone();
-    if reply["result"].get("structuredContent").is_none() {
-        return Err(unknown_outcome_for(id.clone(), command, Some("attachment_add"), Some(project)));
-    }
-    Ok(reply)
+    reply["result"].get("structuredContent").is_some().then_some(reply)
 }
 
 fn resumable_recovery(data: &Value) -> Option<&Value> {
@@ -164,8 +157,7 @@ async fn verify_local_source(
     match local.prepare(Asset::Attachment, source, deadline).await {
         Ok((_, _, digest)) if expected_sha.is_some_and(|sha| digest.to_string() != sha) => Err(refusal("SOURCE_CHANGED")),
         Ok(_) => Ok(()),
-        Err(CaptureFailure::Refused(code)) if is_missing_local_file(&code) => Ok(()),
-        Err(CaptureFailure::RefusedDetailed { code, .. }) if is_missing_local_file(&code) => Ok(()),
+        Err(CaptureFailure::Refused(code) | CaptureFailure::RefusedDetailed { code, .. }) if is_missing_local_file(&code) => Ok(()),
         Err(err) => Err(err),
     }
 }

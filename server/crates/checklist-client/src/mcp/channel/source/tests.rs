@@ -26,20 +26,6 @@ pub(super) fn binding(provider: &str, scope: &str) -> BrokerBinding {
 }
 
 #[tokio::test]
-async fn noncurrent_attempt_is_refused_before_capture() {
-    let (session, requests) = scripted_server(vec![capture_ticket(Uuid::new_v4())]).await;
-    let mut mcp = Mcp::new(session);
-    let (reply, announced) = exchange(&mut mcp, None, Duration::from_secs(2)).await;
-    assert_eq!(structured(&reply)["error"]["code"], "STALE_CLAIM");
-    assert!(announced.is_none());
-    let requests = requests.await.unwrap();
-    assert_eq!(
-        requests[0].path,
-        "/v1/projects/project/tickets/task?source_attempt=true"
-    );
-}
-
-#[tokio::test]
 async fn source_replay_reuses_the_upload_and_registers_only_after_publication() {
     let fixture = CaptureFixture::new();
     let (mut mcp, requests) = fixture
@@ -50,7 +36,15 @@ async fn source_replay_reuses_the_upload_and_registers_only_after_publication() 
         ])
         .await;
     let replay = mcp.source_stages.keys().copied().next().unwrap();
-    let (refused, _) = exchange(&mut mcp, Some(replay), Duration::from_secs(1)).await;
+    let (mut other, budget) = (capture_request(Some(replay)), Duration::from_secs(1));
+    other["params"]["arguments"]["additional_paths"] = json!(["other.txt"]);
+    let host = SigningHost("fixture");
+    let (wrong, _) = exchange_request(&mut mcp, other, Some(replay), budget, host).await;
+    assert_eq!(
+        structured(&wrong)["error"]["details"]["field"],
+        "command_id"
+    );
+    let (refused, _) = exchange(&mut mcp, Some(replay), budget).await;
     let data = structured(&refused);
     assert_eq!(data["command_id"], json!(replay));
     assert_eq!(data["command_outcome"], "unknown");

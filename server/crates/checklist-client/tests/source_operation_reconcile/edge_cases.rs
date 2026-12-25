@@ -265,7 +265,7 @@ async fn route_admit(st: &RotationState, headers: &str) -> (&'static str, Value)
 fn mock_json(reply: MockReply) -> (&'static str, Value) {
     match reply {
         MockReply::Json(s, v) => (s, v),
-        MockReply::Check(_) => unreachable!("expected static json mock reply"),
+        _ => unreachable!("expected static json mock reply"),
     }
 }
 

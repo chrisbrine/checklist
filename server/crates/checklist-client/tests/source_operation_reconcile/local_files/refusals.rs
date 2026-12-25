@@ -1,7 +1,7 @@
 //! Each `INVALID_INPUT` of the local layer names its field and says what the field takes.
 
 use super::{TICKET, assert_field, by_selector, call, mcp_reply, send, send_one};
-use crate::harness::MockReply;
+use crate::harness::{MockReply, admit_reply};
 use checklist_domain::media_intake::MAX_ROWS;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -96,4 +96,24 @@ async fn an_incomplete_upload_record_names_command_id() {
     arguments["command_id"] = json!(Uuid::new_v4());
     let (data, _) = send_one(call("attachment_add", arguments), script).await;
     assert_field(&data, "command_id");
+}
+
+/// A write whose reply is lost twice stays unresolved. The channel keeps at most 32 of them.
+#[tokio::test]
+async fn a_new_command_beside_32_unresolved_ones_names_command_id() {
+    let script = |_: &str| {
+        let tool = json!({"name":"task_edit","inputSchema":{"type":"object","properties":{}}});
+        let lost = || MockReply::Json("503 Service Unavailable", json!({}));
+        let write = |_| [admit_reply(Uuid::new_v4()), lost(), lost()];
+        let catalog = mcp_reply(json!("checklist-catalog"), json!({"tools":[tool]}));
+        let writes = (0..32).flat_map(write);
+        std::iter::once(catalog).chain(writes).collect()
+    };
+    let edit = |title| call("task_edit", json!({"project_id":"project","title":title}));
+    let (replies, _) = send((0..33).map(edit).collect(), script).await;
+    let (last, unresolved) = replies.split_last().unwrap();
+    for data in unresolved {
+        assert_eq!(data["error"]["code"], "COMMAND_OUTCOME_UNKNOWN", "{data}");
+    }
+    assert_field(last, "command_id");
 }

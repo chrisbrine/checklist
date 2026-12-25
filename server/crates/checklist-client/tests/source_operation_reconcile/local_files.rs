@@ -1,17 +1,18 @@
 //! CL-879: a ticket key works for claim files, and a claim folder never serves another ticket.
 
 mod refusals;
+mod ticket_reads;
 
 use crate::harness::{
     ARCHIVE, FixtureIds, HttpReq, MockReply, call_shared, start_mock, test_binding, test_machine,
 };
 use checklist_client::commands::{
-    Digest,
+    Digest, Machine,
     mcp::channel::{SharedEnrollment, SourceCapture, StagedFile},
 };
 use serde_json::{Value, json};
 use std::{fs::File, io, sync::Arc, time::Duration};
-use tokio::time::Instant;
+use tokio::{task::JoinHandle, time::Instant};
 use uuid::Uuid;
 
 const TICKET: &str = "00000000-0000-0000-0000-000000000007";
@@ -48,24 +49,32 @@ impl SourceCapture for ClaimFolder {
     }
 }
 
-/// Send `calls` on one enrolled channel. Return the reply data and the requests after enrollment.
-async fn send(
-    calls: Vec<Value>,
-    script: impl FnOnce(&str) -> Vec<MockReply>,
-) -> (Vec<Value>, Vec<HttpReq>) {
+/// One enrolled channel, and the requests of its enrollment and of `script`.
+type Channel = (Machine, SharedEnrollment, JoinHandle<Vec<HttpReq>>);
+
+async fn enroll(script: impl FnOnce(&str) -> Vec<MockReply>) -> Channel {
     let ids = FixtureIds::new();
     let (origin, requests) = start_mock(|origin| {
         let enrolled = ids.enroll_replies(origin, 600, 21).into_iter();
         enrolled.chain(script(origin)).collect()
     })
     .await;
-    let mut machine = test_machine(&origin, &ids);
+    let machine = test_machine(&origin, &ids);
     let mut binding = test_binding();
     binding.capabilities.extend(TOOLS.map(String::from));
     let mut verify = async |_| Ok(None);
     let source: Arc<dyn SourceCapture> = Arc::new(ClaimFolder);
     let enrolled = SharedEnrollment::enroll(&machine, &binding, &mut verify, Some(source));
-    let mut session = enrolled.await.unwrap();
+    let session = enrolled.await.unwrap();
+    (machine, session, requests)
+}
+
+/// Send `calls` on one enrolled channel. Return the reply data and the requests after enrollment.
+async fn send(
+    calls: Vec<Value>,
+    script: impl FnOnce(&str) -> Vec<MockReply>,
+) -> (Vec<Value>, Vec<HttpReq>) {
+    let (mut machine, mut session, requests) = enroll(script).await;
     let mut replies = Vec::new();
     for call in calls {
         let budget = Duration::from_secs(5);

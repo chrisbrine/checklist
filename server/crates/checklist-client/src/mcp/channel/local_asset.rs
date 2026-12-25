@@ -23,6 +23,7 @@ mod resume;
 #[cfg(test)]
 mod resume_tests;
 pub(crate) use receipts::StageReceipts;
+pub(super) use receipts::other_call;
 
 pub(super) async fn exchange(
     asset: Asset, (mcp, binding): (&mut Mcp, &BrokerBinding),
@@ -85,24 +86,23 @@ pub(super) async fn stage_fresh(
         return stage_external_reference(binding, source, logical_args, request, (deadline, check)).await;
     }
     if matches!(asset, Asset::Attachment | Asset::Icon) {
-        let args = local_input(asset, logical_args, session, check).await?;
+        let mut args = LocalInput::new(asset, logical_args)?;
+        resolve_key(&mut args, session, check).await?;
         check_forward_size(&args, asset, request)?;
         return upload(args, asset, source, session, (deadline, check)).await;
     }
     super::project_assets::stage(asset, source, session, (logical_args, request), (deadline, check)).await
 }
 
-/// Read the caller's arguments. A ticket key becomes the internal ID that names a claim folder.
-async fn local_input(
-    asset: Asset, args: serde_json::Map<String, Value>, session: &Session,
+/// Replace a ticket key by the internal ID that names a claim folder.
+async fn resolve_key(
+    input: &mut LocalInput, session: &Session,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-) -> Result<LocalInput, CaptureFailure> {
-    let mut input = LocalInput::new(asset, args)?;
-    if let Some(ticket) = input.unresolved_ticket() {
-        let ticket = check.send(session.ticket(&input.project, ticket)).await.map_err(lookup_failure)?;
-        input.resolve_ticket(&ticket);
-    }
-    Ok(input)
+) -> Result<(), CaptureFailure> {
+    let Some(ticket) = input.unresolved_ticket() else { return Ok(()); };
+    let ticket = check.send(session.ticket(&input.project, ticket)).await.map_err(lookup_failure)?;
+    input.resolve_ticket(&ticket);
+    Ok(())
 }
 
 async fn stage_external_reference(

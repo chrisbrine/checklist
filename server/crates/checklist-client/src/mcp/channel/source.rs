@@ -3,7 +3,7 @@ use super::super::{Mcp, rpc_error, tool_error};
 #[cfg(unix)]
 use super::local_asset::{inspect_external_reference, is_external_ref_read};
 use super::{
-    local_asset::{Asset, exchange as exchange_asset},
+    local_asset::{Asset, exchange as exchange_asset, other_call},
     requested_write_id,
     source_operation::{self, Operation},
     source_upload::{SourceObject, UploadedSource},
@@ -165,7 +165,7 @@ async fn replay_source(
     }
     let pending = mcp.source_stages.get(&command).ok_or(Error::Unknown(command))?;
     if !pending.selection.matches_request(selection) {
-        return Err(refusal("INVALID_INPUT"));
+        return Err(other_call());
     }
     dispatch(Some(command)).await?;
     resume_source(mcp, binding, command, deadline, check).await
