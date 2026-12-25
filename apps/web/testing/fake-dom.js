@@ -21,6 +21,7 @@ export class FakeNode {
   setAttribute(name, value) { this.attributes.set(name, value); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   removeAttribute(name) { this.attributes.delete(name); }
+  removeEventListener() {}
   addEventListener(type, listener) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.childNodes.push(node); } }
   replaceChildren(...nodes) { for (const node of [...this.childNodes]) node.remove(); this.text = ""; this.append(...nodes); }
@@ -48,7 +49,7 @@ export class FakeNode {
 export function installDom() {
   const elements = new Map();
   globalThis.document = {
-    activeElement: null, scrollingElement: {scrollTop: 0}, createElement: tag => new FakeNode(tag),
+    activeElement: null, scrollingElement: {scrollTop: 0}, createElement: tag => new FakeNode(tag), createElementNS: (_space, tag) => new FakeNode(tag), documentElement: new FakeNode("html"), body: new FakeNode("body"),
     getElementById: id => elements.get(id) ?? elements.set(id, new FakeNode("div")).get(id),
   };
   globalThis.window = {matchMedia: () => ({matches: false}), requestAnimationFrame: run => run(), scrollTo() {}, scrollY: 0};

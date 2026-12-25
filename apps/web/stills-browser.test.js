@@ -89,9 +89,9 @@ test("a card that is much higher than the window loads its pictures", {skip}, as
 });
 
 test("on a phone held sideways the first item loads without a scroll, and the next ones wait for one", {skip}, async () => {
-  await page.open(cards(), {width: 844, height: 340, isPhone: true});
+  await page.open(cards(), {width: 844, height: 270, isPhone: true});
   const [seen, height] = await tab.run(() => { const {top, height} = document.querySelector(".take-stage").getBoundingClientRect(); return [innerHeight - top, height]; });
-  assert.ok(seen > 0 && seen < height * 0.2 && seen < 340 * 0.4, `${seen} of ${height} px are in view`);
+  assert.ok(seen > 0 && seen < height * 0.2 && seen < 270 * 0.4, `${seen} of ${height} px are in view`);
   await drawn(3);
   assert.deepEqual([...new Set(state.media.map(id => id.split("-")[0]))], ["Fire"]);
 });

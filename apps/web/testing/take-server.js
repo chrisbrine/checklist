@@ -9,6 +9,7 @@ import {setTimeout as pause} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {projectSelector} from "../routes.js";
 import {passesEdge} from "./edge.js";
+import {RoundReads} from "./round-server.js";
 
 const app = fileURLToPath(new URL("..", import.meta.url));
 export const project = "project-one";
@@ -100,11 +101,11 @@ async function sendRange(request, response, bytes, type, {speed, stall}) {
 }
 
 /** The state of a server that answers at once. */
-export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null, epics: [], units: null, asked: 0, version: 1});
+export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null, epics: [], units: null, asked: 0, version: 1, rounds: null, reads: [], views: [], failsReads: null, moreTypes: [], pageRows: undefined, examplePlaces: undefined});
 
 /** The lists of the page: Needs You is empty, and Media review has the rows. `state.types` null is a server that does not count reviews yet. */
 function workspace(url, state) {
-  const rows = url.searchParams.get("owner_inbox_kind") === "media" ? state.rows : [], counts = rows === state.rows && state.types !== null
+  const rows = url.searchParams.get("owner_inbox_kind") === "media" ? state.rows : [], counts = rows !== state.rows ? {} : state.rounds ? new RoundReads(state).waiting() : state.types !== null
     ? {review_count: String(new Set(rows.map(item => item.round_id)).size), review_type_count: state.types} : {};
   return {data: {schema_version: 1, project_id: url.searchParams.has("project_id") ? project : null, parent_id: null, has_more: false, next_cursor: null, rows,
     open_count: String(rows.length), snoozed_count: "0", answered_count: "0", ...counts}};
@@ -133,7 +134,13 @@ function ticketPage(url, state) {
     counts: {scoped: count, matched: count, categories: []}}};
 }
 
-/** Serves the page. While `state.held` is a list, each read of the reviews waits in it as a function that answers. `state.change()` tells it that a review of the project changed, `state.units` the units of the ticket lists, which are refused without it, `state.asked` counts their pages and those of the Epics, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
+/** Every file that the page can ask for: those of the waiting list, of all rounds, and of the past approved examples. */
+function originalsOf(state) {
+  const items = (state.rounds ?? []).flatMap(round => round.items);
+  return [...state.rows.flatMap(row => row.originals), ...items.flatMap(item => [...item.files, ...(item.examples ?? []).filter(Boolean).flatMap(example => example.originals)])];
+}
+
+/** Serves the page. `state.rounds` are the rounds of the project, and null stands for a server that does not know them. While `state.held` is a list, each read of the reviews waits in it as a function that answers. `state.change()` tells it that a review of the project changed, `state.units` the units of the ticket lists, which are refused without it, `state.asked` counts their pages and those of the Epics, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
  * `state.limit` how many answers may run at a time, `state.full` how many were refused for that, and `state.probes` counts reads of the projects.
  * `state.speed` and `state.stall` slow the answers down. Nothing from the byte `state.broken` on is ever sent, and `state.late` counts the requests
  * for that part. `state.isSignedOut` ends the session. */
@@ -142,8 +149,9 @@ export async function servePage(packageFolder, clips, source = app) {
   const json = (response, body) => response.writeHead(200, {"content-type": "application/json", "cache-control": "no-store"}).end(JSON.stringify(body));
   const projects = [{id: project, selector: projectSelector(project), name: "Project one", tickets_readable: true, revision: "1"}];
   const media = (request, response, id) => {
-    const file = state.rows.flatMap(item => item.originals).find(original => original.reference_id === id);
+    const file = originalsOf(state).find(original => original.reference_id === id);
     const first = Number(/^bytes=(\d+)/.exec(request.headers.range ?? "")?.[1] ?? 0);
+    const bytes = file?.bytes ?? clips.get(file?.filename);
     state.media.push(id);
     if (first >= state.broken) state.late += 1;
     if (state.active >= state.limit) {
@@ -155,12 +163,11 @@ export async function servePage(packageFolder, clips, source = app) {
     setTimeout(() => {
       const status = !file ? 404 : first >= state.broken ? 503 : state.refuse(id);
       if (status === "drop") {
-        const bytes = clips.get(file.filename);
         response.writeHead(200, {"content-type": "video/mp4", "content-length": bytes.length}).write(bytes.subarray(0, bytes.length - 400));
         return void setTimeout(() => response.destroy(), 50);
       }
       if (status) return response.writeHead(status).end();
-      return void sendRange(request, response, clips.get(file.filename), types[extname(file.filename)], state);
+      return void sendRange(request, response, bytes, types[extname(file.filename)] ?? "application/octet-stream", state);
     }, state.delay);
   };
   const list = (response, data) => (data ? json(response, {data}) : response.writeHead(409, {"content-type": "application/json"}).end('{"error":{"code":"CURSOR_RESET"}}'));
@@ -175,7 +182,7 @@ export async function servePage(packageFolder, clips, source = app) {
     },
     "/v1/events": response => {
       response.writeHead(200, {"content-type": "text/event-stream"}).write("event: ready\nid: r\ndata: {}\n\n");
-      state.change = (projection = "needs_you") => response.write(`event: change\nid: c\ndata: ${JSON.stringify({project_id: project, projection})}\n\n`);
+      state.change = (projection = "needs_you", more = {}) => response.write(`event: change\nid: c\ndata: ${JSON.stringify({project_id: project, projection, ...more})}\n\n`);
     },
     "/v1/workspace": (response, url) => json(response, workspace(url, state)),
     [`/v1/projects/${projectSelector(project)}/epics`]: (response, url) => list(response, epicPage(url, state)),
@@ -188,16 +195,23 @@ export async function servePage(packageFolder, clips, source = app) {
     return response.writeHead(200, {"content-type": file.type, "cache-control": "no-store", "content-security-policy": policy,
       "x-content-type-options": "nosniff"}).end(file.bytes);
   };
+  /** The edge lets only known paths through, and a test can take a list away. */
+  const isStopped = (url, address) => url.pathname.startsWith("/v1/") && (!passesEdge(address) || (state.isListRefused && url.searchParams.has("owner_inbox_kind")));
+  const rounds = (response, url) => {
+    const found = state.rounds && new RoundReads(state).answer(url);
+    if (!found) return unknown(response);
+    return response.writeHead(found.status, {"content-type": "application/json", "cache-control": "no-store"}).end(JSON.stringify(found.body));
+  };
   const answer = (request, response) => {
     const url = new URL(request.url, "http://localhost"), path = url.pathname, original = path.startsWith(`/v1/web/projects/${projectSelector(project)}/media/`);
-    if (original) return media(request, response, path.split("/").at(-1));
+    if (original) return media(request, response, decodeURIComponent(path.split("/").at(-1)));
     if (state.isSignedOut && path.startsWith("/v1/")) return response.writeHead(401, {"content-type": "application/json"}).end('{"error":{"code":"UNAUTHENTICATED"}}');
-    if (path.startsWith("/v1/") && (!passesEdge(request.url) || (state.isListRefused && url.searchParams.has("owner_inbox_kind")))) {
+    if (isStopped(url, request.url)) {
       state.refused.push(request.url);
       return response.writeHead(404).end();
     }
     if (answers[path]) return answers[path](response, url);
-    return path.startsWith("/v1/") ? unknown(response) : asset(response, path.slice(1) || "index.html");
+    return path.startsWith("/v1/") ? rounds(response, url) : asset(response, path.slice(1) || "index.html");
   };
   const server = http.createServer((request, response) => {
     if (state.held && request.url.includes("owner_inbox_kind")) return void state.held.push(() => answer(request, response));

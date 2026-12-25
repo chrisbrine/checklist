@@ -1,7 +1,9 @@
 import {App} from "./app.js";
+import {glyph} from "./glyphs.js";
 import {announce, setNav, setStatus, ui} from "./layout.js";
 import {Workspace} from "./live.js";
 import {deadlineMilliseconds} from "./loader.js";
+import {offerPage} from "./media-host.js";
 import {loadWebCore} from "./read.js";
 
 let workspace;
@@ -21,6 +23,10 @@ function wire(current) {
   ui.navToggle.addEventListener("click", () => setNav(ui.shell.dataset.nav !== "open"));
   ui.loadMore.addEventListener("click", () => current.loadMore(true));
   current.main.observeScroll();
+  current.reviewPage.observe();
+  ui.native.addEventListener("click", () => current.reviewPage.openNative());
+  offerPage(window, {refresh: () => void workspace.bootstrap(true), move: delta => current.rounds.move(Math.sign(delta)),
+    select: item => void current.rounds.jump(String(item)), playAll: () => current.reviewPage.playAll()});
   window.addEventListener("hashchange", () => current.syncFromHash());
   window.addEventListener("pagehide", () => workspace.revoke("Checklist closed this page's data. Reload to continue."));
   window.addEventListener("pageshow", event => { if (event.persisted) void workspace.bootstrap(false); });
@@ -31,6 +37,9 @@ function wire(current) {
 }
 
 try {
+  ui.navToggle.prepend(glyph("menu"));
+  ui.refresh.prepend(glyph("refresh"));
+  document.querySelector(".brand").prepend(glyph("check"));
   setStatus("Loading Checklist…");
   const core = await loadWebCore(deadlineMilliseconds);
   app = new App(core, clearAccess);

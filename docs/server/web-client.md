@@ -230,6 +230,40 @@ A take that the page cannot draw keeps its place and says why there, for example
 
 `apps/web/stills-browser.test.js` opens a round of still pictures of 1024 x 1024 at the size of a phone. `takes-browser.test.js` and `takes-loading.test.js` open the page with clips in a local Chromium. The first one reads the drawn frames of one-second H.264 clips, the second one has a server with the limit of the gateway. All three need ffmpeg, a Chromium of Playwright or `CHECKLIST_BROWSER`, and a built package. Without them they are skipped. A test that reads frames against the clock has a second browser with plain clips beside the page. When those play well, the fault is the page's. When they stutter too, the test looks again, and at last is skipped with the numbers. `server/scripts/affected.sh` runs the web tests through `apps/web/testing/every-test.js`, which fails for a skipped test and names it. `node --test` alone does not.
 
+#### Whole rounds (CL-860)
+
+The page above is what a reader gets from a server that does not know the seven reads of [the read contract](shared-ui-design.md#read-contract-for-cl-860). Such a server answers 404 for `/media/types`, and the page then shows its waiting list as before. Refresh asks again, so a newer server needs no reload. With the reads, the tab shows whole rounds. [The design](shared-ui-design.md#media-review-the-page) says what stands where.
+
+| Module in `apps/web/` | What it owns |
+| --- | --- |
+| `media-routes.js` | The seven addresses and the 8,192 bytes of a filter. The page refuses a longer filter before it sends it. |
+| `round-reads.js`, `round-details.js` | What is read, and when. Nothing changes on the page before a whole read is here. |
+| `rounds.js`, `media-options.js` | The owner's round, filter, view and item, and the options saved for each review type in `localStorage`. They hold field IDs and states, no text of a review. |
+| `media-page.js`, `round-head.js`, `round-menus.js`, `media-cards.js`, `media-views.js`, `media-details.js` | The drawing. |
+| `take-stage.js`, `take-canvas.js`, `take-deck.js` | Which file loads and plays. |
+| `media-host.js` | What a desktop app around the page can do. |
+
+- **One rule for pieces, names, rates and reasons.** `mediaDisplay` in `checklist-web-core` decides them. `apps/web/media-decoders.test.js` runs the shared cases of `apps/macos/Tests/Shared/take-pieces.json` against it, and a deliberately wrong order must fail.
+- **Sharp takes.** A clip of at most 16 MiB is fetched whole and checked against its listed size and SHA-256. Then the shared player draws it on a canvas that has the pixels of the screen. Decoded pictures go when the card leaves the view. The bytes of the last clips stay, at most 48 MiB, so a return needs no request. What the player cannot decode plays in a video element, or says why not, with Download.
+- **The place of the owner stays.** A live change keeps the filter, the current item and what is on the screen. A refused cursor starts the list again behind the same item. A failed read leaves the last good page and says so.
+- **A saved filter** counts from the start of a visit. When it hides the item of a link, it rests for this visit and stays saved.
+- **Only reading.** `writeMethods` in `host.js` still has four names. No decision key does anything, and the page has no control for a decision.
+
+A desktop app sets `window.__checklistHost` before the page starts: `{version: 1, capabilities, modifier, request(kind, args)}`. The page asks for capabilities, never for a platform.
+
+| Capability | Request of the page |
+| --- | --- |
+| `native_page` | `native_page`. The switch Shared and Native shows. |
+| `round_sheets` | `round_sheet` with the name of the native sheet. Options lists those that the service accepts in the state of the round. A closed round never offers Send. |
+| `closer_look` | `closer_look` with the IDs of the item and, after a press on a picture, of the file. |
+| `frames` | `frames` for a clip that only the app can decode. The answer has straight RGBA8 pictures of one size. |
+| `strip` | `selection` when the current item changes. It is a proposal. The app reads the item itself. |
+| `chrome` | None. The app draws the rail and the tabs. |
+
+The page sets `window.__checklistPage` with `refresh`, `move`, `select`, `playAll` and `setTextScale` (0.8 to 1.8). None of them decides anything. Another version of the app counts as none.
+
+`rounds-browser.test.js`, `rounds-visit-browser.test.js`, `rounds-playback-browser.test.js`, `rounds-files-browser.test.js` and `rounds-layout-browser.test.js` open the real page in Chromium. `testing/round-server.js` answers like the gateway, and its replies must pass the real decoders. `build.sh` packages the shared player from `server/crates/checklist-web-core/js/`. `build.sh --target macos` makes the staging folder exactly the release and moves files of an earlier build to the Trash.
+
 ### Browser transfer authority
 
 Append `070215_browser_object_read.sql`. Add `identity_browser_read_holds` keyed by `hold_id` (FK to `storage_holds`) with exact `issuer_id`, `family_id`, `project_id`, `grant_generation`, `object_id`, `object_version`, `object_sha256`, `parent_capability`, `delivery_deadline`, `admissions_closed_at`, `delivery_ended_at` and `release_verifier`. Use matching foreign keys, closed capability values and one qualified browser delivery reservation per hold. Record the conservative delivery deadline before releasing the handle. Bind each browser transfer grant's issuer, family, project/grant generation, exact object/version/digest, hold and parent capability in the typed grant binding and the durable row. Match the durable row, existing transfer grant and locked native hold, object, installation and project grant for both admission and egress.

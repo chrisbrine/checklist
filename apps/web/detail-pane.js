@@ -49,7 +49,8 @@ export class DetailPane {
   /** Paths displayed now; passive refresh re-reads these. */
   paths() {
     const view = this.view;
-    if (!view) return [];
+    if (!view || view.kind === "round") return [];
+    if (view.kind === "item") return [this.app.rounds.details.itemPath(view)];
     if (view.kind === "session") return [paths.received(view.project, view.id, null)];
     if (view.kind === "request") return view.row.kind === "media" ? [] : [paths.request(view.project, view.id)];
     return [paths.ticket(view.project, view.id), ...[...this.open].map(id => this.#sectionPath(id, null))];
@@ -100,9 +101,10 @@ export class DetailPane {
       this.#render(mediaSummary(view.row, this.app, this.app.media(view.project)), mode);
       return true;
     }
-    const read = {ticket: s => this.#ticket(s, mode), request: s => this.#request(s), session: s => this.#session(s)}[view.kind];
+    const read = {ticket: s => this.#ticket(s, mode), request: s => this.#request(s), session: s => this.#session(s),
+      item: s => this.app.rounds.details.itemPane(s, view), round: async () => this.app.rounds.details.roundPane()}[view.kind];
     try {
-      const nodes = await this.app.run(this.lane, read);
+      const made = await this.app.run(this.lane, read), nodes = typeof made === "function" ? made() : made;
       if (this.view === view) this.#renderLoaded(view, nodes, mode);
       return true;
     } catch (error) {

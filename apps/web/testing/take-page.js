@@ -12,7 +12,7 @@ export const review = {frame_rate: 8, suggestion: null};
 export class TakePage {
   /** `more` are further clips by name. */
   static async start(more = {}) {
-    const page = new TakePage();
+    const page = new this();
     page.clips = makeClips();
     for (const [name, bytes] of Object.entries(more)) page.clips.set(name, bytes);
     page.server = await servePage(folder, page.clips);

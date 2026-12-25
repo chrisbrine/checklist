@@ -116,6 +116,19 @@ test("pictures that the page misses while a clip starts again do not change its 
   assert.deepEqual(await tab.run(() => globalThis.videos().map(video => video.playbackRate)), [1, 1, 1, 1]);
 });
 
+test("a picture that a busy browser counts twice does not leave a clip at a wrong speed", {skip}, async () => {
+  const script = `const ask = HTMLVideoElement.prototype.requestVideoFrameCallback;
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (look) {
+      return ask.call(this, (now, seen) => {
+        this.looks = (this.looks ?? 0) + 1;
+        look(now, {mediaTime: seen.mediaTime, presentedFrames: seen.presentedFrames + (this.looks >= 4 ? 1 : 0)});
+      });
+    }`;
+  await open(["1", "2"].map(id => row(id, [{name: made(8)}], clips, {review})), {height: 1500, script});
+  // The first measurement of eight pictures has the extra one, and gives about half of the speed.
+  await tab.until("two measurements", () => globalThis.videos().length === 2 && globalThis.videos().every(video => video.looks >= 20 && Math.abs(video.playbackRate - 1) < 0.001));
+});
+
 test("Play and a return into view start two clips again together, and a refresh does not start them again", {skip}, async t => {
   await open([row("1", [{name: "take.mp4"}, earlier], clips, {review}), row("2", [{name: made(30)}], clips, {review: {frame_rate: null, suggestion: null}})], {height: 1500});
   await playing(3);

@@ -30,10 +30,13 @@ export function clipStep(seen) {
   return steps.length ? sum(steps.map(([time]) => time)) / sum(steps.map(([time]) => Math.round(time / shortest))) : NaN;
 }
 
-/** Plays a clip at the rate that the item states. Without one, or without a way to look at pictures, it keeps its own. */
+/**
+ * Plays a clip at the rate that the item states. Without one, or without a way to look at pictures, it keeps its own.
+ * On a busy host the browser can count one picture twice, and one measurement alone would leave the clip at a wrong speed. So a second one must agree.
+ */
 function keepRate(node, rate, changed) {
   if (!rate || typeof node.requestVideoFrameCallback !== "function") return;
-  let seen = [], isSlow = false, hasJumped = false;
+  let seen = [], isSlow = false, hasJumped = false, last = NaN;
   // The clip starts again when it is ready, with the others of its card and in its loop. No step leads over such a jump.
   node.addEventListener("seeking", () => { hasJumped = true; });
   const look = (_now, {mediaTime, presentedFrames}) => {
@@ -49,10 +52,15 @@ function keepRate(node, rate, changed) {
       [seen, isSlow, node.playbackRate] = [[], true, 0.25];
       return void node.requestVideoFrameCallback(look);
     }
-    const wanted = !(Math.abs(pace - 1) >= 0.02) ? 1 : Math.max(0.0625, Math.min(pace, 16));
-    if (node.playbackRate === wanted) return;
-    node.playbackRate = wanted;
-    changed();
+    const wanted = !(Math.abs(pace - 1) >= 0.02) ? 1 : Math.max(0.0625, Math.min(pace, 16)), isSure = Math.abs(step / last - 1) < 0.02;
+    // A fast clip stays slow until it is sure, because at its own speed the screen leaves pictures out.
+    if (node.playbackRate !== wanted && (isSure || !isSlow)) {
+      node.playbackRate = wanted;
+      changed();
+    }
+    if (isSure) return;
+    [seen, last] = [[], step];
+    node.requestVideoFrameCallback(look);
   };
   node.requestVideoFrameCallback(look);
 }
@@ -65,38 +73,64 @@ function whole({buffered, duration}) {
 /**
  * The pictures of one Media review card: its takes and the comparison piece. They start together and stop together.
  * The TakeDeck of the page says when they are in view and when each one loads.
+ * `about` has the stated rate and the name of the take. With `onRequest` nothing plays before a press, the first clip has its sound,
+ * and nothing loops. `dress(piece)` gives what stands in the caption beside the label, and `open(place)` runs on a press on a picture.
  */
 export class TakeStage {
   visible = false;
   #plays = null;
   #refused = false;
 
-  constructor(deck, key, pieces, {rate, name}) {
-    Object.assign(this, {deck, rate, name});
-    this.pieces = pieces.map((piece, place) => ({...piece, screen: el("div", {className: "take-screen", attrs: {tabindex: -1}, data: {key: `${key}:screen:${place}`}})}));
+  constructor(deck, key, pieces, about) {
+    Object.assign(this, {deck, about, rate: about.rate, name: about.name});
+    this.pieces = pieces.map((piece, place) => ({...piece, screen: this.#screen(`${key}:screen:${place}`, place, piece), tags: el("span", {className: "take-tags"})}));
     this.toggle = button("Pause", () => {
       this.#plays = !this.wanted;
       this.#refused = false;
+      if (this.#plays && about.onRequest) deck.solo(this);
       this.resume();
-    }, {className: "link", data: {key: `${key}:play`}});
+    }, {className: "link take-toggle", data: {key: `${key}:play`}});
     const moves = this.pieces.find(piece => piece.video && piece.src);
     const isStill = !this.pieces.some(piece => piece.video);
     this.element = el("div", {className: isStill ? "take-stage still" : "take-stage", data: {count: Math.min(pieces.length, 2)}},
-      ...this.pieces.map(piece => el("figure", {}, piece.screen,
-        el("figcaption", {}, el("span", {className: "take-label", text: piece.label, attrs: {title: piece.name}}), piece === moves ? this.toggle : null))));
+      ...this.pieces.map(piece => el("figure", {className: piece.className}, piece.screen,
+        el("figcaption", {}, el("span", {className: "take-label", text: piece.label, attrs: {title: piece.name}}), piece === moves ? this.toggle : null, piece.tags))));
     this.element.style.setProperty("--count", pieces.length);
+    this.dress(about);
+  }
+
+  /** Asks for nothing yet. The deck calls it once, after the class that knows how to draw each piece is complete. */
+  prepare() {
     for (const piece of this.pieces) {
-      if (piece.src) this.#fresh(piece);
-      else this.#tell(piece, piece.reason, false);
+      if (piece.src) this.fresh(piece);
+      else this.tell(piece, piece.reason, false);
     }
     this.update();
+    return this;
+  }
+
+  #screen(key, place, {label}) {
+    if (!this.about.open) return el("div", {className: "take-screen", attrs: {tabindex: -1}, data: {key}});
+    const open = event => { if (!event.target.closest("button, a")) this.about.open(place); };
+    return el("div", {className: "take-screen opens", attrs: {tabindex: 0, role: "group", "aria-label": `${label}, ${this.name}. Press Return for a closer look.`}, data: {key},
+      on: {click: open, keydown: event => {
+        if (event.key !== "Enter" || event.target !== event.currentTarget) return;
+        event.preventDefault(); // Else the same press closes the viewer that it opened.
+        open(event);
+      }}});
+  }
+
+  /** The caption follows a new suggestion or key without loading the picture again. */
+  dress(about) {
+    this.about = about;
+    if (about.dress) this.pieces.forEach((piece, place) => piece.tags.replaceChildren(...about.dress(place).filter(Boolean)));
   }
 
   /** The owner's own play or pause of this card counts until the button of the page changes them all. */
-  get wanted() { return this.#plays ?? !this.deck.paused; }
-  get #runs() { return this.visible && this.wanted && !document.hidden; }
+  get wanted() { return this.#plays ?? (!this.about.onRequest && !this.deck.paused); }
+  get runs() { return this.visible && this.wanted && !document.hidden; }
   /** How many long clips of this card still ask for more while they play. */
-  get open() { return this.#runs ? this.pieces.filter(piece => piece.video && piece.state === "ready" && !whole(piece.node)).length : 0; }
+  get open() { return this.runs ? this.pieces.filter(piece => piece.node?.play && piece.state === "ready" && !whole(piece.node)).length : 0; }
 
   follow() {
     this.#plays = null;
@@ -104,21 +138,41 @@ export class TakeStage {
     this.resume();
   }
 
-  /** Two clips start again together. A single one goes on where it stopped. */
-  resume() {
-    this.update(this.#runs && this.pieces.filter(piece => piece.video).length > 1);
+  play(on) {
+    this.#plays = on;
+    this.update(on);
     this.deck.turn();
   }
 
-  #fresh(piece) {
+  /** Another card got the sound, or this one left the view. It waits for a press then. */
+  rest() {
+    if (!this.#plays) return;
+    this.#plays = false;
+    this.update();
+  }
+
+  /** Two clips start again together. A single one goes on where it stopped. */
+  resume() {
+    if (this.about.onRequest && !this.visible) this.rest();
+    this.update(this.runs && !this.about.onRequest && this.pieces.filter(piece => piece.video).length > 1);
+    this.deck.turn();
+  }
+
+  makeNode(piece) {
+    const name = `${piece.label}: ${piece.name}`, {onRequest} = this.about;
+    if (!piece.video) return el("img", {className: "take-media", attrs: {alt: name, decoding: "async"}});
+    const node = el("video", {className: "take-media", attrs: {loop: !onRequest, playsinline: true, preload: onRequest ? "metadata" : "auto", "aria-label": name}});
+    node.muted = !onRequest || piece !== this.pieces.find(one => one.video && one.src);
+    node.addEventListener("ended", () => { if (this.pieces.every(one => !one.node?.play || one.node.ended || one.node.paused)) this.rest(); });
+    return node;
+  }
+
+  fresh(piece) {
     clearTimeout(piece.timer);
-    const name = `${piece.label}: ${piece.name}`;
-    const node = el(piece.video ? "video" : "img", {className: "take-media", attrs: piece.video
-      ? {loop: true, playsinline: true, preload: "auto", "aria-label": name} : {alt: name, decoding: "async"}});
-    if (piece.video) node.muted = true;
+    const node = this.makeNode(piece);
     const on = (types, work) => types.forEach(type => node.addEventListener(type, () => { if (!released(node)) work(type); }));
     on(["progress", "suspend", "canplaythrough", "playing", "waiting", "load"], type => this.#hear(piece, type));
-    on(["error"], () => this.#broken(piece));
+    on(["error"], () => { this.retryLater(piece, ...fault(piece)); });
     // A clip that starts again also waits for a moment.
     on(["waiting"], () => setTimeout(() => { if (node.isConnected && !node.paused && node.readyState < 3) this.say(piece, "Loading…"); }, 600));
     on(["playing"], () => this.say(piece, null));
@@ -137,7 +191,7 @@ export class TakeStage {
     piece.state = "loading";
     this.say(piece, "Loading…");
     piece.node.setAttribute("src", piece.src);
-    if (piece.video) keepRate(piece.node, this.rate, () => this.update(true));
+    if (piece.video) keepRate(piece.node, this.rate, () => this.update(!this.about.onRequest));
     this.#hear(piece, "start");
     this.update();
   }
@@ -165,23 +219,30 @@ export class TakeStage {
   }
 
   #ready(piece) {
-    const {node} = piece, shape = piece.video ? node.videoWidth / node.videoHeight : node.naturalWidth / node.naturalHeight;
+    const {node} = piece;
+    this.shape(piece.video ? node.videoWidth / node.videoHeight : node.naturalWidth / node.naturalHeight);
     piece.state = "ready";
     this.say(piece, piece.video && this.#refused ? refusedText : null);
-    if (shape > 0) this.element.style.setProperty("--shape", this.shape = Math.max(0.5, Math.min(shape, this.shape ?? 2)));
-    this.update(true);
+    if (!piece.video) this.about.drawn?.(piece);
+    this.update(!this.about.onRequest);
+  }
+
+  /** All places of a card have one shape, that of its narrowest picture. */
+  shape(ratio) {
+    if (ratio > 0) this.element.style.setProperty("--shape", this.ratio = Math.max(0.5, Math.min(ratio, this.ratio ?? 2)));
   }
 
   /** `start` begins again at the first frame, so that all pictures of the card start together. */
   update(start = false) {
     const word = this.wanted ? "Pause" : "Play";
     this.toggle.textContent = word;
+    this.toggle.dataset.sign = word.toLowerCase();
     this.toggle.setAttribute("aria-label", `${word} ${this.name}`);
     this.toggle.hidden = !this.pieces.some(piece => piece.video && piece.state !== "failed");
-    for (const {video, node, state} of this.pieces) {
-      if (!video || !["loading", "ready"].includes(state)) continue;
-      if (start && state === "ready") node.currentTime = 0;
-      if (this.#runs) node.play().catch(error => this.#refuse(error));
+    for (const {node, state} of this.pieces) {
+      if (!node?.play || !["loading", "ready"].includes(state)) continue;
+      if ((start || node.ended) && state === "ready") node.currentTime = 0;
+      if (this.runs) node.play().catch(error => this.#refuse(error));
       else node.pause();
     }
   }
@@ -195,13 +256,13 @@ export class TakeStage {
   }
 
   /** A busy server gets another try after a pause, a few times. Then the card says why nothing plays. */
-  #broken(piece) {
-    const [text, canRetry, isBusy] = fault(piece), pause = isBusy ? patience.again[piece.tries ?? 0] : undefined;
+  retryLater(piece, text, canRetry, isBusy) {
+    const pause = isBusy ? patience.again[piece.tries ?? 0] : undefined;
     this.deck.onError();
     if (pause === undefined) return this.fail(piece, text, canRetry);
     piece.tries = (piece.tries ?? 0) + 1;
     blankMedia(piece.node);
-    this.#fresh(piece);
+    this.fresh(piece);
     piece.state = "resting";
     this.say(piece, "Waiting for the server…");
     this.deck.later(this, piece, pause);
@@ -209,19 +270,19 @@ export class TakeStage {
 
   fail(piece, text, canRetry) {
     blankMedia(piece.node);
-    this.#tell(piece, text, canRetry);
+    this.tell(piece, text, canRetry);
     this.update();
     this.deck.done(piece);
   }
 
   /** Says in the place of a picture why it is not there. */
-  #tell(piece, text, canRetry) {
+  tell(piece, text, canRetry) {
     clearTimeout(piece.timer);
     piece.state = "failed";
     const retry = button("Retry", () => {
       piece.tries = 0;
       if (document.activeElement === retry) piece.screen.focus({preventScroll: true});
-      this.#fresh(piece);
+      this.fresh(piece);
       this.deck.load(this);
     }, {data: {key: `${this.toggle.dataset.key}:retry:${this.pieces.indexOf(piece)}`}, attrs: {"aria-label": `Retry ${piece.label}`}});
     piece.screen.replaceChildren(el("div", {className: "take-fault", attrs: {role: "status"}}, el("p", {text}), canRetry ? retry : null, piece.help?.()));
@@ -238,7 +299,7 @@ export class TakeStage {
   unload(pieces = this.pieces) {
     for (const piece of pieces.filter(item => ["loading", "ready"].includes(item.state))) {
       blankMedia(piece.node);
-      this.#fresh(piece);
+      this.fresh(piece);
       this.deck.done(piece);
     }
   }

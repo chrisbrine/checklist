@@ -8,7 +8,7 @@ export {cachePageFacets, fetchProjectFacets, mergeFacets, ticketMatchesFilters};
 export const deadlineMilliseconds = 15000;
 const capabilityNames = {
   projects_read: "Project reading", tickets_read: "Ticket reading", epics_read: "Epic reading",
-  ticket_detail_read: "Ticket detail reading", needs_you_read: "Needs You reading", agents_read: "Agent reading",
+  ticket_detail_read: "Ticket detail reading", needs_you_read: "Needs You reading", agents_read: "Agent reading", media_read: "Media review",
 };
 
 /** A capability this browser grant does not include for one project. */

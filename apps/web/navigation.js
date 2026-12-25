@@ -3,6 +3,7 @@ const validTabs = new Set(["tickets", "epics", "media", "info"]);
 const validGroups = new Set(["status", "epic", "none"]);
 const validOrders = new Set(["manual", "priority", "updated_desc"]);
 const validStatuses = new Set(["all", "active", "review", "ready", "queued", "blocked", "parked", "draft", "done", "canceled"]);
+const validViews = new Set(["cards", "directions", "list"]);
 const validInboxStatuses = new Set(["open", "snoozed", "answered", "all"]);
 
 export function defaultFilters() {
@@ -33,6 +34,7 @@ export function extractNav(state) {
   if (state.surface === "project" && state.project) {
     nav.project = state.project;
     setNonDefault(nav, [["tab", state.tab, "tickets"]]);
+    if (state.tab === "media") setNonDefault(nav, [["round", state.round, ""], ["item", state.item, ""], ["view", state.view, "cards"]]);
   }
   if (state.surface === "all" || state.surface === "project") {
     const status = allow(validStatuses, state.filters.status, "all");
@@ -48,7 +50,7 @@ export function extractNav(state) {
 export function navToHash(nav) {
   const params = new URLSearchParams();
   const pairs = nav.surface === "project" && nav.project
-    ? [["project", nav.project], ["tab", nav.tab]]
+    ? [["project", nav.project], ["tab", nav.tab], ["round", nav.round], ["item", nav.item], ["view", nav.view]]
     : [["surface", nav.surface !== "all" ? nav.surface : null]];
   pairs.push(["group", nav.group], ["order", nav.order], ["status", nav.status],
     ["archived", nav.archived ? "1" : null], ["inbox_status", nav.inbox_status], ["inbox_project", nav.inbox_project]);
@@ -56,6 +58,9 @@ export function navToHash(nav) {
   const text = params.toString();
   return text ? `#${text}` : "";
 }
+
+/** The round, the item and the view of Media review that a link or a press asks for. Without them the page opens the first round that waits. */
+export const mediaPlace = nav => ({round: nav.round || null, item: (nav.round && nav.item) || null, view: allow(validViews, nav.view, "cards")});
 
 export function parseNavHash(hash) {
   const raw = typeof hash === "string" ? hash.replace(/^#/, "") : "";
@@ -67,6 +72,7 @@ export function parseNavHash(hash) {
     surface: project ? "project" : pick("surface", "all"),
     project,
     tab: pick("tab", "tickets"),
+    ...mediaPlace(Object.fromEntries(params)),
     group: pick("group", "status"),
     order: pick("order", "manual"),
     status: pick("status", "all"),
@@ -83,6 +89,7 @@ export function applySavedNav(state, saved, projects) {
   state.surface = saved.surface === "project" ? (project ? "project" : "all") : allow(validSurfaces, saved.surface, "all");
   state.project = project;
   state.tab = project ? allow(validTabs, saved.tab, "tickets") : "tickets";
+  Object.assign(state, mediaPlace(state.tab === "media" ? saved : {}));
   state.filters = {
     ...defaultFilters(),
     group: allow(validGroups, saved.group, "status"),
@@ -100,6 +107,7 @@ export function initialState() {
     surface: "all",
     project: null,
     tab: "tickets",
+    ...mediaPlace({}),
     filters: defaultFilters(),
     inbox: {status: "open", project: "", text: ""},
     selected: null,

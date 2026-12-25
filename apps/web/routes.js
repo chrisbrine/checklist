@@ -37,7 +37,7 @@ export function clampText(text) {
   return output;
 }
 
-function base64url(bytes) {
+export function base64url(bytes) {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -86,7 +86,7 @@ function facetValues(filters) {
   };
 }
 
-function query(values) {
+export function query(values) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) {
     if (value !== undefined && value !== null && value !== "") search.set(key, value);
@@ -109,7 +109,7 @@ function deltaQuery(ids, filters) {
   return query({ids: ids.join(","), facets: "none", filter: encodeFilter(filters ?? {})});
 }
 
-function projectPath(project, rest = "") {
+export function projectPath(project, rest = "") {
   return `/v1/projects/${projectSelector(project)}${rest}`;
 }
 
@@ -214,6 +214,7 @@ const routeTable = [
   [/^\/v1\/projects\/[^/]+\/history$/, ["tickets", "received", "history"], "ticket_detail_read"],
   [/^\/v1\/projects\/[^/]+\/tickets\/[^/]+(\/[a-z]+)?$/, ["tickets", "taxonomy"], "ticket_detail_read"],
   [/^\/v1\/projects\/[^/]+\/requests\/[^/]+$/, ["needs_you"], "needs_you_read"],
+  [/^\/v1\/projects\/[^/]+\/media\/(types|rounds(\/[^/]+(\/counts|\/items(\/[^/]+(\/examples)?)?)?)?)$/, ["media"], "media_read"],
 ];
 
 /** Describe a read path: its project selector (or null), projection classes and capability. */

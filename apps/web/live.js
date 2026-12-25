@@ -188,7 +188,7 @@ export class Workspace {
     if (projectsChanged(batch)) keep.add("/v1/projects");
     this.app.cache.invalidate((info, path) => affects(batch, info, path), keep);
     const hit = pathsList => pathsList.some(path => affects(batch, describe(path), path));
-    const mainHit = hit(listed), detailHit = hit(detailed), work = [];
+    const mainHit = hit(listed) || (this.app.main.page?.kind === "rounds" && this.app.rounds.touches(batch)), detailHit = hit(detailed), work = [];
     if (projectsChanged(batch)) work.push(this.#refreshProjects());
     if (hit(counted)) work.push(this.app.loadReviews());
     if (mainHit) work.push(this.#refreshMain(batch, listed, detailed));

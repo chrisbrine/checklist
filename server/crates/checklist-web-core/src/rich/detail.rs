@@ -1,6 +1,6 @@
 use super::*;
 
-fn decode_detail<T: DeserializeOwned + Serialize>(
+pub(super) fn decode_detail<T: DeserializeOwned + Serialize>(
     body: &str,
     selected: &str,
     validate: impl FnOnce(&T, &Scope) -> bool,

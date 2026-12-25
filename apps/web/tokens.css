@@ -1,0 +1,72 @@
+/* The names that every shared page uses (docs/server/shared-ui-design.md, "Design tokens"). A page never writes a raw color, size or duration. */
+:root {
+  color-scheme: light dark;
+  --bench: #f3f3f3; --sheet: #ffffff; --well: #e9e9e9; --line: #dedede; --edge: #808080; --raised: #ffffff;
+  --ink: #171717; --ink-2: #4d4d4d; --ink-3: #636363; --on-ink: #ffffff;
+  --accent: #05666e; --accent-soft: #dcebec; --focus: #0a7a84; --danger: #b3261e;
+  --accept: #1d6b3a; --change: #994009; --look: #3d51b5; --wait: #5a5a5a; --stale: #745300; --out: #636363; --advice: #83348a;
+  --shadow-float: 0 1px 2px rgb(0 0 0 / .08), 0 12px 32px rgb(0 0 0 / .16);
+  --shadow-strip: 0 -1px 0 var(--line), 0 -10px 28px rgb(0 0 0 / .06);
+  /* The same in both themes, so that a picture is judged the same way by day and by night. */
+  --matte: #949494; --matte-light: #e6e6e6; --matte-dark: #262626;
+  --font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  --text-scale: 1;
+  --s1: .125rem; --s2: .25rem; --s3: .5rem; --s4: .75rem; --s5: 1rem; --s6: 1.5rem; --s7: 2rem;
+  --r-control: .4rem; --r-sheet: .65rem; --r-pill: 99rem;
+  --hit: 1.95rem;
+  --quick: 110ms; --calm: 200ms; --ease: cubic-bezier(.2, .7, .3, 1);
+  font: calc(93.75% * var(--text-scale)) / 1.5 var(--font-ui);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bench: #131313; --sheet: #1d1d1d; --well: #0b0b0b; --line: #303030; --edge: #7c7c7c; --raised: #353535;
+    --ink: #f1f1f1; --ink-2: #bdbdbd; --ink-3: #999999; --on-ink: #131313;
+    --accent: #52bcc3; --accent-soft: #17383b; --focus: #5fd0d8; --danger: #ff8b80;
+    --accept: #74cf94; --change: #f2a06a; --look: #a5b4ff; --wait: #b4b4b4; --stale: #dcb955; --out: #999999; --advice: #dd9fe2;
+    --shadow-float: 0 0 0 1px #3a3a3a, 0 16px 40px rgb(0 0 0 / .6);
+    --shadow-strip: 0 -1px 0 var(--line), 0 -10px 28px rgb(0 0 0 / .35);
+  }
+}
+
+@media (pointer: coarse) { :root { --hit: 44px; } }
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; container: page / inline-size; background: var(--bench); color: var(--ink); overflow-wrap: anywhere; -webkit-font-smoothing: antialiased; }
+h1, h2, h3, h4 { margin: 0; line-height: 1.35; font-weight: 620; }
+h1 { font-size: 1.3333rem; line-height: 1.25; font-weight: 640; letter-spacing: -.018em; }
+h2 { font-size: 1.0667rem; letter-spacing: -.008em; }
+h3 { font-size: .9rem; margin: 1.1rem 0 .4rem; }
+h4 { font-size: .8667rem; margin: .9rem 0 .3rem; color: var(--ink-2); }
+ul, ol { margin: 0; padding: 0; }
+ul { list-style: none; }
+p { margin: .4rem 0; }
+button, select, input, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-control); }
+main:focus-visible { outline-offset: -2px; }
+kbd { font: 500 .7333rem/1 var(--font-mono); color: inherit; }
+
+.glyph { width: 1em; height: 1em; flex: none; display: block; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.glyph .cut { stroke: var(--sheet); stroke-width: 1.8; }
+.small { font-size: .8667rem; line-height: 1.45; }
+.micro { font-size: .7667rem; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.quiet { color: var(--ink-3); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip-link { position: fixed; left: var(--s4); top: -5rem; z-index: 9; background: var(--sheet); padding: var(--s3) var(--s5); border-radius: var(--r-control); box-shadow: var(--shadow-float); }
+.skip-link:focus { top: var(--s4); }
+
+/* A state is always a shape, a word and a color. */
+.state { display: inline-flex; align-items: center; gap: .35rem; font-size: .8667rem; font-weight: 560; }
+.wait { color: var(--wait); }
+.accept { color: var(--accept); }
+.change { color: var(--change); }
+.look { color: var(--look); }
+.state.stale, .pill .stale, .menu-row .stale { color: var(--stale); }
+.out { color: var(--out); }
+.advice { color: var(--advice); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}

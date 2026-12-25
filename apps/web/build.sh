@@ -60,7 +60,6 @@ if [[ "$shell" == "$repository"/* ]] && ! git -C "$repository" check-ignore -q "
     echo "The macOS WebApp directory must be outside tracked git paths: $shell" >&2
     exit 1
 fi
-mkdir -p "$shell"
-rsync -rlc --chmod=F644,D755 "$package/" "$shell/"
-python3 -B "$app/asset_manifest.py" --verify "$shell"
+# A file that an earlier build had and this one does not would fail the manifest. It goes to the Trash.
+python3 -B "$app/asset_manifest.py" --stage "$package" "$shell" "$trash"
 echo "$shell"

@@ -5,7 +5,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import tempfile
 from pathlib import Path
 
 MANIFEST = "asset-manifest.json"
@@ -60,11 +62,16 @@ def unique_object(pairs):
     return obj
 
 
+# The shared take player stands beside the Rust code that it belongs to.
+SHARED = ("../../server/crates/checklist-web-core/js/webcodecs-player.js",)
+
+
 def runtime_files(source):
     for file in source.iterdir():
         if file.suffix in {*TYPES, ".html", ".webmanifest"} and not file.name.endswith(".test.js"):
             media_type(file.name)
             yield file
+    yield from (file for file in (source / name for name in SHARED) if file.is_file())
 
 
 def verify(folder, source=None):
@@ -102,11 +109,30 @@ def package(source, staging, packages):
     return destination
 
 
+def stage(package_folder, folder, trash):
+    """Make a folder exactly the release. Files that the release no longer has go to the Trash."""
+    verify(package_folder)
+    names = {file.name for file in package_folder.iterdir()}
+    folder.mkdir(parents=True, exist_ok=True)
+    stale = [file for file in folder.iterdir() if file.name not in names or file.is_symlink() or not file.is_file()]
+    if stale:
+        place = Path(tempfile.mkdtemp(prefix="checklist-web-app-", dir=trash))
+        for file in stale:
+            shutil.move(file, place / file.name)
+    for name in sorted(names):
+        contents = regular_bytes(package_folder / name)
+        if not (folder / name).exists() or regular_bytes(folder / name) != contents:
+            (folder / name).write_bytes(contents)
+        (folder / name).chmod(0o644)
+    verify(folder)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_mutually_exclusive_group(required=True)
     commands.add_argument("--verify", type=Path)
     commands.add_argument("--package", nargs=3, type=Path, metavar=("SOURCE", "STAGING", "PACKAGES"))
+    commands.add_argument("--stage", nargs=3, type=Path, metavar=("PACKAGE", "FOLDER", "TRASH"))
     parser.add_argument("--source", type=Path, help="also compare a verified release to the working frontend")
     args = parser.parse_args()
     try:
@@ -114,6 +140,8 @@ def main():
             verify(args.verify, args.source)
         elif args.source:
             parser.error("--source requires --verify")
+        elif args.stage:
+            stage(*args.stage)
         else:
             print(package(*args.package))
     except (ValueError, OSError) as error:

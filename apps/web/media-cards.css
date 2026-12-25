@@ -1,0 +1,143 @@
+/* The items of a round: cards, the compass of directions, and the table. */
+.shell[data-backdrop="light"] { --matte: var(--matte-light); }
+.shell[data-backdrop="dark"] { --matte: var(--matte-dark); }
+.cards { display: grid; gap: var(--s5); max-width: 86rem; margin: 0 auto var(--s5); }
+.ticket-link { white-space: nowrap; }
+.group-line { font-weight: 600; }
+.cards > .group-line { margin-top: var(--s3); }
+.card { min-width: 0; padding: .8rem 1.1rem 1rem; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); }
+.card[aria-current="true"] { border-color: var(--ink); }
+.card > header { display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .85rem; min-height: 2rem; margin-bottom: .55rem; }
+.card > header :is(h2, h3) { margin: 0; font-size: 1.0667rem; line-height: 1.35; font-weight: 620; }
+.links { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1rem; margin-left: auto; }
+.links .link, .notes .link, .examples .link { min-height: 1.65rem; padding: 0; }
+.card.take > .body:has(.notes) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 17rem); gap: 1.25rem; }
+
+/* Pictures get smaller before the names below them leave the screen. All of a card have one size. */
+.card .take-stage, .card .take-stage[data-count="2"] {
+  --gap: .8rem; --least: 180px; --side: max(var(--least), var(--room, 40rem) - 9.6rem); --gaps: calc((var(--count) - 1) * var(--gap));
+  --column: max((100% - var(--gaps)) / var(--count) - 1px, min((100% - var(--gap)) / 2 - 1px, (var(--count) * var(--least) + var(--gaps) - 100%) * 999));
+  gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(var(--column), 1fr)); max-width: calc(var(--count) * var(--side) + var(--gaps));
+}
+.card.take .take-stage { --least: 200px; }
+.card .take-stage[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
+:is(.card, .cell, .thumb) figure { position: relative; margin: 0; }
+:is(.card, .cell, .thumb) .take-screen { border: 0; border-radius: 0; background: var(--well); }
+.card.take .take-screen, .cell .take-screen, .thumb .take-screen, .take-screen.cutout { background: var(--matte); }
+.take-screen.opens { cursor: zoom-in; }
+.take-screen.opens:has(.take-fault) { cursor: default; background: var(--well); }
+.take-screen.pixels > img, .card.take .take-screen > img, .take-screen > canvas { image-rendering: pixelated; }
+.card .take-stage figcaption { gap: .1rem .5rem; min-height: 2rem; padding-top: .3rem; font-size: .8667rem; }
+.card .take-label { font-weight: 560; }
+.card .take-tags { display: contents; }
+.card .rate { margin-left: auto; }
+.card figcaption kbd { display: inline-grid; place-items: center; width: 1.15rem; height: 1.15rem; border: 1px solid var(--line); border-radius: .25rem; color: var(--ink-2); }
+.take-toggle { display: inline-grid; place-items: center; }
+.card .take-toggle { width: 1.65rem; min-height: 1.65rem; padding: 0; font-size: 0; color: var(--ink-2); border-radius: var(--r-control); }
+.card .take-toggle:hover { background: var(--well); color: var(--ink); }
+.card .take-toggle::before { content: ""; width: .8rem; height: .8rem; background: currentColor; clip-path: polygon(14% 4%, 96% 50%, 14% 96%); }
+.card .take-toggle[data-sign="pause"]::before { clip-path: polygon(12% 6%, 38% 6%, 38% 94%, 12% 94%, 12% 6%, 62% 6%, 88% 6%, 88% 94%, 62% 94%, 62% 6%); }
+.card .reference .take-label { color: var(--ink-3); font-weight: 480; }
+.main > .take-slot > .still .reference::before { content: ""; position: absolute; inset: 0 auto .3rem calc(var(--gap) / -2 - .5px); width: 1px; background: var(--edge); }
+.loop { position: absolute; inset: auto 0 0; height: 3px; }
+.loop i { display: block; height: 100%; background: var(--ink); transform-origin: 0 0; transform: scaleX(0); animation: watched var(--loop) linear var(--loops) both paused; }
+.running .loop i { animation-play-state: running; }
+@keyframes watched { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+.notes { display: grid; gap: .5rem; align-content: start; margin-top: .45rem; font-size: .8667rem; line-height: 1.45; }
+.card.take .notes { margin: 0; gap: .85rem; }
+.notes p { margin: 0; }
+.notes > .link, .notes div > .link { justify-self: start; }
+.suggestion { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 .5rem; align-items: start; font-size: .8667rem; line-height: 1.45; }
+.suggestion p { margin: 0; }
+.suggestion > .glyph { color: var(--advice); font-size: 1.05rem; margin-top: .12rem; }
+.suggestion b { color: var(--advice); font-weight: 600; }
+:is(.suggestion, .notes, .detail-section) .take-note { font-size: inherit; }
+.hint-text { color: var(--ink-2); white-space: pre-wrap; }
+.clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.others { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: .6rem; }
+.card .others .take-stage { max-width: none; }
+.card .others .take-screen { aspect-ratio: auto; height: 8.5rem; }
+.others .take-toggle { display: none; }
+.sounds, .file-list { display: grid; gap: .5rem; margin-top: .6rem; }
+.sound { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .8rem; }
+.sound audio { flex: 1 1 14rem; max-width: 32rem; height: 2.4rem; }
+.file-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .8rem; }
+.texts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: var(--s5); margin-top: .6rem; }
+.text { max-width: 65ch; }
+.text p { white-space: pre-wrap; }
+.text .same { color: var(--ink-3); }
+.text.reference { border-left: 1px solid var(--edge); padding-left: var(--s4); }
+.examples { margin-top: .9rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+.examples p { margin: 0; }
+.examples ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 9rem)); gap: .8rem; margin-block: .5rem; }
+.examples .take-toggle, .examples figcaption { display: none; }
+.example-text { max-height: 9rem; overflow: hidden; font-size: .8rem; white-space: pre-wrap; }
+
+/* Eight directions around their group, each where it points. */
+.compass { display: grid; grid-template: repeat(3, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr)); gap: .6rem; max-width: 66rem; height: max(24rem, var(--room, 40rem) - 3.2rem); margin: 0 auto; }
+.cells { display: contents; }
+.hub { grid-area: 2 / 2; display: grid; place-content: center; justify-items: center; gap: .45rem; padding: .5rem; text-align: center; }
+.hub :is(h2, h3, p) { margin: 0; }
+.hub-tools { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); }
+.hub-tools .sign-button { min-height: var(--hit); padding: .2rem .8rem; font-size: .9rem; font-weight: 520; }
+.cell { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; overflow: hidden; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); }
+.cell:has([aria-pressed="true"].cell-press) { border-color: var(--ink); }
+.cell.dim > :not(.cell-press) { opacity: .38; }
+.cell-press { position: absolute; inset: 0; z-index: 1; border: 0; background: none; border-radius: inherit; }
+.cell-press:hover { background: none; }
+.cell-press:focus-visible { outline-offset: -3px; }
+.cell :is(.take-slot, .take-stage, figure) { height: 100%; min-height: 0 !important; max-width: none; }
+.cell .take-stage { grid-template-columns: minmax(0, 1fr); }
+.cell .take-screen { height: 100%; aspect-ratio: auto; }
+:is(.cell, .thumb) figcaption { display: none; }
+.cell .line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .1rem .5rem; padding: .4rem .7rem; font-size: .8667rem; font-weight: 560; }
+.cell.none { place-content: center; grid-template-rows: auto; justify-items: center; border-style: dashed; border-color: var(--edge); background: none; color: var(--ink-3); font-size: .8667rem; text-align: center; padding: .5rem; }
+.take-numbers { position: relative; z-index: 2; display: inline-flex; gap: 2px; }
+.take-numbers button { min-width: 24px; min-height: 24px; padding: 0 .3rem; border: 0; font-size: .7667rem; color: var(--ink-3); }
+.take-numbers button[aria-pressed="true"] { background: var(--well); color: var(--ink); }
+
+.table-frame { max-width: 86rem; margin: 0 auto var(--s5); background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r-sheet); overflow: hidden; }
+.table-frame table { width: 100%; border-collapse: collapse; font-size: .8667rem; }
+.table-frame th { padding: .3rem .8rem; border-bottom: 1px solid var(--line); color: var(--ink-3); font-weight: 560; text-align: left; white-space: nowrap; }
+.table-frame td { padding: .3rem .8rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.table-frame tbody tr:last-child td { border-bottom: 0; }
+.table-frame tr[aria-selected="true"] td { background: var(--accent-soft); }
+.table-frame .group-line th { background: var(--bench); color: var(--ink); padding-block: .4rem; }
+.table-frame .thumb { width: 4rem; padding-right: 0; }
+.thumb .take-stage { grid-template-columns: 2.6rem; }
+.thumb :is(.take-status, .take-fault) { display: none; }
+.sort { min-height: 1.95rem; padding: 0; border: 0; background: none; font-weight: inherit; }
+.sort:hover { background: none; color: var(--ink); }
+.sort[data-order="ascending"]::after { content: " ↑"; }
+.sort[data-order="descending"]::after { content: " ↓"; }
+.item-name { color: var(--ink); font-weight: 600; text-align: left; }
+.one-line { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 26rem; }
+
+.detail-section { margin-top: var(--s5); }
+.detail-section > h3 { margin-top: 0; }
+.receipt { display: grid; gap: .3rem; font-size: .9rem; }
+
+@container page (max-width: 73.29rem) {
+  .card { padding: .65rem .85rem .8rem; }
+  .card.take > .body:has(.notes) { grid-template-columns: minmax(0, 1fr) minmax(10rem, 13rem); }
+}
+@container page (max-width: 47.99rem) {
+  .card { padding: .5rem .75rem .75rem; }
+  .links { margin-left: 0; flex-basis: 100%; }
+  .card.take > .body:has(.notes) { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
+  .card .take-stage, .card .take-stage[data-count="2"] { --gap: .7rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .main > .take-slot > .still .reference::before { display: none; }
+  .compass { height: auto; gap: .35rem; grid-template-rows: none; }
+  .cell .take-screen { min-height: 29cqi; }
+  .cell .line { flex-wrap: nowrap; padding: .3rem .4rem; font-size: .7667rem; }
+  .cell .state span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .hub { gap: .2rem; padding: .1rem; }
+  .hub :is(h2, h3) { font-size: .8667rem; }
+  .hub-tools .sign-button { padding: .2rem .4rem; font-size: .7667rem; }
+  .table-frame :is(td, th) { padding-inline: .5rem; }
+}
+@media (forced-colors: active) {
+  .card[aria-current="true"], .cell:has([aria-pressed="true"].cell-press), .pill[aria-pressed="true"], .segments [aria-pressed="true"], .menu-row[aria-current], .table-frame tr[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .ribbon > *, .loop i, .sign-button::before, .take-toggle::before { forced-color-adjust: none; }
+}

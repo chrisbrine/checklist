@@ -1,10 +1,11 @@
 import {Roster} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
+import {loadInfo} from "./info-page.js";
 import {spec, views} from "./list-page.js";
-import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
+import {announce, nameMain, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Unavailable, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchLoadedPages, interrupted, loadSurfacePage, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
-import {followReview, infoView} from "./project-view.js";
+import {followReview} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
 import {defaultRowHeight, virtualThreshold} from "./tickets-view.js";
@@ -80,20 +81,27 @@ export class MainPane {
   paths() {
     const {state} = this.app, current = this.#currentSpec();
     if (current.kind === "info") return [paths.project(state.project), paths.policy(state.project), paths.taxonomy(state.project)];
+    if (current.kind === "rounds") return this.app.rounds.paths();
     const loaded = this.page?.kind === current.kind && this.page.loadedPaths?.length ? this.page.loadedPaths : [current.build(null)];
     const machines = current.kind === "agents" ? this.roster.paths() : [];
     const triages = current.kind === "tickets" ? [...this.triageLoads.values()].map(e => paths.triage(e.triage.project_id, e.triage.id, null)) : [];
     return [...loaded, ...machines, ...triages];
   }
 
+  /** The heading and the tabs of a place come before its rows. An open round has its own name there. */
+  #name({kind, title}) {
+    // The list still shows the place before. Its pages are no start for a background read, a live change or more rows of this one.
+    if (this.#listed && this.#listed !== placeOf(this.app.state)) this.page = this.next = null;
+    nameMain(kind === "rounds" ? "Media review" : null);
+    if (kind !== "rounds" || this.page?.kind !== "rounds") ui.mainHeading.textContent = title;
+    renderTabs(this.app.state, nav => this.app.go(nav));
+  }
+
   /** Load the current surface. Passive refreshes throw on temporary failures and keep earlier data marked stale. */
   async load(mode) {
     if (mode === "enter" || mode === "initial") this.invalidateFacets(this.app.state.surface === "project" ? this.app.state.project : null);
     const current = this.#currentSpec();
-    ui.mainHeading.textContent = current.title;
-    renderTabs(this.app.state, nav => this.app.go(nav));
-    // The list still shows the place before. Its pages are no start for a background read, a live change or more rows of this one.
-    if (this.#listed && this.#listed !== placeOf(this.app.state)) this.page = this.next = null;
+    this.#name(current);
     if (mode !== "passive") this.#resetBeforeLoad();
     else if (document.hidden && this.page?.pagesLoaded > 1) return true; // Nobody sees this long list. The tab reads it when it is shown again.
     const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
@@ -102,7 +110,20 @@ export class MainPane {
       this.lane.abort(); // A read of the place before would bring its list back under this heading.
       return this.#failed(new Unavailable("tickets_read", false), mode);
     }
-    return this.app.run(this.lane, signal => current.kind === "info" ? this.#info(signal, mode) : this.#page(current, signal, mode));
+    return current.kind === "rounds" ? this.#rounds(mode) : this.app.run(this.lane, signal => current.kind === "info" ? loadInfo(this, signal, mode) : this.#page(current, signal, mode));
+  }
+
+  /** Media review by rounds. A server without these reads gets the page of waiting items. */
+  async #rounds(mode) {
+    const {rounds} = this.app, isKnown = await this.app.run(this.lane, async signal => {
+      try { return await rounds.load(signal, mode); } catch (error) { return this.#failed(error, mode); }
+    });
+    if (rounds.isOld) return this.load(mode);
+    if (isKnown !== true || !this.app.session.active) return isKnown;
+    Object.assign(this, {page: {kind: "rounds", data: rounds, olderFrom: null}, next: null, loadMoreError: null});
+    this.#listed = placeOf(this.app.state);
+    this.render(mode);
+    return true;
   }
 
   async #applyDeltaBatch(updates, signal) {
@@ -235,9 +256,15 @@ export class MainPane {
     if (!scroll && (mode !== "passive" || !ui.toolbar.contains(document.activeElement))) replace(ui.toolbar, [view.toolbar], {passive, announce});
     replace(ui.list, view.nodes, {passive, scroll, ...drawn});
     this.#placeRows(seen, drawn);
+    if (this.page.kind === "rounds") this.app.reviewPage.placed();
     this.next = view.next;
-    if (!scroll) { this.#updatePager(); setStatus(this.page.olderFrom === null ? view.status ?? "" : "The last rows can be older. Reading them again…"); }
+    if (!scroll) this.#summarize(view);
     if (mode === "enter") ui.mainHeading.focus();
+  }
+
+  #summarize({status = ""}) {
+    this.#updatePager();
+    setStatus(this.page.olderFrom === null ? status : "The last rows can be older. Reading them again…");
   }
 
   #failed(error, mode) {
@@ -251,35 +278,6 @@ export class MainPane {
     if (mode === "enter") ui.mainHeading.focus();
     if (isPassive) throw error;
     return settledFailure(error) ? true : error;
-  }
-
-  async #readInfoPart(project, path, decoder, signal) {
-    try { return {value: await this.app.reader.json(path, decoder, {project_id: project}, signal), failure: null}; }
-    catch (error) {
-      if (interrupted(error)) throw error;
-      return {value: {error: failureText(error, false, "empty")}, failure: settledFailure(error) ? null : error};
-    }
-  }
-
-  async #info(signal, mode) {
-    const project = this.app.state.project, parts = {};
-    let failure = null;
-    for (const [name, path, decoder] of [
-      ["project", paths.project(project), "decodeProjectDetail"], ["policy", paths.policy(project), "decodePolicy"],
-      ["taxonomy", paths.taxonomy(project), "decodeTaxonomy"],
-    ]) {
-      const res = await this.#readInfoPart(project, path, decoder, signal);
-      parts[name] = res.value;
-      failure ??= res.failure;
-    }
-    this.clear(placeOf(this.app.state));
-    ui.toolbar.replaceChildren();
-    replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce, placed: () => this.app.deck.place()});
-    setPager({hasMore: false});
-    setStatus(failure ? failureText(failure, false, "empty") : "", Boolean(failure));
-    if (mode === "enter") ui.mainHeading.focus();
-    if (failure && mode === "passive") throw failure;
-    return failure ?? true;
   }
 
   /** Fetch all member tickets for one expanded Triage when its members were only partially loaded. */

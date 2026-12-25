@@ -1,4 +1,5 @@
 import {el} from "./dom.js";
+import {CanvasStage, ClipBytes, isClip} from "./take-canvas.js";
 import {TakeStage} from "./take-stage.js";
 
 /** A card is in view with a fifth of its height, or when it covers two fifths of the window: a fifth of a very high card can be higher than the window.
@@ -8,6 +9,7 @@ const idleStages = 12;
 
 /** The pictures of the Media review page. Those in view play, one file loads at a time, and a new rendering of the list keeps them. */
 export class TakeDeck {
+  bytes = new ClipBytes();
   paused = Boolean(globalThis.window?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
   #stages = new Map();
   #slots = new Map();
@@ -22,12 +24,16 @@ export class TakeDeck {
     if (typeof IntersectionObserver === "function") this.#watch = new IntersectionObserver(seen => this.#look(seen), {threshold: Array.from({length: 11}, (_, step) => step * seenPart / 10)});
   }
 
-  /** The place of a card's pictures in the next rendering. `about` has the stated rate and the name of the take. It has their height until `place()` moves them there. */
+  /** The place of a card's pictures in the next rendering. `about` has the stated rate and the name of the take. It has their height until `place()` moves them there.
+   * With `about.isSharp` the shared player draws the clips that it can decode. */
   slot(key, pieces, about) {
     const slot = el("div", {className: "take-slot"}), known = this.#stages.get(key);
-    if (known) slot.style.minHeight = `${known.element.offsetHeight}px`;
-    else {
-      const stage = new TakeStage(this, key, pieces, about);
+    if (known) {
+      slot.style.minHeight = `${known.element.offsetHeight}px`;
+      known.dress(about);
+    } else {
+      const stage = (about.isSharp ? new CanvasStage(this, key, pieces.map(piece => ({...piece, isClip: piece.video && Boolean(piece.src) && isClip(piece)})), about)
+        : new TakeStage(this, key, pieces, about)).prepare();
       this.#stages.set(key, stage);
       this.#watch?.observe(stage.element);
     }
@@ -51,6 +57,28 @@ export class TakeDeck {
   pause(on) {
     this.paused = on;
     for (const stage of this.#stages.values()) stage.follow();
+  }
+
+  /** One card at a time has the sound. */
+  solo(stage) { for (const other of this.#stages.values()) if (other !== stage && other.about.onRequest) other.rest(); }
+
+  /** Starts a card at its first picture. The cards of one group start in one go as soon as all of them in view are ready, so that they have one clock. */
+  together(stage) {
+    const {group} = stage.about, members = group ? [...this.#stages.values()].filter(other => other.about.group === group && other.visible) : [stage];
+    if (members.some(member => !member.isReady && member.pieces.some(piece => piece.video && piece.state !== "failed"))) return stage.update();
+    for (const member of members) member.update(true);
+  }
+
+  /** Play or Pause for the card of one item. */
+  toggle(item) {
+    const stages = [...this.#stages.entries()].filter(([key, stage]) => key.split("|")[1] === item && !stage.toggle.hidden).map(([, stage]) => stage);
+    stages.find(stage => stage.visible)?.toggle.click();
+  }
+
+  /** Play or Pause for one group. Play begins all of them again. */
+  playGroup(group, on) {
+    const members = [...this.#stages.values()].filter(stage => stage.about.group === group);
+    for (const member of members) member.play(on);
   }
 
   /** A hidden tab plays and loads nothing. */
@@ -122,6 +150,7 @@ export class TakeDeck {
   }
 
   clear() {
+    this.bytes.clear();
     this.#waiting = [];
     this.#slots.clear();
     for (const [key, stage] of this.#stages) this.#drop(key, stage);

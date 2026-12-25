@@ -1,4 +1,6 @@
 import {el, replace} from "./dom.js";
+import {glyph} from "./glyphs.js";
+import {desktop} from "./media-host.js";
 import {navToHash, parseNavHash} from "./routes.js";
 
 const navStorageKey = "checklist.nav.v1";
@@ -7,6 +9,8 @@ const byId = id => document.getElementById(id);
 
 export const ui = {
   shell: byId("shell"),
+  main: byId("main"),
+  versions: byId("versions"),
   rail: byId("rail"),
   workspaceNav: byId("workspace-nav"),
   projects: byId("projects"),
@@ -25,11 +29,14 @@ export const ui = {
   navToggle: byId("nav-toggle"),
   announcer: byId("announcer"),
   refresh: byId("refresh"),
+  native: byId("native-page"),
   mode: byId("mode"),
 };
 
-const wide = window.matchMedia("(min-width: 1100px)");
-const narrow = window.matchMedia("(max-width: 719.98px)");
+/** The layouts of style.css. Their limits grow with the text, as its container queries do: 1,100 and 720 px at the usual size. */
+const rootPixels = () => Number.parseFloat(globalThis.getComputedStyle?.(document.documentElement)?.fontSize) || 15;
+const isWide = () => window.innerWidth >= 73.3 * rootPixels();
+const isNarrow = () => window.innerWidth < 48 * rootPixels();
 
 export function announce(text) {
   ui.announcer.textContent = "";
@@ -52,11 +59,18 @@ export function setNav(open) {
   if (open) ui.rail.querySelector("[aria-current]")?.focus();
 }
 
+/** The name of the main part for a screen reader: `name`, else its heading. The heading of a round is the round. */
+export function nameMain(name) {
+  ui.main.setAttribute(name ? "aria-label" : "aria-labelledby", name ?? "main-heading");
+  ui.main.removeAttribute(name ? "aria-labelledby" : "aria-label");
+}
+
 /** Show the detail pane; at narrower widths it replaces the list until Back. */
 export function showDetail(title, move = true) {
   ui.detailHeading.textContent = title;
+  ui.back.textContent = ui.shell.dataset.surface === "media" ? "Close" : "Back";
   ui.shell.dataset.view = "detail";
-  if (move) ui.detailHeading.focus({preventScroll: wide.matches});
+  if (move) ui.detailHeading.focus({preventScroll: isWide()});
 }
 
 /** Return to the list and restore focus to the row that opened the detail. */
@@ -67,17 +81,18 @@ export function showList(triggerKey) {
 }
 
 export function focusMain() {
-  if (narrow.matches) setNav(false);
+  if (isNarrow()) setNav(false);
   ui.mainHeading.focus();
 }
 
+/** A place of the rail. In the compact layout only its sign shows, and its name is the tooltip. */
 function navButton(label, current, onClick, key, icon = null) {
   return el("li", {}, el("button", {
     className: "nav-item",
-    attrs: {type: "button", "aria-current": current ? "page" : null},
-    data: {key},
+    attrs: {type: "button", "aria-current": current ? "page" : null, title: label},
+    data: icon ? {key} : {key, initial: [...label.trim()][0]?.toUpperCase() ?? "?"},
     on: {click: onClick},
-  }, icon, el("span", {text: label})));
+  }, icon, el("span", {className: "nav-name", text: label})));
 }
 
 /** Show a project icon beside the main heading, or nothing. */
@@ -88,9 +103,9 @@ export function setHeadingIcon(node) {
 
 /** Workspace destinations and the granted project list; `icon(id)` gives a known project icon or null. */
 export function renderRail(state, go, icon = () => null) {
-  const surfaces = [["all", "All Tickets"], ["inbox", "Needs You"], ["agents", "Agents"]];
-  ui.workspaceNav.replaceChildren(...surfaces.map(([surface, label]) =>
-    navButton(label, state.surface === surface, () => go({surface}), `nav:${surface}`)));
+  const surfaces = [["all", "All Tickets", "list"], ["inbox", "Needs You", "bell"], ["agents", "Agents", "people"]];
+  ui.workspaceNav.replaceChildren(...surfaces.map(([surface, label, sign]) =>
+    navButton(label, state.surface === surface, () => go({surface}), `nav:${surface}`, glyph(sign))));
   if (!state.projects.length) {
     ui.projects.replaceChildren(el("li", {className: "hint", text: "No projects are available."}));
     return;
@@ -105,16 +120,20 @@ export function renderTabs(state, go) {
   const isProject = state.surface === "project", isMedia = isProject && state.tab === "media", reviews = state.reviews.get(state.project);
   ui.shell.dataset.surface = isMedia ? "media" : state.surface;
   ui.tabs.hidden = !isProject;
+  showVersions(isMedia);
   const label = reviews?.count ? `Media review (${reviews.count})` : "Media review";
+  const words = text => (text.startsWith("Media review") ? [el("span", {text: "Media"}), el("span", {className: "wide", text: " review"}), el("span", {className: "visually-hidden", text: text.slice(12)})] : [el("span", {text})]);
   const tabs = !isProject ? [] : [["tickets", "Tickets"], ["epics", "Epics"], ...(isMedia || reviews?.isShown ? [["media", label]] : []), ["info", "Info"]];
   replace(ui.tabs, tabs.map(([tab, label]) => el("button", {
     className: "tab",
-    text: label,
     attrs: {type: "button", "aria-current": state.tab === tab ? "page" : null},
-    data: {key: `tab:${tab}`},
+    data: tab === "media" && reviews?.count ? {key: `tab:${tab}`, count: reviews.count} : {key: `tab:${tab}`},
     on: {click: () => go({surface: "project", project: state.project, tab})},
-  })), {passive: true, announce});
+  }, ...words(label))), {passive: true, announce});
 }
+
+/** In the desktop app a page can also be the app's own one. The switch is there only when the app offers it. */
+function showVersions(isMedia) { if (ui.versions) ui.versions.hidden = !isMedia || !desktop().can("native_page"); }
 
 function pagerSummary(state) {
   if (state.error) return state.error;
@@ -164,7 +183,7 @@ export function clearStoredNav() {
 }
 
 function scrollRoot() {
-  return wide.matches ? document.getElementById("main") : null;
+  return isWide() ? document.getElementById("main") : null;
 }
 
 function paneScrolls(box) {
@@ -230,5 +249,6 @@ export function observePager(marginPx, onIntersect, onScroll) {
     observer.observe(ui.pager);
   };
   attach();
-  wide.addEventListener?.("change", attach);
+  let wasWide = isWide();
+  window.addEventListener?.("resize", () => { if (wasWide !== isWide()) { wasWide = !wasWide; attach(); } });
 }

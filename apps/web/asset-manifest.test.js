@@ -1,7 +1,7 @@
 import {strict as assert} from "node:assert";
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
-import {mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync} from "node:fs";
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
@@ -45,6 +45,24 @@ test("a new module joins the closed release without changing any inventory", () 
   assert.equal(build("--verify", folder).status, 0);
   writeFileSync(join(folder, "unlisted.js"), "unlisted");
   assert.equal(build("--verify", folder).status, 2);
+});
+
+test("the staging folder becomes exactly the release, and files of an earlier build go to the Trash", () => {
+  const {folder, manifest} = release(), [stage, trash] = ["stage", "trash"].map(dir => join(mkdtempSync(join(tmpdir(), "web-stage-")), dir));
+  mkdirSync(stage);
+  mkdirSync(trash);
+  writeFileSync(join(stage, "renamed.js"), "an earlier module");
+  writeFileSync(join(stage, "main.js"), "an earlier version");
+  symlinkSync(join(folder, "style.css"), join(stage, "style.css"));
+  const run = build("--stage", folder, stage, trash);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(readdirSync(stage).sort(), [name, ...manifest.files.map(item => item.path)].sort());
+  assert.equal(build("--verify", stage).status, 0);
+  const [kept] = readdirSync(trash);
+  assert.deepEqual([readdirSync(join(trash, kept)).sort(), readFileSync(join(trash, kept, "renamed.js"), "utf8")], [["renamed.js", "style.css"], "an earlier module"]);
+  assert.equal(readFileSync(join(folder, "style.css"), "utf8"), "style.css", "the release itself is untouched");
+  assert.equal(build("--stage", folder, stage, trash).status, 0);
+  assert.equal(readdirSync(trash).length, 1, "a second run finds nothing to clear");
 });
 
 test("the browser receives a new script with its exact type and cannot read release metadata or extras", async t => {

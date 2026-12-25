@@ -158,7 +158,7 @@ row!(RequestSummary, "request", |r, _scope| {
             .is_none_or(|review| matches!(r.kind, RequestKind::Media) && review_valid(review))
 });
 
-fn originals_valid(rows: &[MediaOriginal]) -> bool {
+pub(super) fn originals_valid(rows: &[MediaOriginal]) -> bool {
     bounded_unique(rows.iter().map(|row| row.reference_id.as_str()), 64)
         && rows
             .iter()

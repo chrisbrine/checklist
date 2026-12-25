@@ -1,0 +1,225 @@
+/* The Media review page: puts the head, the chosen view and the line below it together, and answers keys and presses. It decides nothing:
+ * decisions are signed in the desktop app, and no control for one exists here. */
+import {button, el, note, replace} from "./dom.js";
+import {glyph} from "./glyphs.js";
+import {announce, ui} from "./layout.js";
+import {failureText} from "./loader.js";
+import {itemCard} from "./media-cards.js";
+import {desktop, isDesktop} from "./media-host.js";
+import {MediaKeys, keyList} from "./media-keys.js";
+import {hasFilter} from "./media-options.js";
+import {arrangement} from "./media-pieces.js";
+import {originalItem} from "./media-view.js";
+import {compassView, groupedRows, tableView} from "./media-views.js";
+import {notices, ribbon, roundFacts, roundFilters, roundTitle, roundTools} from "./round-head.js";
+import {roundMenus} from "./round-menus.js";
+import {Sounds} from "./sounds.js";
+
+export class MediaPage {
+  sounds = new Sounds();
+  #end = null;
+  #anchor = null;
+  #keysHelp = null;
+
+  constructor(app) {
+    this.app = app;
+    this.rounds = app.rounds;
+    app.rounds.page = this;
+    this.menus = roundMenus(this);
+    this.keys = new MediaKeys(this);
+    this.width = 0;
+  }
+
+  /** Watches the room of the page: the ribbon has segments only while each one can be hit. */
+  observe() {
+    document.addEventListener("keydown", event => this.keys.press(event));
+    window.addEventListener("resize", () => {
+      if (!this.isShown) return;
+      // Another layout scrolls another part. The current item stays in view then.
+      if (this.#scroller() !== this.scroller) this.rounds.landing = this.rounds.currentId;
+      if (this.width !== ui.main.clientWidth) this.app.main.render("passive");
+      this.#measure();
+    });
+    if (typeof IntersectionObserver !== "function") return;
+    this.#end = new IntersectionObserver(seen => { if (seen.some(entry => entry.isIntersecting)) void this.rounds.more(); }, {rootMargin: "600px"});
+  }
+
+  get isShown() { return this.app.main.page?.kind === "rounds"; }
+
+  clear() {
+    this.menus.clear();
+    this.sounds.clear();
+    this.#keysHelp?.remove();
+  }
+
+  /** What every part of the page needs to draw an item. */
+  context() {
+    const {app, rounds} = this, {header} = rounds;
+    return {app, rounds, header, layout: header.layout, core: app.core, deck: app.deck, media: app.media(rounds.project), selector: rounds.selector, sounds: this.sounds,
+      level: rounds.options.group || rounds.options.subgroup ? 3 : 2, look: (...what) => this.look(...what), ticketLink: task => this.#ticketLink(task), playAll: () => this.playAll(),
+      openDetails: (row, trigger) => this.openDetails(row, trigger), openRound: trigger => this.openRound(trigger)};
+  }
+
+  #ticketLink(task) {
+    if (!task) return null;
+    const {project} = this.rounds, view = {kind: "ticket", project, id: task.id, title: [task.key, task.title].filter(Boolean).join(" · ")};
+    return button(task.key ?? task.title ?? "Open ticket", event => void this.app.open(view, event.currentTarget), {className: "link ticket-link", data: {key: `ticket-link:${task.id}`}, attrs: {title: task.title}});
+  }
+
+  /** The content of the page for the list pane. */
+  view() {
+    const {rounds} = this, title = roundTitle(rounds, this.menus);
+    this.width = ui.main.clientWidth;
+    this.#anchor = this.#seen();
+    ui.shell.dataset.backdrop = rounds.settings.backdrop;
+    replace(ui.mainHeading, [title], {passive: true, announce, scroll: true});
+    if (!rounds.header) return {toolbar: null, nodes: this.#empty(), next: null, status: ""};
+    const ctx = this.context();
+    return {toolbar: el("div", {className: "round-head"}, roundFacts(rounds, ctx), roundTools(rounds, ctx, this.menus), roundFilters(rounds), ribbon(rounds, this.width)),
+      nodes: [...notices(rounds), ...this.#items(ctx), this.#tail(), this.#foot()], next: null, status: ""};
+  }
+
+  #empty() {
+    const {isGone} = this.rounds, choose = button("Choose a round", () => this.menus.rounds.open(), {data: {key: "round:other"}});
+    return [...notices(this.rounds), el("div", {className: "empty"}, note(isGone ? "This round is no longer available." : "No review waits for your decision."), choose), this.#foot()];
+  }
+
+  #items(ctx) {
+    const {rounds} = this, {summary} = rounds.header;
+    if (rounds.view === "directions") return compassView(ctx).filter(Boolean);
+    if (rounds.rows.length) return rounds.view === "list" ? tableView(ctx) : [this.#cards(ctx)];
+    if (hasFilter(rounds.options)) {
+      return [el("div", {className: "empty"}, note("No item matches this filter."), button("Show all", () => void rounds.setOptions({disposition: "", suggestions: "", hasNote: false}), {data: {key: "filter:none"}}))];
+    }
+    return [el("div", {className: "empty"}, note(summary.state === "draft" ? "Nothing to review yet. The agent is still adding files." : "This review has no items."))];
+  }
+
+  #cards(ctx) {
+    const line = (words, count) => el("h2", {className: "group-line"}, el("span", {text: words.join(" › ")}), el("span", {className: "quiet", text: ` ${count}`}));
+    return el("div", {className: "cards"}, ...groupedRows(ctx.rounds.rows, row => itemCard(row, ctx), line));
+  }
+
+  /** The end of a long list asks for its next page as soon as it comes near. */
+  #tail() {
+    const {list, isLoadingMore, moreError, view} = this.rounds;
+    if (view === "directions" || !list?.next) return null;
+    const more = button(moreError ? "Try again" : "Load more items", () => void this.rounds.more(), {data: {key: "items:more"}});
+    const node = el("div", {className: "tail"}, moreError ? note(failureText(moreError), "warning") : null, isLoadingMore ? note("Loading more items…", "quiet") : more);
+    this.#end?.disconnect();
+    if (!moreError && !isLoadingMore) this.#end?.observe(node);
+    return node;
+  }
+
+  /** Below the pictures a browser says calmly where decisions are made. On the desktop the app's own strip stands there. */
+  #foot() {
+    if (desktop().can("strip")) return null;
+    const words = `You can look at everything here. ${isDesktop() ? "To decide, press Native above." : "Decisions are signed in the Checklist desktop app."}`;
+    return el("p", {className: "viewer"}, glyph("lock"), el("span", {text: words}));
+  }
+
+  /** After a drawing: brings the asked item into view once, and draws the open menus again. */
+  placed() {
+    const {rounds} = this, {landing} = rounds;
+    this.#measure();
+    this.scroller = this.#scroller();
+    this.menus.refresh();
+    this.sounds.sweep();
+    rounds.propose();
+    if (!landing) return this.#stay();
+    rounds.landing = null;
+    const part = landing === "top" ? null : ui.list.querySelector(`[data-item="${CSS.escape(landing)}"]`);
+    if (part) part.scrollIntoView({block: rounds.view === "cards" ? "start" : "nearest"});
+    else if (landing === "top") this.#top();
+  }
+
+  /** The items on the screen with their places, before a new drawing. The current one counts first. */
+  #seen() {
+    const head = ui.toolbar.parentNode.getBoundingClientRect().bottom, parts = [...ui.list.querySelectorAll(":is(.card, tr)[data-item]")];
+    const shown = parts.map(node => ({item: node.dataset.item, box: node.getBoundingClientRect()})).filter(({box}) => box.bottom > head && box.top < window.innerHeight).map(({item, box}) => ({item, top: box.top}));
+    return shown.sort((a, b) => Number(b.item === this.rounds.currentId) - Number(a.item === this.rounds.currentId));
+  }
+
+  /** The part that scrolls: the pane, or in the narrow layout the window. */
+  #scroller() { return getComputedStyle(ui.main).overflowY === "visible" ? document.scrollingElement : ui.main; }
+
+  /** What the owner looks at stays where it is, also when items above it come or go. When it left the list itself, the next one on the screen counts. */
+  #stay() {
+    for (const {item, top} of this.#anchor ?? []) {
+      const now = ui.list.querySelector(`:is(.card, tr)[data-item="${CSS.escape(item)}"]`)?.getBoundingClientRect().top;
+      if (now === undefined) continue;
+      this.scroller.scrollTop += now - top;
+      return;
+    }
+  }
+
+  #top() {
+    ui.main.scrollTop = 0;
+    window.scrollTo({top: 0});
+  }
+
+  /** Pictures shrink before their names leave the screen, so they need to know the height that is left for them. */
+  #measure() {
+    const head = ui.toolbar.parentNode.offsetHeight, foot = ui.list.querySelector(".viewer")?.offsetHeight ?? 0, {style} = ui.main;
+    style.setProperty("--head", `${head}px`);
+    style.setProperty("--room", `${Math.max(320, Math.min(ui.main.clientHeight, window.innerHeight) - head - foot)}px`);
+  }
+
+  playAll() {
+    const {deck, main} = this.app;
+    this.rounds.isGroupPaused = null;
+    deck.pause(!deck.paused);
+    main.render("passive");
+  }
+
+  /** A closer look at the files of an item, in the app when there is one, else in the page's own viewer. */
+  look(row, shown, piece) {
+    if (desktop().can("closer_look")) {
+      const {project_id, round_id, target_id} = row;
+      return void desktop().request("closer_look", {project_id, round_id, item_id: row.id, target_id, reference_id: piece?.target?.reference_id ?? null}).catch(error => this.#failed(error));
+    }
+    const ordered = [...shown.main, ...shown.others].filter(one => one.file).map(one => one.file), files = [...ordered, ...row.originals.filter(file => !ordered.includes(file))];
+    const items = files.map(file => originalItem(row, file, this.rounds.selector)).filter(item => item.kind), at = files.filter(file => originalItem(row, file, this.rounds.selector).kind).findIndex(file => file.reference_id === piece?.target?.reference_id);
+    if (items.length) return this.app.inspector.show(items, Math.max(0, at), document.activeElement);
+    return this.openDetails(row, null);
+  }
+
+  #failed() { this.app.notify("The Checklist app could not open this."); }
+
+  openDetails(row, trigger) {
+    this.rounds.select(row.id);
+    const node = trigger ?? ui.list.querySelector(`[data-key="${CSS.escape(`item:${row.id}`)}"]`) ?? ui.mainHeading;
+    void this.app.open({kind: "item", project: this.rounds.project, id: row.id, title: arrangement(this.app.core, row, this.rounds.header.layout).label, row}, node);
+  }
+
+  openRound(trigger) {
+    const {summary} = this.rounds.header;
+    void this.app.open({kind: "round", project: this.rounds.project, id: summary.id, title: summary.title}, trigger ?? ui.mainHeading);
+  }
+
+  /** The native sheets of the app. The page only says which one. */
+  openSheet(sheet) {
+    const {project, roundId, currentId} = this.rounds;
+    this.menus.options.close();
+    desktop().request("round_sheet", {sheet, project_id: project, round_id: roundId, item_id: currentId}).catch(error => this.#failed(error));
+  }
+
+  openNative() {
+    const {project, roundId, currentId} = this.rounds;
+    desktop().request("native_page", {project_id: project, round_id: roundId, item_id: currentId}).catch(error => this.#failed(error));
+  }
+
+  setSetting(change) {
+    this.rounds.settings.set(change);
+    this.app.main.render("passive");
+  }
+
+  /** The list of keys, for the reader who asks. */
+  showKeys() {
+    this.menus.options.close();
+    this.#keysHelp?.remove();
+    const close = button("Close", () => help.close(), {data: {key: "keys:close"}});
+    const help = this.#keysHelp = el("dialog", {className: "keys-help", attrs: {"aria-labelledby": "keys-title"}, on: {close: () => help.remove()}}, el("h2", {text: "Keys", attrs: {id: "keys-title"}}), keyList(), close);
+    document.body.append(help);
+    help.showModal();
+  }
+}

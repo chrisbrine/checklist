@@ -106,7 +106,9 @@ test("every Milestone 2 WebAssembly decoder accepts its scoped projection and dr
   }
   const exported = Object.keys(core).filter(name => name.startsWith("decode"));
   const covered = new Set([...cases.map(([name]) => name), "decodeChange", "decodeBootstrap", "decodeProjects", "decodeTickets",
-    "decodeCommandReceipt"]);
+    "decodeCommandReceipt",
+    // media-decoders.test.js covers these with the replies of the test server.
+    ...["Types", "Rounds", "Round", "Counts", "Items", "Item", "Examples"].map(name => `decodeMedia${name}`)]);
   assert.deepEqual(exported.filter(name => !covered.has(name)), []);
 });
 

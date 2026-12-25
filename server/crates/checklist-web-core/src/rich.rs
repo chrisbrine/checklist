@@ -6,9 +6,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod detail;
+// Its `row!` serves the modules below it.
+#[macro_use]
 mod rows;
+mod media;
+mod media_items;
 mod tickets;
 
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +44,10 @@ struct Scope {
     project_id: Option<String>,
     parent_id: Option<String>,
     machine_id: Option<String>,
+    /// The item of a read that names a round and an item.
+    object_id: Option<String>,
+    /// The list of a round header that this reply continues: `directions` or `tickets`.
+    part: Option<String>,
 }
 
 impl Scope {
@@ -48,6 +58,8 @@ impl Scope {
         ) && optional_id(&self.project_id)
             && optional_id(&self.parent_id)
             && optional_id(&self.machine_id)
+            && optional_id(&self.object_id)
+            && matches!(self.part.as_deref(), None | Some("directions" | "tickets"))
             && (self.allowed_projects.is_empty()
                 || self
                     .project_id
@@ -213,6 +225,17 @@ export!(decode_agent_received, decodeAgentReceived, |body, scope| {
     page::<Received>(body, scope, SMALL_PAGE_BYTES)
 });
 
+export!(decode_media_types, decodeMediaTypes, media::types);
+export!(decode_media_rounds, decodeMediaRounds, media::rounds);
+export!(decode_media_round, decodeMediaRound, media::round);
+export!(decode_media_counts, decodeMediaCounts, media::counts);
+export!(decode_media_items, decodeMediaItems, media_items::items);
+export!(decode_media_item, decodeMediaItem, media_items::item);
+export!(
+    decode_media_examples,
+    decodeMediaExamples,
+    media_items::examples
+);
 export!(decode_change, decodeChange, read_change);
 
 fn read_change(payload: &str, selected: &str) -> Decoded {

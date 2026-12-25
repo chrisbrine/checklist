@@ -8,6 +8,7 @@ import {
 import {Lane, Reader, interrupted, settledFailure} from "./loader.js";
 import {listContext} from "./list-page.js";
 import {MainPane} from "./main-pane.js";
+import {MediaPage} from "./media-page.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
 import {MediaShelf, waitingReviews} from "./project-view.js";
 import {BrowserSession, ReadRefused, readPage} from "./read.js";
@@ -15,7 +16,8 @@ import {
   applySavedNav, defaultFilters, extractNav, isUnfilteredTickets,
   paths, scopedKey, scopedParts,
 } from "./routes.js";
-import {changedLocation, initialState} from "./navigation.js";
+import {changedLocation, initialState, mediaPlace} from "./navigation.js";
+import {Rounds} from "./rounds.js";
 import {TakeDeck} from "./take-deck.js";
 import {OwnerWrites} from "./write-view.js";
 
@@ -35,12 +37,14 @@ export class App {
     this.session = new BrowserSession(onRefused);
     this.state = initialState();
     this.main = new MainPane(this);
+    this.rounds = new Rounds(this);
     this.detail = new DetailPane(this);
     this.writes = new OwnerWrites(this);
     const probe = () => this.probeSession();
     this.inspector = new MediaInspector(probe);
     this.shelf = new MediaShelf(probe);
     this.deck = new TakeDeck(probe);
+    this.reviewPage = new MediaPage(this);
     this.iconLane = new Lane();
     this.reviewLane = new Lane();
     this.probeLane = new Lane();
@@ -62,6 +66,7 @@ export class App {
 
   abort() {
     this.main.abort();
+    this.rounds.abort();
     this.detail.abort();
     this.iconLane.abort();
     this.reviewLane.abort();
@@ -75,7 +80,7 @@ export class App {
     const next = changedLocation(this.state, globalThis.window?.location?.hash ?? "");
     if (!next) return;
     this.state.inbox = next.inbox;
-    void this.go({surface: next.surface, project: next.project, tab: next.tab, filters: next.filters});
+    void this.go({surface: next.surface, project: next.project, tab: next.tab, filters: next.filters, round: next.round, item: next.item, view: next.view});
   }
 
   /**
@@ -92,6 +97,8 @@ export class App {
     this.state = initialState();
     this.detail.clear();
     this.main.clear();
+    this.rounds.clear();
+    this.reviewPage.clear();
     releaseMedia(ui.shell);
     ui.shell.dataset.view = "list";
     ui.mainHeading.textContent = "Checklist";
@@ -112,6 +119,7 @@ export class App {
   adopt(projects, preserve) {
     const {state} = this;
     state.projects = projects;
+    this.rounds.isOld = false; // A server that was too old can be a newer one now.
     const known = !state.project || projects.some(project => project.id === state.project);
     if (!preserve || !known) {
       Object.assign(state, initialState(), {projects});
@@ -142,6 +150,7 @@ export class App {
     this.inspector.teardown();
     this.shelf.clear();
     this.deck.clear();
+    this.reviewPage.sounds.clear();
     setHeadingIcon(null);
   }
 
@@ -184,10 +193,10 @@ export class App {
     void this.loadReviews().catch(() => {});
   }
 
-  /** The list behind the count of the Media review tab. That page itself reads the same list. */
+  /** The list behind the count of the Media review tab. The page of waiting items reads the same list itself. */
   reviewPaths() {
     const {surface, tab, project} = this.state;
-    return surface === "project" && tab !== "media" ? [paths.mediaReviews(project, null)] : [];
+    return surface === "project" && (tab !== "media" || !this.rounds.isOld) ? [paths.mediaReviews(project, null)] : [];
   }
 
   /** Learn whether the project has review types and how many reviews wait. A refused list leaves the tab without a count, and its page says why. */
@@ -262,7 +271,7 @@ export class App {
     const moved = nav.surface !== state.surface || (nav.project ?? null) !== state.project;
     state.surface = nav.surface;
     state.project = nav.project ?? null;
-    state.tab = nav.tab ?? "tickets";
+    Object.assign(state, {tab: nav.tab ?? "tickets", ...mediaPlace(nav)});
     if (moved || nav.filters) state.filters = {...defaultFilters(), ...nav.filters};
     if (moved) {
       state.expanded.clear();
