@@ -103,7 +103,7 @@ async function sendRange(request, response, bytes, type, {speed, stall}) {
 }
 
 /** The state of a server that answers at once. */
-export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null});
+export const calm = () => ({rows: [], refuse: () => null, delay: 0, limit: Infinity, speed: 0, stall: Infinity, broken: Infinity, isSignedOut: false, media: [], late: 0, most: 0, full: 0, probes: 0, types: "1", refused: [], isListRefused: false, held: null, epics: [], units: null, asked: 0, version: 1});
 
 /** The lists of the page: Needs You is empty, and Media review has the rows. `state.types` null is a server that does not count reviews yet. */
 function workspace(url, state) {
@@ -113,9 +113,30 @@ function workspace(url, state) {
     open_count: String(rows.length), snoozed_count: "0", answered_count: "0", ...counts}};
 }
 
-const emptyList = {data: {schema_version: 1, project_id: project, parent_id: null, has_more: false, next_cursor: null, rows: []}};
+/** One page of 50 of a list. A cursor belongs to `state.version`, and gives null after a change. */
+function listPage(url, rows, state) {
+  const [given, page = "0"] = (url.searchParams.get("cursor") ?? "").split("-"), first = Number(page) * 50, more = first + 50 < rows.length;
+  state.asked += 1;
+  return given && given !== `v${state.version}` ? null : {rows: rows.slice(first, first + 50), has_more: more, next_cursor: more ? `v${state.version}-${Number(page) + 1}` : null};
+}
 
-/** Serves the page. While `state.held` is a list, each read of the reviews waits in it as a function that answers. `state.change()` tells it that a review of the project changed, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
+/** The Epics by their titles. */
+function epicPage(url, state) {
+  const page = listPage(url, state.epics, state);
+  return page && {schema_version: 1, project_id: project, parent_id: null, ...page, rows: page.rows.map(title => (
+    {id: title, project_id: project, key: title, title, summary: "", revision: "1", archived: false, status: "active", ticket_count: "1"}))};
+}
+
+/** The tickets as `state.units` has them: Triages with all their members first, then the loose tickets. */
+function ticketPage(url, state) {
+  const page = listPage(url, state.units, state);
+  if (!page) return null;
+  const {rows: units, ...cursor} = page, count = String(state.units.filter(unit => unit.kind === "ticket").length);
+  return {schema_version: 1, tickets_page: {project_id: url.pathname === "/v1/tickets" ? null : project, ...cursor, units, facets: {statuses: [], tags: [], epics: [], triages: []},
+    counts: {scoped: count, matched: count, categories: []}}};
+}
+
+/** Serves the page. While `state.held` is a list, each read of the reviews waits in it as a function that answers. `state.change()` tells it that a review of the project changed, `state.units` the units of the ticket lists, which are refused without it, `state.asked` counts their pages and those of the Epics, `state.refused` are the /v1/ paths that the edge did not let through, `state.rows` are the waiting takes, `state.refuse(id)` a status for an original or "drop", `state.delay` its milliseconds,
  * `state.limit` how many answers may run at a time, `state.full` how many were refused for that, and `state.probes` counts reads of the projects.
  * `state.speed` and `state.stall` slow the answers down. Nothing from the byte `state.broken` on is ever sent, and `state.late` counts the requests
  * for that part. `state.isSignedOut` ends the session. */
@@ -145,6 +166,9 @@ export async function servePage(packageFolder, clips) {
       return void sendRange(request, response, clips.get(file.filename), types[extname(file.filename)], state);
     }, state.delay);
   };
+  const list = (response, data) => (data ? json(response, {data}) : response.writeHead(409, {"content-type": "application/json"}).end('{"error":{"code":"CURSOR_RESET"}}'));
+  const unknown = response => response.writeHead(404, {"content-type": "application/json"}).end('{"error":{"code":"NOT_FOUND"}}');
+  const tickets = (response, url) => (state.units ? list(response, ticketPage(url, state)) : unknown(response));
   const answers = {
     "/v1/web/session": response => json(response, {data: {csrf_token: "A".repeat(43)}}),
     "/v1/workspace/bootstrap": response => json(response, {data: {projects}, events_covered: true, event_cursor: "frontier"}),
@@ -154,10 +178,12 @@ export async function servePage(packageFolder, clips) {
     },
     "/v1/events": response => {
       response.writeHead(200, {"content-type": "text/event-stream"}).write("event: ready\nid: r\ndata: {}\n\n");
-      state.change = () => response.write(`event: change\nid: c\ndata: ${JSON.stringify({project_id: project, projection: "needs_you"})}\n\n`);
+      state.change = (projection = "needs_you") => response.write(`event: change\nid: c\ndata: ${JSON.stringify({project_id: project, projection})}\n\n`);
     },
     "/v1/workspace": (response, url) => json(response, workspace(url, state)),
-    [`/v1/projects/${projectSelector(project)}/epics`]: response => json(response, emptyList),
+    [`/v1/projects/${projectSelector(project)}/epics`]: (response, url) => list(response, epicPage(url, state)),
+    [`/v1/projects/${projectSelector(project)}/tickets`]: tickets,
+    "/v1/tickets": tickets,
   };
   const asset = (response, name) => {
     const file = core.files.get(name) ?? [app, packageFolder].map(folder => join(folder, name)).filter(existsSync).map(path => readFileSync(path))[0];
@@ -174,7 +200,7 @@ export async function servePage(packageFolder, clips) {
       return response.writeHead(404).end();
     }
     if (answers[path]) return answers[path](response, url);
-    return path.startsWith("/v1/") ? response.writeHead(404, {"content-type": "application/json"}).end('{"error":{"code":"NOT_FOUND"}}') : asset(response, path.slice(1) || "index.html");
+    return path.startsWith("/v1/") ? unknown(response) : asset(response, path.slice(1) || "index.html");
   };
   const server = http.createServer((request, response) => {
     if (state.held && request.url.includes("owner_inbox_kind")) return void state.held.push(() => answer(request, response));

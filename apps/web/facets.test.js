@@ -150,7 +150,7 @@ test("CL-694/CL-695 F1: SSE reset, Workspace.recheck(), and tab/project navigati
   } finally { workspace.stop(); }
 });
 
-test("CL-694/CL-695 F1: scrolled viewport refresh after facet change or reset updates pageBuckets[0] without re-caching stale facets", {skip}, async t => {
+test("CL-694/CL-695 F1: refresh of a long list after facet change or reset updates pageBuckets[0] without re-caching stale facets", {skip}, async t => {
   let facets = makeFacets("ScrollV1");
   const buildPage = (idx, path, projectId) => {
     const units = Array.from({length: 50}, (_, i) => ({kind: "ticket", ticket: makeTicket(idx * 50 + i + 1, {project_id: projectId ?? project})}));
@@ -166,32 +166,32 @@ test("CL-694/CL-695 F1: scrolled viewport refresh after facet change or reset up
     await workspace.bootstrap(true);
     for (let i = 0; i < 5; i += 1) await app.main.loadMore(true);
     assert.equal(app.main.page.pagesLoaded, 6);
-    app.main.viewportOverride = {scrollTop: 8300, height: 600, rowHeight: 46, overscan: 6, threshold: 80};
 
-    // 1. Ticket-only scrolled passive refresh skips page 0 and sends facets=none.
+    // 1. A ticket-only passive refresh without a change reads page 0 alone and sends facets=none.
     calls.length = 0;
     send(`event: change\nid: s-1\ndata: ${JSON.stringify({project_id: project, projection: "tickets"})}\n\n`);
     await waitFor(() => workspace.frontier.applied === "s-1");
-    assert.ok(calls.length >= 1 && calls.length <= 2, `expected 1-2 viewport fetches, got ${calls.length}`);
-    assert.ok(calls.every(p => p.includes("cursor=") && p.includes("facets=none")));
+    assert.equal(calls.length, 1);
+    assert.ok(!calls[0].includes("cursor=") && calls[0].includes("facets=none"));
+    assert.equal(app.main.page.data.tickets_page.facets.epics[0].name, "Epic ScrollV1");
 
-    // 2. Scrolled SSE epics change refreshes page 0 without facets=none, updating pageBuckets[0] + cache.
+    // 2. SSE epics change refreshes page 0 without facets=none, updating pageBuckets[0] + cache.
     calls.length = 0;
     facets = makeFacets("ScrollV2");
     send(`event: change\nid: s-2\ndata: ${JSON.stringify({project_id: project, projection: "tickets", projections: ["tickets", "epics"]})}\n\n`);
     await waitFor(() => workspace.frontier.applied === "s-2");
-    assert.ok(calls.length >= 2 && calls.length <= 3, `expected page 0 + viewport (2-3 fetches), got ${calls.length}`);
+    assert.ok(calls.length <= 2, `${calls.length} pages asked`);
     assert.ok(calls.some(p => !p.includes("cursor=") && !p.includes("facets=none")), "refreshed page 0 with facets");
     assert.equal(app.main.page.pagesLoaded, 6);
     assert.equal(app.main.page.pageBuckets[0].tickets_page.facets.epics[0].name, "Epic ScrollV2");
     assert.equal(app.main.page.data.tickets_page.facets.epics[0].name, "Epic ScrollV2");
     assert.ok(optionTexts("epic").includes("Epic ScrollV2"));
 
-    // 3. Subsequent ticket-only scrolled refresh skips page 0 again and keeps ScrollV2 (NOT ScrollV1).
+    // 3. The next ticket-only refresh keeps ScrollV2 (NOT ScrollV1).
     calls.length = 0;
     send(`event: change\nid: s-3\ndata: ${JSON.stringify({project_id: project, projection: "tickets"})}\n\n`);
     await waitFor(() => workspace.frontier.applied === "s-3");
-    assert.ok(calls.every(p => p.includes("cursor=") && p.includes("facets=none")));
+    assert.ok(calls.every(p => p.includes("facets=none")));
     assert.equal(app.main.page.data.tickets_page.facets.epics[0].name, "Epic ScrollV2");
 
     // 4. Scrolled SSE reset (Workspace.bootstrap(true)) and Workspace.recheck() refresh page 0 facets too.

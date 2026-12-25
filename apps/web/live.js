@@ -1,30 +1,12 @@
 import {affects, cachedAuxRead, extractTicketDeltas, facetChanged, invalidateBatchFacets, mergeBatch, rowDeltaPayload} from "./cache.js";
-import {readEvents} from "./events.js";
+import {Backoff, changeClasses, minimumDelay, readEvents} from "./events.js";
 import {Lane, failureText, interrupted} from "./loader.js";
 import {AccessRequired, ReadRefused, TemporaryReadFailure, readAllProjects} from "./read.js";
 import {describe, normalize, projectSelector} from "./routes.js";
 
-export {affects, extractTicketDeltas};
+export {Backoff, affects, changeClasses, extractTicketDeltas};
 
-const minimumDelay = 1000;
-const maximumDelay = 10000;
 const projectsInfo = {project: null, classes: ["projects"], capability: "projects_read"};
-
-const expansions = {
-  tickets: ["tickets", "triages", "epics"],
-  triages: ["triages", "tickets"],
-  epics: ["epics", "tickets"],
-  projects: ["projects", "policy"],
-};
-
-/** Projection classes a decoded change invalidates, including dependent Triage/Epic headers. */
-export function changeClasses(change) {
-  const classes = new Set();
-  for (const projection of [change.projection, ...(change.projections ?? [])]) {
-    for (const value of expansions[projection] ?? [projection]) classes.add(value);
-  }
-  return classes;
-}
 
 function emptyBatch(generation) {
   return {cursor: null, generation, all: false, changes: new Map(), facets: new Set(), tickets: new Map(), ticketScopeComplete: new Map()};
@@ -88,25 +70,12 @@ export class LiveFrontier {
   }
 }
 
-/** Bounded exponential backoff between one and ten seconds. */
-export class Backoff {
-  delay = minimumDelay;
-
-  next() {
-    const current = this.delay;
-    this.delay = Math.min(this.delay * 2, maximumDelay);
-    return current;
-  }
-
-  reset() { this.delay = minimumDelay; }
-}
-
 function projectsChanged(batch) {
   return batch.all || [...batch.changes.values()].some(classes => classes.has("projects"));
 }
 
 /** Why the visible lists are not current. A detail settles its own 404, so here a list was refused, and it is read again. */
-const waitText = (error, {main}) => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error, true, Boolean(main.page)));
+const waitText = (error, {main}) => (error instanceof ReadRefused && error.status === 404 ? "The server refused this list. Trying again…" : failureText(error, true, main.page ? "shown" : "empty"));
 
 /** Wait for every read; reject unless all finished with a current result. */
 async function allCurrent(work) {
@@ -133,10 +102,27 @@ export class Workspace {
   #disconnected = false;
   #epoch = 0;
   #backoff = new Backoff();
+  #rest = null;
+  #restFrom = null;
+  #restPause = new Backoff();
 
   constructor(app) {
     this.app = app;
     app.onFailed = error => this.#tryAgain(error);
+    app.onOlder = () => this.#readRest();
+  }
+
+  /** A long background read ended early. Its next part comes after a pause, and the pauses grow while the same page stops it. */
+  #readRest(pause = null) {
+    const {main} = this.app, from = main.page?.olderFrom ?? null;
+    if (from !== this.#restFrom) this.#restPause.reset();
+    this.#restFrom = from;
+    this.#rest ??= setTimeout(() => {
+      this.#rest = null;
+      if (!this.app.session.active || document.hidden) return;
+      if (this.#running || this.#retry !== null || main.lane.busy || main.moreLane.busy) return void this.#readRest(minimumDelay);
+      main.goOn().catch(error => { if (!interrupted(error)) this.#tryAgain(error); });
+    }, pause ?? this.#restPause.next());
   }
 
   /** The page that the owner opened could not be read. It is read again after a pause, as on the first load, until it or the next page is current. */
@@ -164,6 +150,8 @@ export class Workspace {
     this.#stream = null;
     clearTimeout(this.#retry);
     clearTimeout(this.#pause);
+    clearTimeout(this.#rest);
+    this.#rest = null;
     this.#retry = null;
     this.#pause = null;
     this.#disconnected = false;
@@ -341,9 +329,12 @@ export class Workspace {
 
   /** Visibility return or a restored page: recheck visible data without moving the live frontier. */
   recheck() {
-    if (!this.app.session.active || this.#running) return;
+    if (!this.app.session.active) return;
+    // A running read may have left out what a hidden tab does not read.
+    if (this.#running) return this.frontier.restore({...emptyBatch(this.frontier.generation), cursor: this.frontier.applied, all: true});
     void this.#refreshVisible({all: true, changes: new Map()}).catch(error => {
-      if (!interrupted(error)) this.app.status(failureText(error, true, Boolean(this.app.main.page)), true);
+      if (error instanceof TemporaryReadFailure || error instanceof ReadRefused) this.#tryAgain(error);
+      else if (!interrupted(error)) this.app.status(failureText(error, true), true);
     });
   }
 }

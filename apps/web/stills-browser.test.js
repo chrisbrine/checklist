@@ -88,6 +88,14 @@ test("a card that is much higher than the window loads its pictures", {skip}, as
   await loaded(7);
 });
 
+test("on a phone held sideways the first item loads without a scroll, and the next ones wait for one", {skip}, async () => {
+  await page.open(cards(), {width: 844, height: 340, isPhone: true});
+  const [seen, height] = await tab.run(() => { const {top, height} = document.querySelector(".take-stage").getBoundingClientRect(); return [innerHeight - top, height]; });
+  assert.ok(seen > 0 && seen < height * 0.2 && seen < 340 * 0.4, `${seen} of ${height} px are in view`);
+  await drawn(3);
+  assert.deepEqual([...new Set(state.media.map(id => id.split("-")[0]))], ["Fire"]);
+});
+
 test("items stand in the order of the Mac app, whose server sorts titles by their bytes", {skip}, async () => {
   await page.open(["apple", "Card 2", "Éclair", "Banana", "Card 10"].map(title => card(title, [0, 1])), phone);
   assert.deepEqual(await page.texts(".take-card .title"), ["Banana", "Card 10", "Card 2", "apple", "Éclair"]);
@@ -129,6 +137,26 @@ test("a list that is refused while another page is still on the screen never lea
   assert.deepEqual([await page.texts("#main-heading"), await page.texts("#tabs button")], [["Project one · Media review"], ["Tickets", "Epics", "Media review", "Info"]]);
   state.isListRefused = false;
   await drawn(3);
+});
+
+test("the owner far down in a long list stays there when an Epic comes and another one goes", {skip}, async () => {
+  state.epics = Array.from({length: 320}, (_, at) => `Epic ${at + 1}`);
+  await page.open([], phone);
+  await page.press("#tabs button", "Epics");
+  for (const count of [50, 100, 150, 200]) {
+    await tab.until(`${count} Epics`, wanted => document.querySelectorAll(".row.epic").length >= wanted, count);
+    await tab.run(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  }
+  const top = () => tab.run(() => { const row = [...document.querySelectorAll(".row.epic")].find(one => one.getBoundingClientRect().top > 100); return [row.querySelector(".title").textContent, Math.round(row.getBoundingClientRect().top)]; });
+  await tab.run(() => [...document.querySelectorAll(".row.epic")][170].scrollIntoView({block: "center"}));
+  const before = await top(), count = await tab.run(() => document.querySelectorAll(".row.epic").length);
+  state.epics = ["Epic new", ...state.epics.filter(title => title !== "Epic 9")];
+  state.version += 1;
+  state.change("epics");
+  await tab.until("the new Epic", () => document.querySelector(".row.epic .title").textContent === "Epic new");
+  assert.deepEqual(await top(), before, "the same row at the same height");
+  assert.equal(await tab.run(() => document.querySelectorAll(".row.epic").length), count);
+  assert.ok(!(await page.texts(".row.epic .title")).includes("Epic 9"));
 });
 
 test("the details of an item say when its round was canceled", {skip}, async () => {

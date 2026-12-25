@@ -1,5 +1,5 @@
 import {readResponse} from "./read.js";
-import {cacheable, describe, normalize, projectSelector} from "./routes.js";
+import {cacheable, describe, normalize, paths, projectSelector} from "./routes.js";
 
 export const maxEntries = 64;
 export const maxBytes = 24 * 1024 * 1024;
@@ -344,4 +344,17 @@ export function resolveDeltaUpdates(deltas, page, state, {loadingMore = false, t
     if (!item.skip) updates.push(item);
   }
   return updates;
+}
+
+/** Fetch project facets from separate cacheable taxonomy/epics/triages reads. */
+export async function fetchProjectFacets(reader, project, signal) {
+  const scope = {project_id: project}, [tax, epics, triages] = await Promise.all([
+    reader.json(paths.taxonomy(project), "decodeTaxonomy", scope, signal),
+    reader.json(paths.epics(project, null), "decodeEpics", scope, signal),
+    reader.json(paths.triages(project, null), "decodeTriages", scope, signal),
+  ]);
+  return {
+    statuses: tax.data.item.statuses ?? [], tags: tax.data.item.tags ?? [],
+    epics: (epics.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.title})),
+    triages: (triages.data.rows ?? []).map(row => ({id: row.id, project_id: row.project_id, name: row.name}))};
 }

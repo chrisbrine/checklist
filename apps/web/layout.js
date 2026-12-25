@@ -193,13 +193,13 @@ function windowScrollTop() {
 }
 
 /** Active scroll container geometry (wide #main pane vs narrow window scroll). */
-export function scrollViewport(measureTriages = false) {
+export function scrollViewport() {
   const box = document.getElementById?.("main");
   const usePane = paneScrolls(box);
   const height = usePane
     ? (box.clientHeight || 0)
     : (globalThis.window?.innerHeight || globalThis.document?.documentElement?.clientHeight || 0);
-  const triagesEl = measureTriages ? ui.list?.querySelector?.(".triages-section") : null;
+  const triagesEl = ui.list?.querySelector?.(".triages-section");
   return {
     scrollTop: usePane ? paneScrollTop(box) : windowScrollTop(),
     height,
@@ -233,7 +233,8 @@ export function observePager(marginPx, onIntersect, onScroll) {
   wide.addEventListener?.("change", attach);
 }
 
-/** A card is in view with a fifth of its height, or when it covers two fifths of the window: a fifth of a very high card can be higher than the window. */
+/** A card is in view with a fifth of its height, or when it covers two fifths of the window: a fifth of a very high card can be higher than the window.
+ * Of the first card any part is enough, so that a low window does not wait for a scroll. */
 const seenPart = 0.2, seenWindow = 0.4;
 const idleStages = 12;
 
@@ -293,7 +294,7 @@ export class TakeDeck {
       if (!found) continue;
       const [key, stage] = found;
       if (!target.isConnected) this.#drop(key, stage);
-      else this.#see(key, stage, isIntersecting && (intersectionRatio >= seenPart || intersectionRect.height >= window.innerHeight * seenWindow));
+      else this.#see(key, stage, isIntersecting && (intersectionRatio >= seenPart || intersectionRect.height >= window.innerHeight * seenWindow || (intersectionRatio > 0 && target === document.querySelector(".take-stage"))));
     }
   }
 

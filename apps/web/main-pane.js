@@ -1,10 +1,10 @@
-import {rosterView, machineKey} from "./agents-view.js";
+import {Roster, rosterView} from "./agents-view.js";
 import {deleteFacetEntries, resolveDeltaUpdates} from "./cache.js";
 import {note, replace} from "./dom.js";
 import {ticketToolbar} from "./filters-view.js";
 import {inboxPage} from "./inbox-view.js";
 import {announce, observePager, pagerNearBottom, renderTabs, scrollViewport, setPager, setStatus, ui} from "./layout.js";
-import {Lane, Unavailable, appendPageBucket, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, interrupted, loadSurfacePage, makePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
+import {Lane, Unavailable, cachePageFacets, failureText, fetchAllRows, fetchProjectFacets, fetchLoadedPages, interrupted, loadSurfacePage, nextCursor, pageCounts, patchPageBuckets, settledFailure} from "./loader.js";
 import {epicRows, followReview, infoView, mediaPage} from "./project-view.js";
 import {ReadRefused} from "./read.js";
 import {paths, placeOf, scopedKey} from "./routes.js";
@@ -44,9 +44,9 @@ const views = {
 export class MainPane {
   constructor(app) {
     this.app = app;
-    this.lane = new Lane(); this.moreLane = new Lane(); this.machines = new Lane(); this.triageLane = new Lane();
+    this.lane = new Lane(); this.moreLane = new Lane(); this.roster = new Roster(app); this.triageLane = new Lane();
     this.page = this.next = this.loadMoreError = this.viewportOverride = null;
-    this.loadingMore = false; this.autoFills = 0; this.triageLoads = new Map();
+    this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.triageLoads = new Map();
   }
   #facetCache = new Map();
   #raf = null; #scrollRaf = null;
@@ -55,14 +55,14 @@ export class MainPane {
   #listed = null;
 
   abort() {
-    for (const lane of [this.lane, this.moreLane, this.machines, this.triageLane]) lane.abort();
+    for (const lane of [this.lane, this.moreLane, this.roster.lane, this.triageLane]) lane.abort();
     this.loadingMore = false;
   }
 
   /** `place` is what the list shows from now on without a page: a refusal or Info. */
   clear(place = null) {
     this.page = this.next = this.loadMoreError = this.#lastVirtualBand = null;
-    this.#listed = place; this.loadingMore = false; this.autoFills = 0; this.triageLoads.clear(); this.#facetCache.clear();
+    this.#listed = place; this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.triageLoads.clear(); this.#facetCache.clear();
   }
 
   /** Forget cached project facets when taxonomy, epics or triages change (hook for live.js). */
@@ -75,10 +75,9 @@ export class MainPane {
     return facets;
   }
 
-  /** Current scroll viewport geometry for DOM virtualization and viewport-only refresh. */
-  viewport(measureTriages = false) {
-    if (this.viewportOverride) return this.viewportOverride;
-    return {...scrollViewport(measureTriages), rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold};
+  /** Current scroll viewport geometry for DOM virtualization, with the measured height of the Triages above the rows. */
+  viewport() {
+    return this.viewportOverride ?? {...scrollViewport(), rowHeight: defaultRowHeight, overscan: 10, threshold: virtualThreshold};
   }
 
   /** Attach IntersectionObserver and scroll listeners for dynamic live pagination and virtualization. */
@@ -92,11 +91,11 @@ export class MainPane {
 
   #scheduleVirtualRender() {
     if (this.page?.kind !== "tickets" || this.#scrollRaf !== null) return;
-    const vp = this.viewport(true);
+    const vp = this.viewport();
     if (!vp.height || this.page.data.tickets_page.units.length <= (vp.threshold ?? virtualThreshold)) return;
     const band = Math.floor(vp.scrollTop / ((vp.rowHeight ?? defaultRowHeight) * 4));
     if (band === this.#lastVirtualBand) return;
-    const run = () => { this.#scrollRaf = null; const cur = this.viewport(true); this.#lastVirtualBand = Math.floor(cur.scrollTop / ((cur.rowHeight ?? defaultRowHeight) * 4)); this.render("scroll"); };
+    const run = () => { this.#scrollRaf = null; const cur = this.viewport(); this.#lastVirtualBand = Math.floor(cur.scrollTop / ((cur.rowHeight ?? defaultRowHeight) * 4)); this.render("scroll"); };
     if (typeof window?.requestAnimationFrame === "function") this.#scrollRaf = window.requestAnimationFrame(run);
     else run();
   }
@@ -110,13 +109,9 @@ export class MainPane {
     const {state} = this.app, current = this.#currentSpec();
     if (current.kind === "info") return [paths.project(state.project), paths.policy(state.project), paths.taxonomy(state.project)];
     const loaded = this.page?.kind === current.kind && this.page.loadedPaths?.length ? this.page.loadedPaths : [current.build(null)];
-    const machines = current.kind === "agents" ? this.#expandedMachines().map(([p, id]) => paths.agents(p, id, null)) : [];
+    const machines = current.kind === "agents" ? this.roster.paths() : [];
     const triages = current.kind === "tickets" ? [...this.triageLoads.values()].map(e => paths.triage(e.triage.project_id, e.triage.id, null)) : [];
     return [...loaded, ...machines, ...triages];
-  }
-
-  #expandedMachines() {
-    return [...this.app.state.sessions.keys()].filter(k => this.app.state.expanded.has(k)).map(k => this.app.state.sessions.get(k).machine);
   }
 
   /** Load the current surface. Passive refreshes throw on temporary failures and keep earlier data marked stale. */
@@ -128,9 +123,13 @@ export class MainPane {
     // The list still shows the place before. Its pages are no start for a background read, a live change or more rows of this one.
     if (this.#listed && this.#listed !== placeOf(this.app.state)) this.page = this.next = null;
     if (mode !== "passive") this.#resetBeforeLoad();
+    else if (document.hidden && this.page?.pagesLoaded > 1) return true; // Nobody sees this long list. The tab reads it when it is shown again.
     const readable = this.app.state.surface !== "project" || current.kind !== "tickets"
       || this.app.state.projects.find(p => p.id === this.app.state.project)?.tickets_readable;
-    if (!readable) return this.#failed(new Unavailable("tickets_read", false), mode);
+    if (!readable) {
+      this.lane.abort(); // A read of the place before would bring its list back under this heading.
+      return this.#failed(new Unavailable("tickets_read", false), mode);
+    }
     return this.app.run(this.lane, signal => current.kind === "info" ? this.#info(signal, mode) : this.#page(current, signal, mode));
   }
 
@@ -144,7 +143,7 @@ export class MainPane {
       } catch (error) { if (error instanceof ReadRefused || error instanceof Unavailable) return false; throw error; }
       if (!nextPage) return false;
     }
-    this.page = nextPage; this.render("passive"); return true;
+    this.page = nextPage; this.render("passive"); this.#planMore(); return true;
   }
 
   /** Apply coalesced SSE deltas (`Map<selector, Map<ticketId, rev|null>>`) via `?ids=` or return false to reload. */
@@ -162,37 +161,54 @@ export class MainPane {
 
   #resetBeforeLoad() {
     this.moreLane.abort(); this.triageLane.abort();
-    this.loadingMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null;
+    this.loadingMore = this.wantsMore = false; this.autoFills = 0; this.loadMoreError = this.#lastVirtualBand = null;
     this.triageLoads.clear(); setStatus("Loading…");
   }
 
   #facetsStale(current) { return current.kind === "tickets" && !current.refreshFacets && !this.#facetCache.has(this.#facetKey()); }
 
   async #page(current, signal, mode) {
+    const before = this.page;
     try {
-      let next = await loadSurfacePage(this.app.reader, current, this.page, mode, this.viewport(), signal);
-      if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, this.viewport(), signal);
+      let next = await loadSurfacePage(this.app.reader, current, this.page, mode, signal);
+      if (this.#facetsStale(current)) next = await loadSurfacePage(this.app.reader, this.#currentSpec(), this.page, mode, signal);
+      this.wantsMore ||= mode === "passive" && this.page !== before; // The owner got more rows in the meantime, which this read does not have.
       this.page = this.#applyCachedFacets(next);
       this.next = this.page.next; this.loadMoreError = null; this.#listed = placeOf(this.app.state);
       if (current.kind === "media") { this.app.countReviews(this.page.data); followReview(this.app.detail, this.page.data); }
-      if (mode === "passive" && current.kind === "agents") await this.#reloadMachines(signal);
+      if (mode === "passive" && current.kind === "agents") await this.roster.reload(signal);
       if (mode === "passive" && current.kind === "tickets") await this.#reloadTriages(signal);
+      this.#planMore();
       this.render(mode);
       if (mode !== "passive") this.#scheduleAutoFill();
       return true;
     } catch (error) { return this.#failed(error, mode); }
   }
 
-  /** Fetch and append the next page dynamically without resetting scroll or focus. */
+  /** After a read that ended early the rest comes first, and then the further rows that the owner asked for. */
+  #planMore() {
+    this.wantsMore &&= Boolean(this.next);
+    if (this.page.olderFrom !== null) this.app.onOlder();
+    else if (this.wantsMore) setTimeout(() => { if (this.wantsMore) void this.goOn(); }, 0);
+  }
+
+  /** Read the next part of a long list. */
+  async goOn() {
+    if (this.page && this.page.olderFrom !== null) return this.load("passive");
+    return this.wantsMore && this.loadMore();
+  }
+
+  /** Fetch and append the next page dynamically without resetting scroll or focus. A wish that has to wait for older rows or a running read is kept. */
   async loadMore(manual = false) {
     if (!this.page || !this.next || this.loadingMore) return false;
     const current = this.#currentSpec();
     if (current.kind !== this.page.kind) return false;
+    this.wantsMore = this.lane.busy || (this.page.olderFrom !== null && !manual);
+    if (this.wantsMore) { this.#updatePager(); return false; }
     if (manual) this.autoFills = 0;
-    const cursor = this.next, expectedKind = this.page.kind;
     this.loadingMore = true; this.loadMoreError = null;
     this.#updatePager();
-    try { return await this.app.run(this.moreLane, signal => this.#appendPage(current, expectedKind, cursor, signal)); }
+    try { return await this.app.run(this.moreLane, signal => this.#appendPage(current, this.page, signal)); }
     catch (error) {
       this.loadingMore = false;
       if (interrupted(error)) return false;
@@ -202,22 +218,18 @@ export class MainPane {
     }
   }
 
-  async #appendPage(current, kind, cursor, signal) {
-    const result = await this.app.reader.page(current.build, cursor, current.decoder, current.scope, signal);
-    if (!this.page || this.page.kind !== kind) return false;
-    if (result.reset) {
-      const fresh = this.#facetsStale(current) ? this.#currentSpec() : null;
-      const data = fresh ? (await this.app.reader.page(fresh.build, null, fresh.decoder, fresh.scope, signal)).data : result.data;
-      this.page = this.#applyCachedFacets(makePage(kind, data, 1, [(fresh ?? current).build(null)], {pageCursors: [null], pageBuckets: [data]}));
-      announce("This list changed. Reloaded from the top.");
-    } else {
-      const appended = appendPageBucket(this.page, kind, current.build(cursor), cursor, result.data);
-      this.page = this.#facetCache.has(this.#facetKey()) ? this.#applyCachedFacets(appended) : appended;
-    }
-    this.next = this.page.next; this.loadingMore = false; this.loadMoreError = null;
+  async #appendPage(current, before, signal) {
+    let next = await fetchLoadedPages(this.app.reader, current, before, signal, true);
+    if (this.#facetsStale(current)) next = await fetchLoadedPages(this.app.reader, this.#currentSpec(), next, signal);
+    this.loadingMore = false; this.loadMoreError = null;
+    this.wantsMore = this.page !== before || next.olderFrom !== null || next.pageBuckets.length <= before.pageBuckets.length; // The read can also end just before the further page.
+    if (this.page === before) this.page = this.#facetCache.has(this.#facetKey()) ? this.#applyCachedFacets(next) : next;
+    if (!this.page) return false;
+    this.next = this.page.next;
+    this.#planMore();
     this.render("passive");
-    this.#scheduleAutoFill();
-    return true;
+    if (!this.wantsMore) this.#scheduleAutoFill();
+    return this.page.pageBuckets.length > before.pageBuckets.length;
   }
 
   #canAutoFill() { return Boolean(this.next) && !this.loadingMore && !this.loadMoreError && this.autoFills < maxAutoFills; }
@@ -232,28 +244,37 @@ export class MainPane {
 
   #updatePager() {
     if (!this.page) return setPager({hasMore: false});
-    setPager({hasMore: Boolean(this.next), loading: this.loadingMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
+    setPager({hasMore: Boolean(this.next), loading: this.loadingMore || this.wantsMore, error: this.loadMoreError, ...pageCounts(this.page.kind, this.page.data)});
+  }
+
+  #view(viewport) { return views[this.page.kind](this.page.data, this.app, viewport); }
+
+  /** Rows that are off the screen are left out. Which ones depends on the height of the Triages above them. After a change that can be another one than in `seen`. */
+  #placeRows(seen, drawn) {
+    const now = this.viewport();
+    if (now.triagesHeight !== seen.triagesHeight && ui.list.querySelector(".virtual-spacer")) replace(ui.list, this.#view(now).nodes, {passive: true, scroll: true, ...drawn});
   }
 
   /** Render the accumulated pages again without a read, keeping focus and scroll. */
   render(mode = "passive") {
     if (!this.page) return;
     const scroll = mode === "scroll", passive = mode === "passive" || mode === "filter" || scroll;
-    const view = views[this.page.kind](this.page.data, this.app, this.viewport(scroll));
+    const seen = this.viewport(), view = this.#view(seen), drawn = {announce, placed: () => this.app.deck.place()};
     if (!scroll && (mode !== "passive" || !ui.toolbar.contains(document.activeElement))) replace(ui.toolbar, [view.toolbar], {passive, announce});
-    replace(ui.list, view.nodes, {passive, scroll, announce, placed: () => this.app.deck.place()});
+    replace(ui.list, view.nodes, {passive, scroll, ...drawn});
+    this.#placeRows(seen, drawn);
     this.next = view.next;
-    if (!scroll) { this.#updatePager(); setStatus(view.status ?? ""); }
+    if (!scroll) { this.#updatePager(); setStatus(this.page.olderFrom === null ? view.status ?? "" : "The last rows can be older. Reading them again…"); }
     if (mode === "enter") ui.mainHeading.focus();
   }
 
   #failed(error, mode) {
     if (interrupted(error)) throw error;
     const isPassive = mode === "passive" && !settledFailure(error), place = placeOf(this.app.state);
-    if (isPassive && this.#listed === place) { setStatus(failureText(error, true), true); throw error; }
+    if (isPassive && this.#listed === place) { setStatus(failureText(error, true, "shown"), true); throw error; }
     this.clear(place);
     if (this.app.state.surface === "project" && this.app.state.tab === "media") this.app.countReviews(null);
-    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true, false), "warning"));
+    ui.toolbar.replaceChildren(); ui.list.replaceChildren(note(failureText(error, true, "empty"), "warning"));
     setPager({hasMore: false}); setStatus("");
     if (mode === "enter") ui.mainHeading.focus();
     if (isPassive) throw error;
@@ -264,7 +285,7 @@ export class MainPane {
     try { return {value: await this.app.reader.json(path, decoder, {project_id: project}, signal), failure: null}; }
     catch (error) {
       if (interrupted(error)) throw error;
-      return {value: {error: failureText(error)}, failure: settledFailure(error) ? null : error};
+      return {value: {error: failureText(error, false, "empty")}, failure: settledFailure(error) ? null : error};
     }
   }
 
@@ -283,7 +304,7 @@ export class MainPane {
     ui.toolbar.replaceChildren();
     replace(ui.list, infoView(parts, this.app.shelf), {passive: mode === "passive", announce, placed: () => this.app.deck.place()});
     setPager({hasMore: false});
-    setStatus(failure ? failureText(failure) : "", Boolean(failure));
+    setStatus(failure ? failureText(failure, false, "empty") : "", Boolean(failure));
     if (mode === "enter") ui.mainHeading.focus();
     if (failure && mode === "passive") throw failure;
     return failure ?? true;
@@ -315,38 +336,5 @@ export class MainPane {
       try { await this.#fetchTriageMembers(key, entry.triage, signal); }
       catch (error) { if (interrupted(error)) throw error; this.triageLoads.set(key, {...entry, status: "error", error: failureText(error)}); }
     }
-  }
-
-  /** Expand or collapse one roster computer, loading its sessions on first expansion. */
-  async toggleMachine(computer) {
-    const {state} = this.app, key = machineKey(computer);
-    if (state.expanded.has(key)) { state.expanded.delete(key); return this.render(); }
-    state.expanded.add(key);
-    state.sessions.set(key, {status: "loading", rows: [], machine: [computer.project_id, computer.id]});
-    this.render();
-    await this.app.run(this.machines, signal => this.#loadMachine(key, signal)).catch(error => {
-      if (!interrupted(error)) state.sessions.set(key, {...state.sessions.get(key), status: "error", error: failureText(error)});
-    });
-    this.render();
-  }
-
-  async #loadMachine(key, signal) {
-    const entry = this.app.state.sessions.get(key), [project, id] = entry.machine;
-    const result = await this.app.reader.page(c => paths.agents(project, id, c), null, "decodeAgents", {project_id: project, machine_id: id}, signal);
-    this.app.state.sessions.set(key, {...entry, status: "ready", rows: result.data.rows, error: null});
-  }
-
-  async #reloadMachines(signal) {
-    let failure = null;
-    for (const key of this.app.state.sessions.keys()) {
-      if (!this.app.state.expanded.has(key)) continue;
-      try { await this.#loadMachine(key, signal); }
-      catch (error) {
-        if (interrupted(error)) throw error;
-        if (!settledFailure(error)) failure ??= error;
-        this.app.state.sessions.set(key, {...this.app.state.sessions.get(key), status: "error", error: failureText(error)});
-      }
-    }
-    if (failure) { this.render("passive"); throw failure; }
   }
 }

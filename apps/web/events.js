@@ -89,3 +89,35 @@ function eventFields(text) {
   if (!cursorFormat.test(cursor ?? "")) throw new Error("Invalid event cursor");
   return [{type, cursor}, data.length ? data.join("\n") : null];
 }
+
+export const minimumDelay = 1000;
+const maximumDelay = 10000;
+
+/** Bounded exponential backoff between one and ten seconds. */
+export class Backoff {
+  delay = minimumDelay;
+
+  next() {
+    const current = this.delay;
+    this.delay = Math.min(this.delay * 2, maximumDelay);
+    return current;
+  }
+
+  reset() { this.delay = minimumDelay; }
+}
+
+const expansions = {
+  tickets: ["tickets", "triages", "epics"],
+  triages: ["triages", "tickets"],
+  epics: ["epics", "tickets"],
+  projects: ["projects", "policy"],
+};
+
+/** Projection classes a decoded change invalidates, including dependent Triage/Epic headers. */
+export function changeClasses(change) {
+  const classes = new Set();
+  for (const projection of [change.projection, ...(change.projections ?? [])]) {
+    for (const value of expansions[projection] ?? [projection]) classes.add(value);
+  }
+  return classes;
+}

@@ -8,8 +8,8 @@ import {estimateTriageHeight, ticketSections, triageDisclosureKey, virtualRange}
 installDom();
 const {App} = await import("./app.js");
 const {
-  appendPageBucket, applyTicketDeltas, fetchViewportPages, makePage: makeLoaderPage,
-  mergeFacets, patchPageBuckets, ticketMatchesFilters, visiblePageIndices,
+  appendPageBucket, applyTicketDeltas, fetchLoadedPages, makePage: makeLoaderPage,
+  mergeFacets, patchPageBuckets, ticketMatchesFilters,
 } = await import("./loader.js");
 const {ui} = await import("./layout.js");
 const {core, skip} = await loadWebCore();
@@ -81,16 +81,11 @@ test("virtualRange and ticketSections bound DOM row count to viewport on 1,000-t
   assert.equal(r.bottomPx, (1000 - r.end) * 46);
 });
 
-test("delta routes are non-cacheable and visiblePageIndices restricts passive refresh to viewport pages", () => {
+test("delta routes are non-cacheable", () => {
   const deltaPath = paths.ticketDelta(project, ["t-1", "t-2"], {group: "status", order: "manual"});
   assert.match(deltaPath, /ids=t-1%2Ct-2/);
   assert.match(deltaPath, /facets=none/);
   assert.equal(cacheable(deltaPath), false);
-
-  const sizes = Array(10).fill(50);
-  const mid = visiblePageIndices(sizes, 10000, 700, 46, 8);
-  assert.ok(mid.length >= 1 && mid.length <= 3, `expected 1-3 viewport pages, got ${mid}`);
-  assert.ok(mid.every(idx => idx >= 3 && idx <= 6), `expected middle pages around row 217, got ${mid}`);
 });
 
 function makeApp(extraFilters = null) {
@@ -103,7 +98,7 @@ function makeApp(extraFilters = null) {
   return app;
 }
 
-test("viewport-only passive refresh avoids cascading 1..k reloads and preserves cached facets", {skip}, async t => {
+test("a passive refresh without a change reads one page and preserves cached facets", {skip}, async t => {
   const app = makeApp();
 
   const pages = Array.from({length: 6}, (_, p) => {
@@ -131,11 +126,11 @@ test("viewport-only passive refresh avoids cascading 1..k reloads and preserves 
   assert.equal(app.main.page.data.tickets_page.units.length, 300);
   assert.equal(app.main.page.data.tickets_page.facets.epics.length, 1, "continuation pages kept page-1 facets");
 
-  // Scroll to page 4 (row ~180) and trigger passive refresh: only viewport pages should be fetched, NOT all 6.
+  // The first page leads to the known cursor, so the other five are current.
   app.main.viewportOverride = {scrollTop: 8300, height: 600, rowHeight: 46, overscan: 6, threshold: 80};
   fetched.length = 0;
   await app.main.load("passive");
-  assert.ok(fetched.length >= 1 && fetched.length <= 2, `expected viewport-only refresh (1-2 fetches), got ${fetched.length}`);
+  assert.equal(fetched.length, 1);
   assert.ok(fetched.every(url => url.includes("facets=none")), "cached facets requested facets=none");
   assert.equal(app.main.page.pagesLoaded, 6, "retained all 6 loaded pages");
   assert.equal(app.main.page.data.tickets_page.facets.epics.length, 1, "preserved cached facets across facets=none refresh");
@@ -181,7 +176,7 @@ test("applyTicketDelta patches rows in place via ?ids=, handles filter exits, an
   deltaPayload = makePage([{kind: "ticket", ticket: makeTicket(99, {status_category: "active", status_name: "Active"})}], {matched: "1", scoped: "5", facets: emptyFacets});
   assert.equal(await app.main.applyTicketDelta(project, [{id: "t-99"}], new AbortController().signal), true);
 
-  // 4. Unloaded ticket that DOES match filter -> returns false (membership_entered) to trigger viewport refresh!
+  // 4. Unloaded ticket that DOES match filter -> returns false (membership_entered) to trigger a list refresh!
   deltaPayload = makePage([{kind: "ticket", ticket: makeTicket(100, {status_category: "queued"})}], {matched: "1", scoped: "6", facets: emptyFacets});
   assert.equal(await app.main.applyTicketDelta(project, [{id: "t-100"}], new AbortController().signal), false);
 
@@ -307,7 +302,7 @@ test("loader filter semantics, multi-bucket delta patching, and stale trailing b
   assert.equal(patched.pageBuckets[0].tickets_page.units[0].ticket.title, "New 1");
   assert.equal(patched.pageBuckets[1].tickets_page.units[0].ticket.title, "New 2");
 
-  // 3. fetchViewportPages truncates trailing stale buckets when has_more becomes false or next_cursor shifts.
+  // 3. fetchLoadedPages drops the loaded pages after the end of a shorter list.
   const b2 = makePage([{kind: "ticket", ticket: makeTicket(3, {title: "Old 3"})}], {hasMore: false, cursor: null, matched: "3", scoped: "3"});
   const b1More = makePage([{kind: "ticket", ticket: makeTicket(2, {title: "Old 2"})}], {hasMore: true, cursor: "c3", matched: "3", scoped: "3"});
   const threePages = appendPageBucket(
@@ -320,20 +315,22 @@ test("loader filter semantics, multi-bucket delta patching, and stale trailing b
       return {data: makePage([{kind: "ticket", ticket: makeTicket(1, {title: "Only Remaining"})}], {hasMore: false, cursor: null, matched: "1", scoped: "1"}), reset: false};
     },
   };
-  const afterShrink = await fetchViewportPages(shrunkReader, current, threePages, [0], new AbortController().signal);
+  const afterShrink = await fetchLoadedPages(shrunkReader, current, threePages, new AbortController().signal);
   assert.equal(afterShrink.pagesLoaded, 1);
   assert.equal(afterShrink.next, null);
   assert.deepEqual(afterShrink.data.tickets_page.units.map(u => u.ticket.title), ["Only Remaining"]);
 
+  const shifted = [{hasMore: true, cursor: "c2-v2"}, {hasMore: false, cursor: null}];
   const shiftedReader = {
-    async page() {
-      return {data: makePage([{kind: "ticket", ticket: makeTicket(1, {title: "Shifted"})}], {hasMore: true, cursor: "c2-v2", matched: "2", scoped: "2"}), reset: false};
+    async page(_build, cursor) {
+      const at = cursor ? 1 : 0;
+      return {data: makePage([{kind: "ticket", ticket: makeTicket(at + 1, {title: `Shifted ${at + 1}`})}], {...shifted[at], matched: "2", scoped: "2"}), reset: false};
     },
   };
-  const afterShift = await fetchViewportPages(shiftedReader, current, threePages, [0], new AbortController().signal);
-  assert.equal(afterShift.pagesLoaded, 1);
-  assert.equal(afterShift.next, "c2-v2");
-  assert.equal(afterShift.pageBuckets.length, 1);
+  const afterShift = await fetchLoadedPages(shiftedReader, current, threePages, new AbortController().signal);
+  assert.equal(afterShift.next, null);
+  assert.equal(afterShift.pageBuckets.length, 2, "the page after the shorter list is gone");
+  assert.deepEqual(afterShift.data.tickets_page.units.map(u => u.ticket.title), ["Shifted 1", "Shifted 2"]);
 });
 
 test("buildDeltaCounts guards cross-project All Tickets totals from single-project delta counts", () => {
